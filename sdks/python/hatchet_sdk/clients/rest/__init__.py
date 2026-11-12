@@ -341,6 +341,9 @@ if TYPE_CHECKING:
         V1ConcurrencyLimitStrategy,
     )
     from hatchet_sdk.clients.rest.models.v1_concurrency_scope import V1ConcurrencyScope
+    from hatchet_sdk.clients.rest.models.v1_concurrency_slot_state import (
+        V1ConcurrencySlotState,
+    )
     from hatchet_sdk.clients.rest.models.v1_concurrency_strategy import (
         V1ConcurrencyStrategy,
     )
@@ -770,6 +773,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1ConcurrencyKeyList": "hatchet_sdk.clients.rest.models.v1_concurrency_key_list",
     "V1ConcurrencyLimitStrategy": "hatchet_sdk.clients.rest.models.v1_concurrency_limit_strategy",
     "V1ConcurrencyScope": "hatchet_sdk.clients.rest.models.v1_concurrency_scope",
+    "V1ConcurrencySlotState": "hatchet_sdk.clients.rest.models.v1_concurrency_slot_state",
     "V1ConcurrencyStrategy": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy",
     "V1ConcurrencyStrategyList": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy_list",
     "V1ConcurrencyStrategyUsage": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy_usage",
