@@ -200,3 +200,19 @@ func (a *action) activeCount(poolsByWorker map[uuid.UUID]map[string]*slotPool, n
 	}
 	return count
 }
+
+// hasHalfUsedPool reports whether one pool of the action's workers is half used (see
+// slotPool.halfUsedAt). The free slots of a worker's other slot types say nothing about that
+// pool, so it is checked on its own: a large pool of one type must not hide a small pool of
+// another type that is about to run out.
+func (a *action) hasHalfUsedPool(poolsByWorker map[uuid.UUID]map[string]*slotPool, now time.Time) bool {
+	for _, workerId := range a.workerIds {
+		for _, pool := range poolsByWorker[workerId] {
+			if pool.halfUsedAt(now) {
+				return true
+			}
+		}
+	}
+
+	return false
+}

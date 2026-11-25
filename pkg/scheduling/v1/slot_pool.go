@@ -36,6 +36,9 @@ type slotPool struct {
 
 	// free is a stack of indexes into slots that are not in use.
 	free []int
+
+	// builtFree is the number of free slots the pool had when it was last built.
+	builtFree int
 }
 
 func (p *slotPool) staleAt(now time.Time) bool {
@@ -93,4 +96,13 @@ func (p *slotPool) reset(slots []*slot, expiresAt time.Time) {
 			p.free = append(p.free, i)
 		}
 	}
+
+	p.builtFree = len(p.free)
+}
+
+// halfUsedAt reports whether assignments have taken at least half of the slots that were free
+// when the pool was built. Such a slot stays taken in memory after its task finished, until
+// the pool is rebuilt. A pool that was built without a free slot has handed out nothing.
+func (p *slotPool) halfUsedAt(now time.Time) bool {
+	return p != nil && p.builtFree > 0 && !p.staleAt(now) && len(p.free) <= p.builtFree/2
 }

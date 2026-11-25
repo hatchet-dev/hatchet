@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1307,6 +1308,56 @@ func TestScheduler_Replenish_MultipleSlotTypes_CallsRepoPerTypeAndPopulatesSlots
 	}
 	require.Equal(t, 2, countByType[repo.SlotTypeDefault])
 	require.Equal(t, 2, countByType[repo.SlotTypeDurable])
+}
+
+// A small pool of one slot type must be rebuilt once it is half used, even while a large pool
+// of another type keeps most of the worker's slots free.
+func TestScheduler_Replenish_RebuildsWhenOneSlotTypeIsHalfUsed(t *testing.T) {
+	tenantId := uuid.New()
+	workerId := uuid.New()
+
+	var availabilityReads atomic.Int32
+
+	ar := &mockAssignmentRepo{
+		listActionsForWorkersFn: func(context.Context, uuid.UUID, []uuid.UUID) ([]*sqlcv1.ListActionsForWorkersRow, error) {
+			return []*sqlcv1.ListActionsForWorkersRow{
+				{WorkerId: workerId, ActionId: sqlchelpers.TextFromStr("A")},
+			}, nil
+		},
+		listWorkerSlotConfigsFn: func(context.Context, uuid.UUID, []uuid.UUID) ([]*sqlcv1.ListWorkerSlotConfigsRow, error) {
+			return []*sqlcv1.ListWorkerSlotConfigsRow{
+				{WorkerID: workerId, SlotType: repo.SlotTypeDefault, MaxUnits: 4},
+				{WorkerID: workerId, SlotType: repo.SlotTypeDurable, MaxUnits: 100},
+			}, nil
+		},
+		listAvailableSlotsForWorkersAndTypesFn: func(context.Context, uuid.UUID, sqlcv1.ListAvailableSlotsForWorkersAndTypesParams) ([]*sqlcv1.ListAvailableSlotsForWorkersAndTypesRow, error) {
+			availabilityReads.Add(1)
+
+			return []*sqlcv1.ListAvailableSlotsForWorkersAndTypesRow{
+				{ID: workerId, SlotType: repo.SlotTypeDefault, AvailableSlots: 4},
+				{ID: workerId, SlotType: repo.SlotTypeDurable, AvailableSlots: 100},
+			}, nil
+		},
+	}
+
+	s := newTestScheduler(t, tenantId, ar)
+	s.setWorkers([]*repo.ListActiveWorkersResult{testWorker(workerId)})
+
+	require.NoError(t, s.replenish(context.Background(), true))
+
+	var a *action
+	onLoop(t, s, func() { a = s.actions["A"] })
+	require.NotNil(t, a)
+
+	// take two of the four default slots; 100 of the worker's 104 slots stay free
+	for taskId := int64(1); taskId <= 2; taskId++ {
+		r := assignOne(t, s, a, testQI(tenantId, "A", taskId), nil, defaultRequest(), nil, nil)
+		require.True(t, r.succeeded)
+		s.ack([]int{r.ackId})
+	}
+
+	require.NoError(t, s.replenish(context.Background(), false))
+	require.Equal(t, int32(2), availabilityReads.Load(), "a half-used pool was not rebuilt")
 }
 
 func TestScheduler_Replenish_UnackedCountsPerSlotType(t *testing.T) {

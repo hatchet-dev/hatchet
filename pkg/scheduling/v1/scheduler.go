@@ -515,6 +515,7 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 	// - action not seen before: replenish
 	// - zero active slots for an action: replenish
 	// - 50% or more of the last replenished slots have been used: replenish
+	// - 50% or more of the free slots of one worker pool have been used: replenish
 	// - more workers available for an action than previously: replenish
 	// - otherwise, do not replenish
 	_, computeActionsSpan := telemetry.NewSpan(ctx, "replenish-compute-actions-to-replenish")
@@ -555,6 +556,8 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			case activeCount == 0:
 				replenish = true
 			case activeCount <= (storedAction.lastReplenishedSlotCount / 2):
+				replenish = true
+			case storedAction.hasHalfUsedPool(s.poolsByWorker, scanNow):
 				replenish = true
 			case len(workers) > storedAction.lastReplenishedWorkerCount:
 				replenish = true
