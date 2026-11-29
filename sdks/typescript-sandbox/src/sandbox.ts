@@ -243,6 +243,11 @@ const metadataOf = (output: Record<string, unknown>): Record<string, string> => 
   };
 };
 
+function toError(e: unknown): Error {
+  if (e instanceof Error) return e;
+  return new Error(Array.isArray(e) ? e.map(String).join('\n') : String(e), { cause: e });
+}
+
 function turnRunner(client: HatchetClient): RunTurn {
   const resolved = resolveTaskName(client);
   return async (raw, opts) => {
@@ -256,15 +261,19 @@ function turnRunner(client: HatchetClient): RunTurn {
       ...(input.image ? { 'hatchet.sandbox.image': input.image } : {}),
       ...(input.snapshotId ? { 'hatchet.sandbox.from': input.snapshotId } : {}),
     };
-    const result = opts?.fresh
-      ? await (
-          await client.admin.runWorkflow<JsonObject, Record<string, JsonObject>>(name, payload, {
-            additionalMetadata,
-          })
-        ).result()
-      : await client
-          .workflow<JsonObject, Record<string, JsonObject>>({ name })
-          .run(payload, { additionalMetadata });
+    const result = await (
+      opts?.fresh
+        ? client.admin
+            .runWorkflow<JsonObject, Record<string, JsonObject>>(name, payload, {
+              additionalMetadata,
+            })
+            .then((ref) => ref.result())
+        : client
+            .workflow<JsonObject, Record<string, JsonObject>>({ name })
+            .run(payload, { additionalMetadata })
+    ).catch((e: unknown) => {
+      throw toError(e);
+    });
     return turnResult.parse(result[name] ?? result);
   };
 }

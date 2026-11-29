@@ -68,7 +68,7 @@ A template is an OCI image, for example `node:24-bookworm`. A snapshot is a stop
 
 **Region** is one of `aws-us-east-1`, `aws-us-west-2`, `aws-eu-west-1` or `gcp-us-central1`, and must match the region the API key was created in. The working directory defaults to `/workspace`. Set **Default template** to the image new sandboxes should start from. Without it, Archil's default image is used.
 
-Every `egress` form is supported. Archil's Free plan refuses any egress policy, so sandboxes there keep Archil's managed allow list.
+Every `egress` form is supported. A fork without `egress` keeps the policy of the sandbox it was forked from, since Archil forks copy the whole machine. Archil's Free plan refuses any egress policy, so sandboxes there keep Archil's managed allow list.
 
 ## Freestyle
 
@@ -76,7 +76,7 @@ A template is a [Freestyle snapshot](https://docs.freestyle.sh) ID or slug. Snap
 
 The working directory defaults to `/workspace`. Set **Default template** to the snapshot new sandboxes should start from. Without it, Freestyle's default image is used.
 
-Freestyle firewalls match IPs and CIDRs only and have no deny rules, so `egress` takes `'allow-all'`, `'deny-all'` or an allow list of IPs and CIDRs. Without `egress`, a Freestyle sandbox has no outbound network access.
+Freestyle firewalls match IPs and CIDRs only and have no deny rules, so `egress` takes `'allow-all'`, `'deny-all'` or an allow list of IPs and CIDRs. Without `egress`, a Freestyle sandbox has no outbound network access, so pass `'allow-all'` when it needs the internet.
 
 ## Modal
 

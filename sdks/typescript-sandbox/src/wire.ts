@@ -13,10 +13,15 @@ export const resources = z.strictObject({
 });
 
 /** Outbound network policy as the provider receives it. Exactly one list is present. `allow` denies everything else, so an empty `allow` is deny-all. `deny` allows everything else, so an empty `deny` is allow-all. */
-export const egress = z.strictObject({
-  allow: z.array(z.string()).optional(),
-  deny: z.array(z.string()).optional(),
-});
+export const egress = z
+  .strictObject({
+    allow: z.array(z.string()).optional(),
+    deny: z.array(z.string()).optional(),
+  })
+  .refine(
+    (e) => (e.allow === undefined) !== (e.deny === undefined),
+    'set exactly one of allow, deny'
+  );
 
 /** Input of one sandbox task run. `fn` names the operation, such as `$create`, `$command` or `$fs.read`. */
 export const turnInput = z.strictObject({

@@ -3852,6 +3852,7 @@ type V1Sandbox struct {
 	CreatedAt        pgtype.Timestamptz    `json:"created_at"`
 	LastUsedAt       pgtype.Timestamptz    `json:"last_used_at"`
 	DeletedAt        pgtype.Timestamptz    `json:"deleted_at"`
+	Egress           []byte                `json:"egress"`
 }
 
 type V1SandboxEvent struct {
