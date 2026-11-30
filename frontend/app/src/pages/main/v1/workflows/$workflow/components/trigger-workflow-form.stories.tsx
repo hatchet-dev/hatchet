@@ -158,11 +158,11 @@ async function submitEmptyForm() {
   await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
 }
 
-async function expectBlocked() {
-  // settles on whichever comes first: the field error or a dispatch
+async function expectBlocked(error: string) {
+  // settles on whichever comes first: the error or a dispatch
   await waitFor(() => {
     if (dispatched.mock.calls.length === 0) {
-      expect(screen.getByText('Required')).toBeVisible();
+      expect(screen.getByText(error)).toBeVisible();
     }
   });
   await expect(dispatched).not.toHaveBeenCalled();
@@ -172,7 +172,7 @@ export const InvalidFormBlocksRunNow: Story = {
   args: { defaultTimingOption: 'now' },
   play: async () => {
     await submitEmptyForm();
-    await expectBlocked();
+    await expectBlocked('Required');
   },
 };
 
@@ -180,7 +180,7 @@ export const InvalidFormBlocksSchedule: Story = {
   args: { defaultTimingOption: 'schedule' },
   play: async () => {
     await submitEmptyForm();
-    await expectBlocked();
+    await expectBlocked('Required');
   },
 };
 
@@ -188,6 +188,33 @@ export const InvalidFormBlocksCron: Story = {
   args: { defaultTimingOption: 'cron' },
   play: async () => {
     await submitEmptyForm();
-    await expectBlocked();
+    await expectBlocked('Required');
+  },
+};
+
+// Submit enables once the selected workflow has loaded.
+async function submitWhenReady() {
+  const submit = await screen.findByRole(
+    'button',
+    { name: 'Submit' },
+    { timeout: 10_000 },
+  );
+  await waitFor(() => expect(submit).toBeEnabled(), { timeout: 10_000 });
+  await userEvent.click(submit);
+}
+
+export const InvalidJsonInputBlocksSubmit: Story = {
+  args: { defaultInput: '{"name": ' },
+  play: async () => {
+    await submitWhenReady();
+    await expectBlocked('Input must be valid JSON.');
+  },
+};
+
+export const InvalidJsonMetadataBlocksSubmit: Story = {
+  args: { defaultAddlMeta: '{"env": ' },
+  play: async () => {
+    await submitWhenReady();
+    await expectBlocked('Additional metadata must be valid JSON.');
   },
 };

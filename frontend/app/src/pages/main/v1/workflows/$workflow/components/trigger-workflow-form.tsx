@@ -336,8 +336,20 @@ export function TriggerWorkflowForm({
       return;
     }
 
-    const inputObj = JSON.parse(input || '{}');
-    const addlMetaObj = JSON.parse(addlMeta || '{}');
+    let inputObj: object;
+    try {
+      inputObj = JSON.parse(input || '{}');
+    } catch {
+      setErrors(['Input must be valid JSON.']);
+      return;
+    }
+    let addlMetaObj: object;
+    try {
+      addlMetaObj = JSON.parse(addlMeta || '{}');
+    } catch {
+      setErrors(['Additional metadata must be valid JSON.']);
+      return;
+    }
 
     if (timingOption === 'now') {
       triggerNowMutation.mutate({
