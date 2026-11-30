@@ -39,7 +39,7 @@ type CreateFilterOpts struct {
 func (r *filterRepository) CreateFilter(ctx context.Context, tenantId uuid.UUID, opts CreateFilterOpts) (*sqlcv1.V1Filter, error) {
 	db := r.pool.ForTenant(tenantId)
 
-	// only the expression is checked: validating the whole struct would reject the empty scope create has always accepted
+	// an empty scope is allowed, so only the expression is checked
 	if _, err := r.celParser.ParseEventExpression(opts.Expression); err != nil {
 		return nil, fmt.Errorf("invalid filter expression: %w", err)
 	}
