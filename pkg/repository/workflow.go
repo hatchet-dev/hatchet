@@ -55,8 +55,6 @@ type CreateWorkflowVersionOpts struct {
 	// (required) the tasks in the workflow
 	Tasks []CreateStepOpts `validate:"required,min=1,dive"`
 
-	// (optional) set on workflows registered from a trigger's nodes instead of by a worker
-	// (see PutDynamicDagWorkflowVersion)
 	IsDynamicDag bool `json:"isDynamicDag,omitempty"`
 
 	OnFailure *CreateStepOpts `json:"onFailureJob,omitempty" validate:"omitempty"`
@@ -166,9 +164,6 @@ type CreateStepOpts struct {
 	// (optional) the maximum number of times the task can be reassigned, capped by the server's max internal retry count
 	MaxReassignmentsAllowed *int32 `json:"maxReassignmentsAllowed,omitempty" validate:"omitnil,min=0"`
 
-	// (optional) copy this step's stored configuration, except rate limits, concurrency and slot
-	// requests, instead of writing it from these options; only ReadableId, Parents and
-	// TriggerConditions are taken from these options
 	CopyConfigFromStepId *uuid.UUID `json:"copyConfigFromStepId,omitempty"`
 }
 
@@ -269,7 +264,6 @@ type WorkflowMetrics struct {
 type WorkflowRepository interface {
 	ListWorkflowNamesByIds(ctx context.Context, tenantId uuid.UUID, workflowIds []uuid.UUID) (map[uuid.UUID]string, error)
 	PutWorkflowVersion(ctx context.Context, tenantId uuid.UUID, opts *CreateWorkflowVersionOpts) (*sqlcv1.GetWorkflowVersionForEngineRow, error)
-	PutDynamicDagWorkflowVersion(ctx context.Context, tenantId uuid.UUID, dagName string, nodes []CreateStepOpts) (uuid.UUID, error)
 	GetWorkflowShape(ctx context.Context, workflowVersionId uuid.UUID) ([]*sqlcv1.GetWorkflowShapeRow, error)
 	ListStepsByWorkflowVersionId(ctx context.Context, tenantId uuid.UUID, workflowVersionId uuid.UUID) ([]*sqlcv1.ListStepsByWorkflowVersionIdsRow, error)
 	ListStepMatchConditions(ctx context.Context, tenantId uuid.UUID, stepIds []uuid.UUID) ([]*sqlcv1.V1StepMatchCondition, error)
@@ -714,8 +708,61 @@ func (e *JobRunHasCycleError) Error() string {
 	return fmt.Sprintf("job %s has a cycle", e.JobName)
 }
 
+type DynamicDagError struct {
+	Err error
+}
+
+func (e *DynamicDagError) Error() string {
+	return e.Err.Error()
+}
+
+func (r *workflowRepository) setCopyConfigFromStepIdsByAction(ctx context.Context, db sqlcv1.DBTX, tenantId uuid.UUID, tasks []CreateStepOpts) error {
+	actionIds := make([]string, len(tasks))
+
+	for i, task := range tasks {
+		actionIds[i] = task.Action
+	}
+
+	steps, err := r.queries.ListLatestStepsByActionIds(ctx, db, sqlcv1.ListLatestStepsByActionIdsParams{
+		Tenantid:  tenantId,
+		Actionids: actionIds,
+	})
+
+	if err != nil {
+		return fmt.Errorf("failed to list steps by action ids: %w", err)
+	}
+
+	actionIdToSteps := make(map[string][]*sqlcv1.ListLatestStepsByActionIdsRow, len(steps))
+
+	for _, step := range steps {
+		actionIdToSteps[step.ActionId] = append(actionIdToSteps[step.ActionId], step)
+	}
+
+	for i, task := range tasks {
+		sourceSteps := actionIdToSteps[task.Action]
+
+		if len(sourceSteps) == 0 {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is not registered", task.ReadableId, task.Action)}
+		}
+
+		if len(sourceSteps) != 1 || sourceSteps[0].VersionStepCount != 1 {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is not a standalone task", task.ReadableId, task.Action)}
+		}
+
+		tasks[i].CopyConfigFromStepId = &sourceSteps[0].ID
+	}
+
+	return nil
+}
+
 func (r *workflowRepository) PutWorkflowVersion(ctx context.Context, tenantId uuid.UUID, opts *CreateWorkflowVersionOpts) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
 	db := r.pool.ForTenant(tenantId)
+
+	if opts.IsDynamicDag {
+		if err := r.setCopyConfigFromStepIdsByAction(ctx, db, tenantId, opts.Tasks); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
@@ -912,6 +959,14 @@ func mergeWorkflowConcurrencyOntoOrchestrator(opts *CreateWorkflowVersionOpts, o
 }
 
 func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sqlcv1.DBTX, tenantId, workflowId uuid.UUID, opts *CreateWorkflowVersionOpts, oldWorkflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*uuid.UUID, error) {
+	if opts.IsDynamicDag && oldWorkflowVersion != nil {
+		if !oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+			return nil, &DynamicDagError{Err: fmt.Errorf("workflow %q already exists and is not a dynamic dag", opts.Name)}
+		}
+
+		return &oldWorkflowVersion.WorkflowVersion.ID, nil
+	}
+
 	workflowVersionId := uuid.New()
 
 	mergeWorkflowConcurrencyOntoSingleTask(opts)
@@ -1443,7 +1498,6 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 		}
 	}
 
-	// upsert the action
 	_, err := r.queries.UpsertAction(
 		ctx,
 		tx,
@@ -1567,7 +1621,6 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 		return err
 	}
 
-	// upsert the queue based on the action
 	// note: we don't use the postCommit func, it just sets the queue in the cache which is not necessary for writing a
 	// workflow version, only when we're inserting a bunch of tasks for that queue
 	_, err = r.upsertQueues(ctx, tx, tenantId, []string{createStepParams.Actionid})
@@ -1656,12 +1709,10 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 					unitsExpr = cel.Int(*rateLimit.Units)
 				}
 
-				// create the key expression
 				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITKEY))
 				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
 				createStepExprParams.Expressions = append(createStepExprParams.Expressions, keyExpr)
 
-				// create the limit value expression, if it's set
 				if rateLimit.LimitExpr != nil {
 					limitExpr = *rateLimit.LimitExpr
 
@@ -1670,12 +1721,10 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 					createStepExprParams.Expressions = append(createStepExprParams.Expressions, limitExpr)
 				}
 
-				// create the units value expression
 				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITUNITS))
 				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
 				createStepExprParams.Expressions = append(createStepExprParams.Expressions, unitsExpr)
 
-				// create the window expression
 				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITWINDOW))
 				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
 				createStepExprParams.Expressions = append(createStepExprParams.Expressions, windowExpr)

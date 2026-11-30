@@ -94,9 +94,6 @@ type CopyStepConfigParams struct {
 	Jobid        uuid.UUID `json:"jobid"`
 }
 
-// Copies a step and the rows that configure it into a new job, under a new id and readable id.
-// Parents, match conditions, rate limits, concurrency and slot requests are not copied; the
-// Step insert trigger gives the copy the default slot request.
 func (q *Queries) CopyStepConfig(ctx context.Context, db DBTX, arg CopyStepConfigParams) error {
 	_, err := db.Exec(ctx, copyStepConfig,
 		arg.Sourcestepid,
@@ -1740,6 +1737,67 @@ func (q *Queries) LinkOnFailureJob(ctx context.Context, db DBTX, arg LinkOnFailu
 		&i.IsDynamicDag,
 	)
 	return &i, err
+}
+
+const listLatestStepsByActionIds = `-- name: ListLatestStepsByActionIds :many
+WITH latest_workflow_versions AS (
+    SELECT DISTINCT ON (wv."workflowId")
+        wv."id",
+        wv."isDynamicDag"
+    FROM "WorkflowVersion" wv
+    JOIN "Workflow" w ON w."id" = wv."workflowId"
+    WHERE
+        w."tenantId" = $2::uuid
+        AND w."deletedAt" IS NULL
+        AND wv."deletedAt" IS NULL
+    ORDER BY wv."workflowId", wv."order" DESC
+)
+SELECT
+    s."id",
+    s."actionId",
+    (
+        SELECT COUNT(*)
+        FROM "Job" version_job
+        JOIN "Step" version_step ON version_step."jobId" = version_job."id"
+        WHERE version_job."workflowVersionId" = lwv."id"
+    ) AS "versionStepCount"
+FROM latest_workflow_versions lwv
+JOIN "Job" j ON j."workflowVersionId" = lwv."id"
+JOIN "Step" s ON s."jobId" = j."id"
+WHERE
+    NOT lwv."isDynamicDag"
+    AND s."actionId" = ANY($1::text[])
+`
+
+type ListLatestStepsByActionIdsParams struct {
+	Actionids []string  `json:"actionids"`
+	Tenantid  uuid.UUID `json:"tenantid"`
+}
+
+type ListLatestStepsByActionIdsRow struct {
+	ID               uuid.UUID `json:"id"`
+	ActionId         string    `json:"actionId"`
+	VersionStepCount int64     `json:"versionStepCount"`
+}
+
+func (q *Queries) ListLatestStepsByActionIds(ctx context.Context, db DBTX, arg ListLatestStepsByActionIdsParams) ([]*ListLatestStepsByActionIdsRow, error) {
+	rows, err := db.Query(ctx, listLatestStepsByActionIds, arg.Actionids, arg.Tenantid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLatestStepsByActionIdsRow
+	for rows.Next() {
+		var i ListLatestStepsByActionIdsRow
+		if err := rows.Scan(&i.ID, &i.ActionId, &i.VersionStepCount); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listStepExpressions = `-- name: ListStepExpressions :many

@@ -13,7 +13,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-func TestPutDynamicDagWorkflowVersion(t *testing.T) {
+func TestPutWorkflowVersionDynamicDag(t *testing.T) {
 	pool, cleanup := setupPostgresWithMigration(t)
 	defer cleanup()
 
@@ -50,9 +50,10 @@ func TestPutDynamicDagWorkflowVersion(t *testing.T) {
 	sleepFor := "10s"
 	nodes := func() []CreateStepOpts {
 		return []CreateStepOpts{
-			{ReadableId: "first", TriggerConditions: []CreateStepMatchConditionOpt{}},
+			{ReadableId: "first", Action: "first:first", TriggerConditions: []CreateStepMatchConditionOpt{}},
 			{
 				ReadableId: "second",
+				Action:     "second:second",
 				Parents:    []string{"first"},
 				TriggerConditions: []CreateStepMatchConditionOpt{{
 					MatchConditionKind: "SLEEP",
@@ -65,14 +66,35 @@ func TestPutDynamicDagWorkflowVersion(t *testing.T) {
 		}
 	}
 
-	versionId, err := repo.PutDynamicDagWorkflowVersion(ctx, internalTenantId, "my-dag", nodes())
-	require.NoError(t, err)
+	putDag := func(name string) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
+		return repo.PutWorkflowVersion(ctx, internalTenantId, &CreateWorkflowVersionOpts{
+			Name:         name,
+			Description:  &desc,
+			Tasks:        nodes(),
+			IsDynamicDag: true,
+		})
+	}
 
-	sameVersionId, err := repo.PutDynamicDagWorkflowVersion(ctx, internalTenantId, "my-dag", nodes())
+	dag, err := putDag("my-dag")
 	require.NoError(t, err)
-	assert.Equal(t, versionId, sameVersionId)
+	assert.True(t, dag.WorkflowVersion.IsDynamicDag)
 
-	_, err = repo.PutDynamicDagWorkflowVersion(ctx, internalTenantId, "first", nodes())
+	versionId := dag.WorkflowVersion.ID
+
+	sameDag, err := putDag("my-dag")
+	require.NoError(t, err)
+	assert.Equal(t, versionId, sameDag.WorkflowVersion.ID)
+
+	differentDag, err := repo.PutWorkflowVersion(ctx, internalTenantId, &CreateWorkflowVersionOpts{
+		Name:         "my-dag",
+		Description:  &desc,
+		Tasks:        nodes()[:1],
+		IsDynamicDag: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, versionId, differentDag.WorkflowVersion.ID)
+
+	_, err = putDag("first")
 	require.ErrorContains(t, err, "is not a dynamic dag")
 
 	steps, err := repo.ListStepsByWorkflowVersionId(ctx, internalTenantId, versionId)
@@ -102,7 +124,6 @@ func TestPutDynamicDagWorkflowVersion(t *testing.T) {
 	assert.Equal(t, second.ID, matchConditions[0].StepID)
 	assert.Equal(t, "10s", matchConditions[0].SleepDuration.String)
 
-	// no repository method reads these tables back
 	var labels, batchMaxSize int
 
 	err = pool.QueryRow(ctx, `

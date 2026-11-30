@@ -19,8 +19,7 @@ SELECT DISTINCT ON("workflowId")
     workflow."name" AS "workflowName",
     workflowVersions."idempotencyKeyExpression",
     workflowVersions."idempotencyKeyTtlMs",
-    workflow."isPaused" AS "workflowIsPaused",
-    workflowVersions."isDynamicDag"
+    workflow."isPaused" AS "workflowIsPaused"
 FROM
     "WorkflowVersion" as workflowVersions
 JOIN
@@ -44,7 +43,6 @@ type ListWorkflowsByNamesRow struct {
 	IdempotencyKeyExpression pgtype.Text `json:"idempotencyKeyExpression"`
 	IdempotencyKeyTtlMs      pgtype.Int8 `json:"idempotencyKeyTtlMs"`
 	WorkflowIsPaused         bool        `json:"workflowIsPaused"`
-	IsDynamicDag             bool        `json:"isDynamicDag"`
 }
 
 func (q *Queries) ListWorkflowsByNames(ctx context.Context, db DBTX, arg ListWorkflowsByNamesParams) ([]*ListWorkflowsByNamesRow, error) {
@@ -63,7 +61,6 @@ func (q *Queries) ListWorkflowsByNames(ctx context.Context, db DBTX, arg ListWor
 			&i.IdempotencyKeyExpression,
 			&i.IdempotencyKeyTtlMs,
 			&i.WorkflowIsPaused,
-			&i.IsDynamicDag,
 		); err != nil {
 			return nil, err
 		}

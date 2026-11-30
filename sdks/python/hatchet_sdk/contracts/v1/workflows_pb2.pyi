@@ -332,6 +332,16 @@ class CreateTaskRateLimit(_message.Message):
     duration: RateLimitDuration
     def __init__(self, key: _Optional[str] = ..., units: _Optional[int] = ..., key_expr: _Optional[str] = ..., units_expr: _Optional[str] = ..., limit_values_expr: _Optional[str] = ..., duration: _Optional[_Union[RateLimitDuration, str]] = ...) -> None: ...
 
+class CreateDynamicDagResponse(_message.Message):
+    __slots__ = ("dag", "workflow_id", "workflow_version_id")
+    DAG_FIELD_NUMBER: _ClassVar[int]
+    WORKFLOW_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKFLOW_VERSION_ID_FIELD_NUMBER: _ClassVar[int]
+    dag: CreateWorkflowVersionRequest
+    workflow_id: str
+    workflow_version_id: str
+    def __init__(self, dag: _Optional[_Union[CreateWorkflowVersionRequest, _Mapping]] = ..., workflow_id: _Optional[str] = ..., workflow_version_id: _Optional[str] = ...) -> None: ...
+
 class CreateWorkflowVersionResponse(_message.Message):
     __slots__ = ("id", "workflow_id")
     ID_FIELD_NUMBER: _ClassVar[int]

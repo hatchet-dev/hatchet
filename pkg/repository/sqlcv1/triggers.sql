@@ -47,8 +47,7 @@ SELECT DISTINCT ON("workflowId")
     workflow."name" AS "workflowName",
     workflowVersions."idempotencyKeyExpression",
     workflowVersions."idempotencyKeyTtlMs",
-    workflow."isPaused" AS "workflowIsPaused",
-    workflowVersions."isDynamicDag"
+    workflow."isPaused" AS "workflowIsPaused"
 FROM
     "WorkflowVersion" as workflowVersions
 JOIN

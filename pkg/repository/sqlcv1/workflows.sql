@@ -372,10 +372,36 @@ SELECT
 ON CONFLICT (tenant_id, step_id, slot_type) DO UPDATE
     SET units = EXCLUDED.units, updated_at = CURRENT_TIMESTAMP;
 
+-- name: ListLatestStepsByActionIds :many
+WITH latest_workflow_versions AS (
+    SELECT DISTINCT ON (wv."workflowId")
+        wv."id",
+        wv."isDynamicDag"
+    FROM "WorkflowVersion" wv
+    JOIN "Workflow" w ON w."id" = wv."workflowId"
+    WHERE
+        w."tenantId" = @tenantId::uuid
+        AND w."deletedAt" IS NULL
+        AND wv."deletedAt" IS NULL
+    ORDER BY wv."workflowId", wv."order" DESC
+)
+SELECT
+    s."id",
+    s."actionId",
+    (
+        SELECT COUNT(*)
+        FROM "Job" version_job
+        JOIN "Step" version_step ON version_step."jobId" = version_job."id"
+        WHERE version_job."workflowVersionId" = lwv."id"
+    ) AS "versionStepCount"
+FROM latest_workflow_versions lwv
+JOIN "Job" j ON j."workflowVersionId" = lwv."id"
+JOIN "Step" s ON s."jobId" = j."id"
+WHERE
+    NOT lwv."isDynamicDag"
+    AND s."actionId" = ANY(@actionIds::text[]);
+
 -- name: CopyStepConfig :exec
--- Copies a step and the rows that configure it into a new job, under a new id and readable id.
--- Parents, match conditions, rate limits, concurrency and slot requests are not copied; the
--- Step insert trigger gives the copy the default slot request.
 WITH source_step AS (
     SELECT *
     FROM "Step"

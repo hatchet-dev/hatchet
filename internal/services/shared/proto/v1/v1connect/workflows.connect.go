@@ -36,6 +36,9 @@ const (
 	// AdminServicePutWorkflowProcedure is the fully-qualified name of the AdminService's PutWorkflow
 	// RPC.
 	AdminServicePutWorkflowProcedure = "/v1.AdminService/PutWorkflow"
+	// AdminServiceCreateDynamicDagProcedure is the fully-qualified name of the AdminService's
+	// CreateDynamicDag RPC.
+	AdminServiceCreateDynamicDagProcedure = "/v1.AdminService/CreateDynamicDag"
 	// AdminServiceCancelTasksProcedure is the fully-qualified name of the AdminService's CancelTasks
 	// RPC.
 	AdminServiceCancelTasksProcedure = "/v1.AdminService/CancelTasks"
@@ -56,6 +59,7 @@ const (
 // AdminServiceClient is a client for the v1.AdminService service.
 type AdminServiceClient interface {
 	PutWorkflow(context.Context, *v1.CreateWorkflowVersionRequest) (*v1.CreateWorkflowVersionResponse, error)
+	CreateDynamicDag(context.Context, *v1.CreateWorkflowVersionRequest) (*v1.CreateDynamicDagResponse, error)
 	CancelTasks(context.Context, *v1.CancelTasksRequest) (*v1.CancelTasksResponse, error)
 	ReplayTasks(context.Context, *v1.ReplayTasksRequest) (*v1.ReplayTasksResponse, error)
 	TriggerWorkflowRun(context.Context, *v1.TriggerWorkflowRunRequest) (*v1.TriggerWorkflowRunResponse, error)
@@ -78,6 +82,12 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AdminServicePutWorkflowProcedure,
 			connect.WithSchema(adminServiceMethods.ByName("PutWorkflow")),
+			connect.WithClientOptions(opts...),
+		),
+		createDynamicDag: connect.NewClient[v1.CreateWorkflowVersionRequest, v1.CreateDynamicDagResponse](
+			httpClient,
+			baseURL+AdminServiceCreateDynamicDagProcedure,
+			connect.WithSchema(adminServiceMethods.ByName("CreateDynamicDag")),
 			connect.WithClientOptions(opts...),
 		),
 		cancelTasks: connect.NewClient[v1.CancelTasksRequest, v1.CancelTasksResponse](
@@ -116,6 +126,7 @@ func NewAdminServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 // adminServiceClient implements AdminServiceClient.
 type adminServiceClient struct {
 	putWorkflow        *connect.Client[v1.CreateWorkflowVersionRequest, v1.CreateWorkflowVersionResponse]
+	createDynamicDag   *connect.Client[v1.CreateWorkflowVersionRequest, v1.CreateDynamicDagResponse]
 	cancelTasks        *connect.Client[v1.CancelTasksRequest, v1.CancelTasksResponse]
 	replayTasks        *connect.Client[v1.ReplayTasksRequest, v1.ReplayTasksResponse]
 	triggerWorkflowRun *connect.Client[v1.TriggerWorkflowRunRequest, v1.TriggerWorkflowRunResponse]
@@ -126,6 +137,15 @@ type adminServiceClient struct {
 // PutWorkflow calls v1.AdminService.PutWorkflow.
 func (c *adminServiceClient) PutWorkflow(ctx context.Context, req *v1.CreateWorkflowVersionRequest) (*v1.CreateWorkflowVersionResponse, error) {
 	response, err := c.putWorkflow.CallUnary(ctx, connect.NewRequest(req))
+	if response != nil {
+		return response.Msg, err
+	}
+	return nil, err
+}
+
+// CreateDynamicDag calls v1.AdminService.CreateDynamicDag.
+func (c *adminServiceClient) CreateDynamicDag(ctx context.Context, req *v1.CreateWorkflowVersionRequest) (*v1.CreateDynamicDagResponse, error) {
+	response, err := c.createDynamicDag.CallUnary(ctx, connect.NewRequest(req))
 	if response != nil {
 		return response.Msg, err
 	}
@@ -180,6 +200,7 @@ func (c *adminServiceClient) BranchDurableTask(ctx context.Context, req *v1.Bran
 // AdminServiceHandler is an implementation of the v1.AdminService service.
 type AdminServiceHandler interface {
 	PutWorkflow(context.Context, *v1.CreateWorkflowVersionRequest) (*v1.CreateWorkflowVersionResponse, error)
+	CreateDynamicDag(context.Context, *v1.CreateWorkflowVersionRequest) (*v1.CreateDynamicDagResponse, error)
 	CancelTasks(context.Context, *v1.CancelTasksRequest) (*v1.CancelTasksResponse, error)
 	ReplayTasks(context.Context, *v1.ReplayTasksRequest) (*v1.ReplayTasksResponse, error)
 	TriggerWorkflowRun(context.Context, *v1.TriggerWorkflowRunRequest) (*v1.TriggerWorkflowRunResponse, error)
@@ -198,6 +219,12 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		AdminServicePutWorkflowProcedure,
 		svc.PutWorkflow,
 		connect.WithSchema(adminServiceMethods.ByName("PutWorkflow")),
+		connect.WithHandlerOptions(opts...),
+	)
+	adminServiceCreateDynamicDagHandler := connect.NewUnaryHandlerSimple(
+		AdminServiceCreateDynamicDagProcedure,
+		svc.CreateDynamicDag,
+		connect.WithSchema(adminServiceMethods.ByName("CreateDynamicDag")),
 		connect.WithHandlerOptions(opts...),
 	)
 	adminServiceCancelTasksHandler := connect.NewUnaryHandlerSimple(
@@ -234,6 +261,8 @@ func NewAdminServiceHandler(svc AdminServiceHandler, opts ...connect.HandlerOpti
 		switch r.URL.Path {
 		case AdminServicePutWorkflowProcedure:
 			adminServicePutWorkflowHandler.ServeHTTP(w, r)
+		case AdminServiceCreateDynamicDagProcedure:
+			adminServiceCreateDynamicDagHandler.ServeHTTP(w, r)
 		case AdminServiceCancelTasksProcedure:
 			adminServiceCancelTasksHandler.ServeHTTP(w, r)
 		case AdminServiceReplayTasksProcedure:
@@ -255,6 +284,10 @@ type UnimplementedAdminServiceHandler struct{}
 
 func (UnimplementedAdminServiceHandler) PutWorkflow(context.Context, *v1.CreateWorkflowVersionRequest) (*v1.CreateWorkflowVersionResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.AdminService.PutWorkflow is not implemented"))
+}
+
+func (UnimplementedAdminServiceHandler) CreateDynamicDag(context.Context, *v1.CreateWorkflowVersionRequest) (*v1.CreateDynamicDagResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("v1.AdminService.CreateDynamicDag is not implemented"))
 }
 
 func (UnimplementedAdminServiceHandler) CancelTasks(context.Context, *v1.CancelTasksRequest) (*v1.CancelTasksResponse, error) {
