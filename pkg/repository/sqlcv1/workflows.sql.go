@@ -79,46 +79,6 @@ WITH source_step AS (
     SELECT copied_step."id", l."key", l."strValue", l."intValue", l."required", l."comparator", l."weight"
     FROM "StepDesiredWorkerLabel" l, copied_step
     WHERE l."stepId" = $1::uuid
-), copied_rate_limits AS (
-    INSERT INTO "StepRateLimit" ("units", "stepId", "rateLimitKey", "tenantId", "kind")
-    SELECT rl."units", copied_step."id", rl."rateLimitKey", rl."tenantId", rl."kind"
-    FROM "StepRateLimit" rl, copied_step
-    WHERE rl."stepId" = $1::uuid
-), copied_expressions AS (
-    INSERT INTO "StepExpression" ("key", "stepId", "expression", "kind")
-    SELECT e."key", copied_step."id", e."expression", e."kind"
-    FROM "StepExpression" e, copied_step
-    WHERE e."stepId" = $1::uuid
-), copied_concurrency AS (
-    INSERT INTO v1_step_concurrency (
-        workflow_id,
-        workflow_version_id,
-        step_id,
-        strategy,
-        expression,
-        tenant_id,
-        max_concurrency,
-        tenant_strategy_id,
-        max_runs_expression
-    )
-    SELECT
-        $6::uuid,
-        $7::uuid,
-        copied_step."id",
-        c.strategy,
-        c.expression,
-        c.tenant_id,
-        c.max_concurrency,
-        c.tenant_strategy_id,
-        c.max_runs_expression
-    FROM v1_step_concurrency c, copied_step
-    WHERE c.step_id = $1::uuid AND c.parent_strategy_id IS NULL
-    ORDER BY c.id
-), copied_slot_requests AS (
-    INSERT INTO v1_step_slot_request (tenant_id, step_id, slot_type, units)
-    SELECT sr.tenant_id, copied_step."id", sr.slot_type, sr.units
-    FROM v1_step_slot_request sr, copied_step
-    WHERE sr.step_id = $1::uuid
 )
 INSERT INTO v1_step_batch_config (step_id, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, broadcast_output)
 SELECT copied_step."id", bc.batch_max_size, bc.batch_max_interval, bc.batch_group_key, bc.batch_group_max_runs, bc.broadcast_output
@@ -127,18 +87,16 @@ WHERE bc.step_id = $1::uuid
 `
 
 type CopyStepConfigParams struct {
-	Sourcestepid      uuid.UUID `json:"sourcestepid"`
-	Tenantid          uuid.UUID `json:"tenantid"`
-	Stepid            uuid.UUID `json:"stepid"`
-	Readableid        string    `json:"readableid"`
-	Jobid             uuid.UUID `json:"jobid"`
-	Workflowid        uuid.UUID `json:"workflowid"`
-	Workflowversionid uuid.UUID `json:"workflowversionid"`
+	Sourcestepid uuid.UUID `json:"sourcestepid"`
+	Tenantid     uuid.UUID `json:"tenantid"`
+	Stepid       uuid.UUID `json:"stepid"`
+	Readableid   string    `json:"readableid"`
+	Jobid        uuid.UUID `json:"jobid"`
 }
 
 // Copies a step and the rows that configure it into a new job, under a new id and readable id.
-// Parents and match conditions are not copied, and neither are strategies that belong to the
-// source workflow's own concurrency (parent_strategy_id).
+// Parents, match conditions, rate limits, concurrency and slot requests are not copied; the
+// Step insert trigger gives the copy the default slot request.
 func (q *Queries) CopyStepConfig(ctx context.Context, db DBTX, arg CopyStepConfigParams) error {
 	_, err := db.Exec(ctx, copyStepConfig,
 		arg.Sourcestepid,
@@ -146,8 +104,6 @@ func (q *Queries) CopyStepConfig(ctx context.Context, db DBTX, arg CopyStepConfi
 		arg.Stepid,
 		arg.Readableid,
 		arg.Jobid,
-		arg.Workflowid,
-		arg.Workflowversionid,
 	)
 	return err
 }

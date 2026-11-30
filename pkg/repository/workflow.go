@@ -166,8 +166,9 @@ type CreateStepOpts struct {
 	// (optional) the maximum number of times the task can be reassigned, capped by the server's max internal retry count
 	MaxReassignmentsAllowed *int32 `json:"maxReassignmentsAllowed,omitempty" validate:"omitnil,min=0"`
 
-	// (optional) copy this step's stored configuration instead of writing it from these options;
-	// only ReadableId, Parents and TriggerConditions are taken from these options
+	// (optional) copy this step's stored configuration, except rate limits, concurrency and slot
+	// requests, instead of writing it from these options; only ReadableId, Parents and
+	// TriggerConditions are taken from these options
 	CopyConfigFromStepId *uuid.UUID `json:"copyConfigFromStepId,omitempty"`
 }
 
@@ -1346,13 +1347,11 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 
 		if stepOpts.CopyConfigFromStepId != nil {
 			err = r.queries.CopyStepConfig(ctx, tx, sqlcv1.CopyStepConfigParams{
-				Sourcestepid:      *stepOpts.CopyConfigFromStepId,
-				Tenantid:          tenantId,
-				Stepid:            stepId,
-				Readableid:        stepOpts.ReadableId,
-				Jobid:             jobId,
-				Workflowid:        workflowId,
-				Workflowversionid: workflowVersionId,
+				Sourcestepid: *stepOpts.CopyConfigFromStepId,
+				Tenantid:     tenantId,
+				Stepid:       stepId,
+				Readableid:   stepOpts.ReadableId,
+				Jobid:        jobId,
 			})
 		} else {
 			err = r.createStepConfigTx(ctx, tx, tenantId, workflowId, workflowVersionId, jobId, stepId, stepOpts)

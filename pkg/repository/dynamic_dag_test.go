@@ -23,10 +23,6 @@ func TestPutDynamicDagWorkflowVersion(t *testing.T) {
 	desc := ""
 	retries := 3
 	timeout := "30s"
-	maxRuns := int32(2)
-	strategy := "GROUP_ROUND_ROBIN"
-	keyExpr := "input.key"
-	units := 2
 	labelValue := "gpu"
 	required := true
 
@@ -38,10 +34,7 @@ func TestPutDynamicDagWorkflowVersion(t *testing.T) {
 			Action:              "first:first",
 			Retries:             &retries,
 			Timeout:             &timeout,
-			SlotRequests:        map[string]int32{SlotTypeDefault: 4},
 			DesiredWorkerLabels: map[string]DesiredWorkerLabelOpts{"kind": {Key: "kind", StrValue: &labelValue, Required: &required}},
-			RateLimits:          []CreateWorkflowStepRateLimitOpts{{Key: "rl", KeyExpr: &keyExpr, Units: &units}},
-			Concurrency:         []CreateConcurrencyOpts{{Expression: "input.group", MaxRuns: &maxRuns, LimitStrategy: &strategy}},
 			BatchConfig:         &StepBatchConfig{BatchMaxSize: 10},
 		}},
 	})
@@ -110,21 +103,15 @@ func TestPutDynamicDagWorkflowVersion(t *testing.T) {
 	assert.Equal(t, "10s", matchConditions[0].SleepDuration.String)
 
 	// no repository method reads these tables back
-	var labels, rateLimitExpressions, concurrency, batchMaxSize, slotUnits int
+	var labels, batchMaxSize int
 
 	err = pool.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM "StepDesiredWorkerLabel" WHERE "stepId" = $1 AND "strValue" = 'gpu' AND required),
-			(SELECT count(*) FROM "StepExpression" WHERE "stepId" = $1),
-			(SELECT count(*) FROM v1_step_concurrency WHERE step_id = $1 AND max_concurrency = 2 AND workflow_version_id = $2),
-			(SELECT batch_max_size FROM v1_step_batch_config WHERE step_id = $1),
-			(SELECT units FROM v1_step_slot_request WHERE step_id = $1 AND slot_type = 'default')
-	`, first.ID, versionId).Scan(&labels, &rateLimitExpressions, &concurrency, &batchMaxSize, &slotUnits)
+			(SELECT batch_max_size FROM v1_step_batch_config WHERE step_id = $1)
+	`, first.ID).Scan(&labels, &batchMaxSize)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, labels)
-	assert.Equal(t, 3, rateLimitExpressions)
-	assert.Equal(t, 1, concurrency)
 	assert.Equal(t, 10, batchMaxSize)
-	assert.Equal(t, 4, slotUnits)
 }
