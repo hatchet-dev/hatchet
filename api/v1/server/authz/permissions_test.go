@@ -1,8 +1,10 @@
 package authz
 
 import (
+	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
@@ -55,4 +57,23 @@ func TestListedCapabilitiesAndRolesFollowTheExtension(t *testing.T) {
 	require.Contains(t, roles["MEMBER"], "ManagedWorkerCreate")
 	require.Contains(t, roles["ADMIN"], "ApiTokenCreate")
 	require.NotContains(t, roles["MEMBER"], "ApiTokenCreate")
+}
+
+func TestOperatorOpensTheRunStreamsDurableTasksWaitOn(t *testing.T) {
+	_, tokens, err := LoadPermissions(&server.ServerConfig{})
+	require.NoError(t, err)
+
+	tenantID := uuid.New()
+	operator := pkgauthz.TokenPrincipal{Kind: pkgauthz.TenantAPIToken, TenantID: &tenantID, Capabilities: []string{"operator"}}
+
+	for _, procedure := range []string{
+		"/Dispatcher/SubscribeToWorkflowRuns",
+		"/Dispatcher/SubscribeToWorkflowEvents",
+		"/v1.V1Dispatcher/ListenForDurableEvent",
+		"/v1.V1Streams/Subscribe",
+	} {
+		decision, err := tokens.Decide(context.Background(), pkgauthz.Request{Principal: operator, Action: pkgauthz.GRPC(procedure)})
+		require.NoError(t, err)
+		require.True(t, decision.Allowed, procedure)
+	}
 }
