@@ -29,6 +29,7 @@ import {
   grantedCapabilities,
   toRequestedCapabilities,
 } from '@/lib/api-token-capabilities';
+import { getErrorStatus } from '@/lib/error-utils';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { CheckIcon, ChevronRightIcon, Cross2Icon } from '@radix-ui/react-icons';
@@ -69,11 +70,14 @@ const schema = z.object({
 
 const unscopedSchema = schema.extend({ capabilities: z.array(z.string()) });
 
+// A scoped form always sends its capabilities, even if they come out empty: the server rejects an
+// empty list, whereas omitting it would create a token with every capability.
 function toRequest(
   d: z.infer<typeof schema>,
   catalog: CapabilityCatalog,
+  scoped: boolean,
 ): CreateAPITokenRequest {
-  if (catalog.selectable.length === 0) {
+  if (!scoped) {
     return { name: d.name, expiresIn: d.expiresIn };
   }
 
@@ -123,33 +127,60 @@ export function CreateTokenDialog({ token, ...props }: CreateTokenDialogProps) {
     );
   }
 
-  // A shard older than the capabilities endpoint cannot scope tokens, so it gets the unscoped form,
-  // whose tokens default to "all".
-  if (capabilitiesQuery.isError) {
-    return <CreateTokenForm catalog={buildCatalog([])} {...props} />;
+  // React Query keeps the last catalog when a refresh fails, so an open form never loses it.
+  if (catalog) {
+    return <CreateTokenForm catalog={catalog} scoped {...props} />;
   }
 
-  if (!catalog) {
+  // Only a shard older than the capabilities endpoint gets the unscoped form, whose tokens hold "all";
+  // any other failure must not quietly create an unrestricted token.
+  if (getErrorStatus(capabilitiesQuery.error) === 404) {
+    return (
+      <CreateTokenForm catalog={buildCatalog([])} scoped={false} {...props} />
+    );
+  }
+
+  if (capabilitiesQuery.isError) {
     return (
       <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
         <DialogHeader>
           <DialogTitle>Create a new API token</DialogTitle>
         </DialogHeader>
-        <Spinner />
+        <p className="text-sm text-muted-foreground">
+          Could not load the capabilities a token can hold.
+        </p>
+        <Button
+          variant="outline"
+          className="w-fit"
+          onClick={() => capabilitiesQuery.refetch()}
+          disabled={capabilitiesQuery.isFetching}
+        >
+          Try again
+        </Button>
       </DialogContent>
     );
   }
 
-  return <CreateTokenForm catalog={catalog} {...props} />;
+  return (
+    <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
+      <DialogHeader>
+        <DialogTitle>Create a new API token</DialogTitle>
+      </DialogHeader>
+      <Spinner />
+    </DialogContent>
+  );
 }
 
 // The form mounts once the catalog is loaded, so its defaults can select every capability.
 function CreateTokenForm({
   className,
   catalog,
+  scoped,
   ...props
-}: Omit<CreateTokenDialogProps, 'token'> & { catalog: CapabilityCatalog }) {
-  const scoped = catalog.selectable.length > 0;
+}: Omit<CreateTokenDialogProps, 'token'> & {
+  catalog: CapabilityCatalog;
+  scoped: boolean;
+}) {
   const {
     register,
     handleSubmit,
@@ -170,7 +201,7 @@ function CreateTokenForm({
         isLoading={props.isLoading}
         fieldErrors={props.fieldErrors}
         onBack={() => setReview(undefined)}
-        onAccept={() => props.onSubmit(toRequest(review, catalog))}
+        onAccept={() => props.onSubmit(toRequest(review, catalog, scoped))}
       />
     );
   }
@@ -187,7 +218,9 @@ function CreateTokenForm({
       <div className={cn('grid gap-6', className)}>
         <form
           onSubmit={handleSubmit((d) =>
-            scoped ? setReview(d) : props.onSubmit(toRequest(d, catalog)),
+            scoped
+              ? setReview(d)
+              : props.onSubmit(toRequest(d, catalog, scoped)),
           )}
         >
           <div className="grid gap-4">
