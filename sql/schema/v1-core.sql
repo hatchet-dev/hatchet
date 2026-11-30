@@ -3511,6 +3511,7 @@ CREATE TABLE v1_sandbox (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_used_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
+    egress JSONB,
     CONSTRAINT v1_sandbox_pkey PRIMARY KEY (tenant_id, id)
 );
 
