@@ -337,8 +337,14 @@ export function TriggerWorkflowForm({
     // Form mode submits only a value the form has validated, so nothing goes
     // out while the form is still loading. The form shows its own errors.
     const isFormShown = hasJsonSchema && inputMode === 'form';
-    if (isFormShown && !formRef.current?.validate()) {
-      return;
+    if (isFormShown) {
+      if (!formRef.current) {
+        setErrors(['The form is still loading. Try again in a moment.']);
+        return;
+      }
+      if (!formRef.current.validate()) {
+        return;
+      }
     }
 
     let inputObj: object;
