@@ -322,3 +322,20 @@ export const Draft07EditorInputStillValidated: Story = {
     );
   },
 };
+
+export const DoubleClickSubmitsOnce: Story = {
+  args: { defaultInput: '{"name": "valid"}' },
+  play: async () => {
+    const submit = await screen.findByRole(
+      'button',
+      { name: 'Submit' },
+      { timeout: 10_000 },
+    );
+    await waitFor(() => expect(submit).toBeEnabled(), { timeout: 10_000 });
+    await userEvent.dblClick(submit);
+    await expectDispatchedNow({ name: 'valid' });
+    // give a second request time to land, as in expectBlocked
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await expect(dispatched).toHaveBeenCalledTimes(1);
+  },
+};

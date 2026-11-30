@@ -83,6 +83,9 @@ export function TriggerWorkflowForm({
   // the form only reads its value on mount, so snapshot the input on switch
   const [formInitialValue, setFormInitialValue] = useState<unknown>({});
   const formRef = useRef<JsonSchemaFormHandle>(null);
+  // Submit awaits the schema validator before dispatching; it stays disabled
+  // meanwhile so a second click cannot trigger twice.
+  const [isCheckingInput, setIsCheckingInput] = useState(false);
 
   const [timingOption, setTimingOption] =
     useState<TimingOption>(defaultTimingOption);
@@ -352,9 +355,15 @@ export function TriggerWorkflowForm({
     }
 
     if (inputMode === 'editor' && jsonSchema) {
-      const { default: schemaError } =
-        await import('@/components/v1/molecules/json-schema-form/schema-error');
-      const error = schemaError(jsonSchema, inputObj);
+      setIsCheckingInput(true);
+      let error: string | undefined;
+      try {
+        const { default: schemaError } =
+          await import('@/components/v1/molecules/json-schema-form/schema-error');
+        error = schemaError(jsonSchema, inputObj);
+      } finally {
+        setIsCheckingInput(false);
+      }
       if (error) {
         setErrors([
           `Input does not match the workflow's input schema: ${error}`,
@@ -611,6 +620,7 @@ export function TriggerWorkflowForm({
               triggerNowMutation.isPending ||
               triggerScheduleMutation.isPending ||
               triggerCronMutation.isPending ||
+              isCheckingInput ||
               !selectedWorkflow ||
               isLoadingWorkflow
             }
