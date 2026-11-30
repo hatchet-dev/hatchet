@@ -86,6 +86,9 @@ export function TriggerWorkflowForm({
   // Submit awaits the schema validator before dispatching; it stays disabled
   // meanwhile so a second click cannot trigger twice.
   const [isCheckingInput, setIsCheckingInput] = useState(false);
+  // Closing the dialog bumps this, so a submit still awaiting the validator
+  // knows it was abandoned and does not trigger.
+  const submitAttemptRef = useRef(0);
 
   const [timingOption, setTimingOption] =
     useState<TimingOption>(defaultTimingOption);
@@ -128,6 +131,7 @@ export function TriggerWorkflowForm({
   }, [debouncedSetSearch]);
 
   const handleClose = useCallback(() => {
+    submitAttemptRef.current += 1;
     onClose();
     setInput(defaultInput);
     setAddlMeta(defaultAddlMeta);
@@ -329,6 +333,7 @@ export function TriggerWorkflowForm({
   });
 
   const handleSubmit = async () => {
+    const attempt = submitAttemptRef.current;
     // errors describe the previous attempt; this one reports its own
     setErrors([]);
 
@@ -382,6 +387,9 @@ export function TriggerWorkflowForm({
         return;
       } finally {
         setIsCheckingInput(false);
+      }
+      if (attempt !== submitAttemptRef.current) {
+        return;
       }
       if (error) {
         setErrors([
