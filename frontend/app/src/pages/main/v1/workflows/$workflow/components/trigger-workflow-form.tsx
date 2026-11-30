@@ -334,8 +334,10 @@ export function TriggerWorkflowForm({
       return;
     }
 
-    // the form shows its own field errors, so nothing else to report here
-    if (formRef.current && !formRef.current.validate()) {
+    // Form mode submits only a value the form has validated, so nothing goes
+    // out while the form is still loading. The form shows its own errors.
+    const isFormShown = hasJsonSchema && inputMode === 'form';
+    if (isFormShown && !formRef.current?.validate()) {
       return;
     }
 
@@ -354,7 +356,9 @@ export function TriggerWorkflowForm({
       return;
     }
 
-    if (inputMode === 'editor' && jsonSchema) {
+    // The raw schema, not the form's rendering-oriented rewrite of it: it is
+    // the contract the workflow declared.
+    if (!isFormShown && jsonSchema) {
       setIsCheckingInput(true);
       let error: string | undefined;
       try {
