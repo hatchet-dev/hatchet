@@ -325,7 +325,7 @@ export function TriggerWorkflowForm({
     onError: handleApiError,
   });
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!selectedWorkflow) {
       setErrors(['No workflow selected.']);
       return;
@@ -349,6 +349,18 @@ export function TriggerWorkflowForm({
     } catch {
       setErrors(['Additional metadata must be valid JSON.']);
       return;
+    }
+
+    if (inputMode === 'editor' && jsonSchema) {
+      const { default: schemaError } =
+        await import('@/components/v1/molecules/json-schema-form/schema-error');
+      const error = schemaError(jsonSchema, inputObj);
+      if (error) {
+        setErrors([
+          `Input does not match the workflow's input schema: ${error}`,
+        ]);
+        return;
+      }
     }
 
     if (timingOption === 'now') {

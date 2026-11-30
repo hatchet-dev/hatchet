@@ -158,7 +158,7 @@ async function submitEmptyForm() {
   await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
 }
 
-async function expectBlocked(error: string) {
+async function expectBlocked(error: string | RegExp) {
   // settles on whichever comes first: the error or a dispatch
   await waitFor(() => {
     if (dispatched.mock.calls.length === 0) {
@@ -216,5 +216,28 @@ export const InvalidJsonMetadataBlocksSubmit: Story = {
   play: async () => {
     await submitWhenReady();
     await expectBlocked('Additional metadata must be valid JSON.');
+  },
+};
+
+export const SchemaFailingEditorInputBlocksSubmit: Story = {
+  args: { defaultInput: '{}' },
+  play: async () => {
+    await submitWhenReady();
+    await expectBlocked(
+      "Input does not match the workflow's input schema: must have required property 'name'",
+    );
+  },
+};
+
+export const SchemaValidEditorInputSubmits: Story = {
+  args: { defaultInput: '{"name": "valid"}' },
+  play: async () => {
+    await submitWhenReady();
+    await waitFor(() =>
+      expect(dispatched).toHaveBeenCalledWith(
+        'now',
+        expect.objectContaining({ input: { name: 'valid' } }),
+      ),
+    );
   },
 };
