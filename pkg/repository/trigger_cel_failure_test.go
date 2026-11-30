@@ -150,6 +150,65 @@ func TestTriggerExpressionErrorsCreateFailedRuns(t *testing.T) {
 		}
 	})
 
+	t.Run("filter error on a dag without an orchestrator step", func(t *testing.T) {
+		const key = "filter-error:legacy-dag"
+		scope := "legacy-dag"
+
+		opts := minimalWorkflowOpts("filter-error-legacy-dag", "v1", nil)
+		opts.EventTriggers = []string{key}
+		opts.Tasks = append(opts.Tasks, CreateStepOpts{
+			ReadableId: "step2",
+			Action:     "integration:step2",
+			Parents:    []string{"step1"},
+		})
+		opts.OnFailure = &CreateStepOpts{
+			ReadableId: "on-failure",
+			Action:     "integration:on-failure",
+		}
+		workflowId := register(t, opts)
+		addFailingFilter(t, workflowId, scope)
+
+		// versions registered before the DAG operator have no orchestrator step
+		_, err := pool.Exec(ctx, `
+			DELETE FROM "Step" s
+			USING "Job" j, "WorkflowVersion" wv
+			WHERE s."jobId" = j."id" AND j."workflowVersionId" = wv."id"
+				AND wv."workflowId" = $1 AND s."isDagOrchestrator"
+		`, workflowId)
+		require.NoError(t, err)
+
+		var onFailureStepId uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `
+			SELECT s."id"
+			FROM "Step" s
+			JOIN "Job" j ON j."id" = s."jobId"
+			JOIN "WorkflowVersion" wv ON wv."id" = j."workflowVersionId"
+			WHERE wv."workflowId" = $1 AND j."kind" = 'ON_FAILURE'
+		`, workflowId).Scan(&onFailureStepId))
+
+		pushEvent(t, key, &scope, `{}`)
+
+		states := createdTaskStates(t, ctx, pool, workflowId)
+		require.NotEmpty(t, states)
+
+		for _, s := range states {
+			assert.False(t, s.isDagOrchestrator)
+			assert.Equal(t, sqlcv1.V1TaskInitialStateFAILED, s.initialState, "no task of a run whose filter errored may be queued")
+		}
+
+		var onFailureMatches int
+		require.NoError(t, pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM v1_match WHERE tenant_id = $1 AND trigger_step_id = $2
+		`, internalTenantId, onFailureStepId).Scan(&onFailureMatches))
+		assert.Equal(t, 0, onFailureMatches, "the on-failure step must not wait on the failed root tasks")
+
+		var onFailureTasks int
+		require.NoError(t, pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM v1_task WHERE tenant_id = $1 AND step_id = $2 AND initial_state = 'FAILED'
+		`, internalTenantId, onFailureStepId).Scan(&onFailureTasks))
+		assert.Equal(t, 1, onFailureTasks, "the on-failure task is created already failed")
+	})
+
 	t.Run("idempotency key error claims no key", func(t *testing.T) {
 		const key = "idempotency-error"
 

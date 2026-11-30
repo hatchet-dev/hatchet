@@ -1261,9 +1261,10 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 			// This only applies when triggering the whole DAG at once (no targetActionId): an
 			// operator-targeted trigger for a single step (including the on-failure step) has
 			// already had its wait/skip conditions resolved by the caller and must go through the
-			// direct-create branch below instead.
+			// direct-create branch below instead. A run that starts failed also skips these matches:
+			// the root steps' FAILED events would otherwise queue the on-failure step and run user code.
 			switch {
-			case step.JobKind == sqlcv1.JobKindONFAILURE && tuple.targetActionId == nil:
+			case step.JobKind == sqlcv1.JobKindONFAILURE && tuple.targetActionId == nil && tuple.failureReason == nil:
 				conditions := make([]GroupMatchCondition, 0)
 				groupId := uuid.New()
 
