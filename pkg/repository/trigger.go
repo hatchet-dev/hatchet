@@ -288,10 +288,10 @@ func (r *sharedRepository) makeTriggerDecisions(ctx context.Context, filters []*
 			shouldTrigger, err := r.processWorkflowExpression(ctx, filter.Expression, opt, filter.Payload)
 
 			if err != nil {
-				r.l.Error().
+				r.l.Debug().
 					Err(err).
-					Str("expression", filter.Expression).
-					Msg("Failed to evaluate workflow expression")
+					Str("filter_id", filterId.String()).
+					Msg("failed to evaluate filter expression")
 
 				// If we fail to parse the expression, we should not run the workflow.
 				// See: https://github.com/hatchet-dev/hatchet/pull/1676#discussion_r2073790939
@@ -305,6 +305,8 @@ func (r *sharedRepository) makeTriggerDecisions(ctx context.Context, filters []*
 					Source:       sqlcv1.V1CelEvaluationFailureSourceFILTER,
 					ErrorMessage: err.Error(),
 				})
+
+				continue
 			}
 
 			decisions = append(decisions, TriggerDecision{
@@ -2585,7 +2587,7 @@ func (r *sharedRepository) processWorkflowExpression(ctx context.Context, expres
 		}
 	}
 
-	match, err := r.celParser.EvaluateEventExpression(
+	return r.celParser.EvaluateEventExpression(
 		expression,
 		cel.NewInput(
 			cel.WithInput(inputData),
@@ -2595,17 +2597,6 @@ func (r *sharedRepository) processWorkflowExpression(ctx context.Context, expres
 			cel.WithEventKey(opt.Key),
 		),
 	)
-
-	if err != nil {
-		r.l.Warn().
-			Err(err).
-			Str("expression", expression).
-			Msg("Failed to evaluate event expression")
-
-		return false, err
-	}
-
-	return match, nil
 }
 
 func (r *sharedRepository) listWorkflowsByNames(ctx context.Context, tx sqlcv1.DBTX, tenantId uuid.UUID, names []string) ([]*sqlcv1.ListWorkflowsByNamesRow, error) {

@@ -30,13 +30,17 @@ func newFilterRepository(shared *sharedRepository) FilterRepository {
 type CreateFilterOpts struct {
 	Workflowid    uuid.UUID `json:"workflowid" validate:"required"`
 	Scope         string    `json:"scope" validate:"required"`
-	Expression    string    `json:"expression" validate:"required"`
+	Expression    string    `json:"expression" validate:"required,celeventexpr"`
 	Payload       []byte    `json:"payload"`
 	IsDeclarative bool      `json:"is_declarative"`
 }
 
 func (r *filterRepository) CreateFilter(ctx context.Context, tenantId uuid.UUID, opts CreateFilterOpts) (*sqlcv1.V1Filter, error) {
 	db := r.pool.ForTenant(tenantId)
+
+	if err := r.v.Validate(opts); err != nil {
+		return nil, err
+	}
 
 	return r.queries.CreateFilter(ctx, db, sqlcv1.CreateFilterParams{
 		Tenantid:   tenantId,
@@ -56,7 +60,7 @@ type ListFiltersOpts struct {
 
 type UpdateFilterOpts struct {
 	Scope      *string `json:"scope"`
-	Expression *string `json:"expression"`
+	Expression *string `json:"expression" validate:"omitnil,celeventexpr"`
 	Payload    []byte  `json:"payload"`
 }
 
