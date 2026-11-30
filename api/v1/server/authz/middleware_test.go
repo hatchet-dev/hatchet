@@ -149,6 +149,8 @@ func TestTenantAPITokens(t *testing.T) {
 		{"tenant:read does not reach extension operations", token(false, "tenant:read"), tenantID, "ManagedWorkerList", false},
 		{"worker triggers runs it inherits", token(false, "worker"), tenantID, "V1WorkflowRunCreate", true},
 		{"worker cannot cancel", token(false, "worker"), tenantID, "V1TaskCancel", false},
+		{"worker pauses its worker on shutdown", token(false, "worker"), tenantID, "WorkerUpdate", true},
+		{"worker cannot delete rate limits", token(false, "worker"), tenantID, "RateLimitDelete", false},
 		{"any held capability is enough", token(false, "events:push", "worker"), tenantID, "V1WorkflowRunCreate", true},
 	}
 

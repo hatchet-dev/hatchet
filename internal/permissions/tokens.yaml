@@ -34,9 +34,17 @@ capabilities:
   # everything a worker process does, including spawning children and registering its workflows
   worker:
     group: "Processes"
-    description: "Run a worker: register workflows, receive tasks, trigger child runs, and publish streams"
+    description: "Run a worker: register workflows, receive tasks, trigger child runs, use rate limits, and publish streams"
     inherits: [workflows:write, runs:trigger, runs:read, streams:publish, traces:export]
+    rest:
+      # the SDKs pause their own worker on graceful shutdown so it stops receiving tasks while it drains,
+      # and expose isPaused/pause/unpause on the worker
+      - WorkerGet
+      - WorkerUpdate
     grpc:
+      # the SDKs upsert static rate limits before starting the worker, and tasks can pause a rate limit
+      - /WorkflowService/PutRateLimit
+      - /WorkflowService/PauseRateLimit
       - /Dispatcher/GetVersion
       - /Dispatcher/Register
       - /Dispatcher/Listen

@@ -98,7 +98,7 @@ func (a *AuthZ) authorizeSecured(c echo.Context, r *middleware.RouteInfo) error 
 		a.l.Debug().Ctx(ctx).Msgf("denied %s: %s", r.OperationID, d.Reason)
 
 		// Each denial reason determines the response status and message.
-		return httpErrorFor(req.Principal, d.Reason)
+		return httpErrorFor(req.Principal, d.Reason, r.OperationID)
 	}
 
 	// Handlers and CanViewPayloads still read the tenant member from the echo context, so set it here.
@@ -146,7 +146,7 @@ func tenantFromEcho(c echo.Context) *uuid.UUID {
 	return nil
 }
 
-func httpErrorFor(p pkgauthz.Principal, reason pkgauthz.DenyReason) error {
+func httpErrorFor(p pkgauthz.Principal, reason pkgauthz.DenyReason, operationID string) error {
 	switch reason {
 	case pkgauthz.EmailUnverified:
 		return echo.NewHTTPError(http.StatusUnauthorized, "Please verify your email before continuing")
@@ -157,7 +157,8 @@ func httpErrorFor(p pkgauthz.Principal, reason pkgauthz.DenyReason) error {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Not authorized to perform this operation")
 		}
 	case pkgauthz.MissingCapability:
-		return echo.NewHTTPError(http.StatusUnauthorized, "Not authorized to perform this operation")
+		// matches the gRPC denial, so a client can tell a valid token that lacks a capability from a bad token
+		return echo.NewHTTPError(http.StatusUnauthorized, "token does not have a capability that allows "+operationID)
 	case pkgauthz.NotMember:
 	}
 
