@@ -92,6 +92,9 @@ type CreateTaskOpts struct {
 	// (required) the initial state for the task
 	InitialState sqlcv1.V1TaskInitialState
 
+	// (optional) why the task starts in its initial state; becomes the error message of a task that starts FAILED
+	InitialStateReason *string
+
 	// (optional) the parent task external id
 	ParentTaskExternalId *uuid.UUID
 
@@ -2883,6 +2886,10 @@ func (r *sharedRepository) insertTasks(
 		initialStates[i] = string(task.InitialState)
 		if initialStates[i] == "" {
 			initialStates[i] = string(sqlcv1.V1TaskInitialStateQUEUED)
+		}
+
+		if task.InitialStateReason != nil {
+			initialStateReasons[i] = sqlchelpers.TextFromStr(*task.InitialStateReason)
 		}
 
 		if len(task.AdditionalMetadata) > 0 {

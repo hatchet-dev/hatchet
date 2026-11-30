@@ -235,6 +235,7 @@ type TriggerDecision struct {
 	ShouldTrigger bool
 	FilterPayload []byte
 	FilterId      *uuid.UUID
+	FailureReason *string
 }
 
 func (r *sharedRepository) makeTriggerDecisions(ctx context.Context, filters []*sqlcv1.V1Filter, hasAnyFilters bool, opt EventTriggerOpts) ([]TriggerDecision, []CELEvaluationFailure) {
@@ -288,17 +289,15 @@ func (r *sharedRepository) makeTriggerDecisions(ctx context.Context, filters []*
 			shouldTrigger, err := r.processWorkflowExpression(ctx, filter.Expression, opt, filter.Payload)
 
 			if err != nil {
-				r.l.Debug().
-					Err(err).
-					Str("filter_id", filterId.String()).
-					Msg("failed to evaluate filter expression")
+				// a filter that cannot be evaluated creates the run already failed, so the error is
+				// visible on the run
+				reason := fmt.Sprintf("failed to evaluate filter %s: %s", filterId, err)
 
-				// If we fail to parse the expression, we should not run the workflow.
-				// See: https://github.com/hatchet-dev/hatchet/pull/1676#discussion_r2073790939
 				decisions = append(decisions, TriggerDecision{
-					ShouldTrigger: false,
+					ShouldTrigger: true,
 					FilterPayload: filter.Payload,
 					FilterId:      &filterId,
+					FailureReason: &reason,
 				})
 
 				celEvaluationFailures = append(celEvaluationFailures, CELEvaluationFailure{
@@ -767,6 +766,10 @@ type triggerTuple struct {
 	payloadReferenceId        *uuid.UUID
 
 	orchestratorPayloadReferenceId *uuid.UUID
+
+	// failureReason creates the run already failed with this error, for trigger-time
+	// expression errors that depend on the run's input
+	failureReason *string
 }
 
 // runInputPayloadReferenceId is the row holding the input every task in this run shares: the orchestrator's row
@@ -864,17 +867,21 @@ func (r *sharedRepository) triggerWorkflowsPreflight(
 	var celEvaluationFailures []CELEvaluationFailure
 
 	for _, tuple := range triggerCandidateTuples {
-		if tuple.idempotency == nil {
+		// a run that starts failed never claims an idempotency key, so it cannot block a retry
+		if tuple.idempotency == nil || tuple.failureReason != nil {
 			tuples = append(tuples, tuple)
 		} else {
 			externalIdToTuple[tuple.externalId] = tuple
 			key, err := r.evalIdempotencyKey(tuple)
 			if err != nil {
-				r.l.Error().Ctx(ctx).Err(err).Msg("failed to evaluate idempotency key, skipping tuple")
 				celEvaluationFailures = append(celEvaluationFailures, CELEvaluationFailure{
 					Source:       sqlcv1.V1CelEvaluationFailureSourceIDEMPOTENCYKEY,
 					ErrorMessage: err.Error(),
 				})
+
+				reason := err.Error()
+				tuple.failureReason = &reason
+				tuples = append(tuples, tuple)
 				continue
 			}
 
@@ -1209,6 +1216,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				Input:                     orchestratorInput,
 				AdditionalMetadata:        tuple.additionalMetadata,
 				InitialState:              sqlcv1.V1TaskInitialStateQUEUED,
+				InitialStateReason:        tuple.failureReason,
 				DesiredWorkerId:           tuple.desiredWorkerId,
 				ParentTaskExternalId:      tuple.parentExternalId,
 				ParentTaskId:              tuple.parentTaskId,
@@ -1218,6 +1226,10 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				Priority:                  tuple.priority,
 				TriggeringEventExternalId: tuple.triggeringEventExternalId,
 				TriggeringEventKey:        tuple.triggeringEventKey,
+			}
+
+			if tuple.failureReason != nil {
+				orchestratorTaskOpts.InitialState = sqlcv1.V1TaskInitialStateFAILED
 			}
 
 			if idempotencyKey, ok := externalIdToIdempotencyKey[tuple.externalId]; ok {
@@ -1249,9 +1261,10 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 			// This only applies when triggering the whole DAG at once (no targetActionId): an
 			// operator-targeted trigger for a single step (including the on-failure step) has
 			// already had its wait/skip conditions resolved by the caller and must go through the
-			// direct-create branch below instead.
+			// direct-create branch below instead. A run that starts failed also skips these matches:
+			// the root steps' FAILED events would otherwise queue the on-failure step and run user code.
 			switch {
-			case step.JobKind == sqlcv1.JobKindONFAILURE && tuple.targetActionId == nil:
+			case step.JobKind == sqlcv1.JobKindONFAILURE && tuple.targetActionId == nil && tuple.failureReason == nil:
 				conditions := make([]GroupMatchCondition, 0)
 				groupId := uuid.New()
 
@@ -1344,7 +1357,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				// conditions before calling TriggerDAGStep, so we must create the task directly
 				// without re-applying the step's match conditions.
 				var additionalMatches []*sqlcv1.V1StepMatchCondition
-				if tuple.targetActionId == nil {
+				if tuple.targetActionId == nil && tuple.failureReason == nil {
 					additionalMatches = stepsToAdditionalMatches[stepId]
 				}
 
@@ -1466,9 +1479,12 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 					}
 
 					initialState := sqlcv1.V1TaskInitialStateQUEUED
-					if tuple.isSkipped {
+					switch {
+					case tuple.failureReason != nil:
+						initialState = sqlcv1.V1TaskInitialStateFAILED
+					case tuple.isSkipped:
 						initialState = sqlcv1.V1TaskInitialStateSKIPPED
-					} else if tuple.isCancelled {
+					case tuple.isCancelled:
 						initialState = sqlcv1.V1TaskInitialStateCANCELLED
 					}
 
@@ -1487,6 +1503,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 						PayloadReferenceId:        r.sharedRunInputPayloadReferenceId(tuple.runInputPayloadReferenceId()),
 						AdditionalMetadata:        tuple.additionalMetadata,
 						InitialState:              initialState,
+						InitialStateReason:        tuple.failureReason,
 						DesiredWorkerId:           tuple.desiredWorkerId,
 						ParentTaskExternalId:      tuple.parentExternalId,
 						ParentTaskId:              tuple.parentTaskId,
@@ -2994,6 +3011,7 @@ func (r *sharedRepository) prepareTriggerFromEvents(ctx context.Context, tx sqlc
 					additionalMetadata:        additionalMetadata,
 					priority:                  opt.Priority,
 					filterPayload:             decision.FilterPayload,
+					failureReason:             decision.FailureReason,
 					triggeringEventExternalId: &opt.ExternalId,
 					triggeringEventKey:        &opt.Key,
 					idempotency:               idempotency,
