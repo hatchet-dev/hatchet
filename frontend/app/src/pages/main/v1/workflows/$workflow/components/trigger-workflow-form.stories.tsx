@@ -339,3 +339,24 @@ export const DoubleClickSubmitsOnce: Story = {
     await expect(dispatched).toHaveBeenCalledTimes(1);
   },
 };
+
+// A schema the validator cannot compile says nothing about the input, so it
+// must not stop the workflow from being triggered.
+export const UncompilableSchemaEditorInputSubmits: Story = {
+  args: { defaultInput: '{"name": "valid"}' },
+  parameters: {
+    msw: {
+      handlers: triggerHandlers({
+        ...inputJsonSchema,
+        properties: {
+          ...inputJsonSchema.properties,
+          address: { $ref: '#/$defs/Missing' },
+        },
+      }),
+    },
+  },
+  play: async () => {
+    await submitWhenReady();
+    await expectDispatchedNow({ name: 'valid' });
+  },
+};
