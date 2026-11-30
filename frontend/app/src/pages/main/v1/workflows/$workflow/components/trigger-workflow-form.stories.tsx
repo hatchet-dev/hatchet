@@ -44,7 +44,17 @@ const inputJsonSchema = {
 // can assert on whether Submit reached the API.
 const dispatched = fn();
 
-function triggerHandlers() {
+// What the TypeScript SDK registers: zod 4's `z.toJSONSchema()` output, which
+// declares the draft 2020-12 dialect.
+const zodInputJsonSchema = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  type: 'object',
+  properties: { name: { type: 'string' } },
+  required: ['name'],
+  additionalProperties: false,
+};
+
+function triggerHandlers(schema: object = inputJsonSchema) {
   return [
     ...sessionHandlers(),
     http.get('*/api/v1/workflows/:workflow/versions', () =>
@@ -58,7 +68,7 @@ function triggerHandlers() {
           name: 'greet',
           tenantId: STORY_TENANT_ID,
         },
-        inputJsonSchema,
+        inputJsonSchema: schema,
       }),
     ),
     http.post(
@@ -238,6 +248,90 @@ export const SchemaValidEditorInputSubmits: Story = {
         'now',
         expect.objectContaining({ input: { name: 'valid' } }),
       ),
+    );
+  },
+};
+
+const zodSchemaParameters = {
+  msw: { handlers: triggerHandlers(zodInputJsonSchema) },
+};
+
+export const Draft2020EditorInputSubmits: Story = {
+  args: { defaultInput: '{"name": "valid"}' },
+  parameters: zodSchemaParameters,
+  play: async () => {
+    await submitWhenReady();
+    await waitFor(() =>
+      expect(dispatched).toHaveBeenCalledWith(
+        'now',
+        expect.objectContaining({ input: { name: 'valid' } }),
+      ),
+    );
+  },
+};
+
+export const Draft2020EditorInputStillValidated: Story = {
+  args: { defaultInput: '{}' },
+  parameters: zodSchemaParameters,
+  play: async () => {
+    await submitWhenReady();
+    await expectBlocked(
+      "Input does not match the workflow's input schema: must have required property 'name'",
+    );
+  },
+};
+
+export const Draft2020FormInputSubmits: Story = {
+  parameters: zodSchemaParameters,
+  play: async () => {
+    await userEvent.click(
+      await screen.findByRole('tab', { name: 'Form' }, { timeout: 10_000 }),
+    );
+    await userEvent.type(
+      await screen.findByRole('textbox', { name: /name/i }),
+      'valid',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() =>
+      expect(dispatched).toHaveBeenCalledWith(
+        'now',
+        expect.objectContaining({ input: { name: 'valid' } }),
+      ),
+    );
+  },
+};
+
+// zod-to-json-schema and other draft-07 tooling declare that dialect instead.
+const draft07Parameters = {
+  msw: {
+    handlers: triggerHandlers({
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      ...inputJsonSchema,
+    }),
+  },
+};
+
+export const Draft07EditorInputSubmits: Story = {
+  args: { defaultInput: '{"name": "valid"}' },
+  parameters: draft07Parameters,
+  play: async () => {
+    await submitWhenReady();
+    await waitFor(() =>
+      expect(dispatched).toHaveBeenCalledWith(
+        'now',
+        expect.objectContaining({ input: { name: 'valid' } }),
+      ),
+    );
+  },
+};
+
+export const Draft07EditorInputStillValidated: Story = {
+  args: { defaultInput: '{}' },
+  parameters: draft07Parameters,
+  play: async () => {
+    await submitWhenReady();
+    await expectBlocked(
+      "Input does not match the workflow's input schema: must have required property 'name'",
     );
   },
 };

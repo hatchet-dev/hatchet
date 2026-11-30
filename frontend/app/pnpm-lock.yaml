@@ -137,6 +137,9 @@ importers:
       '@types/ms':
         specifier: ^2.1.0
         version: 2.1.0
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
       axios:
         specifier: ^1.20.0
         version: 1.20.0

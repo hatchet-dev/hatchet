@@ -1,8 +1,8 @@
 import { prepareSchema } from './prepare-schema';
 import { templates, widgets } from './templates';
+import validator from './validator';
 import Form from '@rjsf/core';
 import { ErrorTransformer, getDefaultFormState } from '@rjsf/utils';
-import validator from '@rjsf/validator-ajv8';
 import {
   forwardRef,
   useEffect,
