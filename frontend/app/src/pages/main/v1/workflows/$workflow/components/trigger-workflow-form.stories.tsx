@@ -360,3 +360,29 @@ export const UncompilableSchemaEditorInputSubmits: Story = {
     await expectDispatchedNow({ name: 'valid' });
   },
 };
+
+// Older TypeScript SDKs registered zod-to-json-schema output: draft-07, where
+// an `items` array describes a tuple.
+export const Draft07TupleInputValidated: Story = {
+  args: { defaultInput: '{"pair": [1, "a"]}' },
+  parameters: {
+    msw: {
+      handlers: triggerHandlers({
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        properties: {
+          pair: {
+            type: 'array',
+            items: [{ type: 'string' }, { type: 'number' }],
+          },
+        },
+      }),
+    },
+  },
+  play: async () => {
+    await submitWhenReady();
+    await expectBlocked(
+      "Input does not match the workflow's input schema: .pair.0 must be string",
+    );
+  },
+};

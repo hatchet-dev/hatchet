@@ -1,4 +1,4 @@
-import validator from './validator';
+import { validatorFor } from './validator';
 import type { RJSFSchema } from '@rjsf/utils';
 
 // Returns the first way `value` fails `schema`, or undefined when it passes.
@@ -8,6 +8,9 @@ export default function schemaError(
   schema: object,
   value: unknown,
 ): string | undefined {
-  const { errors } = validator.validateFormData(value, schema as RJSFSchema);
+  const { errors } = validatorFor(schema).validateFormData(
+    value,
+    schema as RJSFSchema,
+  );
   return errors[0]?.stack;
 }

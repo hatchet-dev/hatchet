@@ -1,6 +1,6 @@
 import { prepareSchema } from './prepare-schema';
 import { templates, widgets } from './templates';
-import validator from './validator';
+import { validatorFor } from './validator';
 import Form from '@rjsf/core';
 import { ErrorTransformer, getDefaultFormState } from '@rjsf/utils';
 import {
@@ -38,6 +38,7 @@ export default forwardRef<JsonSchemaFormHandle, JsonSchemaFormProps>(
       () => prepareSchema(schema),
       [schema],
     );
+    const validator = useMemo(() => validatorFor(schema), [schema]);
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
 
