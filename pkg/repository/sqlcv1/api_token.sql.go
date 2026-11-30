@@ -37,12 +37,12 @@ INSERT INTO "APIToken" (
 `
 
 type CreateAPITokenParams struct {
-	ID           uuid.UUID        `json:"id"`
-	TenantId     *uuid.UUID       `json:"tenantId"`
-	Name         pgtype.Text      `json:"name"`
-	Expiresat    pgtype.Timestamp `json:"expiresat"`
-	Internal     pgtype.Bool      `json:"internal"`
-	Readonly     bool             `json:"readonly"`
+	ID        uuid.UUID        `json:"id"`
+	TenantId  *uuid.UUID       `json:"tenantId"`
+	Name      pgtype.Text      `json:"name"`
+	Expiresat pgtype.Timestamp `json:"expiresat"`
+	Internal  *bool            `json:"internal"`
+	Readonly  bool             `json:"readonly"`
 	Capabilities []string         `json:"capabilities"`
 }
 
