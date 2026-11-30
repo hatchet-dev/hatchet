@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -30,7 +31,7 @@ func newFilterRepository(shared *sharedRepository) FilterRepository {
 type CreateFilterOpts struct {
 	Workflowid    uuid.UUID `json:"workflowid" validate:"required"`
 	Scope         string    `json:"scope" validate:"required"`
-	Expression    string    `json:"expression" validate:"required,celeventexpr"`
+	Expression    string    `json:"expression" validate:"required"`
 	Payload       []byte    `json:"payload"`
 	IsDeclarative bool      `json:"is_declarative"`
 }
@@ -38,8 +39,9 @@ type CreateFilterOpts struct {
 func (r *filterRepository) CreateFilter(ctx context.Context, tenantId uuid.UUID, opts CreateFilterOpts) (*sqlcv1.V1Filter, error) {
 	db := r.pool.ForTenant(tenantId)
 
-	if err := r.v.Validate(opts); err != nil {
-		return nil, err
+	// only the expression is checked: validating the whole struct would reject the empty scope create has always accepted
+	if _, err := r.celParser.ParseEventExpression(opts.Expression); err != nil {
+		return nil, fmt.Errorf("invalid filter expression: %w", err)
 	}
 
 	return r.queries.CreateFilter(ctx, db, sqlcv1.CreateFilterParams{
