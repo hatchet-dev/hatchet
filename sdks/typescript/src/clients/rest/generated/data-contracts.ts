@@ -2038,7 +2038,7 @@ export interface APIToken {
   /** Whether the token is limited to viewer access over REST and cannot use gRPC. */
   readOnly: boolean;
   /** The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only. */
-  capabilities: string[];
+  capabilities?: string[];
   /**
    * When the API token expires.
    * @format date-time

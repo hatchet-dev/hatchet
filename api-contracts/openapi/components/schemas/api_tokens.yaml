@@ -24,7 +24,6 @@ APIToken:
     - name
     - expiresAt
     - readOnly
-    - capabilities
 
 CreateAPITokenRequest:
   type: object

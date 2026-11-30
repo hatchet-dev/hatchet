@@ -1,7 +1,15 @@
 import { queries } from '@/lib/api';
+import { TenantRole } from '@/lib/api/generated/data-contracts';
 import { roleAllows } from '@/lib/role-permissions';
 import { useAppContext } from '@/providers/app-context';
 import { useQuery } from '@tanstack/react-query';
+
+const BUILT_IN_ROLES: TenantRole[] = [
+  { name: 'OWNER', label: 'Owner', description: '', operations: [] },
+  { name: 'ADMIN', label: 'Admin', description: '', operations: [] },
+  { name: 'MEMBER', label: 'Member', description: '', operations: [] },
+  { name: 'VIEWER', label: 'Viewer', description: '', operations: [] },
+];
 
 // Roles only change when the server is redeployed, so they are fetched once per tenant. The tenant is
 // optional because role pickers also render outside tenant routes.
@@ -14,7 +22,8 @@ export function useTenantRoles() {
     staleTime: Infinity,
   });
 
-  const roles = query.data?.rows ?? [];
+  // A shard older than the roles endpoint still accepts these, and role pickers would otherwise be empty.
+  const roles = query.isError ? BUILT_IN_ROLES : (query.data?.rows ?? []);
 
   return {
     roles,

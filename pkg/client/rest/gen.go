@@ -363,7 +363,7 @@ type APIResourceMeta struct {
 // APIToken defines model for APIToken.
 type APIToken struct {
 	// Capabilities The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only.
-	Capabilities []string `json:"capabilities"`
+	Capabilities *[]string `json:"capabilities,omitempty"`
 
 	// ExpiresAt When the API token expires.
 	ExpiresAt time.Time       `json:"expiresAt"`

@@ -18,7 +18,7 @@ import json
 
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, Dict, List, Optional
 from typing_extensions import Annotated
 from hatchet_sdk.clients.rest.models.api_resource_meta import APIResourceMeta
 from typing import Optional, Set
@@ -38,8 +38,9 @@ class APIToken(BaseModel):
         description="Whether the token is limited to viewer access over REST and cannot use gRPC.",
         alias="readOnly",
     )
-    capabilities: List[StrictStr] = Field(
-        description='The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only.'
+    capabilities: Optional[List[StrictStr]] = Field(
+        default=None,
+        description='The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only.',
     )
     expires_at: datetime = Field(
         description="When the API token expires.", alias="expiresAt"
