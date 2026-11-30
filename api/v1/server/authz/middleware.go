@@ -97,7 +97,7 @@ func (a *AuthZ) authorizeSecured(c echo.Context, r *middleware.RouteInfo) error 
 	if !d.Allowed {
 		a.l.Debug().Ctx(ctx).Msgf("denied %s: %s", r.OperationID, d.Reason)
 
-		// keeps the status codes and messages the old cookie and bearer paths returned
+		// Each denial reason determines the response status and message.
 		return httpErrorFor(req.Principal, d.Reason)
 	}
 
