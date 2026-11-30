@@ -169,13 +169,20 @@ async function submitEmptyForm() {
 }
 
 async function expectBlocked(error: string | RegExp) {
-  // settles on whichever comes first: the error or a dispatch
-  await waitFor(() => {
-    if (dispatched.mock.calls.length === 0) {
-      expect(screen.getByText(error)).toBeVisible();
-    }
-  });
+  await waitFor(() => expect(screen.getByText(error)).toBeVisible());
+  // An error can show while a request is still in flight, so give a stray
+  // dispatch time to reach the handler before asserting there was none.
+  await new Promise((resolve) => setTimeout(resolve, 250));
   await expect(dispatched).not.toHaveBeenCalled();
+}
+
+async function expectDispatchedNow(input: object) {
+  await waitFor(() =>
+    expect(dispatched).toHaveBeenCalledWith(
+      'now',
+      expect.objectContaining({ input }),
+    ),
+  );
 }
 
 export const InvalidFormBlocksRunNow: Story = {
@@ -243,12 +250,7 @@ export const SchemaValidEditorInputSubmits: Story = {
   args: { defaultInput: '{"name": "valid"}' },
   play: async () => {
     await submitWhenReady();
-    await waitFor(() =>
-      expect(dispatched).toHaveBeenCalledWith(
-        'now',
-        expect.objectContaining({ input: { name: 'valid' } }),
-      ),
-    );
+    await expectDispatchedNow({ name: 'valid' });
   },
 };
 
@@ -261,12 +263,7 @@ export const Draft2020EditorInputSubmits: Story = {
   parameters: zodSchemaParameters,
   play: async () => {
     await submitWhenReady();
-    await waitFor(() =>
-      expect(dispatched).toHaveBeenCalledWith(
-        'now',
-        expect.objectContaining({ input: { name: 'valid' } }),
-      ),
-    );
+    await expectDispatchedNow({ name: 'valid' });
   },
 };
 
@@ -292,12 +289,7 @@ export const Draft2020FormInputSubmits: Story = {
       'valid',
     );
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
-    await waitFor(() =>
-      expect(dispatched).toHaveBeenCalledWith(
-        'now',
-        expect.objectContaining({ input: { name: 'valid' } }),
-      ),
-    );
+    await expectDispatchedNow({ name: 'valid' });
   },
 };
 
@@ -316,12 +308,7 @@ export const Draft07EditorInputSubmits: Story = {
   parameters: draft07Parameters,
   play: async () => {
     await submitWhenReady();
-    await waitFor(() =>
-      expect(dispatched).toHaveBeenCalledWith(
-        'now',
-        expect.objectContaining({ input: { name: 'valid' } }),
-      ),
-    );
+    await expectDispatchedNow({ name: 'valid' });
   },
 };
 
