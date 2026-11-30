@@ -365,6 +365,12 @@ export function TriggerWorkflowForm({
         const { default: schemaError } =
           await import('@/components/v1/molecules/json-schema-form/schema-error');
         error = schemaError(jsonSchema, inputObj);
+      } catch {
+        // the validator loads on demand, which fails on a stale or offline tab
+        setErrors([
+          "Could not check the input against the workflow's schema. Reload the page and try again.",
+        ]);
+        return;
       } finally {
         setIsCheckingInput(false);
       }
