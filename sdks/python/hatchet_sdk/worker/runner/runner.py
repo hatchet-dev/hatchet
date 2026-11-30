@@ -15,9 +15,6 @@ from hatchet_sdk.clients.dispatcher.dispatcher import DispatcherClient
 from hatchet_sdk.clients.listeners.durable_event_listener import (
     DurableEventListener,
 )
-from hatchet_sdk.clients.listeners.legacy.pre_eviction_durable_event_listener import (
-    PreEvictionDurableEventListener,
-)
 from hatchet_sdk.clients.listeners.run_event_listener import RunEventListenerClient
 from hatchet_sdk.clients.listeners.workflow_listener import PooledWorkflowRunListener
 from hatchet_sdk.config import ClientConfig
@@ -27,8 +24,7 @@ from hatchet_sdk.contracts.dispatcher_pb2 import (
     STEP_EVENT_TYPE_FAILED,
     STEP_EVENT_TYPE_STARTED,
 )
-from hatchet_sdk.deprecated.deprecation import semver_less_than
-from hatchet_sdk.engine_version import MinEngineVersion
+from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from hatchet_sdk.exceptions import (
     IllegalTaskOutputError,
     NonRetryableError,
@@ -163,28 +159,20 @@ class Runner:
         has_durable_tasks = any(
             task._is_durable for task in self.action_registry.values()
         )
-        self._supports_durable_eviction = bool(
-            engine_version
-            and not semver_less_than(engine_version, MinEngineVersion.DURABLE_EVICTION)
-        )
         self._supports_retry_after = bool(
             engine_version
             and not semver_less_than(engine_version, MinEngineVersion.RETRY_AFTER)
         )
 
-        self.durable_event_listener: (
-            DurableEventListener | PreEvictionDurableEventListener | None
-        )
-        if has_durable_tasks and self._supports_durable_eviction:
-            self.durable_event_listener = DurableEventListener(
+        self.durable_event_listener: DurableEventListener | None = (
+            DurableEventListener(
                 self.config,
                 admin_client=self.admin_client,
                 on_server_evict=self._server_evict_callback,
             )
-        elif has_durable_tasks:
-            self.durable_event_listener = PreEvictionDurableEventListener(self.config)
-        else:
-            self.durable_event_listener = None
+            if has_durable_tasks
+            else None
+        )
 
         self.durable_event_listener_task: asyncio.Task[None] | None = None
         self.durable_eviction_manager: DurableEvictionManager | None = None
@@ -797,7 +785,6 @@ class Runner:
                 task_name=task.name,
                 workflow_name=task._workflow.name,
                 durable_eviction_manager=self.durable_eviction_manager,
-                engine_version=self.engine_version,
                 worker_labels=self.worker_labels,
             )
             if is_durable

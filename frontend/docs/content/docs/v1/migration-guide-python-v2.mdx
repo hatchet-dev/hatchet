@@ -2,16 +2,25 @@
 title: "Hatchet Python v2.0.0 Migration Guide"
 ---
 
+import { Callout } from "@/components/nextra-compat";
+
 ## Hatchet Python V2 Migration Guide
 
 This guide will help you migrate Hatchet workflows from the V1 SDK to the V2 SDK.
 
 V2 is a focused cleanup release: it removes everything that was deprecated in V1 (primarily in V1.31.0), enforces types that were previously coerced or warned about, and makes async a first-class requirement for durable tasks. It also makes optional arguments keyword-only, takes every duration as a `timedelta`, replaces the SDK's enums with plain strings, and returns SDK models instead of generated REST models from the crons, scheduled, and runs clients. There are no new concepts to learn. The goal is to arrive at a codebase with no deprecation warnings.
 
+<Callout type="warning">
+  V2 workers require Hatchet engine **v0.80.0 or newer**. If you self-host
+  Hatchet, upgrade your engine before you deploy V2 workers. Hatchet Cloud
+  already runs a supported version. See [engine
+  version](#hatchet-engine-v0800-or-newer-is-required).
+</Callout>
+
 ### How to migrate
 
 1. Upgrade to the latest V1 release first and run your test suite with deprecation warnings turned into errors (`python -W error::DeprecationWarning -m pytest`). Most of the removals in V2 emitted a `DeprecationWarning` in V1, so this finds the bulk of the work while your code still runs.
-2. Upgrade to V2 (`pip install "hatchet-sdk>=2,<3"`) on Python 3.11 or newer.
+2. Upgrade to V2 (`pip install "hatchet-sdk>=2,<3"`) on Python 3.11 or newer, and make sure your Hatchet engine is v0.80.0 or newer.
 3. Apply the renames in the [quick reference](#quick-reference) below. These are mechanical and safe to apply with find and replace.
 4. Work through the [removals](#removed-apis-and-their-replacements) and the detailed sections that follow. These need a small code change at each call site.
 5. Run a type checker (`mypy` or `pyright`) over your code. The SDK is fully typed, so nearly every remaining V1 usage shows up as a type error.
@@ -177,6 +186,7 @@ These have no one-to-one rename. Each row links to the section that explains the
 
 A type checker will not flag these, so check them by hand:
 
+- **Workers fail to start against a Hatchet engine older than v0.80.0.** `worker.start()` raises a `RuntimeError`. See [engine version](#hatchet-engine-v0800-or-newer-is-required).
 - **Tasks with no input validator receive `None`**, not an `EmptyModel()` instance. Code that reads attributes off `input` in such a task, or checks `isinstance(input, EmptyModel)`, needs updating.
 - **Running a task that returns nothing gives `None`**, not an `EmptyModel()` instance.
 - **`ctx.task_output(parent)` returns a `dict` for a parent task with no return annotation**, and so does running a `hatchet.stubs.task` with no `output_validator`, not an `EmptyModel`. Replace attribute access such as `output.field` with `output["field"]`, or annotate the parent's return type.
@@ -220,6 +230,18 @@ The rest of this page covers each change in detail.
 V2 requires Python 3.11+. Python 3.10 reaches end-of-life in October 2026 and is no longer supported.
 
 The SDK also no longer depends on `grpcio-tools` at runtime, since it was only ever needed for code generation. If your project relied on the SDK pulling it in transitively, add it to your own dependencies.
+
+#### Hatchet engine v0.80.0 or newer is required
+
+V2 workers require Hatchet engine v0.80.0 (released March 2026) or newer. When a worker starts, it asks the engine for its version and raises a `RuntimeError` if the engine is older or does not report a version.
+
+V1 kept two fallbacks for older engines: a legacy worker registration for engines without slot types (before v0.78.23), and durable tasks without eviction or memoization (before v0.80.0). Both have logged deprecation warnings since early 2026 and are removed in V2. `EvictionNotSupportedError`, which V1 exported but never raised, is removed along with them.
+
+If you self-host Hatchet, upgrade the engine before you deploy V2 workers. To check the version your workers connect to:
+
+```python
+version = await hatchet.aio_get_engine_version()
+```
 
 #### Running without wait
 
