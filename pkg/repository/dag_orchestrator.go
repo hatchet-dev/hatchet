@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -51,9 +49,10 @@ func dagOrchestratorReadableId(workflowName string, taskReadableIds []string) st
 }
 
 // PutDynamicDagWorkflowVersion registers dagName as a workflow whose steps are copies of the
-// nodes' standalone tasks as they are registered now, and returns the version to run. Sending
-// the same nodes again returns the existing version.
-func (r *workflowRepository) PutDynamicDagWorkflowVersion(ctx context.Context, tenantId uuid.UUID, dagName string, nodes []*v1contracts.DynamicDagNode) (uuid.UUID, error) {
+// nodes' standalone task steps as they are stored now, and returns the version to run. Each node
+// sets ReadableId to the standalone task's name, and may set Parents and TriggerConditions.
+// Sending the same nodes again returns the existing version.
+func (r *workflowRepository) PutDynamicDagWorkflowVersion(ctx context.Context, tenantId uuid.UUID, dagName string, nodes []CreateStepOpts) (uuid.UUID, error) {
 	invalid := func(format string, args ...any) error {
 		return &TriggerOptInvalidArgumentError{Err: fmt.Errorf(format, args...)}
 	}
@@ -61,7 +60,7 @@ func (r *workflowRepository) PutDynamicDagWorkflowVersion(ctx context.Context, t
 	workflowNames := []string{dagName}
 
 	for _, node := range nodes {
-		workflowNames = append(workflowNames, node.GetTaskName())
+		workflowNames = append(workflowNames, node.ReadableId)
 	}
 
 	db := r.pool.ForTenant(tenantId)
@@ -72,76 +71,52 @@ func (r *workflowRepository) PutDynamicDagWorkflowVersion(ctx context.Context, t
 		return uuid.Nil, err
 	}
 
-	versionIds := make([]uuid.UUID, len(workflows))
+	taskVersionIds := make([]uuid.UUID, 0, len(workflows))
 
-	for i, w := range workflows {
-		versionIds[i] = w.WorkflowVersionId
+	for _, w := range workflows {
+		if w.WorkflowName == dagName {
+			if !w.IsDynamicDag {
+				return uuid.Nil, invalid("workflow %q already exists and is not a dynamic dag", dagName)
+			}
+
+			continue
+		}
+
+		taskVersionIds = append(taskVersionIds, w.WorkflowVersionId)
 	}
 
-	versions, err := r.queries.GetWorkflowVersionForEngine(ctx, db, sqlcv1.GetWorkflowVersionForEngineParams{
+	taskSteps, err := r.queries.ListStepsByWorkflowVersionIds(ctx, db, sqlcv1.ListStepsByWorkflowVersionIdsParams{
 		Tenantid: tenantId,
-		Ids:      versionIds,
+		Ids:      taskVersionIds,
 	})
 
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("failed to get workflow versions: %w", err)
+		return uuid.Nil, fmt.Errorf("failed to list steps: %w", err)
 	}
 
-	workflowNameToRegisteredOpts := make(map[string]CreateWorkflowVersionOpts, len(versions))
+	workflowNameToSteps := make(map[string][]*sqlcv1.ListStepsByWorkflowVersionIdsRow, len(taskVersionIds))
 
-	for _, version := range versions {
-		// versions created before the options were stored have none
-		if len(version.WorkflowVersion.CreateWorkflowVersionOpts) == 0 {
-			return uuid.Nil, invalid("%q was registered before workflow options were stored; change and re-register it to use it in a dynamic dag", version.WorkflowName)
-		}
-
-		var registeredOpts CreateWorkflowVersionOpts
-
-		if err := json.Unmarshal(version.WorkflowVersion.CreateWorkflowVersionOpts, &registeredOpts); err != nil {
-			return uuid.Nil, fmt.Errorf("failed to unmarshal the registered options of %q: %w", version.WorkflowName, err)
-		}
-
-		workflowNameToRegisteredOpts[version.WorkflowName] = registeredOpts
+	for _, step := range taskSteps {
+		workflowNameToSteps[step.WorkflowName] = append(workflowNameToSteps[step.WorkflowName], step)
 	}
-
-	if registeredOpts, ok := workflowNameToRegisteredOpts[dagName]; ok && !registeredOpts.IsDynamicDag {
-		return uuid.Nil, invalid("workflow %q already exists and is not a dynamic dag", dagName)
-	}
-
-	steps := make([]CreateStepOpts, len(nodes))
 
 	for i, node := range nodes {
-		registeredOpts, ok := workflowNameToRegisteredOpts[node.GetTaskName()]
+		sourceSteps, ok := workflowNameToSteps[node.ReadableId]
 
 		if !ok {
-			return uuid.Nil, invalid("task %q is not registered", node.GetTaskName())
+			return uuid.Nil, invalid("task %q is not registered", node.ReadableId)
 		}
 
-		if len(registeredOpts.Tasks) != 1 || registeredOpts.OnFailure != nil {
-			return uuid.Nil, invalid("%q is not a standalone task; dynamic dag nodes must be standalone tasks", node.GetTaskName())
+		if len(sourceSteps) != 1 {
+			return uuid.Nil, invalid("%q is not a standalone task; dynamic dag nodes must be standalone tasks", node.ReadableId)
 		}
 
-		step := registeredOpts.Tasks[0]
-		step.ReadableId = node.GetTaskName()
-		step.Parents = node.GetParentTaskNames()
-
-		// OrGroupId is not stored with the registered options, only the index that conditions
-		// of the same or-group share
-		orGroupIdIndexToOrGroupId := make(map[int32]uuid.UUID)
-
-		for j, condition := range step.TriggerConditions {
-			if _, ok := orGroupIdIndexToOrGroupId[condition.OrGroupIdIndex]; !ok {
-				orGroupIdIndexToOrGroupId[condition.OrGroupIdIndex] = uuid.New()
-			}
-
-			step.TriggerConditions[j].OrGroupId = orGroupIdIndexToOrGroupId[condition.OrGroupIdIndex]
-		}
-
-		steps[i] = step
+		nodes[i].Action = sourceSteps[0].ActionId
+		nodes[i].CopyConfigFromStepId = &sourceSteps[0].ID
 	}
 
 	// rejects duplicate nodes, parents that are not nodes, and cycles
-	if _, err := orderWorkflowStepsV1(steps); err != nil {
+	if _, err := orderWorkflowStepsV1(nodes); err != nil {
 		return uuid.Nil, invalid("%w", err)
 	}
 
@@ -150,7 +125,7 @@ func (r *workflowRepository) PutDynamicDagWorkflowVersion(ctx context.Context, t
 	version, err := r.PutWorkflowVersion(ctx, tenantId, &CreateWorkflowVersionOpts{
 		Name:         dagName,
 		Description:  &description,
-		Tasks:        steps,
+		Tasks:        nodes,
 		IsDynamicDag: true,
 	})
 

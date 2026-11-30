@@ -4546,4 +4546,5 @@ type WorkflowVersion struct {
 	IdempotencyMethod         NullIdempotencyMethod `json:"idempotencyMethod"`
 	IsUsingDagOperator        bool                  `json:"isUsingDagOperator"`
 	DagShape                  []byte                `json:"dagShape"`
+	IsDynamicDag              bool                  `json:"isDynamicDag"`
 }

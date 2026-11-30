@@ -132,7 +132,8 @@ INSERT INTO "WorkflowVersion" (
     "dagShape",
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
-    "idempotencyMethod"
+    "idempotencyMethod",
+    "isDynamicDag"
 ) VALUES (
     @id::uuid,
     coalesce(sqlc.narg('createdAt')::timestamp, CURRENT_TIMESTAMP),
@@ -152,7 +153,8 @@ INSERT INTO "WorkflowVersion" (
     coalesce(sqlc.narg('dagShape')::jsonb, NULL),
     sqlc.narg('idempotencyKeyExpression')::text,
     sqlc.narg('idempotencyKeyTtlMs')::bigint,
-    sqlc.narg('idempotencyMethod')::idempotency_method
+    sqlc.narg('idempotencyMethod')::idempotency_method,
+    @isDynamicDag::boolean
 ) RETURNING *;
 
 -- name: CreateJob :one
@@ -369,6 +371,99 @@ SELECT
 -- The conflict handling is only here because of that trigger.
 ON CONFLICT (tenant_id, step_id, slot_type) DO UPDATE
     SET units = EXCLUDED.units, updated_at = CURRENT_TIMESTAMP;
+
+-- name: CopyStepConfig :exec
+-- Copies a step and the rows that configure it into a new job, under a new id and readable id.
+-- Parents and match conditions are not copied, and neither are strategies that belong to the
+-- source workflow's own concurrency (parent_strategy_id).
+WITH source_step AS (
+    SELECT *
+    FROM "Step"
+    WHERE "id" = @sourceStepId::uuid AND "tenantId" = @tenantId::uuid
+), copied_step AS (
+    INSERT INTO "Step" (
+        "id",
+        "readableId",
+        "tenantId",
+        "jobId",
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    )
+    SELECT
+        @stepId::uuid,
+        @readableId::text,
+        "tenantId",
+        @jobId::uuid,
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    FROM source_step
+    RETURNING "id"
+), copied_desired_worker_labels AS (
+    INSERT INTO "StepDesiredWorkerLabel" ("stepId", "key", "strValue", "intValue", "required", "comparator", "weight")
+    SELECT copied_step."id", l."key", l."strValue", l."intValue", l."required", l."comparator", l."weight"
+    FROM "StepDesiredWorkerLabel" l, copied_step
+    WHERE l."stepId" = @sourceStepId::uuid
+), copied_rate_limits AS (
+    INSERT INTO "StepRateLimit" ("units", "stepId", "rateLimitKey", "tenantId", "kind")
+    SELECT rl."units", copied_step."id", rl."rateLimitKey", rl."tenantId", rl."kind"
+    FROM "StepRateLimit" rl, copied_step
+    WHERE rl."stepId" = @sourceStepId::uuid
+), copied_expressions AS (
+    INSERT INTO "StepExpression" ("key", "stepId", "expression", "kind")
+    SELECT e."key", copied_step."id", e."expression", e."kind"
+    FROM "StepExpression" e, copied_step
+    WHERE e."stepId" = @sourceStepId::uuid
+), copied_concurrency AS (
+    INSERT INTO v1_step_concurrency (
+        workflow_id,
+        workflow_version_id,
+        step_id,
+        strategy,
+        expression,
+        tenant_id,
+        max_concurrency,
+        tenant_strategy_id,
+        max_runs_expression
+    )
+    SELECT
+        @workflowId::uuid,
+        @workflowVersionId::uuid,
+        copied_step."id",
+        c.strategy,
+        c.expression,
+        c.tenant_id,
+        c.max_concurrency,
+        c.tenant_strategy_id,
+        c.max_runs_expression
+    FROM v1_step_concurrency c, copied_step
+    WHERE c.step_id = @sourceStepId::uuid AND c.parent_strategy_id IS NULL
+    ORDER BY c.id
+), copied_slot_requests AS (
+    INSERT INTO v1_step_slot_request (tenant_id, step_id, slot_type, units)
+    SELECT sr.tenant_id, copied_step."id", sr.slot_type, sr.units
+    FROM v1_step_slot_request sr, copied_step
+    WHERE sr.step_id = @sourceStepId::uuid
+)
+INSERT INTO v1_step_batch_config (step_id, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, broadcast_output)
+SELECT copied_step."id", bc.batch_max_size, bc.batch_max_interval, bc.batch_group_key, bc.batch_group_max_runs, bc.broadcast_output
+FROM v1_step_batch_config bc, copied_step
+WHERE bc.step_id = @sourceStepId::uuid;
 
 -- name: AddStepParents :exec
 INSERT INTO "_StepOrder" ("A", "B")

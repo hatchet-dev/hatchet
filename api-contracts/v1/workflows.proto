@@ -58,6 +58,7 @@ message TriggerWorkflowRunRequest {
 message DynamicDagNode {
     string task_name = 1;
     repeated string parent_task_names = 2;
+    optional TaskConditions conditions = 3;
 }
 
 message TriggerWorkflowRunResponse {

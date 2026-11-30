@@ -713,7 +713,27 @@ func (a *AdminServiceImpl) newTriggerOpt(
 	}
 
 	if len(req.DynamicDagNodes) > 0 {
-		workflowVersionId, err := a.repo.Workflows().PutDynamicDagWorkflowVersion(ctx, tenantId, req.WorkflowName, req.DynamicDagNodes)
+		steps := make([]v1.CreateStepOpts, len(req.DynamicDagNodes))
+
+		for i, node := range req.DynamicDagNodes {
+			steps[i] = v1.CreateStepOpts{
+				ReadableId:        node.TaskName,
+				Parents:           node.ParentTaskNames,
+				TriggerConditions: make([]v1.CreateStepMatchConditionOpt, 0),
+			}
+
+			if node.Conditions != nil {
+				triggerConditions, err := getTriggerConditions(node.TaskName, node.Conditions)
+
+				if err != nil {
+					return nil, connect.NewError(connect.CodeInvalidArgument, err)
+				}
+
+				steps[i].TriggerConditions = triggerConditions
+			}
+		}
+
+		workflowVersionId, err := a.repo.Workflows().PutDynamicDagWorkflowVersion(ctx, tenantId, req.WorkflowName, steps)
 
 		if err != nil {
 			return nil, err
@@ -1283,119 +1303,12 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 			}
 		}
 
-		// Safely handle conditions
 		if stepCp.Conditions != nil {
-			// Check UserEventConditions
-			if stepCp.Conditions.UserEventConditions != nil {
-				for _, userEventCondition := range stepCp.Conditions.UserEventConditions {
-					// Skip nil conditions
-					if userEventCondition == nil || userEventCondition.Base == nil {
-						continue
-					}
+			steps[j].TriggerConditions, err = getTriggerConditions(stepCp.ReadableId, stepCp.Conditions)
 
-					orGroupIdStr := userEventCondition.Base.OrGroupId
-
-					if orGroupIdStr == "" || orGroupIdStr == uuid.Nil.String() {
-						orGroupIdStr = uuid.New().String()
-					}
-
-					orGroupId, err := uuid.Parse(orGroupIdStr)
-					if err != nil {
-						return nil, fmt.Errorf("invalid OrGroupId in UserEventCondition for step %s: %w", stepCp.ReadableId, err)
-					}
-
-					eventKey := userEventCondition.UserEventKey
-
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](userEventCondition.Base.Action)
-					if err != nil {
-						return nil, err
-					}
-
-					steps[j].TriggerConditions = append(steps[j].TriggerConditions, v1.CreateStepMatchConditionOpt{
-						MatchConditionKind: "USER_EVENT",
-						ReadableDataKey:    userEventCondition.Base.ReadableDataKey,
-						Action:             string(action),
-						OrGroupId:          orGroupId,
-						Expression:         userEventCondition.Base.Expression,
-						EventKey:           &eventKey,
-					})
-				}
+			if err != nil {
+				return nil, err
 			}
-
-			// Check SleepConditions
-			if stepCp.Conditions.SleepConditions != nil {
-				for _, sleepCondition := range stepCp.Conditions.SleepConditions {
-					// Skip nil conditions
-					if sleepCondition == nil || sleepCondition.Base == nil {
-						continue
-					}
-
-					duration := sleepCondition.SleepFor
-
-					orGroupIdStr := sleepCondition.Base.OrGroupId
-
-					if orGroupIdStr == "" || orGroupIdStr == uuid.Nil.String() {
-						orGroupIdStr = uuid.New().String()
-					}
-
-					orGroupId, err := uuid.Parse(orGroupIdStr)
-					if err != nil {
-						return nil, fmt.Errorf("invalid OrGroupId in SleepCondition for step %s: %w", stepCp.ReadableId, err)
-					}
-
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](sleepCondition.Base.Action)
-					if err != nil {
-						return nil, err
-					}
-
-					steps[j].TriggerConditions = append(steps[j].TriggerConditions, v1.CreateStepMatchConditionOpt{
-						MatchConditionKind: "SLEEP",
-						ReadableDataKey:    sleepCondition.Base.ReadableDataKey,
-						Action:             string(action),
-						OrGroupId:          orGroupId,
-						SleepDuration:      &duration,
-					})
-				}
-			}
-
-			// Check ParentOverrideConditions
-			if stepCp.Conditions.ParentOverrideConditions != nil {
-				for _, parentOverrideCondition := range stepCp.Conditions.ParentOverrideConditions {
-					// Skip nil conditions
-					if parentOverrideCondition == nil || parentOverrideCondition.Base == nil {
-						continue
-					}
-
-					parentReadableId := parentOverrideCondition.ParentReadableId
-
-					orGroupIdStr := parentOverrideCondition.Base.OrGroupId
-
-					if orGroupIdStr == "" || orGroupIdStr == uuid.Nil.String() {
-						orGroupIdStr = uuid.New().String()
-					}
-
-					orGroupId, err := uuid.Parse(orGroupIdStr)
-
-					if err != nil {
-						return nil, fmt.Errorf("invalid OrGroupId in ParentOverrideCondition for step %s: %w", stepCp.ReadableId, err)
-					}
-
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](parentOverrideCondition.Base.Action)
-					if err != nil {
-						return nil, err
-					}
-
-					steps[j].TriggerConditions = append(steps[j].TriggerConditions, v1.CreateStepMatchConditionOpt{
-						MatchConditionKind: "PARENT_OVERRIDE",
-						ReadableDataKey:    parentReadableId,
-						Action:             string(action),
-						Expression:         parentOverrideCondition.Base.Expression,
-						OrGroupId:          orGroupId,
-						ParentReadableId:   &parentReadableId,
-					})
-				}
-			}
-
 		}
 
 		if stepCp.Concurrency != nil {
@@ -1479,6 +1392,123 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 	}
 
 	return steps, nil
+}
+
+func getTriggerConditions(readableId string, conditions *contracts.TaskConditions) ([]v1.CreateStepMatchConditionOpt, error) {
+	triggerConditions := make([]v1.CreateStepMatchConditionOpt, 0)
+
+	// Check UserEventConditions
+	if conditions.UserEventConditions != nil {
+		for _, userEventCondition := range conditions.UserEventConditions {
+			// Skip nil conditions
+			if userEventCondition == nil || userEventCondition.Base == nil {
+				continue
+			}
+
+			orGroupIdStr := userEventCondition.Base.OrGroupId
+
+			if orGroupIdStr == "" || orGroupIdStr == uuid.Nil.String() {
+				orGroupIdStr = uuid.New().String()
+			}
+
+			orGroupId, err := uuid.Parse(orGroupIdStr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid OrGroupId in UserEventCondition for step %s: %w", readableId, err)
+			}
+
+			eventKey := userEventCondition.UserEventKey
+
+			action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](userEventCondition.Base.Action)
+			if err != nil {
+				return nil, err
+			}
+
+			triggerConditions = append(triggerConditions, v1.CreateStepMatchConditionOpt{
+				MatchConditionKind: "USER_EVENT",
+				ReadableDataKey:    userEventCondition.Base.ReadableDataKey,
+				Action:             string(action),
+				OrGroupId:          orGroupId,
+				Expression:         userEventCondition.Base.Expression,
+				EventKey:           &eventKey,
+			})
+		}
+	}
+
+	// Check SleepConditions
+	if conditions.SleepConditions != nil {
+		for _, sleepCondition := range conditions.SleepConditions {
+			// Skip nil conditions
+			if sleepCondition == nil || sleepCondition.Base == nil {
+				continue
+			}
+
+			duration := sleepCondition.SleepFor
+
+			orGroupIdStr := sleepCondition.Base.OrGroupId
+
+			if orGroupIdStr == "" || orGroupIdStr == uuid.Nil.String() {
+				orGroupIdStr = uuid.New().String()
+			}
+
+			orGroupId, err := uuid.Parse(orGroupIdStr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid OrGroupId in SleepCondition for step %s: %w", readableId, err)
+			}
+
+			action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](sleepCondition.Base.Action)
+			if err != nil {
+				return nil, err
+			}
+
+			triggerConditions = append(triggerConditions, v1.CreateStepMatchConditionOpt{
+				MatchConditionKind: "SLEEP",
+				ReadableDataKey:    sleepCondition.Base.ReadableDataKey,
+				Action:             string(action),
+				OrGroupId:          orGroupId,
+				SleepDuration:      &duration,
+			})
+		}
+	}
+
+	// Check ParentOverrideConditions
+	if conditions.ParentOverrideConditions != nil {
+		for _, parentOverrideCondition := range conditions.ParentOverrideConditions {
+			// Skip nil conditions
+			if parentOverrideCondition == nil || parentOverrideCondition.Base == nil {
+				continue
+			}
+
+			parentReadableId := parentOverrideCondition.ParentReadableId
+
+			orGroupIdStr := parentOverrideCondition.Base.OrGroupId
+
+			if orGroupIdStr == "" || orGroupIdStr == uuid.Nil.String() {
+				orGroupIdStr = uuid.New().String()
+			}
+
+			orGroupId, err := uuid.Parse(orGroupIdStr)
+
+			if err != nil {
+				return nil, fmt.Errorf("invalid OrGroupId in ParentOverrideCondition for step %s: %w", readableId, err)
+			}
+
+			action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](parentOverrideCondition.Base.Action)
+			if err != nil {
+				return nil, err
+			}
+
+			triggerConditions = append(triggerConditions, v1.CreateStepMatchConditionOpt{
+				MatchConditionKind: "PARENT_OVERRIDE",
+				ReadableDataKey:    parentReadableId,
+				Action:             string(action),
+				Expression:         parentOverrideCondition.Base.Expression,
+				OrGroupId:          orGroupId,
+				ParentReadableId:   &parentReadableId,
+			})
+		}
+	}
+
+	return triggerConditions, nil
 }
 
 func putWorkflowFeatureFlags(req *contracts.CreateWorkflowVersionRequest) map[string]interface{} {
