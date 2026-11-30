@@ -336,13 +336,15 @@ capabilities:
       - V1TaskListStatusMetrics
       - V1TenantLogLineGetPointMetrics
 
-  # granted the extension's read operations at startup (cloud infrastructure); empty in OSS, so never listed there
+  # empty in OSS, so never listed there
   infra:read:
+    extension: read
     group: "Infrastructure"
     description: "View managed compute, sandbox providers, and autoscaling, with their logs and metrics"
 
-  # granted the extension's write operations at startup (cloud infrastructure); empty in OSS, so never listed there
+  # empty in OSS, so never listed there
   infra:write:
+    extension: write
     group: "Infrastructure"
     description: "Deploy and change managed compute, sandbox providers, and autoscaling"
 

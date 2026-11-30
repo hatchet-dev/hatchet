@@ -6,7 +6,6 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/permissions"
 	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
-	"github.com/hatchet-dev/hatchet/pkg/enums"
 )
 
 func LoadPermissions(config *server.ServerConfig) (*pkgauthz.RESTPermissions, *pkgauthz.TokenPermissions, error) {
@@ -15,13 +14,11 @@ func LoadPermissions(config *server.ServerConfig) (*pkgauthz.RESTPermissions, *p
 		return nil, nil, err
 	}
 
-	// Extension operations are not in the OSS spec, so they are granted after users.yaml is validated
-	// against it. Users() returns a fresh copy each call, so these grants stay local to this server.
-	if err := perms.Grant(string(enums.TenantMemberRoleVIEWER), config.Auth.AllowedOperations...); err != nil {
-		return nil, nil, err
-	}
+	extension := pkgauthz.ExtensionOperations{Read: config.Auth.AllowedOperations, Write: config.Auth.AllowedWriteOperations}
 
-	if err := perms.Grant(string(enums.TenantMemberRoleMEMBER), config.Auth.AllowedWriteOperations...); err != nil {
+	// Extension operations are not in the OSS spec, so they are granted after both files are validated
+	// against it. Users() and Tokens() return fresh copies, so these grants stay local to this server.
+	if err := perms.GrantExtension(extension); err != nil {
 		return nil, nil, err
 	}
 
@@ -30,14 +27,7 @@ func LoadPermissions(config *server.ServerConfig) (*pkgauthz.RESTPermissions, *p
 		return nil, nil, err
 	}
 
-	// The extension's operations are its infrastructure, so they get their own capabilities; read-only
-	// inherits infra:read and "all" already grants every operation. Tokens() returns a fresh copy, so the
-	// gRPC authorizer never sees these REST grants.
-	if err := tokens.GrantREST("infra:read", config.Auth.AllowedOperations...); err != nil {
-		return nil, nil, err
-	}
-
-	if err := tokens.GrantREST("infra:write", config.Auth.AllowedWriteOperations...); err != nil {
+	if err := tokens.GrantExtension(extension); err != nil {
 		return nil, nil, err
 	}
 

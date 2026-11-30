@@ -2513,6 +2513,7 @@ type APIToken struct {
 	Internal     bool             `json:"internal"`
 	ReadOnly     bool             `json:"readOnly"`
 	Capabilities []string         `json:"capabilities"`
+	RevokedAt    pgtype.Timestamp `json:"revokedAt"`
 }
 
 type Action struct {

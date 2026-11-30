@@ -25,9 +25,11 @@ func TestInvalidPermissionFilesFailToLoad(t *testing.T) {
 	const roles = `
 roles:
   ADMIN:
+    extension: write
     inherits: [VIEWER]
     permissions: [Write]
   VIEWER:
+    extension: read
     permissions: [Read]
 `
 
@@ -44,7 +46,15 @@ roles:
 			return err
 		},
 		"inheritance cycle": func() error {
-			_, err := LoadRESTPermissions([]byte("roles:\n  A:\n    inherits: [B]\n  B:\n    inherits: [A]\n"), testSpec())
+			_, err := LoadRESTPermissions([]byte("roles:\n  A:\n    extension: read\n    inherits: [B]\n  B:\n    extension: write\n    inherits: [A]\n"), testSpec())
+			return err
+		},
+		"no role takes extension writes": func() error {
+			_, err := LoadRESTPermissions([]byte(strings.Replace(roles, "extension: write", "", 1)), testSpec("Read", "Write"))
+			return err
+		},
+		"unknown extension tag": func() error {
+			_, err := LoadRESTPermissions([]byte(strings.Replace(roles, "extension: write", "extension: admin", 1)), testSpec("Read", "Write"))
 			return err
 		},
 	} {
@@ -76,7 +86,16 @@ capabilities:
     bundle: true
     label: Read
     description: Reads
+    inherits: [infra:read]
     rest: [Read]
+  infra:read:
+    extension: read
+    group: Infrastructure
+    description: Infrastructure reads
+  infra:write:
+    extension: write
+    group: Infrastructure
+    description: Infrastructure writes
   events:
     group: Events
     description: Events
@@ -92,6 +111,7 @@ capabilities:
 		"no all capability":                          strings.Replace(tokens, "all:", "everything:", 1),
 		"granted and unavailable":                    strings.Replace(tokens, "rest: [Read]", "rest: [Read, Mint]", 1),
 		"capability without a description":           strings.Replace(tokens, "    description: Events\n", "", 1),
+		"no capability takes extension reads":        strings.Replace(tokens, "    extension: read\n", "", 1),
 	} {
 		_, err := LoadTokenPermissions([]byte(file), spec, svc)
 		require.Error(t, err, name)

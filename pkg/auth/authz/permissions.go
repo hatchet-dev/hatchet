@@ -229,3 +229,54 @@ func checkCoverage(kind string, known, granted map[string]struct{}) error {
 
 	return nil
 }
+
+// ExtensionOperations are the REST operations an extension serves outside the OSS spec, granted to the
+// roles and capabilities the permission files tag with `extension: read` or `extension: write`.
+type ExtensionOperations struct {
+	Read  []string
+	Write []string
+}
+
+type extensionTargets struct {
+	read  []string
+	write []string
+}
+
+// newExtensionTargets fails unless both kinds have a target, so an extension's operations always reach someone.
+func newExtensionTargets(kind string, tags map[string]string) (extensionTargets, error) {
+	var t extensionTargets
+
+	for _, name := range slices.Sorted(maps.Keys(tags)) {
+		switch tags[name] {
+		case "":
+		case "read":
+			t.read = append(t.read, name)
+		case "write":
+			t.write = append(t.write, name)
+		default:
+			return extensionTargets{}, fmt.Errorf("%s %s has extension %q; it must be read or write", kind, name, tags[name])
+		}
+	}
+
+	if len(t.read) == 0 || len(t.write) == 0 {
+		return extensionTargets{}, fmt.Errorf("one %s must be tagged extension: read and one extension: write", kind)
+	}
+
+	return t, nil
+}
+
+func (t extensionTargets) grant(g grantGraph, ops ExtensionOperations) error {
+	for _, name := range t.read {
+		if err := g.grant(name, ops.Read...); err != nil {
+			return err
+		}
+	}
+
+	for _, name := range t.write {
+		if err := g.grant(name, ops.Write...); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}

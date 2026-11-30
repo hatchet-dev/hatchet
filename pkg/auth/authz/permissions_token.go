@@ -58,6 +58,7 @@ type tokenFile struct {
 		Label       string   `yaml:"label"`
 		Description string   `yaml:"description"`
 		Group       string   `yaml:"group"`
+		Extension   string   `yaml:"extension"`
 	} `yaml:"capabilities"`
 }
 
@@ -77,6 +78,7 @@ type TokenPermissions struct {
 	grpc        grantGraph
 	unavailable map[string]struct{} // lower-cased REST operation ids
 	info        []CapabilityInfo    // file order, without Includes
+	extension   extensionTargets
 }
 
 func LoadTokenPermissions(yamlBytes []byte, spec *openapi3.T, services ...protoreflect.ServiceDescriptor) (*TokenPermissions, error) {
@@ -91,10 +93,20 @@ func LoadTokenPermissions(yamlBytes []byte, spec *openapi3.T, services ...protor
 
 	p := &TokenPermissions{rest: grantGraph{}, grpc: grantGraph{}, unavailable: map[string]struct{}{}}
 
+	extensionTags := map[string]string{}
+
 	for name, c := range f.Capabilities {
 		p.rest[name] = &grantDef{inherits: c.Inherits, grants: c.REST}
 		p.grpc[name] = &grantDef{inherits: c.Inherits, grants: c.GRPC}
+		extensionTags[name] = c.Extension
 	}
+
+	extension, err := newExtensionTargets("capability", extensionTags)
+	if err != nil {
+		return nil, err
+	}
+
+	p.extension = extension
 
 	var order struct {
 		Capabilities yaml.Node `yaml:"capabilities"`
@@ -256,6 +268,7 @@ func (p *TokenPermissions) isBundle(name string) bool {
 	return false
 }
 
-func (p *TokenPermissions) GrantREST(capability string, operationIDs ...string) error {
-	return p.rest.grant(capability, operationIDs...)
+// GrantExtension grants REST only: extensions serve no gRPC procedures.
+func (p *TokenPermissions) GrantExtension(ops ExtensionOperations) error {
+	return p.extension.grant(p.rest, ops)
 }

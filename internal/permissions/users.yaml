@@ -29,6 +29,8 @@ roles:
       - TenantInviteDelete
   MEMBER:
     assignable: true
+    # the extension's write operations (cloud infrastructure), and so ADMIN and OWNER, never VIEWER
+    extension: write
     label: "Member"
     description: "Trigger, cancel, and replay runs, and change workflows, workers, and tenant settings."
     inherits: [VIEWER]
@@ -89,6 +91,8 @@ roles:
       - V1ServerlessEndpointDelete
   VIEWER:
     assignable: true
+    # the extension's read operations (cloud infrastructure), and so every role that inherits VIEWER
+    extension: read
     label: "Viewer"
     description: "View runs, workflows, events, workers, and tenant settings."
     permissions:

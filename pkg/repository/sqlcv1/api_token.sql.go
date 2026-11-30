@@ -33,7 +33,7 @@ INSERT INTO "APIToken" (
     COALESCE($5::boolean, FALSE),
     $6::boolean,
     $7::text[]
-) RETURNING id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities
+) RETURNING id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt"
 `
 
 type CreateAPITokenParams struct {
@@ -69,6 +69,7 @@ func (q *Queries) CreateAPIToken(ctx context.Context, db DBTX, arg CreateAPIToke
 		&i.Internal,
 		&i.ReadOnly,
 		&i.Capabilities,
+		&i.RevokedAt,
 	)
 	return &i, err
 }
@@ -93,7 +94,7 @@ func (q *Queries) DeleteAPIToken(ctx context.Context, db DBTX, arg DeleteAPIToke
 
 const getAPITokenById = `-- name: GetAPITokenById :one
 SELECT
-    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities
+    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt"
 FROM
     "APIToken"
 WHERE
@@ -115,13 +116,14 @@ func (q *Queries) GetAPITokenById(ctx context.Context, db DBTX, id uuid.UUID) (*
 		&i.Internal,
 		&i.ReadOnly,
 		&i.Capabilities,
+		&i.RevokedAt,
 	)
 	return &i, err
 }
 
 const listAPITokensByTenant = `-- name: ListAPITokensByTenant :many
 SELECT
-    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities
+    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt"
 FROM
     "APIToken"
 WHERE
@@ -151,6 +153,7 @@ func (q *Queries) ListAPITokensByTenant(ctx context.Context, db DBTX, tenantid u
 			&i.Internal,
 			&i.ReadOnly,
 			&i.Capabilities,
+			&i.RevokedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -167,7 +170,8 @@ UPDATE
     "APIToken"
 SET
     "expiresAt" = CURRENT_TIMESTAMP - INTERVAL '1 second',
-    "revoked" = TRUE
+    "revoked" = TRUE,
+    "revokedAt" = CURRENT_TIMESTAMP
 WHERE
     "id" = $1::uuid
 `

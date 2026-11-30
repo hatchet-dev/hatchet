@@ -35,7 +35,8 @@ UPDATE
     "APIToken"
 SET
     "expiresAt" = CURRENT_TIMESTAMP - INTERVAL '1 second',
-    "revoked" = TRUE
+    "revoked" = TRUE,
+    "revokedAt" = CURRENT_TIMESTAMP
 WHERE
     "id" = @id::uuid;
 

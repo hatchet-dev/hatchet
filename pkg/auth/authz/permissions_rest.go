@@ -26,6 +26,7 @@ type restFile struct {
 		Assignable  bool     `yaml:"assignable"`
 		Label       string   `yaml:"label"`
 		Description string   `yaml:"description"`
+		Extension   string   `yaml:"extension"`
 	} `yaml:"roles"`
 }
 
@@ -40,6 +41,7 @@ type RESTPermissions struct {
 	roles      grantGraph
 	assignable []AssignableRole
 	operations map[string]struct{}
+	extension  extensionTargets
 }
 
 func LoadRESTPermissions(yamlBytes []byte, spec *openapi3.T) (*RESTPermissions, error) {
@@ -53,8 +55,16 @@ func LoadRESTPermissions(yamlBytes []byte, spec *openapi3.T) (*RESTPermissions, 
 	}
 
 	roles := grantGraph{}
+	extensionTags := map[string]string{}
+
 	for name, r := range f.Roles {
 		roles[name] = &grantDef{inherits: r.Inherits, grants: r.Permissions}
+		extensionTags[name] = r.Extension
+	}
+
+	extension, err := newExtensionTargets("role", extensionTags)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := roles.validate(); err != nil {
@@ -73,7 +83,7 @@ func LoadRESTPermissions(yamlBytes []byte, spec *openapi3.T) (*RESTPermissions, 
 		return nil, err
 	}
 
-	p := &RESTPermissions{roles: roles, operations: operations}
+	p := &RESTPermissions{roles: roles, operations: operations, extension: extension}
 
 	for _, name := range keysInFileOrder(order.Roles) {
 		r := f.Roles[name]
@@ -103,12 +113,12 @@ func (p *RESTPermissions) Defines(role string) bool {
 	return p.roles.defines(role)
 }
 
-func (p *RESTPermissions) Grant(role string, operationIDs ...string) error {
-	if err := p.roles.grant(role, operationIDs...); err != nil {
+func (p *RESTPermissions) GrantExtension(ops ExtensionOperations) error {
+	if err := p.extension.grant(p.roles, ops); err != nil {
 		return err
 	}
 
-	for _, op := range operationIDs {
+	for _, op := range slices.Concat(ops.Read, ops.Write) {
 		p.operations[op] = struct{}{}
 	}
 

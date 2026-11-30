@@ -861,14 +861,12 @@ type AuthConfig struct {
 	// gives them the echo request, and returning an *echo.HTTPError sets the response.
 	Policies []authz.Policy
 
-	// Read-only extension operations (e.g. cloud) that aren't in the base OpenAPI spec. They are
-	// granted to VIEWER (and so every user role) in users.yaml and to the infra:read token
-	// capability in tokens.yaml; tokens holding "all" reach them through its wildcard.
+	// Read-only extension operations (e.g. cloud) that aren't in the base OpenAPI spec, granted to the
+	// role and token capability tagged `extension: read` in users.yaml and tokens.yaml.
 	AllowedOperations []string
 
-	// Mutating extension operations that aren't in the base OpenAPI spec. They are granted to
-	// MEMBER (and so ADMIN and OWNER) in users.yaml and to the infra:write token capability in
-	// tokens.yaml, never to VIEWER.
+	// Mutating extension operations that aren't in the base OpenAPI spec, granted to the role and token
+	// capability tagged `extension: write` in users.yaml and tokens.yaml.
 	AllowedWriteOperations []string
 }
 
