@@ -3,7 +3,14 @@ import { templates, widgets } from './templates';
 import Form from '@rjsf/core';
 import { ErrorTransformer, getDefaultFormState } from '@rjsf/utils';
 import validator from '@rjsf/validator-ajv8';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 const transformErrors: ErrorTransformer = (errors) =>
   errors.map((error) =>
@@ -17,44 +24,54 @@ type JsonSchemaFormProps = {
   onChange: (value: unknown) => void;
 };
 
+export type JsonSchemaFormHandle = {
+  // Validates the current value against the schema and shows its errors on
+  // every field, including ones the user has not touched yet.
+  validate: () => boolean;
+};
+
 // Default export so callers can React.lazy() it and keep rjsf and ajv out of
 // the main bundle.
-export default function JsonSchemaForm({
-  schema,
-  initialValue,
-  onChange,
-}: JsonSchemaFormProps) {
-  const { schema: rjsfSchema, uiSchema } = useMemo(
-    () => prepareSchema(schema),
-    [schema],
-  );
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+export default forwardRef<JsonSchemaFormHandle, JsonSchemaFormProps>(
+  function JsonSchemaForm({ schema, initialValue, onChange }, ref) {
+    const { schema: rjsfSchema, uiSchema } = useMemo(
+      () => prepareSchema(schema),
+      [schema],
+    );
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
 
-  const [formData] = useState(() =>
-    getDefaultFormState(validator, rjsfSchema, initialValue, rjsfSchema),
-  );
+    const formRef = useRef<Form>(null);
+    useImperativeHandle(ref, () => ({
+      validate: () => formRef.current?.validateForm() ?? false,
+    }));
 
-  // the form displays schema defaults, so report that value rather than
-  // leaving the caller with the pre-form input
-  useEffect(() => {
-    onChangeRef.current(formData);
-  }, [formData]);
+    const [formData] = useState(() =>
+      getDefaultFormState(validator, rjsfSchema, initialValue, rjsfSchema),
+    );
 
-  return (
-    <Form
-      className="rjsf"
-      schema={rjsfSchema}
-      uiSchema={uiSchema}
-      templates={templates}
-      widgets={widgets}
-      validator={validator}
-      transformErrors={transformErrors}
-      formData={formData}
-      onChange={(e) => onChangeRef.current(e.formData)}
-      liveValidate="onChange"
-      showErrorList={false}
-      noHtml5Validate
-    />
-  );
-}
+    // the form displays schema defaults, so report that value rather than
+    // leaving the caller with the pre-form input
+    useEffect(() => {
+      onChangeRef.current(formData);
+    }, [formData]);
+
+    return (
+      <Form
+        ref={formRef}
+        className="rjsf"
+        schema={rjsfSchema}
+        uiSchema={uiSchema}
+        templates={templates}
+        widgets={widgets}
+        validator={validator}
+        transformErrors={transformErrors}
+        formData={formData}
+        onChange={(e) => onChangeRef.current(e.formData)}
+        liveValidate="onChange"
+        showErrorList={false}
+        noHtml5Validate
+      />
+    );
+  },
+);

@@ -1,5 +1,6 @@
 import { Combobox } from '@/components/v1/molecules/combobox/combobox';
 import { ToolbarType } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import type { JsonSchemaFormHandle } from '@/components/v1/molecules/json-schema-form/json-schema-form';
 import { hasFormFields } from '@/components/v1/molecules/json-schema-form/prepare-schema';
 import { DateTimePicker } from '@/components/v1/molecules/time-picker/date-time-picker';
 import { Button } from '@/components/v1/ui/button';
@@ -39,6 +40,7 @@ import {
   Suspense,
   useCallback,
   useMemo,
+  useRef,
   useState,
   useEffect,
 } from 'react';
@@ -80,6 +82,7 @@ export function TriggerWorkflowForm({
   const [inputMode, setInputMode] = useState<InputMode>('editor');
   // the form only reads its value on mount, so snapshot the input on switch
   const [formInitialValue, setFormInitialValue] = useState<unknown>({});
+  const formRef = useRef<JsonSchemaFormHandle>(null);
 
   const [timingOption, setTimingOption] =
     useState<TimingOption>(defaultTimingOption);
@@ -328,6 +331,11 @@ export function TriggerWorkflowForm({
       return;
     }
 
+    // the form shows its own field errors, so nothing else to report here
+    if (formRef.current && !formRef.current.validate()) {
+      return;
+    }
+
     const inputObj = JSON.parse(input || '{}');
     const addlMetaObj = JSON.parse(addlMeta || '{}');
 
@@ -430,6 +438,7 @@ export function TriggerWorkflowForm({
         ) : hasJsonSchema && inputMode === 'form' ? (
           <Suspense fallback={<Skeleton className="h-[180px] w-full" />}>
             <JsonSchemaForm
+              ref={formRef}
               key={selectedWorkflowId}
               schema={jsonSchema}
               initialValue={formInitialValue}

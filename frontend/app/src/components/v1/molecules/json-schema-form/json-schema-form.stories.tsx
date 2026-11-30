@@ -1,6 +1,7 @@
-import JsonSchemaForm from './json-schema-form';
+import JsonSchemaForm, { type JsonSchemaFormHandle } from './json-schema-form';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { fn } from 'storybook/test';
+import { type ComponentProps, useRef, useState } from 'react';
+import { expect, fn } from 'storybook/test';
 
 const meta = {
   title: 'Molecules/JsonSchemaForm',
@@ -88,5 +89,48 @@ export const NestedAndArrays: Story = {
       customer: { id: 'cus_123', tier: 'pro' },
       items: [{ sku: 'SKU-1', quantity: 2 }],
     },
+  },
+};
+
+function ValidateHarness(props: ComponentProps<typeof JsonSchemaForm>) {
+  const ref = useRef<JsonSchemaFormHandle>(null);
+  const [result, setResult] = useState<string>();
+
+  return (
+    <>
+      <JsonSchemaForm ref={ref} {...props} />
+      <button
+        type="button"
+        onClick={() => setResult(ref.current?.validate() ? 'valid' : 'invalid')}
+      >
+        Validate
+      </button>
+      {result && <output>{result}</output>}
+    </>
+  );
+}
+
+export const ValidateOnDemand: Story = {
+  args: {
+    schema: {
+      type: 'object',
+      required: ['name'],
+      properties: { name: { type: 'string', minLength: 1 } },
+    },
+  },
+  render: (args) => <ValidateHarness {...args} />,
+  play: async ({ canvas, userEvent }) => {
+    const validate = canvas.getByRole('button', { name: 'Validate' });
+
+    // an untouched required field still fails, and its error is shown
+    await userEvent.click(validate);
+    await expect(await canvas.findByRole('status')).toHaveTextContent(
+      'invalid',
+    );
+    await expect(canvas.getByText('Required')).toBeVisible();
+
+    await userEvent.type(canvas.getByRole('textbox', { name: /name/i }), 'a');
+    await userEvent.click(validate);
+    await expect(canvas.getByRole('status')).toHaveTextContent(/^valid$/);
   },
 };

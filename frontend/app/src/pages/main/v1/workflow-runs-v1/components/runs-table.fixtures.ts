@@ -188,7 +188,7 @@ function filterRuns(runs: V1TaskSummary[], url: URL) {
 const base = '*/api/v1';
 const tenantPath = `${base}/stable/tenants/:tenant`;
 
-function sessionHandlers() {
+export function sessionHandlers() {
   return [
     // A 404 is how the app detects a self-hosted install, which keeps
     // requests on the same origin instead of exchanging tokens for a shard.
