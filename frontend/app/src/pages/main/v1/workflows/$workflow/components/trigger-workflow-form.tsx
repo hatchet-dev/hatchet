@@ -329,6 +329,9 @@ export function TriggerWorkflowForm({
   });
 
   const handleSubmit = async () => {
+    // errors describe the previous attempt; this one reports its own
+    setErrors([]);
+
     if (!selectedWorkflow) {
       setErrors(['No workflow selected.']);
       return;

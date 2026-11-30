@@ -386,3 +386,24 @@ export const Draft07TupleInputValidated: Story = {
     );
   },
 };
+
+// The mock trigger endpoints answer 500, which the dialog reports as a
+// generic error.
+export const NewSubmitClearsPreviousErrors: Story = {
+  play: async () => {
+    await userEvent.click(
+      await screen.findByRole('tab', { name: 'Form' }, { timeout: 10_000 }),
+    );
+    const name = await screen.findByRole('textbox', { name: /name/i });
+    await userEvent.type(name, 'valid');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await screen.findByText('An internal error occurred.');
+
+    await userEvent.clear(name);
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    await waitFor(() => expect(screen.getByText('Required')).toBeVisible());
+    await expect(
+      screen.queryByText('An internal error occurred.'),
+    ).not.toBeInTheDocument();
+  },
+};
