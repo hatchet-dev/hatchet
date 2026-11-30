@@ -450,16 +450,25 @@ func (p *CELParser) CheckStepRunOutAgainstKnownV1(out *StepRunOut, knownType sql
 	return nil
 }
 
-func (p *CELParser) EvaluateEventExpression(expr string, input Input) (bool, error) {
+func (p *CELParser) ParseEventExpression(expr string) (cel.Program, error) {
 	ast, issues := p.eventEnv.Compile(expr)
 
 	if issues != nil && issues.Err() != nil {
-		return false, fmt.Errorf("failed to compile expression: %w", issues.Err())
+		return nil, fmt.Errorf("failed to compile expression: %w", issues.Err())
 	}
 
 	program, err := p.eventEnv.Program(ast, programOptions...)
 	if err != nil {
-		return false, fmt.Errorf("failed to create program: %w", err)
+		return nil, fmt.Errorf("failed to create program: %w", err)
+	}
+
+	return program, nil
+}
+
+func (p *CELParser) EvaluateEventExpression(expr string, input Input) (bool, error) {
+	program, err := p.ParseEventExpression(expr)
+	if err != nil {
+		return false, err
 	}
 
 	out, err := evalProgram(program, input)
