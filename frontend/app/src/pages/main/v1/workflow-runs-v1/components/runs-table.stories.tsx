@@ -6,6 +6,7 @@ import {
   runsHandlers,
   STORY_TENANT_ID,
 } from './runs-table.fixtures';
+import { Toaster } from '@/components/v1/ui/toaster';
 import { RefetchIntervalProvider } from '@/contexts/refetch-interval-context';
 import { SidePanelProvider } from '@/hooks/use-side-panel';
 import { AppContextProvider } from '@/providers/app-context';
@@ -22,7 +23,7 @@ import {
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
-import { expect, within } from 'storybook/test';
+import { expect, userEvent, within } from 'storybook/test';
 
 // RunsTable reads the tenant from the route and keeps its filters in the URL,
 // so it runs inside a real router on an in-memory history.
@@ -190,5 +191,68 @@ export const ActionsOnlyProvider: Story = {
     await new Promise((resolve) => setTimeout(resolve, 1500));
 
     await expect(tenantWideRunRequests).toEqual([]);
+  },
+};
+
+const unhandledRejections: unknown[] = [];
+const recordUnhandledRejection = (event: PromiseRejectionEvent) => {
+  unhandledRejections.push(event.reason);
+  // Recorded for the assertion below rather than failing the run here.
+  event.preventDefault();
+};
+
+// A rejected cancel is reported to the user once, as an error toast, and
+// does not also escape as an unhandled promise rejection.
+export const FailedCancelReportsOnce: Story = {
+  render: () => (
+    <>
+      <RunsProvider tableKey="failed-cancel-story" actionsOnly>
+        <TaskRunActionButton
+          actionType="cancel"
+          paramOverrides={{
+            externalIds: ['00000000-0000-4000-8000-000000000001'],
+          }}
+          disabled={false}
+          showModal={false}
+          showLabel
+        />
+      </RunsProvider>
+      <Toaster />
+    </>
+  ),
+  parameters: {
+    msw: {
+      handlers: [
+        http.post('*/api/v1/stable/tenants/:tenant/tasks/cancel', () =>
+          HttpResponse.json(
+            { errors: [{ description: 'Run is already finished' }] },
+            { status: 400 },
+          ),
+        ),
+        ...runsHandlers(0),
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    unhandledRejections.length = 0;
+    window.addEventListener('unhandledrejection', recordUnhandledRejection);
+    try {
+      const canvas = within(canvasElement);
+      await userEvent.click(
+        await canvas.findByRole('button', { name: 'Cancel' }),
+      );
+
+      await expect(
+        await canvas.findByText('Run is already finished'),
+      ).toBeInTheDocument();
+      // Rejections are reported asynchronously after the promise settles.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await expect(unhandledRejections).toEqual([]);
+    } finally {
+      window.removeEventListener(
+        'unhandledrejection',
+        recordUnhandledRejection,
+      );
+    }
   },
 };
