@@ -671,7 +671,17 @@ export function DataTableOptions<TData>({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className="flex-shrink-0">
+        {/* The text is hidden at narrow widths, leaving only the icon. */}
+        <Button
+          variant="outline"
+          size="sm"
+          className="flex-shrink-0"
+          aria-label={
+            activeFiltersCount > 0
+              ? `Filters, ${activeFiltersCount} active`
+              : 'Filters'
+          }
+        >
           <MixerHorizontalIcon className="size-4" />
           <span className="cq-xl:inline ml-2 hidden text-sm">Filters</span>
           {activeFiltersCount > 0 && (

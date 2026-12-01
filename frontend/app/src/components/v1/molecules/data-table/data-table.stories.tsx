@@ -1,4 +1,5 @@
 import { DataTable } from './data-table';
+import { ToolbarType } from './toolbar-type';
 import { Button } from '@/components/v1/ui/button';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ColumnDef, PaginationState } from '@tanstack/react-table';
@@ -80,5 +81,46 @@ export const LoadingSkeletonMatchesLoadedRows: Story = {
       expect(loadedRow!.getBoundingClientRect().height).toBe(skeletonHeight);
     });
     await expect(skeletonCell?.isConnected).toBe(false);
+  },
+};
+
+function WithKeyValueFilter() {
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: 50,
+  });
+
+  return (
+    <DataTable
+      columns={columns}
+      data={rows}
+      pagination={pagination}
+      setPagination={setPagination}
+      pageCount={1}
+      filters={[
+        { columnId: 'name', title: 'Metadata', type: ToolbarType.KeyValue },
+      ]}
+    />
+  );
+}
+
+// The metadata filter's key and value inputs are labelled, so they can be
+// found and announced by name.
+export const KeyValueFilterInputsAreLabelled: Story = {
+  render: () => <WithKeyValueFilter />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const page = within(canvasElement.ownerDocument.body);
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Filters' }));
+
+    await expect(await page.findByLabelText('Key')).toHaveAttribute(
+      'placeholder',
+      'ENV',
+    );
+    await expect(page.getByLabelText('Value')).toHaveAttribute(
+      'placeholder',
+      'PRODUCTION',
+    );
   },
 };
