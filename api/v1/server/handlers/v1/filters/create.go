@@ -28,6 +28,10 @@ func (t *V1FiltersService) V1FilterCreate(ctx echo.Context, request gen.V1Filter
 		payload = marshalledPayload
 	}
 
+	if _, err := t.celParser.ParseEventExpression(request.Body.Expression); err != nil {
+		return gen.V1FilterCreate400JSONResponse(apierrors.NewAPIErrors(fmt.Sprintf("invalid filter expression: %s", err))), nil
+	}
+
 	workflowId, err := uuid.Parse(request.Body.WorkflowId.String())
 
 	if err != nil {

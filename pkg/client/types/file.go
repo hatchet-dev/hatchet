@@ -155,7 +155,7 @@ type WorkflowStep struct {
 }
 
 type DefaultFilter struct {
-	Expression string                 `json:"expression"`
+	Expression string                 `json:"expression" validate:"required,celeventexpr"`
 	Scope      string                 `json:"scope"`
 	Payload    map[string]interface{} `json:"payload,omitempty"`
 }
