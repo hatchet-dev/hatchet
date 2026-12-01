@@ -2,7 +2,11 @@ import { DataTable } from './data-table';
 import { ToolbarType } from './toolbar-type';
 import { Button } from '@/components/v1/ui/button';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import type { ColumnDef, PaginationState } from '@tanstack/react-table';
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  PaginationState,
+} from '@tanstack/react-table';
 import { useState } from 'react';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
@@ -84,11 +88,16 @@ export const LoadingSkeletonMatchesLoadedRows: Story = {
   },
 };
 
-function WithKeyValueFilter() {
+function WithKeyValueFilter({
+  initialFilters = [],
+}: {
+  initialFilters?: ColumnFiltersState;
+}) {
   const [pagination, setPagination] = useState<PaginationState>({
     pageIndex: 0,
     pageSize: 50,
   });
+  const [columnFilters, setColumnFilters] = useState(initialFilters);
 
   return (
     <DataTable
@@ -97,6 +106,8 @@ function WithKeyValueFilter() {
       pagination={pagination}
       setPagination={setPagination}
       pageCount={1}
+      columnFilters={columnFilters}
+      setColumnFilters={setColumnFilters}
       filters={[
         { columnId: 'name', title: 'Metadata', type: ToolbarType.KeyValue },
       ]}
@@ -122,5 +133,32 @@ export const KeyValueFilterInputsAreLabelled: Story = {
       'placeholder',
       'PRODUCTION',
     );
+  },
+};
+
+// Applied metadata pairs and the whole filter can be removed with icon-only
+// buttons, which are found by names that say what they remove.
+export const AppliedFilterButtonsAreNamed: Story = {
+  render: () => (
+    <WithKeyValueFilter
+      initialFilters={[{ id: 'name', value: ['env:prod', 'region:eu'] }]}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const page = within(canvasElement.ownerDocument.body);
+
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Filters, 1 active' }),
+    );
+    await userEvent.click(
+      await page.findByRole('button', { name: 'Remove env:prod' }),
+    );
+
+    await expect(page.queryByText('prod')).not.toBeInTheDocument();
+    await expect(page.getByText('eu')).toBeInTheDocument();
+    await expect(
+      page.getByRole('button', { name: 'Clear Metadata filter' }),
+    ).toBeInTheDocument();
   },
 };

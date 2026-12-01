@@ -226,6 +226,7 @@ function FilterControl<TData>({
                     <Button
                       variant="icon"
                       size="xs"
+                      aria-label={`Remove ${val}`}
                       onClick={() => {
                         const newValues = currentKVPairs.filter(
                           (_, i) => i !== index,
@@ -777,6 +778,7 @@ function FiltersContent<TData>({
                     <Button
                       variant="icon"
                       size="xs"
+                      aria-label={`Clear ${filter.title} filter`}
                       onClick={() =>
                         table
                           .getColumn(filter.columnId)
