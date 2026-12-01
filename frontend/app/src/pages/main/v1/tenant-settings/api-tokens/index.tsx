@@ -193,7 +193,7 @@ function CreateToken({
   const [generatedToken, setGeneratedToken] = useState<string | undefined>();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
+    setFieldErrors,
   });
 
   const createTokenMutation = useMutation({
@@ -238,7 +238,7 @@ function RevokeToken({
     mutationFn: async () => {
       await api.apiTokenUpdateRevoke(apiToken.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 

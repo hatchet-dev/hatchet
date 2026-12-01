@@ -163,7 +163,7 @@ export function useOrganizationApi() {
         mutationFn: async (ssoDomain: string) => {
           return (
             await controlPlaneApi.ssoDomainCreate(organization, {
-              ssoDomain: ssoDomain,
+              ssoDomain,
             })
           ).data;
         },

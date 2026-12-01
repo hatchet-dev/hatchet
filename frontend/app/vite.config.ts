@@ -28,7 +28,7 @@ export default defineConfig({
         order: 'post',
         handler(html) {
           return {
-            html: html,
+            html,
             tags: [
               {
                 tag: 'base',

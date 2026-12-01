@@ -40,7 +40,7 @@ export function DeleteScheduledRun({
       }
       await api.workflowScheduledDelete(tenantId, scheduledRun.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 

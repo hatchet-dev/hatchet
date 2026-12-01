@@ -183,7 +183,7 @@ export const queries = createQueryKeyStore({
       queryFn: async () =>
         (
           await api.workflowVersionGet(workflow, {
-            version: version,
+            version,
           })
         ).data,
     }),

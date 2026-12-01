@@ -313,7 +313,7 @@ function CreateEmailGroup({
   const { tenantId } = useCurrentTenantId();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
+    setFieldErrors,
   });
 
   const createMutation = useMutation({
@@ -356,7 +356,7 @@ function DeleteEmailGroup({
     mutationFn: async () => {
       await api.alertEmailGroupDelete(emailGroup.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 
@@ -478,7 +478,7 @@ function DeleteSlackWebhook({
     mutationFn: async () => {
       await api.slackWebhookDelete(slackWebhook.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 
@@ -603,7 +603,7 @@ function CreateSNSIntegration({
   >();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
+    setFieldErrors,
   });
 
   const createSNSIntegrationMutation = useMutation({
@@ -648,7 +648,7 @@ function DeleteSNSIntegration({
     mutationFn: async () => {
       await api.snsDelete(snsIntegration.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 

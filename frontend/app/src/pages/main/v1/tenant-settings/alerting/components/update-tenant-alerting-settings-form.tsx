@@ -68,7 +68,7 @@ export function UpdateTenantAlertingSettings({
           ...d,
           enableWorkflowRunFailureAlerts: enabledWorkflowAlerting,
           enableExpiringTokenAlerts: enabledExpiringTokenAlerting,
-          enableTenantResourceLimitAlerts: enableTenantResourceLimitAlerts,
+          enableTenantResourceLimitAlerts,
         });
       })}
       className={cn('divide-y divide-border', className)}

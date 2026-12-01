@@ -39,7 +39,7 @@ export function DeleteCron({
       }
       await api.workflowCronDelete(tenantId, cron.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 

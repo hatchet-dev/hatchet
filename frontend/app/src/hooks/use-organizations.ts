@@ -128,7 +128,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       cancelInviteMutation.mutate(
-        { inviteId: inviteId },
+        { inviteId },
         {
           onSuccess: () => {
             onSuccess();
@@ -297,7 +297,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       deleteTokenMutation.mutate(
-        { tokenId: tokenId },
+        { tokenId },
         {
           onSuccess: () => {
             onSuccess();
@@ -319,7 +319,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       deleteTenantMutation.mutate(
-        { tenantId: tenantId },
+        { tenantId },
         {
           onSuccess: () => {
             onSuccess();

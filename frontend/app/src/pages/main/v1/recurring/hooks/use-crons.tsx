@@ -116,9 +116,9 @@ export const useCrons = ({ key }: UseCronsProps) => {
       data: UpdateCronWorkflowTriggerRequest,
     ) =>
       updateCronMutation.mutate({
-        tenantId: tenantId,
-        cronId: cronId,
-        data: data,
+        tenantId,
+        cronId,
+        data,
       }),
     [updateCronMutation],
   );

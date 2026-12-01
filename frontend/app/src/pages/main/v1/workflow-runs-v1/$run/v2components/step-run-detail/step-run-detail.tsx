@@ -73,7 +73,7 @@ const TaskRunPermalinkOrBacklink = ({
     return (
       <Link
         to={appRoutes.tenantRunRoute.to}
-        params={{ tenant: tenant, run: taskRun.metadata.id }}
+        params={{ tenant, run: taskRun.metadata.id }}
       >
         <Button
           size={'sm'}
@@ -92,7 +92,7 @@ const TaskRunPermalinkOrBacklink = ({
     return (
       <Link
         to={appRoutes.tenantRunRoute.to}
-        params={{ tenant: tenant, run: taskRun.workflowRunExternalId }}
+        params={{ tenant, run: taskRun.workflowRunExternalId }}
       >
         <Button
           size={'sm'}
@@ -463,7 +463,7 @@ function TriggeringParentWorkflowRunSection({
       <Link
         to={appRoutes.tenantRunRoute.to}
         params={{
-          tenant: tenant,
+          tenant,
           run: parentWorkflowRun.workflowRunExternalId,
         }}
         className="font-semibold text-indigo-500 hover:underline dark:text-indigo-200"

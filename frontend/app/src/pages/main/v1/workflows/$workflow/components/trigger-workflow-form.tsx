@@ -355,7 +355,7 @@ export function TriggerWorkflowForm({
         input: inputObj,
         addlMeta: addlMetaObj,
         cron: cronExpression,
-        cronName: cronName,
+        cronName,
       });
     }
   };

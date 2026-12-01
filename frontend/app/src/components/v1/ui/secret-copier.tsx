@@ -146,8 +146,8 @@ export function SecretCopier({
             customStyle={{
               cursor: 'default',
               borderRadius: '0.5rem',
-              maxHeight: maxHeight,
-              maxWidth: maxWidth,
+              maxHeight,
+              maxWidth,
               fontFamily:
                 "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
               fontSize: '0.75rem',

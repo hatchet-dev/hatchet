@@ -13,7 +13,6 @@ const migrationPending = {
   'no-promise-executor-return': 'off',
   'no-unsafe-optional-chaining': 'off',
   'no-unused-vars': 'off',
-  'object-shorthand': 'off',
   'quality/no-array-filter-map': 'off',
   'quality/no-chained-type-assertions': 'off',
   'quality/no-conditional-empty-object-spread': 'off',

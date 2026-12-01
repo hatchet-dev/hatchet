@@ -181,7 +181,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
     getSortedRowModel: getSortedRowModel(),
     getFacetedRowModel: getFacetedRowModel(),
     getFacetedUniqueValues: getFacetedUniqueValues(),
-    getSubRows: getSubRows,
+    getSubRows,
     onExpandedChange: setExpanded,
     // TODO: Figure this out
     getRowCanExpand: (row) => row.subRows.length > 0,
