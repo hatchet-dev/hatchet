@@ -38,14 +38,10 @@ export type ActionType = 'cancel' | 'replay';
 export type BaseTaskRunActionParams =
   | {
       filter?: never;
-      externalIds:
-        | NonNullable<V1CancelTaskRequest['externalIds']>
-        | NonNullable<V1ReplayTaskRequest['externalIds']>;
+      externalIds: NonNullable<V1CancelTaskRequest['externalIds']>;
     }
   | {
-      filter:
-        | NonNullable<V1CancelTaskRequest['filter']>
-        | NonNullable<V1ReplayTaskRequest['filter']>;
+      filter: NonNullable<V1CancelTaskRequest['filter']>;
       externalIds?: never;
     };
 

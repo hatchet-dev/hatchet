@@ -36,7 +36,6 @@ const migrationPending = {
   'react/static-components': 'off',
   'typescript/array-type': 'off',
   'typescript/consistent-type-imports': 'off',
-  'typescript/no-duplicate-type-constituents': 'off',
   'typescript/no-empty-object-type': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',

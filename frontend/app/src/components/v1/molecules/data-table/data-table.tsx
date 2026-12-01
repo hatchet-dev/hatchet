@@ -76,11 +76,7 @@ interface DataTableProps<TData extends IDGetter<TData>, TValue> {
   isPlaceholderData?: boolean;
   enableRowSelection?: boolean;
   getRowId?:
-    | ((
-        originalRow: TData,
-        index: number,
-        parent?: Row<TData> | undefined,
-      ) => string)
+    | ((originalRow: TData, index: number, parent?: Row<TData>) => string)
     | undefined;
   manualSorting?: boolean;
   manualFiltering?: boolean;
