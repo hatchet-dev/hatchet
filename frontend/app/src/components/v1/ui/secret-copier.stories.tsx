@@ -5,17 +5,17 @@ import { expect, userEvent, waitFor, within } from 'storybook/test';
 // Built at runtime so secret scanners don't flag a JWT literal in the source.
 const base64url = (value: unknown) =>
   btoa(JSON.stringify(value))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
     .replace(/=+$/, '');
 
 const FAKE_TOKEN = [
   base64url({ alg: 'ES256', kid: 'storybook' }),
   base64url({
     aud: 'https://cloud.example.com',
-    exp: 4900000000,
+    exp: 4_900_000_000,
     grpc_broadcast_address: 'grpc.example.com:443',
-    iat: 1796127754,
+    iat: 1_796_127_754,
     iss: 'https://cloud.example.com',
     server_url: 'https://cloud.example.com',
     sub: '00000000-0000-4000-8000-000000000000',
