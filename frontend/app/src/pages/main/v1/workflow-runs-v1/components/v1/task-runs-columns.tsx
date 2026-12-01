@@ -195,7 +195,7 @@ export const columns: (
         return (
           <button
             type="button"
-            className="block min-w-fit cursor-pointer whitespace-nowrap text-left hover:underline"
+            className="block w-full min-w-fit cursor-pointer whitespace-nowrap text-left hover:underline"
             onClick={() => onTaskRunIdClick(row.original.metadata.id)}
           >
             {row.original.displayName}

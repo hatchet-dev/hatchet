@@ -81,7 +81,7 @@ export const columns = ({
       cell: ({ row }) => (
         <button
           type="button"
-          className="block min-w-fit cursor-pointer whitespace-nowrap text-left hover:underline"
+          className="block w-full min-w-fit cursor-pointer whitespace-nowrap text-left hover:underline"
           onClick={() => onRowClick?.(row.original)}
         >
           {row.original.metadata.id}
