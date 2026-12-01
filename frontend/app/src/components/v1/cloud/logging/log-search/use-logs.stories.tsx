@@ -77,14 +77,17 @@ export const StopsPollingWhenClosed: Story = {
     const canvas = within(canvasElement);
     await canvas.findByText('Streaming logs');
 
-    // Wait for a poll to be in flight, then close the logs.
-    const before = logRequests.length;
-    await waitFor(() => expect(logRequests.length).toBeGreaterThan(before));
+    // Wait for a poll to be in flight (each response takes 300ms), then
+    // close the logs.
+    await waitFor(() => expect(logRequests.length).toBeGreaterThan(0));
     await userEvent.click(canvas.getByRole('button', { name: 'Close logs' }));
+    // Requests sent just before closing can reach the mock a moment later,
+    // so count only after they have landed.
+    await new Promise((resolve) => setTimeout(resolve, 500));
     const requestsWhenClosed = logRequests.length;
 
-    // Longer than the in-flight response plus two poll intervals.
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    // Longer than an in-flight response plus two poll intervals.
+    await new Promise((resolve) => setTimeout(resolve, 2700));
 
     await expect(logRequests.length).toBe(requestsWhenClosed);
   },
