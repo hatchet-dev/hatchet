@@ -65,7 +65,6 @@ const migrationPending = {
   'unicorn/prefer-dom-node-append': 'off',
   'unicorn/prefer-import-meta-properties': 'off',
   'unicorn/prefer-native-coercion-functions': 'off',
-  'unicorn/prefer-node-protocol': 'off',
   'unicorn/prefer-number-properties': 'off',
   'unicorn/prefer-optional-catch-binding': 'off',
   'unicorn/prefer-set-has': 'off',
