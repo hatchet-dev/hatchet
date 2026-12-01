@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -168,4 +169,34 @@ func TestCancelTasksRecordsErrorMessageOnRetryAttempt(t *testing.T) {
 	event := cancelledOutputEvent(t, ctx, repo, task)
 	require.Equal(t, retry.RetryCount, event.RetryCount)
 	require.Equal(t, SchedulingTimedOutErrorMessage, event.ErrorMessage)
+}
+
+func TestExpirePausedWorkflowQueueItemsRecordsEmptyErrorMessage(t *testing.T) {
+	pool, cleanup := setupPostgresWithMigration(t)
+	defer cleanup()
+
+	repo := newBatchTestRepository(pool)
+	workflows := &workflowRepository{sharedRepository: repo.sharedRepository}
+	ctx := context.Background()
+
+	task := insertStandaloneTask(t, ctx, repo, "paused-queue-expiry", 0)
+
+	_, err := workflows.PauseWorkflow(ctx, internalTenantId, task.WorkflowID, PauseWorkflowOpts{
+		CronRunQueueBehavior:      WorkflowPauseScheduledCronRunQueueBehaviorQUEUE,
+		ScheduledRunQueueBehavior: WorkflowPauseScheduledCronRunQueueBehaviorQUEUE,
+		QueueTTL:                  "1s",
+	})
+	require.NoError(t, err)
+	require.NoError(t, workflows.MovePausedWorkflowQueueItems(ctx, internalTenantId, []uuid.UUID{task.WorkflowID}))
+
+	// wait out the paused queue TTL
+	time.Sleep(1500 * time.Millisecond)
+
+	res, _, err := repo.ExpirePausedWorkflowQueueItems(ctx, internalTenantId)
+	require.NoError(t, err)
+	require.Len(t, res.ReleasedTasks, 1)
+	require.Equal(t, task.ID, res.ReleasedTasks[0].ID)
+
+	// An expired paused item is an intentional cancel, not a failure.
+	require.Empty(t, cancelledOutputEvent(t, ctx, repo, task).ErrorMessage)
 }

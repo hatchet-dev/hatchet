@@ -955,6 +955,30 @@ func TestDag_AsyncCancelViaErrorMessage(t *testing.T) {
 	require.False(t, b.isFailed)
 }
 
+// A child that timed out waiting to be scheduled reports its reason as the failure message, and
+// still counts as cancelled: the DAG is cancelled and an on-failure step is not run.
+func TestDag_AsyncCancelViaScheduleTimeoutMessage(t *testing.T) {
+	a := newTestTask("a", "action-a", 0)
+	b := newTestTask("b", "action-b", 1, a)
+
+	trigger, triggered := asyncTrigger(map[string]bool{"action-a": true})
+
+	h := startDAG(t, []*task{a, b}, trigger)
+	defer h.cleanup()
+
+	first := recvTriggered(t, triggered)
+
+	sendEntryFailed(t, h.responseCh, first.ref, repository.SchedulingTimedOutErrorMessage)
+
+	err := h.waitErr(t)
+	require.Error(t, err)
+	require.True(t, isDagCancelledErr(err))
+	require.True(t, a.isCancelled)
+	require.False(t, a.isFailed)
+	require.True(t, b.isCancelled, "child of a cancelled parent should be triggered as cancelled")
+	require.False(t, b.isFailed)
+}
+
 // Reproduces the restore race behind spurious nondeterminism errors: a wait registration is
 // still un-acked (i.e. possibly not yet ingested into the log) while a completion for an
 // earlier registration arrives. The resulting run trigger is ingested outside the session

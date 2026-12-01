@@ -297,3 +297,106 @@ describe('schedule-timeout-e2e (batched task)', () => {
     }
   }, 60_000);
 });
+
+describe('schedule-timeout-e2e (API cancel)', () => {
+  const hatchet = makeE2EClient();
+  const scope = makeTestScope('schedule_timeout_api_cancel');
+
+  // No worker and a long schedule timeout, so the run is still queued when it's cancelled.
+  const queuedTask = hatchet.task({
+    name: `${scope}_queued`,
+    scheduleTimeout: '60s',
+    fn: async () => ({ ran: true }),
+  });
+
+  beforeAll(async () => {
+    await registerWithoutWorker(hatchet, `${scope}_registrar`, [queuedTask]);
+  }, 60_000);
+
+  it('a run cancelled through the API resolves with no error', async () => {
+    const ref = await queuedTask.runNoWait({});
+    const runId = await ref.getWorkflowRunId();
+
+    await poll(() => hatchet.runs.get(runId), {
+      timeoutMs: 30_000,
+      intervalMs: 200,
+      label: 'run queued',
+      shouldStop: (r) => r.run.status === V1TaskStatus.QUEUED,
+    });
+
+    await hatchet.runs.cancel({ ids: [runId] });
+
+    // An intentional cancel is reported with an empty error, which run listeners resolve.
+    await expect(ref.output).resolves.toBeDefined();
+
+    const run = await poll(() => hatchet.runs.get(runId), {
+      timeoutMs: 30_000,
+      intervalMs: 200,
+      label: 'run cancelled',
+      shouldStop: (r) => r.run.status === V1TaskStatus.CANCELLED,
+    });
+    expect(run.tasks[0].status).toBe(V1TaskStatus.CANCELLED);
+    expect(run.tasks[0].errorMessage ?? '').toBe('');
+  }, 60_000);
+});
+
+describe('schedule-timeout-e2e (on-failure step)', () => {
+  const hatchet = makeE2EClient();
+  const scope = makeTestScope('schedule_timeout_on_failure');
+
+  // The step requires a label no worker has, so it times out while the live worker can still
+  // run the on-failure step.
+  const workflowWithOnFailure = hatchet.workflow({ name: `${scope}_workflow` });
+  workflowWithOnFailure.task({
+    name: 'unassignable',
+    scheduleTimeout: '2s',
+    desiredWorkerLabels: {
+      [`${scope}_missing`]: { value: 'never', required: true },
+    },
+    fn: async () => ({ ran: true }),
+  });
+  workflowWithOnFailure.onFailure({
+    name: 'on_failure',
+    fn: async (_input, ctx) => ({ errors: ctx.errors() }),
+  });
+
+  let worker: Awaited<ReturnType<typeof startWorker>> | undefined;
+
+  beforeAll(async () => {
+    worker = await startWorker({
+      client: hatchet,
+      name: `${scope}_worker`,
+      workflows: [workflowWithOnFailure],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await stopWorker(worker);
+  });
+
+  // A step that times out waiting to be scheduled counts as cancelled within the DAG, so the run is
+  // cancelled and the on-failure handler does not run.
+  it('a schedule timeout cancels the DAG run without running the on-failure handler', async () => {
+    const ref = await workflowWithOnFailure.runNoWait({});
+
+    const message = await rejectionOf(ref.output);
+    expect(message).toContain(SCHEDULE_TIMEOUT_MESSAGE);
+
+    const run = await poll(() => hatchet.runs.get(ref), {
+      timeoutMs: 30_000,
+      intervalMs: 200,
+      label: 'run finalized',
+      shouldStop: (r) =>
+        ![V1TaskStatus.QUEUED, V1TaskStatus.RUNNING].includes(r.run.status as V1TaskStatus),
+    });
+
+    expect(run.run.status).toBe(V1TaskStatus.CANCELLED);
+
+    const step = (name: string) => run.tasks.find((t) => t.actionId?.endsWith(`:${name}`));
+    expect(step('unassignable')?.status).toBe(V1TaskStatus.FAILED);
+    expect(step('unassignable')?.errorMessage).toContain(SCHEDULE_TIMEOUT_MESSAGE);
+
+    // the handler returns its errors, so any output carrying them means it ran
+    expect(JSON.stringify(step('on-failure-task')?.output ?? {})).not.toContain('errors');
+  }, 60_000);
+});

@@ -821,7 +821,7 @@ func (d *dag) applyCompletion(ctx context.Context, t *task, isFailure bool, erro
 	t.isCompleted = true
 
 	if isFailure && !t.isCancelled {
-		if errorMessage == repository.TaskCancelledErrorMessage {
+		if repository.IsCancellationMessage(errorMessage) {
 			t.isCancelled = true
 		} else {
 			t.isFailed = true

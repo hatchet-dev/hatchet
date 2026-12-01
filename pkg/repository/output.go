@@ -211,6 +211,13 @@ const TaskCancelledErrorMessage = "task was cancelled"
 // assigned to a worker before its schedule timeout.
 const SchedulingTimedOutErrorMessage = "Scheduling timed out"
 
+// IsCancellationMessage reports whether a durable entry's failure message records a cancellation
+// rather than a failure. A durable entry keeps only the message, so a cancelled child, including
+// one that timed out waiting to be scheduled, is recognized by its fixed message.
+func IsCancellationMessage(errorMessage string) bool {
+	return errorMessage == TaskCancelledErrorMessage || errorMessage == SchedulingTimedOutErrorMessage
+}
+
 // FailureForDurableEntry is the failure a durable RUN entry records for this terminal event: a
 // failed child carries its error message, and a cancelled child its recorded error (such as a
 // schedule timeout) or else the generic cancellation message.
