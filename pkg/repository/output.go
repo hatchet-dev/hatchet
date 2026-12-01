@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 
@@ -109,9 +110,10 @@ func NewFailedTaskOutputEvent(row *sqlcv1.ReleaseTasksRow, errorMsg string) *Tas
 	return e
 }
 
-func NewCancelledTaskOutputEvent(row *sqlcv1.ReleaseTasksRow) *TaskOutputEvent {
+func NewCancelledTaskOutputEvent(row *sqlcv1.ReleaseTasksRow, errorMsg string) *TaskOutputEvent {
 	e := baseFromReleaseTasksRow(row)
 	e.EventType = sqlcv1.V1TaskEventTypeCANCELLED
+	e.ErrorMessage = errorMsg
 	return e
 }
 
@@ -205,18 +207,22 @@ func ExtractOutputFromMatchData(data []byte) ([]byte, error) {
 
 const TaskCancelledErrorMessage = "task was cancelled"
 
+// SchedulingTimedOutErrorMessage is the error reported for a task cancelled because it was not
+// assigned to a worker before its schedule timeout.
+const SchedulingTimedOutErrorMessage = "Scheduling timed out"
+
 // FailureForDurableEntry is the failure a durable RUN entry records for this terminal event: a
-// failed child carries its error message and a cancelled child the cancellation message.
+// failed child carries its error message, and a cancelled child its recorded error (such as a
+// schedule timeout) or else the generic cancellation message.
 func (e *TaskOutputEvent) FailureForDurableEntry() (bool, string) {
-	if e.IsFailure {
+	switch {
+	case e.IsFailure:
 		return true, e.ErrorMessage
+	case e.EventType == sqlcv1.V1TaskEventTypeCANCELLED:
+		return true, cmp.Or(e.ErrorMessage, TaskCancelledErrorMessage)
+	default:
+		return false, ""
 	}
-
-	if e.EventType == sqlcv1.V1TaskEventTypeCANCELLED {
-		return true, TaskCancelledErrorMessage
-	}
-
-	return false, ""
 }
 
 func ExtractFailureFromMatchData(data []byte) (bool, *string, error) {
@@ -234,11 +240,7 @@ func ExtractFailureFromMatchData(data []byte) (bool, *string, error) {
 			if err := json.Unmarshal(entries[0], &event); err != nil {
 				continue
 			}
-			if event.IsFailure {
-				return true, &event.ErrorMessage, nil
-			}
-			if event.EventType == sqlcv1.V1TaskEventTypeCANCELLED {
-				msg := TaskCancelledErrorMessage
+			if isFailure, msg := event.FailureForDurableEntry(); isFailure {
 				return true, &msg, nil
 			}
 		}

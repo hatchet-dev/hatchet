@@ -728,17 +728,15 @@ func (s *Scheduler) scheduleStepRuns(ctx context.Context, tenantId uuid.UUID, re
 
 	if len(res.SchedulingTimedOut) > 0 {
 		for _, schedulingTimedOut := range res.SchedulingTimedOut {
-			msg, err := tasktypes.CancelledTaskMessage(
-				tenantId,
-				schedulingTimedOut.TaskID,
-				schedulingTimedOut.TaskInsertedAt,
-				schedulingTimedOut.ExternalID,
-				schedulingTimedOut.WorkflowRunID,
-				schedulingTimedOut.RetryCount,
-				enums.V1EventTypeOlapSCHEDULINGTIMEDOUT,
-				"",
-				false,
-			)
+			msg, err := tasktypes.CancelledTaskMessage(tenantId, tasktypes.CancelledTaskPayload{
+				TaskId:        schedulingTimedOut.TaskID,
+				InsertedAt:    schedulingTimedOut.TaskInsertedAt,
+				ExternalId:    schedulingTimedOut.ExternalID,
+				WorkflowRunId: schedulingTimedOut.WorkflowRunID,
+				RetryCount:    schedulingTimedOut.RetryCount,
+				EventType:     enums.V1EventTypeOlapSCHEDULINGTIMEDOUT,
+				ErrorMessage:  repov1.SchedulingTimedOutErrorMessage,
+			})
 
 			if err != nil {
 				outerErr = multierror.Append(outerErr, fmt.Errorf("could not create cancelled task: %w", err))
@@ -964,28 +962,25 @@ func (s *Scheduler) notifyAfterConcurrency(ctx context.Context, tenantId uuid.UU
 
 	// handle cancellations
 	for _, cancelled := range res.Cancelled {
-		eventType := enums.V1EventTypeOlapCANCELLED
-		eventMessage := ""
-		shouldNotify := true
-
-		if cancelled.CancelledReason == "SCHEDULING_TIMED_OUT" {
-			eventType = enums.V1EventTypeOlapSCHEDULINGTIMEDOUT
-			shouldNotify = false
-		} else {
-			eventMessage = "Cancelled due to concurrency strategy"
+		payload := tasktypes.CancelledTaskPayload{
+			TaskId:        cancelled.Id,
+			InsertedAt:    cancelled.InsertedAt,
+			ExternalId:    cancelled.TaskExternalId,
+			WorkflowRunId: cancelled.WorkflowRunId,
+			RetryCount:    cancelled.RetryCount,
+			EventType:     enums.V1EventTypeOlapCANCELLED,
+			EventMessage:  "Cancelled due to concurrency strategy",
+			ShouldNotify:  true,
 		}
 
-		msg, err := tasktypes.CancelledTaskMessage(
-			tenantId,
-			cancelled.Id,
-			cancelled.InsertedAt,
-			cancelled.TaskExternalId,
-			cancelled.WorkflowRunId,
-			cancelled.RetryCount,
-			eventType,
-			eventMessage,
-			shouldNotify,
-		)
+		if cancelled.CancelledReason == repov1.CancelledReasonSchedulingTimedOut {
+			payload.EventType = enums.V1EventTypeOlapSCHEDULINGTIMEDOUT
+			payload.EventMessage = ""
+			payload.ErrorMessage = repov1.SchedulingTimedOutErrorMessage
+			payload.ShouldNotify = false
+		}
+
+		msg, err := tasktypes.CancelledTaskMessage(tenantId, payload)
 
 		if err != nil {
 			s.l.Error().Ctx(ctx).Err(err).Msg("could not create cancelled task")

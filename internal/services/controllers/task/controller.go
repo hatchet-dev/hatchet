@@ -992,17 +992,20 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	opts := make([]v1.TaskIdInsertedAtRetryCount, 0)
+	opts := make([]v1.CancelTaskOpts, 0)
 
 	msgs := msgqueue.JSONConvert[tasktypes.CancelledTaskPayload](payloads)
 	shouldTasksNotify := make(map[int64]bool)
 	cancelMsgByTaskId := make(map[int64]string)
 
 	for _, msg := range msgs {
-		opts = append(opts, v1.TaskIdInsertedAtRetryCount{
-			Id:         msg.TaskId,
-			InsertedAt: msg.InsertedAt,
-			RetryCount: msg.RetryCount,
+		opts = append(opts, v1.CancelTaskOpts{
+			TaskIdInsertedAtRetryCount: v1.TaskIdInsertedAtRetryCount{
+				Id:         msg.TaskId,
+				InsertedAt: msg.InsertedAt,
+				RetryCount: msg.RetryCount,
+			},
+			ErrorMessage: msg.ErrorMessage,
 		})
 
 		shouldTasksNotify[msg.TaskId] = msg.ShouldNotify
@@ -1066,6 +1069,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 				RetryCount:     msg.RetryCount,
 				EventType:      msg.EventType,
 				EventTimestamp: time.Now(),
+				EventPayload:   msg.ErrorMessage,
 				EventMessage:   msg.EventMessage,
 			},
 		)

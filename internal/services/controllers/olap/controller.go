@@ -1146,7 +1146,7 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 			if eventPayloads[i] != "" {
 				event.Output = []byte(eventPayloads[i])
 			}
-		case enums.V1EventTypeOlapFAILED:
+		case enums.V1EventTypeOlapFAILED, enums.V1EventTypeOlapSCHEDULINGTIMEDOUT:
 			errorMsg := strings.ReplaceAll(eventPayloads[i], "\x00", "")
 			event.ErrorMessage = sqlchelpers.TextFromStr(errorMsg)
 		case enums.V1EventTypeOlapCANCELLED:
@@ -1164,7 +1164,6 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 			enums.V1EventTypeOlapSLOTRELEASED,
 			enums.V1EventTypeOlapSTARTED,
 			enums.V1EventTypeOlapTIMEOUTREFRESHED,
-			enums.V1EventTypeOlapSCHEDULINGTIMEDOUT,
 			enums.V1EventTypeOlapTIMEDOUT,
 			enums.V1EventTypeOlapRATELIMITERROR,
 			enums.V1EventTypeOlapSKIPPED,

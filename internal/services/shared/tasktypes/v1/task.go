@@ -191,6 +191,10 @@ type CancelledTaskPayload struct {
 	// (optional) the event message
 	EventMessage string
 
+	// (optional) the error reported for the task. Empty for an intentional cancel, which run
+	// listeners tell apart from a failure by its empty error.
+	ErrorMessage string
+
 	// (required) the reason for cancellation
 	EventType enums.V1EventTypeOlap
 
@@ -198,32 +202,13 @@ type CancelledTaskPayload struct {
 	ShouldNotify bool
 }
 
-func CancelledTaskMessage(
-	tenantId uuid.UUID,
-	taskId int64,
-	taskInsertedAt pgtype.Timestamptz,
-	taskExternalId uuid.UUID,
-	workflowRunId uuid.UUID,
-	retryCount int32,
-	eventType enums.V1EventTypeOlap,
-	eventMessage string,
-	shouldNotify bool,
-) (*msgqueue.Message, error) {
+func CancelledTaskMessage(tenantId uuid.UUID, payload CancelledTaskPayload) (*msgqueue.Message, error) {
 	return msgqueue.NewTenantMessage(
 		tenantId,
 		msgqueue.MsgIDTaskCancelled,
 		false,
 		true,
-		CancelledTaskPayload{
-			TaskId:        taskId,
-			InsertedAt:    taskInsertedAt,
-			ExternalId:    taskExternalId,
-			WorkflowRunId: workflowRunId,
-			RetryCount:    retryCount,
-			EventType:     eventType,
-			EventMessage:  eventMessage,
-			ShouldNotify:  shouldNotify,
-		},
+		payload,
 	)
 }
 

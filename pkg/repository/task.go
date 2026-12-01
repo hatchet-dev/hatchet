@@ -178,6 +178,13 @@ type TaskIdInsertedAtRetryCount struct {
 	RetryCount int32
 }
 
+type CancelTaskOpts struct {
+	TaskIdInsertedAtRetryCount
+
+	// (optional) the error recorded on the task's CANCELLED event
+	ErrorMessage string
+}
+
 type TaskIdInsertedAtSignalKey struct {
 	// (required) the external id
 	Id int64 `validate:"required"`
@@ -320,7 +327,7 @@ type TaskRepository interface {
 
 	FailTasks(ctx context.Context, tenantId uuid.UUID, tasks []FailTaskOpts) (*FailTasksResponse, error)
 
-	CancelTasks(ctx context.Context, tenantId uuid.UUID, tasks []TaskIdInsertedAtRetryCount) (*FinalizedTaskResponse, error)
+	CancelTasks(ctx context.Context, tenantId uuid.UUID, tasks []CancelTaskOpts) (*FinalizedTaskResponse, error)
 
 	ListTasks(ctx context.Context, tenantId uuid.UUID, tasks []int64) ([]*sqlcv1.V1Task, error)
 
@@ -1485,7 +1492,7 @@ func (r *TaskRepositoryImpl) ListFinalizedWorkflowRuns(ctx context.Context, tena
 	return res, nil
 }
 
-func (r *TaskRepositoryImpl) CancelTasks(ctx context.Context, tenantId uuid.UUID, tasks []TaskIdInsertedAtRetryCount) (*FinalizedTaskResponse, error) {
+func (r *TaskRepositoryImpl) CancelTasks(ctx context.Context, tenantId uuid.UUID, tasks []CancelTaskOpts) (*FinalizedTaskResponse, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	ctx, span := telemetry.NewSpan(ctx, "TaskRepositoryImpl.CancelTasks")
@@ -1530,11 +1537,18 @@ func (r *TaskRepositoryImpl) CancelTasks(ctx context.Context, tenantId uuid.UUID
 	return res, nil
 }
 
-func (r *sharedRepository) cancelTasks(ctx context.Context, dbtx sqlcv1.DBTX, tenantId uuid.UUID, tasks []TaskIdInsertedAtRetryCount) (*FinalizedTaskResponse, error) {
+func (r *sharedRepository) cancelTasks(ctx context.Context, dbtx sqlcv1.DBTX, tenantId uuid.UUID, opts []CancelTaskOpts) (*FinalizedTaskResponse, error) {
 	// get a unique set of task ids and retry counts
-	tasks = enumerables.UniqBy(tasks, createTaskUniqueKey)
+	opts = enumerables.UniqBy(opts, func(opt CancelTaskOpts) string {
+		return createTaskUniqueKey(opt.TaskIdInsertedAtRetryCount)
+	})
 
-	// release queue items
+	tasks := enumerables.Map(opts, func(opt CancelTaskOpts) TaskIdInsertedAtRetryCount {
+		return opt.TaskIdInsertedAtRetryCount
+	})
+
+	// release queue items; releaseTasks returns rows in the order of tasks, so releasedTasks[i]
+	// belongs to opts[i]
 	releasedTasks, err := r.releaseTasks(ctx, dbtx, tenantId, tasks)
 
 	if err != nil {
@@ -1544,9 +1558,7 @@ func (r *sharedRepository) cancelTasks(ctx context.Context, dbtx sqlcv1.DBTX, te
 	outputs := make([][]byte, len(releasedTasks))
 
 	for i, releasedTask := range releasedTasks {
-		out := NewCancelledTaskOutputEvent(releasedTask).Bytes()
-
-		outputs[i] = out
+		outputs[i] = NewCancelledTaskOutputEvent(releasedTask, opts[i].ErrorMessage).Bytes()
 	}
 
 	pendingWrites := newWriteBatch()
@@ -2083,13 +2095,15 @@ func (r *TaskRepositoryImpl) ExpirePausedWorkflowQueueItems(ctx context.Context,
 		}, false, nil
 	}
 
-	tasks := make([]TaskIdInsertedAtRetryCount, 0, len(expiredItems))
+	tasks := make([]CancelTaskOpts, 0, len(expiredItems))
 
 	for _, item := range expiredItems {
-		tasks = append(tasks, TaskIdInsertedAtRetryCount{
-			Id:         item.TaskID,
-			InsertedAt: item.TaskInsertedAt,
-			RetryCount: item.RetryCount,
+		tasks = append(tasks, CancelTaskOpts{
+			TaskIdInsertedAtRetryCount: TaskIdInsertedAtRetryCount{
+				Id:         item.TaskID,
+				InsertedAt: item.TaskInsertedAt,
+				RetryCount: item.RetryCount,
+			},
 		})
 	}
 

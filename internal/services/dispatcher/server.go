@@ -1377,7 +1377,6 @@ func (s *DispatcherImpl) taskEventsToWorkflowRunEvent(ctx context.Context, tenan
 				Error:             &event.ErrorMessage,
 			}
 		case sqlcv1.V1TaskEventTypeCANCELLED:
-			//FIXME: this should be more specific for schedule timeouts
 			return &contracts.StepRunResult{
 				TaskRunExternalId: event.TaskExternalId.String(),
 				TaskName:          event.StepReadableID,
@@ -1728,17 +1727,15 @@ func (d *DispatcherImpl) CancelTaskWithReason(ctx context.Context, tenantId uuid
 		retryCount = *request.RetryCount
 	}
 
-	msg, err := tasktypes.CancelledTaskMessage(
-		tenantId,
-		task.ID,
-		task.InsertedAt,
-		task.ExternalID,
-		task.WorkflowRunID,
-		retryCount,
-		enums.V1EventTypeOlapCANCELLED,
-		request.EventPayload,
-		false,
-	)
+	msg, err := tasktypes.CancelledTaskMessage(tenantId, tasktypes.CancelledTaskPayload{
+		TaskId:        task.ID,
+		InsertedAt:    task.InsertedAt,
+		ExternalId:    task.ExternalID,
+		WorkflowRunId: task.WorkflowRunID,
+		RetryCount:    retryCount,
+		EventType:     enums.V1EventTypeOlapCANCELLED,
+		EventMessage:  request.EventPayload,
+	})
 	if err != nil {
 		return nil, err
 	}
