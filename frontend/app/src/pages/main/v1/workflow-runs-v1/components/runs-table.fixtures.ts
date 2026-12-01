@@ -1,19 +1,21 @@
-import {
+import type {
   FeatureFlagEvaluationResult,
   Tenant,
   TenantMember,
-  TenantMemberRole,
   TenantResourcePolicy,
-  TenantVersion,
   User,
   V1TaskPointMetrics,
   V1TaskRunMetrics,
-  V1TaskStatus,
   V1TaskSummary,
   V1TaskSummaryList,
-  V1WorkflowType,
   Workflow,
   WorkflowList,
+} from '@/lib/api';
+import {
+  TenantMemberRole,
+  TenantVersion,
+  V1TaskStatus,
+  V1WorkflowType,
 } from '@/lib/api';
 import { delay, http, HttpResponse } from 'msw';
 
@@ -90,18 +92,18 @@ function buildRuns(count: number): V1TaskSummary[] {
     const workflow = workflows[i % workflows.length];
     const created = now - (i * 17 + 2) * MINUTE;
     const started =
-      status === V1TaskStatus.QUEUED ? undefined : created + 4_000 + i * 150;
+      status === V1TaskStatus.QUEUED ? undefined : created + 4000 + i * 150;
     const finished =
       status === V1TaskStatus.QUEUED || status === V1TaskStatus.RUNNING
         ? undefined
-        : (started ?? created) + 1_500 + (i % 7) * 2_300;
+        : (started ?? created) + 1500 + (i % 7) * 2300;
     const id = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
     const iso = (t: number) => new Date(t).toISOString();
 
     return {
       metadata: meta(id, iso(created)),
       createdAt: iso(created),
-      displayName: `${workflow.name}-${1794320000 + i * 37}`,
+      displayName: `${workflow.name}-${1_794_320_000 + i * 37}`,
       input: {},
       output: {},
       numSpawnedChildren: 0,

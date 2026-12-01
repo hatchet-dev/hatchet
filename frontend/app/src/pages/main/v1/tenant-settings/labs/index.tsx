@@ -1,4 +1,5 @@
-import { LabsFlag, LabsPreview } from './labs-preview';
+import type { LabsFlag } from './labs-preview';
+import { LabsPreview } from './labs-preview';
 import { payAsYouGoPlan } from '@/components/v1/cloud/billing/subscription-plan-code';
 import useControlPlane from '@/hooks/use-control-plane';
 import {
@@ -7,12 +8,11 @@ import {
 } from '@/hooks/use-subscription-upgrade';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
 import { useTenantEntitlements } from '@/hooks/use-tenant-entitlements';
-import api, {
-  queries,
+import type {
   TenantEntitlements,
-  TenantMemberRole,
   UpdateTenantEntitlementsRequest,
 } from '@/lib/api';
+import api, { queries, TenantMemberRole } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';

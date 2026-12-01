@@ -38,12 +38,12 @@ import {
 import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import api, {
-  V1TaskStatus,
+import type {
   V1TaskSummary,
   V1WorkflowRunDetails,
   WorkflowRunShapeForWorkflowRunDetails,
 } from '@/lib/api';
+import api, { V1TaskStatus } from '@/lib/api';
 import { preferredWorkflowRunViewAtom } from '@/lib/atoms';
 import { getErrorStatus, shouldRetryQueryError } from '@/lib/error-utils';
 import { formatErrorForDisplay } from '@/lib/utils';

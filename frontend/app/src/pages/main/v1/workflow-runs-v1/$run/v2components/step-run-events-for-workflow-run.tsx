@@ -1,6 +1,6 @@
 import { eventTypeToSeverity, mapEventTypeToTitle } from './event-utils';
 import { TabOption } from './step-run-detail/step-run-detail';
-import {
+import type {
   LogLine,
   V1LogLineLevelIncludingEvictionNotice,
 } from '@/components/v1/cloud/logging/log-search/use-logs';
@@ -9,13 +9,15 @@ import { Loading } from '@/components/v1/ui/loading';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import {
+import type {
   V1DurableEventLogEntry,
+  V1TaskEvent,
+  V1WaitItem,
+} from '@/lib/api';
+import {
   V1DurableEventLogKind,
   V1DurableWaitConditionKind,
   V1LogLineLevel,
-  V1TaskEvent,
-  V1WaitItem,
   queries,
 } from '@/lib/api';
 import { emptyGolangUUID } from '@/lib/utils';
@@ -224,8 +226,8 @@ function formatDurationMs(ms: number): string {
   if (ms % 60_000 === 0) {
     return `${ms / 60_000}m`;
   }
-  if (ms % 1_000 === 0) {
-    return `${ms / 1_000}s`;
+  if (ms % 1000 === 0) {
+    return `${ms / 1000}s`;
   }
   return `${ms}ms`;
 }
@@ -302,7 +304,7 @@ function toReadableMessage(items: V1WaitItem[]): string {
   if (extra > 0) {
     return `${shown.join(', ')}, and ${extra} more`;
   }
-  return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+  return `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
 }
 
 function toReadableCompletion(items: V1WaitItem[]): string {
@@ -396,10 +398,11 @@ function groupConsecutiveRuns(
   for (const entry of entries) {
     if (entry.kind === V1DurableEventLogKind.RUN) {
       if (currentGroup) {
-        const last = currentGroup.entries[currentGroup.entries.length - 1];
-        const delta =
-          new Date(entry.insertedAt).getTime() -
-          new Date(last.insertedAt).getTime();
+        const last = currentGroup.entries.at(-1);
+        const delta = last
+          ? new Date(entry.insertedAt).getTime() -
+            new Date(last.insertedAt).getTime()
+          : Infinity;
         if (delta <= BULK_SPAWN_THRESHOLD_MS) {
           currentGroup.entries.push(entry);
           continue;
@@ -461,7 +464,7 @@ function runGroupLabel(entries: V1DurableEventLogEntry[]): string {
   if (extra > 0) {
     return `spawned children: ${shown.join(', ')}, and ${extra} more`;
   }
-  return `spawned children: ${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+  return `spawned children: ${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
 }
 
 function runGroupCompletionLabel(entries: V1DurableEventLogEntry[]): string {

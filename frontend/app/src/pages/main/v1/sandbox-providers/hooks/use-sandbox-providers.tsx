@@ -1,15 +1,16 @@
-import { LabelRow, labelsToRows } from '../../endpoints/lib/labels';
+import type { LabelRow } from '../../endpoints/lib/labels';
+import { labelsToRows } from '../../endpoints/lib/labels';
 import { KINDS } from '../lib/kinds';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
 import { cloudApi } from '@/lib/api/api';
-import {
+import type {
   CreateSandboxProviderRequest,
   SandboxProvider,
-  SandboxProviderKind,
   UpdateSandboxProviderRequest,
 } from '@/lib/api/generated/cloud/data-contracts';
+import { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
 import {
   keepPreviousData,
   useMutation,
@@ -199,7 +200,7 @@ const sharedFields = {
     .number({ invalid_type_error: 'Enter a number' })
     .int()
     .min(60, 'At least 60 seconds')
-    .max(604800, 'At most 7 days'),
+    .max(604_800, 'At most 7 days'),
   config,
   labels: labelRows,
   enabled: z.boolean(),

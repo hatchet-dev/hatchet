@@ -1,6 +1,6 @@
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
+import type { PropsWithChildren } from 'react';
 import {
-  PropsWithChildren,
   createContext,
   useCallback,
   useContext,

@@ -15,7 +15,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import { V1ConcurrencyStrategy } from '@/lib/api';
+import type { V1ConcurrencyStrategy } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 const grid =

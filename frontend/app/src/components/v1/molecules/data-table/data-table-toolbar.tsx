@@ -2,12 +2,12 @@ import { DataTableColumnsButton, DataTableOptions } from './data-table-options';
 import { ToolbarType } from './toolbar-type';
 import { RefetchIntervalDropdown } from '@/components/refetch-interval-dropdown';
 import { Spinner } from '@/components/v1/ui/loading';
-import {
+import type {
   ActionType,
   BaseTaskRunActionParams,
 } from '@/pages/main/v1/task-runs-v1/actions';
 import { TableActions } from '@/pages/main/v1/workflow-runs-v1/components/task-runs-table/table-actions';
-import { Table } from '@tanstack/react-table';
+import type { Table } from '@tanstack/react-table';
 import * as React from 'react';
 
 export interface FilterOption {

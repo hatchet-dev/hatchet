@@ -1,19 +1,18 @@
 import {
   V1TaskStatus,
   WorkerStatus,
-  type Worker,
 } from '../../../../../lib/api/generated/data-contracts';
+import type { Worker } from '../../../../../lib/api/generated/data-contracts';
 import {
   workflowLanguageOptions,
   workflowStepOptions,
-  type WorkflowLanguageKey,
-  type WorkflowStepKey,
 } from './onboarding-options';
-import {
-  availableUseCases,
-  resolveLanguage,
-  type AvailableUseCaseKey,
-} from './use-case-options';
+import type {
+  WorkflowLanguageKey,
+  WorkflowStepKey,
+} from './onboarding-options';
+import { availableUseCases, resolveLanguage } from './use-case-options';
+import type { AvailableUseCaseKey } from './use-case-options';
 
 // Onboarding state for one tenant, persisted to localStorage. Completion
 // is deliberately absent. It is derived from the runs query, so clearing

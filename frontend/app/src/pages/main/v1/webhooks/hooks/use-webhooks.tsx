@@ -1,8 +1,7 @@
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
+import type { V1CreateWebhookRequest, V1UpdateWebhookRequest } from '@/lib/api';
 import api, {
   queries,
-  V1CreateWebhookRequest,
-  V1UpdateWebhookRequest,
   V1WebhookAuthType,
   V1WebhookHMACAlgorithm,
   V1WebhookHMACEncoding,

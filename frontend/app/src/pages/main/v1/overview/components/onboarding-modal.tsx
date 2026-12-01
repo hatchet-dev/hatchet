@@ -3,15 +3,13 @@ import {
   normalizeOnboardingState,
   onboardingStorageKey,
 } from './onboarding-state';
-import {
-  OnboardingSteps,
-  type SetupPath,
-  type StepKey,
-} from './onboarding-steps';
-import { type AgentPatternKey } from './prompt-templates';
-import { type AvailableUseCaseKey } from './use-case-options';
+import { OnboardingSteps } from './onboarding-steps';
+import type { SetupPath, StepKey } from './onboarding-steps';
+import type { AgentPatternKey } from './prompt-templates';
+import type { AvailableUseCaseKey } from './use-case-options';
 import { useOnboardingProgress } from './use-onboarding-progress';
-import { usePreferredSdk, type Sdk } from './use-preferred-sdk';
+import { usePreferredSdk } from './use-preferred-sdk';
+import type { Sdk } from './use-preferred-sdk';
 import { SetupCard } from '@/components/layout/setup-card';
 import { Button } from '@/components/v1/ui/button';
 import { useAnalytics } from '@/hooks/use-analytics';
@@ -20,7 +18,8 @@ import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import api, { CreateAPITokenRequest, queries } from '@/lib/api';
+import type { CreateAPITokenRequest } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';

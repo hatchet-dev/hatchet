@@ -1,8 +1,8 @@
 import { useSandboxProviderMutations } from '../hooks/use-sandbox-providers';
 import { ConfirmDialog } from '@/components/v1/molecules/confirm-dialog';
-import { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
 import { useApiError } from '@/lib/hooks';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 
 const EFFECTS = [
   {

@@ -1,10 +1,7 @@
 import { formatElapsed } from './concurrency-format';
 import { StatCell } from '@/components/v1/molecules/stat-cell';
-import {
-  V1ConcurrencyScope,
-  V1ConcurrencyStrategy,
-  V1ConcurrencyTotals,
-} from '@/lib/api';
+import type { V1ConcurrencyStrategy, V1ConcurrencyTotals } from '@/lib/api';
+import { V1ConcurrencyScope } from '@/lib/api';
 
 export type TotalsStripProps = {
   strategies: V1ConcurrencyStrategy[];

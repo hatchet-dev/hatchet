@@ -1,11 +1,11 @@
 import useControlPlane from '@/hooks/use-control-plane';
-import {
+import type {
   CreateManagementTokenResponse,
   ManagementTokenDuration,
   OrganizationForUser,
   OrganizationMember,
-  TenantStatusType,
 } from '@/lib/api/generated/cloud/data-contracts';
+import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -128,7 +128,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       cancelInviteMutation.mutate(
-        { inviteId: inviteId },
+        { inviteId },
         {
           onSuccess: () => {
             onSuccess();
@@ -297,7 +297,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       deleteTokenMutation.mutate(
-        { tokenId: tokenId },
+        { tokenId },
         {
           onSuccess: () => {
             onSuccess();
@@ -319,7 +319,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       deleteTenantMutation.mutate(
-        { tenantId: tenantId },
+        { tenantId },
         {
           onSuccess: () => {
             onSuccess();

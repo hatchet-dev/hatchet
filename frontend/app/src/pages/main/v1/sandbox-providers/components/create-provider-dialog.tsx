@@ -1,17 +1,17 @@
+import type { ProviderCreateFormData } from '../hooks/use-sandbox-providers';
 import {
   buildCreateRequest,
   defaultCreateValues,
-  ProviderCreateFormData,
   providerCreateFormSchema,
   useSandboxProviderMutations,
 } from '../hooks/use-sandbox-providers';
 import { KIND_ORDER, KINDS } from '../lib/kinds';
+import type { SharedFormFields } from './form-fields';
 import {
   ApiKeyField,
   FieldErrorText,
   ProviderFields,
   RequiredMark,
-  SharedFormFields,
 } from './form-fields';
 import { ProviderIcon } from './provider-icon';
 import { Alert, AlertDescription } from '@/components/v1/ui/alert';
@@ -31,10 +31,11 @@ import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useNavigate } from '@tanstack/react-router';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { ArrowLeft, Box } from 'lucide-react';
 import { useCallback, useState } from 'react';
-import { useForm, UseFormRegister } from 'react-hook-form';
+import type { UseFormRegister } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 
 export const CreateProviderDialog = ({
   open,

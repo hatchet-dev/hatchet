@@ -13,8 +13,8 @@ export default function useApiMeta() {
         return await (isControlPlaneEnabled
           ? controlPlaneApi.metadataGet()
           : api.metadataGet());
-      } catch (e) {
-        console.error('Failed to get API metadata', e);
+      } catch (error) {
+        console.error('Failed to get API metadata', error);
         return null;
       }
     },

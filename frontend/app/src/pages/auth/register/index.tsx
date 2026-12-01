@@ -43,8 +43,8 @@ function BasicRegister() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { get: getUserUniverse } = useUserUniverse();
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
-    setErrors: setErrors,
+    setFieldErrors,
+    setErrors,
   });
 
   const { userCreateMutation } = useUserApi();

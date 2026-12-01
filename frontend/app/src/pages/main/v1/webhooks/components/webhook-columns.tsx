@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import useCanWrite from '@/hooks/use-can-write';
-import { V1Webhook } from '@/lib/api';
+import type { V1Webhook } from '@/lib/api';
 import { DotsVerticalIcon } from '@radix-ui/react-icons';
 import { Check, Copy, Edit, Loader, Trash2 } from 'lucide-react';
 import { useState } from 'react';

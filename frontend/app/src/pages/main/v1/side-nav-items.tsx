@@ -1,4 +1,4 @@
-import { SideNavSection } from '../../../components/v1/nav/side-nav';
+import type { SideNavSection } from '../../../components/v1/nav/side-nav';
 import { appRoutes } from '@/router';
 import {
   RiPulseAiLine,

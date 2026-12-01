@@ -1,8 +1,5 @@
-import {
-  V1ConcurrencyLimitStrategy,
-  V1ConcurrencyScope,
-  V1ConcurrencyStrategy,
-} from '@/lib/api';
+import type { V1ConcurrencyStrategy } from '@/lib/api';
+import { V1ConcurrencyLimitStrategy, V1ConcurrencyScope } from '@/lib/api';
 
 export function strategyRef(s: Pick<V1ConcurrencyStrategy, 'scope' | 'id'>) {
   return `${s.scope}:${s.id}`;

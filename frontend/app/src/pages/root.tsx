@@ -9,7 +9,7 @@ import { AppContextProvider } from '@/providers/app-context';
 import { PostHogProvider } from '@/providers/posthog';
 import { UserUniverseProvider } from '@/providers/user-universe';
 import { Outlet } from '@tanstack/react-router';
-import { PropsWithChildren } from 'react';
+import type { PropsWithChildren } from 'react';
 
 function Root({ children }: PropsWithChildren) {
   return (

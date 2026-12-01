@@ -1,5 +1,6 @@
 import { useFilterDetails, useFilters } from '../hooks/use-filters';
-import { updateFilterSchema, UpdateFilterFormData } from '../schemas';
+import type { UpdateFilterFormData } from '../schemas';
+import { updateFilterSchema } from '../schemas';
 import { Button } from '@/components/v1/ui/button';
 import {
   Dialog,
