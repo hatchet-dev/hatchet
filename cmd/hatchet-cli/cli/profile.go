@@ -617,6 +617,11 @@ func getProfileFromToken(cmd *cobra.Command, token, nameOverride, tlsOverride st
 
 	if err != nil {
 		cli.Logger.Fatalf("could not connect to Hatchet server with provided token: %v", err)
+	} else if tenant.StatusCode() == http.StatusUnauthorized {
+		// authn answers 403 for a bad token, so a 401 here means the token is valid but its capabilities exclude TenantGet
+		cli.Logger.Fatalf("this token can't read the tenant, which the CLI needs to set up a profile. Create a token with the tenant:read capability (\"View tenant settings and alerting\" under Tenant), or one with all capabilities")
+	} else if tenant.StatusCode() == http.StatusForbidden {
+		cli.Logger.Fatalf("the Hatchet server at %s rejected this token. It may be revoked or expired, or it was issued by a different Hatchet server", parsedTokenConf.ServerURL)
 	} else if tenant.JSON200 == nil {
 		cli.Logger.Warnf("got a %d response from Hatchet server running at %s", tenant.StatusCode(), parsedTokenConf.ServerURL)
 		cli.Logger.Warnf("response body: %s", string(tenant.Body))
