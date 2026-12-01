@@ -493,14 +493,16 @@ function FilterControl<TData>({
                                     }
                                   } else if (subValue === undefined) {
                                     // both checked, uncheck this → keep other
-                                    next.push({
-                                      id: filter.columnId,
-                                      value: selectedValues,
-                                    });
-                                    next.push({
-                                      id: subColumnId,
-                                      value: otherSub,
-                                    });
+                                    next.push(
+                                      {
+                                        id: filter.columnId,
+                                        value: selectedValues,
+                                      },
+                                      {
+                                        id: subColumnId,
+                                        value: otherSub,
+                                      },
+                                    );
                                   } else {
                                     // only this was checked, uncheck → remove Running
                                     const without = selectedValues.filter(

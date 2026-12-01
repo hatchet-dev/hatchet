@@ -120,8 +120,8 @@ function Highlighted({ text, words }: { text: string; words: string[] }) {
   const parts: React.ReactNode[] = [];
   let cursor = 0;
   ranges.forEach((range) => {
-    parts.push(text.slice(cursor, range.start));
     parts.push(
+      text.slice(cursor, range.start),
       <mark
         key={range.start}
         className="rounded-sm bg-yellow-200 text-inherit dark:bg-yellow-500/40"

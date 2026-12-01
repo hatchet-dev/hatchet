@@ -115,8 +115,7 @@ function collectAllKeys(nodes: OtelSpanTree[]): string[] {
   const keys: string[] = [];
   for (const node of nodes) {
     if (node.children.length > 0) {
-      keys.push(getStableKey(node));
-      keys.push(...collectAllKeys(node.children));
+      keys.push(getStableKey(node), ...collectAllKeys(node.children));
     }
   }
   return keys;
@@ -133,8 +132,10 @@ function collectKeysUpToDepth(
   const keys: string[] = [];
   for (const node of nodes) {
     if (node.children.length > 0) {
-      keys.push(getStableKey(node));
-      keys.push(...collectKeysUpToDepth(node.children, maxDepth, depth + 1));
+      keys.push(
+        getStableKey(node),
+        ...collectKeysUpToDepth(node.children, maxDepth, depth + 1),
+      );
     }
   }
   return keys;
