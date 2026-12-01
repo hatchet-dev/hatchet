@@ -1459,10 +1459,10 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 						Tenantid:         tenantId,
 						Stepid:           stepId,
 						Readabledatakey:  condition.ReadableDataKey,
-						Action:           sqlcv1.V1MatchConditionAction(condition.Action),
+						Action:           enums.V1MatchConditionAction(condition.Action),
 						Orgroupid:        condition.OrGroupId,
 						Expression:       sqlchelpers.TextFromStr(condition.Expression),
-						Kind:             sqlcv1.V1StepMatchConditionKind(condition.MatchConditionKind),
+						Kind:             enums.V1StepMatchConditionKind(condition.MatchConditionKind),
 						ParentReadableId: parentReadableId,
 						EventKey:         eventKey,
 						SleepDuration:    sleepDuration,
@@ -1498,6 +1498,7 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 		}
 	}
 
+	// upsert the action
 	_, err := r.queries.UpsertAction(
 		ctx,
 		tx,
@@ -1621,6 +1622,7 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 		return err
 	}
 
+	// upsert the queue based on the action
 	// note: we don't use the postCommit func, it just sets the queue in the cache which is not necessary for writing a
 	// workflow version, only when we're inserting a bunch of tasks for that queue
 	_, err = r.upsertQueues(ctx, tx, tenantId, []string{createStepParams.Actionid})
@@ -1709,10 +1711,12 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 					unitsExpr = cel.Int(*rateLimit.Units)
 				}
 
+				// create the key expression
 				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITKEY))
 				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
 				createStepExprParams.Expressions = append(createStepExprParams.Expressions, keyExpr)
 
+				// create the limit value expression, if it's set
 				if rateLimit.LimitExpr != nil {
 					limitExpr = *rateLimit.LimitExpr
 
@@ -1721,10 +1725,12 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 					createStepExprParams.Expressions = append(createStepExprParams.Expressions, limitExpr)
 				}
 
+				// create the units value expression
 				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITUNITS))
 				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
 				createStepExprParams.Expressions = append(createStepExprParams.Expressions, unitsExpr)
 
+				// create the window expression
 				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITWINDOW))
 				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
 				createStepExprParams.Expressions = append(createStepExprParams.Expressions, windowExpr)

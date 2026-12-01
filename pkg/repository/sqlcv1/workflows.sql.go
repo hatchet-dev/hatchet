@@ -502,16 +502,16 @@ VALUES (
 `
 
 type CreateStepMatchConditionParams struct {
-	Tenantid         uuid.UUID                `json:"tenantid"`
-	Stepid           uuid.UUID                `json:"stepid"`
-	Readabledatakey  string                   `json:"readabledatakey"`
-	Action           V1MatchConditionAction   `json:"action"`
-	Orgroupid        uuid.UUID                `json:"orgroupid"`
-	Expression       pgtype.Text              `json:"expression"`
-	Kind             V1StepMatchConditionKind `json:"kind"`
-	SleepDuration    pgtype.Text              `json:"sleepDuration"`
-	EventKey         pgtype.Text              `json:"eventKey"`
-	ParentReadableId pgtype.Text              `json:"parentReadableId"`
+	Tenantid         uuid.UUID                      `json:"tenantid"`
+	Stepid           uuid.UUID                      `json:"stepid"`
+	Readabledatakey  string                         `json:"readabledatakey"`
+	Action           enums.V1MatchConditionAction   `json:"action"`
+	Orgroupid        uuid.UUID                      `json:"orgroupid"`
+	Expression       pgtype.Text                    `json:"expression"`
+	Kind             enums.V1StepMatchConditionKind `json:"kind"`
+	SleepDuration    pgtype.Text                    `json:"sleepDuration"`
+	EventKey         pgtype.Text                    `json:"eventKey"`
+	ParentReadableId pgtype.Text                    `json:"parentReadableId"`
 }
 
 func (q *Queries) CreateStepMatchCondition(ctx context.Context, db DBTX, arg CreateStepMatchConditionParams) (*V1StepMatchCondition, error) {

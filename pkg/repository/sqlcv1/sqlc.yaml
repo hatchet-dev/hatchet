@@ -252,6 +252,16 @@ sql:
               import: "github.com/hatchet-dev/hatchet/pkg/enums"
               type: "V1LogLineLevel"
               pointer: true
+          - db_type: "v1_match_condition_action"
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1MatchConditionAction"
+          - db_type: "v1_match_condition_action"
+            nullable: true
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1MatchConditionAction"
+              pointer: true
           - db_type: "v1_otel_span_kind"
             go_type:
               import: "github.com/hatchet-dev/hatchet/pkg/enums"
@@ -341,6 +351,16 @@ sql:
             go_type:
               import: "github.com/hatchet-dev/hatchet/pkg/enums"
               type: "V1ServerlessEndpointKind"
+              pointer: true
+          - db_type: "v1_step_match_condition_kind"
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1StepMatchConditionKind"
+          - db_type: "v1_step_match_condition_kind"
+            nullable: true
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1StepMatchConditionKind"
               pointer: true
           - db_type: "uuidrange"
             go_type:

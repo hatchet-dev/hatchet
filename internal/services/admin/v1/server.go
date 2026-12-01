@@ -900,17 +900,17 @@ func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tena
 		}
 
 		switch matchCondition.Kind {
-		case sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE:
+		case enums.V1StepMatchConditionKindPARENTOVERRIDE:
 			conditions.ParentOverrideConditions = append(conditions.ParentOverrideConditions, &contracts.ParentOverrideMatchCondition{
 				Base:             base,
 				ParentReadableId: matchCondition.ParentReadableID.String,
 			})
-		case sqlcv1.V1StepMatchConditionKindSLEEP:
+		case enums.V1StepMatchConditionKindSLEEP:
 			conditions.SleepConditions = append(conditions.SleepConditions, &contracts.SleepMatchCondition{
 				Base:     base,
 				SleepFor: matchCondition.SleepDuration.String,
 			})
-		case sqlcv1.V1StepMatchConditionKindUSEREVENT:
+		case enums.V1StepMatchConditionKindUSEREVENT:
 			conditions.UserEventConditions = append(conditions.UserEventConditions, &contracts.UserEventMatchCondition{
 				Base:         base,
 				UserEventKey: matchCondition.EventKey.String,
@@ -1422,7 +1422,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 
 					eventKey := userEventCondition.UserEventKey
 
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](userEventCondition.Base.Action)
+					action, err := enums.FromProto[enums.V1MatchConditionAction](userEventCondition.Base.Action)
 					if err != nil {
 						return nil, err
 					}
@@ -1459,7 +1459,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 						return nil, fmt.Errorf("invalid OrGroupId in SleepCondition for step %s: %w", stepCp.ReadableId, err)
 					}
 
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](sleepCondition.Base.Action)
+					action, err := enums.FromProto[enums.V1MatchConditionAction](sleepCondition.Base.Action)
 					if err != nil {
 						return nil, err
 					}
@@ -1496,7 +1496,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 						return nil, fmt.Errorf("invalid OrGroupId in ParentOverrideCondition for step %s: %w", stepCp.ReadableId, err)
 					}
 
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](parentOverrideCondition.Base.Action)
+					action, err := enums.FromProto[enums.V1MatchConditionAction](parentOverrideCondition.Base.Action)
 					if err != nil {
 						return nil, err
 					}
