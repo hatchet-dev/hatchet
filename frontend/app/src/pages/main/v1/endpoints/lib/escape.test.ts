@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 describe('escapeControls', () => {
   it('shows backspaces and ANSI escapes as text', () => {
     assert.equal(
-      escapeControls('\b\b\x1b[32mHatchet support'),
+      escapeControls('\b\b\u001b[32mHatchet support'),
       '\\x08\\x08\\x1b[32mHatchet support',
     );
   });
@@ -15,6 +15,6 @@ describe('escapeControls', () => {
   });
 
   it('escapes DEL and NUL', () => {
-    assert.equal(escapeControls('\x7f\x00'), '\\x7f\\x00');
+    assert.equal(escapeControls('\u007f\u0000'), '\\x7f\\x00');
   });
 });

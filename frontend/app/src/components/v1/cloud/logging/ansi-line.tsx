@@ -46,7 +46,7 @@ function ansiparse(str: string): AnsiPart[] {
 
   for (let i = 0; i < str.length; i++) {
     if (matchingControl !== null) {
-      if (matchingControl === '\x1b' && str[i] === '[') {
+      if (matchingControl === '\u001b' && str[i] === '[') {
         if (matchingText) {
           result.push({ text: matchingText, ...state });
           state = {};
@@ -100,7 +100,7 @@ function ansiparse(str: string): AnsiPart[] {
       continue;
     }
 
-    if (str[i] === '\x1b') {
+    if (str[i] === '\u001b') {
       matchingControl = str[i];
     } else if (str[i] === '\u0008') {
       // Backspace: erase previous character
