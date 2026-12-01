@@ -189,6 +189,66 @@ test('a functional update syncs other instances without updating them mid-render
   }
 });
 
+test('functional updates from two instances in one batch both apply', () => {
+  window.localStorage.removeItem(KEY_SHARED);
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(Counter, { id: 'a' }),
+          React.createElement(Counter, { id: 'b' }),
+        ),
+      );
+    });
+
+    // b's update must build on a's, which reached b only as a sync event.
+    act(() => {
+      counters.a.setCount((prev) => prev + 1);
+      counters.b.setCount((prev) => prev + 1);
+    });
+
+    assert.equal(counters.a.count, 2);
+    assert.equal(counters.b.count, 2);
+    assert.equal(window.localStorage.getItem(KEY_SHARED), '2');
+  } finally {
+    act(() => {
+      root.unmount();
+    });
+  }
+});
+
+test('a functional update builds on a change from another tab', () => {
+  window.localStorage.setItem(KEY_SHARED, '0');
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(React.createElement(Counter, { id: 'a' }));
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new dom.window.StorageEvent('storage', {
+          key: KEY_SHARED,
+          newValue: '10',
+        }),
+      );
+      counters.a.setCount((prev) => prev + 1);
+    });
+
+    assert.equal(counters.a.count, 11);
+    assert.equal(window.localStorage.getItem(KEY_SHARED), '11');
+  } finally {
+    act(() => {
+      root.unmount();
+    });
+  }
+});
+
 test('a storage write failure does not break the state update', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
