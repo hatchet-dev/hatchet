@@ -188,6 +188,7 @@ capabilities:
       - WorkflowGetWorkersCount
       - V1ConcurrencyStrategyList
       - V1ConcurrencyKeyList
+      - V1ConcurrencyTotalsGet
 
   workflows:write:
     group: "Workflows"
