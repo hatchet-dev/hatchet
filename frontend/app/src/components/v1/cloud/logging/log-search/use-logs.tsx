@@ -169,6 +169,11 @@ export function useLogs({
     isPollingRef.current = false;
     timeoutIdRef.current = null;
 
+    // A poll still in flight at cleanup must not schedule another one:
+    // otherwise its loop keeps running with this effect's task and filters
+    // alongside the loop the next effect run starts.
+    let cancelled = false;
+
     const pollForNewLogs = async () => {
       // Prevent overlapping requests
       if (isPollingRef.current) {
@@ -236,13 +241,16 @@ export function useLogs({
       } finally {
         isPollingRef.current = false;
         // Schedule next poll using setTimeout chaining
-        timeoutIdRef.current = setTimeout(pollForNewLogs, 1000);
+        if (!cancelled) {
+          timeoutIdRef.current = setTimeout(pollForNewLogs, 1000);
+        }
       }
     };
 
     pollForNewLogs();
 
     return () => {
+      cancelled = true;
       if (timeoutIdRef.current) {
         clearTimeout(timeoutIdRef.current);
       }

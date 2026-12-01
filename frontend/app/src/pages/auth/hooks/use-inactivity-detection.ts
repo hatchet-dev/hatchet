@@ -63,11 +63,15 @@ export function useInactivityDetection(
     });
 
     return () => {
+      // Cleared handles are reset too: a leftover throttle handle would make
+      // the next run ignore all activity, since only its timer resets it.
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
       if (throttleRef.current) {
         clearTimeout(throttleRef.current);
+        throttleRef.current = null;
       }
       DEFAULT_EVENTS.forEach((event) => {
         document.removeEventListener(event, throttledResetTimeout, true);
