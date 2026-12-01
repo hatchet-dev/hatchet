@@ -2,9 +2,9 @@ export function generateTenantSlug(name: string): string {
   return (
     name
       .toLowerCase()
-      .replace(/[^a-z0-9-]/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '') +
+      .replaceAll(/[^a-z0-9-]/g, '-')
+      .replaceAll(/-+/g, '-')
+      .replaceAll(/^-|-$/g, '') +
     '-' +
     Math.random().toString(36).slice(2, 7)
   );

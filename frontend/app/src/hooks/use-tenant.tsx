@@ -98,7 +98,7 @@ export function useTenantDetails() {
     mutationFn: async ({ name }: { name: string }): Promise<Tenant> => {
       const tenantData: CreateTenantRequest = {
         name,
-        slug: name.toLowerCase().replace(/\s+/g, '-'),
+        slug: name.toLowerCase().replaceAll(/\s+/g, '-'),
       };
 
       const response = await api.tenantCreate(tenantData);

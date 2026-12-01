@@ -32,7 +32,7 @@ export function CodeEditor({
 }: CodeEditorProps) {
   const { theme } = useTheme();
   const editorId = useId();
-  const modelPath = `file:///editor-${editorId.replace(/:/g, '-')}.json`;
+  const modelPath = `file:///editor-${editorId.replaceAll(':', '-')}.json`;
   const monacoRef = useRef<Monaco | null>(null);
 
   const hasJsonSchema =

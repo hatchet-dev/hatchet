@@ -113,7 +113,7 @@ export function readCookie(name: string): string | undefined {
   }
   const match = document.cookie.match(
     new RegExp(
-      `(?:^|;\\s*)${name.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}=([^;]*)`,
+      `(?:^|;\\s*)${name.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}=([^;]*)`,
     ),
   );
   return match ? decodeURIComponent(match[1]) : undefined;

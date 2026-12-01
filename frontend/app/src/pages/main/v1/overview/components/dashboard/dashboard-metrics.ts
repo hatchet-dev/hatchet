@@ -72,7 +72,7 @@ export function truncateError(message: string | undefined): string {
     return '';
   }
 
-  const normalized = message.replace(/\s+/g, ' ').trim();
+  const normalized = message.replaceAll(/\s+/g, ' ').trim();
   if (normalized.length <= ERROR_MAX_CHARS) {
     return normalized;
   }

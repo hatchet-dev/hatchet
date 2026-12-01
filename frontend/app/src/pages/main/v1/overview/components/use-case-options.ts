@@ -42,10 +42,10 @@ export type QuickstartSelection = {
 
 export function escapeForDoubleQuotes(value: string): string {
   return value
-    .replace(/\\/g, String.raw`\\`)
-    .replace(/"/g, String.raw`\"`)
-    .replace(/\$/g, String.raw`\$`)
-    .replace(/`/g, '\\`');
+    .replaceAll('\\', String.raw`\\`)
+    .replaceAll('"', String.raw`\"`)
+    .replaceAll('$', String.raw`\$`)
+    .replaceAll('`', '\\`');
 }
 
 // The CLI prints this after scaffolding for every language and package

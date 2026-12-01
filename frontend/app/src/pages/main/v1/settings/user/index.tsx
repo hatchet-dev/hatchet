@@ -100,7 +100,7 @@ function StepUpForm({
               setCode(
                 recovery
                   ? event.target.value
-                  : event.target.value.replace(/\D/g, '').slice(0, 6),
+                  : event.target.value.replaceAll(/\D/g, '').slice(0, 6),
               )
             }
             autoComplete="one-time-code"
@@ -585,7 +585,9 @@ export default function UserSecuritySettings() {
                   id="setup-code"
                   value={code}
                   onChange={(event) =>
-                    setCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+                    setCode(
+                      event.target.value.replaceAll(/\D/g, '').slice(0, 6),
+                    )
                   }
                   inputMode="numeric"
                   pattern="[0-9]*"

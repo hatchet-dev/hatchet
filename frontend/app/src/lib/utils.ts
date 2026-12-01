@@ -170,10 +170,10 @@ export function formatErrorForDisplay(error: string): {
     return { code: error, language: 'text' };
   }
 
-  const code = JSON.stringify(parsed, null, 2).replace(
+  const code = JSON.stringify(parsed, null, 2).replaceAll(
     /"(?:[^"\\]|\\.)*"/g,
     (literal) =>
-      literal.replace(/\\(.)/g, (escape, char) =>
+      literal.replaceAll(/\\(.)/g, (escape, char) =>
         char === 'n' ? '\n' : escape,
       ),
   );
@@ -195,7 +195,7 @@ export function parseDuration(input: string): number | null {
   }
   let total = 0;
   for (const part of parts) {
-    const result = ms(part.replace(/\s/g, '') as ms.StringValue);
+    const result = ms(part.replaceAll(/\s/g, '') as ms.StringValue);
     if (typeof result !== 'number' || isNaN(result)) {
       return null;
     }

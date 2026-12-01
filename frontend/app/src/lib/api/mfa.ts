@@ -26,13 +26,13 @@ export const mfaPost = async <T = { recoveryCodes?: string[]; next?: string }>(
   ).data;
 
 const decode = (value: string): ArrayBuffer => {
-  const raw = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+  const raw = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
   return Uint8Array.from(raw, (c) => c.charCodeAt(0)).buffer;
 };
 const encode = (value: ArrayBuffer): string =>
   btoa(String.fromCharCode(...new Uint8Array(value)))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
     .replace(/=+$/, '');
 
 type DescriptorJSON = Omit<PublicKeyCredentialDescriptor, 'id'> & {
