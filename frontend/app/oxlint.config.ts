@@ -57,7 +57,6 @@ const migrationPending = {
   'unicorn/consistent-function-scoping': 'off',
   'unicorn/no-array-fill-with-reference-type': 'off',
   'unicorn/no-hex-escape': 'off',
-  'unicorn/no-typeof-undefined': 'off',
   'unicorn/numeric-separators-style': 'off',
   'unicorn/prefer-array-some': 'off',
   'unicorn/prefer-at': 'off',

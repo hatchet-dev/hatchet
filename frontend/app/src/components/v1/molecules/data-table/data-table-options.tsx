@@ -646,8 +646,7 @@ export function DataTableOptions<TData>({
     table
       .getAllColumns()
       .filter(
-        (column) =>
-          typeof column.accessorFn !== 'undefined' && column.getCanHide(),
+        (column) => column.accessorFn !== undefined && column.getCanHide(),
       ).length > 0;
 
   if (!hasFilters && !hasVisibleColumns) {
@@ -816,7 +815,7 @@ function ColumnsContent<TData>({
             .getAllColumns()
             .filter(
               (column) =>
-                typeof column.accessorFn !== 'undefined' && column.getCanHide(),
+                column.accessorFn !== undefined && column.getCanHide(),
             )
             .map((column) => {
               const columnName =
@@ -896,8 +895,7 @@ export function DataTableOptionsContent<TData>({
     table
       .getAllColumns()
       .filter(
-        (column) =>
-          typeof column.accessorFn !== 'undefined' && column.getCanHide(),
+        (column) => column.accessorFn !== undefined && column.getCanHide(),
       ).length > 0;
 
   const showBothSections =
