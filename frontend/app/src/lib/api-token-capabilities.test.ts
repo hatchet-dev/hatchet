@@ -5,7 +5,7 @@ import {
   toRequestedCapabilities,
   tokenGrantedCapabilities,
 } from './api-token-capabilities';
-import { TokenCapability } from './api/generated/data-contracts';
+import type { TokenCapability } from './api/generated/data-contracts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 

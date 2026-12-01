@@ -1,4 +1,4 @@
-import { TokenCapability } from './api/generated/data-contracts';
+import type { TokenCapability } from './api/generated/data-contracts';
 
 export interface CapabilityCatalog {
   groups: { label: string; capabilities: TokenCapability[] }[];

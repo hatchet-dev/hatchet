@@ -1,9 +1,11 @@
-import { LabsPreview, LabsPreviewProps } from './labs-preview';
+import type { LabsPreviewProps } from './labs-preview';
+import { LabsPreview } from './labs-preview';
 import { Button } from '@/components/v1/ui/button';
 import { cn } from '@/lib/utils';
 import { settingsNavGroups } from '@/pages/main/v1/settings/settings-nav-items';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ReactNode, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useState } from 'react';
 import { fn } from 'storybook/test';
 
 function InteractiveLabs(props: LabsPreviewProps) {

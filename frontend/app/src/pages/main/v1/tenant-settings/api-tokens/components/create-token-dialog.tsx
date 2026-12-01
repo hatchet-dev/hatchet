@@ -23,9 +23,10 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { CreateAPITokenRequest, queries } from '@/lib/api';
+import type { CreateAPITokenRequest } from '@/lib/api';
+import { queries } from '@/lib/api';
+import type { CapabilityCatalog } from '@/lib/api-token-capabilities';
 import {
-  CapabilityCatalog,
   buildCatalog,
   grantedCapabilities,
   toRequestedCapabilities,

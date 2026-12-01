@@ -1,4 +1,4 @@
-import { TenantRole } from './api/generated/data-contracts';
+import type { TenantRole } from './api/generated/data-contracts';
 
 export function roleAllows(
   roles: TenantRole[],

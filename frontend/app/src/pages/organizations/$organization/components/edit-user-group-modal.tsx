@@ -17,11 +17,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import {
+import type {
   OrganizationMember,
-  TenantMemberRoleType,
   UserGroup,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { TenantMemberRoleType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { payloadsLockedForRole } from '@/pages/main/v1/tenant-settings/components/member-primitives';

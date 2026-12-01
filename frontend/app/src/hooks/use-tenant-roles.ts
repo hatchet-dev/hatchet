@@ -1,5 +1,5 @@
 import { queries } from '@/lib/api';
-import { TenantRole } from '@/lib/api/generated/data-contracts';
+import type { TenantRole } from '@/lib/api/generated/data-contracts';
 import { roleAllows } from '@/lib/role-permissions';
 import { useAppContext } from '@/providers/app-context';
 import { useQuery } from '@tanstack/react-query';

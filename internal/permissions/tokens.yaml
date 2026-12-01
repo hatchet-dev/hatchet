@@ -73,6 +73,8 @@ capabilities:
       - /v1.OperatorService/Listen
       - /v1.OperatorService/SendStepActionEvent
       - /v1.OperatorService/DurableTask
+      # the operator registers each endpoint's workflows, the way a worker does
+      - /v1.AdminService/PutWorkflow
       # durable tasks waiting on child runs, durable events, or stream messages open these with the operator's token
       - /Dispatcher/SubscribeToWorkflowRuns
       - /Dispatcher/SubscribeToWorkflowEvents

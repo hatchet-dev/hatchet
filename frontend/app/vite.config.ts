@@ -1,6 +1,6 @@
 import { sentryVitePlugin } from '@sentry/vite-plugin';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+import path from 'node:path';
 import { defineConfig } from 'vite';
 
 const apiProxyTarget =
@@ -28,7 +28,7 @@ export default defineConfig({
         order: 'post',
         handler(html) {
           return {
-            html: html,
+            html,
             tags: [
               {
                 tag: 'base',
@@ -36,7 +36,8 @@ export default defineConfig({
               },
               {
                 tag: 'script',
-                children: 'window.__CONFIG__ = { BASE_PATH: "{{ .BasePath }}" };',
+                children:
+                  'window.__CONFIG__ = { BASE_PATH: "{{ .BasePath }}" };',
               },
             ],
           };

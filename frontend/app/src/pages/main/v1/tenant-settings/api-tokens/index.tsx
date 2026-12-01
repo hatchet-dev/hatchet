@@ -21,7 +21,8 @@ import {
 import useAuthDisabled from '@/hooks/use-auth-disabled';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { useTenantRoles } from '@/hooks/use-tenant-roles';
-import api, { APIToken, CreateAPITokenRequest, queries } from '@/lib/api';
+import type { APIToken, CreateAPITokenRequest } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import {
   buildCatalog,
   describeTokenAccess,
@@ -232,7 +233,7 @@ function CreateToken({
   const [generatedToken, setGeneratedToken] = useState<string | undefined>();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
+    setFieldErrors,
   });
 
   const createTokenMutation = useMutation({
@@ -277,7 +278,7 @@ function RevokeToken({
     mutationFn: async () => {
       await api.apiTokenUpdateRevoke(apiToken.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 

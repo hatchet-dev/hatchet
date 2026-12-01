@@ -32,9 +32,10 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import useControlPlane from '@/hooks/use-control-plane';
-import { TenantMember, TenantMemberRole } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import { TenantMemberRole } from '@/lib/api';
 import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
-import {
+import type {
   CreateTenantInviteRequest,
   TenantInvite,
 } from '@/lib/api/generated/data-contracts';

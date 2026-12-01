@@ -43,8 +43,6 @@ if TYPE_CHECKING:
 EVICTION_POLL_INTERVAL_SECONDS = 0.2
 EVICTION_POLL_TIMEOUT_SECONDS = 30.0
 
-requires_durable_eviction = pytest.mark.usefixtures("_skip_unless_durable_eviction")
-
 
 async def _poll_until_status(
     hatchet: Hatchet,
@@ -107,7 +105,6 @@ async def _restore_task(hatchet: Hatchet, task_id: str) -> None:
         await asyncio.to_thread(api.v1_task_restore, task=task_id)
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_non_evictable_task_completes(hatchet: Hatchet) -> None:
     """A durable task with eviction disabled should finish normally."""
@@ -119,7 +116,6 @@ async def test_non_evictable_task_completes(hatchet: Hatchet) -> None:
     assert elapsed >= 10
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_non_evictable_task_not_evicted(hatchet: Hatchet) -> None:
     """A durable task with eviction disabled should never be evicted, even past TTL."""
@@ -136,7 +132,6 @@ async def test_non_evictable_task_not_evicted(hatchet: Hatchet) -> None:
     assert result["status"] == "completed"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_task_is_evicted(hatchet: Hatchet) -> None:
     """After the TTL, the eviction manager should evict the task."""
@@ -148,7 +143,6 @@ async def test_evictable_task_is_evicted(hatchet: Hatchet) -> None:
     assert _has_evicted_task(details), "Expected is_evicted=True after eviction"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_task_restore(hatchet: Hatchet) -> None:
     """After eviction, a REST restore should re-enqueue the task."""
@@ -166,7 +160,6 @@ async def test_evictable_task_restore(hatchet: Hatchet) -> None:
     assert "RUNNING" in statuses, f"Expected RUNNING after restore, got: {statuses}"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_task_restore_completes(hatchet: Hatchet) -> None:
     """After eviction and restore, evictable_sleep should complete and return a result."""
@@ -185,7 +178,6 @@ async def test_evictable_task_restore_completes(hatchet: Hatchet) -> None:
     assert elapsed >= 15
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_wait_for_event_is_evicted(hatchet: Hatchet) -> None:
     """A durable task waiting for an event should be evicted after TTL."""
@@ -197,7 +189,6 @@ async def test_evictable_wait_for_event_is_evicted(hatchet: Hatchet) -> None:
     assert _has_evicted_task(details), "Expected is_evicted=True for wait_for_event"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_wait_for_event_restore(hatchet: Hatchet) -> None:
     """After eviction, restoring and sending the event should let the task complete."""
@@ -217,7 +208,6 @@ async def test_evictable_wait_for_event_restore(hatchet: Hatchet) -> None:
     assert result["status"] == "completed"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_memo_then_wait_for_event_restore(hatchet: Hatchet) -> None:
     ref = await evictable_memo_then_wait_for_event.aio_run(wait_for_result=False)
@@ -237,7 +227,6 @@ async def test_evictable_memo_then_wait_for_event_restore(hatchet: Hatchet) -> N
     assert result["memoized"] == "computed-once"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_child_spawn_is_evicted(hatchet: Hatchet) -> None:
     """A durable task waiting on a child workflow should be evicted after TTL."""
@@ -249,7 +238,6 @@ async def test_evictable_child_spawn_is_evicted(hatchet: Hatchet) -> None:
     assert _has_evicted_task(details), "Expected is_evicted=True for child_spawn"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_child_spawn_restore(hatchet: Hatchet) -> None:
     """After eviction, restoring should let the child-spawning task resume."""
@@ -267,7 +255,6 @@ async def test_evictable_child_spawn_restore(hatchet: Hatchet) -> None:
     assert "RUNNING" in statuses, f"Expected RUNNING after restore, got: {statuses}"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_child_spawn_restore_completes(hatchet: Hatchet) -> None:
     """After eviction and restore, evictable_child_spawn should complete with child result."""
@@ -284,7 +271,6 @@ async def test_evictable_child_spawn_restore_completes(hatchet: Hatchet) -> None
     assert result["child"] == {"child_status": "completed"}
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_child_bulk_spawn_restore_completes(hatchet: Hatchet) -> None:
     ref = await evictable_child_bulk_spawn.aio_run(wait_for_result=False)
@@ -306,7 +292,6 @@ async def test_evictable_child_bulk_spawn_restore_completes(hatchet: Hatchet) ->
     ]
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_multiple_eviction_cycle(hatchet: Hatchet) -> None:
     """The task should survive two eviction+restore cycles."""
@@ -336,7 +321,6 @@ async def test_multiple_eviction_cycle(hatchet: Hatchet) -> None:
     assert elapsed >= 30
 
 
-@requires_durable_eviction
 @pytest.mark.parametrize(
     "on_demand_worker",
     [
@@ -363,7 +347,6 @@ async def test_graceful_termination_evicts_waiting_runs(
     assert _has_evicted_task(details), "Expected is_evicted=True after SIGTERM"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_eviction_plus_replay(hatchet: Hatchet) -> None:
     """After eviction, replay (not restore) should re-queue the run from the beginning."""
@@ -378,7 +361,6 @@ async def test_eviction_plus_replay(hatchet: Hatchet) -> None:
     assert result["status"] == "completed"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_evictable_cancel_after_eviction(hatchet: Hatchet) -> None:
     """Cancelling an evicted run should transition it to CANCELLED."""
@@ -399,7 +381,6 @@ async def test_evictable_cancel_after_eviction(hatchet: Hatchet) -> None:
     )
 
 
-@requires_durable_eviction
 @pytest.mark.parametrize(
     "on_demand_worker",
     [
@@ -429,7 +410,6 @@ async def test_capacity_eviction_fires(
     ), "Expected capacity eviction (ttl=None), got no evicted tasks"
 
 
-@requires_durable_eviction
 @pytest.mark.parametrize(
     "on_demand_worker",
     [
@@ -460,7 +440,6 @@ async def test_capacity_eviction_restore_completes(
     assert result["status"] == "completed"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_restore_idempotency(hatchet: Hatchet) -> None:
     """Restoring twice on the same evicted task should not cause duplicate execution."""
@@ -477,7 +456,6 @@ async def test_restore_idempotency(hatchet: Hatchet) -> None:
     assert result["status"] == "completed"
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_concurrent_branches_replay_preserves_order(hatchet: Hatchet) -> None:
     ref = await concurrent_branches.aio_run(wait_for_result=False)

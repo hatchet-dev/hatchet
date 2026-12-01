@@ -1,5 +1,5 @@
 import { cn } from '@/lib/utils';
-import { type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 // Narrow by default because most callers hold a short form; the onboarding
 // flow passes a wider max-width for its stepper.

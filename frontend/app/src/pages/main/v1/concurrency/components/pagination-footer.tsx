@@ -1,5 +1,5 @@
 import { Button } from '@/components/v1/ui/button';
-import { type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 export type PaginationFooterProps = {
   summary?: ReactNode;

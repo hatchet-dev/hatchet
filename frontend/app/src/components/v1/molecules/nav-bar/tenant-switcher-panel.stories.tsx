@@ -1,8 +1,7 @@
-import {
-  SwitcherOrganization,
-  TenantSwitcherPanel,
-} from './tenant-switcher-panel';
-import { Tenant, TenantVersion } from '@/lib/api';
+import type { SwitcherOrganization } from './tenant-switcher-panel';
+import { TenantSwitcherPanel } from './tenant-switcher-panel';
+import type { Tenant } from '@/lib/api';
+import { TenantVersion } from '@/lib/api';
 import { PlusIcon } from '@heroicons/react/24/outline';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { detectPlatform } from '@tanstack/react-hotkeys';

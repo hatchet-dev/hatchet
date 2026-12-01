@@ -1,4 +1,5 @@
-import { useState, useCallback, type RefObject } from 'react';
+import { useState, useCallback } from 'react';
+import type { RefObject } from 'react';
 
 export function useCursorSync(barsRef: RefObject<HTMLDivElement | null>) {
   const [cursorPct, setCursorPct] = useState<number | null>(null);

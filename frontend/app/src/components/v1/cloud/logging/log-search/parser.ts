@@ -1,4 +1,5 @@
-import { LOG_LEVELS, LogLevel, ParsedLogQuery } from './types';
+import type { LogLevel, ParsedLogQuery } from './types';
+import { LOG_LEVELS } from './types';
 import {
   tokenizeFilterQuery,
   isFilterToken,

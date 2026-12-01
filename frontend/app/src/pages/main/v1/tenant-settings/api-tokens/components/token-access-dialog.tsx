@@ -4,11 +4,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/v1/ui/dialog';
-import { APIToken } from '@/lib/api';
-import {
-  CapabilityCatalog,
-  tokenGrantedCapabilities,
-} from '@/lib/api-token-capabilities';
+import type { APIToken } from '@/lib/api';
+import type { CapabilityCatalog } from '@/lib/api-token-capabilities';
+import { tokenGrantedCapabilities } from '@/lib/api-token-capabilities';
 
 export function TokenAccessDialog({
   token,

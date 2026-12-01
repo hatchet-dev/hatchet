@@ -26,10 +26,11 @@ import {
   TableRow,
 } from '@/components/v1/ui/table';
 import { EXCHANGE_TOKEN_QUERY_KEY_PREFIX } from '@/lib/api/exchange-token';
-import { type MFAMethod } from '@/lib/api/mfa';
+import type { MFAMethod } from '@/lib/api/mfa';
 import { EXPIRED_MESSAGE, leaveMfa, useMfa } from '@/pages/auth/mfa/use-mfa';
 import queryClient from '@/query-client';
-import { type FormEvent, useState } from 'react';
+import { useState } from 'react';
+import type { FormEvent } from 'react';
 
 const methodLimit = 10;
 
@@ -99,7 +100,7 @@ function StepUpForm({
               setCode(
                 recovery
                   ? event.target.value
-                  : event.target.value.replace(/\D/g, '').slice(0, 6),
+                  : event.target.value.replaceAll(/\D/g, '').slice(0, 6),
               )
             }
             autoComplete="one-time-code"
@@ -584,7 +585,9 @@ export default function UserSecuritySettings() {
                   id="setup-code"
                   value={code}
                   onChange={(event) =>
-                    setCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+                    setCode(
+                      event.target.value.replaceAll(/\D/g, '').slice(0, 6),
+                    )
                   }
                   inputMode="numeric"
                   pattern="[0-9]*"

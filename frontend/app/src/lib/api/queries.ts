@@ -1,4 +1,4 @@
-import {
+import type {
   V1ConcurrencyScope,
   V1EventList,
   V1TaskSummaryList,
@@ -193,7 +193,7 @@ export const queries = createQueryKeyStore({
       queryFn: async () =>
         (
           await api.workflowVersionGet(workflow, {
-            version: version,
+            version,
           })
         ).data,
     }),
@@ -251,7 +251,7 @@ export const queries = createQueryKeyStore({
     }),
   },
   v1Webhooks: {
-    list: (tenant: string, params?: ListWebhooksQuery | undefined) => ({
+    list: (tenant: string, params?: ListWebhooksQuery) => ({
       queryKey: ['v1:webhook:list', tenant],
       queryFn: async () => (await api.v1WebhookList(tenant, params)).data,
     }),
@@ -284,12 +284,12 @@ export const queries = createQueryKeyStore({
         try {
           return (await api.v1EventList(tenant, query, { timeout, signal }))
             .data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -314,12 +314,12 @@ export const queries = createQueryKeyStore({
               { timeout, signal },
             )
           ).data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -336,12 +336,12 @@ export const queries = createQueryKeyStore({
           return (
             await api.v1WorkflowRunCountGet(tenant, query, { timeout, signal })
           ).data.count;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -413,8 +413,8 @@ export const queries = createQueryKeyStore({
     list: (
       tenant: string,
       query: ListWorkflowRunsQuery,
-      taskRunId?: string | undefined,
-      workflowRunId?: string | undefined,
+      taskRunId?: string,
+      workflowRunId?: string,
     ) => ({
       queryKey: [
         'v1:workflow-run:list',

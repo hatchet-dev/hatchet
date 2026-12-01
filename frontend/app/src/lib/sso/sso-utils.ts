@@ -1,5 +1,5 @@
-import { EditFormValues, FormValues } from './sso-schemas';
-import { IdpInfoFromCustomer, ProviderKey, SsoApi } from './sso-types';
+import type { EditFormValues, FormValues } from './sso-schemas';
+import type { IdpInfoFromCustomer, ProviderKey, SsoApi } from './sso-types';
 
 /* ============================================================================
  * Utility Functions

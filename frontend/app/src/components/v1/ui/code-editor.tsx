@@ -1,7 +1,8 @@
 import CopyToClipboard from './copy-to-clipboard';
 import { useTheme } from '@/components/hooks/use-theme';
 import { cn } from '@/lib/utils';
-import Editor, { Monaco, OnMount } from '@monaco-editor/react';
+import type { Monaco, OnMount } from '@monaco-editor/react';
+import Editor from '@monaco-editor/react';
 import { useCallback, useEffect, useId, useRef } from 'react';
 
 interface CodeEditorProps {
@@ -31,7 +32,7 @@ export function CodeEditor({
 }: CodeEditorProps) {
   const { theme } = useTheme();
   const editorId = useId();
-  const modelPath = `file:///editor-${editorId.replace(/:/g, '-')}.json`;
+  const modelPath = `file:///editor-${editorId.replaceAll(':', '-')}.json`;
   const monacoRef = useRef<Monaco | null>(null);
 
   const hasJsonSchema =

@@ -5,16 +5,17 @@ import {
   GroupTooltip,
   TOOLTIP_EDGE_LIMIT,
 } from './trace-timeline-tooltips';
-import {
-  ROW_HEIGHT,
-  type FlatRow,
-  type SpanGroupInfo,
-  type VisibleRange,
+import { ROW_HEIGHT } from './trace-timeline-utils';
+import type {
+  FlatRow,
+  SpanGroupInfo,
+  VisibleRange,
 } from './trace-timeline-utils';
 import { useBrushZoom } from './use-brush-zoom';
 import { useCursorSync } from './use-cursor-sync';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
-import { memo, useState, useCallback, useRef, type MouseEvent } from 'react';
+import { memo, useState, useCallback, useRef } from 'react';
+import type { MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 
 interface TimelineBarsProps {

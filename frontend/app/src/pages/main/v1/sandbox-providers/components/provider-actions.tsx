@@ -10,10 +10,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import useCanWrite from '@/hooks/use-can-write';
-import { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { DotsVerticalIcon } from '@radix-ui/react-icons';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { Edit, Pause, Play, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 

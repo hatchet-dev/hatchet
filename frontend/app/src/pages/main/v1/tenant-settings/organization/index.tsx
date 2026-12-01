@@ -8,10 +8,8 @@ import { SettingRow } from '../components/settings-row';
 import { usePylon } from '@/components/support-chat';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { TenantRegionBadge } from '@/components/v1/molecules/nav-bar/tenant-region-badge';
-import {
-  SearchBarWithFilters,
-  type SearchSuggestion,
-} from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
+import { SearchBarWithFilters } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
+import type { SearchSuggestion } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
 import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table';
 import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
@@ -40,21 +38,23 @@ import {
   MAX_INACTIVITY_TIMEOUT_MS,
   useOrganizations,
 } from '@/hooks/use-organizations';
-import {
+import type {
   ManagementToken,
   OrganizationInvite,
-  OrganizationInviteStatus,
   OrganizationTenant,
-  TenantStatusType,
 } from '@/lib/api/generated/cloud/data-contracts';
 import {
+  OrganizationInviteStatus,
+  TenantStatusType,
+} from '@/lib/api/generated/cloud/data-contracts';
+import type {
   Organization as ControlPlaneOrganization,
   OrganizationAvailableShard,
-  OrganizationAvailableShardClass,
   OrganizationInviteTenant,
   OrganizationMember,
   OrganizationTenant as ControlPlaneOrganizationTenant,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { OrganizationAvailableShardClass } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { OFFICE_HOURS_URL, TRUST_CENTER_URL } from '@/lib/external-links';
 import { docsPages } from '@/lib/generated/docs';
@@ -121,7 +121,7 @@ function formatTimeoutMs(ms: number): string {
   if (ms <= 0) {
     return 'Disabled';
   }
-  const minutes = Math.floor(ms / 60000);
+  const minutes = Math.floor(ms / 60_000);
   if (minutes < 60) {
     return `${minutes} minute${minutes !== 1 ? 's' : ''}`;
   }

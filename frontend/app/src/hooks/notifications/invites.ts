@@ -1,4 +1,4 @@
-import { Notification } from './types';
+import type { Notification } from './types';
 import { usePendingInvites } from '@/hooks/use-pending-invites';
 import { globalEmitter } from '@/lib/global-emitter';
 import { useMemo } from 'react';

@@ -1,4 +1,4 @@
-import { CapabilityCatalog } from '@/lib/api-token-capabilities';
+import type { CapabilityCatalog } from '@/lib/api-token-capabilities';
 import { cn } from '@/lib/utils';
 import { CheckIcon, Cross2Icon } from '@radix-ui/react-icons';
 

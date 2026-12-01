@@ -2,10 +2,8 @@ import {
   formatShardDeploymentKey,
   shardDeploymentKey,
 } from './shard-deployment-key';
-import {
-  OrganizationAvailableShard,
-  OrganizationAvailableShardClass,
-} from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
+import { OrganizationAvailableShardClass } from '@/lib/api/generated/control-plane/data-contracts';
 import * as assert from 'node:assert';
 import { describe, test } from 'node:test';
 
