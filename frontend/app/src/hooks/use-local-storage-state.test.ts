@@ -134,3 +134,89 @@ test('the hook follows its key across tenants without leaking state', () => {
     root.unmount();
   });
 });
+
+const KEY_SHARED = 'hatchet:columns:shared';
+
+function Counter({ id }: { id: string }) {
+  const [count, setCount] = useLocalStorageState<number>(KEY_SHARED, 0);
+  counters[id] = { count, setCount };
+  return null;
+}
+const counters: Record<
+  string,
+  {
+    count: number;
+    setCount: (value: number | ((prev: number) => number)) => void;
+  }
+> = {};
+
+test('a functional update syncs other instances without updating them mid-render', () => {
+  window.localStorage.removeItem(KEY_SHARED);
+  const errors: unknown[][] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    // StrictMode runs state updaters twice, which surfaces side effects in them.
+    act(() => {
+      root.render(
+        React.createElement(
+          React.StrictMode,
+          null,
+          React.createElement(Counter, { id: 'a' }),
+          React.createElement(Counter, { id: 'b' }),
+        ),
+      );
+    });
+
+    // The second queued update is applied while rendering, not eagerly.
+    act(() => {
+      counters.a.setCount((prev) => prev + 1);
+      counters.a.setCount((prev) => prev + 1);
+    });
+
+    assert.equal(counters.a.count, 2);
+    assert.equal(counters.b.count, 2);
+    assert.equal(window.localStorage.getItem(KEY_SHARED), '2');
+    assert.deepEqual(errors, []);
+  } finally {
+    console.error = originalError;
+    act(() => {
+      root.unmount();
+    });
+  }
+});
+
+test('a storage write failure does not break the state update', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  // Assigning on the Storage instance would only store an item named
+  // "setItem", so the method is replaced on the prototype.
+  const storageProto = Object.getPrototypeOf(window.localStorage);
+  const originalSetItem = storageProto.setItem;
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    act(() => {
+      root.render(React.createElement(Counter, { id: 'c' }));
+    });
+    storageProto.setItem = () => {
+      throw new Error('QuotaExceededError');
+    };
+
+    act(() => {
+      counters.c.setCount(40);
+      counters.c.setCount((prev) => prev + 1);
+    });
+
+    assert.equal(counters.c.count, 41);
+  } finally {
+    storageProto.setItem = originalSetItem;
+    console.warn = originalWarn;
+    act(() => {
+      root.unmount();
+    });
+  }
+});
