@@ -15,7 +15,6 @@ const migrationPending = {
   'no-unsafe-optional-chaining': 'off',
   'no-unused-vars': 'off',
   'object-shorthand': 'off',
-  'prefer-arrow-callback': 'off',
   'quality/no-array-filter-map': 'off',
   'quality/no-chained-type-assertions': 'off',
   'quality/no-conditional-empty-object-spread': 'off',
