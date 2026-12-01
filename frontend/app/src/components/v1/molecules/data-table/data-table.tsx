@@ -151,7 +151,14 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
       loadingNoData
         ? columns.map((column) => ({
             ...column,
-            cell: () => <Skeleton className="h-4 w-[100px]" />,
+            // h-9 matches the tallest common cell content (buttons, badges),
+            // so placeholder rows are as tall as loaded rows and the table
+            // does not shift when data arrives.
+            cell: () => (
+              <div className="flex h-9 items-center">
+                <Skeleton className="h-4 w-[100px]" />
+              </div>
+            ),
           }))
         : columns,
     [loadingNoData, columns],
@@ -303,7 +310,12 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
             </TableHeader>
             <TableBody className="w-full">
               {table.getRowModel().rows.map((row) => (
-                <React.Fragment key={row.id}>
+                // Placeholder rows get their own keys so loaded rows mount
+                // fresh instead of reusing (and visibly reflowing) the
+                // skeleton cells when the column widths change.
+                <React.Fragment
+                  key={loadingNoData ? `skeleton-${row.id}` : row.id}
+                >
                   {getTableRow(row)}
                   {row.getIsExpanded() &&
                     row.subRows.map((r) => getTableRow(r))}
