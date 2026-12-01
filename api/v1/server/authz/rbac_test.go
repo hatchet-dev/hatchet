@@ -18,6 +18,7 @@ var adminAndOwnerOnly = []string{
 	"TenantInviteDelete",
 	"TenantMemberList",
 	"TenantMemberUpdate",
+	"TenantUpdate",
 	// members can list API tokens (read-only) but cannot create or revoke them, because
 	// tokens carry admin-level permissions
 	"ApiTokenCreate",
@@ -30,7 +31,6 @@ var adminAndOwnerOnly = []string{
 var memberOnlyOps = []string{
 	"ApiTokenList",
 	"StepRunUpdateCancel",
-	"TenantUpdate",
 	"WorkflowRunUpdateReplay",
 	"WorkflowScheduledBulkUpdate",
 	"SnsCreate",

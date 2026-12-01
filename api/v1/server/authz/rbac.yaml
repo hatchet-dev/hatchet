@@ -15,12 +15,12 @@ roles:
       - TenantMemberList
       - TenantInviteUpdate
       - TenantInviteDelete
+      - TenantUpdate
   MEMBER:
     inherits: [VIEWER]
     permissions:
       - ApiTokenList
       - StepRunUpdateCancel
-      - TenantUpdate
       - WorkflowRunUpdateReplay
       - WorkflowScheduledBulkUpdate
       - SnsCreate
