@@ -28,9 +28,12 @@ export function useTenantRoles() {
   return {
     roles,
     isLoading: query.isLoading,
-    // The server enforces every operation, so this only hides controls. A shard older than the roles
-    // endpoint answers 404, and failing closed there would lock everyone out of these screens.
+    // Without the role definitions (an older shard's 404, or a failed request), fall back to the
+    // built-in split, where only admins and owners manage the tenant. The server enforces every
+    // operation either way, so this only decides which controls are shown.
     can: (operation: string) =>
-      query.isError || roleAllows(roles, membership, operation),
+      query.isError
+        ? membership === 'OWNER' || membership === 'ADMIN'
+        : roleAllows(roles, membership, operation),
   };
 }
