@@ -61,7 +61,7 @@ const failedRuns: V1TaskSummary[] = [
   failedRun(
     THROWN_ERROR_RUN_ID,
     V1WorkflowType.TASK,
-    'thrown-error-task',
+    'thrown-error-task-with-a-long-generated-name-9f3b2c1d-4e5a-6b7c-8d9e-0f1a2b3c4d5e',
     'upstream returned 503',
   ),
 ];
@@ -120,7 +120,7 @@ function PanelHarness({ children }: { children: ReactNode }) {
     const overviewRoute = createRoute({
       getParentRoute: () => rootRoute,
       path: '/tenants/$tenant/overview',
-      component: () => <div className="max-w-3xl">{children}</div>,
+      component: () => <div className="w-[560px]">{children}</div>,
     });
 
     return createRouter({
@@ -169,5 +169,21 @@ export const FailureReasons: Story = {
       await canvas.findByText('dag step exploded'),
     ).toBeInTheDocument();
     await expect(canvas.getByText('upstream returned 503')).toBeInTheDocument();
+  },
+};
+
+// At the width the panel gets in the overview's two-column layout, a long run
+// name must not push the error reason out of view.
+export const LongRunNameKeepsErrorVisible: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const reason = await canvas.findByText('upstream returned 503');
+    const scroller = reason.closest('.overflow-x-auto');
+
+    await expect(scroller).not.toBeNull();
+    await expect(scroller!.scrollWidth).toBe(scroller!.clientWidth);
+    await expect(reason.getBoundingClientRect().right).toBeLessThanOrEqual(
+      scroller!.getBoundingClientRect().right,
+    );
   },
 };

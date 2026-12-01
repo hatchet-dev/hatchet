@@ -132,16 +132,20 @@ export function ErrorsPanel({
                   <TableCell className="whitespace-nowrap align-top text-xs text-muted-foreground">
                     <RelativeDate date={row.createdAt} />
                   </TableCell>
-                  <TableCell className="align-top">
+                  {/* Run names are often long generated ids. Truncating them
+                      keeps the error column, the reason this panel exists,
+                      inside the card instead of behind a horizontal scroll. */}
+                  <TableCell className="max-w-[16rem] align-top">
                     <Link
                       to={appRoutes.tenantRunRoute.to}
                       params={{ tenant: tenantId, run: row.metadata.id }}
-                      className="whitespace-nowrap text-sm hover:underline"
+                      className="block truncate text-sm hover:underline"
+                      title={row.displayName}
                     >
                       {row.displayName}
                     </Link>
                   </TableCell>
-                  <TableCell className="align-top">
+                  <TableCell className="min-w-[10rem] align-top">
                     <div className="flex flex-col gap-1">
                       <span className="line-clamp-2 font-mono text-xs text-muted-foreground">
                         <ErrorReason tenantId={tenantId} run={row} />
