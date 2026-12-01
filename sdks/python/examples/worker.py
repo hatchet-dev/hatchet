@@ -185,11 +185,6 @@ from examples.durable_streams.worker import (
     durable_streams_progress,
     durable_streams_retrying_progress,
 )
-from examples.dynamic_dag.worker import (
-    dynamic_dag_greet,
-    dynamic_dag_shout,
-    dynamic_dag_skipped,
-)
 from examples.events.worker import event_workflow
 from examples.fanout.worker import child_wf, parent_wf
 from examples.fanout_sync.worker import sync_fanout_child, sync_fanout_parent
@@ -343,9 +338,6 @@ def main() -> None:
             failing_task_with_transaction_entered_before_exception_swallowing_dependency,
             say_hello,
             say_hello_unsafely,
-            dynamic_dag_greet,
-            dynamic_dag_shout,
-            dynamic_dag_skipped,
             serde_workflow,
             durable_spawn_dag,
             dag_child_workflow,

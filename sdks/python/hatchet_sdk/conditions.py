@@ -14,7 +14,6 @@ from hatchet_sdk.contracts.v1.shared.condition_pb2 import (
     DurableEventListenerConditions,
     ParentOverrideMatchCondition,
     SleepMatchCondition,
-    TaskConditions,
     UserEventMatchCondition,
 )
 from hatchet_sdk.utils.proto_enums import convert_python_enum_to_proto
@@ -25,19 +24,10 @@ from hatchet_sdk.utils.timedelta_to_expression import (
 if TYPE_CHECKING:
     from hatchet_sdk.runnables.task import Task
     from hatchet_sdk.runnables.types import R, TWorkflowInput
-    from hatchet_sdk.runnables.workflow import Standalone
 
 
 def generate_or_group_id() -> str:
     return str(uuid4())
-
-
-def task_of_task_or_standalone(
-    task: "Task[TWorkflowInput, R] | Standalone[TWorkflowInput, R]",
-) -> "Task[TWorkflowInput, R]":
-    from hatchet_sdk.runnables.workflow import Standalone
-
-    return task._task if isinstance(task, Standalone) else task
 
 
 class _Action(Enum):
@@ -129,13 +119,11 @@ class UserEventCondition(Condition):
 class ParentCondition(Condition):
     def __init__(
         self,
-        parent: "Task[TWorkflowInput, R] | Standalone[TWorkflowInput, R]",
+        parent: "Task[TWorkflowInput, R]",
         *,
         expression: str | None = None,
         readable_data_key: str | None = None,
     ) -> None:
-        parent = task_of_task_or_standalone(parent)
-
         super().__init__(
             BaseCondition(
                 readable_data_key=readable_data_key
@@ -190,38 +178,6 @@ def build_conditions_proto(
     conditions: list[Condition], config: ClientConfig
 ) -> DurableEventListenerConditions:
     return DurableEventListenerConditions(
-        sleep_conditions=[
-            c._to_proto(config) for c in conditions if isinstance(c, SleepCondition)
-        ],
-        user_event_conditions=[
-            c._to_proto(config) for c in conditions if isinstance(c, UserEventCondition)
-        ],
-    )
-
-
-def build_task_conditions_proto(
-    wait_for: list[Condition],
-    skip_if: list[Condition],
-    cancel_if: list[Condition],
-    config: ClientConfig,
-) -> TaskConditions:
-    for condition in wait_for:
-        condition._base.action = _Action.QUEUE
-
-    for condition in cancel_if:
-        condition._base.action = _Action.CANCEL
-
-    for condition in skip_if:
-        condition._base.action = _Action.SKIP
-
-    conditions = wait_for + cancel_if + skip_if
-
-    raise_for_duplicate_readable_data_keys(conditions)
-
-    return TaskConditions(
-        parent_override_conditions=[
-            c._to_proto(config) for c in conditions if isinstance(c, ParentCondition)
-        ],
         sleep_conditions=[
             c._to_proto(config) for c in conditions if isinstance(c, SleepCondition)
         ],

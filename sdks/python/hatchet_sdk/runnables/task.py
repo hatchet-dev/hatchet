@@ -33,8 +33,12 @@ from typing_inspection.typing_objects import is_typealiastype
 from hatchet_sdk.conditions import (
     Condition,
     OrGroup,
-    build_task_conditions_proto,
+    ParentCondition,
+    SleepCondition,
+    UserEventCondition,
+    _Action,
     flatten_conditions,
+    raise_for_duplicate_readable_data_keys,
 )
 from hatchet_sdk.context.context import Context, DurableContext
 from hatchet_sdk.contracts.v1.shared.condition_pb2 import TaskConditions
@@ -442,12 +446,47 @@ class Task(Generic[TWorkflowInput, R]):
 
         return proto
 
+    def _assign_action(self, condition: Condition, action: _Action) -> Condition:
+        condition._base.action = action
+
+        return condition
+
     def _conditions_to_proto(self) -> TaskConditions:
-        return build_task_conditions_proto(
-            wait_for=self._wait_for,
-            skip_if=self._skip_if,
-            cancel_if=self._cancel_if,
-            config=self._workflow._client.config,
+        wait_for_conditions = [
+            self._assign_action(w, _Action.QUEUE) for w in self._wait_for
+        ]
+
+        cancel_if_conditions = [
+            self._assign_action(c, _Action.CANCEL) for c in self._cancel_if
+        ]
+        skip_if_conditions = [
+            self._assign_action(s, _Action.SKIP) for s in self._skip_if
+        ]
+
+        conditions = wait_for_conditions + cancel_if_conditions + skip_if_conditions
+
+        raise_for_duplicate_readable_data_keys(conditions)
+
+        user_events = [
+            c._to_proto(self._workflow._client.config)
+            for c in conditions
+            if isinstance(c, UserEventCondition)
+        ]
+        parent_overrides = [
+            c._to_proto(self._workflow._client.config)
+            for c in conditions
+            if isinstance(c, ParentCondition)
+        ]
+        sleep_conditions = [
+            c._to_proto(self._workflow._client.config)
+            for c in conditions
+            if isinstance(c, SleepCondition)
+        ]
+
+        return TaskConditions(
+            parent_override_conditions=parent_overrides,
+            sleep_conditions=sleep_conditions,
+            user_event_conditions=user_events,
         )
 
     def _create_mock_context(
