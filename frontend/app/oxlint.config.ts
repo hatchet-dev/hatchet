@@ -63,7 +63,6 @@ const migrationPending = {
   'unicorn/prefer-at': 'off',
   'unicorn/prefer-native-coercion-functions': 'off',
   'unicorn/prefer-number-properties': 'off',
-  'unicorn/prefer-optional-catch-binding': 'off',
   'unicorn/prefer-set-has': 'off',
   'unicorn/prefer-single-call': 'off',
   'unicorn/prefer-string-raw': 'off',

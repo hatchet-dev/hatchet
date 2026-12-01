@@ -32,7 +32,7 @@ export function useZodColumnFilters<T extends z.ZodType>(
         typeof rawValue === 'string' ? JSON.parse(rawValue) : rawValue;
       const validated = schema.parse(parsed);
       return validated;
-    } catch (e) {
+    } catch {
       return schema.parse({});
     }
   }, [searchParams, key, schema]);

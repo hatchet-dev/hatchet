@@ -19,7 +19,7 @@ export function useTenantHomeRoute(tenantId: string | undefined) {
         const hasWorkflows =
           response.data.rows && response.data.rows.length > 0;
         return { hasWorkflows };
-      } catch (error) {
+      } catch {
         // On error, default to runs page
         return { hasWorkflows: true };
       }
