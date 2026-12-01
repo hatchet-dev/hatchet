@@ -3,6 +3,10 @@ roles:
     inherits: [ADMIN]
   NOAUTH:
     inherits: [MEMBER]
+    # authdisabled builds authorize every request as NOAUTH, so the seeded admin
+    # would otherwise lose TenantUpdate when it moved off MEMBER.
+    permissions:
+      - TenantUpdate
   ADMIN:
     inherits: [MEMBER]
     permissions:

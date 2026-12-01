@@ -160,6 +160,15 @@ func TestAuthorizeTenantOperationsViewerRepresentativeSample(t *testing.T) {
 	}
 }
 
+func TestAuthorizeNoAuthTenantUpdate(t *testing.T) {
+	r, err := newHatchetAuthorizer()
+	assert.Nil(t, err)
+
+	// authdisabled builds never consult the seeded admin's real role.
+	assert.True(t, r.IsAuthorized("NOAUTH", "TenantUpdate"))
+	assert.False(t, r.IsAuthorized(string(enums.TenantMemberRoleMEMBER), "TenantUpdate"))
+}
+
 func TestValidateSpec(t *testing.T) {
 	_, err := newHatchetAuthorizer()
 	assert.Nil(t, err)
