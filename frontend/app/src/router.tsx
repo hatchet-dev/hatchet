@@ -512,6 +512,11 @@ const tenantRoute = createRoute({
 
     return null;
   },
+  // The access check and tenant bootstrap only need to run when the tenant
+  // param changes (which creates a new match) or the router is invalidated.
+  // Without this, every navigation between pages of the same tenant re-runs
+  // the loader and refetches memberships, the tenant and control-plane meta.
+  shouldReload: false,
   component: lazyRouteComponent(() => import('./pages/main/v1'), 'default'),
   notFoundComponent: () => <NotFound />,
 });
