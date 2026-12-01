@@ -563,22 +563,29 @@ export function LogViewer({
                 className={cn(
                   'px-3 py-1.5 font-mono text-xs text-foreground flex flex-row items-baseline gap-x-1 min-w-0',
                 )}
-                role="button"
-                tabIndex={0}
-                aria-expanded={selectedLogIndex === ix}
+                // Only a line without its own controls (link, fields, error
+                // details) is exposed as a button: a button's children are
+                // presentational, which would hide those controls.
+                {...(!log.linkTo &&
+                  !hasLogMetadata(log.metadata) &&
+                  !log.error && {
+                    role: 'button',
+                    tabIndex: 0,
+                    'aria-expanded': selectedLogIndex === ix,
+                    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+                      if (e.target !== e.currentTarget) {
+                        return;
+                      }
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedLogIndex((prev) =>
+                          prev === ix ? undefined : ix,
+                        );
+                      }
+                    },
+                  })}
                 onClick={() => {
                   setSelectedLogIndex((prev) => (prev === ix ? undefined : ix));
-                }}
-                onKeyDown={(e) => {
-                  if (e.target !== e.currentTarget) {
-                    return;
-                  }
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setSelectedLogIndex((prev) =>
-                      prev === ix ? undefined : ix,
-                    );
-                  }
                 }}
                 onMouseEnter={(e) => {
                   const el = e.currentTarget;

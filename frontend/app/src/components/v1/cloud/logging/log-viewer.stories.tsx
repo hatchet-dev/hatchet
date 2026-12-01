@@ -56,3 +56,27 @@ export const KeyboardActions: Story = {
     await expect(line).toHaveAttribute('aria-expanded', 'true');
   },
 };
+
+// A log line with its own controls (error details, fields, a link) is not
+// itself exposed as a button: a button's children are presentational, so
+// those controls would disappear for assistive technology.
+export const LineWithControlsKeepsThemReachable: Story = {
+  args: {
+    logs: [
+      {
+        timestamp: minutesAgo(1),
+        line: 'charge failed',
+        level: V1LogLineLevel.ERROR,
+        error: 'card_declined: insufficient funds',
+      },
+    ],
+    showTaskName: false,
+  },
+  play: async ({ canvasElement }) => {
+    await within(canvasElement).findByText('charge failed');
+
+    await expect(
+      canvasElement.querySelector('[role="button"] button, [role="button"] a'),
+    ).toBeNull();
+  },
+};
