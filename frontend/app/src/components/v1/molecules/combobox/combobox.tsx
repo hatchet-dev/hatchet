@@ -142,6 +142,7 @@ export function Combobox({
                     variant="ghost"
                     size="xs"
                     className="ml-2"
+                    type="button"
                     aria-label={`Remove ${labelFor(option)}`}
                     onClick={() => remove(option)}
                   >
@@ -168,6 +169,7 @@ export function Combobox({
                     variant="ghost"
                     size="icon"
                     className="ml-2 shrink-0"
+                    type="button"
                     aria-label={`Remove ${filter}`}
                     onClick={() => remove(filter)}
                   >

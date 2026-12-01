@@ -4,6 +4,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, fn, userEvent, within } from 'storybook/test';
 
+let submitted: ReturnType<typeof fn>;
+
 const statusOptions = [
   { label: 'Queued', value: 'QUEUED' },
   { label: 'Running', value: 'RUNNING' },
@@ -89,6 +91,33 @@ export const RemoveAppliedValue: Story = {
     await expect(
       canvas.queryByRole('button', { name: 'Remove Running' }),
     ).not.toBeInTheDocument();
+  },
+};
+
+// Callers render the combobox inside forms (for example the invite member
+// modal); removing a value must not submit the surrounding form.
+export const RemoveInsideForm: Story = {
+  args: {
+    values: ['RUNNING', 'FAILED'],
+  },
+  render: (args) => {
+    const onSubmit = fn((e: React.FormEvent) => e.preventDefault());
+    submitted = onSubmit;
+    return (
+      <form onSubmit={onSubmit}>
+        <StatefulCombobox {...args} />
+      </form>
+    );
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement);
+
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Remove Running' }),
+    );
+
+    await expect(args.setValues).toHaveBeenLastCalledWith(['FAILED']);
+    await expect(submitted).not.toHaveBeenCalled();
   },
 };
 
