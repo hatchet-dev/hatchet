@@ -103,8 +103,8 @@ export function useApiMetaIntegrations() {
         return isControlPlaneEnabled
           ? await controlPlaneApi.metadataListIntegrations()
           : await api.metadataListIntegrations();
-      } catch (e) {
-        console.error('Failed to get API meta integrations', e);
+      } catch (error) {
+        console.error('Failed to get API meta integrations', error);
         return null;
       }
     },

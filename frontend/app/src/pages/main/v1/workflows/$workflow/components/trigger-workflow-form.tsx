@@ -149,9 +149,9 @@ export function TriggerWorkflowForm({
       return {
         pretty: formatCron(cronExpression),
       };
-    } catch (e) {
-      console.error(e);
-      return { error: e as string };
+    } catch (error) {
+      console.error(error);
+      return { error: error as string };
     }
   }, [cronExpression]);
 

@@ -72,14 +72,14 @@ async function requestPasskey(
 ): Promise<PublicKeyCredential | null> {
   try {
     return (await request()) as PublicKeyCredential | null;
-  } catch (err) {
+  } catch (error) {
     if (
-      err instanceof DOMException &&
-      (err.name === 'NotAllowedError' || err.name === 'AbortError')
+      error instanceof DOMException &&
+      (error.name === 'NotAllowedError' || error.name === 'AbortError')
     ) {
       throw new PasskeyCancelled();
     }
-    throw err;
+    throw error;
   }
 }
 

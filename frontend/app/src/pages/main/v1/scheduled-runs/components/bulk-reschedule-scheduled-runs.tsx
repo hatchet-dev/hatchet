@@ -121,9 +121,9 @@ export function BulkRescheduleScheduledRuns({
     };
 
     load()
-      .catch((e) => {
+      .catch((error) => {
         if (!cancelled) {
-          setFilterCountError((e as Error).message);
+          setFilterCountError((error as Error).message);
         }
       })
       .finally(() => {

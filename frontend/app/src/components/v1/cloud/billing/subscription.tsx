@@ -155,8 +155,8 @@ export const Subscription: React.FC<SubscriptionProps> = ({
       }
       const link = await controlPlaneApi.billingPortalLinkGet(organizationId);
       window.open(link.data.url, '_blank');
-    } catch (e) {
-      handleApiError(e as any);
+    } catch (error) {
+      handleApiError(error as any);
     } finally {
       setPortalLoading(false);
     }

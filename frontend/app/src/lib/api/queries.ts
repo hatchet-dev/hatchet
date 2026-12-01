@@ -274,12 +274,12 @@ export const queries = createQueryKeyStore({
         try {
           return (await api.v1EventList(tenant, query, { timeout, signal }))
             .data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -304,12 +304,12 @@ export const queries = createQueryKeyStore({
               { timeout, signal },
             )
           ).data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -326,12 +326,12 @@ export const queries = createQueryKeyStore({
           return (
             await api.v1WorkflowRunCountGet(tenant, query, { timeout, signal })
           ).data.count;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),

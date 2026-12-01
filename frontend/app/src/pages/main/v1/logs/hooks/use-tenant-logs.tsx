@@ -168,14 +168,14 @@ export function useTenantLogs() {
         );
         setFetchTimedOut(false);
         return response.data;
-      } catch (e) {
-        if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+      } catch (error) {
+        if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
           setFetchTimedOut(true);
           return { rows: [] };
         }
 
         setFetchTimedOut(false);
-        throw e;
+        throw error;
       }
     },
     initialPageParam: undefined as string | undefined,

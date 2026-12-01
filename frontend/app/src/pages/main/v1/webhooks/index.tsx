@@ -452,8 +452,8 @@ const CreateWebhookModal = () => {
         await navigator.clipboard.writeText(createWebhookURL(webhookName));
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
-      } catch (err) {
-        console.error('Failed to copy URL:', err);
+      } catch (error) {
+        console.error('Failed to copy URL:', error);
       }
     }
   }, [webhookName, createWebhookURL]);
