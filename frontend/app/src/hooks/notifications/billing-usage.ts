@@ -25,8 +25,10 @@ const statusToColor: Record<
   exhausted: 'red',
 };
 
+const usageCountFormatter = new Intl.NumberFormat('en-US');
+
 function formatUsageCount(value: number) {
-  return new Intl.NumberFormat('en-US').format(value);
+  return usageCountFormatter.format(value);
 }
 
 const featureToNotification = (

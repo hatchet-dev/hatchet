@@ -41,7 +41,7 @@ type EmptyStateProps = {
 };
 
 const actionCardClass =
-  'flex min-w-0 flex-1 basis-44 cursor-pointer flex-col items-start gap-1.5 rounded-lg border border-[#053970]/[0.16] bg-[#005c9e]/[0.02] px-4 py-3 text-left no-underline transition-all hover:border-[#004c8c]/10 hover:bg-white hover:shadow-[0_3px_2px_rgba(0,0,0,0.01),0_8px_11px_rgba(0,0,0,0.03),0_24px_16px_rgba(0,0,0,0.01)] dark:border-[#97c4ff]/[0.16] dark:bg-[#82b9ff]/[0.07] dark:hover:border-[#86bbff]/[0.08] dark:hover:bg-[#8dbfff]/[0.13]';
+  'flex min-w-0 flex-1 basis-44 cursor-pointer flex-col items-start gap-1.5 rounded-lg border border-[#053970]/[0.16] bg-[#005c9e]/[0.02] px-4 py-3 text-left no-underline transition-[border-color,background-color,box-shadow] hover:border-[#004c8c]/10 hover:bg-white hover:shadow-[0_3px_2px_rgba(0,0,0,0.01),0_8px_11px_rgba(0,0,0,0.03),0_24px_16px_rgba(0,0,0,0.01)] dark:border-[#97c4ff]/[0.16] dark:bg-[#82b9ff]/[0.07] dark:hover:border-[#86bbff]/[0.08] dark:hover:bg-[#8dbfff]/[0.13]';
 
 function ActionCardInner({ action }: { action: EmptyStateAction }) {
   return (

@@ -45,7 +45,9 @@ export const DeleteProviderDialog = ({
 }) => {
   const { remove } = useSandboxProviderMutations();
   const { handleApiError } = useApiError({});
-  const [checked, setChecked] = useState<boolean[]>(EFFECTS.map(() => false));
+  const [checked, setChecked] = useState<boolean[]>(() =>
+    EFFECTS.map(() => false),
+  );
   const [typed, setTyped] = useState('');
 
   useEffect(() => {

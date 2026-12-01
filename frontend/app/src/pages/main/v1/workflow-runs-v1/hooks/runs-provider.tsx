@@ -106,11 +106,13 @@ type RunsContextType = {
 
 const RunsContext = createContext<RunsContextType | null>(null);
 
+const EMPTY_VISIBILITY: Record<string, boolean> = {};
+
 export const RunsProvider = ({
   tableKey,
   children,
-  initColumnVisibility = {},
-  filterVisibility = {},
+  initColumnVisibility = EMPTY_VISIBILITY,
+  filterVisibility = EMPTY_VISIBILITY,
   display,
   runFilters,
   persistColumnVisibilityKey,

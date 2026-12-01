@@ -250,11 +250,13 @@ function findFeature(plan: SubscriptionPlan | undefined, featureId: string) {
     .find((feature) => feature.featureId === featureId);
 }
 
+const countFormatter = new Intl.NumberFormat('en-US');
+
 function formatCount(value: number) {
   if (value >= 1_000_000 && value % 1_000_000 === 0) {
     return `${value / 1_000_000}M`;
   }
-  return new Intl.NumberFormat('en-US').format(value);
+  return countFormatter.format(value);
 }
 
 const usd = new Intl.NumberFormat('en-US', {

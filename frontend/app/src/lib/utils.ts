@@ -36,16 +36,16 @@ export function capitalize(s: string) {
   return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
 
+const relativeTimeFormat = new Intl.RelativeTimeFormat('en', {
+  localeMatcher: 'best fit', // other values: "lookup"
+  numeric: 'auto', // other values: "auto"
+  style: 'long', // other values: "short" or "narrow"
+});
+
 export function relativeDate(date?: string | number) {
   if (!date) {
     return 'N/A';
   }
-
-  const rtf = new Intl.RelativeTimeFormat('en', {
-    localeMatcher: 'best fit', // other values: "lookup"
-    numeric: 'auto', // other values: "auto"
-    style: 'long', // other values: "short" or "narrow"
-  });
 
   const time = timeFrom(date);
   if (!time) {
@@ -58,7 +58,7 @@ export function relativeDate(date?: string | number) {
     value = -value;
   }
 
-  return capitalize(rtf.format(value, time.unitOfTime));
+  return capitalize(relativeTimeFormat.format(value, time.unitOfTime));
 }
 
 function timeFrom(time: string | number, secondTime?: string | number) {

@@ -323,7 +323,7 @@ export default function WorkerDetail() {
                           <div className="space-y-1">
                             <div className="h-2 w-full overflow-hidden rounded-full bg-gray-600/40 dark:bg-gray-500/50">
                               <div
-                                className="h-full bg-emerald-300 dark:bg-emerald-500 transition-all"
+                                className="h-full bg-emerald-300 dark:bg-emerald-500 transition-[width]"
                                 style={{ width: `${usedPercentage}%` }}
                               />
                             </div>

@@ -73,7 +73,7 @@ export const useRuns = ({
     ],
   });
 
-  const [initialRenderTime] = useState(
+  const [initialRenderTime] = useState(() =>
     new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
   );
   const since = useMemo(

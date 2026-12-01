@@ -100,13 +100,17 @@ interface ExtraDataTableProps {
   tableActions?: ShowTableActionsProps;
 }
 
+const EMPTY_FILTERS: ToolbarFilters = [];
+const EMPTY_ACTIONS: JSX.Element[] = [];
+const EMPTY_HIDDEN_FILTERS: string[] = [];
+
 export function DataTable<TData extends IDGetter<TData>, TValue>({
   columns,
   error,
   data,
-  filters = [],
-  leftActions = [],
-  rightActions = [],
+  filters = EMPTY_FILTERS,
+  leftActions = EMPTY_ACTIONS,
+  rightActions = EMPTY_ACTIONS,
   endActions,
   searchBar,
   sorting,
@@ -130,7 +134,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   manualSorting = true,
   manualFiltering = true,
   getSubRows,
-  hiddenFilters = [],
+  hiddenFilters = EMPTY_HIDDEN_FILTERS,
   onResetFilters,
   columnKeyToName,
   refetchProps,

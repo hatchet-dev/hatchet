@@ -62,8 +62,10 @@ export function formatPlanIds(planIds?: string[]) {
     .join(', ');
 }
 
+const quantityFormatter = new Intl.NumberFormat('en-US');
+
 export function formatQuantity(quantity: number) {
-  return new Intl.NumberFormat('en-US').format(quantity);
+  return quantityFormatter.format(quantity);
 }
 
 export type InvoiceStatusTone = {

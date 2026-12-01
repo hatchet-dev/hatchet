@@ -30,12 +30,14 @@ interface PlanSelectorProps {
   coupons?: Coupon[];
 }
 
+const usdFormatter = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+});
+
 function formatCurrency(cents: number, period?: string) {
   const monthly = period === 'yearly' ? cents / 100 / 12 : cents / 100;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  }).format(monthly);
+  return usdFormatter.format(monthly);
 }
 
 function applyCoupon(amountCents: number, coupon: Coupon): number {
