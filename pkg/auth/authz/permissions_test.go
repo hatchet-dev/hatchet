@@ -49,9 +49,10 @@ roles:
 			_, err := LoadRESTPermissions([]byte("roles:\n  A:\n    extension: read\n    inherits: [B]\n  B:\n    extension: write\n    inherits: [A]\n"), testSpec())
 			return err
 		},
-		"no role takes extension writes": func() error {
-			_, err := LoadRESTPermissions([]byte(strings.Replace(roles, "extension: write", "", 1)), testSpec("Read", "Write"))
-			return err
+		"extension writes with no role to take them": func() error {
+			perms, err := LoadRESTPermissions([]byte(strings.Replace(roles, "extension: write", "", 1)), testSpec("Read", "Write"))
+			require.NoError(t, err, "files without extension tags still load")
+			return perms.GrantExtension(ExtensionOperations{Write: []string{"Deploy"}})
 		},
 		"unknown extension tag": func() error {
 			_, err := LoadRESTPermissions([]byte(strings.Replace(roles, "extension: write", "extension: admin", 1)), testSpec("Read", "Write"))
@@ -111,7 +112,6 @@ capabilities:
 		"no all capability":                          strings.Replace(tokens, "all:", "everything:", 1),
 		"granted and unavailable":                    strings.Replace(tokens, "rest: [Read]", "rest: [Read, Mint]", 1),
 		"capability without a description":           strings.Replace(tokens, "    description: Events\n", "", 1),
-		"no capability takes extension reads":        strings.Replace(tokens, "    extension: read\n", "", 1),
 	} {
 		_, err := LoadTokenPermissions([]byte(file), spec, svc)
 		require.Error(t, err, name)

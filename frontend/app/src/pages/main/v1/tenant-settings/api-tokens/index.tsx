@@ -5,6 +5,7 @@ import {
 } from './components/api-tokens-columns';
 import { CreateTokenDialog } from './components/create-token-dialog';
 import { RevokeTokenForm } from './components/revoke-token-form';
+import { TokenAccessDialog } from './components/token-access-dialog';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table';
@@ -21,10 +22,14 @@ import useAuthDisabled from '@/hooks/use-auth-disabled';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { useTenantRoles } from '@/hooks/use-tenant-roles';
 import api, { APIToken, CreateAPITokenRequest, queries } from '@/lib/api';
-import { describeTokenAccess } from '@/lib/api-token-capabilities';
+import {
+  buildCatalog,
+  describeTokenAccess,
+} from '@/lib/api-token-capabilities';
 import { getErrorStatus } from '@/lib/error-utils';
 import { useApiError } from '@/lib/hooks';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
+import { InfoCircledIcon } from '@radix-ui/react-icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, useMemo } from 'react';
 
@@ -38,6 +43,7 @@ export default function APITokens() {
     meta && 'authDisabledToken' in meta ? meta.authDisabledToken : undefined;
   const [showTokenDialog, setShowTokenDialog] = useState(false);
   const [revokeToken, setRevokeToken] = useState<APIToken | null>(null);
+  const [accessToken, setAccessToken] = useState<APIToken | null>(null);
 
   const capabilitiesQuery = useQuery({
     ...queries.tokens.capabilities(tenantId),
@@ -47,6 +53,7 @@ export default function APITokens() {
     () => capabilitiesQuery.data?.rows ?? [],
     [capabilitiesQuery.data],
   );
+  const catalog = useMemo(() => buildCatalog(capabilityRows), [capabilityRows]);
 
   const listTokensQuery = useQuery({
     ...queries.tokens.list(tenantId),
@@ -63,7 +70,21 @@ export default function APITokens() {
       {
         columnLabel: 'Access',
         cellRenderer: (token: APIToken) => (
-          <div>{describeTokenAccess(token, capabilityRows)}</div>
+          <div className="flex items-center gap-1">
+            {describeTokenAccess(token, capabilityRows)}
+            {/* shards older than the capabilities endpoint have nothing to break down */}
+            {catalog.selectable.length > 0 && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                aria-label={`Show the capabilities ${token.name} holds`}
+                onClick={() => setAccessToken(token)}
+              >
+                <InfoCircledIcon className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
         ),
       },
       {
@@ -90,7 +111,7 @@ export default function APITokens() {
         ),
       },
     ],
-    [capabilityRows],
+    [capabilityRows, catalog],
   );
 
   if (authDisabled) {
@@ -173,6 +194,15 @@ export default function APITokens() {
               listTokensQuery.refetch();
             }}
           />
+        )}
+        {accessToken && (
+          <Dialog open onOpenChange={() => setAccessToken(null)}>
+            <TokenAccessDialog
+              token={accessToken}
+              access={describeTokenAccess(accessToken, capabilityRows)}
+              catalog={catalog}
+            />
+          </Dialog>
         )}
         {revokeToken && (
           <RevokeToken

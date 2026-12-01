@@ -157,7 +157,7 @@ CREATE TABLE "APIToken" (
     "internal" BOOLEAN NOT NULL DEFAULT false,
     "readOnly" BOOLEAN NOT NULL DEFAULT false,
     "capabilities" TEXT[],
-    "revokedAt" TIMESTAMP(3),
+    "revokedAt" TIMESTAMPTZ(3),
 
     CONSTRAINT "APIToken_pkey" PRIMARY KEY ("id")
 );

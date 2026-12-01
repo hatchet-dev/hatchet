@@ -3,6 +3,7 @@ import {
   describeTokenAccess,
   grantedCapabilities,
   toRequestedCapabilities,
+  tokenGrantedCapabilities,
 } from './api-token-capabilities';
 import { TokenCapability } from './api/generated/data-contracts';
 import assert from 'node:assert/strict';
@@ -103,4 +104,24 @@ test('token access reads as the bundle it holds', () => {
     describeTokenAccess({ readOnly: true }, rows),
     'Read (REST only)',
   );
+});
+
+test('a stored token lists what its bundles and capabilities grant', () => {
+  const catalog = buildCatalog(rows);
+  const granted = (token: { capabilities?: string[]; readOnly: boolean }) =>
+    [...tokenGrantedCapabilities(token, catalog)].sort();
+
+  assert.deepEqual(
+    granted({ capabilities: ['all'], readOnly: false }),
+    [...catalog.selectable].sort(),
+  );
+  assert.deepEqual(granted({ capabilities: ['read-only'], readOnly: true }), [
+    'runs:read',
+  ]);
+  assert.deepEqual(granted({ capabilities: ['worker'], readOnly: false }), [
+    'runs:read',
+    'runs:trigger',
+    'worker',
+  ]);
+  assert.deepEqual(granted({ readOnly: true }), ['runs:read']);
 });

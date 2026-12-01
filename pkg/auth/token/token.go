@@ -74,7 +74,15 @@ func ValidateCapabilities(capabilities []string) error {
 		return fmt.Errorf("%w: capabilities cannot be empty; omit them to grant all", ErrInvalidCapabilities)
 	}
 
+	seen := make(map[string]struct{}, len(capabilities))
+
 	for _, c := range capabilities {
+		if _, dup := seen[c]; dup {
+			return fmt.Errorf("%w: capability %q is listed more than once", ErrInvalidCapabilities, c)
+		}
+
+		seen[c] = struct{}{}
+
 		ok, err := permissions.TokenCapabilityExists(c)
 		if err != nil {
 			return err

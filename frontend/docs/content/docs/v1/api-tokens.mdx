@@ -8,12 +8,12 @@ API tokens authenticate workers and applications with a single Hatchet tenant. E
 
 ## Create a token
 
-Sign in as a tenant **ADMIN** or **OWNER**, then open **Settings > API Tokens** and select **Create API Token**. Enter a name, choose an expiration, and choose its access:
+Sign in as a tenant **ADMIN** or **OWNER**, then open **Settings > API Tokens** and select **Create API Token**. Enter a name, choose an expiration of 7, 30, or 90 days or 1 year (the default), and choose its access:
 
-- **Total read access** selects every capability a tenant **VIEWER** can read: runs, schedules, workflows, events, filters, webhooks, serverless endpoints, workers, rate limits, streams, metrics, and tenant settings.
+- **Total read access** selects every capability a tenant **VIEWER** can read: runs, crons, scheduled runs, workflows, events, filters, webhooks, serverless endpoints, workers, rate limits, streams, metrics, and tenant settings.
 - **Total write access** selects everything else, including running a worker, triggering, cancelling, and replaying runs, pushing events, and managing members.
 
-Both are selected by default. Deselect either, or any individual capability below them, to narrow the token. Select **Create token** to review every capability the token will hold, then **Accept and create**. Copy the generated token and store it securely. It is only displayed once. The tokens table's **Access** column shows **Read and write**, **Read**, or the token's capabilities.
+A new token starts with no capabilities. Select either, or individual capabilities below them; **Create token** stays disabled until at least one is selected. Select **Create token** to review the capabilities the token will hold, grouped by resource, then **Accept and create**. Copy the generated token and store it securely. It is only displayed once. The tokens table's **Access** column shows **Read and write**, **Read**, or the token's capabilities. Select the info icon beside it to see every capability the token holds, grouped by resource.
 
 When creating a token through the REST API with an admin or owner session, pass the capabilities in the create request, for example `"capabilities": ["worker"]`. Omitting `capabilities` creates a token holding `all`, with both read and write access. The `hatchet-admin token create` command takes the same list through `--capabilities`. Token list responses include each token's `capabilities`. API tokens cannot authenticate token-creation requests.
 
@@ -24,7 +24,7 @@ Capabilities are grouped by resource, and most come in pairs such as `runs:read`
 - `worker` grants everything a worker needs: registering workflows, receiving and completing tasks, triggering child runs, reading their results, publishing to streams, and exporting traces.
 - `operator` grants what a serverless operator needs.
 
-On Hatchet Cloud, `infra:read` and `infra:write` cover managed compute, sandbox providers, and autoscaling. They are not listed on self-hosted instances, where those features do not exist.
+On Hatchet Cloud, `infra:read` and `infra:write` cover sandbox providers and autoscaling. They are not listed on self-hosted instances, where those features do not exist.
 
 `read-only` is the **Total read access** selection as a single capability. A token holding it keeps any reads added to Hatchet later.
 
@@ -34,7 +34,7 @@ No token can list, create, or revoke API tokens, change Labs entitlements, or ca
 
 ## Worker configuration
 
-Workers need the `worker` capability, which both the default selection and **Total write access** include. Configure the token through `HATCHET_CLIENT_TOKEN` or the SDK's token option:
+Workers need the `worker` capability, which **Total write access** includes. Configure the token through `HATCHET_CLIENT_TOKEN` or the SDK's token option:
 
 ```bash
 export HATCHET_CLIENT_TOKEN="<your-worker-token>"

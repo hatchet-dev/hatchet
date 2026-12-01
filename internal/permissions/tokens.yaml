@@ -29,7 +29,7 @@ capabilities:
     bundle: true
     label: "Read"
     description: "Everything a tenant viewer can read."
-    inherits: [runs:read, schedules:read, workflows:read, events:read, filters:read, webhooks:read, serverless:read, workers:read, rate-limits:read, streams:read, metrics:read, tenant:read, infra:read]
+    inherits: [runs:read, crons:read, schedules:read, workflows:read, events:read, filters:read, webhooks:read, serverless:read, workers:read, rate-limits:read, streams:read, metrics:read, tenant:read, infra:read]
 
   # everything a worker process does, including spawning children and registering its workflows
   worker:
@@ -140,24 +140,34 @@ capabilities:
       - /v1.AdminService/ReplayTasks
       - /v1.AdminService/BranchDurableTask
 
-  schedules:read:
+  crons:read:
     group: "Runs"
-    description: "View crons and scheduled runs"
+    description: "View crons"
     rest:
       - CronWorkflowList
       - WorkflowCronGet
+
+  crons:write:
+    group: "Runs"
+    description: "Create, change, trigger, and delete crons"
+    rest:
+      - CronWorkflowTriggerCreate
+      - WorkflowCronUpdate
+      - WorkflowCronDelete
+      - WorkflowCronTrigger
+
+  schedules:read:
+    group: "Runs"
+    description: "View scheduled runs"
+    rest:
       - WorkflowScheduledList
       - WorkflowScheduledGet
 
   schedules:write:
     group: "Runs"
-    description: "Create, change, trigger, and delete crons and scheduled runs"
+    description: "Create, change, trigger, and delete scheduled runs"
     rest:
-      - CronWorkflowTriggerCreate
       - ScheduledWorkflowRunCreate
-      - WorkflowCronUpdate
-      - WorkflowCronDelete
-      - WorkflowCronTrigger
       - WorkflowScheduledUpdate
       - WorkflowScheduledDelete
       - WorkflowScheduledTrigger
@@ -348,13 +358,13 @@ capabilities:
   infra:read:
     extension: read
     group: "Infrastructure"
-    description: "View managed compute, sandbox providers, and autoscaling, with their logs and metrics"
+    description: "View sandbox providers and autoscaling, with their logs and metrics"
 
   # empty in OSS, so never listed there
   infra:write:
     extension: write
     group: "Infrastructure"
-    description: "Deploy and change managed compute, sandbox providers, and autoscaling"
+    description: "Change sandbox providers and autoscaling"
 
   tenant:read:
     group: "Tenant"

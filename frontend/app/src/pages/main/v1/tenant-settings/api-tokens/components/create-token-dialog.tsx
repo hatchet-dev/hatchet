@@ -1,3 +1,4 @@
+import { GrantedCapabilityList } from './granted-capability-list';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
 import {
@@ -32,17 +33,31 @@ import {
 import { getErrorStatus } from '@/lib/error-utils';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { CheckIcon, ChevronRightIcon, Cross2Icon } from '@radix-ui/react-icons';
+import { ChevronRightIcon } from '@radix-ui/react-icons';
 import { useQuery } from '@tanstack/react-query';
+import { addSeconds, format } from 'date-fns';
 import { useMemo, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { z } from 'zod';
 
+const DAY_SECONDS = 24 * 60 * 60;
+
 const EXPIRES_IN_OPTS = {
-  '3 months': `${3 * 30 * 24 * 60 * 60}s`,
-  '1 year': `${365 * 24 * 60 * 60}s`,
-  '100 years': `${100 * 365 * 24 * 60 * 60}s`,
+  '7 days': `${7 * DAY_SECONDS}s`,
+  '30 days': `${30 * DAY_SECONDS}s`,
+  '90 days': `${90 * DAY_SECONDS}s`,
+  '1 year': `${365 * DAY_SECONDS}s`,
 };
+
+function expiresOn(expiresIn: string | undefined): string | undefined {
+  const seconds = Number.parseInt(expiresIn ?? '', 10);
+
+  if (Number.isNaN(seconds)) {
+    return undefined;
+  }
+
+  return format(addSeconds(new Date(), seconds), 'MMMM d, yyyy');
+}
 
 function presets(catalog: CapabilityCatalog) {
   return [
@@ -171,7 +186,6 @@ export function CreateTokenDialog({ token, ...props }: CreateTokenDialogProps) {
   );
 }
 
-// The form mounts once the catalog is loaded, so its defaults can select every capability.
 function CreateTokenForm({
   className,
   catalog,
@@ -185,11 +199,13 @@ function CreateTokenForm({
     register,
     handleSubmit,
     control,
+    watch,
     formState: { errors },
   } = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(scoped ? schema : unscopedSchema),
-    defaultValues: { capabilities: catalog.selectable },
+    defaultValues: { capabilities: [], expiresIn: EXPIRES_IN_OPTS['1 year'] },
   });
+  const noCapabilities = scoped && watch('capabilities').length === 0;
   const [review, setReview] = useState<z.infer<typeof schema>>();
 
   // The form stays mounted under the review step, so going back keeps what was entered.
@@ -242,7 +258,6 @@ function CreateTokenForm({
               <Label htmlFor="expiresIn">Expires In</Label>
               <Controller
                 control={control}
-                defaultValue={EXPIRES_IN_OPTS['100 years']}
                 name="expiresIn"
                 render={({ field }) => {
                   return (
@@ -258,6 +273,9 @@ function CreateTokenForm({
                           ([label, value]) => (
                             <SelectItem key={value} value={value}>
                               {label}
+                              <span className="ml-2 text-muted-foreground">
+                                {expiresOn(value)}
+                              </span>
                             </SelectItem>
                           ),
                         )}
@@ -284,7 +302,7 @@ function CreateTokenForm({
             {capabilitiesError && (
               <div className="text-sm text-red-500">{capabilitiesError}</div>
             )}
-            <Button disabled={props.isLoading}>
+            <Button disabled={props.isLoading || noCapabilities}>
               {props.isLoading && <Spinner />}
               Create token
             </Button>
@@ -431,9 +449,7 @@ function ReviewCapabilities({
   onAccept: () => void;
 }) {
   const granted = grantedCapabilities(values.capabilities, catalog);
-  const expiresIn = Object.entries(EXPIRES_IN_OPTS).find(
-    ([, v]) => v === values.expiresIn,
-  )?.[0];
+  const expiresAt = expiresOn(values.expiresIn);
   const errors = Object.values(fieldErrors ?? {});
 
   return (
@@ -443,38 +459,10 @@ function ReviewCapabilities({
       </DialogHeader>
       <p className="text-sm text-muted-foreground">
         <span className="font-medium text-foreground">{values.name}</span>
-        {expiresIn && <> expires in {expiresIn}</>}. It will hold {granted.size}{' '}
+        {expiresAt && <> expires on {expiresAt}</>}. It will hold {granted.size}{' '}
         of {catalog.selectable.length} capabilities.
       </p>
-      <div className="grid max-h-96 gap-4 overflow-y-auto">
-        {catalog.groups.map((group) => (
-          <div key={group.label} className="grid gap-2">
-            <h3 className="text-sm font-semibold">{group.label}</h3>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-1 md:grid-cols-3">
-              {group.capabilities.map((capability) => {
-                const isGranted = granted.has(capability.name);
-
-                return (
-                  <div
-                    key={capability.name}
-                    className={cn(
-                      'flex items-center gap-2 font-mono text-xs',
-                      !isGranted && 'text-muted-foreground opacity-60',
-                    )}
-                  >
-                    {isGranted ? (
-                      <CheckIcon className="h-4 w-4 shrink-0 text-green-600 dark:text-green-500" />
-                    ) : (
-                      <Cross2Icon className="h-4 w-4 shrink-0" />
-                    )}
-                    {capability.name}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
+      <GrantedCapabilityList catalog={catalog} granted={granted} />
       {errors.length > 0 && (
         <div className="text-sm text-red-500">{errors.join(' ')}</div>
       )}

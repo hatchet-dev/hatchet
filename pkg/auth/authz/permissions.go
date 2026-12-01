@@ -238,13 +238,13 @@ type ExtensionOperations struct {
 }
 
 type extensionTargets struct {
+	kind  string
 	read  []string
 	write []string
 }
 
-// newExtensionTargets fails unless both kinds have a target, so an extension's operations always reach someone.
 func newExtensionTargets(kind string, tags map[string]string) (extensionTargets, error) {
-	var t extensionTargets
+	t := extensionTargets{kind: kind}
 
 	for _, name := range slices.Sorted(maps.Keys(tags)) {
 		switch tags[name] {
@@ -258,14 +258,19 @@ func newExtensionTargets(kind string, tags map[string]string) (extensionTargets,
 		}
 	}
 
-	if len(t.read) == 0 || len(t.write) == 0 {
-		return extensionTargets{}, fmt.Errorf("one %s must be tagged extension: read and one extension: write", kind)
-	}
-
 	return t, nil
 }
 
+// grant fails when there are operations of a kind but nothing tagged to receive them, so they never go unauthorized.
 func (t extensionTargets) grant(g grantGraph, ops ExtensionOperations) error {
+	if len(ops.Read) > 0 && len(t.read) == 0 {
+		return fmt.Errorf("extension read operations need a %s tagged extension: read", t.kind)
+	}
+
+	if len(ops.Write) > 0 && len(t.write) == 0 {
+		return fmt.Errorf("extension write operations need a %s tagged extension: write", t.kind)
+	}
+
 	for _, name := range t.read {
 		if err := g.grant(name, ops.Read...); err != nil {
 			return err

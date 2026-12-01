@@ -82,6 +82,23 @@ export function grantedCapabilities(
   return granted;
 }
 
+// Everything a stored token holds, with bundles expanded into the capabilities they stand for.
+export function tokenGrantedCapabilities(
+  token: { capabilities?: string[]; readOnly: boolean },
+  catalog: CapabilityCatalog,
+): Set<string> {
+  // shards older than capabilities list tokens without them; those tokens hold everything, or the read preset
+  if (!token.capabilities) {
+    return new Set(token.readOnly ? catalog.read : catalog.selectable);
+  }
+
+  const expanded = token.capabilities.flatMap(
+    (name) => catalog.bundles.find((b) => b.name === name)?.includes ?? [name],
+  );
+
+  return grantedCapabilities(expanded, catalog);
+}
+
 export function describeTokenAccess(
   token: { capabilities?: string[]; readOnly: boolean },
   rows: TokenCapability[],
