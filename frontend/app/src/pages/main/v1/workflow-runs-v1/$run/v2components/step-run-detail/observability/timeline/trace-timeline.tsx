@@ -6,9 +6,8 @@ import {
   collectDescendantIds,
   computeTimeTicks,
   ROW_HEIGHT,
-  type SpanGroupInfo,
-  type VisibleRange,
 } from './trace-timeline-utils';
+import type { SpanGroupInfo, VisibleRange } from './trace-timeline-utils';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
 import { useLiveClock } from '@/hooks/use-live-clock';
 import { useMemo, useCallback, useRef, useState } from 'react';

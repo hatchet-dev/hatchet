@@ -27,10 +27,10 @@ import { CodeHighlighter } from '@/components/v1/ui/code-highlighter';
 import { Separator } from '@/components/v1/ui/separator';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useSidePanel } from '@/hooks/use-side-panel';
-import { V1Event, V1Filter } from '@/lib/api';
+import type { V1Event, V1Filter } from '@/lib/api';
 import { docsPages } from '@/lib/generated/docs';
 import { timeWindowLabel } from '@/lib/utils/retention';
-import { VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 import { CheckIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 

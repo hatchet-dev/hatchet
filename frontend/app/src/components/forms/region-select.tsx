@@ -6,7 +6,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
 import {
   formatShardDeploymentKey,
   shardDeploymentKey,

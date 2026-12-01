@@ -11,7 +11,7 @@ import { Loading } from '@/components/v1/ui/loading';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useTenantEntitlements } from '@/hooks/use-tenant-entitlements';
 import { docsPages } from '@/lib/generated/docs';
-import { VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 import { useMemo } from 'react';
 
 const streamsDocPage =

@@ -1,7 +1,5 @@
-import {
-  AdditionalMetadata,
-  AdditionalMetadataClick,
-} from '../../../events/components/additional-metadata';
+import type { AdditionalMetadataClick } from '../../../events/components/additional-metadata';
+import { AdditionalMetadata } from '../../../events/components/additional-metadata';
 import { V1RunStatus } from '../../../workflow-runs/components/run-statuses';
 import { replayAsNewDisabledReason } from '../../hooks/use-replay-as-new';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
@@ -16,13 +14,13 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import { V1TaskStatus, V1TaskSummary } from '@/lib/api';
+import type { V1TaskStatus, V1TaskSummary } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline';
 import { CopyIcon } from '@radix-ui/react-icons';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 import { useState } from 'react';
 
 export const TaskRunColumn = {

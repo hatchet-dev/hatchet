@@ -1,4 +1,5 @@
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
 import { HoverCard, HoverCardTrigger } from '@/components/v1/ui/hover-card';
 import {
   Tooltip,
@@ -6,12 +7,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import {
-  JobRunStatus,
-  StepRunStatus,
-  V1TaskStatus,
-  WorkflowRunStatus,
-} from '@/lib/api';
+import type { JobRunStatus, StepRunStatus, WorkflowRunStatus } from '@/lib/api';
+import { V1TaskStatus } from '@/lib/api';
 import { capitalize } from '@/lib/utils';
 import { HoverCardContent } from '@radix-ui/react-hover-card';
 

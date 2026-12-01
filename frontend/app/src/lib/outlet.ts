@@ -1,4 +1,4 @@
-import { TenantMember, User } from './api';
+import type { TenantMember, User } from './api';
 import { useOutletContext } from '@/lib/router-helpers';
 
 export type UserContextType = { user: User };

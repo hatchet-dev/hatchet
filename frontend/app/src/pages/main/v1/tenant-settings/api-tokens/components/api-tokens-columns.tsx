@@ -1,6 +1,6 @@
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import { APIToken } from '@/lib/api';
+import type { APIToken } from '@/lib/api';
 import {
   API_TOKEN_MANAGE_DISABLED_REASON,
   canManageApiTokens,

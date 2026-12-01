@@ -1,6 +1,6 @@
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
 import useCanWrite from '@/hooks/use-can-write';
-import { SlackWebhook } from '@/lib/api';
+import type { SlackWebhook } from '@/lib/api';
 
 export function SlackActions({
   webhook,

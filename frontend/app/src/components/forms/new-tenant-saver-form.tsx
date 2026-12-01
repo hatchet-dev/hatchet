@@ -9,15 +9,17 @@ import { UpgradeGateContent } from '@/components/v1/cloud/billing/upgrade-gate-d
 import { useAnalytics } from '@/hooks/use-analytics';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlements';
-import api, { Tenant } from '@/lib/api';
+import type { Tenant } from '@/lib/api';
+import api from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import { OrganizationTenant } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationTenant } from '@/lib/api/generated/cloud/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AxiosError } from 'axios';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import invariant from 'tiny-invariant';
 
 type NewTenantSaverFormProps = {

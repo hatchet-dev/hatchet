@@ -3,7 +3,7 @@ import { Button } from '@/components/v1/ui/button';
 import { Loading } from '@/components/v1/ui/loading';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantEntitlements } from '@/hooks/use-tenant-entitlements';
-import { ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 export const SandboxGate = ({ children }: { children: ReactNode }) => {
   const { isSelfHosted } = useControlPlane();

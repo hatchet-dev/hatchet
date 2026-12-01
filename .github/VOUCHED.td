@@ -9,6 +9,7 @@
 #   - Optional details after a space following the handle.
 -codeopscontact self promotional irrelevant discussion
 kriyanshii
+leonardomso
 phantomray
 scalahansolo
 stefanbras

@@ -3,7 +3,8 @@ import {
   qualifiedRunQueryParams,
 } from './onboarding-state';
 import useControlPlane from '@/hooks/use-control-plane';
-import { queries, type V1TaskSummaryList } from '@/lib/api';
+import { queries } from '@/lib/api';
+import type { V1TaskSummaryList } from '@/lib/api';
 import { emptyGolangUUID } from '@/lib/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';

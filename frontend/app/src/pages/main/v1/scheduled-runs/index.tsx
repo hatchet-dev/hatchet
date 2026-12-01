@@ -9,10 +9,8 @@ import {
   metadataKey,
 } from './components/scheduled-runs-columns';
 import { useScheduledRuns } from './hooks/use-scheduled-runs';
-import {
-  ToolbarFilters,
-  ToolbarType,
-} from '@/components/v1/molecules/data-table/data-table-toolbar';
+import type { ToolbarFilters } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import { ToolbarType } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table.tsx';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { WorkflowsGuard } from '@/components/v1/molecules/empty-state/workflows-guard';
@@ -27,13 +25,13 @@ import useCanWrite from '@/hooks/use-can-write';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import {
+import type {
   ScheduledWorkflows,
   ScheduledWorkflowsBulkDeleteFilter,
 } from '@/lib/api';
 import { docsPages } from '@/lib/generated/docs';
 import { ChevronDownIcon } from '@radix-ui/react-icons';
-import { RowSelectionState, VisibilityState } from '@tanstack/react-table';
+import type { RowSelectionState, VisibilityState } from '@tanstack/react-table';
 import { Command } from 'lucide-react';
 import { useMemo, useState } from 'react';
 

@@ -18,11 +18,11 @@ import {
 } from '@/components/v1/ui/tooltip';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { V1ServerlessEndpoint } from '@/lib/api';
+import type { V1ServerlessEndpoint } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 import { ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 

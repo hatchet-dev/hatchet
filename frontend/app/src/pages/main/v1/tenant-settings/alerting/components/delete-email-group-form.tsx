@@ -5,7 +5,7 @@ import {
   DialogTitle,
 } from '@/components/v1/ui/dialog';
 import { Spinner } from '@/components/v1/ui/loading.tsx';
-import { TenantAlertEmailGroup } from '@/lib/api';
+import type { TenantAlertEmailGroup } from '@/lib/api';
 
 interface DeleteEmailGroupFormProps {
   className?: string;
