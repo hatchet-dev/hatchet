@@ -957,15 +957,13 @@ func (a *AdminServiceImpl) putWorkflow(ctx context.Context, req *contracts.Creat
 	tenantId := tenant.ID
 	a.analytics.Count(ctx, analytics.Workflow, analytics.Create, putWorkflowFeatureFlags(req))
 
-	createOpts, err := getCreateWorkflowOpts(req)
+	createOpts, err := getCreateWorkflowOpts(req, isDynamicDag)
 
 	if err != nil {
 		// the request could not be turned into workflow options: a malformed duration,
 		// expression or reference the caller supplied
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
-
-	createOpts.IsDynamicDag = isDynamicDag
 
 	// validate createOpts
 	if apiErrors, err := a.v.ValidateAPI(createOpts); err != nil {
@@ -1102,7 +1100,7 @@ func validateTaskMaxReassignmentsAllowed(task v1.CreateStepOpts, maxInternalRetr
 	return nil
 }
 
-func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.CreateWorkflowVersionOpts, error) {
+func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest, isDynamicDag bool) (*v1.CreateWorkflowVersionOpts, error) {
 	tasks, err := getCreateTaskOpts(req.Tasks, "DEFAULT")
 
 	if err != nil {
@@ -1263,6 +1261,7 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		DefaultFilters:  defaultFilters,
 		InputJsonSchema: req.InputJsonSchema,
 		Idempotency:     idempotency,
+		IsDynamicDag:    isDynamicDag,
 	}, nil
 }
 
