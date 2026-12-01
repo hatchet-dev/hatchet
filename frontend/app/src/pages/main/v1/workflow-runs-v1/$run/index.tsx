@@ -290,7 +290,7 @@ export default function Run() {
 
   if (runData.type === 'task') {
     return (
-      <RunsProvider tableKey={`task-runs-${run}`}>
+      <RunsProvider tableKey={`task-runs-${run}`} actionsOnly>
         <RunDetailSearchProvider>
           <ExpandedTaskRun id={run} />
         </RunDetailSearchProvider>
@@ -300,7 +300,7 @@ export default function Run() {
 
   if (runData.type === 'dag') {
     return (
-      <RunsProvider tableKey={`workflow-runs-${run}`}>
+      <RunsProvider tableKey={`workflow-runs-${run}`} actionsOnly>
         <RunDetailSearchProvider>
           <ExpandedWorkflowRun id={run} />
         </RunDetailSearchProvider>

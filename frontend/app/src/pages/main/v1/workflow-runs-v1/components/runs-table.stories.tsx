@@ -1,3 +1,4 @@
+import { TaskRunActionButton } from '../../task-runs-v1/actions';
 import { RunsProvider } from '../hooks/runs-provider';
 import { RunsTable } from './runs-table';
 import {
@@ -18,8 +19,10 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
+import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
+import { expect, within } from 'storybook/test';
 
 // RunsTable reads the tenant from the route and keeps its filters in the URL,
 // so it runs inside a real router on an in-memory history.
@@ -113,5 +116,61 @@ export const Loading: Story = {
 export const NarrowWidth: Story = {
   parameters: {
     harnessWidth: 760,
+  },
+};
+
+const tenantWideRunRequests: string[] = [];
+
+// The run detail page wraps its cancel and replay buttons in an actions-only
+// provider. It must not fetch or poll the tenant-wide runs list, count or
+// metrics, which only a runs table needs.
+export const ActionsOnlyProvider: Story = {
+  render: () => (
+    <RunsProvider tableKey="actions-only-story" actionsOnly>
+      <TaskRunActionButton
+        actionType="cancel"
+        paramOverrides={{
+          externalIds: ['00000000-0000-4000-8000-000000000001'],
+        }}
+        disabled={false}
+        showModal={false}
+        showLabel
+      />
+    </RunsProvider>
+  ),
+  parameters: {
+    msw: {
+      handlers: [
+        http.get(
+          '*/api/v1/stable/tenants/:tenant/:resource',
+          ({ request, params }) => {
+            tenantWideRunRequests.push(request.url);
+            return params.resource === 'task-metrics'
+              ? HttpResponse.json([])
+              : HttpResponse.json({ rows: [] });
+          },
+        ),
+        http.get(
+          '*/api/v1/stable/tenants/:tenant/workflow-runs/count',
+          ({ request }) => {
+            tenantWideRunRequests.push(request.url);
+            return HttpResponse.json({ count: 0 });
+          },
+        ),
+        ...runsHandlers(0),
+      ],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    tenantWideRunRequests.length = 0;
+    const canvas = within(canvasElement);
+
+    await expect(
+      await canvas.findByRole('button', { name: 'Cancel' }),
+    ).toBeInTheDocument();
+    // Long enough for the initial fetches to have gone out.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    await expect(tenantWideRunRequests).toEqual([]);
   },
 };

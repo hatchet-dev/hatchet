@@ -31,6 +31,7 @@ type UseRunsProps = {
   triggeringEventExternalId?: string | undefined;
   onlyTasks: boolean;
   disablePagination?: boolean;
+  enabled?: boolean;
 };
 
 export const useRuns = ({
@@ -49,6 +50,7 @@ export const useRuns = ({
   triggeringEventExternalId,
   onlyTasks,
   disablePagination = false,
+  enabled = true,
 }: UseRunsProps) => {
   const { isSelfHosted } = useControlPlane();
   const { tenantId } = useCurrentTenantId();
@@ -101,8 +103,8 @@ export const useRuns = ({
   const pollingInterval =
     Object.keys(rowSelection).length > 0 ? false : refetchInterval;
 
-  const listTasksQuery = useQuery(
-    withPolling(
+  const listTasksQuery = useQuery({
+    ...withPolling(
       queries.v1WorkflowRuns.list(
         tenantId,
         {
@@ -115,14 +117,15 @@ export const useRuns = ({
       ),
       pollingInterval,
     ),
-  );
+    enabled,
+  });
 
   const countQuery = useQuery({
     ...withPolling(
       queries.v1WorkflowRuns.count(tenantId, filters, isSelfHosted),
       pollingInterval,
     ),
-    enabled: !disablePagination,
+    enabled: enabled && !disablePagination,
   });
 
   const getRowId = useCallback((row: V1TaskSummary) => {

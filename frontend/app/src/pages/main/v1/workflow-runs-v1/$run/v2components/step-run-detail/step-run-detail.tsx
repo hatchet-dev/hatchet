@@ -171,7 +171,7 @@ export const TaskRunDetail = ({
       <div className="side-responsive-layout flex flex-col items-start justify-start gap-2">
         <div className="side-responsive-inner flex w-full flex-col items-start gap-2">
           <div className="flex flex-row items-center gap-2">
-            <RunsProvider tableKey="task-run-detail">
+            <RunsProvider tableKey="task-run-detail" actionsOnly>
               <ReplaySplitButton
                 externalId={taskRunId}
                 replayDisabled={

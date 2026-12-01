@@ -59,6 +59,10 @@ type RunsProviderProps = {
   // `hatchet:columns:<persistColumnVisibilityKey>`. Use a stable key — avoid
   // embedding per-row IDs to prevent unbounded localStorage growth.
   persistColumnVisibilityKey?: string;
+  // Provides only the action state (modal, selected action) for cancel and
+  // replay buttons that pass explicit run ids, without fetching or polling
+  // the runs list, count and metrics that a runs table needs.
+  actionsOnly?: boolean;
 };
 
 type RunsContextType = {
@@ -110,6 +114,7 @@ export const RunsProvider = ({
   display,
   runFilters,
   persistColumnVisibilityKey,
+  actionsOnly = false,
 }: RunsProviderProps) => {
   const [isActionModalOpen, setIsActionModalOpen] = useState(false);
   const [selectedActionType, setSelectedActionType] =
@@ -230,6 +235,7 @@ export const RunsProvider = ({
     parentTaskExternalId,
     triggeringEventExternalId,
     onlyTasks: !!workerId || flattenDAGs,
+    enabled: !actionsOnly,
   });
 
   const actionModalParams = useMemo(
@@ -261,6 +267,7 @@ export const RunsProvider = ({
     createdBefore: filters.apiFilters.until,
     additionalMetadata: filters.apiFilters.additionalMetadata,
     showQueueMetrics,
+    enabled: !actionsOnly,
   });
 
   const isRefetching = isRunsRefetching || isStatusCountsRefetching;
