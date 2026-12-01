@@ -6,7 +6,7 @@ import {
   runningFilterKey,
   statusKey,
   workflowKey,
-} from '../components/v1/task-runs-columns';
+} from '../components/v1/task-runs-column-keys';
 import type { FilterActions } from './use-runs-table-filters';
 import { useWorkflows } from './use-workflows';
 import type {

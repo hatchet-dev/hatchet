@@ -15,7 +15,7 @@ import {
 } from '@/components/v1/ui/table';
 import { cn } from '@/lib/utils';
 import { ConfirmActionModal } from '@/pages/main/v1/task-runs-v1/actions';
-import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-columns';
+import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-column-keys';
 import type {
   ColumnDef,
   ColumnFiltersState,
