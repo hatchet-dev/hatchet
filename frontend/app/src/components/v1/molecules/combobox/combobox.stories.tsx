@@ -2,7 +2,7 @@ import { ToolbarType } from '../data-table/toolbar-type';
 import { Combobox } from './combobox';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { fn } from 'storybook/test';
+import { expect, fn, userEvent, within } from 'storybook/test';
 
 const statusOptions = [
   { label: 'Queued', value: 'QUEUED' },
@@ -13,7 +13,7 @@ const statusOptions = [
 ];
 
 function StatefulCombobox(args: React.ComponentProps<typeof Combobox>) {
-  // Combobox mutates the array it's given, so never hand it Storybook's args.
+  // Holds the selection the way a parent does, so the story stays interactive.
   const [values, setValues] = useState(() => [...(args.values ?? [])]);
 
   return (
@@ -74,12 +74,25 @@ export const Radio: Story = {
   },
 };
 
+// Each applied key/value filter has an icon-only remove button, found by an
+// accessible name that says which filter it removes.
 export const KeyValue: Story = {
   args: {
     title: 'Metadata',
     type: ToolbarType.KeyValue,
     options: undefined,
-    values: ['env:production'],
+    values: ['env:production', 'region:eu'],
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement);
+    const page = within(canvasElement.ownerDocument.body);
+
+    await userEvent.click(canvas.getByRole('button', { name: /Metadata/ }));
+    await userEvent.click(
+      await page.findByRole('button', { name: 'Remove env:production' }),
+    );
+
+    await expect(args.setValues).toHaveBeenLastCalledWith(['region:eu']);
   },
 };
 
