@@ -107,14 +107,17 @@ export function DataTableToolbar<TData>({
   });
 
   const hasFilters = visibleFilters.length > 0;
-  if (tableActions) {
-    rightActions.push(
-      <TableActions
-        key="table-actions"
-        onTriggerWorkflow={tableActions.onTriggerWorkflow}
-      />,
-    );
-  }
+  // A new array, never a push: rightActions belongs to the caller and may be
+  // a shared default, so mutating it would add another button every render.
+  const allRightActions = tableActions
+    ? [
+        ...rightActions,
+        <TableActions
+          key="table-actions"
+          onTriggerWorkflow={tableActions.onTriggerWorkflow}
+        />,
+      ]
+    : rightActions;
 
   return (
     <div className="flex items-center justify-between">
@@ -125,7 +128,7 @@ export function DataTableToolbar<TData>({
         </div>
         {searchBar && <div className="min-w-0 flex-1">{searchBar}</div>}
         <div className="ml-auto flex flex-shrink-0 flex-row items-center gap-2">
-          {rightActions}
+          {allRightActions}
           {refetchProps && (
             <RefetchIntervalDropdown
               isRefetching={refetchProps.isRefetching}

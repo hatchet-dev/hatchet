@@ -82,7 +82,7 @@ function OrgGroup({
         <span className="min-w-0 flex-1 truncate">{organization.name}</span>
       </button>
       {expanded &&
-        tenants
+        [...tenants]
           .sort((a, b) =>
             (a.tenant?.name ?? '')
               .toLowerCase()
@@ -280,7 +280,7 @@ export function TenantForbidden() {
               />
             ))}
             {standaloneTenants.length > 0 &&
-              standaloneTenants
+              [...standaloneTenants]
                 .sort((a, b) =>
                   (a.tenant?.name ?? '')
                     .toLowerCase()

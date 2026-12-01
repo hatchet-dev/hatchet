@@ -71,19 +71,21 @@ export function Combobox({
   });
 
   const submit = (data: KeyValuePair | ArrayInput) => {
+    const next = [...values];
     if ('key' in data) {
-      values.push(`${data.key}:${data.value}`);
+      next.push(`${data.key}:${data.value}`);
     } else {
-      data.values.split(',').forEach((value) => values.push(value.trim()));
+      data.values.split(',').forEach((value) => next.push(value.trim()));
     }
-    setValues(values);
+    setValues(next);
     reset();
   };
 
   const remove = (filter: string) => {
     const index = values.indexOf(filter);
     if (index > -1) {
-      values.splice(index, 1);
+      setValues(values.filter((_, i) => i !== index));
+      return;
     }
     setValues(values);
   };
@@ -155,6 +157,7 @@ export function Combobox({
                     variant="ghost"
                     size="icon"
                     className="ml-2 shrink-0"
+                    aria-label={`Remove ${filter}`}
                     onClick={() => remove(filter)}
                   >
                     <BiX className="size-4" />
@@ -225,16 +228,14 @@ export function Combobox({
                       key={option.value}
                       onSelect={() => {
                         if (isSelected) {
-                          values.splice(values.indexOf(option.value), 1);
-                        } else {
-                          if (type === ToolbarType.Radio) {
-                            setValues([option.value]);
-                            return;
-                          } else {
-                            values.push(option.value);
-                          }
+                          setValues(values.filter((v) => v !== option.value));
+                          return;
                         }
-                        setValues(values);
+                        if (type === ToolbarType.Radio) {
+                          setValues([option.value]);
+                          return;
+                        }
+                        setValues([...values, option.value]);
                       }}
                     >
                       <div

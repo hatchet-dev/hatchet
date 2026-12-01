@@ -98,7 +98,18 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const WithRuns: Story = {};
+// The toolbar renders many times while runs load; each render must still
+// show its actions once.
+export const WithRuns: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findAllByText(/process-order-\d+/);
+
+    await expect(
+      canvas.getAllByRole('button', { name: 'Trigger Run' }),
+    ).toHaveLength(1);
+  },
+};
 
 export const Empty: Story = {
   parameters: {

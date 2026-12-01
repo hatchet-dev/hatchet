@@ -49,12 +49,14 @@ interface SubscriptionProps {
   invoicePreviews?: OrganizationInvoicePreview[];
 }
 
+const currencyFormatter = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+});
+
 function formatCurrency(cents: number, period?: string) {
   const monthly = period === 'yearly' ? cents / 100 / 12 : cents / 100;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-  }).format(monthly);
+  return currencyFormatter.format(monthly);
 }
 
 function formatPlanName(planCode?: string, plan?: string) {
@@ -154,7 +156,7 @@ export const Subscription: React.FC<SubscriptionProps> = ({
         return;
       }
       const link = await controlPlaneApi.billingPortalLinkGet(organizationId);
-      window.open(link.data.url, '_blank');
+      window.open(link.data.url, '_blank', 'noopener,noreferrer');
     } catch (error) {
       handleApiError(error as any);
     } finally {
