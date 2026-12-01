@@ -108,6 +108,13 @@ export const WithRuns: Story = {
     await expect(
       canvas.getAllByRole('button', { name: 'Trigger Run' }),
     ).toHaveLength(1);
+    // The bulk actions are icon-only, so they need accessible names.
+    await expect(
+      canvas.getByRole('button', { name: 'Replay' }),
+    ).toBeInTheDocument();
+    await expect(
+      canvas.getByRole('button', { name: 'Cancel' }),
+    ).toBeInTheDocument();
   },
 };
 

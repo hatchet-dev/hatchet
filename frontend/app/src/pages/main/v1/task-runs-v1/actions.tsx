@@ -338,6 +338,7 @@ const BaseActionButton = ({
             className={cn('text-sm gap-2', className)}
             variant={'outline'}
             disabled={disabled}
+            aria-label={showLabel ? undefined : label}
             onClick={() => {
               setSelectedActionType(params.actionType);
 
