@@ -32,10 +32,12 @@ async def test_dynamic_dag(hatchet: Hatchet) -> None:
     saved = created.to_json()
 
     rebuilt = hatchet.dynamic_dag_from_json(
-        saved, tasks=[dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped]
+        saved,
+        tasks=[dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped],
     )
     result = await rebuilt.aio_run(DynamicDagInput(name="Hatchet"))
 
+    assert saved == rebuilt.to_json()
     assert rebuilt.get_task_output(result, dynamic_dag_greet).message == (
         "Hello, Hatchet!"
     )
