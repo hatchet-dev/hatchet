@@ -19,6 +19,8 @@ Methods:
 | `Close`                    | Close shuts down the client.                                                                    |
 | `Events`                   | Events returns a client for sending and managing events.                                        |
 | `GetEngineVersion`         | GetEngineVersion retrieves the engine version from the server.                                  |
+| `NewDynamicDag`            | NewDynamicDag defines a DAG of standalone tasks that workers have already registered.           |
+| `NewDynamicDagFromJSON`    | NewDynamicDagFromJSON rebuilds a DynamicDag from the output of its ToJSON, to run it.           |
 | `NewStandaloneBatchTask`   | NewStandaloneBatchTask creates a standalone batch task that can be triggered independently.     |
 | `NewStandaloneDurableTask` | NewStandaloneDurableTask creates a standalone durable task that can be triggered independently. |
 | `NewStandaloneTask`        | NewStandaloneTask creates a standalone task that can be triggered independently.                |
@@ -157,6 +159,50 @@ Returns:
 | -------- |
 | `string` |
 | `error`  |
+
+#### `NewDynamicDag`
+
+NewDynamicDag defines a DAG of standalone tasks that workers have already registered. Call Create on the result to register it with Hatchet. Returns an error if tasks is empty or a task appears more than once.
+
+```go
+func (c *Client) NewDynamicDag(name string, tasks []DynamicDagTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name    | Type               |
+| ------- | ------------------ |
+| `name`  | `string`           |
+| `tasks` | `[]DynamicDagTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
+
+#### `NewDynamicDagFromJSON`
+
+NewDynamicDagFromJSON rebuilds a DynamicDag from the output of its ToJSON, to run it. This does not call Hatchet, so the DAG must have been created already. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not in tasks.
+
+```go
+func (c *Client) NewDynamicDagFromJSON(dagJSON []byte, tasks []*StandaloneTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name      | Type                |
+| --------- | ------------------- |
+| `dagJSON` | `[]byte`            |
+| `tasks`   | `[]*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
 
 #### `NewStandaloneBatchTask`
 
