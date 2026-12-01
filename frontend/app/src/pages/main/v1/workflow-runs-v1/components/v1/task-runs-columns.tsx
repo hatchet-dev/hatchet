@@ -193,12 +193,13 @@ export const columns: (
         );
       } else {
         return (
-          <div
-            className="min-w-fit cursor-pointer whitespace-nowrap hover:underline"
+          <button
+            type="button"
+            className="block min-w-fit cursor-pointer whitespace-nowrap text-left hover:underline"
             onClick={() => onTaskRunIdClick(row.original.metadata.id)}
           >
             {row.original.displayName}
-          </div>
+          </button>
         );
       }
     },

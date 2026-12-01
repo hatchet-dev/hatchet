@@ -9,7 +9,7 @@ import { Input } from '@/components/v1/ui/input';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useOrganizations } from '@/hooks/use-organizations';
 import type { OrganizationTenant } from '@/lib/api/generated/cloud/data-contracts';
-import { useState, useEffect } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 interface DeleteTenantModalProps {
   open: boolean;
@@ -28,6 +28,7 @@ export function DeleteTenantModal({
   organizationName,
   onSuccess,
 }: DeleteTenantModalProps) {
+  const confirmInputId = useId();
   const { handleDeleteTenant, deleteTenantLoading } = useOrganizations();
   const [typedName, setTypedName] = useState('');
 
@@ -75,10 +76,11 @@ export function DeleteTenantModal({
               all associated data will be permanently removed.
             </p>
             <div className="space-y-2 pt-2">
-              <label className="text-sm font-medium">
+              <label htmlFor={confirmInputId} className="text-sm font-medium">
                 To confirm, type <strong>{tenantName}</strong>:
               </label>
               <Input
+                id={confirmInputId}
                 value={typedName}
                 onChange={(e) => setTypedName(e.target.value)}
                 placeholder={tenantName}

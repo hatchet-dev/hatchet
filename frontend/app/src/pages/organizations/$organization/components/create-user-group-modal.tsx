@@ -32,11 +32,13 @@ interface CreateUserGroupModalProps {
   allTenantTags?: string[];
 }
 
+const EMPTY_TAGS: string[] = [];
+
 export function CreateUserGroupModal({
   open,
   onOpenChange,
   organizationId,
-  allTenantTags = [],
+  allTenantTags = EMPTY_TAGS,
 }: CreateUserGroupModalProps) {
   const orgApi = useOrganizationApi();
   const queryClient = useQueryClient();
@@ -192,6 +194,7 @@ export function CreateUserGroupModal({
                       type="button"
                       onClick={() => removeTag(tag)}
                       disabled={isPending}
+                      aria-label={`Remove tag ${tag}`}
                       className="text-muted-foreground hover:text-foreground focus:outline-none"
                     >
                       <XMarkIcon className="size-3" />

@@ -75,7 +75,15 @@ export const AdditionalMetadata = memo(
                     <div
                       key={key}
                       className="group flex cursor-pointer flex-col gap-1 rounded border p-2 transition-colors hover:bg-muted/30"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => onClick?.({ key, value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onClick?.({ key, value });
+                        }
+                      }}
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium tracking-wide text-muted-foreground">

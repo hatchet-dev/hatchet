@@ -20,7 +20,7 @@ import type { OrganizationForUser } from '@/lib/api/generated/cloud/data-contrac
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 interface TransferTenantModalProps {
   open: boolean;
@@ -48,6 +48,7 @@ export function TransferTenantModal({
   ownedDestinationOrganizations,
   onSuccess,
 }: TransferTenantModalProps) {
+  const confirmInputId = useId();
   const orgApi = useOrganizationApi();
   const queryClient = useQueryClient();
   const [formErrors, setFormErrors] = useState<string[]>([]);
@@ -192,10 +193,11 @@ export function TransferTenantModal({
             </div>
           )}
           <div className="space-y-2 pt-2">
-            <label className="text-sm font-medium">
+            <label htmlFor={confirmInputId} className="text-sm font-medium">
               To confirm, type <strong>{tenantName}</strong>:
             </label>
             <Input
+              id={confirmInputId}
               value={typedName}
               onChange={(e) => setTypedName(e.target.value)}
               placeholder={tenantName}
