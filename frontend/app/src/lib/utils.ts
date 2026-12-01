@@ -32,7 +32,7 @@ export function capitalize(s: string) {
     return s.charAt(0).toUpperCase();
   }
 
-  return s.charAt(0).toUpperCase() + s.substring(1).toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
 
 export function relativeDate(date?: string | number) {

@@ -6,6 +6,6 @@ export function generateTenantSlug(name: string): string {
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '') +
     '-' +
-    Math.random().toString(36).substring(2, 7)
+    Math.random().toString(36).slice(2, 7)
   );
 }
