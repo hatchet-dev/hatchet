@@ -32,7 +32,10 @@ const meta = {
   },
   decorators: [
     (Story) => (
-      <div className="max-w-[636px] rounded-lg border p-6">
+      <div
+        data-testid="secret-copier-frame"
+        className="max-w-[636px] rounded-lg border p-6"
+      >
         <Story />
       </div>
     ),
@@ -54,7 +57,7 @@ export const Table: Story = {
     await waitFor(() => expect(page.queryByRole('menu')).toBeNull());
 
     await expect(canvas.getByText(FAKE_TOKEN)).toBeVisible();
-    const container = canvasElement.firstElementChild as HTMLElement;
+    const container = canvas.getByTestId('secret-copier-frame');
     await expect(container.scrollWidth).toBeLessThanOrEqual(
       container.clientWidth,
     );
