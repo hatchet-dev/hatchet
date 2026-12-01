@@ -13,7 +13,7 @@ import { ParentCondition } from './parent-condition';
 import { durationToString } from '../client/duration';
 
 export function taskConditionsToPb(
-  task: Omit<CreateWorkflowTaskOpts<any, any>, 'fn'>,
+  task: Pick<CreateWorkflowTaskOpts<any, any>, 'waitFor' | 'cancelIf' | 'skipIf'>,
   namespace?: string
 ): TaskConditions {
   const waitForConditions = Render(Action.QUEUE, task.waitFor);

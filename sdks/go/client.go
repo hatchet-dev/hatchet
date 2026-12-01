@@ -715,6 +715,12 @@ func (st *StandaloneTask) GetName() string {
 	return st.workflow.declaration.Name()
 }
 
+// GetTaskName returns the name of the standalone task's single task, which is how a dynamic DAG
+// refers to it. It differs from GetName when the client has a namespace.
+func (st *StandaloneTask) GetTaskName() string {
+	return st.task.name
+}
+
 // Dump implements the WorkflowBase interface for internal use.
 func (st *StandaloneTask) Dump() (*v1.CreateWorkflowVersionRequest, []internal.NamedFunction, []internal.NamedFunction, internal.WrappedTaskFn) {
 	return st.workflow.declaration.Dump()

@@ -5,6 +5,12 @@ All notable changes to Hatchet's Ruby SDK will be documented in this changelog.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `hatchet.dynamic_dag` and `Hatchet::DynamicDagTask`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and `wait_for`, `skip_if`, and `cancel_if` conditions. `create` registers the DAG with Hatchet unless a dynamic DAG with its name already exists, and returns the DAG Hatchet has stored under the name. `to_json` serializes a DAG for saving, and `hatchet.dynamic_dag_from_json` rebuilds it from the saved JSON and the standalone tasks, to run, schedule, or create crons of it like any other workflow. `get_task_output` returns one task's output from a run's result. Requires an engine that supports `CreateDynamicDag`.
+
 ## [0.13.0] - 2026-11-23
 
 ### Added
