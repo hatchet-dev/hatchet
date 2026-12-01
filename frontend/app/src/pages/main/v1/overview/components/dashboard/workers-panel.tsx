@@ -7,7 +7,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/v1/ui/table';
-import { queries, WorkerStatus, type Worker } from '@/lib/api';
+import { queries, WorkerStatus } from '@/lib/api';
+import type { Worker } from '@/lib/api';
 import { SdkInfo } from '@/pages/main/v1/workers/components/sdk-info';
 import { WorkerStatusBadge } from '@/pages/main/v1/workers/components/worker-columns';
 import { appRoutes } from '@/router';

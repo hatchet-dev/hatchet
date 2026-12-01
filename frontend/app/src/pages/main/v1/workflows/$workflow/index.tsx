@@ -19,7 +19,8 @@ import {
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, { PauseWorkflowRequest, queries, Workflow } from '@/lib/api';
+import type { PauseWorkflowRequest, Workflow } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { shouldRetryQueryError } from '@/lib/error-utils';
 import { relativeDate } from '@/lib/utils';
 import { ResourceNotFound } from '@/pages/error/components/resource-not-found';

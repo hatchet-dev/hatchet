@@ -31,19 +31,20 @@ import {
 import useCanWrite from '@/hooks/use-can-write';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
-import api, {
+import type {
   CreateSNSIntegrationRequest,
   CreateTenantAlertEmailGroupRequest,
   SNSIntegration,
   SlackWebhook,
   TenantAlertEmailGroup,
   UpdateTenantRequest,
-  queries,
 } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { useApiError, useApiMetaIntegrations } from '@/lib/hooks';
 import { Dialog } from '@radix-ui/react-dialog';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ReactNode, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 
 export default function Integrations() {
   const integrations = useApiMetaIntegrations();

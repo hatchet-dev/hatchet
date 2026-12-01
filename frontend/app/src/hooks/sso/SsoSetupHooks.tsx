@@ -1,15 +1,12 @@
 import { PROVIDER_CONFIG } from '@/lib/sso/sso-constants';
-import {
-  createFormSchema,
-  editFormSchema,
-  FormValues,
-} from '@/lib/sso/sso-schemas';
-import {
+import type { FormValues } from '@/lib/sso/sso-schemas';
+import { createFormSchema, editFormSchema } from '@/lib/sso/sso-schemas';
+import type {
   IdpInfoFromCustomer,
   ProviderKey,
   SsoApi,
-  SsoSetupStep,
 } from '@/lib/sso/sso-types';
+import { SsoSetupStep } from '@/lib/sso/sso-types';
 import {
   hydrateSsoForm,
   inferSsoProvider,

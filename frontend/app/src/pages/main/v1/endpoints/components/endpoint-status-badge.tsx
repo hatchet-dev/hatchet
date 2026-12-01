@@ -1,12 +1,13 @@
 import { t } from './copy';
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import { V1ServerlessEndpoint } from '@/lib/api';
+import type { V1ServerlessEndpoint } from '@/lib/api';
 
 type EndpointState = 'healthy' | 'unhealthy' | 'pending' | 'disabled';
 

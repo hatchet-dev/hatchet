@@ -6,8 +6,8 @@ import {
   SPAN,
   convertOtelSpansToOtelSpanTree,
   findSubtreeByTaskRunId,
-  type TaskSummaryForSynthesis,
 } from '@/components/v1/agent-prism/convert-otel-spans-to-agent-prism-span-tree';
+import type { TaskSummaryForSynthesis } from '@/components/v1/agent-prism/convert-otel-spans-to-agent-prism-span-tree';
 import type {
   OtelSpanTree,
   RelevantOpenTelemetrySpanProperties,
@@ -16,8 +16,8 @@ import {
   filterSpanTrees,
   parseTraceQuery,
   TraceSearchInput,
-  type TraceAutocompleteContext,
 } from '@/components/v1/cloud/observability/trace-search';
+import type { TraceAutocompleteContext } from '@/components/v1/cloud/observability/trace-search';
 import { Loading } from '@/components/v1/ui/loading';
 import { OnboardingCard } from '@/components/v1/ui/onboarding-card';
 import useControlPlane from '@/hooks/use-control-plane';

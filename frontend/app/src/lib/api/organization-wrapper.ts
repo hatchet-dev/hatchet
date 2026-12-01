@@ -6,7 +6,9 @@ import type {
   CreateOrganizationInviteRequest as ControlPlaneCreateOrganizationInviteRequest,
   CreateOrganizationRequest as ControlPlaneCreateOrganizationRequest,
   OrganizationMemberRoleType as ControlPlaneOrganizationMemberRoleType,
+  TenantMemberRoleType as ControlPlaneTenantMemberRoleType,
   UpdateOrganizationMemberRequest as ControlPlaneUpdateOrganizationMemberRequest,
+  UpdateUserGroupRequest as ControlPlaneUpdateUserGroupRequest,
 } from '@/lib/api/generated/control-plane/data-contracts';
 import { useMemo } from 'react';
 
@@ -416,7 +418,7 @@ export function useOrganizationApi() {
           (
             await controlPlaneApi.organizationUserGroupsCreate(organization, {
               name: data.name,
-              role: data.role as import('@/lib/api/generated/control-plane/data-contracts').TenantMemberRoleType,
+              role: data.role as ControlPlaneTenantMemberRoleType,
               canViewPayloads: data.canViewPayloads,
             })
           ).data,
@@ -452,7 +454,7 @@ export function useOrganizationApi() {
             await controlPlaneApi.organizationUserGroupUpdate(
               organization,
               userGroup,
-              data as import('@/lib/api/generated/control-plane/data-contracts').UpdateUserGroupRequest,
+              data as ControlPlaneUpdateUserGroupRequest,
             )
           ).data,
       }),

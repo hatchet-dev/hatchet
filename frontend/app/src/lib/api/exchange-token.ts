@@ -1,6 +1,6 @@
-import { TenantExchangeToken } from '@/lib/api/generated/control-plane/data-contracts';
+import type { TenantExchangeToken } from '@/lib/api/generated/control-plane/data-contracts';
 import { isRetryableRequestError, NonRetryableError } from '@/lib/query-retry';
-import { Query } from '@tanstack/react-query';
+import type { Query } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 
 // Refresh the token 60 seconds before it actually expires.

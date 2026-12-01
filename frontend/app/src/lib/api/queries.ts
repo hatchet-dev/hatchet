@@ -1,4 +1,4 @@
-import {
+import type {
   V1ConcurrencyScope,
   V1EventList,
   V1TaskSummaryList,

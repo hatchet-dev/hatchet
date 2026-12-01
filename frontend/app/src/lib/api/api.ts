@@ -10,7 +10,7 @@ import { Api as ControlPlaneApi } from './generated/control-plane/Api';
 import { config } from '@/config';
 import { isRetryableRequestError } from '@/lib/query-retry';
 import queryClient from '@/query-client';
-import { InternalAxiosRequestConfig } from 'axios';
+import type { InternalAxiosRequestConfig } from 'axios';
 import qs from 'qs';
 import { validate as validateUuid } from 'uuid';
 

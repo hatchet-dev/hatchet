@@ -1,7 +1,7 @@
 import { useSearchParams } from '@/lib/router-helpers';
-import { ColumnFiltersState, Updater } from '@tanstack/react-table';
+import type { ColumnFiltersState, Updater } from '@tanstack/react-table';
 import { useCallback, useMemo } from 'react';
-import { z } from 'zod';
+import type { z } from 'zod';
 
 type FilterMapping<T> = {
   [K in keyof T]: string;

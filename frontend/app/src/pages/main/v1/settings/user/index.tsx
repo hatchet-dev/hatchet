@@ -26,10 +26,11 @@ import {
   TableRow,
 } from '@/components/v1/ui/table';
 import { EXCHANGE_TOKEN_QUERY_KEY_PREFIX } from '@/lib/api/exchange-token';
-import { type MFAMethod } from '@/lib/api/mfa';
+import type { MFAMethod } from '@/lib/api/mfa';
 import { EXPIRED_MESSAGE, leaveMfa, useMfa } from '@/pages/auth/mfa/use-mfa';
 import queryClient from '@/query-client';
-import { type FormEvent, useState } from 'react';
+import { useState } from 'react';
+import type { FormEvent } from 'react';
 
 const methodLimit = 10;
 

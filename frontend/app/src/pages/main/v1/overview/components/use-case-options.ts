@@ -1,7 +1,5 @@
-import {
-  workflowLanguageOptions,
-  type WorkflowLanguageKey,
-} from './onboarding-options';
+import { workflowLanguageOptions } from './onboarding-options';
+import type { WorkflowLanguageKey } from './onboarding-options';
 
 // Selectable quickstart use cases. `value` is the CLI --use-case token and
 // `trigger` is the workflow name the generated template registers, so both

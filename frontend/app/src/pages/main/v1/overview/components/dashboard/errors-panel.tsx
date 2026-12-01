@@ -10,7 +10,8 @@ import {
   TableRow,
 } from '@/components/v1/ui/table';
 import useControlPlane from '@/hooks/use-control-plane';
-import { queries, V1TaskStatus, type V1TaskSummary } from '@/lib/api';
+import { queries, V1TaskStatus } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
 import {
   isFailureEventType,
   mapEventTypeToTitle,

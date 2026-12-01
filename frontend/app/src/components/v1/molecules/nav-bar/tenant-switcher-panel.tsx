@@ -20,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import { Spinner } from '@/components/v1/ui/loading';
-import { Tenant } from '@/lib/api';
+import type { Tenant } from '@/lib/api';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
 import {

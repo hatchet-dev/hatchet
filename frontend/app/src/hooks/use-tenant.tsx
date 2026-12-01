@@ -1,12 +1,13 @@
 import useControlPlane from '@/hooks/use-control-plane';
-import api, {
+import type {
   UpdateTenantRequest,
   Tenant,
   CreateTenantRequest,
-  queries,
 } from '@/lib/api';
-import { BillingContext, lastTenantAtom } from '@/lib/atoms';
-import { Evaluate } from '@/lib/can/shared/permission.base';
+import api, { queries } from '@/lib/api';
+import type { BillingContext } from '@/lib/atoms';
+import { lastTenantAtom } from '@/lib/atoms';
+import type { Evaluate } from '@/lib/can/shared/permission.base';
 import { useAppContext } from '@/providers/app-context';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';

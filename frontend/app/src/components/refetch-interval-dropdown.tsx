@@ -7,10 +7,8 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
-import {
-  RefetchInterval,
-  RefetchIntervalOption,
-} from '@/lib/api/refetch-interval';
+import type { RefetchIntervalOption } from '@/lib/api/refetch-interval';
+import { RefetchInterval } from '@/lib/api/refetch-interval';
 import { RefreshCw } from 'lucide-react';
 import { useMemo } from 'react';
 

@@ -16,7 +16,8 @@ import {
 } from '@/components/v1/ui/tooltip';
 import useAuthDisabled from '@/hooks/use-auth-disabled';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
-import api, { APIToken, CreateAPITokenRequest, queries } from '@/lib/api';
+import type { APIToken, CreateAPITokenRequest } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import {
   API_TOKEN_MANAGE_DISABLED_REASON,
   canManageApiTokens,

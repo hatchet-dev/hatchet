@@ -1,11 +1,12 @@
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
 
 type ProviderState = 'healthy' | 'unhealthy' | 'pending' | 'disabled';
 

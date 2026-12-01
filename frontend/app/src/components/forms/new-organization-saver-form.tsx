@@ -1,7 +1,7 @@
 import { generateTenantSlug } from './generate-tenant-slug';
 import { NewOrganizationInputForm } from './new-organization-input-form';
+import type { OrganizationOnboardingAnswers } from './organization-onboarding-questions-form';
 import {
-  OrganizationOnboardingAnswers,
   OrganizationOnboardingQuestionsForm,
   shuffledAttributionOptions,
 } from './organization-onboarding-questions-form';
@@ -11,7 +11,7 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { getApiErrorStatus } from '@/lib/api/api';
-import {
+import type {
   Organization,
   OrganizationTenant,
 } from '@/lib/api/generated/cloud/data-contracts';
@@ -19,7 +19,7 @@ import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useMemo, useState } from 'react';
 import invariant from 'tiny-invariant';
 

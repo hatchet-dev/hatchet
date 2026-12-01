@@ -1,12 +1,12 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs';
-import {
+import type {
   FilterSearchConfig,
   FilterOperatorConfig,
   FilterOption,
   TimeRangeConfig,
   ToolbarFilters,
-  ToolbarType,
 } from './data-table-toolbar';
+import { ToolbarType } from './data-table-toolbar';
 import { DateTimePicker } from '@/components/v1/molecules/time-picker/date-time-picker';
 import { TimeRangeSelect } from '@/components/v1/molecules/time-picker/time-range-select';
 import { Badge } from '@/components/v1/ui/badge';
@@ -40,8 +40,8 @@ import {
 import { TableCellsIcon, XCircleIcon } from '@heroicons/react/24/outline';
 import { Cross2Icon, MixerHorizontalIcon } from '@radix-ui/react-icons';
 import { ChevronDownIcon } from '@radix-ui/react-icons';
-import { ColumnFiltersState, Table } from '@tanstack/react-table';
-import { Column } from '@tanstack/react-table';
+import type { ColumnFiltersState, Table } from '@tanstack/react-table';
+import type { Column } from '@tanstack/react-table';
 import * as React from 'react';
 import { startTransition } from 'react';
 

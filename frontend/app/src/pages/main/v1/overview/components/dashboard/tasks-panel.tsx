@@ -1,9 +1,7 @@
 import { statusCount, totalTaskCount } from './dashboard-metrics';
 import { PanelCard, PanelState } from './panel-card';
-import {
-  DataPoint,
-  ZoomableChart,
-} from '@/components/v1/molecules/charts/zoomable';
+import type { DataPoint } from '@/components/v1/molecules/charts/zoomable';
+import { ZoomableChart } from '@/components/v1/molecules/charts/zoomable';
 import { Button } from '@/components/v1/ui/button';
 import { queries, V1TaskStatus } from '@/lib/api';
 import { cn } from '@/lib/utils';

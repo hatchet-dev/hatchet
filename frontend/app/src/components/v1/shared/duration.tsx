@@ -4,11 +4,12 @@ import {
   TooltipContent,
   TooltipProvider,
 } from '@/components/v1/ui/tooltip';
-import { V1TaskStatus } from '@/lib/api';
+import type { V1TaskStatus } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { cva, type VariantProps } from 'class-variance-authority';
+import { cva } from 'class-variance-authority';
+import type { VariantProps } from 'class-variance-authority';
 import { intervalToDuration } from 'date-fns';
-import { Duration as DateFnsDuration } from 'date-fns';
+import type { Duration as DateFnsDuration } from 'date-fns';
 import { Clock } from 'lucide-react';
 import * as React from 'react';
 

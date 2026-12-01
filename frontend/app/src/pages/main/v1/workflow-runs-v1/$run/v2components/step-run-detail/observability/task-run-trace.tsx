@@ -1,9 +1,8 @@
 import { useRunDetailSearch } from '../../../../hooks/use-run-detail-search';
-import { TraceTimeline, type VisibleRange } from './timeline/trace-timeline';
-import {
-  groupSiblings,
-  type SpanGroupInfo,
-} from './timeline/trace-timeline-utils';
+import { TraceTimeline } from './timeline/trace-timeline';
+import type { VisibleRange } from './timeline/trace-timeline';
+import { groupSiblings } from './timeline/trace-timeline-utils';
+import type { SpanGroupInfo } from './timeline/trace-timeline-utils';
 import { getStableKey } from './utils/span-tree-utils';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
 import type { FilteredSpanTree } from '@/components/v1/cloud/observability/trace-search';

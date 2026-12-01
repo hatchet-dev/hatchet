@@ -1,13 +1,9 @@
 import { useTheme } from '@/components/hooks/use-theme.tsx';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import { User } from '@/lib/api';
+import type { User } from '@/lib/api';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
-import React, {
-  PropsWithChildren,
-  useCallback,
-  useEffect,
-  useMemo,
-} from 'react';
+import type { PropsWithChildren } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 
 interface SupportChatProps {
   user?: User;

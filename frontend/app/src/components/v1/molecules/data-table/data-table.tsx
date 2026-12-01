@@ -1,9 +1,9 @@
 import { DataTablePagination } from './data-table-pagination';
-import {
-  DataTableToolbar,
+import type {
   ShowTableActionsProps,
   ToolbarFilters,
 } from './data-table-toolbar';
+import { DataTableToolbar } from './data-table-toolbar';
 import { Skeleton } from '@/components/v1/ui/skeleton';
 import {
   Table,
@@ -16,7 +16,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ConfirmActionModal } from '@/pages/main/v1/task-runs-v1/actions';
 import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-columns';
-import {
+import type {
   ColumnDef,
   ColumnFiltersState,
   ExpandedState,
@@ -26,6 +26,8 @@ import {
   RowSelectionState,
   SortingState,
   VisibilityState,
+} from '@tanstack/react-table';
+import {
   flexRender,
   getCoreRowModel,
   getFacetedRowModel,

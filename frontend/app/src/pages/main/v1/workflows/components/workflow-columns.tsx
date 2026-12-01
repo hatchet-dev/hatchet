@@ -2,11 +2,11 @@ import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { WorkflowTriggers } from '@/components/v1/molecules/workflow-triggers/workflow-triggers';
 import { Badge } from '@/components/v1/ui/badge';
-import { Workflow } from '@/lib/api';
+import type { Workflow } from '@/lib/api';
 import { appRoutes } from '@/router';
 import { ChevronRightIcon } from '@radix-ui/react-icons';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 
 export const WorkflowColumn = {
   status: 'Status',

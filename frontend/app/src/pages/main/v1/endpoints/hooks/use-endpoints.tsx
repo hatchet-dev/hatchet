@@ -8,12 +8,11 @@ import {
 } from '../lib/platforms';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, {
-  queries,
+import type {
   V1CreateServerlessEndpointRequest,
-  V1ServerlessEndpointKind,
   V1UpdateServerlessEndpointRequest,
 } from '@/lib/api';
+import api, { queries, V1ServerlessEndpointKind } from '@/lib/api';
 import {
   keepPreviousData,
   useMutation,

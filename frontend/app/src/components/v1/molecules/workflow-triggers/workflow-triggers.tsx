@@ -1,6 +1,7 @@
-import { Trigger, TriggerBadge, triggerKey } from './trigger-badge';
+import type { Trigger } from './trigger-badge';
+import { TriggerBadge, triggerKey } from './trigger-badge';
 import { TriggersDialog } from './triggers-dialog';
-import { Workflow } from '@/lib/api';
+import type { Workflow } from '@/lib/api';
 
 const MAX_VISIBLE_TRIGGERS = 2;
 

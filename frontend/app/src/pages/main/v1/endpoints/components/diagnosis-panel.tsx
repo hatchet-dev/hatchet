@@ -1,4 +1,4 @@
-import { Diagnosis, DiagnosisSeverity } from '../lib/diagnose';
+import type { Diagnosis, DiagnosisSeverity } from '../lib/diagnose';
 import { Copy, CopySentences, listOf, renderInline, t } from './copy';
 import { cn } from '@/lib/utils';
 import {

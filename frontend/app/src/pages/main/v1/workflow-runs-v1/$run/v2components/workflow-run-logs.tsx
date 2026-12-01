@@ -7,13 +7,14 @@ import type { LogAutocompleteContext } from '@/components/v1/cloud/logging/log-s
 import { parseLogQuery } from '@/components/v1/cloud/logging/log-search/parser';
 import type { AutocompleteSuggestion } from '@/components/v1/cloud/logging/log-search/types';
 import { LOG_LEVEL_TO_API } from '@/components/v1/cloud/logging/log-search/types';
-import { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
+import type { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
 import { LogViewer } from '@/components/v1/cloud/logging/log-viewer';
 import { SearchBarWithFilters } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
 import { OnboardingCard } from '@/components/v1/ui/onboarding-card';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { V1LogLine, V1LogLineOrderByDirection } from '@/lib/api';
+import type { V1LogLine } from '@/lib/api';
+import { V1LogLineOrderByDirection } from '@/lib/api';
 import api from '@/lib/api/api';
 import { docsPages } from '@/lib/generated/docs';
 import { useInfiniteQuery } from '@tanstack/react-query';

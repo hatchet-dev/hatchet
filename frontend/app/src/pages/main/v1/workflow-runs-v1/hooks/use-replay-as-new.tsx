@@ -2,7 +2,8 @@ import { TriggerWorkflowForm } from '../../workflows/$workflow/components/trigge
 import { useToast } from '@/components/v1/hooks/use-toast';
 import useCanViewPayloads from '@/hooks/use-can-view-payloads';
 import useCanWrite from '@/hooks/use-can-write';
-import { queries, V1TaskSummary, V1WorkflowType } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
+import { queries, V1WorkflowType } from '@/lib/api';
 import { isStandaloneRun } from '@/lib/task-runs';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';

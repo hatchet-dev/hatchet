@@ -1,5 +1,6 @@
 import type { APIErrors } from './api/generated/data-contracts';
-import { type ClassValue, clsx } from 'clsx';
+import { clsx } from 'clsx';
+import type { ClassValue } from 'clsx';
 import ms from 'ms';
 import { twMerge } from 'tailwind-merge';
 

@@ -1,9 +1,6 @@
-import {
-  V1TaskStatus,
-  WorkerStatus,
-  type V1TaskRunMetric,
-  type Worker,
-} from '@/lib/api';
+import type { V1TaskStatus } from '@/lib/api';
+import { WorkerStatus } from '@/lib/api';
+import type { V1TaskRunMetric, Worker } from '@/lib/api';
 
 // Worker utilization is defined as occupied slots / total slots across ACTIVE
 // workers only. For each ACTIVE worker we sum, over every slot type in its

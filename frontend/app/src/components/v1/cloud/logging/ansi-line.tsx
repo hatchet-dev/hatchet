@@ -1,4 +1,4 @@
-import { CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 
 // ---- ANSI parser (adapted from react-logviewer/src/components/Utils/ansiparse.ts) ----
 

@@ -1,8 +1,9 @@
 import { controlPlaneApi, exchangeTokenInterceptor } from './api';
 import { exchangeTokenIsUsable } from './exchange-token';
-import { TenantExchangeToken } from './generated/control-plane/data-contracts';
+import type { TenantExchangeToken } from './generated/control-plane/data-contracts';
 import queryClient from '@/query-client';
-import { AxiosHeaders, InternalAxiosRequestConfig } from 'axios';
+import type { InternalAxiosRequestConfig } from 'axios';
+import { AxiosHeaders } from 'axios';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 

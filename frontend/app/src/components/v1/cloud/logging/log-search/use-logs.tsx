@@ -1,20 +1,16 @@
 import { parseLogQuery } from './parser';
-import { ParsedLogQuery } from './types';
-import {
+import type { ParsedLogQuery } from './types';
+import type {
   V1TaskSummary,
   V1LogLineList,
   V1LogLine,
-  V1TaskStatus,
   V1LogLineLevel,
-  V1LogLineOrderByDirection,
 } from '@/lib/api';
+import { V1TaskStatus, V1LogLineOrderByDirection } from '@/lib/api';
 import api from '@/lib/api/api';
-import { V1LogLineListQuery } from '@/lib/api/queries';
-import {
-  useInfiniteQuery,
-  InfiniteData,
-  useQueryClient,
-} from '@tanstack/react-query';
+import type { V1LogLineListQuery } from '@/lib/api/queries';
+import type { InfiniteData } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { RegisteredRouter, ToPathOption } from '@tanstack/react-router';
 import {
   useMemo,
@@ -24,8 +20,8 @@ import {
   useState,
   createContext,
   useContext,
-  type ReactNode,
 } from 'react';
+import type { ReactNode } from 'react';
 
 const LOGS_PER_PAGE = 100;
 

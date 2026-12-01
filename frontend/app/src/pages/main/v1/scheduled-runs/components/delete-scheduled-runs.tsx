@@ -7,7 +7,8 @@ import {
 } from '@/components/v1/ui/dialog';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, { ScheduledWorkflows } from '@/lib/api';
+import type { ScheduledWorkflows } from '@/lib/api';
+import api from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
 

@@ -1,4 +1,5 @@
-import { seededUser, type SeededUserKey } from './seeded-users';
+import { seededUser } from './seeded-users';
+import type { SeededUserKey } from './seeded-users';
 import { expect } from './test';
 import type { Page } from '@playwright/test';
 

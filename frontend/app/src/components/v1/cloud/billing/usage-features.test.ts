@@ -14,14 +14,14 @@ import {
   toUsageDisplayRows,
   usageMetric,
 } from './usage-features';
-import {
+import type {
   OrganizationTenantResourceLimits,
   OrganizationUsageFeature,
   SubscriptionPlan,
   SubscriptionPlanFeature,
-  TenantResource,
   TenantResourceLimit,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { TenantResource } from '@/lib/api/generated/control-plane/data-contracts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 

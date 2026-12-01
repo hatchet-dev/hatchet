@@ -21,13 +21,13 @@ import {
 } from '@/components/v1/ui/tabs';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, {
+import type {
   CronWorkflows,
-  queries,
   ScheduledWorkflows,
   V1WorkflowRunDetails,
   Workflow,
 } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { formatCron } from '@/lib/cron';
 import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';

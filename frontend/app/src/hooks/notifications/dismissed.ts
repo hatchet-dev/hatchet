@@ -1,5 +1,5 @@
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
-import { ResourceLimitStatus } from '@/lib/resource-limit-status';
+import type { ResourceLimitStatus } from '@/lib/resource-limit-status';
 import { useCallback } from 'react';
 
 export const DISMISSED_LIMIT_NOTIFICATIONS_KEY =

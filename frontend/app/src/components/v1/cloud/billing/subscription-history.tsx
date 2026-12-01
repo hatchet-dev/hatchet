@@ -1,4 +1,5 @@
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
 import {
   Card,
   CardContent,
@@ -13,11 +14,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/v1/ui/table';
-import {
+import type {
   OrganizationBillingStateSubscription,
   SubscriptionPlan,
-  SubscriptionStatus,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { SubscriptionStatus } from '@/lib/api/generated/control-plane/data-contracts';
 
 interface SubscriptionHistoryProps {
   history?: OrganizationBillingStateSubscription[];

@@ -26,7 +26,8 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/v1/ui/tabs';
-import { V1TaskStatus, V1TaskSummary, queries } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
+import { V1TaskStatus, queries } from '@/lib/api';
 import { emptyGolangUUID, formatDuration } from '@/lib/utils';
 import { TaskRunActionButton } from '@/pages/main/v1/task-runs-v1/actions';
 import { ReplaySplitButton } from '@/pages/main/v1/task-runs-v1/replay-split-button';

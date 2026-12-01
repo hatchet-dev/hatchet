@@ -1,4 +1,4 @@
-import { CopyKey } from './copy-keys';
+import type { CopyKey } from './copy-keys';
 
 export type { CopyKey } from './copy-keys';
 

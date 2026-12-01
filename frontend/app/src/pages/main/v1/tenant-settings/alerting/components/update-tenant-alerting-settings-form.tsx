@@ -9,7 +9,7 @@ import {
 } from '@/components/v1/ui/select';
 import { Switch } from '@/components/v1/ui/switch';
 import useCanWrite from '@/hooks/use-can-write';
-import { TenantAlertingSettings } from '@/lib/api';
+import type { TenantAlertingSettings } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useState } from 'react';

@@ -1,6 +1,6 @@
 import { eventTypeToSeverity, mapEventTypeToTitle } from './event-utils';
 import { TabOption } from './step-run-detail/step-run-detail';
-import {
+import type {
   LogLine,
   V1LogLineLevelIncludingEvictionNotice,
 } from '@/components/v1/cloud/logging/log-search/use-logs';
@@ -9,13 +9,15 @@ import { Loading } from '@/components/v1/ui/loading';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import {
+import type {
   V1DurableEventLogEntry,
+  V1TaskEvent,
+  V1WaitItem,
+} from '@/lib/api';
+import {
   V1DurableEventLogKind,
   V1DurableWaitConditionKind,
   V1LogLineLevel,
-  V1TaskEvent,
-  V1WaitItem,
   queries,
 } from '@/lib/api';
 import { emptyGolangUUID } from '@/lib/utils';

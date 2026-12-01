@@ -1,4 +1,5 @@
-import { ZoomableChart, type DataPoint } from './zoomable';
+import { ZoomableChart } from './zoomable';
+import type { DataPoint } from './zoomable';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { fn } from 'storybook/test';
 

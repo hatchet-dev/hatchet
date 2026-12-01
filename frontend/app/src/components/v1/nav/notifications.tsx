@@ -11,11 +11,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import {
-  Notification,
-  NotificationColor,
-  useNotifications,
-} from '@/hooks/notifications';
+import type { Notification, NotificationColor } from '@/hooks/notifications';
+import { useNotifications } from '@/hooks/notifications';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { cn } from '@/lib/utils';
 import { useNavigate } from '@tanstack/react-router';

@@ -17,7 +17,8 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import useControlPlane from '@/hooks/use-control-plane';
-import { TenantMember, TenantMemberRole } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import { TenantMemberRole } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { payloadsLockedForRole } from '@/pages/main/v1/tenant-settings/components/member-primitives';
 import { zodResolver } from '@hookform/resolvers/zod';

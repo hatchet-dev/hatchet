@@ -2,12 +2,13 @@ import { AdditionalMetadata } from '../../events/components/additional-metadata'
 import { SdkInfo } from './sdk-info';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
 import RelativeDate from '@/components/v1/molecules/relative-date';
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
-import { Worker } from '@/lib/api';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
+import type { Worker } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 
 export const WorkerColumn = {
   status: 'Status',

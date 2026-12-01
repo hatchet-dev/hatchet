@@ -1,4 +1,4 @@
-import { DocPage } from '@/components/v1/docs/docs-button';
+import type { DocPage } from '@/components/v1/docs/docs-button';
 import { Button } from '@/components/v1/ui/button';
 import { ExternalLink } from 'lucide-react';
 
