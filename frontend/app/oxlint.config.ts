@@ -51,7 +51,6 @@ const migrationPending = {
   'unicorn/no-array-fill-with-reference-type': 'off',
   'unicorn/prefer-array-some': 'off',
   'unicorn/prefer-native-coercion-functions': 'off',
-  'unicorn/prefer-number-properties': 'off',
   'unicorn/prefer-top-level-await': 'off',
 } as const;
 

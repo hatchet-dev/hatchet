@@ -122,7 +122,7 @@ const TimePickerInput = React.forwardRef<
           'w-[48px] text-center font-mono text-xs tabular-nums caret-transparent focus:bg-accent focus:text-accent-foreground [&::-webkit-inner-spin-button]:appearance-none',
           className,
         )}
-        value={value || valueToTwoDigits(parseInt(calculatedValue))}
+        value={value || valueToTwoDigits(Number.parseInt(calculatedValue))}
         onChange={(e) => {
           e.preventDefault();
           onChange?.(e);
