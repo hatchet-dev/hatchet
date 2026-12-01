@@ -106,11 +106,11 @@ function ansiparse(str: string): AnsiPart[] {
       // Backspace: erase previous character
       if (matchingText.length) {
         matchingText = matchingText.slice(0, -1);
-      } else if (result.length) {
-        const last = result[result.length - 1];
-        if (last.text.length === 1) {
+      } else {
+        const last = result.at(-1);
+        if (last?.text.length === 1) {
           result.pop();
-        } else {
+        } else if (last) {
           last.text = last.text.slice(0, -1);
         }
       }

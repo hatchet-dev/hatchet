@@ -302,7 +302,7 @@ function toReadableMessage(items: V1WaitItem[]): string {
   if (extra > 0) {
     return `${shown.join(', ')}, and ${extra} more`;
   }
-  return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+  return `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
 }
 
 function toReadableCompletion(items: V1WaitItem[]): string {
@@ -396,10 +396,11 @@ function groupConsecutiveRuns(
   for (const entry of entries) {
     if (entry.kind === V1DurableEventLogKind.RUN) {
       if (currentGroup) {
-        const last = currentGroup.entries[currentGroup.entries.length - 1];
-        const delta =
-          new Date(entry.insertedAt).getTime() -
-          new Date(last.insertedAt).getTime();
+        const last = currentGroup.entries.at(-1);
+        const delta = last
+          ? new Date(entry.insertedAt).getTime() -
+            new Date(last.insertedAt).getTime()
+          : Infinity;
         if (delta <= BULK_SPAWN_THRESHOLD_MS) {
           currentGroup.entries.push(entry);
           continue;
@@ -461,7 +462,7 @@ function runGroupLabel(entries: V1DurableEventLogEntry[]): string {
   if (extra > 0) {
     return `spawned children: ${shown.join(', ')}, and ${extra} more`;
   }
-  return `spawned children: ${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+  return `spawned children: ${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
 }
 
 function runGroupCompletionLabel(entries: V1DurableEventLogEntry[]): string {

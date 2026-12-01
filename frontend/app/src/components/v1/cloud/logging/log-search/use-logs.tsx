@@ -153,7 +153,7 @@ export function useLogs({
     getNextPageParam: (lastPage) => {
       const rows = lastPage?.rows;
       if (rows && rows.length === LOGS_PER_PAGE) {
-        const oldestLog = rows[rows.length - 1];
+        const oldestLog = rows.at(-1);
         return { since: undefined, until: oldestLog?.createdAt };
       }
       return undefined;

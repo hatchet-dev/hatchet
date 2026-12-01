@@ -284,7 +284,7 @@ export function computeTimeTicks(totalDurationMs: number): {
   const targetTicks = 5;
   const rawInterval = totalDurationMs / targetTicks;
 
-  let interval = niceIntervals[niceIntervals.length - 1];
+  let interval = niceIntervals.at(-1) ?? rawInterval;
   for (const c of niceIntervals) {
     if (c >= rawInterval) {
       interval = c;
@@ -300,10 +300,10 @@ export function computeTimeTicks(totalDurationMs: number): {
     }
   }
 
-  const lastTick = ticks[ticks.length - 1] || 0;
+  const lastTick = ticks.at(-1) || 0;
   if (totalDurationMs - lastTick > interval * 0.3) {
     ticks.push(totalDurationMs);
   }
 
-  return { ticks, maxTick: ticks[ticks.length - 1] || totalDurationMs };
+  return { ticks, maxTick: ticks.at(-1) || totalDurationMs };
 }

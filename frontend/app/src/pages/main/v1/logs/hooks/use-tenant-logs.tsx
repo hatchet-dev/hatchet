@@ -188,7 +188,7 @@ export function useTenantLogs() {
       if (rows.length < LOGS_PER_PAGE) {
         return undefined;
       }
-      return rows[rows.length - 1].createdAt;
+      return rows.at(-1)?.createdAt;
     },
     refetchInterval,
     enabled: !!tenantId,
