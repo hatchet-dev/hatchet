@@ -16,7 +16,7 @@ test.describe('Tenants: create', { tag: TAGS.seeded }, () => {
     await page.getByTestId('new-tenant').click();
 
     const dialog = page.locator('[role="dialog"]');
-    await expect(dialog).toBeVisible({ timeout: 5_000 });
+    await expect(dialog).toBeVisible({ timeout: 5000 });
 
     const tenantName = `E2ETenant${String(ts).slice(-6)}`;
     await dialog

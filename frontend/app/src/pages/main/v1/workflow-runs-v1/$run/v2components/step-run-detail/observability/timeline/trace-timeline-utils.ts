@@ -278,8 +278,8 @@ export function computeTimeTicks(totalDurationMs: number): {
   }
 
   const niceIntervals = [
-    1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000,
-    60000, 120000, 300000, 600000,
+    1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000,
+    30_000, 60_000, 120_000, 300_000, 600_000,
   ];
   const targetTicks = 5;
   const rawInterval = totalDurationMs / targetTicks;

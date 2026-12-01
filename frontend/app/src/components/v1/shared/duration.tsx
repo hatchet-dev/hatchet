@@ -28,7 +28,7 @@ function formatDuration(duration: DateFnsDuration, rawTimeMs: number): string {
     parts.push(`${duration.minutes}m`);
   }
 
-  if (rawTimeMs < 10000 && duration.seconds) {
+  if (rawTimeMs < 10_000 && duration.seconds) {
     const ms = Math.floor((rawTimeMs % 1000) / 10);
     parts.push(`${duration.seconds}.${ms.toString().padStart(2, '0')}s`);
     return parts.join(' ');

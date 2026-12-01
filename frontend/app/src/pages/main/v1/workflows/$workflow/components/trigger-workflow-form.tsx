@@ -175,7 +175,7 @@ export function TriggerWorkflowForm({
       });
       return response.data;
     },
-    refetchInterval: 15000,
+    refetchInterval: 15_000,
   });
 
   const jsonSchema = selectedWorkflow?.inputJsonSchema;

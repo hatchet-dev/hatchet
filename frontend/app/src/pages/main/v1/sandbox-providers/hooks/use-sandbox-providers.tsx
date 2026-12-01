@@ -200,7 +200,7 @@ const sharedFields = {
     .number({ invalid_type_error: 'Enter a number' })
     .int()
     .min(60, 'At least 60 seconds')
-    .max(604800, 'At most 7 days'),
+    .max(604_800, 'At most 7 days'),
   config,
   labels: labelRows,
   enabled: z.boolean(),

@@ -121,7 +121,7 @@ function formatTimeoutMs(ms: number): string {
   if (ms <= 0) {
     return 'Disabled';
   }
-  const minutes = Math.floor(ms / 60000);
+  const minutes = Math.floor(ms / 60_000);
   if (minutes < 60) {
     return `${minutes} minute${minutes !== 1 ? 's' : ''}`;
   }

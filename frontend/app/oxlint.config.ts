@@ -50,7 +50,6 @@ const migrationPending = {
   'typescript/use-unknown-in-catch-callback-variable': 'off',
   'unicorn/consistent-function-scoping': 'off',
   'unicorn/no-array-fill-with-reference-type': 'off',
-  'unicorn/numeric-separators-style': 'off',
   'unicorn/prefer-array-some': 'off',
   'unicorn/prefer-native-coercion-functions': 'off',
   'unicorn/prefer-number-properties': 'off',

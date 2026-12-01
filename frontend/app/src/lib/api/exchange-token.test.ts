@@ -55,7 +55,7 @@ test('exchange token is usable only outside the expiry buffer', () => {
   const now = Date.parse('2026-01-01T00:00:00Z');
 
   assert.equal(
-    exchangeTokenIsUsable(new Date(now + MINUTE_MS + 1_000).toISOString(), now),
+    exchangeTokenIsUsable(new Date(now + MINUTE_MS + 1000).toISOString(), now),
     true,
   );
   assert.equal(

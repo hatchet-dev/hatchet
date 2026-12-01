@@ -226,8 +226,8 @@ function formatDurationMs(ms: number): string {
   if (ms % 60_000 === 0) {
     return `${ms / 60_000}m`;
   }
-  if (ms % 1_000 === 0) {
-    return `${ms / 1_000}s`;
+  if (ms % 1000 === 0) {
+    return `${ms / 1000}s`;
   }
   return `${ms}ms`;
 }

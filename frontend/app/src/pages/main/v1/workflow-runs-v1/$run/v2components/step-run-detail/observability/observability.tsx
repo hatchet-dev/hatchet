@@ -179,7 +179,7 @@ export const Observability = (props: ObservabilityProps) => {
     queryFn: async () => {
       const res = await api.v1ObservabilityGetTrace(tenant, {
         run_external_id: runExternalId,
-        limit: 1_000,
+        limit: 1000,
       });
 
       return res.data?.rows?.map(pickSpan);

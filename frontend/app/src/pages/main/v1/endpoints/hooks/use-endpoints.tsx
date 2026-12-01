@@ -145,7 +145,7 @@ const advancedFields = {
     .max(3600, t('validation.pollIntervalMax')),
   inlineWaitBudgetMs: numberField()
     .min(0, t('validation.inlineWaitMin'))
-    .max(600000, t('validation.inlineWaitMax')),
+    .max(600_000, t('validation.inlineWaitMax')),
   labels: labelRows,
   enabled: z.boolean(),
 };

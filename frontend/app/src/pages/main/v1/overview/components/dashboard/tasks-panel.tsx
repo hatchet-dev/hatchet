@@ -11,7 +11,7 @@ import { Link } from '@tanstack/react-router';
 import { ArrowUpRight } from 'lucide-react';
 import { RiPlayLargeLine } from 'react-icons/ri';
 
-const REFETCH_MS = 20000;
+const REFETCH_MS = 20_000;
 
 type LegendItem = {
   label: string;

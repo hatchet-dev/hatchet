@@ -21,7 +21,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { RiErrorWarningLine } from 'react-icons/ri';
 
-const REFETCH_MS = 20000;
+const REFETCH_MS = 20_000;
 const ERROR_LIMIT = 5;
 
 // A run only carries an errorMessage when task code threw. Failures that never
