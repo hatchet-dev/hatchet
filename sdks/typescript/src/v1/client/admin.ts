@@ -86,6 +86,20 @@ export class AdminClient {
   }
 
   /**
+   * Creates a dynamic DAG out of tasks that workers have already registered, unless a dynamic DAG
+   * with the same name already exists.
+   * @param dag the DAG to create
+   * @returns the DAG Hatchet has stored under the name, with its workflow and workflow version ids
+   */
+  async createDynamicDag(dag: CreateWorkflowVersionRequest) {
+    try {
+      return await retrier(async () => this.adminGrpc.createDynamicDag(dag), this.logger);
+    } catch (e: any) {
+      throw new HatchetError(e.message, { cause: e });
+    }
+  }
+
+  /**
    * Run a new instance of a workflow with the given input. This will create a new workflow run and return the ID of the
    * new run.
    * @param workflowName the name of the workflow to run

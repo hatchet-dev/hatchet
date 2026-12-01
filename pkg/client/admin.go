@@ -165,6 +165,10 @@ type AdminClient interface {
 	// Use the new Go SDK at github.com/hatchet-dev/hatchet/sdks/go instead of calling this directly. Migration guide: https://docs.hatchet.run/home/migration-guide-go
 	PutWorkflowV1(workflow *v1contracts.CreateWorkflowVersionRequest, opts ...PutOptFunc) error
 
+	// CreateDynamicDag registers a DAG of tasks that workers have already registered, unless a dynamic DAG
+	// with its name already exists, and returns the DAG Hatchet has stored under that name.
+	CreateDynamicDag(ctx context.Context, workflow *v1contracts.CreateWorkflowVersionRequest) (*v1contracts.CreateDynamicDagResponse, error)
+
 	ScheduleWorkflow(workflowName string, opts ...ScheduleOptFunc) error
 
 	// RunWorkflow triggers a workflow run and returns the run id
@@ -315,6 +319,16 @@ func (a *adminClientImpl) PutWorkflowV1(workflow *v1contracts.CreateWorkflowVers
 	}
 
 	return nil
+}
+
+func (a *adminClientImpl) CreateDynamicDag(ctx context.Context, workflow *v1contracts.CreateWorkflowVersionRequest) (*v1contracts.CreateDynamicDagResponse, error) {
+	response, err := a.v1Client.CreateDynamicDag(a.ctx.newContext(ctx), workflow)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not create dynamic dag %s: %w", workflow.Name, err)
+	}
+
+	return response, nil
 }
 
 type scheduleOpts struct {

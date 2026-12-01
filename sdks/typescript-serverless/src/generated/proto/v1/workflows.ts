@@ -536,6 +536,12 @@ export interface CreateTaskRateLimit {
   duration?: RateLimitDuration | undefined;
 }
 
+export interface CreateDynamicDagResponse {
+  dag: CreateWorkflowVersionRequest | undefined;
+  workflowId: string;
+  workflowVersionId: string;
+}
+
 /** CreateWorkflowVersionResponse represents the response after creating a workflow version. */
 export interface CreateWorkflowVersionResponse {
   id: string;
@@ -3288,6 +3294,108 @@ export const CreateTaskRateLimit: MessageFns<CreateTaskRateLimit> = {
     message.unitsExpr = object.unitsExpr ?? undefined;
     message.limitValuesExpr = object.limitValuesExpr ?? undefined;
     message.duration = object.duration ?? undefined;
+    return message;
+  },
+};
+
+function createBaseCreateDynamicDagResponse(): CreateDynamicDagResponse {
+  return { dag: undefined, workflowId: "", workflowVersionId: "" };
+}
+
+export const CreateDynamicDagResponse: MessageFns<CreateDynamicDagResponse> = {
+  encode(message: CreateDynamicDagResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.dag !== undefined) {
+      CreateWorkflowVersionRequest.encode(message.dag, writer.uint32(10).fork()).join();
+    }
+    if (message.workflowId !== "") {
+      writer.uint32(18).string(message.workflowId);
+    }
+    if (message.workflowVersionId !== "") {
+      writer.uint32(26).string(message.workflowVersionId);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): CreateDynamicDagResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCreateDynamicDagResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.dag = CreateWorkflowVersionRequest.decode(reader, reader.uint32());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.workflowId = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.workflowVersionId = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): CreateDynamicDagResponse {
+    return {
+      dag: isSet(object.dag) ? CreateWorkflowVersionRequest.fromJSON(object.dag) : undefined,
+      workflowId: isSet(object.workflowId)
+        ? globalThis.String(object.workflowId)
+        : isSet(object.workflow_id)
+        ? globalThis.String(object.workflow_id)
+        : "",
+      workflowVersionId: isSet(object.workflowVersionId)
+        ? globalThis.String(object.workflowVersionId)
+        : isSet(object.workflow_version_id)
+        ? globalThis.String(object.workflow_version_id)
+        : "",
+    };
+  },
+
+  toJSON(message: CreateDynamicDagResponse): unknown {
+    const obj: any = {};
+    if (message.dag !== undefined) {
+      obj.dag = CreateWorkflowVersionRequest.toJSON(message.dag);
+    }
+    if (message.workflowId !== "") {
+      obj.workflowId = message.workflowId;
+    }
+    if (message.workflowVersionId !== "") {
+      obj.workflowVersionId = message.workflowVersionId;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<CreateDynamicDagResponse>): CreateDynamicDagResponse {
+    return CreateDynamicDagResponse.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<CreateDynamicDagResponse>): CreateDynamicDagResponse {
+    const message = createBaseCreateDynamicDagResponse();
+    message.dag = (object.dag !== undefined && object.dag !== null)
+      ? CreateWorkflowVersionRequest.fromPartial(object.dag)
+      : undefined;
+    message.workflowId = object.workflowId ?? "";
+    message.workflowVersionId = object.workflowVersionId ?? "";
     return message;
   },
 };

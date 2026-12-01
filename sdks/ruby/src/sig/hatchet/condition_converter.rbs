@@ -1,5 +1,12 @@
 module Hatchet
   module ConditionConverter
+    def self.build_task_conditions_proto: (
+      wait_for: Array[untyped]?,
+      skip_if: Array[untyped]?,
+      ?cancel_if: Array[untyped]?,
+      ?config: Config?
+    ) -> untyped
+
     def self.convert_condition: (
       untyped cond,
       action: Symbol,

@@ -30,6 +30,12 @@ from hatchet_sdk.features.workers import WorkersClient
 from hatchet_sdk.features.workflows import WorkflowsClient
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.contextvars import ctx_hatchet_context
+from hatchet_sdk.runnables.dynamic_dag import (
+    DynamicDag,
+    DynamicDagTask,
+    dynamic_dag_from_json,
+    dynamic_dag_from_tasks,
+)
 from hatchet_sdk.runnables.eviction import (
     DEFAULT_DURABLE_TASK_EVICTION_POLICY,
     EvictionPolicy,
@@ -463,6 +469,42 @@ class Hatchet:
             ),
             self,
         )
+
+    def dynamic_dag(
+        self,
+        *,
+        name: str,
+        tasks: Sequence[DynamicDagTask[TWorkflowInput]],
+    ) -> DynamicDag[TWorkflowInput]:
+        """
+        Define a DAG of standalone tasks that are already registered by a worker. Call `create` on the
+        result to register it, and save `to_json` to rebuild it later with `dynamic_dag_from_json`.
+
+        :param name: The name of the DAG.
+
+        :param tasks: The standalone tasks in the DAG, each with its parents and conditions. Every task must have the same input type, since each run's input is passed to every task.
+
+        :returns: The `DynamicDag`, which can be created, run, scheduled, and so on.
+        """
+        return dynamic_dag_from_tasks(name, tasks, self)
+
+    def dynamic_dag_from_json(
+        self,
+        dag_json: str | bytes,
+        *,
+        tasks: Sequence[Standalone[TWorkflowInput, Any]],
+    ) -> DynamicDag[TWorkflowInput]:
+        """
+        Rebuild a `DynamicDag` from the output of its `to_json`, to run, schedule, or list runs of it.
+        This does not call Hatchet; the DAG must have been created already.
+
+        :param dag_json: The output of `DynamicDag.to_json`.
+
+        :param tasks: The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list.
+
+        :returns: The `DynamicDag`.
+        """
+        return dynamic_dag_from_json(dag_json, tasks, self)
 
     @overload
     def task(

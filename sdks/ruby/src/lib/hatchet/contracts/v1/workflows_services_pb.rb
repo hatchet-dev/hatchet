@@ -16,6 +16,7 @@ module V1
       self.service_name = 'v1.AdminService'
 
       rpc :PutWorkflow, ::V1::CreateWorkflowVersionRequest, ::V1::CreateWorkflowVersionResponse
+      rpc :CreateDynamicDag, ::V1::CreateWorkflowVersionRequest, ::V1::CreateDynamicDagResponse
       rpc :CancelTasks, ::V1::CancelTasksRequest, ::V1::CancelTasksResponse
       rpc :ReplayTasks, ::V1::ReplayTasksRequest, ::V1::ReplayTasksResponse
       rpc :TriggerWorkflowRun, ::V1::TriggerWorkflowRunRequest, ::V1::TriggerWorkflowRunResponse
