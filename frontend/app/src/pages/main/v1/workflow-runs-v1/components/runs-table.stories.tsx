@@ -6,6 +6,7 @@ import {
   runsHandlers,
   STORY_TENANT_ID,
 } from './runs-table.fixtures';
+import { SidePanel } from '@/components/v1/nav/side-panel';
 import { Toaster } from '@/components/v1/ui/toaster';
 import { RefetchIntervalProvider } from '@/contexts/refetch-interval-context';
 import { SidePanelProvider } from '@/hooks/use-side-panel';
@@ -43,9 +44,15 @@ function RunsPageHarness({
   );
   const [router] = useState(() => {
     const rootRoute = createRootRoute();
-    const runsRoute = createRoute({
+    // Nested like the app's routes, so components that read the tenant from
+    // the tenant route (such as the run detail side panel) find a match.
+    const tenantRoute = createRoute({
       getParentRoute: () => rootRoute,
-      path: '/tenants/$tenant/runs',
+      path: '/tenants/$tenant',
+    });
+    const runsRoute = createRoute({
+      getParentRoute: () => tenantRoute,
+      path: 'runs',
       component: () => (
         <UserUniverseProvider>
           <AppContextProvider>
@@ -62,7 +69,7 @@ function RunsPageHarness({
     });
 
     return createRouter({
-      routeTree: rootRoute.addChildren([runsRoute]),
+      routeTree: rootRoute.addChildren([tenantRoute.addChildren([runsRoute])]),
       history: createMemoryHistory({
         initialEntries: [`/tenants/${STORY_TENANT_ID}/runs`],
       }),
@@ -254,5 +261,33 @@ export const FailedCancelReportsOnce: Story = {
         recordUnhandledRejection,
       );
     }
+  },
+};
+
+// Opening a run's details from its name works from the keyboard as well as
+// with a click.
+export const OpenRunWithKeyboard: Story = {
+  render: () => (
+    <div className="flex h-full">
+      <div className="min-w-0 flex-1">
+        <RunsProvider tableKey="workflow-runs-keyboard-story">
+          <RunsTable />
+        </RunsProvider>
+      </div>
+      <SidePanel />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const runName = await canvas.findByRole('button', {
+      name: 'process-order-1794320000',
+    });
+
+    runName.focus();
+    await userEvent.keyboard('{Enter}');
+
+    await expect(
+      await canvas.findByTestId('side-panel-content'),
+    ).toBeInTheDocument();
   },
 };
