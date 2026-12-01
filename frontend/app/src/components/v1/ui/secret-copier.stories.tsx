@@ -2,9 +2,7 @@ import { SecretCopier } from './secret-copier';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 
-// Built at runtime so no JWT-looking literal sits in the source for secret
-// scanners to flag. The claims mirror a real API token so the length
-// exercises wrapping; the signature is junk.
+// Built at runtime so secret scanners don't flag a JWT literal in the source.
 const base64url = (value: unknown) =>
   btoa(JSON.stringify(value))
     .replace(/\+/g, '-')
@@ -49,7 +47,6 @@ export const Dotenv: Story = {};
 export const Table: Story = {
   play: async ({ canvas, canvasElement }) => {
     await userEvent.click(canvas.getByRole('button', { name: /dotenv/ }));
-    // The dropdown renders in a portal outside the story canvas.
     const page = within(canvasElement.ownerDocument.body);
     await userEvent.click(await page.findByRole('menuitem', { name: 'table' }));
     // Radix aria-hides the page while the menu is open; let it close so the

@@ -76,8 +76,6 @@ export function SecretCopier({
                       {key}
                     </span>
                   </td>
-                  {/* Tokens are one unbroken ~400-char string, so they only
-                      fit the dialog if they can wrap at any character. */}
                   <td className="break-all px-2 py-1 align-top">
                     <span className="flex items-start gap-1">
                       <CopyToClipboard text={value} className="shrink-0" />
