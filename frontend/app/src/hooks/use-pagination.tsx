@@ -1,6 +1,7 @@
 import { useSearchParams } from '@/lib/router-helpers';
-import { PaginationState, Updater } from '@tanstack/react-table';
-import { DependencyList, useCallback, useEffect, useMemo, useRef } from 'react';
+import type { PaginationState, Updater } from '@tanstack/react-table';
+import type { DependencyList } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 
 type PaginationQueryShape = {
   i: number; // index

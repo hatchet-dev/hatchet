@@ -1,7 +1,7 @@
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import {
+import type {
   SubscriptionPeriod,
   SubscriptionPlanCode,
 } from '@/lib/api/generated/control-plane/data-contracts';

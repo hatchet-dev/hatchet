@@ -1,11 +1,9 @@
 import { escapeControls } from '../../endpoints/lib/escape';
-import { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
+import type { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
 import { LogViewer } from '@/components/v1/cloud/logging/log-viewer';
 import { V1LogLineLevel } from '@/lib/api';
-import {
-  SandboxProviderEvent,
-  SandboxProviderEventKind,
-} from '@/lib/api/generated/cloud/data-contracts';
+import type { SandboxProviderEvent } from '@/lib/api/generated/cloud/data-contracts';
+import { SandboxProviderEventKind } from '@/lib/api/generated/cloud/data-contracts';
 import { useMemo } from 'react';
 
 const LEVEL: Record<SandboxProviderEventKind, V1LogLineLevel> = {

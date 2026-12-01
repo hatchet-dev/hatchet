@@ -1,4 +1,5 @@
-import { ZoomableChart, type DataPoint } from './zoomable';
+import { ZoomableChart } from './zoomable';
+import type { DataPoint } from './zoomable';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { fn } from 'storybook/test';
 
@@ -65,7 +66,7 @@ const highVolumeRuns: DataPoint<RunStatus>[] = Array.from(
   { length: 48 },
   (_, i) => ({
     date: new Date(Date.UTC(2026, 10, 20, 0, i * 30)).toISOString(),
-    SUCCEEDED: Math.round(48_000 + 4_000 * Math.sin(i / 4)),
+    SUCCEEDED: Math.round(48_000 + 4000 * Math.sin(i / 4)),
     FAILED: i % 5 === 0 ? 0 : 20 + ((i * 7) % 20),
   }),
 );

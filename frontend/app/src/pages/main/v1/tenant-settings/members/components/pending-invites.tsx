@@ -3,7 +3,7 @@ import { TableRowActions } from '@/components/v1/molecules/data-table/data-table
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table';
 import { InlineError } from '@/components/v1/ui/inline-error';
-import { TenantInvite } from '@/lib/api';
+import type { TenantInvite } from '@/lib/api';
 import { useTenantApi } from '@/lib/api/tenant-wrapper';
 import { useApiError } from '@/lib/hooks';
 import {

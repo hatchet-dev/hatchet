@@ -1,4 +1,4 @@
-import { Notification } from './types';
+import type { Notification } from './types';
 import useAuthDisabled from '@/hooks/use-auth-disabled';
 import { queries } from '@/lib/api';
 import { useUserUniverse } from '@/providers/user-universe';

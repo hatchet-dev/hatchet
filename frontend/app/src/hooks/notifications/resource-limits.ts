@@ -1,10 +1,9 @@
 import { tenantResourceDismissKey } from './dismissed';
-import { Notification, NotificationColor } from './types';
-import { queries, TenantResource, TenantResourceLimit } from '@/lib/api';
-import {
-  getResourceLimitStatus,
-  ResourceLimitStatus,
-} from '@/lib/resource-limit-status';
+import type { Notification, NotificationColor } from './types';
+import type { TenantResourceLimit } from '@/lib/api';
+import { queries, TenantResource } from '@/lib/api';
+import type { ResourceLimitStatus } from '@/lib/resource-limit-status';
+import { getResourceLimitStatus } from '@/lib/resource-limit-status';
 import { useAppContext } from '@/providers/app-context';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';

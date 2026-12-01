@@ -28,10 +28,8 @@ import {
   TenantStatusType,
 } from '@/lib/api/generated/cloud/data-contracts';
 import { OrganizationInviteTenantRole } from '@/lib/api/generated/control-plane/data-contracts';
-import {
-  OrganizationInviteCreateRequest,
-  useOrganizationApi,
-} from '@/lib/api/organization-wrapper';
+import type { OrganizationInviteCreateRequest } from '@/lib/api/organization-wrapper';
+import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import {
   ExclamationTriangleIcon,

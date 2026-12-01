@@ -5,7 +5,7 @@ import {
   DialogTitle,
 } from '@/components/v1/ui/dialog';
 import { Spinner } from '@/components/v1/ui/loading.tsx';
-import { APIToken } from '@/lib/api';
+import type { APIToken } from '@/lib/api';
 
 interface RevokeTokenFormProps {
   className?: string;

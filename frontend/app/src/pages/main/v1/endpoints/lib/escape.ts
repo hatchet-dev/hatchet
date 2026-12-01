@@ -8,7 +8,7 @@ const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
  * or restyle the text around them.
  */
 export function escapeControls(text: string): string {
-  return text.replace(
+  return text.replaceAll(
     CONTROL,
     (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`,
   );

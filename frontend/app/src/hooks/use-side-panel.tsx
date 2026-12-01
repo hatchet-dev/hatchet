@@ -1,5 +1,5 @@
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
-import { V1Event, V1Filter, ScheduledWorkflows } from '@/lib/api';
+import type { V1Event, V1Filter, ScheduledWorkflows } from '@/lib/api';
 import { KeysSidePanel } from '@/pages/main/v1/concurrency/components/keys-side-panel';
 import { ExpandedEventContent } from '@/pages/main/v1/events';
 import { FilterDetailView } from '@/pages/main/v1/filters/components/filter-detail-view';
@@ -9,10 +9,8 @@ import {
   GroupDetail,
 } from '@/pages/main/v1/workflow-runs-v1/$run/v2components/step-run-detail/observability/span-detail';
 import type { SpanGroupInfo } from '@/pages/main/v1/workflow-runs-v1/$run/v2components/step-run-detail/observability/timeline/trace-timeline-utils';
-import {
-  TaskRunDetail,
-  TabOption,
-} from '@/pages/main/v1/workflow-runs-v1/$run/v2components/step-run-detail/step-run-detail';
+import type { TabOption } from '@/pages/main/v1/workflow-runs-v1/$run/v2components/step-run-detail/step-run-detail';
+import { TaskRunDetail } from '@/pages/main/v1/workflow-runs-v1/$run/v2components/step-run-detail/step-run-detail';
 import { RunDetailSearchLocalProvider } from '@/pages/main/v1/workflow-runs-v1/hooks/use-run-detail-search';
 import { useLocation } from '@tanstack/react-router';
 import {

@@ -3,14 +3,12 @@ import {
   isSpanError,
   isQueuedOnlyRoot,
 } from '../utils/span-tree-utils';
-import {
-  ROW_HEIGHT,
-  rowHighlightClass,
-  type FlatSpanRow,
-} from './trace-timeline-utils';
+import { ROW_HEIGHT, rowHighlightClass } from './trace-timeline-utils';
+import type { FlatSpanRow } from './trace-timeline-utils';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
 import { cn } from '@/lib/utils';
-import { memo, type MouseEvent } from 'react';
+import { memo } from 'react';
+import type { MouseEvent } from 'react';
 
 interface SpanBarProps {
   row: FlatSpanRow;

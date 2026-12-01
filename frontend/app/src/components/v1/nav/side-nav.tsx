@@ -13,8 +13,8 @@ import {
   SidebarButtonPrimary,
   SidebarButtonPrimaryAction,
   SidebarButtonSecondary,
-  type SideNavActiveMatch,
 } from '@/components/v1/nav/sidebar-buttons';
+import type { SideNavActiveMatch } from '@/components/v1/nav/sidebar-buttons';
 import { Button } from '@/components/v1/ui/button';
 import {
   DropdownMenu,

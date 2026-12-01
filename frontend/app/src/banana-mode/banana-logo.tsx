@@ -70,8 +70,8 @@ const lastGlyph =
   WORDMARK_GLYPHS[
     Array.from(BANANA_WORDMARK).pop() as keyof typeof WORDMARK_GLYPHS
   ];
-const lastLetter = bananaLetters[bananaLetters.length - 1];
-const VIEWBOX_WIDTH = lastLetter.dx + lastGlyph.start + lastGlyph.width;
+const lastLetter = bananaLetters.at(-1);
+const VIEWBOX_WIDTH = (lastLetter?.dx ?? 0) + lastGlyph.start + lastGlyph.width;
 
 export function BananaLogo({
   title = 'Banáchet',

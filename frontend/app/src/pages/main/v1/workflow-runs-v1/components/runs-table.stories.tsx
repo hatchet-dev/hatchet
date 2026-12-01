@@ -18,7 +18,8 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { ReactNode, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useState } from 'react';
 
 // RunsTable reads the tenant from the route and keeps its filters in the URL,
 // so it runs inside a real router on an in-memory history.

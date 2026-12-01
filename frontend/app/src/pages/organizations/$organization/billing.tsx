@@ -23,7 +23,8 @@ import { SettingsPageHeader } from '@/pages/main/v1/tenant-settings/components/s
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 
 // While a plan change finalizes, poll billing state until the rendered active
 // or upcoming plan reflects the expected plan code.
