@@ -60,21 +60,29 @@ export function SecretCopier({
         return toYAML(secrets);
       case Formats.TABLE:
         return (
-          <table className="w-full">
+          <table className="w-full min-w-0 font-mono text-xs">
             <thead>
-              <tr>
-                <th>Env Var</th>
-                <th>Value</th>
+              <tr className="text-left text-muted-foreground">
+                <th className="px-2 pb-1 pt-2 font-medium">Env Var</th>
+                <th className="px-2 pb-1 pt-2 font-medium">Value</th>
               </tr>
             </thead>
             <tbody>
               {Object.entries(secrets).map(([key, value]) => (
                 <tr key={key}>
-                  <td>
-                    <CopyToClipboard text={key} /> {key}
+                  <td className="whitespace-nowrap px-2 py-1 align-top">
+                    <span className="flex items-center gap-1">
+                      <CopyToClipboard text={key} />
+                      {key}
+                    </span>
                   </td>
-                  <td>
-                    <CopyToClipboard text={value} /> {value}
+                  {/* Tokens are one unbroken ~400-char string, so they only
+                      fit the dialog if they can wrap at any character. */}
+                  <td className="break-all px-2 py-1 align-top">
+                    <span className="flex items-start gap-1">
+                      <CopyToClipboard text={value} className="shrink-0" />
+                      <span className="leading-6">{value}</span>
+                    </span>
                   </td>
                 </tr>
               ))}
