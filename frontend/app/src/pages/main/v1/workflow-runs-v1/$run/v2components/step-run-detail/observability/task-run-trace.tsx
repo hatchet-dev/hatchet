@@ -407,9 +407,9 @@ export function TaskRunTrace({
         if (!container) {
           return;
         }
-        const row = container.querySelector(
+        const row = container.querySelector<HTMLElement>(
           `[data-row-key="${key}"]`,
-        ) as HTMLElement | null;
+        );
         row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       });
     });

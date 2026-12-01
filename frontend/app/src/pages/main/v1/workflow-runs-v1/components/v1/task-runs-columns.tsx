@@ -364,7 +364,7 @@ export const columns: (
     cell: ({ row }) => {
       const startedAt = row.original.startedAt;
       const finishedAt = row.original.finishedAt;
-      const status = row.getValue(statusKey) as V1TaskStatus;
+      const status = row.getValue<V1TaskStatus>(statusKey);
 
       return (
         <Duration
