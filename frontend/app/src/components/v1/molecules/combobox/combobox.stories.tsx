@@ -67,6 +67,31 @@ type Story = StoryObj<typeof meta>;
 
 export const Checkbox: Story = {};
 
+// Applied values show next to the title with their own remove buttons.
+// Those are separate, named buttons beside the trigger (a button inside a
+// button is invalid and unreachable), and removing a value does not open
+// the options.
+export const RemoveAppliedValue: Story = {
+  args: {
+    values: ['RUNNING', 'FAILED'],
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement);
+    const page = within(canvasElement.ownerDocument.body);
+
+    await expect(canvasElement.querySelector('button button')).toBeNull();
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Remove Running' }),
+    );
+
+    await expect(args.setValues).toHaveBeenLastCalledWith(['FAILED']);
+    await expect(page.queryByRole('dialog')).not.toBeInTheDocument();
+    await expect(
+      canvas.queryByRole('button', { name: 'Remove Running' }),
+    ).not.toBeInTheDocument();
+  },
+};
+
 export const Radio: Story = {
   args: {
     type: ToolbarType.Radio,
@@ -88,8 +113,9 @@ export const KeyValue: Story = {
     const page = within(canvasElement.ownerDocument.body);
 
     await userEvent.click(canvas.getByRole('button', { name: /Metadata/ }));
+    const popover = within(await page.findByRole('dialog'));
     await userEvent.click(
-      await page.findByRole('button', { name: 'Remove env:production' }),
+      popover.getByRole('button', { name: 'Remove env:production' }),
     );
 
     await expect(args.setValues).toHaveBeenLastCalledWith(['region:eu']);
