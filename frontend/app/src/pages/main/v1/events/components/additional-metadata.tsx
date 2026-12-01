@@ -47,12 +47,16 @@ export const AdditionalMetadata = memo(
       <div className="flex max-w-32 items-center justify-start">
         <Popover open={isOpen} onOpenChange={onOpenChange}>
           <PopoverTrigger asChild>
-            <div className="flex cursor-pointer items-center gap-1 rounded px-2 py-1 transition-colors hover:bg-muted/50">
+            <button
+              type="button"
+              aria-label={`${title} (${metadataCount})`}
+              className="flex cursor-pointer items-center gap-1 rounded px-2 py-1 transition-colors hover:bg-muted/50"
+            >
               <TagIcon className="size-3 flex-shrink-0 text-muted-foreground" />
               <span className="text-xs font-medium text-muted-foreground">
                 {metadataCount}
               </span>
-            </div>
+            </button>
           </PopoverTrigger>
           <PopoverContent
             className="w-80 p-0 shadow-md shadow-slate-800/30"
