@@ -1742,16 +1742,17 @@ func (q *Queries) LinkOnFailureJob(ctx context.Context, db DBTX, arg LinkOnFailu
 const listLatestStepsByActionIds = `-- name: ListLatestStepsByActionIds :many
 WITH latest_workflow_versions AS (
     SELECT DISTINCT ON (wv."workflowId")
-        wv."id",
-        wv."isDynamicDag"
-    FROM "WorkflowVersion" wv
-    JOIN "Workflow" w ON w."id" = wv."workflowId"
+        wv."id"
+    FROM "Workflow" w
+    JOIN "WorkflowVersion" wv ON wv."workflowId" = w."id"
     WHERE
         w."tenantId" = $2::uuid
         AND w."deletedAt" IS NULL
         AND wv."deletedAt" IS NULL
+        AND NOT wv."isDynamicDag"
     ORDER BY wv."workflowId", wv."order" DESC
 )
+
 SELECT
     s."id",
     s."actionId",
@@ -1764,9 +1765,7 @@ SELECT
 FROM latest_workflow_versions lwv
 JOIN "Job" j ON j."workflowVersionId" = lwv."id"
 JOIN "Step" s ON s."jobId" = j."id"
-WHERE
-    NOT lwv."isDynamicDag"
-    AND s."actionId" = ANY($1::text[])
+WHERE s."actionId" = ANY($1::text[])
 `
 
 type ListLatestStepsByActionIdsParams struct {
