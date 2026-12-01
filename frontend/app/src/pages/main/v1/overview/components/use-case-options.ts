@@ -44,9 +44,9 @@ export type QuickstartSelection = {
 
 export function escapeForDoubleQuotes(value: string): string {
   return value
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\$/g, '\\$')
+    .replace(/\\/g, String.raw`\\`)
+    .replace(/"/g, String.raw`\"`)
+    .replace(/\$/g, String.raw`\$`)
     .replace(/`/g, '\\`');
 }
 
