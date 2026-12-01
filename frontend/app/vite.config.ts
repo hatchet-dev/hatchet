@@ -52,6 +52,15 @@ export default defineConfig({
   },
   build: {
     sourcemap: true,
+    rollupOptions: {
+      output: {
+        // Lazy routes and panels share many small modules, which Rollup
+        // otherwise emits as dozens of few-KB chunks. Each is a separate
+        // request on page load, so merge chunks below ~20 KB into the chunks
+        // that import them.
+        experimentalMinChunkSize: 20_000,
+      },
+    },
   },
   server: {
     /**
