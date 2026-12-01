@@ -1,7 +1,8 @@
 import { prepareSchema } from './prepare-schema';
 import { templates, widgets } from './templates';
 import Form from '@rjsf/core';
-import { ErrorTransformer, getDefaultFormState } from '@rjsf/utils';
+import type { ErrorTransformer } from '@rjsf/utils';
+import { getDefaultFormState } from '@rjsf/utils';
 import validator from '@rjsf/validator-ajv8';
 import { useEffect, useMemo, useRef, useState } from 'react';
 

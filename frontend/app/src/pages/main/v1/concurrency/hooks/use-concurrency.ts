@@ -1,5 +1,6 @@
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
-import { queries, V1ConcurrencyScope, V1ConcurrencyStrategy } from '@/lib/api';
+import type { V1ConcurrencyStrategy } from '@/lib/api';
+import { queries, V1ConcurrencyScope } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { useQuery } from '@tanstack/react-query';
 

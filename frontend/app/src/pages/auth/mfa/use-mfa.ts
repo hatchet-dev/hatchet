@@ -129,17 +129,17 @@ export function useMfa() {
       });
       await status.refetch();
       return true;
-    } catch (err) {
-      if (err instanceof PasskeyCancelled) {
+    } catch (error_) {
+      if (error_ instanceof PasskeyCancelled) {
         return false;
       }
-      const data = isAxiosError(err) ? err.response?.data : undefined;
+      const data = isAxiosError(error_) ? error_.response?.data : undefined;
       const code = typeof data?.code === 'string' ? data.code : undefined;
       const message =
         typeof data?.message === 'string'
           ? data.message
-          : err instanceof Error
-            ? err.message
+          : error_ instanceof Error
+            ? error_.message
             : undefined;
       setError(
         (code && friendlyCodes[code]) ||
@@ -150,7 +150,7 @@ export function useMfa() {
       // QR on screen cannot be submitted again. Other failures leave it in place.
       if (
         setup &&
-        isAxiosError(err) &&
+        isAxiosError(error_) &&
         (code === rejectedCode || message === rejectedProof)
       ) {
         setSetup(undefined);

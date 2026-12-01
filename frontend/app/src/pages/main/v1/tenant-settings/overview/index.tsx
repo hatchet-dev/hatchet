@@ -11,17 +11,18 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
-import api, { UpdateTenantRequest } from '@/lib/api';
+import type { UpdateTenantRequest } from '@/lib/api';
+import api from '@/lib/api';
 import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
-import { MembershipsContextType } from '@/lib/outlet';
+import type { MembershipsContextType } from '@/lib/outlet';
 import { useOutletContext } from '@/lib/router-helpers';
 import {
   defaultOnboardingState,
   onboardingStorageKey,
 } from '@/pages/main/v1/overview/components/onboarding-state';
-import { type OrganizationTenantWithRegion } from '@/pages/main/v1/tenant-settings/organization';
+import type { OrganizationTenantWithRegion } from '@/pages/main/v1/tenant-settings/organization';
 import { TagBadge } from '@/pages/main/v1/tenant-settings/organization/components/tag-badge';
 import { DeleteTenantModal } from '@/pages/organizations/$organization/components/delete-tenant-modal';
 import { EditTenantTagsModal } from '@/pages/organizations/$organization/components/edit-tenant-tags-modal';

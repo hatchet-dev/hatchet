@@ -1,5 +1,6 @@
-import { createFilterSchema, CreateFilterFormData } from '../schemas';
-import { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import type { CreateFilterFormData } from '../schemas';
+import { createFilterSchema } from '../schemas';
+import type { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { Button } from '@/components/v1/ui/button';
 import {
   Dialog,
@@ -19,7 +20,7 @@ import {
 } from '@/components/v1/ui/select';
 import { Textarea } from '@/components/v1/ui/textarea';
 import useCanWrite from '@/hooks/use-can-write';
-import { V1CreateFilterRequest } from '@/lib/api';
+import type { V1CreateFilterRequest } from '@/lib/api';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Filter } from 'lucide-react';
 import { useState } from 'react';

@@ -4,11 +4,11 @@ import { TableRowActions } from '@/components/v1/molecules/data-table/data-table
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { Badge } from '@/components/v1/ui/badge';
 import { Spinner } from '@/components/v1/ui/loading';
-import { CronWorkflows } from '@/lib/api';
+import type { CronWorkflows } from '@/lib/api';
 import { extractCronTz, formatCron } from '@/lib/cron';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 import { Check, X } from 'lucide-react';
 
 export const CronColumn = {

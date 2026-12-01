@@ -1,5 +1,6 @@
 import RelativeDate from '@/components/v1/molecules/relative-date';
-import { TenantResource, TenantResourceLimit } from '@/lib/api';
+import type { TenantResourceLimit } from '@/lib/api';
+import { TenantResource } from '@/lib/api';
 import { getResourceLimitStatus } from '@/lib/resource-limit-status';
 import { cn } from '@/lib/utils';
 import { useMemo } from 'react';

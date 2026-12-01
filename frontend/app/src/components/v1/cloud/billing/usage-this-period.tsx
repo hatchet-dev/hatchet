@@ -1,4 +1,5 @@
-import { UpgradeGate, UpgradeGateDialog } from './upgrade-gate-dialog';
+import type { UpgradeGate } from './upgrade-gate-dialog';
+import { UpgradeGateDialog } from './upgrade-gate-dialog';
 import {
   dailyMeterSeverity,
   formatObservedUsage,
@@ -15,12 +16,14 @@ import {
   tenantUsageChart,
   tenantUsageColor,
   usageMetric,
-  type TenantChartPoint,
-  type TenantChartSeries,
-  type DailyMeter,
-  type UsageDisplayRow,
-  type UsageRangePreset,
-  type UsageSeverity,
+} from './usage-features';
+import type {
+  TenantChartPoint,
+  TenantChartSeries,
+  DailyMeter,
+  UsageDisplayRow,
+  UsageRangePreset,
+  UsageSeverity,
 } from './usage-features';
 import {
   setupCardDialogClassName,
@@ -39,8 +42,8 @@ import {
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
-  type ChartConfig,
 } from '@/components/v1/ui/chart';
+import type { ChartConfig } from '@/components/v1/ui/chart';
 import {
   Dialog,
   DialogContent,
@@ -64,7 +67,7 @@ import {
 import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlements';
 import { queries } from '@/lib/api';
-import {
+import type {
   OrganizationUsageFeature,
   SubscriptionPlan,
 } from '@/lib/api/generated/control-plane/data-contracts';

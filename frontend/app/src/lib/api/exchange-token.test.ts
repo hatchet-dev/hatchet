@@ -1,8 +1,9 @@
 import { controlPlaneApi, exchangeTokenInterceptor } from './api';
 import { exchangeTokenIsUsable } from './exchange-token';
-import { TenantExchangeToken } from './generated/control-plane/data-contracts';
+import type { TenantExchangeToken } from './generated/control-plane/data-contracts';
 import queryClient from '@/query-client';
-import { AxiosHeaders, InternalAxiosRequestConfig } from 'axios';
+import type { InternalAxiosRequestConfig } from 'axios';
+import { AxiosHeaders } from 'axios';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
@@ -54,7 +55,7 @@ test('exchange token is usable only outside the expiry buffer', () => {
   const now = Date.parse('2026-01-01T00:00:00Z');
 
   assert.equal(
-    exchangeTokenIsUsable(new Date(now + MINUTE_MS + 1_000).toISOString(), now),
+    exchangeTokenIsUsable(new Date(now + MINUTE_MS + 1000).toISOString(), now),
     true,
   );
   assert.equal(

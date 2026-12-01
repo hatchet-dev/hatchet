@@ -3,7 +3,7 @@ import RelativeDate from '@/components/v1/molecules/relative-date';
 import { CodeHighlighter } from '@/components/v1/ui/code-highlighter';
 import { Separator } from '@/components/v1/ui/separator';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { ScheduledWorkflows } from '@/lib/api';
+import type { ScheduledWorkflows } from '@/lib/api';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
 

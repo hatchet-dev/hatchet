@@ -11,7 +11,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/v1/ui/dialog';
-import { OrganizationInvoicePreview } from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationInvoicePreview } from '@/lib/api/generated/control-plane/data-contracts';
 
 interface UpcomingInvoiceDialogProps {
   preview: OrganizationInvoicePreview | null;

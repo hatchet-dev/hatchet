@@ -1,15 +1,15 @@
+import type { EndpointUpdateFormData } from '../hooks/use-endpoints';
 import {
   buildUpdateRequest,
-  EndpointUpdateFormData,
   endpointUpdateFormSchema,
   useEndpointMutations,
 } from '../hooks/use-endpoints';
 import { labelsToRows } from '../lib/labels';
 import { PLATFORM_ORDER, PLATFORMS } from '../lib/platforms';
 import { Copy, t } from './copy';
+import type { AdvancedFormFields } from './form-fields';
 import {
   AdvancedFields,
-  AdvancedFormFields,
   FieldErrorText,
   SigningSecretField,
 } from './form-fields';
@@ -33,12 +33,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import { V1ServerlessEndpoint, V1ServerlessEndpointKind } from '@/lib/api';
+import type { V1ServerlessEndpoint, V1ServerlessEndpointKind } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useEffect, useState } from 'react';
-import { useForm, UseFormRegister } from 'react-hook-form';
+import type { UseFormRegister } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 
 const formValues = (
   endpoint: V1ServerlessEndpoint,

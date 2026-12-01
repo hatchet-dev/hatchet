@@ -4,7 +4,7 @@ import { Input } from '@/components/v1/ui/input';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import api from '@/lib/api';
-import { ScheduledWorkflowsBulkDeleteFilter } from '@/lib/api';
+import type { ScheduledWorkflowsBulkDeleteFilter } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
@@ -104,9 +104,9 @@ export function BulkDeleteScheduledRuns({
     };
 
     load()
-      .catch((e) => {
+      .catch((error) => {
         if (!cancelled) {
-          setFilterCountError((e as Error).message);
+          setFilterCountError((error as Error).message);
         }
       })
       .finally(() => {

@@ -1,6 +1,5 @@
+import type { Period, TimePickerType } from './time-picker-utils';
 import {
-  Period,
-  TimePickerType,
   getArrowByType,
   getDateByType,
   setDateByType,

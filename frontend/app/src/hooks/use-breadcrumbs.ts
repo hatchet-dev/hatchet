@@ -1,7 +1,8 @@
 import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { useTenantHomeRoute } from '@/hooks/use-tenant-home-route';
-import { generateBreadcrumbs, BreadcrumbItem } from '@/lib/breadcrumbs';
+import type { BreadcrumbItem } from '@/lib/breadcrumbs';
+import { generateBreadcrumbs } from '@/lib/breadcrumbs';
 import { useLocation, useParams, useRouterState } from '@tanstack/react-router';
 
 export function useBreadcrumbs(): BreadcrumbItem[] {

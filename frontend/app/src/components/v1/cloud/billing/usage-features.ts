@@ -1,10 +1,10 @@
-import {
+import type {
   OrganizationTenantResourceLimits,
   OrganizationUsageFeature,
   SubscriptionPlan,
-  TenantResource,
   TenantResourceLimit,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { TenantResource } from '@/lib/api/generated/control-plane/data-contracts';
 
 const BYTE_USAGE_FEATURE_IDS = new Set([
   'stream_published_bytes',

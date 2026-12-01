@@ -1,12 +1,12 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs';
-import {
+import type {
   FilterSearchConfig,
   FilterOperatorConfig,
   FilterOption,
   TimeRangeConfig,
   ToolbarFilters,
-  ToolbarType,
 } from './data-table-toolbar';
+import { ToolbarType } from './data-table-toolbar';
 import { DateTimePicker } from '@/components/v1/molecules/time-picker/date-time-picker';
 import { TimeRangeSelect } from '@/components/v1/molecules/time-picker/time-range-select';
 import { Badge } from '@/components/v1/ui/badge';
@@ -40,8 +40,8 @@ import {
 import { TableCellsIcon, XCircleIcon } from '@heroicons/react/24/outline';
 import { Cross2Icon, MixerHorizontalIcon } from '@radix-ui/react-icons';
 import { ChevronDownIcon } from '@radix-ui/react-icons';
-import { ColumnFiltersState, Table } from '@tanstack/react-table';
-import { Column } from '@tanstack/react-table';
+import type { ColumnFiltersState, Table } from '@tanstack/react-table';
+import type { Column } from '@tanstack/react-table';
 import * as React from 'react';
 import { startTransition } from 'react';
 
@@ -493,14 +493,16 @@ function FilterControl<TData>({
                                     }
                                   } else if (subValue === undefined) {
                                     // both checked, uncheck this → keep other
-                                    next.push({
-                                      id: filter.columnId,
-                                      value: selectedValues,
-                                    });
-                                    next.push({
-                                      id: subColumnId,
-                                      value: otherSub,
-                                    });
+                                    next.push(
+                                      {
+                                        id: filter.columnId,
+                                        value: selectedValues,
+                                      },
+                                      {
+                                        id: subColumnId,
+                                        value: otherSub,
+                                      },
+                                    );
                                   } else {
                                     // only this was checked, uncheck → remove Running
                                     const without = selectedValues.filter(
@@ -646,8 +648,7 @@ export function DataTableOptions<TData>({
     table
       .getAllColumns()
       .filter(
-        (column) =>
-          typeof column.accessorFn !== 'undefined' && column.getCanHide(),
+        (column) => column.accessorFn !== undefined && column.getCanHide(),
       ).length > 0;
 
   if (!hasFilters && !hasVisibleColumns) {
@@ -816,7 +817,7 @@ function ColumnsContent<TData>({
             .getAllColumns()
             .filter(
               (column) =>
-                typeof column.accessorFn !== 'undefined' && column.getCanHide(),
+                column.accessorFn !== undefined && column.getCanHide(),
             )
             .map((column) => {
               const columnName =
@@ -896,8 +897,7 @@ export function DataTableOptionsContent<TData>({
     table
       .getAllColumns()
       .filter(
-        (column) =>
-          typeof column.accessorFn !== 'undefined' && column.getCanHide(),
+        (column) => column.accessorFn !== undefined && column.getCanHide(),
       ).length > 0;
 
   const showBothSections =

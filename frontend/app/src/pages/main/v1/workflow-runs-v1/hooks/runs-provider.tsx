@@ -1,17 +1,17 @@
-import {
+import type {
   ActionType,
   BaseTaskRunActionParams,
 } from '../../task-runs-v1/actions';
-import { TaskRunColumnKeys } from '../components/v1/task-runs-columns';
+import type { TaskRunColumnKeys } from '../components/v1/task-runs-columns';
 import { useMetrics } from './use-metrics';
 import { useRuns } from './use-runs';
 import { useRunsTableFilters } from './use-runs-table-filters';
 import { useToolbarFilters } from './use-toolbar-filters';
 import useCanWrite from '@/hooks/use-can-write';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
-import { V1TaskRunMetrics, V1TaskSummary } from '@/lib/api';
-import { RowSelectionState, VisibilityState } from '@tanstack/react-table';
-import { PaginationState, Updater } from '@tanstack/react-table';
+import type { V1TaskRunMetrics, V1TaskSummary } from '@/lib/api';
+import type { RowSelectionState, VisibilityState } from '@tanstack/react-table';
+import type { PaginationState, Updater } from '@tanstack/react-table';
 import {
   createContext,
   useCallback,
