@@ -384,19 +384,18 @@ func (s *Scheduler) Start() (func() error, error) {
 		wg.Wait()
 
 		// Stop every queuer, wait for the runs that are still committing (a flush that
-		// outlived its queuer, an optimistic run, a batch flush) to send their results, then
+		// outlived its queuer, an optimistic run, a batch tick) to send their results, then
 		// publish what is in the channel while the publish buffer and the message queue are
-		// still there. After a complete drain no run commits, so nothing arrives once the
-		// channel is empty. SetTenants skips a call made during another one; none is in
+		// still there. After the drain no run commits, so nothing arrives once the channel
+		// is empty. The drain has no bound: a run that is still registered is in a database
+		// write, and closing the database pool at the end of the teardown waits for that
+		// write anyway, so a bound here would only let the message queue close before the
+		// result is published. SetTenants skips a call made during another one; none is in
 		// flight here, because the cron that makes them is shut down above.
 		s.pool.SetTenants(nil)
 
-		drainCtx, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancelDrain()
-
-		if err := s.pool.DrainResults(drainCtx); err != nil {
-			s.l.Error().Err(err).Msg("timed out waiting for scheduling runs to commit; some assigned tasks may not be sent to their workers")
-		}
+		// DrainResults fails only when its context ends, which this one never does
+		_ = s.pool.DrainResults(context.Background())
 
 		close(stopResults)
 
