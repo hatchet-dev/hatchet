@@ -8,7 +8,6 @@ const migrationPending = {
   'import/no-namespace': 'off',
   'no-case-declarations': 'off',
   'no-console': 'off',
-  'quality/no-array-filter-map': 'off',
   'quality/no-chained-type-assertions': 'off',
   'quality/no-conditional-empty-object-spread': 'off',
   'quality/no-known-value-widening': 'off',
@@ -66,6 +65,8 @@ export default defineConfig({
     // Narrowing `Response`, `URLSearchParams`, WebAuthn responses and our own
     // error classes has no better check.
     '@nkzw/no-instanceof': 'off',
+    // A filter then a map reads better than the single pass it asks for.
+    'quality/no-array-filter-map': 'off',
     // False positives whose safe fix removes casts tsc needs:
     // https://github.com/oxc-project/tsgolint/issues/1212,
     // https://github.com/oxc-project/tsgolint/issues/1361
