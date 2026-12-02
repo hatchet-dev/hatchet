@@ -4,7 +4,6 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  '@nkzw/no-instanceof': 'off',
   eqeqeq: 'off',
   'import/no-namespace': 'off',
   'no-case-declarations': 'off',
@@ -64,6 +63,9 @@ export default defineConfig({
   rules: {
     // Only fires on Zod's `.catch()`, which isn't a promise.
     'unicorn/prefer-top-level-await': 'off',
+    // Narrowing `Response`, `URLSearchParams`, WebAuthn responses and our own
+    // error classes has no better check.
+    '@nkzw/no-instanceof': 'off',
     // False positives whose safe fix removes casts tsc needs:
     // https://github.com/oxc-project/tsgolint/issues/1212,
     // https://github.com/oxc-project/tsgolint/issues/1361
