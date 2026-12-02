@@ -19,7 +19,6 @@ const migrationPending = {
   'quality/no-unknown-returns': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/globals': 'off',
-  'react/immutability': 'off',
   'react/incompatible-library': 'off',
   'react/no-unescaped-entities': 'off',
   'react/preserve-manual-memoization': 'off',

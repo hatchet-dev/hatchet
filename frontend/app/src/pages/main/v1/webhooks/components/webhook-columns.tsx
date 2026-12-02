@@ -15,11 +15,11 @@ import { useState } from 'react';
 
 export const WebhookActionsCell = ({ webhook }: { webhook: V1Webhook }) => {
   const canWrite = useCanWrite();
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const { mutations, createWebhookURL } = useWebhooks(() =>
     setIsDropdownOpen(false),
   );
   const [isCopied, setIsCopied] = useState(false);
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
   const webhookUrl = createWebhookURL(webhook.name);
