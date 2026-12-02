@@ -36,7 +36,6 @@ const migrationPending = {
   'typescript/no-unsafe-type-assertion': 'off',
   'typescript/only-throw-error': 'off',
   'unicorn/consistent-function-scoping': 'off',
-  'unicorn/prefer-top-level-await': 'off',
 } as const;
 
 export default defineConfig({
@@ -63,6 +62,8 @@ export default defineConfig({
     reportUnusedDisableDirectives: 'off',
   },
   rules: {
+    // Only fires on Zod's `.catch()`, which isn't a promise.
+    'unicorn/prefer-top-level-await': 'off',
     // False positives whose safe fix removes casts tsc needs:
     // https://github.com/oxc-project/tsgolint/issues/1212,
     // https://github.com/oxc-project/tsgolint/issues/1361
