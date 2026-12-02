@@ -106,6 +106,7 @@ capabilities:
       - V1TaskEventList
       - V1DagListTasks
       - V1DurableTaskEventLogList
+      - V1DurableTaskStagesList
       - V1LogLineList
       - V1TenantLogLineList
       - V1ObservabilityGetTrace

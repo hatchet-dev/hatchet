@@ -654,3 +654,133 @@ WHERE
         FROM inputs
     )
 ;
+
+-- name: ListDurableEventLogBranchPoints :many
+SELECT parent_branch_id, next_branch_id, first_node_id_in_new_branch, inserted_at
+FROM v1_durable_event_log_branch_point
+WHERE durable_task_id = @durableTaskId::BIGINT
+  AND durable_task_inserted_at = @durableTaskInsertedAt::TIMESTAMPTZ
+  AND tenant_id = @tenantId::UUID
+ORDER BY next_branch_id ASC
+;
+
+-- name: ListDurableEventLogStages :many
+-- Collapses the log of one branch into stages so the dashboard never has to page through every
+-- checkpoint. Entries are stored under the branch they were first seen on, so the caller passes
+-- the branch's path as node ranges, one per ancestor branch.
+WITH path AS (
+    SELECT
+        UNNEST(@pathBranchIds::BIGINT[]) AS branch_id,
+        UNNEST(@pathFromNodeIds::BIGINT[]) AS from_node,
+        -- Exclusive upper bound; the selected branch passes MaxInt64 since it is open-ended.
+        UNNEST(@pathToNodeIds::BIGINT[]) AS to_node
+), entries AS (
+    SELECT e.*
+    FROM v1_durable_event_log_entry e
+    JOIN path p
+        ON e.branch_id = p.branch_id
+        AND e.node_id >= p.from_node
+        AND e.node_id < p.to_node
+    WHERE e.durable_task_id = @durableTaskId::BIGINT
+      AND e.durable_task_inserted_at = @durableTaskInsertedAt::TIMESTAMPTZ
+      AND e.tenant_id = @tenantId::UUID
+), marked AS (
+    -- An entry inserted at or after everything before it was satisfied can only exist because
+    -- the code awaited all of it, so it opens a new stage. An unsatisfied entry counts as
+    -- satisfied at infinity: anything written while it runs was spawned alongside it, so a fresh
+    -- batch stays one stage before any child finishes. The cost is that a child spawned without
+    -- being awaited holds the checkpoints after it in its stage until it finishes.
+    -- A memo's value is computed in the worker, which moves on before the engine stamps the memo
+    -- satisfied, so the next checkpoint can be inserted first; its insert time stands in instead.
+    -- The cost is that a memo gathered alongside a spawn splits from it, which is rare.
+    SELECT
+        e.*,
+        CASE
+            WHEN e.inserted_at >= MAX(
+                CASE
+                    WHEN e.kind = 'MEMO' THEN e.inserted_at
+                    ELSE COALESCE(e.satisfied_at, 'infinity'::TIMESTAMPTZ)
+                END
+            ) OVER (
+                ORDER BY e.node_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) THEN 1
+            ELSE 0
+        END AS starts_stage
+    FROM entries e
+), staged AS (
+    SELECT
+        m.*,
+        SUM(m.starts_stage) OVER (ORDER BY m.node_id)::BIGINT AS stage_idx
+    FROM marked m
+), boundaries AS (
+    -- A run_many reaches the engine as several requests (the Python SDK sends chunks of 100), each
+    -- with its own inserted_at, so a batch is a run of consecutive RUN entries for one workflow.
+    -- The SDK holds its send lock across all chunks of a call, so a gathered spawn can't land in
+    -- between. Two back-to-back calls for the same workflow merge, which the log can't tell apart
+    -- from chunking. Waits and memos always stand alone since each one is its own await.
+    SELECT
+        s.*,
+        CASE
+            WHEN s.kind = 'RUN'
+                AND LAG(s.kind) OVER w = 'RUN'
+                AND LAG(s.stage_idx) OVER w = s.stage_idx
+                AND LAG(s.wait_data->'conditions'->0->>'workflowName') OVER w
+                    IS NOT DISTINCT FROM s.wait_data->'conditions'->0->>'workflowName'
+            THEN 0
+            ELSE 1
+        END AS starts_group
+    FROM staged s
+    WINDOW w AS (ORDER BY s.node_id)
+), islanded AS (
+    SELECT
+        b.*,
+        SUM(b.starts_group) OVER (ORDER BY b.node_id)::BIGINT AS group_idx
+    FROM boundaries b
+), grouped AS (
+    SELECT
+        s.stage_idx,
+        s.kind,
+        MIN(s.node_id)::BIGINT AS first_node_id,
+        MAX(s.node_id)::BIGINT AS last_node_id,
+        COUNT(*)::BIGINT AS entry_count,
+        COUNT(*) FILTER (WHERE s.is_satisfied)::BIGINT AS satisfied_count,
+        COUNT(*) FILTER (WHERE s.child_task_is_failure)::BIGINT AS failed_count,
+        MIN(s.inserted_at)::TIMESTAMPTZ AS inserted_at,
+        MIN(s.satisfied_at)::TIMESTAMPTZ AS first_satisfied_at,
+        PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY s.satisfied_at)::TIMESTAMPTZ AS median_satisfied_at,
+        MAX(s.satisfied_at)::TIMESTAMPTZ AS last_satisfied_at,
+        COALESCE(s.wait_data->'conditions'->0->>'workflowName', '')::TEXT AS workflow_name,
+        COALESCE((ARRAY_AGG(s.user_message ORDER BY s.node_id))[1], '')::TEXT AS user_message,
+        (ARRAY_AGG(s.wait_data ORDER BY s.node_id))[1]::JSONB AS wait_data,
+        COALESCE((ARRAY_AGG(s.child_task_external_id ORDER BY s.node_id))[1], '00000000-0000-0000-0000-000000000000')::UUID AS child_task_external_id,
+        COALESCE((ARRAY_AGG(s.child_task_error_message ORDER BY s.node_id) FILTER (WHERE s.child_task_is_failure))[1], '')::TEXT AS child_task_error_message
+    FROM islanded s
+    GROUP BY
+        s.stage_idx,
+        s.group_idx,
+        s.kind,
+        s.wait_data->'conditions'->0->>'workflowName'
+)
+SELECT
+    g.stage_idx,
+    g.kind,
+    g.first_node_id,
+    g.last_node_id,
+    g.entry_count,
+    g.satisfied_count,
+    g.failed_count,
+    g.inserted_at,
+    g.first_satisfied_at,
+    g.median_satisfied_at,
+    g.last_satisfied_at,
+    g.workflow_name,
+    g.user_message,
+    g.wait_data,
+    g.child_task_external_id,
+    g.child_task_error_message,
+    (SELECT COALESCE(MAX(stage_idx) + 1, 0) FROM staged)::BIGINT AS total_stages
+FROM grouped g
+WHERE g.stage_idx >= @stageOffset::BIGINT
+  AND g.stage_idx < @stageEnd::BIGINT
+ORDER BY g.stage_idx ASC, g.first_node_id ASC
+;
