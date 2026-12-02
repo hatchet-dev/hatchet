@@ -644,12 +644,9 @@ export function DataTableOptions<TData>({
   });
 
   const hasFilters = visibleFilters.length > 0;
-  const hasVisibleColumns =
-    table
-      .getAllColumns()
-      .filter(
-        (column) => column.accessorFn !== undefined && column.getCanHide(),
-      ).length > 0;
+  const hasVisibleColumns = table
+    .getAllColumns()
+    .some((column) => column.accessorFn !== undefined && column.getCanHide());
 
   if (!hasFilters && !hasVisibleColumns) {
     return null;
@@ -893,12 +890,9 @@ export function DataTableOptionsContent<TData>({
   });
 
   const hasFilters = visibleFilters.length > 0;
-  const hasVisibleColumns =
-    table
-      .getAllColumns()
-      .filter(
-        (column) => column.accessorFn !== undefined && column.getCanHide(),
-      ).length > 0;
+  const hasVisibleColumns = table
+    .getAllColumns()
+    .some((column) => column.accessorFn !== undefined && column.getCanHide());
 
   const showBothSections =
     hasFilters && hasVisibleColumns && showColumnVisibility;
