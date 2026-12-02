@@ -24,7 +24,7 @@ Capabilities are grouped by resource, and most come in pairs such as `runs:read`
 - `worker` grants everything a worker needs: registering workflows, receiving and completing tasks, triggering child runs, reading their results, publishing to streams, and exporting traces.
 - `operator` grants what a serverless operator needs.
 
-On Hatchet Cloud, `infra:read` and `infra:write` cover sandbox providers and autoscaling. They are not listed on self-hosted instances, where those features do not exist.
+`sandbox:read` and `sandbox:write` cover sandbox providers. On Hatchet Cloud, `infra:read` and `infra:write` cover autoscaling. They are not listed on self-hosted instances, where that feature does not exist.
 
 `read-only` is the **Total read access** selection as a single capability. A token holding it keeps any reads added to Hatchet later.
 

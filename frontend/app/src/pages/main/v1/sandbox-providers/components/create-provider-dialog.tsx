@@ -26,7 +26,7 @@ import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
+import { V1SandboxProviderKind } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -47,7 +47,7 @@ export const CreateProviderDialog = ({
   const { tenantId } = useCurrentTenantId();
   const navigate = useNavigate();
   const { create } = useSandboxProviderMutations();
-  const [kind, setKind] = useState<SandboxProviderKind | undefined>();
+  const [kind, setKind] = useState<V1SandboxProviderKind | undefined>();
   const [apiErrors, setApiErrors] = useState<string[]>([]);
   const { handleApiError } = useApiError({ setErrors: setApiErrors });
 
@@ -60,7 +60,7 @@ export const CreateProviderDialog = ({
     formState: { errors },
   } = useForm<ProviderCreateFormData>({
     resolver: zodResolver(providerCreateFormSchema),
-    defaultValues: defaultCreateValues(SandboxProviderKind.DAYTONA),
+    defaultValues: defaultCreateValues(V1SandboxProviderKind.DAYTONA),
   });
 
   const values = watch();
@@ -71,7 +71,7 @@ export const CreateProviderDialog = ({
     setApiErrors([]);
   }, [onOpenChange]);
 
-  const pickKind = (picked: SandboxProviderKind) => {
+  const pickKind = (picked: V1SandboxProviderKind) => {
     reset(defaultCreateValues(picked));
     setKind(picked);
     setApiErrors([]);

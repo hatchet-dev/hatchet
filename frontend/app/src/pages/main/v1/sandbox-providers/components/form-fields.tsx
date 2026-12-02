@@ -20,7 +20,7 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import { Switch } from '@/components/v1/ui/switch';
-import type { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProviderKind } from '@/lib/api/generated/data-contracts';
 import { ChevronRight, Eye, EyeOff } from 'lucide-react';
 import { useState } from 'react';
 import type {
@@ -51,7 +51,7 @@ export const ApiKeyField = ({
   error,
   optional = false,
 }: {
-  kind: SandboxProviderKind;
+  kind: V1SandboxProviderKind;
   inputProps: UseFormRegisterReturn;
   error?: FieldError;
   optional?: boolean;
@@ -196,7 +196,7 @@ export const ProviderFields = ({
   labels,
   onLabelsChange,
 }: {
-  kind: SandboxProviderKind;
+  kind: V1SandboxProviderKind;
   register: UseFormRegister<SharedFormFields>;
   errors: FieldErrors<SharedFormFields>;
   enabled: boolean;
