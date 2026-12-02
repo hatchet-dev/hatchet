@@ -82,10 +82,11 @@ DATABASE_POSTGRES_SSL_MODE=disable
 ## Minimal Configuration Example
 
 <Callout type="warning">
-  This example is for local development when Hatchet connects to PostgreSQL
-  running on the same host. For Docker Compose deployments, use your database
-  service name, such as `postgres`, instead of `127.0.0.1`. See the [Docker
-  Compose deployment guide](/self-hosting/docker-compose).
+  This example is for local development only, not production. It connects to
+  PostgreSQL on the same host and sets `SERVER_AUTH_SET_EMAIL_VERIFIED`, which
+  marks every signup as verified without proof. For Docker Compose deployments,
+  use your database service name, such as `postgres`, instead of `127.0.0.1`.
+  See the [Docker Compose deployment guide](/self-hosting/docker-compose).
 </Callout>
 
 ```bash
@@ -341,7 +342,7 @@ The remaining variables override the matching `DATABASE_` setting for the OLAP p
 | -------------------------------------- | ----------------------------------------------------------- | -------------------------------- |
 | `SERVER_AUTH_RESTRICTED_EMAIL_DOMAINS` | Restricted email domains                                    |                                  |
 | `SERVER_AUTH_BASIC_AUTH_ENABLED`       | Whether basic auth is enabled                               | `true`                           |
-| `SERVER_AUTH_SET_EMAIL_VERIFIED`       | Whether the user's email is set to verified automatically   | `false`                          |
+| `SERVER_AUTH_SET_EMAIL_VERIFIED`       | Marks every signup as verified. Never enable in production  | `false`                          |
 | `SERVER_AUTH_COOKIE_NAME`              | Name of the cookie                                          | `hatchet`                        |
 | `SERVER_AUTH_COOKIE_DOMAIN`            | Domain for the cookie                                       |                                  |
 | `SERVER_AUTH_COOKIE_SECRETS`           | Cookie secrets                                              |                                  |
