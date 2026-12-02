@@ -106,21 +106,6 @@ export default defineConfig({
       },
     },
     {
-      // These helpers turn untyped input into typed values, so they take
-      // `object` or `unknown` by design.
-      files: [
-        'src/lib/error-utils.ts',
-        'src/lib/router-helpers.tsx',
-        'src/components/v1/molecules/json-schema-form/prepare-schema.ts',
-        'src/pages/main/v1/overview/components/dashboard/dashboard-metrics.ts',
-      ],
-      rules: {
-        'quality/no-object-parameters': 'off',
-        'quality/no-reflect-get': 'off',
-        'quality/no-unknown-returns': 'off',
-      },
-    },
-    {
       // Playwright fixtures call `use()`, which isn't a React hook.
       files: ['e2e/**'],
       rules: { 'react/rules-of-hooks': 'off' },
@@ -129,12 +114,6 @@ export default defineConfig({
       // Tests capture a hook's latest return value from inside the render.
       files: ['**/*.test.{ts,tsx}'],
       rules: { 'react/globals': 'off' },
-    },
-    {
-      // getTemplate returns the registry's template, the same component on
-      // every render.
-      files: ['src/components/v1/molecules/json-schema-form/templates.tsx'],
-      rules: { 'react/static-components': 'off' },
     },
     {
       files: ['.storybook/main.{js,cjs,mjs,ts}'],
