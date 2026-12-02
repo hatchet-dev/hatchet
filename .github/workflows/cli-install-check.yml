@@ -2,7 +2,9 @@ name: cli-install-check
 
 # Hourly canary that installs the published Hatchet CLI the way the docs tell
 # users to (install script, Homebrew cask, npm) and checks that the installed
-# binary runs and reports the latest release version.
+# binary is on PATH and runs. It deliberately does not compare versions across
+# channels; a version lag between npm, Homebrew, and GitHub Releases is not an
+# install failure.
 
 on:
   schedule:
@@ -17,37 +19,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  latest-release:
-    name: Resolve latest release
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-    steps:
-      - name: Look up the latest CLI release tag
-        id: release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="$(gh release view --repo hatchet-dev/hatchet --json tagName -q .tagName)"
-          if [ -z "$tag" ]; then
-            echo "::error::could not resolve the latest release tag"
-            exit 1
-          fi
-          echo "latest release: $tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
   install-script:
     name: install.sh (${{ matrix.os }})
-    needs: latest-release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-    env:
-      EXPECTED_VERSION: ${{ needs.latest-release.outputs.tag }}
     steps:
       - name: Install via install.hatchet.run
         run: curl -fsSL https://install.hatchet.run/install.sh | bash
@@ -60,21 +39,21 @@ jobs:
             exit 1
           fi
           echo "hatchet resolved to: $(command -v hatchet)"
-          actual="$(hatchet --version)"
+          if ! actual="$(hatchet --version)"; then
+            echo "::error::hatchet --version exited non-zero"
+            exit 1
+          fi
           echo "hatchet --version: $actual"
-          # The binary prints the bare semver; the release tag carries a v prefix.
-          if [ "${actual#v}" != "${EXPECTED_VERSION#v}" ]; then
-            echo "::error::installed version '$actual' does not match latest release '$EXPECTED_VERSION'"
+          if [ -z "$actual" ]; then
+            echo "::error::hatchet --version printed nothing"
             exit 1
           fi
 
   homebrew:
     name: Homebrew cask (macos-latest)
-    needs: latest-release
     runs-on: macos-latest
     timeout-minutes: 15
     env:
-      EXPECTED_VERSION: ${{ needs.latest-release.outputs.tag }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
@@ -89,25 +68,24 @@ jobs:
             exit 1
           fi
           echo "hatchet resolved to: $(command -v hatchet)"
-          actual="$(hatchet --version)"
+          if ! actual="$(hatchet --version)"; then
+            echo "::error::hatchet --version exited non-zero"
+            exit 1
+          fi
           echo "hatchet --version: $actual"
-          # The binary prints the bare semver; the release tag carries a v prefix.
-          if [ "${actual#v}" != "${EXPECTED_VERSION#v}" ]; then
-            echo "::error::installed version '$actual' does not match latest release '$EXPECTED_VERSION'"
+          if [ -z "$actual" ]; then
+            echo "::error::hatchet --version printed nothing"
             exit 1
           fi
 
   npm:
     name: npm (${{ matrix.os }})
-    needs: latest-release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
-    env:
-      EXPECTED_VERSION: ${{ needs.latest-release.outputs.tag }}
     steps:
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -127,10 +105,12 @@ jobs:
             exit 1
           fi
           echo "hatchet resolved to: $(command -v hatchet)"
-          actual="$(hatchet --version)"
+          if ! actual="$(hatchet --version)"; then
+            echo "::error::hatchet --version exited non-zero"
+            exit 1
+          fi
           echo "hatchet --version: $actual"
-          # The binary prints the bare semver; the release tag carries a v prefix.
-          if [ "${actual#v}" != "${EXPECTED_VERSION#v}" ]; then
-            echo "::error::installed version '$actual' does not match latest release '$EXPECTED_VERSION'"
+          if [ -z "$actual" ]; then
+            echo "::error::hatchet --version printed nothing"
             exit 1
           fi
