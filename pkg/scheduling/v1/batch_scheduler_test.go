@@ -1041,3 +1041,65 @@ func TestBatchSchedulerEvictsEmptiedGroupWithStaleDeadline(t *testing.T) {
 	group.buffer = []bufferedItem{{ID: 1}}
 	require.False(t, scheduler.groupIsIdle(group))
 }
+
+// A tick is a result producer: once the pool drains its results, a tick neither reads nor
+// writes nor emits, so what is buffered stays queued for another scheduler. Before the drain
+// the same tick fetches and emits.
+func TestBatchSchedulerTickIsRefusedOnceResultsAreDrained(t *testing.T) {
+	tenantId := uuid.MustParse("00000000-0000-0000-0000-000000000006")
+	stepId := uuid.MustParse("00000000-0000-0000-0000-000000000060")
+
+	newScheduler := func(repo *fakeBatchRepo, emitted *[]*QueueResults) *BatchScheduler {
+		cf := newTestSharedConfig(repo)
+		cf.producers = newResultProducers()
+
+		scheduler := newBatchScheduler(
+			cf,
+			tenantId,
+			&sqlcv1.ListDistinctBatchResourcesRow{StepID: stepId, BatchMaxSize: 5},
+			nil,
+			nil,
+			func(res *QueueResults) { *emitted = append(*emitted, res) },
+		)
+		require.NotNil(t, scheduler)
+
+		scheduler.ctx = context.Background()
+
+		return scheduler
+	}
+
+	items := [][]*sqlcv1.V1BatchedQueueItem{
+		{
+			{
+				ID:             1,
+				TenantID:       tenantId,
+				Queue:          "default",
+				TaskID:         301,
+				TaskInsertedAt: pgtype.Timestamptz{Valid: true, Time: time.Now()},
+				BatchKey:       "drain-batch",
+				ActionID:       "action",
+				StepID:         stepId,
+			},
+		},
+		{},
+	}
+
+	// before the drain, a tick fetches and emits the waiting event
+	repo := &fakeBatchRepo{listResponses: items}
+	var emitted []*QueueResults
+	scheduler := newScheduler(repo, &emitted)
+
+	require.NoError(t, scheduler.tick())
+	require.NotEmpty(t, repo.listExcludeCalls, "a tick before the drain fetches items")
+	require.NotEmpty(t, emitted, "a tick before the drain emits results")
+
+	// after the drain, a tick does nothing
+	repo = &fakeBatchRepo{listResponses: items}
+	emitted = nil
+	scheduler = newScheduler(repo, &emitted)
+
+	require.NoError(t, scheduler.cf.producers.drain(context.Background()))
+	require.NoError(t, scheduler.tick())
+	require.Empty(t, repo.listExcludeCalls, "a tick after the drain reads nothing")
+	require.Empty(t, emitted, "a tick after the drain emits nothing")
+}

@@ -7,7 +7,7 @@ import (
 
 // resultProducers counts the scheduling runs that may still commit assignments and send
 // their results to the pool's results channel: queuer flushes, optimistic scheduling runs
-// and batch flushes. A run registers with enter before it commits and unregisters with
+// and batch scheduler ticks. A run registers with enter before it commits and unregisters with
 // leave once its result is sent. drain refuses new runs and waits for the registered ones,
 // so the reader of the results channel knows when nothing more can arrive on it.
 //
@@ -44,8 +44,9 @@ func (r *resultProducers) enter() bool {
 }
 
 // extend registers one more send on behalf of a run that is already registered, for a
-// send the run hands to another goroutine. The caller must hold a registration, which is
-// what keeps the drain from completing before the extension is counted.
+// send the run hands to another goroutine. The caller must hold a registration: it is what
+// keeps the drain from completing before the extension is counted, and an extension taken
+// after the drain completed would close drained a second time when it leaves.
 func (r *resultProducers) extend() {
 	if r == nil {
 		return

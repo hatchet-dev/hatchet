@@ -217,6 +217,10 @@ func (p *SchedulingPool) cleanupTenants(toCleanup []*tenantManager) {
 	wg.Wait()
 }
 
+// DrainResults refuses every scheduling run that would commit from now on (queuer flushes,
+// optimistic runs, batch ticks) and waits until the runs already registered have sent their
+// results, so that nothing more arrives on the results channel once it returns nil. When ctx
+// ends first it returns ctx's error, and the runs still registered may send after it.
 func (p *SchedulingPool) DrainResults(ctx context.Context) error {
 	return p.cf.producers.drain(ctx)
 }
