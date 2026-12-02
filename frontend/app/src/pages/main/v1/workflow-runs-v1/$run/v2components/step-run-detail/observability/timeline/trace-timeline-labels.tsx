@@ -74,6 +74,7 @@ function ExpandToggle({
   }
   return (
     <button
+      type="button"
       className="flex shrink-0 items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
       style={{ width: CONNECTOR_WIDTH + CONNECTOR_GAP }}
       onClick={(e) => {

@@ -18,7 +18,6 @@ const migrationPending = {
   'quality/no-reflect-get': 'off',
   'quality/no-unknown-returns': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
-  'react/button-has-type': 'off',
   'react/globals': 'off',
   'react/immutability': 'off',
   'react/incompatible-library': 'off',
