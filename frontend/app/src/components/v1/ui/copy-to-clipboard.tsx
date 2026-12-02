@@ -1,4 +1,5 @@
 import { Button } from './button';
+import { useToast } from '@/components/v1/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { CheckIcon } from '@heroicons/react/24/outline';
 import { CopyIcon } from '@radix-ui/react-icons';
@@ -18,9 +19,12 @@ const CopyToClipboard: React.FC<Props> = ({
   onCopy,
 }) => {
   const [successCopy, setSuccessCopy] = useState(false);
+  const { toast } = useToast();
 
   return (
     <Button
+      type="button"
+      aria-label={successCopy ? 'Copied' : 'Copy to clipboard'}
       className={cn(
         className,
         withText
@@ -28,8 +32,38 @@ const CopyToClipboard: React.FC<Props> = ({
           : 'h-6 w-6 cursor-pointer p-0',
       )}
       variant={withText ? 'default' : 'ghost'}
-      onClick={() => {
-        navigator.clipboard.writeText(text);
+      onClick={async (event) => {
+        try {
+          if (navigator.clipboard) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const textarea = document.createElement('textarea');
+            const focused = document.activeElement;
+            textarea.value = text;
+            textarea.readOnly = true;
+            textarea.style.cssText =
+              'position: fixed; opacity: 0; pointer-events: none';
+            event.currentTarget.parentElement!.appendChild(textarea);
+            try {
+              textarea.select();
+              if (!document.execCommand('copy')) {
+                throw new Error('Copy failed');
+              }
+            } finally {
+              textarea.remove();
+              if (focused instanceof HTMLElement) {
+                focused.focus({ preventScroll: true });
+              }
+            }
+          }
+        } catch {
+          toast({
+            title: 'Unable to copy to clipboard',
+            description: 'Select the text and copy it manually.',
+            variant: 'destructive',
+          });
+          return;
+        }
         setSuccessCopy(true);
         // eslint-disable-next-line @typescript-eslint/no-unused-expressions
         onCopy && onCopy();
