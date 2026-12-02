@@ -98,10 +98,12 @@ func TestTriggerPendingRunEntriesCancelledParent(t *testing.T) {
 	cancelParent := func(t *testing.T, parent *V1TaskWithPayload) {
 		t.Helper()
 
-		_, err := tasks.CancelTasks(ctx, internalTenantId, []TaskIdInsertedAtRetryCount{{
-			Id:         parent.ID,
-			InsertedAt: parent.InsertedAt,
-			RetryCount: 0,
+		_, err := tasks.CancelTasks(ctx, internalTenantId, []CancelTaskOpts{{
+			TaskIdInsertedAtRetryCount: TaskIdInsertedAtRetryCount{
+				Id:         parent.ID,
+				InsertedAt: parent.InsertedAt,
+				RetryCount: 0,
+			},
 		}})
 		require.NoError(t, err)
 	}
