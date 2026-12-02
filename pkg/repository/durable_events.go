@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -191,6 +192,10 @@ type DurableEventsRepository interface {
 	GetDurableTaskInvocationCounts(ctx context.Context, tenantId uuid.UUID, tasks []IdInsertedAt) (map[IdInsertedAt]*int32, error)
 	CompleteMemoEntry(ctx context.Context, opts CompleteMemoEntryOpts) error
 	ListDurableEventLog(ctx context.Context, tenantId uuid.UUID, taskInsertedAt pgtype.Timestamptz, taskId, limit, offset int64) ([]*sqlcv1.ListDurableEventLogForTaskRow, error)
+
+	// ListDurableEventLogStages returns one branch of the log collapsed into stages. branchId
+	// defaults to the latest branch.
+	ListDurableEventLogStages(ctx context.Context, opts ListDurableEventLogStagesOpts) (*DurableEventLogStages, error)
 }
 
 type durableEventsRepository struct {
@@ -3345,4 +3350,178 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 	}
 
 	return satisfiedEntries, nil
+}
+
+type ListDurableEventLogStagesOpts struct {
+	TenantId       uuid.UUID
+	TaskId         int64
+	TaskInsertedAt pgtype.Timestamptz
+	BranchId       *int64
+	StageOffset    int64
+	StageLimit     int64
+}
+
+type DurableEventLogStages struct {
+	LatestBranchId int64
+	BranchId       int64
+	TotalStages    int64
+	BranchPoints   []*sqlcv1.ListDurableEventLogBranchPointsRow
+	Nodes          []*sqlcv1.ListDurableEventLogStagesRow
+}
+
+// ErrUnknownDurableBranch is returned when the requested branch is not part of the log.
+var ErrUnknownDurableBranch = errors.New("unknown durable event log branch")
+
+func (r *durableEventsRepository) ListDurableEventLogStages(ctx context.Context, opts ListDurableEventLogStagesOpts) (*DurableEventLogStages, error) {
+	db := r.pool.ForTenant(opts.TenantId)
+
+	ctx, span := telemetry.NewSpan(ctx, "list-durable-event-log-stages")
+	defer span.End()
+
+	files, err := r.queries.GetDurableTaskLogFiles(ctx, db, sqlcv1.GetDurableTaskLogFilesParams{
+		Durabletaskids:           []int64{opts.TaskId},
+		Durabletaskinsertedats:   []pgtype.Timestamptz{opts.TaskInsertedAt},
+		Tenantids:                []uuid.UUID{opts.TenantId},
+		Mindurabletaskinsertedat: opts.TaskInsertedAt,
+		Maxdurabletaskinsertedat: opts.TaskInsertedAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get durable event log file: %w", err)
+	}
+
+	// The log file is created when the task is first invoked, so a task still queued has an
+	// empty log rather than a missing one.
+	if len(files) == 0 {
+		if opts.BranchId != nil {
+			return nil, ErrUnknownDurableBranch
+		}
+
+		return &DurableEventLogStages{}, nil
+	}
+
+	result := &DurableEventLogStages{
+		LatestBranchId: files[0].LatestBranchID,
+		BranchId:       files[0].LatestBranchID,
+	}
+
+	if opts.BranchId != nil {
+		result.BranchId = *opts.BranchId
+	}
+
+	result.BranchPoints, err = r.queries.ListDurableEventLogBranchPoints(ctx, db, sqlcv1.ListDurableEventLogBranchPointsParams{
+		Durabletaskid:         opts.TaskId,
+		Durabletaskinsertedat: opts.TaskInsertedAt,
+		Tenantid:              opts.TenantId,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list durable event log branch points: %w", err)
+	}
+
+	path, err := durableBranchPath(result.BranchId, result.LatestBranchId, result.BranchPoints)
+	if err != nil {
+		return nil, err
+	}
+
+	params := sqlcv1.ListDurableEventLogStagesParams{
+		Stageoffset:           opts.StageOffset,
+		Stageend:              opts.StageOffset + opts.StageLimit,
+		Durabletaskid:         opts.TaskId,
+		Durabletaskinsertedat: opts.TaskInsertedAt,
+		Tenantid:              opts.TenantId,
+	}
+
+	for _, seg := range path {
+		params.Pathbranchids = append(params.Pathbranchids, seg.branchId)
+		params.Pathfromnodeids = append(params.Pathfromnodeids, seg.fromNodeId)
+		params.Pathtonodeids = append(params.Pathtonodeids, seg.toNodeId)
+	}
+
+	result.Nodes, err = r.queries.ListDurableEventLogStages(ctx, db, params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list durable event log stages: %w", err)
+	}
+
+	if len(result.Nodes) > 0 {
+		result.TotalStages = result.Nodes[0].TotalStages
+		return result, nil
+	}
+
+	// The total rides on every row, so a page past the end has nowhere to carry it. Asking for
+	// the first stage alone recovers it; only out-of-range requests pay for the second scan.
+	if opts.StageOffset > 0 {
+		params.Stageoffset = 0
+		params.Stageend = 1
+
+		first, err := r.queries.ListDurableEventLogStages(ctx, db, params)
+		if err != nil {
+			return nil, fmt.Errorf("failed to count durable event log stages: %w", err)
+		}
+
+		if len(first) > 0 {
+			result.TotalStages = first[0].TotalStages
+		}
+	}
+
+	return result, nil
+}
+
+type durableBranchSegment struct {
+	branchId   int64
+	fromNodeId int64
+	// Exclusive. math.MaxInt64 stands in for "open-ended" so the SQL side can compare without
+	// handling NULLs inside an UNNEST of a BIGINT[].
+	toNodeId int64
+}
+
+// durableBranchPath returns the node range each ancestor contributes to branchId's log. It
+// applies resolveBranchForNode's rule rather than "up to where the child forked", because that is
+// the entry the engine reads on replay, and the two disagree when a branch forks earlier than its
+// parent did.
+func durableBranchPath(branchId, latestBranchId int64, branchPoints []*sqlcv1.ListDurableEventLogBranchPointsRow) ([]durableBranchSegment, error) {
+	if branchId < 1 || branchId > latestBranchId {
+		return nil, ErrUnknownDurableBranch
+	}
+
+	byNext := make(map[int64]*sqlcv1.ListDurableEventLogBranchPointsRow, len(branchPoints))
+	for _, bp := range branchPoints {
+		byNext[bp.NextBranchID] = bp
+	}
+
+	path := make([]durableBranchSegment, 0, 1)
+	curr := branchId
+	reachedRoot := false
+
+	// Bounded by the number of branch points: a corrupted cycle must not hang the request.
+	for range len(branchPoints) + 1 {
+		bp, ok := byNext[curr]
+		if !ok {
+			path = append(path, durableBranchSegment{branchId: curr})
+			reachedRoot = true
+			break
+		}
+
+		path = append(path, durableBranchSegment{branchId: curr, fromNodeId: bp.FirstNodeIDInNewBranch})
+		curr = bp.ParentBranchID
+	}
+
+	if !reachedRoot {
+		return nil, fmt.Errorf("durable event log branch points form a cycle at branch %d", curr)
+	}
+
+	sort.Slice(path, func(i, j int) bool {
+		if path[i].fromNodeId != path[j].fromNodeId {
+			return path[i].fromNodeId < path[j].fromNodeId
+		}
+		return path[i].branchId < path[j].branchId
+	})
+
+	for i := range path {
+		if i+1 < len(path) {
+			path[i].toNodeId = path[i+1].fromNodeId
+		} else {
+			path[i].toNodeId = math.MaxInt64
+		}
+	}
+
+	return path, nil
 }
