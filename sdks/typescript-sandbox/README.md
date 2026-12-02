@@ -142,7 +142,7 @@ On first use the SDK turns on the Hatchet OpenTelemetry instrumentor. If you hav
 
 ## What you need
 
-- A Hatchet Cloud tenant with sandboxes enabled.
+- A Hatchet tenant with sandboxes enabled. A self-hosted Hatchet needs `SERVER_SANDBOX_OPERATOR_ENABLED=true` and `SERVER_OPERATOR_INFRA_BLOCKED_CIDRS` on the engine.
 - At least one sandbox provider connected to that tenant, configured under Sandboxes in the dashboard with your Daytona, E2B, Archil, Freestyle, Modal, or Vercel API key.
 
 ## Changelog

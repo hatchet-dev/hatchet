@@ -109,7 +109,7 @@
     "@types/react": "^18.3.20",
     "@types/react-dom": "^18.3.5",
     "@types/react-syntax-highlighter": "^15.5.13",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "^6.3.0",
     "@vitest/browser": "^5.1.2",
     "@vitest/browser-playwright": "^5.1.2",
     "autoprefixer": "^10.7.0",
@@ -129,7 +129,7 @@
     "tsrs": "7.1.0-beta.tsrs6",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "vite": "^6.4.6",
+    "vite": "^8.4.0",
     "vitest": "^5.1.2"
   },
   "pnpm": {

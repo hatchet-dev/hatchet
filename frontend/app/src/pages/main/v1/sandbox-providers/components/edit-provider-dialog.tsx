@@ -20,7 +20,7 @@ import {
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
-import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { AxiosError } from 'axios';
@@ -33,7 +33,7 @@ export const EditProviderDialog = ({
   open,
   onOpenChange,
 }: {
-  provider: SandboxProvider;
+  provider: V1SandboxProvider;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) => {

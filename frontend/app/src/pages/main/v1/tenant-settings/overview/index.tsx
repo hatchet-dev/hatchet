@@ -155,13 +155,13 @@ const TenantTags: React.FC = () => {
     isControlPlaneEnabled && isOrganizationOwner && !!organizationId;
 
   const organizationQuery = useQuery({
-    ...orgApi.organizationGetQuery(organizationId!),
+    ...orgApi.organizationGetQuery(organizationId),
     enabled: canEditTags,
   });
   // Widen the tag picker with tags defined on user groups but not yet applied
   // to any tenant — matches the org-side editor's suggestions.
   const userGroupsQuery = useQuery({
-    ...orgApi.userGroupsListQuery(organizationId!),
+    ...orgApi.userGroupsListQuery(organizationId),
     enabled: canEditTags,
   });
 
@@ -211,7 +211,7 @@ const TenantTags: React.FC = () => {
         <EditTenantTagsModal
           open={isEditing}
           onOpenChange={(open) => !open && setIsEditing(false)}
-          organizationId={organizationId!}
+          organizationId={organizationId}
           tenantId={tenantId}
           tenantName={tenant?.name || tenantId}
           initialTags={tags}

@@ -38,7 +38,6 @@ const migrationPending = {
   'typescript/no-floating-promises': 'off',
   'typescript/no-misused-promises': 'off',
   'typescript/no-non-null-assertion': 'off',
-  'typescript/no-unnecessary-type-assertion': 'off',
   'typescript/no-unsafe-argument': 'off',
   'typescript/no-unsafe-assignment': 'off',
   'typescript/no-unsafe-call': 'off',
@@ -52,7 +51,6 @@ const migrationPending = {
   'unicorn/no-array-fill-with-reference-type': 'off',
   'unicorn/prefer-array-some': 'off',
   'unicorn/prefer-native-coercion-functions': 'off',
-  'unicorn/prefer-number-properties': 'off',
   'unicorn/prefer-top-level-await': 'off',
 } as const;
 
@@ -80,6 +78,10 @@ export default defineConfig({
     reportUnusedDisableDirectives: 'off',
   },
   rules: {
+    // False positives whose safe fix removes casts tsc needs:
+    // https://github.com/oxc-project/tsgolint/issues/1212,
+    // https://github.com/oxc-project/tsgolint/issues/1361
+    'typescript/no-unnecessary-type-assertion': 'off',
     'import-js/no-extraneous-dependencies': [
       'error',
       {

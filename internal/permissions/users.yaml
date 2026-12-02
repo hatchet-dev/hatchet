@@ -1,11 +1,23 @@
+# Roles for users; API tokens are authorized by their capabilities in tokens.yaml.
 roles:
+  # users who have not verified their email are capped to these operations on top of their own role
+  UNVERIFIED_EMAIL:
+    permissions:
+      - UserGetCurrent
+      - UserUpdateLogout
   OWNER:
+    assignable: true
+    label: "Owner"
+    description: "Everything an admin can do, and invite or promote other owners."
     inherits: [ADMIN]
   NOAUTH:
     inherits: [MEMBER]
     permissions:
       - TenantUpdate
   ADMIN:
+    assignable: true
+    label: "Admin"
+    description: "Everything a member can do, and manage members, invites, API tokens, and Labs features."
     inherits: [MEMBER]
     permissions:
       - TenantEntitlementsUpdate
@@ -19,6 +31,11 @@ roles:
       - TenantInviteDelete
       - TenantUpdate
   MEMBER:
+    assignable: true
+    # the extension's write operations (cloud infrastructure), and so ADMIN and OWNER, never VIEWER
+    extension: write
+    label: "Member"
+    description: "Trigger, cancel, and replay runs, and change workflows, workers, and tenant settings."
     inherits: [VIEWER]
     permissions:
       - ApiTokenList
@@ -74,8 +91,18 @@ roles:
       - V1ServerlessEndpointCreate
       - V1ServerlessEndpointUpdate
       - V1ServerlessEndpointDelete
+      - V1SandboxProviderCreate
+      - V1SandboxProviderUpdate
+      - V1SandboxProviderDelete
   VIEWER:
+    assignable: true
+    # the extension's read operations (cloud infrastructure), and so every role that inherits VIEWER
+    extension: read
+    label: "Viewer"
+    description: "View runs, workflows, events, workers, and tenant settings."
     permissions:
+      - TenantRoleList
+      - ApiTokenCapabilityList
       - TenantAlertingSettingsGet
       - V1EventGet
       - TenantGet
@@ -92,6 +119,9 @@ roles:
       - V1ServerlessEndpointList
       - V1ServerlessEndpointGet
       - V1ServerlessEndpointEventList
+      - V1SandboxProviderList
+      - V1SandboxProviderGet
+      - V1SandboxProviderEventsList
       - V1WebhookReceive
       - V1WorkflowRunList
       - V1EventKeyList
@@ -143,6 +173,7 @@ roles:
       - V1FilterList
       - V1ConcurrencyStrategyList
       - V1ConcurrencyKeyList
+      - V1ConcurrencyTotalsGet
       - TenantGetStepRunQueueMetrics
       - UserUpdateLogin
       - V1FilterGet

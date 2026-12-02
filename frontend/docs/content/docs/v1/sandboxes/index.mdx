@@ -12,9 +12,9 @@ import { Sandboxes } from "@/components/flow-animations/Sandboxes";
 # Sandboxes
 
 <Callout type="info">
-  Connecting a hosted sandbox provider is a Hatchet Cloud feature. To run
-  sandboxes in your own Kubernetes cluster, on Hatchet Cloud or on a self-hosted
-  Hatchet v0.110.0 or newer, use{" "}
+  A self-hosted Hatchet needs <code>SERVER_SANDBOX_OPERATOR_ENABLED=true</code>{" "}
+  and <code>SERVER_OPERATOR_INFRA_BLOCKED_CIDRS</code> on the engine. To run
+  sandboxes in your own Kubernetes cluster, use{" "}
   <a href="https://github.com/hatchet-dev/brickie">Brickie</a>. The same{" "}
   <code>@hatchet-dev/sandbox</code> SDK drives both. Brickie is in beta.
 </Callout>
@@ -47,7 +47,7 @@ The workspace can also be saved and copied, which makes a sandbox a cheap way to
 ## Terminology
 
 - A **[provider](/v1/sandboxes/providers)** is a sandbox provider account connected to your tenant. You add it once in the dashboard with the provider's API key and optional configuration values, as described in [Setup](/v1/sandboxes/setup).
-- A **sandbox operator** runs inside Hatchet Cloud. For each tenant with sandboxes turned on it registers a `hatchet-sandbox` task and serves every call by talking to the upstream provider.
+- A **sandbox operator** runs inside the Hatchet engine. For each tenant with sandboxes turned on it registers a `hatchet-sandbox` task and serves every call by talking to the upstream provider.
 - A **[snapshot](/v1/sandboxes/setup#snapshots)** is the saved state of a sandbox's workspace. A sandbox can be [started again](/v1/sandboxes/using-sandboxes#resuming-a-paused-sandbox) from its latest snapshot. You may also [fork](/v1/sandboxes/using-sandboxes#forks) an existing snapshot for a newly created one.
 
 ## How it looks
