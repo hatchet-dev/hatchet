@@ -195,7 +195,7 @@ function AuthenticatedInner() {
     o.tenants?.some((t) => t.id === tenant?.metadata?.id),
   )?.metadata?.id;
   const orgQuery = useQuery({
-    ...orgApi.organizationGetQuery(orgIdForTenant!),
+    ...orgApi.organizationGetQuery(orgIdForTenant),
     enabled: !!orgIdForTenant && isControlPlaneEnabled,
   });
   const inactivityTimeoutMs = isControlPlaneEnabled

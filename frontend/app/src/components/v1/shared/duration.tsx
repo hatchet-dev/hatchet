@@ -61,7 +61,7 @@ const isValidTimestamp = (
   }
 
   // Check if the date is valid and not too far in the past
-  return !isNaN(date.getTime()) && date.getFullYear() > 1970;
+  return !Number.isNaN(date.getTime()) && date.getFullYear() > 1970;
 };
 
 const durationVariants = cva('text-sm', {

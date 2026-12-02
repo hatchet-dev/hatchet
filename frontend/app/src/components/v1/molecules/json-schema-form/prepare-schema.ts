@@ -280,7 +280,7 @@ export function prepareSchema(schema: object): {
   delete prepared.description;
 
   return {
-    schema: prepared as RJSFSchema,
+    schema: prepared,
     uiSchema: buildUiSchema(prepared, prepared),
   };
 }

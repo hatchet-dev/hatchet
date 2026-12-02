@@ -320,7 +320,7 @@ export function BulkRescheduleScheduledRuns({
 
       setLastResult({
         updatedIds: data?.updatedIds ?? [],
-        errors: (data?.errors ?? []) as { id?: string; error: string }[],
+        errors: data?.errors ?? [],
       });
 
       onSuccess();

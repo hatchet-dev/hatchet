@@ -231,7 +231,7 @@ export function BulkDeleteScheduledRuns({
 
       setLastResult({
         deletedIds: data?.deletedIds ?? [],
-        errors: (data?.errors ?? []) as { id?: string; error: string }[],
+        errors: data?.errors ?? [],
       });
 
       onSuccess();
