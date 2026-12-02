@@ -52,8 +52,8 @@ export default defineConfig({
     'eslint-plugin-storybook',
   ],
   rules: {
-    // Its fix, top-level await, fails the app build: Vite's default target
-    // predates it. It also misfires on Zod's `.catch()`.
+    // Its fix, top-level await, holds up every module importing the file and
+    // so delays app startup. It also misfires on Zod's `.catch()`.
     'unicorn/prefer-top-level-await': 'off',
     // Narrowing `Response`, `URLSearchParams`, WebAuthn responses and our own
     // error classes has no better check.
