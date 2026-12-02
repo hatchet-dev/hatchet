@@ -121,9 +121,11 @@ export function BulkRescheduleScheduledRuns({
     };
 
     load()
-      .catch((error) => {
+      .catch((error: unknown) => {
         if (!cancelled) {
-          setFilterCountError((error as Error).message);
+          setFilterCountError(
+            error instanceof Error ? error.message : String(error),
+          );
         }
       })
       .finally(() => {

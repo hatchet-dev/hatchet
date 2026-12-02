@@ -41,7 +41,6 @@ const migrationPending = {
   'typescript/no-unsafe-type-assertion': 'off',
   'typescript/only-throw-error': 'off',
   'typescript/unbound-method': 'off',
-  'typescript/use-unknown-in-catch-callback-variable': 'off',
   'unicorn/consistent-function-scoping': 'off',
   'unicorn/prefer-array-some': 'off',
   'unicorn/prefer-top-level-await': 'off',
