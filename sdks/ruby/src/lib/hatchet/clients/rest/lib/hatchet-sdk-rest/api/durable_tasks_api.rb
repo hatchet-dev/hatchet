@@ -109,5 +109,111 @@ module HatchetSdkRest
       end
       return data, status_code, headers
     end
+
+    # List durable task stages
+    # Lists one branch of a durable task's event log collapsed into stages. Each stage holds the entries spawned between two awaits, with RUN entries from one bulk spawn merged into a single batch node, so the response grows with the number of awaits rather than checkpoints.
+    # @param tenant [String] The tenant id
+    # @param durable_task [String] The durable task external id
+    # @param [Hash] opts the optional parameters
+    # @option opts [Integer] :branch_id The branch to collapse. Defaults to the latest branch.
+    # @option opts [Integer] :stage_offset The number of stages to skip
+    # @option opts [Integer] :stage_limit The maximum number of stages to return
+    # @return [V1DurableTaskStages]
+    def v1_durable_task_stages_list(tenant, durable_task, opts = {})
+      data, _status_code, _headers = v1_durable_task_stages_list_with_http_info(tenant, durable_task, opts)
+      data
+    end
+
+    # List durable task stages
+    # Lists one branch of a durable task&#39;s event log collapsed into stages. Each stage holds the entries spawned between two awaits, with RUN entries from one bulk spawn merged into a single batch node, so the response grows with the number of awaits rather than checkpoints.
+    # @param tenant [String] The tenant id
+    # @param durable_task [String] The durable task external id
+    # @param [Hash] opts the optional parameters
+    # @option opts [Integer] :branch_id The branch to collapse. Defaults to the latest branch.
+    # @option opts [Integer] :stage_offset The number of stages to skip
+    # @option opts [Integer] :stage_limit The maximum number of stages to return
+    # @return [Array<(V1DurableTaskStages, Integer, Hash)>] V1DurableTaskStages data, response status code and response headers
+    def v1_durable_task_stages_list_with_http_info(tenant, durable_task, opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: DurableTasksApi.v1_durable_task_stages_list ...'
+      end
+      # verify the required parameter 'tenant' is set
+      if @api_client.config.client_side_validation && tenant.nil?
+        fail ArgumentError, "Missing the required parameter 'tenant' when calling DurableTasksApi.v1_durable_task_stages_list"
+      end
+      if @api_client.config.client_side_validation && tenant.to_s.length > 36
+        fail ArgumentError, 'invalid value for "tenant" when calling DurableTasksApi.v1_durable_task_stages_list, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && tenant.to_s.length < 36
+        fail ArgumentError, 'invalid value for "tenant" when calling DurableTasksApi.v1_durable_task_stages_list, the character length must be greater than or equal to 36.'
+      end
+
+      # verify the required parameter 'durable_task' is set
+      if @api_client.config.client_side_validation && durable_task.nil?
+        fail ArgumentError, "Missing the required parameter 'durable_task' when calling DurableTasksApi.v1_durable_task_stages_list"
+      end
+      if @api_client.config.client_side_validation && durable_task.to_s.length > 36
+        fail ArgumentError, 'invalid value for "durable_task" when calling DurableTasksApi.v1_durable_task_stages_list, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && durable_task.to_s.length < 36
+        fail ArgumentError, 'invalid value for "durable_task" when calling DurableTasksApi.v1_durable_task_stages_list, the character length must be greater than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && !opts[:'branch_id'].nil? && opts[:'branch_id'] < 1
+        fail ArgumentError, 'invalid value for "opts[:"branch_id"]" when calling DurableTasksApi.v1_durable_task_stages_list, must be greater than or equal to 1.'
+      end
+
+      if @api_client.config.client_side_validation && !opts[:'stage_offset'].nil? && opts[:'stage_offset'] < 0
+        fail ArgumentError, 'invalid value for "opts[:"stage_offset"]" when calling DurableTasksApi.v1_durable_task_stages_list, must be greater than or equal to 0.'
+      end
+
+      if @api_client.config.client_side_validation && !opts[:'stage_limit'].nil? && opts[:'stage_limit'] < 1
+        fail ArgumentError, 'invalid value for "opts[:"stage_limit"]" when calling DurableTasksApi.v1_durable_task_stages_list, must be greater than or equal to 1.'
+      end
+
+      # resource path
+      local_var_path = '/api/v1/stable/tenants/{tenant}/durable-tasks/{durable-task}/stages'.sub('{' + 'tenant' + '}', CGI.escape(tenant.to_s)).sub('{' + 'durable-task' + '}', CGI.escape(durable_task.to_s))
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+      query_params[:'branchId'] = opts[:'branch_id'] if !opts[:'branch_id'].nil?
+      query_params[:'stageOffset'] = opts[:'stage_offset'] if !opts[:'stage_offset'].nil?
+      query_params[:'stageLimit'] = opts[:'stage_limit'] if !opts[:'stage_limit'].nil?
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body]
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'V1DurableTaskStages'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth', 'bearerAuth']
+
+      new_options = opts.merge(
+        :operation => :"DurableTasksApi.v1_durable_task_stages_list",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:GET, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: DurableTasksApi#v1_durable_task_stages_list\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
   end
 end
