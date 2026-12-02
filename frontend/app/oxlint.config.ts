@@ -35,7 +35,6 @@ const migrationPending = {
   'typescript/no-unsafe-return': 'off',
   'typescript/no-unsafe-type-assertion': 'off',
   'typescript/only-throw-error': 'off',
-  'typescript/unbound-method': 'off',
   'unicorn/consistent-function-scoping': 'off',
   'unicorn/prefer-top-level-await': 'off',
 } as const;
@@ -101,6 +100,8 @@ export default defineConfig({
         'storybook/story-exports': 'error',
         'storybook/use-storybook-expect': 'error',
         'storybook/use-storybook-testing-library': 'error',
+        // Play functions assert on spied methods, as the preset allows in tests.
+        'typescript/unbound-method': 'off',
       },
     },
     {
