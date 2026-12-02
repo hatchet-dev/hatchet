@@ -154,15 +154,6 @@ func (t *tenantManager) Cleanup() error {
 		q.Cleanup()
 	}
 
-	// a flush in flight still commits: wait until its result is in the results channel
-	for _, q := range t.queuers {
-		select {
-		case <-q.stopped:
-		case <-cleanupCtx.Done():
-			t.l.Error().Str("queue_name", q.queueName).Msg("queuer is still flushing after its cleanup deadline; what it assigns may not be sent to a worker")
-		}
-	}
-
 	t.cleanupConcurrencyStrategies(cleanupCtx)
 
 	t.rl.cleanup()
@@ -513,8 +504,14 @@ func (t *tenantManager) startBatchSchedulerLocked(ctx context.Context, stepId uu
 			select {
 			case t.resultsCh <- res:
 			default:
-				// Ensure we don't block indefinitely; fall back to goroutine.
+				// Ensure we don't block indefinitely; fall back to goroutine. The flush that
+				// emits is a registered result producer, so the send it hands off is counted
+				// as an extension of it and a drain waits for it too.
+				t.cf.producers.extend()
+
 				go func() {
+					defer t.cf.producers.leave()
+
 					t.resultsCh <- res
 				}()
 			}

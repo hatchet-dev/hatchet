@@ -806,6 +806,14 @@ func (b *BatchScheduler) assignAndDispatch(ctx context.Context, group *batchGrou
 		return nil, nil
 	}
 
+	// the flush commits, so it registers as a result producer first; once the pool drains
+	// its results it is refused and the items stay buffered for another scheduler
+	if !b.cf.producers.enter() {
+		return items, nil
+	}
+
+	defer b.cf.producers.leave()
+
 	queueToItems := make(map[string][]*sqlcv1.V1BatchedQueueItem)
 
 	for _, item := range items {

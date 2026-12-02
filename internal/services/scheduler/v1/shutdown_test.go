@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,12 +21,14 @@ import (
 )
 
 // stoppablePool runs onRemoveTenants when its tenants are removed, standing for what the
-// queuers of a real pool commit until they are stopped.
+// queuers of a real pool commit until they are stopped, and onDrain when its results are
+// drained, standing for a run that outlived its queuer and commits during the drain.
 type stoppablePool struct {
 	scheduling.Pool
 
 	results         chan *v1.QueueResults
 	onRemoveTenants func()
+	onDrain         func()
 }
 
 func (p *stoppablePool) GetResultsCh() chan *v1.QueueResults                  { return p.results }
@@ -33,15 +36,22 @@ func (p *stoppablePool) GetConcurrencyResultsCh() chan *v1.ConcurrencyResults { 
 func (p *stoppablePool) GetRateLimitPausesEndedCh() chan uuid.UUID            { return nil }
 func (p *stoppablePool) SetTenants([]*sqlcv1.Tenant)                          { p.onRemoveTenants() }
 
+func (p *stoppablePool) DrainResults(context.Context) error {
+	p.onDrain()
+
+	return nil
+}
+
 // heldQueue holds every task-assigned send until release is closed, then refuses it if its
-// context was cancelled and counts it otherwise.
+// context was cancelled and counts it otherwise, signalling each counted send on sent.
 type heldQueue struct {
 	msgqueue.MessageQueue
 	msgqueue.PubSub
 
-	entered chan struct{}
-	release chan struct{}
-	sent    chan struct{}
+	entered   chan struct{}
+	release   chan struct{}
+	sent      chan struct{}
+	sentCount atomic.Int32
 }
 
 func (q *heldQueue) IsReady() bool { return true }
@@ -66,6 +76,7 @@ func (q *heldQueue) SendMessage(ctx context.Context, _ msgqueue.Queue, msg *msgq
 		return err
 	}
 
+	q.sentCount.Add(1)
 	q.sent <- struct{}{}
 
 	return nil
@@ -84,9 +95,10 @@ func (noTenants) ListTenantsBySchedulerPartition(context.Context, string) ([]*sq
 	return nil, errors.New("no tenants")
 }
 
-// Two committed assignments are at risk when the scheduler stops: one whose publish is in
-// flight, and one that a queuer commits after the stop was requested. Both must be sent
-// before the stop returns.
+// Three committed assignments are at risk when the scheduler stops: one whose publish is in
+// flight, one that a queuer commits after the stop was requested, and one that a run which
+// outlived its queuer commits while the pool drains. All must be sent before the stop
+// returns.
 func TestStopPublishesCommittedAssignments(t *testing.T) {
 	workerId := uuid.New()
 
@@ -96,12 +108,20 @@ func TestStopPublishesCommittedAssignments(t *testing.T) {
 		}
 	}
 
-	mq := &heldQueue{entered: make(chan struct{}, 2), release: make(chan struct{}), sent: make(chan struct{}, 2)}
-	pool := &stoppablePool{results: make(chan *v1.QueueResults, 2)}
+	mq := &heldQueue{entered: make(chan struct{}, 3), release: make(chan struct{}), sent: make(chan struct{}, 3)}
+	pool := &stoppablePool{results: make(chan *v1.QueueResults, 3)}
 
 	pool.onRemoveTenants = func() {
 		pool.results <- assigned(2)
 		close(mq.release)
+	}
+
+	// the straggler commits only once the two earlier assignments are published, so a stop
+	// that does not wait for the drain has already stopped reading when it arrives
+	pool.onDrain = func() {
+		<-mq.sent
+		<-mq.sent
+		pool.results <- assigned(3)
 	}
 
 	cron, err := gocron.NewScheduler()
@@ -134,5 +154,5 @@ func TestStopPublishesCommittedAssignments(t *testing.T) {
 	}
 
 	require.NoError(t, stop())
-	require.Len(t, mq.sent, 2)
+	require.Equal(t, int32(3), mq.sentCount.Load())
 }

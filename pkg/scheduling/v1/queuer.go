@@ -68,8 +68,8 @@ type Queuer struct {
 
 	cleanup func()
 
-	// stopped is closed once loopQueue has returned
-	stopped chan struct{}
+	// producers gates and counts flushes, which commit and send to resultsCh
+	producers *resultProducers
 
 	isCleanedUp bool
 
@@ -149,6 +149,7 @@ func newQueuer(conf *sharedConfig, tenantId uuid.UUID, queueName string, s *Sche
 		tenantId:      tenantId,
 		queueName:     queueName,
 		promGate:      conf.promGate,
+		producers:     conf.producers,
 		l:             &queueLogger,
 		s:             s,
 		limit:         defaultLimit,
@@ -177,13 +178,7 @@ func newQueuer(conf *sharedConfig, tenantId uuid.UUID, queueName string, s *Sche
 		queueRepo.Cleanup()
 	}
 
-	q.stopped = make(chan struct{})
-
-	go func() {
-		defer close(q.stopped)
-
-		q.loopQueue(ctx)
-	}()
+	go q.loopQueue(ctx)
 
 	return q
 }
@@ -228,10 +223,6 @@ func (q *Queuer) hasUnassigned() bool {
 }
 
 func (q *Queuer) loopQueue(ctx context.Context) {
-	// the loop returns only once every flush it started has sent its result
-	flushes := sync.WaitGroup{}
-	defer flushes.Wait()
-
 	timer := time.NewTimer(q.nextPollInterval())
 	defer timer.Stop()
 
@@ -411,17 +402,25 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 			}
 
 			wg.Add(1)
-			flushes.Add(1)
 
 			// asynchronously flush to database
 			go func(ar *assignResults) {
-				defer flushes.Done()
 				defer wg.Done()
+
+				// The flush commits, so it registers as a result producer first. Once the
+				// pool drains its results it is refused, and its items stay queued for
+				// another scheduler. An admitted flush is not cancelled with the loop (a
+				// write cancelled while it commits can fail with its assignments in the
+				// database, and then no result is sent for them), and the drain waits for
+				// its result.
+				if !q.producers.enter() {
+					return
+				}
+
+				defer q.producers.leave()
 
 				startFlush := time.Now()
 
-				// not cancelled with the loop: a write cancelled while it commits can fail
-				// with its assignments in the database, and then no result is sent for them
 				numFlushed := q.flushToDatabase(context.WithoutCancel(ctx), ar)
 
 				countMu.Lock()

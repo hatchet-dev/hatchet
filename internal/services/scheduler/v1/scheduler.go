@@ -293,8 +293,9 @@ func (s *Scheduler) Start() (func() error, error) {
 	queueResults := s.pool.GetResultsCh()
 
 	// A result holds assignments that are already committed, so it is published even after
-	// the scheduler is asked to stop: the loop runs until the cleanup has stopped the queuers
-	// and closed stopResults, and returns once what was left in the channel is published.
+	// the scheduler is asked to stop: the loop runs until the cleanup has drained the pool's
+	// producers and closed stopResults, and returns once what was left in the channel is
+	// published.
 	publishCtx := context.WithoutCancel(ctx)
 	stopResults := make(chan struct{})
 	resultsPublished := make(chan struct{})
@@ -382,10 +383,21 @@ func (s *Scheduler) Start() (func() error, error) {
 
 		wg.Wait()
 
-		// Stop every queuer, then publish what they have committed while the publish buffer
-		// and the message queue are still there. SetTenants skips a call made during another
-		// one; none is in flight here, because the cron that makes them is shut down above.
+		// Stop every queuer, wait for the runs that are still committing (a flush that
+		// outlived its queuer, an optimistic run, a batch flush) to send their results, then
+		// publish what is in the channel while the publish buffer and the message queue are
+		// still there. After a complete drain no run commits, so nothing arrives once the
+		// channel is empty. SetTenants skips a call made during another one; none is in
+		// flight here, because the cron that makes them is shut down above.
 		s.pool.SetTenants(nil)
+
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelDrain()
+
+		if err := s.pool.DrainResults(drainCtx); err != nil {
+			s.l.Error().Err(err).Msg("timed out waiting for scheduling runs to commit; some assigned tasks may not be sent to their workers")
+		}
+
 		close(stopResults)
 
 		select {

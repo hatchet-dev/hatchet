@@ -41,6 +41,9 @@ type sharedConfig struct {
 	schedulerAdvisoryLockTimeout time.Duration
 
 	concurrencyInMemoryIndexEnabled bool
+
+	// producers counts the runs that may still send to resultsCh (see resultProducers)
+	producers *resultProducers
 }
 
 // SchedulingPool is responsible for managing a pool of tenantManagers.
@@ -103,6 +106,7 @@ func NewSchedulingPool(
 			schedulerAdvisoryLockTimeout:           schedulerAdvisoryLockTimeout,
 			concurrencyInMemoryIndexEnabled:        concurrencyInMemoryIndexEnabled,
 			taskRepo:                               taskRepo,
+			producers:                              newResultProducers(),
 		},
 		resultsCh:                   resultsCh,
 		concurrencyResultsCh:        concurrencyResultsCh,
@@ -213,6 +217,10 @@ func (p *SchedulingPool) cleanupTenants(toCleanup []*tenantManager) {
 	wg.Wait()
 }
 
+func (p *SchedulingPool) DrainResults(ctx context.Context) error {
+	return p.cf.producers.drain(ctx)
+}
+
 func (p *SchedulingPool) Replenish(ctx context.Context, tenantId uuid.UUID) {
 	if tm := p.getTenantManager(tenantId, false); tm != nil {
 		tm.replenish(ctx)
@@ -304,6 +312,13 @@ func (p *SchedulingPool) RunOptimisticScheduling(ctx context.Context, tenantId u
 		return nil, nil, nil, nil, ErrTenantNotFound
 	}
 
+	// a draining pool admits no run that would commit; the caller falls back to the queue
+	if !p.cf.producers.enter() {
+		return nil, nil, nil, nil, ErrNoOptimisticSlots
+	}
+
+	defer p.cf.producers.leave()
+
 	return tm.runOptimisticScheduling(ctx, opts, localWorkerIds)
 }
 
@@ -329,6 +344,13 @@ func (p *SchedulingPool) RunOptimisticSchedulingFromEvents(ctx context.Context, 
 	if tm == nil {
 		return nil, nil, ErrTenantNotFound
 	}
+
+	// a draining pool admits no run that would commit; the caller falls back to the queue
+	if !p.cf.producers.enter() {
+		return nil, nil, ErrNoOptimisticSlots
+	}
+
+	defer p.cf.producers.leave()
 
 	return tm.runOptimisticSchedulingFromEvents(ctx, opts, localWorkerIds)
 }
