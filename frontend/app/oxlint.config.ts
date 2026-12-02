@@ -11,9 +11,6 @@ const migrationPending = {
   'quality/no-chained-type-assertions': 'off',
   'quality/no-conditional-empty-object-spread': 'off',
   'quality/no-known-value-widening': 'off',
-  'quality/no-object-parameters': 'off',
-  'quality/no-reflect-get': 'off',
-  'quality/no-unknown-returns': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/incompatible-library': 'off',
   'react/no-unescaped-entities': 'off',
@@ -106,6 +103,21 @@ export default defineConfig({
         'storybook/use-storybook-testing-library': 'error',
         // Play functions assert on spied methods, as the preset allows in tests.
         'typescript/unbound-method': 'off',
+      },
+    },
+    {
+      // These helpers turn untyped input into typed values, so they take
+      // `object` or `unknown` by design.
+      files: [
+        'src/lib/error-utils.ts',
+        'src/lib/router-helpers.tsx',
+        'src/components/v1/molecules/json-schema-form/prepare-schema.ts',
+        'src/pages/main/v1/overview/components/dashboard/dashboard-metrics.ts',
+      ],
+      rules: {
+        'quality/no-object-parameters': 'off',
+        'quality/no-reflect-get': 'off',
+        'quality/no-unknown-returns': 'off',
       },
     },
     {
