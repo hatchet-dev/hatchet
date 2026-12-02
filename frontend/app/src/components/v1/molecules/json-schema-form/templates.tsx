@@ -96,7 +96,7 @@ function ArrayFieldItemTemplate({
       <div className="min-w-0 flex-1">{children}</div>
       {hasToolbar && (
         <div className="flex shrink-0">
-          {/* oxlint-disable-next-line react/static-components -- getTemplate returns the registry's template, the same component every render */}
+          {/* oxlint-disable-next-line react/static-components -- getTemplate returns a stable registry component */}
           <ArrayFieldItemButtonsTemplate {...buttonsProps} />
         </div>
       )}
@@ -323,7 +323,7 @@ function CheckboxWidget({
             {required && <span className="required">*</span>}
           </label>
           {description && (
-            // oxlint-disable-next-line react/static-components -- getTemplate returns the registry's template, the same component every render
+            // oxlint-disable-next-line react/static-components -- getTemplate returns a stable registry component
             <DescriptionFieldTemplate
               id={descriptionId(id)}
               description={description}

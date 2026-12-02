@@ -144,9 +144,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   const tableData = React.useMemo(
     () =>
       loadingNoData
-        ? (Array.from<unknown, unknown>({ length: 10 }, () => ({
-            metadata: {},
-          })) as TData[])
+        ? Array.from({ length: 10 }, () => ({ metadata: {} }) as TData)
         : data,
     [loadingNoData, data],
   );
