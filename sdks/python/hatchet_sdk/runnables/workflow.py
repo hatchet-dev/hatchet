@@ -36,6 +36,7 @@ from hatchet_sdk.contracts.v1.workflows_pb2 import (
     CreateWorkflowVersionRequest,
 )
 from hatchet_sdk.contracts.v1.workflows_pb2 import StickyStrategy as StickyStrategyProto
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.runnables.contextvars import (
     ctx_durable_context,
@@ -164,6 +165,11 @@ class TypedTriggerWorkflowRunConfig(BaseModel, Generic[TWorkflowInput]):
 
 class BaseWorkflow(Generic[TWorkflowInput]):
     def __init__(self, config: WorkflowConfig, client: "Hatchet") -> None:
+        if config.encrypt_payloads and client.config.payload_encryptor is None:
+            raise ValueError(
+                f"`{config.name}` sets `encrypt_payloads=True`, but no `payload_encryptor` is set on the client config."
+            )
+
         self._config = config
         self._default_tasks: list[Task[TWorkflowInput, Any]] = []
         self._durable_tasks: list[Task[TWorkflowInput, Any]] = []
@@ -287,7 +293,10 @@ class BaseWorkflow(Generic[TWorkflowInput]):
         return cast(
             "TWorkflowInput",
             self._config.input_validator.validate_python(
-                ctx._workflow_input, context=HATCHET_PYDANTIC_SENTINEL
+                decrypt_payload_if_encrypted(
+                    ctx._workflow_input, self._client.config.payload_encryptor
+                ),
+                context=HATCHET_PYDANTIC_SENTINEL,
             ),
         )
 
@@ -419,6 +428,21 @@ class BaseWorkflow(Generic[TWorkflowInput]):
                 f"`{self.name}` has no `input_validator`, so it cannot be given an input. "
                 "Declare one (e.g. `input_validator=dict[str, Any]`) to pass it an input."
             )
+
+        payload_encryptor = self._client.config.payload_encryptor
+
+        if self._config.encrypt_payloads and payload_encryptor is not None:
+            encrypted_input = payload_encryptor.encrypt(
+                self._config.input_validator.dump_json(
+                    input,
+                    context=HATCHET_PYDANTIC_SENTINEL,
+                )
+            )
+
+            if target == "bytes":
+                return encrypted_input.model_dump_json()
+
+            return encrypted_input.model_dump(mode="json")
 
         if target == "bytes":
             return self._config.input_validator.dump_json(

@@ -20,6 +20,7 @@ from hatchet_sdk.contracts.v1 import workflows_pb2 as workflow_protos
 from hatchet_sdk.contracts.v1.shared import trigger_pb2 as trigger_protos
 from hatchet_sdk.contracts.v1.workflows_pb2_grpc import AdminServiceStub
 from hatchet_sdk.contracts.workflows_pb2_grpc import WorkflowServiceStub
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted
 from hatchet_sdk.exceptions import (
     BulkTriggerIdempotencyCollisionError,
     DedupeViolationError,
@@ -591,7 +592,12 @@ class AdminClient:
         return WorkflowRunDetail(
             external_id=workflow_run_id,
             input=(
-                json.loads(response.input.decode("utf-8")) if response.input else None
+                decrypt_payload_if_encrypted(
+                    json.loads(response.input.decode("utf-8")),
+                    self.config.payload_encryptor,
+                )
+                if response.input
+                else None
             ),
             additional_metadata=(
                 json.loads(response.additional_metadata.decode("utf-8"))
@@ -604,7 +610,10 @@ class AdminClient:
                     readable_id=readable_id,
                     external_id=details.external_id,
                     output=(
-                        json.loads(details.output.decode("utf-8"))
+                        decrypt_payload_if_encrypted(
+                            json.loads(details.output.decode("utf-8")),
+                            self.config.payload_encryptor,
+                        )
                         if details.output
                         else None
                     ),

@@ -114,6 +114,7 @@ class WorkflowConfig(BaseModel):
     task_defaults: TaskDefaults = TaskDefaults()
     default_filters: list[DefaultFilter] = Field(default_factory=list[DefaultFilter])
     default_additional_metadata: JSONSerializableMapping = Field(default_factory=dict)
+    encrypt_payloads: bool = False
 
 
 class BatchTaskConfig(BaseModel):
