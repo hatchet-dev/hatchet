@@ -118,9 +118,12 @@ func (tw *TriggerWriter) TriggerFromEvents(ctx context.Context, tenantId uuid.UU
 		return tw.signaler.SignalEventsCreated(ctx, tenantId, eventIdToOpts, result.EventExternalIdToRuns)
 	})
 
-	eg.Go(func() error {
-		return tw.signaler.SignalCELEvaluationFailures(ctx, tenantId, result.CELEvaluationFailures)
-	})
+	// a message without failures makes its consumer write nothing, in a round trip of its own
+	if len(result.CELEvaluationFailures) > 0 {
+		eg.Go(func() error {
+			return tw.signaler.SignalCELEvaluationFailures(ctx, tenantId, result.CELEvaluationFailures)
+		})
+	}
 
 	eg.Go(func() error {
 		return tw.signaler.SignalTasksCreated(ctx, tenantId, result.Tasks)
