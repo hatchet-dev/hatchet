@@ -29,11 +29,6 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     steps:
       - name: Install via install.hatchet.run
-        # The script looks up the latest release through the GitHub API. The
-        # token keeps that call off the per-IP anonymous rate limit, which
-        # hosted runners on shared egress exhaust.
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: curl -fsSL https://install.hatchet.run/install.sh | bash
 
       - name: Verify the installed binary

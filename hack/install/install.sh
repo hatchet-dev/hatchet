@@ -220,8 +220,10 @@ get_version() {
         fi
 
         if [ -z "$VERSION" ]; then
-            log_error "Failed to fetch latest stable version"
-            log_error "Retry later, set GITHUB_TOKEN to raise the GitHub API rate limit, or pass a version explicitly: bash -s -- vX.Y.Z"
+            log_error "Could not reach GitHub to determine the latest Hatchet CLI version."
+            log_error "This is usually a network issue or GitHub API rate limiting on your IP. Try again in a few minutes,"
+            log_error "or install a specific version directly: curl -fsSL https://install.hatchet.run/install.sh | bash -s -- vX.Y.Z"
+            log_error "Releases: https://github.com/${REPO}/releases"
             exit 1
         fi
 
@@ -229,24 +231,16 @@ get_version() {
     fi
 }
 
-# GET a GitHub API URL, sending a bearer token when one is available so the
-# request counts against the token's rate limit instead of the caller's IP.
+# GET a GitHub API URL anonymously. Deliberately does not pick up GITHUB_TOKEN
+# or similar from the environment; an install script should not send the
+# caller's credentials anywhere.
 github_api_get() {
     local url="$1"
-    local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
     if [ "$DOWNLOADER" = "curl" ]; then
-        if [ -n "$token" ]; then
-            curl -fsSL -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" "$url"
-        else
-            curl -fsSL -H "Accept: application/vnd.github+json" "$url"
-        fi
+        curl -fsSL -H "Accept: application/vnd.github+json" "$url"
     else
-        if [ -n "$token" ]; then
-            wget -qO- --header="Authorization: Bearer ${token}" --header="Accept: application/vnd.github+json" "$url"
-        else
-            wget -qO- --header="Accept: application/vnd.github+json" "$url"
-        fi
+        wget -qO- --header="Accept: application/vnd.github+json" "$url"
     fi
 }
 
