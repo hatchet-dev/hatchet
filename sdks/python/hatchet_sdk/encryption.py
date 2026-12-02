@@ -7,7 +7,7 @@ from collections import OrderedDict
 from datetime import timedelta
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from hatchet_sdk.exceptions import PayloadDecryptionError
 
@@ -167,7 +167,7 @@ class PayloadEncryptor:
 
 
 def decrypt_payload_if_encrypted(
-    payload: Any,  # noqa: ANN401
+    payload: JsonValue,
     payload_encryptor: PayloadEncryptor | None,
 ) -> Any:  # noqa: ANN401
     if not isinstance(payload, dict) or "__hatchet_encrypted_payload" not in payload:
