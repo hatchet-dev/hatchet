@@ -87,7 +87,9 @@ const useSaveOrganization = ({
       await invalidateUserUniverse();
       // Yield a tick so React can flush the universe context update
       // before afterSave navigates away.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       capture('onboarding_tenant_created', {
         tenant_type: 'cloud',
         is_cloud: true,
