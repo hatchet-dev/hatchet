@@ -1,4 +1,5 @@
-import { LOG_LEVELS, LogLevel, ParsedLogQuery } from './types';
+import type { LogLevel, ParsedLogQuery } from './types';
+import { LOG_LEVELS } from './types';
 import {
   tokenizeFilterQuery,
   isFilterToken,
@@ -22,8 +23,8 @@ export function parseLogQuery(query: string): ParsedLogQuery {
           errors.push(`Invalid log level: "${value}"`);
         }
       } else if (key.toLowerCase() === 'attempt') {
-        const parsedAttempt = parseInt(value, 10);
-        if (!isNaN(parsedAttempt) && parsedAttempt > 0) {
+        const parsedAttempt = Number.parseInt(value, 10);
+        if (!Number.isNaN(parsedAttempt) && parsedAttempt > 0) {
           attempt = parsedAttempt;
         } else {
           errors.push(`Invalid attempt number: "${value}"`);

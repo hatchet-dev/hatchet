@@ -4,14 +4,17 @@ import { TotalsStrip } from './components/totals-strip';
 import {
   STRATEGIES_PAGE_SIZE,
   useConcurrencyStrategies,
+  useConcurrencyTotals,
 } from './hooks/use-concurrency';
-import { ConcurrencySearch, normalizeConcurrencySearch } from './search';
+import type { ConcurrencySearch } from './search';
+import { normalizeConcurrencySearch } from './search';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import { useLiveClock } from '@/hooks/use-live-clock';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { queries, V1ConcurrencyStrategy } from '@/lib/api';
+import type { V1ConcurrencyStrategy } from '@/lib/api';
+import { queries } from '@/lib/api';
 import { docsPages } from '@/lib/generated/docs';
 import { NotFound } from '@/pages/error/components/not-found';
 import { tenantConcurrencyRoute } from '@/router';
@@ -45,8 +48,11 @@ function Concurrency({ tenantId }: ConcurrencyProps) {
   const { data, isLoading, isRefetching, error, refetch } =
     useConcurrencyStrategies(tenantId);
 
+  const totals = useConcurrencyTotals(tenantId);
+
   const refresh = () => {
     void refetch();
+    void totals.refetch();
     void queryClient.invalidateQueries({
       queryKey: [
         ...queries.v1Concurrency.keys._def,
@@ -155,6 +161,9 @@ function Concurrency({ tenantId }: ConcurrencyProps) {
         <>
           <TotalsStrip
             strategies={all}
+            totals={totals.data}
+            totalsLoading={totals.isLoading}
+            totalsError={totals.isError}
             loading={isLoading}
             now={now}
             onOpenKey={openKey}

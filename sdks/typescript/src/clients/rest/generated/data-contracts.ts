@@ -1250,7 +1250,7 @@ export interface V1ConcurrencyStrategy {
    */
   queuedKeyCount: number;
   /**
-   * Running runs, each holding a slot.
+   * Slots in use. A run keeps its slot until it finishes, so this includes runs waiting at a later strategy of their chain.
    * @format int64
    */
   runningCount: number;
@@ -1279,7 +1279,10 @@ export interface V1ConcurrencyKey {
    * @format int32
    */
   maxRuns: number;
-  /** @format int64 */
+  /**
+   * Slots in use on this key, including runs waiting at a later strategy of their chain.
+   * @format int64
+   */
   runningCount: number;
   /** @format int64 */
   queuedCount: number;
@@ -1298,6 +1301,30 @@ export interface V1ConcurrencyKeyList {
    * @format int64
    */
   total: number;
+}
+
+/** Tenant-wide counts. A run in a chain of strategies holds a slot in each of them, so these are not the sums of the per-strategy counts. */
+export interface V1ConcurrencyTotals {
+  /**
+   * Keys with a slot in use or a queued run, across all strategies.
+   * @format int64
+   */
+  keyCount: number;
+  /**
+   * Keys with at least one queued run, across all strategies.
+   * @format int64
+   */
+  queuedKeyCount: number;
+  /**
+   * Runs that passed every strategy of their chain, each counted once.
+   * @format int64
+   */
+  runningCount: number;
+  /**
+   * Runs waiting at a strategy. A run waits at one strategy at a time.
+   * @format int64
+   */
+  queuedCount: number;
 }
 
 export interface V1Filter {
@@ -2037,6 +2064,8 @@ export interface APIToken {
   name: string;
   /** Whether the token is limited to viewer access over REST and cannot use gRPC. */
   readOnly: boolean;
+  /** The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only. */
+  capabilities?: string[];
   /**
    * When the API token expires.
    * @format date-time
@@ -2057,6 +2086,11 @@ export interface CreateAPITokenRequest {
   name: string;
   /** Limit the token to viewer access over REST and deny all gRPC calls. Defaults to false. */
   readOnly?: boolean;
+  /**
+   * The capabilities that decide which REST operations and gRPC procedures the token can call, e.g. ["worker"] or ["events:push"]. Defaults to ["all"].
+   * @minItems 1
+   */
+  capabilities?: string[];
   /** The duration for which the token is valid. */
   expiresIn?: string;
 }
@@ -2064,6 +2098,40 @@ export interface CreateAPITokenRequest {
 export interface CreateAPITokenResponse {
   /** The API token. */
   token: string;
+}
+
+export interface TokenCapability {
+  /** The name to pass in an API token's capabilities. */
+  name: string;
+  /** A short display name for a bundle, e.g. "Read". */
+  label?: string;
+  /** What the capability lets a token do. */
+  description: string;
+  /** The section the capability is listed under. */
+  group?: string;
+  /** Whether the capability only stands for the capabilities in includes. */
+  bundle: boolean;
+  /** The listed capabilities this one grants through inheritance, for a bundle every one it stands for. */
+  includes: string[];
+}
+
+export interface TokenCapabilityList {
+  rows: TokenCapability[];
+}
+
+export interface TenantRole {
+  /** The role's name, as a tenant member's role. */
+  name: string;
+  /** A short display name, e.g. "Admin". */
+  label: string;
+  /** What a member with the role can do. */
+  description: string;
+  /** The REST operations the role allows, by operation id. */
+  operations: string[];
+}
+
+export interface TenantRoleList {
+  rows: TenantRole[];
 }
 
 /** A workflow ID. */

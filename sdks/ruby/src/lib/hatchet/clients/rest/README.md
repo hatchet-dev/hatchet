@@ -76,16 +76,13 @@ end
 
 api_instance = HatchetSdkRest::APITokenApi.new
 tenant = '38400000-8cf0-11bd-b23e-10b96e4ef00d' # String | The tenant id
-opts = {
-  create_api_token_request: HatchetSdkRest::CreateAPITokenRequest.new({name: 'name_example'}) # CreateAPITokenRequest |
-}
 
 begin
-  #Create API Token
-  result = api_instance.api_token_create(tenant, opts)
+  #List API token capabilities
+  result = api_instance.api_token_capability_list(tenant)
   p result
 rescue HatchetSdkRest::ApiError => e
-  puts "Exception when calling APITokenApi->api_token_create: #{e}"
+  puts "Exception when calling APITokenApi->api_token_capability_list: #{e}"
 end
 
 ```
@@ -96,12 +93,14 @@ All URIs are relative to *http://localhost*
 
 Class | Method | HTTP request | Description
 ------------ | ------------- | ------------- | -------------
+*HatchetSdkRest::APITokenApi* | [**api_token_capability_list**](docs/APITokenApi.md#api_token_capability_list) | **GET** /api/v1/tenants/{tenant}/api-tokens/capabilities | List API token capabilities
 *HatchetSdkRest::APITokenApi* | [**api_token_create**](docs/APITokenApi.md#api_token_create) | **POST** /api/v1/tenants/{tenant}/api-tokens | Create API Token
 *HatchetSdkRest::APITokenApi* | [**api_token_list**](docs/APITokenApi.md#api_token_list) | **GET** /api/v1/tenants/{tenant}/api-tokens | List API Tokens
 *HatchetSdkRest::APITokenApi* | [**api_token_update_revoke**](docs/APITokenApi.md#api_token_update_revoke) | **POST** /api/v1/api-tokens/{api-token} | Revoke API Token
 *HatchetSdkRest::CELApi* | [**v1_cel_debug**](docs/CELApi.md#v1_cel_debug) | **POST** /api/v1/stable/tenants/{tenant}/cel/debug | Debug a CEL expression
 *HatchetSdkRest::ConcurrencyApi* | [**v1_concurrency_key_list**](docs/ConcurrencyApi.md#v1_concurrency_key_list) | **GET** /api/v1/stable/tenants/{tenant}/concurrency/strategies/{scope}/{strategy}/keys | List concurrency keys
 *HatchetSdkRest::ConcurrencyApi* | [**v1_concurrency_strategy_list**](docs/ConcurrencyApi.md#v1_concurrency_strategy_list) | **GET** /api/v1/stable/tenants/{tenant}/concurrency/strategies | List concurrency strategies
+*HatchetSdkRest::ConcurrencyApi* | [**v1_concurrency_totals_get**](docs/ConcurrencyApi.md#v1_concurrency_totals_get) | **GET** /api/v1/stable/tenants/{tenant}/concurrency/totals | Get concurrency totals
 *HatchetSdkRest::DefaultApi* | [**info_get_version**](docs/DefaultApi.md#info_get_version) | **GET** /api/v1/version | We return the version for the currently running server
 *HatchetSdkRest::DefaultApi* | [**monitoring_post_run_probe**](docs/DefaultApi.md#monitoring_post_run_probe) | **POST** /api/v1/monitoring/{tenant}/probe | Detailed Health Probe For the Instance
 *HatchetSdkRest::DefaultApi* | [**tenant_invite_delete**](docs/DefaultApi.md#tenant_invite_delete) | **DELETE** /api/v1/tenants/{tenant}/invites/{tenant-invite} | Delete invite
@@ -190,6 +189,7 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::TenantApi* | [**tenant_member_list**](docs/TenantApi.md#tenant_member_list) | **GET** /api/v1/tenants/{tenant}/members | List tenant members
 *HatchetSdkRest::TenantApi* | [**tenant_member_update**](docs/TenantApi.md#tenant_member_update) | **PATCH** /api/v1/tenants/{tenant}/members/{member} | Update a tenant member
 *HatchetSdkRest::TenantApi* | [**tenant_resource_policy_get**](docs/TenantApi.md#tenant_resource_policy_get) | **GET** /api/v1/tenants/{tenant}/resource-policy | Create tenant alert email group
+*HatchetSdkRest::TenantApi* | [**tenant_role_list**](docs/TenantApi.md#tenant_role_list) | **GET** /api/v1/tenants/{tenant}/roles | List tenant roles
 *HatchetSdkRest::TenantApi* | [**tenant_update**](docs/TenantApi.md#tenant_update) | **PATCH** /api/v1/tenants/{tenant} | Update tenant
 *HatchetSdkRest::TenantApi* | [**user_list_tenant_invites**](docs/TenantApi.md#user_list_tenant_invites) | **GET** /api/v1/users/invites | List tenant invites
 *HatchetSdkRest::UserApi* | [**tenant_memberships_list**](docs/UserApi.md#tenant_memberships_list) | **GET** /api/v1/users/memberships | List tenant memberships
@@ -376,8 +376,12 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::TenantResource](docs/TenantResource.md)
  - [HatchetSdkRest::TenantResourceLimit](docs/TenantResourceLimit.md)
  - [HatchetSdkRest::TenantResourcePolicy](docs/TenantResourcePolicy.md)
+ - [HatchetSdkRest::TenantRole](docs/TenantRole.md)
+ - [HatchetSdkRest::TenantRoleList](docs/TenantRoleList.md)
  - [HatchetSdkRest::TenantStepRunQueueMetrics](docs/TenantStepRunQueueMetrics.md)
  - [HatchetSdkRest::TenantVersion](docs/TenantVersion.md)
+ - [HatchetSdkRest::TokenCapability](docs/TokenCapability.md)
+ - [HatchetSdkRest::TokenCapabilityList](docs/TokenCapabilityList.md)
  - [HatchetSdkRest::TriggerRunResult](docs/TriggerRunResult.md)
  - [HatchetSdkRest::TriggerWorkflowRunRequest](docs/TriggerWorkflowRunRequest.md)
  - [HatchetSdkRest::UpdateCronWorkflowTriggerRequest](docs/UpdateCronWorkflowTriggerRequest.md)
@@ -409,6 +413,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1ConcurrencyStrategy](docs/V1ConcurrencyStrategy.md)
  - [HatchetSdkRest::V1ConcurrencyStrategyList](docs/V1ConcurrencyStrategyList.md)
  - [HatchetSdkRest::V1ConcurrencyStrategyUsage](docs/V1ConcurrencyStrategyUsage.md)
+ - [HatchetSdkRest::V1ConcurrencyTotals](docs/V1ConcurrencyTotals.md)
  - [HatchetSdkRest::V1CreateFilterRequest](docs/V1CreateFilterRequest.md)
  - [HatchetSdkRest::V1CreateServerlessEndpointRequest](docs/V1CreateServerlessEndpointRequest.md)
  - [HatchetSdkRest::V1CreateWebhookRequest](docs/V1CreateWebhookRequest.md)

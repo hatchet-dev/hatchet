@@ -41,7 +41,7 @@ import {
 } from '@/hooks/use-subscription-upgrade';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
-import {
+import type {
   OrganizationBillingState,
   OrganizationResourceLimit,
   SubscriptionPlan,
@@ -316,9 +316,7 @@ function toResourceId(featureId?: string): ResourceId | null {
     return null;
   }
   const mapped = DAILY_LIMIT_TO_RESOURCE[featureId] ?? featureId;
-  return RESOURCES.some((resource) => resource.id === mapped)
-    ? (mapped as ResourceId)
-    : null;
+  return RESOURCES.some((resource) => resource.id === mapped) ? mapped : null;
 }
 
 function salesUrl(tenantName?: string, tenantId?: string) {

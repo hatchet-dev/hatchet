@@ -1,5 +1,5 @@
+import type { ChartConfig } from '@/components/v1/ui/chart';
 import {
-  ChartConfig,
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,

@@ -130,6 +130,8 @@ V1ConcurrencyStrategyUsage:
   $ref: "./v1/concurrency.yaml#/V1ConcurrencyStrategyUsage"
 V1ConcurrencyStrategy:
   $ref: "./v1/concurrency.yaml#/V1ConcurrencyStrategy"
+V1ConcurrencyTotals:
+  $ref: "./v1/concurrency.yaml#/V1ConcurrencyTotals"
 V1ConcurrencyStrategyList:
   $ref: "./v1/concurrency.yaml#/V1ConcurrencyStrategyList"
 V1ConcurrencyKey:
@@ -318,6 +320,14 @@ CreateAPITokenResponse:
   $ref: "./api_tokens.yaml#/CreateAPITokenResponse"
 ListAPITokensResponse:
   $ref: "./api_tokens.yaml#/ListAPITokensResponse"
+TokenCapability:
+  $ref: "./api_tokens.yaml#/TokenCapability"
+TokenCapabilityList:
+  $ref: "./api_tokens.yaml#/TokenCapabilityList"
+TenantRole:
+  $ref: "./api_tokens.yaml#/TenantRole"
+TenantRoleList:
+  $ref: "./api_tokens.yaml#/TenantRoleList"
 RerunStepRunRequest:
   $ref: "./workflow_run.yaml#/RerunStepRunRequest"
 TriggerWorkflowRunRequest:

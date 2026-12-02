@@ -1,10 +1,10 @@
 import { ConfirmDialog } from '@/components/v1/molecules/confirm-dialog';
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
 import useControlPlane from '@/hooks/use-control-plane';
-import { TenantMember } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
 import { useTenantApi } from '@/lib/api/tenant-wrapper';
 import { useApiError } from '@/lib/hooks';
-import { UserContextType } from '@/lib/outlet';
+import type { UserContextType } from '@/lib/outlet';
 import { useOutletContext } from '@/lib/router-helpers';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import queryClient from '@/query-client';

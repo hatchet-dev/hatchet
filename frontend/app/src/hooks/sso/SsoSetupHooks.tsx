@@ -1,15 +1,12 @@
 import { PROVIDER_CONFIG } from '@/lib/sso/sso-constants';
-import {
-  createFormSchema,
-  editFormSchema,
-  FormValues,
-} from '@/lib/sso/sso-schemas';
-import {
+import type { FormValues } from '@/lib/sso/sso-schemas';
+import { createFormSchema, editFormSchema } from '@/lib/sso/sso-schemas';
+import type {
   IdpInfoFromCustomer,
   ProviderKey,
   SsoApi,
-  SsoSetupStep,
 } from '@/lib/sso/sso-types';
+import { SsoSetupStep } from '@/lib/sso/sso-types';
 import {
   hydrateSsoForm,
   inferSsoProvider,
@@ -64,7 +61,7 @@ export function SsoSetupProvider({
 }: SsoSetupProviderProps) {
   const [provider, setProvider] = useState<ProviderKey>('Generic');
   const [form, setForm] = useState<FormValues>(
-    () => PROVIDER_CONFIG.Generic.defaultForm as FormValues,
+    () => PROVIDER_CONFIG.Generic.defaultForm,
   );
 
   const [step, setStep] = useState<SsoSetupStep>(
@@ -151,7 +148,7 @@ export function SsoSetupProvider({
 
   // Form update handler
   function onChange(key: string, value: string | boolean) {
-    setForm((f) => ({ ...f, [key]: value }) as FormValues);
+    setForm((f) => ({ ...f, [key]: value }));
     setHasUnsavedChanges(true);
   }
 
@@ -194,7 +191,7 @@ export function SsoSetupProvider({
     }
 
     setProvider(p);
-    setForm(PROVIDER_CONFIG[p].defaultForm as FormValues);
+    setForm(PROVIDER_CONFIG[p].defaultForm);
     setStep(SsoSetupStep.Configuration);
   };
 
@@ -223,7 +220,7 @@ export function SsoSetupProvider({
     } else {
       // No config exists, reset to clean state
       setProvider('Generic');
-      setForm(PROVIDER_CONFIG.Generic.defaultForm as FormValues);
+      setForm(PROVIDER_CONFIG.Generic.defaultForm);
     }
   };
 
@@ -234,7 +231,7 @@ export function SsoSetupProvider({
     setApiError(null);
     setShowDeleteConfirm(false);
     setProvider('Generic');
-    setForm(PROVIDER_CONFIG.Generic.defaultForm as FormValues);
+    setForm(PROVIDER_CONFIG.Generic.defaultForm);
   };
 
   const value: SsoSetupContextValue = {

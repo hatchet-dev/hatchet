@@ -1,5 +1,5 @@
 import { SetupCard } from '@/components/layout/setup-card';
-import { PropsWithChildren, ReactNode } from 'react';
+import type { PropsWithChildren, ReactNode } from 'react';
 
 // Error states render both full-screen (root error boundary) and inside the
 // app shell next to the sidebar (resource not found), so this centers a

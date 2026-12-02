@@ -77,7 +77,9 @@ import {
   TenantMemberList,
   TenantQueueMetrics,
   TenantResourcePolicy,
+  TenantRoleList,
   TenantStepRunQueueMetrics,
+  TokenCapabilityList,
   TriggerRunResult,
   TriggerWorkflowRunRequest,
   UpdateCronWorkflowTriggerRequest,
@@ -103,6 +105,7 @@ import {
   V1ConcurrencyKeyList,
   V1ConcurrencyScope,
   V1ConcurrencyStrategyList,
+  V1ConcurrencyTotals,
   V1CreateFilterRequest,
   V1CreateServerlessEndpointRequest,
   V1CreateWebhookRequest,
@@ -1208,6 +1211,23 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
       path: `/api/v1/stable/tenants/${tenant}/concurrency/strategies/${scope}/${strategy}/keys`,
       method: 'GET',
       query: query,
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Gets the tenant-wide concurrency totals. A run in a chain of strategies holds a slot in each of them, so these are not the sums of the per-strategy counts.
+   *
+   * @tags Concurrency
+   * @name V1ConcurrencyTotalsGet
+   * @summary Get concurrency totals
+   * @request GET:/api/v1/stable/tenants/{tenant}/concurrency/totals
+   * @secure
+   */
+  v1ConcurrencyTotalsGet = (tenant: string, params: RequestParams = {}) =>
+    this.request<V1ConcurrencyTotals, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/concurrency/totals`,
+      method: 'GET',
       secure: true,
       format: 'json',
       ...params,
@@ -2358,6 +2378,40 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
   apiTokenList = (tenant: string, params: RequestParams = {}) =>
     this.request<ListAPITokensResponse, APIErrors>({
       path: `/api/v1/tenants/${tenant}/api-tokens`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description List the capabilities an API token in this tenant can hold, with the bundles that group them
+   *
+   * @tags API Token
+   * @name ApiTokenCapabilityList
+   * @summary List API token capabilities
+   * @request GET:/api/v1/tenants/{tenant}/api-tokens/capabilities
+   * @secure
+   */
+  apiTokenCapabilityList = (tenant: string, params: RequestParams = {}) =>
+    this.request<TokenCapabilityList, APIErrors>({
+      path: `/api/v1/tenants/${tenant}/api-tokens/capabilities`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description List the roles a tenant member can hold, with the operations each allows
+   *
+   * @tags Tenant
+   * @name TenantRoleList
+   * @summary List tenant roles
+   * @request GET:/api/v1/tenants/{tenant}/roles
+   * @secure
+   */
+  tenantRoleList = (tenant: string, params: RequestParams = {}) =>
+    this.request<TenantRoleList, APIErrors>({
+      path: `/api/v1/tenants/${tenant}/roles`,
       method: 'GET',
       secure: true,
       format: 'json',

@@ -1,10 +1,10 @@
-import { StreamTopicWithMetadata } from '../hooks/use-stream-topics';
+import type { StreamTopicWithMetadata } from '../hooks/use-stream-topics';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { Badge } from '@/components/v1/ui/badge';
 import { cn } from '@/lib/utils';
 import { ArrowDownIcon } from '@radix-ui/react-icons';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 
 export const StreamTopicColumn = {
   topic: 'Topic',

@@ -1,3 +1,4 @@
+import { RoleSelectItems } from '@/components/v1/molecules/role-select-items';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
 import {
@@ -31,9 +32,10 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import useControlPlane from '@/hooks/use-control-plane';
-import { TenantMember, TenantMemberRole } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import { TenantMemberRole } from '@/lib/api';
 import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
-import {
+import type {
   CreateTenantInviteRequest,
   TenantInvite,
 } from '@/lib/api/generated/data-contracts';
@@ -341,12 +343,9 @@ const CreateTenantInviteForm = ({
                           <SelectValue id="role" placeholder="Role..." />
                         </SelectTrigger>
                         <SelectContent>
-                          {!props.isControlPlaneEnabled && (
-                            <SelectItem value="OWNER">Owner</SelectItem>
-                          )}
-                          <SelectItem value="ADMIN">Admin</SelectItem>
-                          <SelectItem value="MEMBER">Member</SelectItem>
-                          <SelectItem value="VIEWER">Viewer</SelectItem>
+                          <RoleSelectItems
+                            allowOwner={!props.isControlPlaneEnabled}
+                          />
                         </SelectContent>
                       </Select>
                     );

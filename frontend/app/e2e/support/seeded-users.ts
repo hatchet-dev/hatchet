@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 export type SeededUserKey = 'owner' | 'admin' | 'member';
 
@@ -13,7 +12,7 @@ type SeededUser = {
 };
 
 const SEEDED_USERS_PATH = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
+  import.meta.dirname,
   'seeded-users.generated.json',
 );
 

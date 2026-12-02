@@ -4,7 +4,7 @@ import {
   RateLimitColumn,
 } from './components/rate-limit-columns';
 import { useRateLimits } from './hooks/use-rate-limits';
-import { RateLimitWithMetadata } from './hooks/use-rate-limits';
+import type { RateLimitWithMetadata } from './hooks/use-rate-limits';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table';
 import { ToolbarType } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
@@ -16,7 +16,7 @@ import api from '@/lib/api';
 import { docsPages } from '@/lib/generated/docs';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
-import { VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 import { useMemo } from 'react';
 
 export default function RateLimits() {

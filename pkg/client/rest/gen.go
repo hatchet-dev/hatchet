@@ -362,6 +362,9 @@ type APIResourceMeta struct {
 
 // APIToken defines model for APIToken.
 type APIToken struct {
+	// Capabilities The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only.
+	Capabilities *[]string `json:"capabilities,omitempty"`
+
 	// ExpiresAt When the API token expires.
 	ExpiresAt time.Time       `json:"expiresAt"`
 	Metadata  APIResourceMeta `json:"metadata"`
@@ -417,6 +420,9 @@ type ConcurrencyStat struct {
 
 // CreateAPITokenRequest defines model for CreateAPITokenRequest.
 type CreateAPITokenRequest struct {
+	// Capabilities The capabilities that decide which REST operations and gRPC procedures the token can call, e.g. ["worker"] or ["events:push"]. Defaults to ["all"].
+	Capabilities *[]string `json:"capabilities,omitempty"`
+
 	// ExpiresIn The duration for which the token is valid.
 	ExpiresIn *string `json:"expiresIn,omitempty" validate:"omitnil,duration"`
 
@@ -1253,6 +1259,26 @@ type TenantResourcePolicy struct {
 	Limits []TenantResourceLimit `json:"limits"`
 }
 
+// TenantRole defines model for TenantRole.
+type TenantRole struct {
+	// Description What a member with the role can do.
+	Description string `json:"description"`
+
+	// Label A short display name, e.g. "Admin".
+	Label string `json:"label"`
+
+	// Name The role's name, as a tenant member's role.
+	Name string `json:"name"`
+
+	// Operations The REST operations the role allows, by operation id.
+	Operations []string `json:"operations"`
+}
+
+// TenantRoleList defines model for TenantRoleList.
+type TenantRoleList struct {
+	Rows []TenantRole `json:"rows"`
+}
+
 // TenantStepRunQueueMetrics defines model for TenantStepRunQueueMetrics.
 type TenantStepRunQueueMetrics struct {
 	Queues *map[string]interface{} `json:"queues,omitempty"`
@@ -1260,6 +1286,32 @@ type TenantStepRunQueueMetrics struct {
 
 // TenantVersion defines model for TenantVersion.
 type TenantVersion = enums.TenantMajorEngineVersion
+
+// TokenCapability defines model for TokenCapability.
+type TokenCapability struct {
+	// Bundle Whether the capability only stands for the capabilities in includes.
+	Bundle bool `json:"bundle"`
+
+	// Description What the capability lets a token do.
+	Description string `json:"description"`
+
+	// Group The section the capability is listed under.
+	Group *string `json:"group,omitempty"`
+
+	// Includes The listed capabilities this one grants through inheritance, for a bundle every one it stands for.
+	Includes []string `json:"includes"`
+
+	// Label A short display name for a bundle, e.g. "Read".
+	Label *string `json:"label,omitempty"`
+
+	// Name The name to pass in an API token's capabilities.
+	Name string `json:"name"`
+}
+
+// TokenCapabilityList defines model for TokenCapabilityList.
+type TokenCapabilityList struct {
+	Rows []TokenCapability `json:"rows"`
+}
 
 // TriggerRunResult defines model for TriggerRunResult.
 type TriggerRunResult struct {
@@ -1490,7 +1542,9 @@ type V1ConcurrencyKey struct {
 	// OldestQueuedAt When the longest-queued run on this key was created. Unset when nothing is queued.
 	OldestQueuedAt *time.Time `json:"oldestQueuedAt,omitempty"`
 	QueuedCount    int64      `json:"queuedCount"`
-	RunningCount   int64      `json:"runningCount"`
+
+	// RunningCount Slots in use on this key, including runs waiting at a later strategy of their chain.
+	RunningCount int64 `json:"runningCount"`
 }
 
 // V1ConcurrencyKeyList defines model for V1ConcurrencyKeyList.
@@ -1546,7 +1600,7 @@ type V1ConcurrencyStrategy struct {
 	// QueuedKeyCount Keys with at least one queued run.
 	QueuedKeyCount int64 `json:"queuedKeyCount"`
 
-	// RunningCount Running runs, each holding a slot.
+	// RunningCount Slots in use. A run keeps its slot until it finishes, so this includes runs waiting at a later strategy of their chain.
 	RunningCount int64 `json:"runningCount"`
 
 	// Scope Where a concurrency strategy is defined. SHARED strategies are named, tenant-wide and can be used by tasks in several workflows.
@@ -1581,6 +1635,21 @@ type V1ConcurrencyStrategyUsage struct {
 	TaskName     string             `json:"taskName"`
 	WorkflowId   openapi_types.UUID `json:"workflowId"`
 	WorkflowName string             `json:"workflowName"`
+}
+
+// V1ConcurrencyTotals Tenant-wide counts. A run in a chain of strategies holds a slot in each of them, so these are not the sums of the per-strategy counts.
+type V1ConcurrencyTotals struct {
+	// KeyCount Keys with a slot in use or a queued run, across all strategies.
+	KeyCount int64 `json:"keyCount"`
+
+	// QueuedCount Runs waiting at a strategy. A run waits at one strategy at a time.
+	QueuedCount int64 `json:"queuedCount"`
+
+	// QueuedKeyCount Keys with at least one queued run, across all strategies.
+	QueuedKeyCount int64 `json:"queuedKeyCount"`
+
+	// RunningCount Runs that passed every strategy of their chain, each counted once.
+	RunningCount int64 `json:"runningCount"`
 }
 
 // V1CreateFilterRequest defines model for V1CreateFilterRequest.
@@ -4100,6 +4169,9 @@ type ClientInterface interface {
 	// V1ConcurrencyKeyList request
 	V1ConcurrencyKeyList(ctx context.Context, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// V1ConcurrencyTotalsGet request
+	V1ConcurrencyTotalsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// V1DurableTaskBranchWithBody request with any body
 	V1DurableTaskBranchWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -4267,6 +4339,9 @@ type ClientInterface interface {
 
 	ApiTokenCreate(ctx context.Context, tenant openapi_types.UUID, body ApiTokenCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ApiTokenCapabilityList request
+	ApiTokenCapabilityList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// TenantEntitlementsGet request
 	TenantEntitlementsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -4348,6 +4423,9 @@ type ClientInterface interface {
 
 	// TenantResourcePolicyGet request
 	TenantResourcePolicyGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TenantRoleList request
+	TenantRoleList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SlackWebhookList request
 	SlackWebhookList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -4912,6 +4990,18 @@ func (c *Client) V1ConcurrencyStrategyList(ctx context.Context, tenant openapi_t
 
 func (c *Client) V1ConcurrencyKeyList(ctx context.Context, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1ConcurrencyKeyListRequest(c.Server, tenant, scope, strategy, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ConcurrencyTotalsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ConcurrencyTotalsGetRequest(c.Server, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -5642,6 +5732,18 @@ func (c *Client) ApiTokenCreate(ctx context.Context, tenant openapi_types.UUID, 
 	return c.Client.Do(req)
 }
 
+func (c *Client) ApiTokenCapabilityList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApiTokenCapabilityListRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) TenantEntitlementsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTenantEntitlementsGetRequest(c.Server, tenant)
 	if err != nil {
@@ -5992,6 +6094,18 @@ func (c *Client) RateLimitList(ctx context.Context, tenant openapi_types.UUID, p
 
 func (c *Client) TenantResourcePolicyGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTenantResourcePolicyGetRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) TenantRoleList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTenantRoleListRequest(c.Server, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -8182,6 +8296,40 @@ func NewV1ConcurrencyKeyListRequest(server string, tenant openapi_types.UUID, sc
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1ConcurrencyTotalsGetRequest generates requests for V1ConcurrencyTotalsGet
+func NewV1ConcurrencyTotalsGetRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/concurrency/totals", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -11661,6 +11809,40 @@ func NewApiTokenCreateRequestWithBody(server string, tenant openapi_types.UUID, 
 	return req, nil
 }
 
+// NewApiTokenCapabilityListRequest generates requests for ApiTokenCapabilityList
+func NewApiTokenCapabilityListRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/%s/api-tokens/capabilities", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewTenantEntitlementsGetRequest generates requests for TenantEntitlementsGet
 func NewTenantEntitlementsGetRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -12869,6 +13051,40 @@ func NewTenantResourcePolicyGetRequest(server string, tenant openapi_types.UUID)
 	}
 
 	operationPath := fmt.Sprintf("/api/v1/tenants/%s/resource-policy", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewTenantRoleListRequest generates requests for TenantRoleList
+func NewTenantRoleListRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/%s/roles", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -16310,6 +16526,9 @@ type ClientWithResponsesInterface interface {
 	// V1ConcurrencyKeyListWithResponse request
 	V1ConcurrencyKeyListWithResponse(ctx context.Context, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams, reqEditors ...RequestEditorFn) (*V1ConcurrencyKeyListResponse, error)
 
+	// V1ConcurrencyTotalsGetWithResponse request
+	V1ConcurrencyTotalsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ConcurrencyTotalsGetResponse, error)
+
 	// V1DurableTaskBranchWithBodyWithResponse request with any body
 	V1DurableTaskBranchWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DurableTaskBranchResponse, error)
 
@@ -16477,6 +16696,9 @@ type ClientWithResponsesInterface interface {
 
 	ApiTokenCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body ApiTokenCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*ApiTokenCreateResponse, error)
 
+	// ApiTokenCapabilityListWithResponse request
+	ApiTokenCapabilityListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApiTokenCapabilityListResponse, error)
+
 	// TenantEntitlementsGetWithResponse request
 	TenantEntitlementsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantEntitlementsGetResponse, error)
 
@@ -16558,6 +16780,9 @@ type ClientWithResponsesInterface interface {
 
 	// TenantResourcePolicyGetWithResponse request
 	TenantResourcePolicyGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantResourcePolicyGetResponse, error)
+
+	// TenantRoleListWithResponse request
+	TenantRoleListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantRoleListResponse, error)
 
 	// SlackWebhookListWithResponse request
 	SlackWebhookListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*SlackWebhookListResponse, error)
@@ -17421,6 +17646,30 @@ func (r V1ConcurrencyKeyListResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r V1ConcurrencyKeyListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ConcurrencyTotalsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ConcurrencyTotals
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ConcurrencyTotalsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ConcurrencyTotalsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -18629,6 +18878,31 @@ func (r ApiTokenCreateResponse) StatusCode() int {
 	return 0
 }
 
+type ApiTokenCapabilityListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TokenCapabilityList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r ApiTokenCapabilityListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApiTokenCapabilityListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type TenantEntitlementsGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -19176,6 +19450,31 @@ func (r TenantResourcePolicyGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r TenantResourcePolicyGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type TenantRoleListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TenantRoleList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r TenantRoleListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TenantRoleListResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -20995,6 +21294,15 @@ func (c *ClientWithResponses) V1ConcurrencyKeyListWithResponse(ctx context.Conte
 	return ParseV1ConcurrencyKeyListResponse(rsp)
 }
 
+// V1ConcurrencyTotalsGetWithResponse request returning *V1ConcurrencyTotalsGetResponse
+func (c *ClientWithResponses) V1ConcurrencyTotalsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ConcurrencyTotalsGetResponse, error) {
+	rsp, err := c.V1ConcurrencyTotalsGet(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ConcurrencyTotalsGetResponse(rsp)
+}
+
 // V1DurableTaskBranchWithBodyWithResponse request with arbitrary body returning *V1DurableTaskBranchResponse
 func (c *ClientWithResponses) V1DurableTaskBranchWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DurableTaskBranchResponse, error) {
 	rsp, err := c.V1DurableTaskBranchWithBody(ctx, tenant, contentType, body, reqEditors...)
@@ -21522,6 +21830,15 @@ func (c *ClientWithResponses) ApiTokenCreateWithResponse(ctx context.Context, te
 	return ParseApiTokenCreateResponse(rsp)
 }
 
+// ApiTokenCapabilityListWithResponse request returning *ApiTokenCapabilityListResponse
+func (c *ClientWithResponses) ApiTokenCapabilityListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApiTokenCapabilityListResponse, error) {
+	rsp, err := c.ApiTokenCapabilityList(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApiTokenCapabilityListResponse(rsp)
+}
+
 // TenantEntitlementsGetWithResponse request returning *TenantEntitlementsGetResponse
 func (c *ClientWithResponses) TenantEntitlementsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantEntitlementsGetResponse, error) {
 	rsp, err := c.TenantEntitlementsGet(ctx, tenant, reqEditors...)
@@ -21782,6 +22099,15 @@ func (c *ClientWithResponses) TenantResourcePolicyGetWithResponse(ctx context.Co
 		return nil, err
 	}
 	return ParseTenantResourcePolicyGetResponse(rsp)
+}
+
+// TenantRoleListWithResponse request returning *TenantRoleListResponse
+func (c *ClientWithResponses) TenantRoleListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantRoleListResponse, error) {
+	rsp, err := c.TenantRoleList(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTenantRoleListResponse(rsp)
 }
 
 // SlackWebhookListWithResponse request returning *SlackWebhookListResponse
@@ -23661,6 +23987,46 @@ func ParseV1ConcurrencyKeyListResponse(rsp *http.Response) (*V1ConcurrencyKeyLis
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ConcurrencyTotalsGetResponse parses an HTTP response from a V1ConcurrencyTotalsGetWithResponse call
+func ParseV1ConcurrencyTotalsGetResponse(rsp *http.Response) (*V1ConcurrencyTotalsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ConcurrencyTotalsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ConcurrencyTotals
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	}
 
@@ -26065,6 +26431,53 @@ func ParseApiTokenCreateResponse(rsp *http.Response) (*ApiTokenCreateResponse, e
 	return response, nil
 }
 
+// ParseApiTokenCapabilityListResponse parses an HTTP response from a ApiTokenCapabilityListWithResponse call
+func ParseApiTokenCapabilityListResponse(rsp *http.Response) (*ApiTokenCapabilityListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApiTokenCapabilityListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TokenCapabilityList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseTenantEntitlementsGetResponse parses an HTTP response from a TenantEntitlementsGetWithResponse call
 func ParseTenantEntitlementsGetResponse(rsp *http.Response) (*TenantEntitlementsGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -27091,6 +27504,53 @@ func ParseTenantResourcePolicyGetResponse(rsp *http.Response) (*TenantResourcePo
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest APIError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTenantRoleListResponse parses an HTTP response from a TenantRoleListWithResponse call
+func ParseTenantRoleListResponse(rsp *http.Response) (*TenantRoleListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TenantRoleListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TenantRoleList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

@@ -5,7 +5,7 @@ import { Alert, AlertDescription } from '@/components/v1/ui/alert';
 import { Button } from '@/components/v1/ui/button';
 import { HatchetLogo } from '@/components/v1/ui/hatchet-logo';
 import { Spinner } from '@/components/v1/ui/loading.tsx';
-import { type User } from '@/lib/api';
+import type { User } from '@/lib/api';
 import { isMfaRequiredResponse } from '@/lib/api/api';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import { useApiError } from '@/lib/hooks';

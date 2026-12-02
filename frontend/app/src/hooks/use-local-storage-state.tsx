@@ -12,7 +12,7 @@ export function useLocalStorageState<T>(
     try {
       const item = window.localStorage.getItem(key);
       return item ? JSON.parse(item) : defaultValue;
-    } catch (error) {
+    } catch {
       return defaultValue;
     }
   };

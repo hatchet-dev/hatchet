@@ -11,9 +11,9 @@ import {
 } from '@/components/v1/ui/dialog';
 import { Input } from '@/components/v1/ui/input';
 import { Spinner } from '@/components/v1/ui/loading';
-import { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
 import { useApiError } from '@/lib/hooks';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { Info } from 'lucide-react';
 import { useEffect, useState } from 'react';
 

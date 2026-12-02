@@ -9,14 +9,12 @@ import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { useTenantEntitlements } from '@/hooks/use-tenant-entitlements';
 import { queries } from '@/lib/api';
-import {
-  MembershipsContextType,
-  UserContextType,
-  useContextFromParent,
-} from '@/lib/outlet';
+import type { MembershipsContextType, UserContextType } from '@/lib/outlet';
+import { useContextFromParent } from '@/lib/outlet';
 import { OutletWithContext, useOutletContext } from '@/lib/router-helpers';
 import { useQueryClient } from '@tanstack/react-query';
-import { ReactNode, useEffect, useMemo } from 'react';
+import type { ReactNode } from 'react';
+import { useEffect, useMemo } from 'react';
 
 export function MainShell({ children }: { children?: ReactNode }) {
   const ctx = useOutletContext<UserContextType & MembershipsContextType>();

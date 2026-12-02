@@ -1,16 +1,12 @@
 import { parseLogQuery } from '@/components/v1/cloud/logging/log-search/parser';
 import { LOG_LEVEL_TO_API } from '@/components/v1/cloud/logging/log-search/types';
-import { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
+import type { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useRetentionGate } from '@/hooks/use-retention-gate';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import {
-  V1LogLine,
-  V1LogLineOrderByDirection,
-  V1LogsPointMetric,
-  queries,
-} from '@/lib/api';
+import type { V1LogLine, V1LogsPointMetric } from '@/lib/api';
+import { V1LogLineOrderByDirection, queries } from '@/lib/api';
 import api, { SELF_HOSTED_LIST_TIMEOUT_MS } from '@/lib/api/api';
 import { useSearchParams } from '@/lib/router-helpers';
 import {
@@ -21,8 +17,8 @@ import {
   largestAllowedTimeWindow,
   TIME_WINDOW_HOURS,
   TIME_WINDOW_PRESETS,
-  type TimeWindowPreset,
 } from '@/lib/utils/retention';
+import type { TimeWindowPreset } from '@/lib/utils/retention';
 import { appRoutes } from '@/router';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
@@ -172,14 +168,14 @@ export function useTenantLogs() {
         );
         setFetchTimedOut(false);
         return response.data;
-      } catch (e) {
-        if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+      } catch (error) {
+        if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
           setFetchTimedOut(true);
           return { rows: [] };
         }
 
         setFetchTimedOut(false);
-        throw e;
+        throw error;
       }
     },
     initialPageParam: undefined as string | undefined,
@@ -188,7 +184,7 @@ export function useTenantLogs() {
       if (rows.length < LOGS_PER_PAGE) {
         return undefined;
       }
-      return rows[rows.length - 1].createdAt;
+      return rows.at(-1)?.createdAt;
     },
     refetchInterval,
     enabled: !!tenantId,

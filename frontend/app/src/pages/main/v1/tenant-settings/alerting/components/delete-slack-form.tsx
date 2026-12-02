@@ -5,7 +5,7 @@ import {
   DialogTitle,
 } from '@/components/v1/ui/dialog';
 import { Spinner } from '@/components/v1/ui/loading.tsx';
-import { SlackWebhook } from '@/lib/api';
+import type { SlackWebhook } from '@/lib/api';
 
 interface DeleteSlackFormProps {
   className?: string;

@@ -1,13 +1,15 @@
-import { LabelRow } from '../../endpoints/lib/labels';
-import { ConfigValues } from '../hooks/use-sandbox-providers';
-import { ConfigField, KINDS } from '../lib/kinds';
+import type { LabelRow } from '../../endpoints/lib/labels';
+import type { ConfigValues } from '../hooks/use-sandbox-providers';
+import type { ConfigField } from '../lib/kinds';
+import { KINDS } from '../lib/kinds';
 import { Button } from '@/components/v1/ui/button';
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/v1/ui/collapsible';
-import EnvGroupArray, { KeyValueType } from '@/components/v1/ui/envvar';
+import type { KeyValueType } from '@/components/v1/ui/envvar';
+import EnvGroupArray from '@/components/v1/ui/envvar';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import {
@@ -18,10 +20,10 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import { Switch } from '@/components/v1/ui/switch';
-import { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
+import type { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
 import { ChevronRight, Eye, EyeOff } from 'lucide-react';
 import { useState } from 'react';
-import {
+import type {
   FieldError,
   FieldErrors,
   UseFormRegister,

@@ -13,8 +13,8 @@ import {
   SidebarButtonPrimary,
   SidebarButtonPrimaryAction,
   SidebarButtonSecondary,
-  type SideNavActiveMatch,
 } from '@/components/v1/nav/sidebar-buttons';
+import type { SideNavActiveMatch } from '@/components/v1/nav/sidebar-buttons';
 import { Button } from '@/components/v1/ui/button';
 import {
   DropdownMenu,
@@ -512,7 +512,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
                           <SidebarButtonPrimary
                             key={item.key}
                             onNavLinkClick={onNavLinkClick}
-                            to={item.to!}
+                            to={item.to}
                             params={itemParams}
                             prefix={item.prefix}
                             additionalActiveMatches={
@@ -523,7 +523,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
                               collapsed: false,
                               active: Boolean(
                                 matchRoute({
-                                  to: item.to!,
+                                  to: item.to,
                                   params: itemParams,
                                   fuzzy: item.activeFuzzy,
                                 }),

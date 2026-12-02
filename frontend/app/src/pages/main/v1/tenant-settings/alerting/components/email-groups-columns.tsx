@@ -1,7 +1,7 @@
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
 import { Badge } from '@/components/v1/ui/badge';
 import useCanWrite from '@/hooks/use-can-write';
-import { TenantAlertEmailGroup } from '@/lib/api';
+import type { TenantAlertEmailGroup } from '@/lib/api';
 
 export function EmailGroupCell({ group }: { group: TenantAlertEmailGroup }) {
   return (

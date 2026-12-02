@@ -4,7 +4,8 @@ import ErrorBoundary from './pages/error/index.tsx';
 import { concurrencySearchSchema } from './pages/main/v1/concurrency/search';
 import Root from './pages/root.tsx';
 import { userUniverseQuery } from './providers/user-universe';
-import api, { TenantMember } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import api from '@/lib/api';
 import {
   controlPlaneApi,
   fetchControlPlaneStatus,
@@ -21,7 +22,7 @@ import {
   redirect,
 } from '@tanstack/react-router';
 import { Outlet } from '@tanstack/react-router';
-import { FC } from 'react';
+import type { FC } from 'react';
 import { validate } from 'uuid';
 import { z } from 'zod';
 
