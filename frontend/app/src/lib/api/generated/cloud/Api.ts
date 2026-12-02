@@ -22,7 +22,6 @@ import {
   CreateNewTenantForOrganizationRequest,
   CreateOrganizationInviteRequest,
   CreateOrganizationRequest,
-  CreateSandboxProviderRequest,
   CreateTenantAPITokenRequest,
   CreateTenantAPITokenResponse,
   ManagementTokenList,
@@ -32,12 +31,8 @@ import {
   OrganizationTenant,
   RejectOrganizationInviteRequest,
   RemoveOrganizationMembersRequest,
-  SandboxProvider,
-  SandboxProviderEventList,
-  SandboxProviderList,
   UpdateOrganizationRequest,
   UpdateOrganizationTenantRequest,
-  UpdateSandboxProviderRequest,
   WorkflowRunEventsMetricsCounts,
 } from "./data-contracts";
 import { ContentType, HttpClient, RequestParams } from "./http-client";
@@ -61,161 +56,6 @@ export class Api<
       ...params,
       xResources: [],
     }), { resources: new Set<string>([]) });
-  /**
-   * @description List the sandbox providers of the tenant
-   *
-   * @tags Sandbox Provider
-   * @name SandboxProviderList
-   * @summary List Sandbox Providers
-   * @request GET:/api/v1/cloud/tenants/{tenant}/sandbox-providers
-   * @secure
-   */
-  sandboxProviderList = Object.assign((
-    tenant: string,
-    query?: {
-      /**
-       * The number to skip
-       * @format int64
-       */
-      offset?: number;
-      /**
-       * The number to limit by
-       * @format int64
-       */
-      limit?: number;
-    },
-    params: RequestParams = {},
-  ) =>
-    this.request<SandboxProviderList, APIErrors>({
-      path: `/api/v1/cloud/tenants/${tenant}/sandbox-providers`,
-      method: "GET",
-      query: query,
-      secure: true,
-      format: "json",
-      ...params,
-      xResources: ["tenant"],
-    }), { resources: new Set<string>(["tenant"]) });
-  /**
-   * @description Create a sandbox provider for the tenant. Requires the sandbox operator entitlement.
-   *
-   * @tags Sandbox Provider
-   * @name SandboxProviderCreate
-   * @summary Create Sandbox Provider
-   * @request POST:/api/v1/cloud/tenants/{tenant}/sandbox-providers
-   * @secure
-   */
-  sandboxProviderCreate = Object.assign((
-    tenant: string,
-    data: CreateSandboxProviderRequest,
-    params: RequestParams = {},
-  ) =>
-    this.request<SandboxProvider, APIErrors>({
-      path: `/api/v1/cloud/tenants/${tenant}/sandbox-providers`,
-      method: "POST",
-      body: data,
-      secure: true,
-      type: ContentType.Json,
-      format: "json",
-      ...params,
-      xResources: ["tenant"],
-    }), { resources: new Set<string>(["tenant"]) });
-  /**
-   * @description Get a sandbox provider
-   *
-   * @tags Sandbox Provider
-   * @name SandboxProviderGet
-   * @summary Get Sandbox Provider
-   * @request GET:/api/v1/cloud/sandbox-providers/{sandbox-provider}
-   * @secure
-   */
-  sandboxProviderGet = Object.assign((sandboxProvider: string, params: RequestParams = {}) =>
-    this.request<SandboxProvider, APIErrors>({
-      path: `/api/v1/cloud/sandbox-providers/${sandboxProvider}`,
-      method: "GET",
-      secure: true,
-      format: "json",
-      ...params,
-      xResources: ["tenant", "sandbox-provider"],
-    }), { resources: new Set<string>(["tenant", "sandbox-provider"]) });
-  /**
-   * @description Update a sandbox provider
-   *
-   * @tags Sandbox Provider
-   * @name SandboxProviderUpdate
-   * @summary Update Sandbox Provider
-   * @request PATCH:/api/v1/cloud/sandbox-providers/{sandbox-provider}
-   * @secure
-   */
-  sandboxProviderUpdate = Object.assign((
-    sandboxProvider: string,
-    data: UpdateSandboxProviderRequest,
-    params: RequestParams = {},
-  ) =>
-    this.request<SandboxProvider, APIErrors>({
-      path: `/api/v1/cloud/sandbox-providers/${sandboxProvider}`,
-      method: "PATCH",
-      body: data,
-      secure: true,
-      type: ContentType.Json,
-      format: "json",
-      ...params,
-      xResources: ["tenant", "sandbox-provider"],
-    }), { resources: new Set<string>(["tenant", "sandbox-provider"]) });
-  /**
-   * @description Delete a sandbox provider and every sandbox and snapshot on it. Machines at the vendor are not touched.
-   *
-   * @tags Sandbox Provider
-   * @name SandboxProviderDelete
-   * @summary Delete Sandbox Provider
-   * @request DELETE:/api/v1/cloud/sandbox-providers/{sandbox-provider}
-   * @secure
-   */
-  sandboxProviderDelete = Object.assign((
-    sandboxProvider: string,
-    params: RequestParams = {},
-  ) =>
-    this.request<SandboxProvider, APIErrors>({
-      path: `/api/v1/cloud/sandbox-providers/${sandboxProvider}`,
-      method: "DELETE",
-      secure: true,
-      format: "json",
-      ...params,
-      xResources: ["tenant", "sandbox-provider"],
-    }), { resources: new Set<string>(["tenant", "sandbox-provider"]) });
-  /**
-   * @description List what the sandbox operator observed about the provider, newest first, within the tenant's retention window.
-   *
-   * @tags Sandbox Provider
-   * @name SandboxProviderEventsList
-   * @summary List Sandbox Provider Events
-   * @request GET:/api/v1/cloud/sandbox-providers/{sandbox-provider}/events
-   * @secure
-   */
-  sandboxProviderEventsList = Object.assign((
-    sandboxProvider: string,
-    query?: {
-      /**
-       * The number of events to return, at most 500. Defaults to 100.
-       * @format int64
-       */
-      limit?: number;
-      /**
-       * Only return events created after this time
-       * @format date-time
-       */
-      since?: string;
-    },
-    params: RequestParams = {},
-  ) =>
-    this.request<SandboxProviderEventList, APIErrors>({
-      path: `/api/v1/cloud/sandbox-providers/${sandboxProvider}/events`,
-      method: "GET",
-      query: query,
-      secure: true,
-      format: "json",
-      ...params,
-      xResources: ["tenant", "sandbox-provider"],
-    }), { resources: new Set<string>(["tenant", "sandbox-provider"]) });
   /**
    * @description Get a minute by minute breakdown of workflow run metrics for a tenant
    *

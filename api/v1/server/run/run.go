@@ -41,6 +41,7 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/logs"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/observability"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/proxy"
+	sandboxv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/sandbox"
 	serverlessv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/serverless"
 	streamsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/streams"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/tasks"
@@ -88,6 +89,7 @@ type apiService struct {
 	*eventsv1.V1EventsService
 	*filtersv1.V1FiltersService
 	*serverlessv1.V1ServerlessService
+	*sandboxv1.V1SandboxService
 	*concurrencyv1.V1ConcurrencyService
 	*webhooksv1.V1WebhooksService
 	*celv1.V1CELService
@@ -120,6 +122,7 @@ func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *ap
 		V1EventsService:        eventsv1.NewV1EventsService(config),
 		V1FiltersService:       filtersv1.NewV1FiltersService(config),
 		V1ServerlessService:    serverlessv1.NewV1ServerlessService(config),
+		V1SandboxService:       sandboxv1.NewV1SandboxService(config),
 		V1ConcurrencyService:   concurrencyv1.NewV1ConcurrencyService(config),
 		V1WebhooksService:      webhooksv1.NewV1WebhooksService(config),
 		V1CELService:           celv1.NewV1CELService(config),
@@ -827,6 +830,22 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		}
 
 		return endpoint, endpoint.TenantID.String(), nil
+	})
+
+	populatorMW.RegisterGetter("v1-sandbox-provider", func(config *server.ServerConfig, parentId, id string) (result interface{}, uniqueParentId string, err error) {
+		idUuid, err := uuid.Parse(id)
+
+		if err != nil {
+			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid sandbox provider id")
+		}
+
+		provider, err := t.config.V1.Sandbox().GetProviderById(context.Background(), idUuid)
+
+		if err != nil {
+			return nil, "", err
+		}
+
+		return provider, provider.TenantID.String(), nil
 	})
 
 	authnMW := authn.NewAuthN(t.config)

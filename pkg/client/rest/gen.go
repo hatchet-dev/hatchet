@@ -1667,6 +1667,31 @@ type V1CreateFilterRequest struct {
 	WorkflowId openapi_types.UUID `json:"workflowId"`
 }
 
+// V1CreateSandboxProviderRequest defines model for V1CreateSandboxProviderRequest.
+type V1CreateSandboxProviderRequest struct {
+	// ApiKey The sandbox provider API key. It is write-only, stored encrypted and never returned.
+	ApiKey string `json:"apiKey"`
+
+	// Config Provider settings as JSON. Unknown keys are rejected.
+	Config          *map[string]interface{} `json:"config,omitempty"`
+	DefaultTemplate *string                 `json:"defaultTemplate,omitempty"`
+
+	// Enabled Defaults to true.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Kind The kind of sandbox provider.
+	Kind V1SandboxProviderKind `json:"kind"`
+
+	// Labels Default metadata for every sandbox this provider creates.
+	Labels *map[string]string `json:"labels,omitempty"`
+
+	// MaxIdleTtlSeconds Defaults to 900.
+	MaxIdleTtlSeconds *int32 `json:"maxIdleTtlSeconds,omitempty"`
+
+	// Name The name of the provider. Unique within the tenant.
+	Name string `json:"name"`
+}
+
 // V1CreateServerlessEndpointRequest defines model for V1CreateServerlessEndpointRequest.
 type V1CreateServerlessEndpointRequest struct {
 	// Enabled Whether the operator polls and dispatches to this endpoint. Defaults to true.
@@ -2031,6 +2056,74 @@ type V1RunningDetailCount struct {
 
 // V1RunningFilter defines model for V1RunningFilter.
 type V1RunningFilter string
+
+// V1SandboxProvider defines model for V1SandboxProvider.
+type V1SandboxProvider struct {
+	// Config Provider settings as JSON.
+	Config map[string]interface{} `json:"config"`
+
+	// DefaultTemplate The template or image a sandbox is created from when the SDK names none.
+	DefaultTemplate *string `json:"defaultTemplate,omitempty"`
+
+	// Enabled Whether the operator serves sandboxes on this provider.
+	Enabled bool `json:"enabled"`
+
+	// Kind The kind of sandbox provider.
+	Kind V1SandboxProviderKind `json:"kind"`
+
+	// Labels Default metadata for every sandbox this provider creates. The SDK's metadata overrides it key by key.
+	Labels map[string]string `json:"labels"`
+
+	// MaxIdleTtlSeconds The longest idle time a sandbox may ask for before the sandbox provider removes it, in seconds.
+	MaxIdleTtlSeconds int32           `json:"maxIdleTtlSeconds"`
+	Metadata          APIResourceMeta `json:"metadata"`
+
+	// Name The name of the provider. Unique within the tenant; the SDK selects it with metadata.provider.
+	Name string `json:"name"`
+
+	// Status The health of the provider as last observed by the sandbox operator, which is whether its credentials were accepted. Written on transitions only.
+	Status   V1SandboxProviderStatus `json:"status"`
+	TenantId openapi_types.UUID      `json:"tenantId"`
+}
+
+// V1SandboxProviderEvent defines model for V1SandboxProviderEvent.
+type V1SandboxProviderEvent struct {
+	CreatedAt time.Time                  `json:"createdAt"`
+	Details   map[string]interface{}     `json:"details"`
+	Id        int64                      `json:"id"`
+	Kind      V1SandboxProviderEventKind `json:"kind"`
+	Message   string                     `json:"message"`
+	SandboxId *string                    `json:"sandboxId,omitempty"`
+}
+
+// V1SandboxProviderEventKind defines model for V1SandboxProviderEventKind.
+type V1SandboxProviderEventKind = enums.V1SandboxEventKind
+
+// V1SandboxProviderEventList defines model for V1SandboxProviderEventList.
+type V1SandboxProviderEventList struct {
+	Rows []V1SandboxProviderEvent `json:"rows"`
+}
+
+// V1SandboxProviderKind The kind of sandbox provider.
+type V1SandboxProviderKind = enums.V1SandboxProviderKind
+
+// V1SandboxProviderList defines model for V1SandboxProviderList.
+type V1SandboxProviderList struct {
+	Pagination *PaginationResponse  `json:"pagination,omitempty"`
+	Rows       *[]V1SandboxProvider `json:"rows,omitempty"`
+}
+
+// V1SandboxProviderStatus The health of the provider as last observed by the sandbox operator, which is whether its credentials were accepted. Written on transitions only.
+type V1SandboxProviderStatus struct {
+	// ChangedAt When the healthy flag last changed.
+	ChangedAt *time.Time `json:"changedAt,omitempty"`
+
+	// Error The error from the last failed check, if the provider is unhealthy.
+	Error *string `json:"error,omitempty"`
+
+	// Healthy Whether the last credential check succeeded. Absent until the operator has checked the provider.
+	Healthy *bool `json:"healthy,omitempty"`
+}
 
 // V1ServerlessEndpoint defines model for V1ServerlessEndpoint.
 type V1ServerlessEndpoint struct {
@@ -2409,6 +2502,22 @@ type V1UpdateFilterRequest struct {
 
 	// Scope The scope associated with this filter. Used for subsetting candidate filters at evaluation time
 	Scope *string `json:"scope,omitempty"`
+}
+
+// V1UpdateSandboxProviderRequest Fields to update on a sandbox provider. Omitted fields are left unchanged.
+type V1UpdateSandboxProviderRequest struct {
+	// ApiKey A new sandbox provider API key. Provide a value to rotate the key. It is never returned.
+	ApiKey *string `json:"apiKey,omitempty"`
+
+	// Config Replaces the existing config.
+	Config          *map[string]interface{} `json:"config,omitempty"`
+	DefaultTemplate *string                 `json:"defaultTemplate,omitempty"`
+	Enabled         *bool                   `json:"enabled,omitempty"`
+
+	// Labels Replaces the default sandbox metadata.
+	Labels            *map[string]string `json:"labels,omitempty"`
+	MaxIdleTtlSeconds *int32             `json:"maxIdleTtlSeconds,omitempty"`
+	Name              *string            `json:"name,omitempty"`
 }
 
 // V1UpdateServerlessEndpointRequest Fields to update on a serverless endpoint. Omitted fields are left unchanged.
@@ -3041,6 +3150,15 @@ type V1DagListTasksParams struct {
 	Tenant openapi_types.UUID `form:"tenant" json:"tenant"`
 }
 
+// V1SandboxProviderEventsListParams defines parameters for V1SandboxProviderEventsList.
+type V1SandboxProviderEventsListParams struct {
+	// Limit The number of events to return, at most 500. Defaults to 100.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Since Only return events created after this time
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+}
+
 // V1ServerlessEndpointEventListParams defines parameters for V1ServerlessEndpointEventList.
 type V1ServerlessEndpointEventListParams struct {
 	// Limit The number of events to return, at most 500. Defaults to 100.
@@ -3216,6 +3334,15 @@ type V1TenantLogLineListParams struct {
 
 	// StepIds The step id(s) to filter for
 	StepIds *[]openapi_types.UUID `form:"step_ids,omitempty" json:"step_ids,omitempty"`
+}
+
+// V1SandboxProviderListParams defines parameters for V1SandboxProviderList.
+type V1SandboxProviderListParams struct {
+	// Offset The number to skip
+	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit The number to limit by
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // V1ServerlessEndpointListParams defines parameters for V1ServerlessEndpointList.
@@ -3733,6 +3860,9 @@ type WorkflowVersionGetParams struct {
 // AlertEmailGroupUpdateJSONRequestBody defines body for AlertEmailGroupUpdate for application/json ContentType.
 type AlertEmailGroupUpdateJSONRequestBody = UpdateTenantAlertEmailGroupRequest
 
+// V1SandboxProviderUpdateJSONRequestBody defines body for V1SandboxProviderUpdate for application/json ContentType.
+type V1SandboxProviderUpdateJSONRequestBody = V1UpdateSandboxProviderRequest
+
 // V1ServerlessEndpointUpdateJSONRequestBody defines body for V1ServerlessEndpointUpdate for application/json ContentType.
 type V1ServerlessEndpointUpdateJSONRequestBody = V1UpdateServerlessEndpointRequest
 
@@ -3747,6 +3877,9 @@ type V1FilterCreateJSONRequestBody = V1CreateFilterRequest
 
 // V1FilterUpdateJSONRequestBody defines body for V1FilterUpdate for application/json ContentType.
 type V1FilterUpdateJSONRequestBody = V1UpdateFilterRequest
+
+// V1SandboxProviderCreateJSONRequestBody defines body for V1SandboxProviderCreate for application/json ContentType.
+type V1SandboxProviderCreateJSONRequestBody = V1CreateSandboxProviderRequest
 
 // V1ServerlessEndpointCreateJSONRequestBody defines body for V1ServerlessEndpointCreate for application/json ContentType.
 type V1ServerlessEndpointCreateJSONRequestBody = V1CreateServerlessEndpointRequest
@@ -4132,6 +4265,20 @@ type ClientInterface interface {
 	// V1DagListTasks request
 	V1DagListTasks(ctx context.Context, params *V1DagListTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// V1SandboxProviderDelete request
+	V1SandboxProviderDelete(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1SandboxProviderGet request
+	V1SandboxProviderGet(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1SandboxProviderUpdateWithBody request with any body
+	V1SandboxProviderUpdateWithBody(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	V1SandboxProviderUpdate(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1SandboxProviderEventsList request
+	V1SandboxProviderEventsList(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// V1ServerlessEndpointDelete request
 	V1ServerlessEndpointDelete(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -4213,6 +4360,14 @@ type ClientInterface interface {
 
 	// V1TenantLogLineList request
 	V1TenantLogLineList(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1SandboxProviderList request
+	V1SandboxProviderList(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1SandboxProviderCreateWithBody request with any body
+	V1SandboxProviderCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	V1SandboxProviderCreate(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// V1ServerlessEndpointList request
 	V1ServerlessEndpointList(ctx context.Context, tenant openapi_types.UUID, params *V1ServerlessEndpointListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -4844,6 +4999,66 @@ func (c *Client) V1DagListTasks(ctx context.Context, params *V1DagListTasksParam
 	return c.Client.Do(req)
 }
 
+func (c *Client) V1SandboxProviderDelete(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderDeleteRequest(c.Server, v1SandboxProvider)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderGet(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderGetRequest(c.Server, v1SandboxProvider)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderUpdateWithBody(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderUpdateRequestWithBody(c.Server, v1SandboxProvider, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderUpdate(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderUpdateRequest(c.Server, v1SandboxProvider, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderEventsList(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderEventsListRequest(c.Server, v1SandboxProvider, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) V1ServerlessEndpointDelete(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1ServerlessEndpointDeleteRequest(c.Server, v1ServerlessEndpoint)
 	if err != nil {
@@ -5182,6 +5397,42 @@ func (c *Client) V1TenantLogLineGetPointMetrics(ctx context.Context, tenant open
 
 func (c *Client) V1TenantLogLineList(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1TenantLogLineListRequest(c.Server, tenant, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderList(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderListRequest(c.Server, tenant, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderCreateRequestWithBody(c.Server, tenant, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderCreate(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderCreateRequest(c.Server, tenant, body)
 	if err != nil {
 		return nil, err
 	}
@@ -7606,6 +7857,193 @@ func NewV1DagListTasksRequest(server string, params *V1DagListTasksParams) (*htt
 	return req, nil
 }
 
+// NewV1SandboxProviderDeleteRequest generates requests for V1SandboxProviderDelete
+func NewV1SandboxProviderDeleteRequest(server string, v1SandboxProvider openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1SandboxProviderGetRequest generates requests for V1SandboxProviderGet
+func NewV1SandboxProviderGetRequest(server string, v1SandboxProvider openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1SandboxProviderUpdateRequest calls the generic V1SandboxProviderUpdate builder with application/json body
+func NewV1SandboxProviderUpdateRequest(server string, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewV1SandboxProviderUpdateRequestWithBody(server, v1SandboxProvider, "application/json", bodyReader)
+}
+
+// NewV1SandboxProviderUpdateRequestWithBody generates requests for V1SandboxProviderUpdate with any type of body
+func NewV1SandboxProviderUpdateRequestWithBody(server string, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1SandboxProviderEventsListRequest generates requests for V1SandboxProviderEventsList
+func NewV1SandboxProviderEventsListRequest(server string, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s/events", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Since != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewV1ServerlessEndpointDeleteRequest generates requests for V1ServerlessEndpointDelete
 func NewV1ServerlessEndpointDeleteRequest(server string, v1ServerlessEndpoint openapi_types.UUID) (*http.Request, error) {
 	var err error
@@ -9376,6 +9814,125 @@ func NewV1TenantLogLineListRequest(server string, tenant openapi_types.UUID, par
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewV1SandboxProviderListRequest generates requests for V1SandboxProviderList
+func NewV1SandboxProviderListRequest(server string, tenant openapi_types.UUID, params *V1SandboxProviderListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/sandbox/providers", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1SandboxProviderCreateRequest calls the generic V1SandboxProviderCreate builder with application/json body
+func NewV1SandboxProviderCreateRequest(server string, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewV1SandboxProviderCreateRequestWithBody(server, tenant, "application/json", bodyReader)
+}
+
+// NewV1SandboxProviderCreateRequestWithBody generates requests for V1SandboxProviderCreate with any type of body
+func NewV1SandboxProviderCreateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/sandbox/providers", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -16489,6 +17046,20 @@ type ClientWithResponsesInterface interface {
 	// V1DagListTasksWithResponse request
 	V1DagListTasksWithResponse(ctx context.Context, params *V1DagListTasksParams, reqEditors ...RequestEditorFn) (*V1DagListTasksResponse, error)
 
+	// V1SandboxProviderDeleteWithResponse request
+	V1SandboxProviderDeleteWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderDeleteResponse, error)
+
+	// V1SandboxProviderGetWithResponse request
+	V1SandboxProviderGetWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderGetResponse, error)
+
+	// V1SandboxProviderUpdateWithBodyWithResponse request with any body
+	V1SandboxProviderUpdateWithBodyWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error)
+
+	V1SandboxProviderUpdateWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error)
+
+	// V1SandboxProviderEventsListWithResponse request
+	V1SandboxProviderEventsListWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderEventsListResponse, error)
+
 	// V1ServerlessEndpointDeleteWithResponse request
 	V1ServerlessEndpointDeleteWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointDeleteResponse, error)
 
@@ -16570,6 +17141,14 @@ type ClientWithResponsesInterface interface {
 
 	// V1TenantLogLineListWithResponse request
 	V1TenantLogLineListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*V1TenantLogLineListResponse, error)
+
+	// V1SandboxProviderListWithResponse request
+	V1SandboxProviderListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderListResponse, error)
+
+	// V1SandboxProviderCreateWithBodyWithResponse request with any body
+	V1SandboxProviderCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error)
+
+	V1SandboxProviderCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error)
 
 	// V1ServerlessEndpointListWithResponse request
 	V1ServerlessEndpointListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1ServerlessEndpointListParams, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointListResponse, error)
@@ -17369,6 +17948,109 @@ func (r V1DagListTasksResponse) StatusCode() int {
 	return 0
 }
 
+type V1SandboxProviderDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1SandboxProvider
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1SandboxProviderDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1SandboxProviderDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1SandboxProviderGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1SandboxProvider
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1SandboxProviderGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1SandboxProviderGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1SandboxProviderUpdateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1SandboxProvider
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1SandboxProviderUpdateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1SandboxProviderUpdateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1SandboxProviderEventsListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1SandboxProviderEventList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1SandboxProviderEventsListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1SandboxProviderEventsListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type V1ServerlessEndpointDeleteResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -17975,6 +18657,56 @@ func (r V1TenantLogLineListResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r V1TenantLogLineListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1SandboxProviderListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1SandboxProviderList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1SandboxProviderListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1SandboxProviderListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1SandboxProviderCreateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1SandboxProvider
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1SandboxProviderCreateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1SandboxProviderCreateResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -21179,6 +21911,50 @@ func (c *ClientWithResponses) V1DagListTasksWithResponse(ctx context.Context, pa
 	return ParseV1DagListTasksResponse(rsp)
 }
 
+// V1SandboxProviderDeleteWithResponse request returning *V1SandboxProviderDeleteResponse
+func (c *ClientWithResponses) V1SandboxProviderDeleteWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderDeleteResponse, error) {
+	rsp, err := c.V1SandboxProviderDelete(ctx, v1SandboxProvider, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderDeleteResponse(rsp)
+}
+
+// V1SandboxProviderGetWithResponse request returning *V1SandboxProviderGetResponse
+func (c *ClientWithResponses) V1SandboxProviderGetWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderGetResponse, error) {
+	rsp, err := c.V1SandboxProviderGet(ctx, v1SandboxProvider, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderGetResponse(rsp)
+}
+
+// V1SandboxProviderUpdateWithBodyWithResponse request with arbitrary body returning *V1SandboxProviderUpdateResponse
+func (c *ClientWithResponses) V1SandboxProviderUpdateWithBodyWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error) {
+	rsp, err := c.V1SandboxProviderUpdateWithBody(ctx, v1SandboxProvider, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderUpdateResponse(rsp)
+}
+
+func (c *ClientWithResponses) V1SandboxProviderUpdateWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error) {
+	rsp, err := c.V1SandboxProviderUpdate(ctx, v1SandboxProvider, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderUpdateResponse(rsp)
+}
+
+// V1SandboxProviderEventsListWithResponse request returning *V1SandboxProviderEventsListResponse
+func (c *ClientWithResponses) V1SandboxProviderEventsListWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderEventsListResponse, error) {
+	rsp, err := c.V1SandboxProviderEventsList(ctx, v1SandboxProvider, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderEventsListResponse(rsp)
+}
+
 // V1ServerlessEndpointDeleteWithResponse request returning *V1ServerlessEndpointDeleteResponse
 func (c *ClientWithResponses) V1ServerlessEndpointDeleteWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointDeleteResponse, error) {
 	rsp, err := c.V1ServerlessEndpointDelete(ctx, v1ServerlessEndpoint, reqEditors...)
@@ -21433,6 +22209,32 @@ func (c *ClientWithResponses) V1TenantLogLineListWithResponse(ctx context.Contex
 		return nil, err
 	}
 	return ParseV1TenantLogLineListResponse(rsp)
+}
+
+// V1SandboxProviderListWithResponse request returning *V1SandboxProviderListResponse
+func (c *ClientWithResponses) V1SandboxProviderListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderListResponse, error) {
+	rsp, err := c.V1SandboxProviderList(ctx, tenant, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderListResponse(rsp)
+}
+
+// V1SandboxProviderCreateWithBodyWithResponse request with arbitrary body returning *V1SandboxProviderCreateResponse
+func (c *ClientWithResponses) V1SandboxProviderCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error) {
+	rsp, err := c.V1SandboxProviderCreateWithBody(ctx, tenant, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderCreateResponse(rsp)
+}
+
+func (c *ClientWithResponses) V1SandboxProviderCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error) {
+	rsp, err := c.V1SandboxProviderCreate(ctx, tenant, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderCreateResponse(rsp)
 }
 
 // V1ServerlessEndpointListWithResponse request returning *V1ServerlessEndpointListResponse
@@ -23420,6 +24222,215 @@ func ParseV1DagListTasksResponse(rsp *http.Response) (*V1DagListTasksResponse, e
 	return response, nil
 }
 
+// ParseV1SandboxProviderDeleteResponse parses an HTTP response from a V1SandboxProviderDeleteWithResponse call
+func ParseV1SandboxProviderDeleteResponse(rsp *http.Response) (*V1SandboxProviderDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1SandboxProviderDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1SandboxProvider
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1SandboxProviderGetResponse parses an HTTP response from a V1SandboxProviderGetWithResponse call
+func ParseV1SandboxProviderGetResponse(rsp *http.Response) (*V1SandboxProviderGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1SandboxProviderGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1SandboxProvider
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1SandboxProviderUpdateResponse parses an HTTP response from a V1SandboxProviderUpdateWithResponse call
+func ParseV1SandboxProviderUpdateResponse(rsp *http.Response) (*V1SandboxProviderUpdateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1SandboxProviderUpdateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1SandboxProvider
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1SandboxProviderEventsListResponse parses an HTTP response from a V1SandboxProviderEventsListWithResponse call
+func ParseV1SandboxProviderEventsListResponse(rsp *http.Response) (*V1SandboxProviderEventsListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1SandboxProviderEventsListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1SandboxProviderEventList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseV1ServerlessEndpointDeleteResponse parses an HTTP response from a V1ServerlessEndpointDeleteWithResponse call
 func ParseV1ServerlessEndpointDeleteResponse(rsp *http.Response) (*V1ServerlessEndpointDeleteResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -24601,6 +25612,100 @@ func ParseV1TenantLogLineListResponse(rsp *http.Response) (*V1TenantLogLineListR
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest V1LogLineList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1SandboxProviderListResponse parses an HTTP response from a V1SandboxProviderListWithResponse call
+func ParseV1SandboxProviderListResponse(rsp *http.Response) (*V1SandboxProviderListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1SandboxProviderListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1SandboxProviderList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1SandboxProviderCreateResponse parses an HTTP response from a V1SandboxProviderCreateWithResponse call
+func ParseV1SandboxProviderCreateResponse(rsp *http.Response) (*V1SandboxProviderCreateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1SandboxProviderCreateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1SandboxProvider
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

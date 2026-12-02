@@ -143,6 +143,12 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::SNSApi* | [**sns_create**](docs/SNSApi.md#sns_create) | **POST** /api/v1/tenants/{tenant}/sns | Create SNS integration
 *HatchetSdkRest::SNSApi* | [**sns_delete**](docs/SNSApi.md#sns_delete) | **DELETE** /api/v1/sns/{sns} | Delete SNS integration
 *HatchetSdkRest::SNSApi* | [**sns_list**](docs/SNSApi.md#sns_list) | **GET** /api/v1/tenants/{tenant}/sns | List SNS integrations
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_create**](docs/SandboxProviderApi.md#v1_sandbox_provider_create) | **POST** /api/v1/stable/tenants/{tenant}/sandbox/providers | Create Sandbox Provider
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_delete**](docs/SandboxProviderApi.md#v1_sandbox_provider_delete) | **DELETE** /api/v1/stable/sandbox/providers/{v1-sandbox-provider} | Delete Sandbox Provider
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_events_list**](docs/SandboxProviderApi.md#v1_sandbox_provider_events_list) | **GET** /api/v1/stable/sandbox/providers/{v1-sandbox-provider}/events | List Sandbox Provider Events
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_get**](docs/SandboxProviderApi.md#v1_sandbox_provider_get) | **GET** /api/v1/stable/sandbox/providers/{v1-sandbox-provider} | Get Sandbox Provider
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_list**](docs/SandboxProviderApi.md#v1_sandbox_provider_list) | **GET** /api/v1/stable/tenants/{tenant}/sandbox/providers | List Sandbox Providers
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_update**](docs/SandboxProviderApi.md#v1_sandbox_provider_update) | **PATCH** /api/v1/stable/sandbox/providers/{v1-sandbox-provider} | Update Sandbox Provider
 *HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_create**](docs/ServerlessApi.md#v1_serverless_endpoint_create) | **POST** /api/v1/stable/tenants/{tenant}/serverless/endpoints | Create a serverless endpoint
 *HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_delete**](docs/ServerlessApi.md#v1_serverless_endpoint_delete) | **DELETE** /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint} | Delete a serverless endpoint
 *HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_event_list**](docs/ServerlessApi.md#v1_serverless_endpoint_event_list) | **GET** /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint}/events | List serverless endpoint events
@@ -415,6 +421,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1ConcurrencyStrategyUsage](docs/V1ConcurrencyStrategyUsage.md)
  - [HatchetSdkRest::V1ConcurrencyTotals](docs/V1ConcurrencyTotals.md)
  - [HatchetSdkRest::V1CreateFilterRequest](docs/V1CreateFilterRequest.md)
+ - [HatchetSdkRest::V1CreateSandboxProviderRequest](docs/V1CreateSandboxProviderRequest.md)
  - [HatchetSdkRest::V1CreateServerlessEndpointRequest](docs/V1CreateServerlessEndpointRequest.md)
  - [HatchetSdkRest::V1CreateWebhookRequest](docs/V1CreateWebhookRequest.md)
  - [HatchetSdkRest::V1CreateWebhookRequestAPIKey](docs/V1CreateWebhookRequestAPIKey.md)
@@ -443,6 +450,13 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1RestoreTaskResponse](docs/V1RestoreTaskResponse.md)
  - [HatchetSdkRest::V1RunningDetailCount](docs/V1RunningDetailCount.md)
  - [HatchetSdkRest::V1RunningFilter](docs/V1RunningFilter.md)
+ - [HatchetSdkRest::V1SandboxProvider](docs/V1SandboxProvider.md)
+ - [HatchetSdkRest::V1SandboxProviderEvent](docs/V1SandboxProviderEvent.md)
+ - [HatchetSdkRest::V1SandboxProviderEventKind](docs/V1SandboxProviderEventKind.md)
+ - [HatchetSdkRest::V1SandboxProviderEventList](docs/V1SandboxProviderEventList.md)
+ - [HatchetSdkRest::V1SandboxProviderKind](docs/V1SandboxProviderKind.md)
+ - [HatchetSdkRest::V1SandboxProviderList](docs/V1SandboxProviderList.md)
+ - [HatchetSdkRest::V1SandboxProviderStatus](docs/V1SandboxProviderStatus.md)
  - [HatchetSdkRest::V1ServerlessEndpoint](docs/V1ServerlessEndpoint.md)
  - [HatchetSdkRest::V1ServerlessEndpointCheckStage](docs/V1ServerlessEndpointCheckStage.md)
  - [HatchetSdkRest::V1ServerlessEndpointEvent](docs/V1ServerlessEndpointEvent.md)
@@ -470,6 +484,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1TaskTimingList](docs/V1TaskTimingList.md)
  - [HatchetSdkRest::V1TriggerWorkflowRunRequest](docs/V1TriggerWorkflowRunRequest.md)
  - [HatchetSdkRest::V1UpdateFilterRequest](docs/V1UpdateFilterRequest.md)
+ - [HatchetSdkRest::V1UpdateSandboxProviderRequest](docs/V1UpdateSandboxProviderRequest.md)
  - [HatchetSdkRest::V1UpdateServerlessEndpointRequest](docs/V1UpdateServerlessEndpointRequest.md)
  - [HatchetSdkRest::V1UpdateWebhookRequest](docs/V1UpdateWebhookRequest.md)
  - [HatchetSdkRest::V1WaitItem](docs/V1WaitItem.md)

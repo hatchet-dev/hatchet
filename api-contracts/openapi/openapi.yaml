@@ -101,6 +101,12 @@ paths:
     $ref: "./paths/v1/serverless/endpoints.yaml#/V1ServerlessEndpointGetUpdateDelete"
   /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint}/events:
     $ref: "./paths/v1/serverless/endpoints.yaml#/V1ServerlessEndpointEventList"
+  /api/v1/stable/tenants/{tenant}/sandbox/providers:
+    $ref: "./paths/v1/sandbox/providers.yaml#/V1SandboxProviderListCreate"
+  /api/v1/stable/sandbox/providers/{v1-sandbox-provider}:
+    $ref: "./paths/v1/sandbox/providers.yaml#/V1SandboxProviderGetUpdateDelete"
+  /api/v1/stable/sandbox/providers/{v1-sandbox-provider}/events:
+    $ref: "./paths/v1/sandbox/providers.yaml#/V1SandboxProviderEventList"
   /api/v1/stable/tenants/{tenant}/cel/debug:
     $ref: "./paths/v1/cel/cel.yaml#/V1CELDebug"
   /api/ready:

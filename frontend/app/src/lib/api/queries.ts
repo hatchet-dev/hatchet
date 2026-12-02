@@ -99,24 +99,6 @@ export const queries = createQueryKeyStore({
     }),
   },
   cloud: {
-    listSandboxProviders: (
-      tenant: string,
-      query: { offset: number; limit: number },
-    ) => ({
-      queryKey: ['sandbox-provider:list', tenant, query],
-      queryFn: async () =>
-        (await cloudApi.sandboxProviderList(tenant, query)).data,
-    }),
-    getSandboxProvider: (provider: string) => ({
-      queryKey: ['sandbox-provider:get', provider],
-      queryFn: async () => (await cloudApi.sandboxProviderGet(provider)).data,
-    }),
-    listSandboxProviderEvents: (provider: string) => ({
-      queryKey: ['sandbox-provider:events', provider],
-      queryFn: async () =>
-        (await cloudApi.sandboxProviderEventsList(provider, { limit: 200 }))
-          .data,
-    }),
     workflowRunMetrics: (tenant: string, query: WorkflowRunEventsMetrics) => ({
       queryKey: ['workflow-run:metrics', tenant, query],
       queryFn: async () =>
@@ -254,6 +236,22 @@ export const queries = createQueryKeyStore({
     list: (tenant: string, params?: ListWebhooksQuery) => ({
       queryKey: ['v1:webhook:list', tenant],
       queryFn: async () => (await api.v1WebhookList(tenant, params)).data,
+    }),
+  },
+  v1SandboxProviders: {
+    list: (tenant: string, query: { offset: number; limit: number }) => ({
+      queryKey: ['v1:sandbox-provider:list', tenant, query],
+      queryFn: async () =>
+        (await api.v1SandboxProviderList(tenant, query)).data,
+    }),
+    get: (provider: string) => ({
+      queryKey: ['v1:sandbox-provider:get', provider],
+      queryFn: async () => (await api.v1SandboxProviderGet(provider)).data,
+    }),
+    events: (provider: string) => ({
+      queryKey: ['v1:sandbox-provider:events', provider],
+      queryFn: async () =>
+        (await api.v1SandboxProviderEventsList(provider, { limit: 200 })).data,
     }),
   },
   v1ServerlessEndpoints: {
