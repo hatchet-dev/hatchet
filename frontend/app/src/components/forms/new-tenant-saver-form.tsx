@@ -12,7 +12,7 @@ import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlemen
 import type { Tenant } from '@/lib/api';
 import api from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import type { OrganizationTenant } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationTenant } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';

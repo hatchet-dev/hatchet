@@ -7,7 +7,7 @@ import { useCurrentUser } from '@/hooks/use-current-user';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { usePendingInvites } from '@/hooks/use-pending-invites';
 import type { TenantMember } from '@/lib/api';
-import type { OrganizationForUser } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationForUser } from '@/lib/api/generated/control-plane/data-contracts';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import { lastTenantAtom } from '@/lib/atoms';
 import { reloadToLogin } from '@/lib/redirect';
