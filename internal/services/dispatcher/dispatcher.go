@@ -503,7 +503,7 @@ func (d *DispatcherImpl) handleDurableCallbackCompleted(ctx context.Context, tas
 	undelivered := make([]tasktypesv1.DurableCallbackCompletedPayload, 0)
 
 	for _, payload := range payloads {
-		err := d.serviceV1.DeliverDurableEventLogEntryCompletion(
+		err := d.serviceV1.DeliverSatisfiedDurableEventLogEntry(
 			task.TenantID,
 			payload.TaskExternalId,
 			payload.InvocationCount,
@@ -516,7 +516,7 @@ func (d *DispatcherImpl) handleDurableCallbackCompleted(ctx context.Context, tas
 		)
 
 		if err != nil {
-			d.l.Warn().Err(err).Msgf("could not deliver callback completion for task %s; redelivering via the dead-letter queue", payload.TaskExternalId)
+			d.l.Warn().Err(err).Msgf("could not deliver satisfied entry for task %s; redelivering via the dead-letter queue", payload.TaskExternalId)
 			undelivered = append(undelivered, *payload)
 		}
 	}
