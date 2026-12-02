@@ -28,7 +28,6 @@ const migrationPending = {
   'react/set-state-in-effect': 'off',
   'react/static-components': 'off',
   'typescript/array-type': 'off',
-  'typescript/no-empty-object-type': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',
   'typescript/no-misused-promises': 'off',
