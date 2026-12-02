@@ -66,7 +66,8 @@ jobs:
           echo "hatchet resolved to: $(command -v hatchet)"
           actual="$(hatchet --version)"
           echo "hatchet --version: $actual"
-          if [ "$actual" != "$EXPECTED_VERSION" ]; then
+          # The binary prints the bare semver; the release tag carries a v prefix.
+          if [ "${actual#v}" != "${EXPECTED_VERSION#v}" ]; then
             echo "::error::installed version '$actual' does not match latest release '$EXPECTED_VERSION'"
             exit 1
           fi
@@ -94,7 +95,8 @@ jobs:
           echo "hatchet resolved to: $(command -v hatchet)"
           actual="$(hatchet --version)"
           echo "hatchet --version: $actual"
-          if [ "$actual" != "$EXPECTED_VERSION" ]; then
+          # The binary prints the bare semver; the release tag carries a v prefix.
+          if [ "${actual#v}" != "${EXPECTED_VERSION#v}" ]; then
             echo "::error::installed version '$actual' does not match latest release '$EXPECTED_VERSION'"
             exit 1
           fi
@@ -131,7 +133,8 @@ jobs:
           echo "hatchet resolved to: $(command -v hatchet)"
           actual="$(hatchet --version)"
           echo "hatchet --version: $actual"
-          if [ "$actual" != "$EXPECTED_VERSION" ]; then
+          # The binary prints the bare semver; the release tag carries a v prefix.
+          if [ "${actual#v}" != "${EXPECTED_VERSION#v}" ]; then
             echo "::error::installed version '$actual' does not match latest release '$EXPECTED_VERSION'"
             exit 1
           fi
