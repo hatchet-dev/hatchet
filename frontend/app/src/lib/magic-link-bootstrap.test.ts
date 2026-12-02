@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-// eslint-disable-next-line import/no-extraneous-dependencies -- Compile the entry point only in this regression test.
 import ts from 'typescript';
 
 function compile(relativePath: string) {

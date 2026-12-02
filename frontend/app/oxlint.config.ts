@@ -51,11 +51,6 @@ export default defineConfig({
     { name: 'import-js', specifier: 'eslint-plugin-import' },
     'eslint-plugin-storybook',
   ],
-  options: {
-    // The existing disable comments name ESLint rules, some of which now
-    // report under another name or not at all. Re-enabled with the cleanup.
-    reportUnusedDisableDirectives: 'off',
-  },
   rules: {
     // Only fires on Zod's `.catch()`, which isn't a promise.
     'unicorn/prefer-top-level-await': 'off',

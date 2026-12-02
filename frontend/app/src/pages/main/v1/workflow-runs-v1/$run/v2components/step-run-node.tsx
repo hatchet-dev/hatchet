@@ -21,7 +21,6 @@ export type NodeData = {
   isSkipped?: boolean;
 };
 
-// eslint-disable-next-line react/display-name
 export default memo(({ data }: { data: NodeData }) => {
   const variant = data.graphVariant;
 

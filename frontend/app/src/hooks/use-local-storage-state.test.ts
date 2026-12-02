@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-// eslint-disable-next-line import/no-extraneous-dependencies -- test-only DOM; never bundled
 const { JSDOM } = await import('jsdom');
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', {
