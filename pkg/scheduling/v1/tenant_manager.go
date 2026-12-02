@@ -154,6 +154,15 @@ func (t *tenantManager) Cleanup() error {
 		q.Cleanup()
 	}
 
+	// a flush in flight still commits: wait until its result is in the results channel
+	for _, q := range t.queuers {
+		select {
+		case <-q.stopped:
+		case <-cleanupCtx.Done():
+			t.l.Error().Str("queue_name", q.queueName).Msg("queuer is still flushing after its cleanup deadline; what it assigns may not be sent to a worker")
+		}
+	}
+
 	t.cleanupConcurrencyStrategies(cleanupCtx)
 
 	t.rl.cleanup()

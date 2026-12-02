@@ -68,6 +68,9 @@ type Queuer struct {
 
 	cleanup func()
 
+	// stopped is closed once loopQueue has returned
+	stopped chan struct{}
+
 	isCleanedUp bool
 
 	unackedMu rwMutex
@@ -174,7 +177,13 @@ func newQueuer(conf *sharedConfig, tenantId uuid.UUID, queueName string, s *Sche
 		queueRepo.Cleanup()
 	}
 
-	go q.loopQueue(ctx)
+	q.stopped = make(chan struct{})
+
+	go func() {
+		defer close(q.stopped)
+
+		q.loopQueue(ctx)
+	}()
 
 	return q
 }
@@ -219,6 +228,10 @@ func (q *Queuer) hasUnassigned() bool {
 }
 
 func (q *Queuer) loopQueue(ctx context.Context) {
+	// the loop returns only once every flush it started has sent its result
+	flushes := sync.WaitGroup{}
+	defer flushes.Wait()
+
 	timer := time.NewTimer(q.nextPollInterval())
 	defer timer.Stop()
 
@@ -398,14 +411,18 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 			}
 
 			wg.Add(1)
+			flushes.Add(1)
 
 			// asynchronously flush to database
 			go func(ar *assignResults) {
+				defer flushes.Done()
 				defer wg.Done()
 
 				startFlush := time.Now()
 
-				numFlushed := q.flushToDatabase(ctx, ar)
+				// not cancelled with the loop: a write cancelled while it commits can fail
+				// with its assignments in the database, and then no result is sent for them
+				numFlushed := q.flushToDatabase(context.WithoutCancel(ctx), ar)
 
 				countMu.Lock()
 				count += numFlushed

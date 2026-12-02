@@ -292,11 +292,25 @@ func (s *Scheduler) Start() (func() error, error) {
 
 	queueResults := s.pool.GetResultsCh()
 
+	// A result holds assignments that are already committed, so it is published even after
+	// the scheduler is asked to stop: the loop runs until the cleanup has stopped the queuers
+	// and closed stopResults, and returns once what was left in the channel is published.
+	publishCtx := context.WithoutCancel(ctx)
+	stopResults := make(chan struct{})
+	resultsPublished := make(chan struct{})
+
 	go func() {
+		defer close(resultsPublished)
+
+		publishing := sync.WaitGroup{}
+		defer publishing.Wait()
+
 		for {
 			select {
-			case <-ctx.Done():
-				return
+			case <-stopResults:
+				if len(queueResults) == 0 {
+					return
+				}
 			case res := <-queueResults:
 				s.l.Debug().Ctx(ctx).Msgf("partition: received queue results")
 
@@ -304,8 +318,12 @@ func (s *Scheduler) Start() (func() error, error) {
 					continue
 				}
 
+				publishing.Add(1)
+
 				go func(results *v1.QueueResults) {
-					err := s.scheduleStepRuns(ctx, results.TenantId, results)
+					defer publishing.Done()
+
+					err := s.scheduleStepRuns(publishCtx, results.TenantId, results)
 
 					if err != nil {
 						s.l.Error().Ctx(ctx).Err(err).Msg("could not schedule step runs")
@@ -363,6 +381,18 @@ func (s *Scheduler) Start() (func() error, error) {
 		}
 
 		wg.Wait()
+
+		// Stop every queuer, then publish what they have committed while the publish buffer
+		// and the message queue are still there. SetTenants skips a call made during another
+		// one; none is in flight here, because the cron that makes them is shut down above.
+		s.pool.SetTenants(nil)
+		close(stopResults)
+
+		select {
+		case <-resultsPublished:
+		case <-time.After(10 * time.Second):
+			s.l.Error().Msg("timed out publishing scheduling results; some assigned tasks may not be sent to their workers")
+		}
 
 		s.pubBuffer.Stop()
 
