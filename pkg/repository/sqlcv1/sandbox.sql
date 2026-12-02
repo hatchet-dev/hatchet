@@ -313,6 +313,11 @@ UPDATE v1_sandbox
 SET egress = sqlc.narg('egress')::JSONB
 WHERE tenant_id = @tenantId::UUID AND id = @id::TEXT;
 
+-- name: SetSandboxRunToken :exec
+UPDATE v1_sandbox
+SET run_token_id = @runTokenId::UUID
+WHERE tenant_id = @tenantId::UUID AND id = @id::TEXT;
+
 -- name: TouchSandbox :exec
 UPDATE v1_sandbox
 SET last_used_at = NOW()

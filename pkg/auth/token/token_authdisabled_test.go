@@ -60,6 +60,10 @@ func (s *stubAPITokenRepository) RevokeAPIToken(ctx context.Context, tenantId uu
 	return nil
 }
 
+func (s *stubAPITokenRepository) IncrementSpawnCount(context.Context, uuid.UUID, uuid.UUID) (int32, error) {
+	return 0, nil
+}
+
 func (s *stubAPITokenRepository) DeleteAPIToken(ctx context.Context, tenantId, id uuid.UUID) error {
 	return nil
 }

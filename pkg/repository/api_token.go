@@ -29,6 +29,8 @@ type CreateAPITokenOpts struct {
 
 	// (optional) capabilities limiting REST and gRPC access; nil stores NULL, which resolves to all (or read-only)
 	Capabilities []string
+
+	RunContext []byte
 }
 
 type APITokenGenerator func(ctx context.Context, tenantId uuid.UUID, name string, internal bool, expires *time.Time) (string, error)
@@ -39,6 +41,7 @@ type APITokenRepository interface {
 	ListAPITokensByTenant(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.APIToken, error)
 	RevokeAPIToken(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error
 	DeleteAPIToken(ctx context.Context, tenantId, id uuid.UUID) error
+	IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error)
 }
 
 type apiTokenRepository struct {
@@ -60,6 +63,10 @@ func (a *apiTokenRepository) RevokeAPIToken(ctx context.Context, tenantId uuid.U
 	return a.queries.RevokeAPIToken(ctx, a.pool.ForTenant(tenantId), id)
 }
 
+func (a *apiTokenRepository) IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error) {
+	return a.queries.IncrementAPITokenSpawnCount(ctx, a.pool.ForTenant(tenantId), id)
+}
+
 func (a *apiTokenRepository) ListAPITokensByTenant(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.APIToken, error) {
 	db := a.pool.ForTenant(tenantId)
 
@@ -77,6 +84,7 @@ func (a *apiTokenRepository) CreateAPIToken(ctx context.Context, opts *CreateAPI
 		Internal:     &opts.Internal,
 		Readonly:     opts.ReadOnly,
 		Capabilities: opts.Capabilities,
+		RunContext:   opts.RunContext,
 	}
 
 	if opts.TenantId != nil {

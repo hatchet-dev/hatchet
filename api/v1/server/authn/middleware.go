@@ -372,13 +372,13 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 	ctx = context.WithValue(ctx, analytics.APITokenIDKey, tokenUUID)
 	ctx = context.WithValue(ctx, analytics.TenantIDKey, tenantId)
 	ctx = context.WithValue(ctx, analytics.SourceKey, analytics.SourceAPI)
-	ctx = authz.WithPrincipal(ctx, authz.TokenPrincipal{
-		TokenID:      tokenUUID,
-		Kind:         authz.TenantAPIToken,
-		TenantID:     &tenantId,
-		ReadOnly:     dbToken.ReadOnly,
-		Capabilities: authz.TokenCapabilities(dbToken.Capabilities, dbToken.ReadOnly),
-	})
+	principal, err := authz.TokenPrincipalFromRow(tokenUUID, tenantId, dbToken.ReadOnly, dbToken.Capabilities, dbToken.RunContext)
+	if err != nil {
+		a.l.Error().Ctx(ctx).Err(err).Msg("could not decode the run context of the token")
+		return forbidden
+	}
+
+	ctx = authz.WithPrincipal(ctx, principal)
 
 	span := trace.SpanFromContext(ctx)
 	telemetry.WithAttributes(span,

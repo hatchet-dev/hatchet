@@ -40,6 +40,7 @@ type SandboxRepository interface {
 	SetSandboxInstance(ctx context.Context, tenantId uuid.UUID, id, externalId string, status enums.V1SandboxStatus, statusError string) error
 	TouchSandbox(ctx context.Context, tenantId uuid.UUID, id string) error
 	SetSandboxEgress(ctx context.Context, tenantId uuid.UUID, id string, egress []byte) error
+	SetSandboxRunToken(ctx context.Context, tenantId uuid.UUID, id string, tokenID uuid.UUID) error
 	DeleteSandbox(ctx context.Context, tenantId uuid.UUID, id, runId, prevSnapshotId string, result json.RawMessage) error
 
 	GetSnapshot(ctx context.Context, tenantId uuid.UUID, id string) (*sqlcv1.V1SandboxSnapshot, error)
@@ -288,6 +289,10 @@ func (r *sandboxRepository) SetSandboxInstance(ctx context.Context, tenantId uui
 
 func (r *sandboxRepository) SetSandboxEgress(ctx context.Context, tenantId uuid.UUID, id string, egress []byte) error {
 	return r.queries.SetSandboxEgress(ctx, r.pool.ForTenant(tenantId), sqlcv1.SetSandboxEgressParams{Tenantid: tenantId, ID: id, Egress: egress})
+}
+
+func (r *sandboxRepository) SetSandboxRunToken(ctx context.Context, tenantId uuid.UUID, id string, tokenID uuid.UUID) error {
+	return r.queries.SetSandboxRunToken(ctx, r.pool.ForTenant(tenantId), sqlcv1.SetSandboxRunTokenParams{Tenantid: tenantId, ID: id, Runtokenid: tokenID})
 }
 
 func (r *sandboxRepository) TouchSandbox(ctx context.Context, tenantId uuid.UUID, id string) error {

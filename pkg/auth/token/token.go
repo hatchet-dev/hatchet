@@ -2,6 +2,7 @@ package token
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -55,6 +56,7 @@ func NewJWTManager(encryptionSvc encryption.EncryptionService, tokenRepo v1.APIT
 type generateOpts struct {
 	capabilities    []string
 	hasCapabilities bool
+	runContext      *authz.RunContext
 }
 
 // GenerateOption is variadic so callers in other repos keep compiling when options are added.
@@ -64,6 +66,12 @@ func WithCapabilities(capabilities []string) GenerateOption {
 	return func(o *generateOpts) {
 		o.capabilities = capabilities
 		o.hasCapabilities = true
+	}
+}
+
+func WithRunContext(rc authz.RunContext) GenerateOption {
+	return func(o *generateOpts) {
+		o.runContext = &rc
 	}
 }
 
@@ -137,7 +145,22 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 		opt(&o)
 	}
 
+	var runContext []byte
+
 	switch {
+	case o.runContext != nil:
+		if o.runContext.RunID == uuid.Nil || len(o.runContext.Workflows) == 0 {
+			return nil, fmt.Errorf("%w: a run token needs the owning run id and a workflow list", ErrInvalidCapabilities)
+		}
+
+		encoded, err := json.Marshal(o.runContext)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode run context: %w", err)
+		}
+
+		runContext = encoded
+		internal = true
+		o.capabilities = []string{authz.RunTokenCapability}
 	// An explicit empty list is a caller mistake, not a request for every capability.
 	case o.hasCapabilities:
 		if err := ValidateCapabilities(o.capabilities); err != nil {
@@ -164,6 +187,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 		Internal:     internal,
 		ReadOnly:     readOnly,
 		Capabilities: o.capabilities,
+		RunContext:   runContext,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to write token to database: %v", err)

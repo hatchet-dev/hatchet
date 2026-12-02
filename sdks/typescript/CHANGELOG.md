@@ -5,6 +5,13 @@ All notable changes to Hatchet's TypeScript SDK will be documented in this chang
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.50.0] - 2026-12-02
+
+### Added
+
+- `HatchetClient.withAuth(handler)` marks every workflow declared on the returned client as requiring auth and runs `handler` on the worker before each task. The handler receives `ctx.authContext()`, the identity the engine attached to a run triggered with a sandbox run token, and the fields it returns overwrite same-named task input keys. The engine refuses run-token triggers of workflows that were not registered this way.
+- `Context.authContext()` returns the engine-attached `AuthContext` of the run, or `undefined` for runs that have none.
+
 ## [1.49.2] - 2026-11-30
 
 ### Added

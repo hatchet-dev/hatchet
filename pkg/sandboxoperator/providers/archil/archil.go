@@ -304,6 +304,9 @@ func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) 
 		if opts.Resources != nil {
 			return sandboxoperator.Instance{}, sandboxoperator.ResourcesError("archil", opts.Resources, errors.New("a fork keeps the size of its source; set resources on the sandbox you snapshot"))
 		}
+		if len(opts.Env) > 0 {
+			return sandboxoperator.Instance{}, sandboxoperator.EnvError("archil", errors.New("a fork keeps the environment of its source"))
+		}
 		sb, err = d.fork(ctx, opts.FromSnapshot)
 	} else {
 		ttl := max(idleSeconds(opts.IdleTTL), 60)
@@ -327,6 +330,9 @@ func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) 
 		}
 		if opts.Egress != nil {
 			body["network"] = network(opts.Egress)
+		}
+		if len(opts.Env) > 0 {
+			body["env"] = opts.Env
 		}
 		err = d.call(ctx, http.MethodPost, "/api/sandboxes", wait, body, &sb)
 		if err != nil && opts.Resources != nil {

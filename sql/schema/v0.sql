@@ -158,6 +158,8 @@ CREATE TABLE "APIToken" (
     "readOnly" BOOLEAN NOT NULL DEFAULT false,
     "capabilities" TEXT[],
     "revokedAt" TIMESTAMPTZ(3),
+    "runContext" JSONB,
+    "spawnCount" INTEGER NOT NULL DEFAULT 0,
 
     CONSTRAINT "APIToken_pkey" PRIMARY KEY ("id")
 );
@@ -1140,6 +1142,7 @@ CREATE TABLE
         "idempotencyMethod" idempotency_method,
         "isUsingDagOperator" BOOLEAN NOT NULL DEFAULT false,
         "dagShape" JSONB,
+        "requiresAuth" BOOLEAN NOT NULL DEFAULT false,
         CONSTRAINT "WorkflowVersion_pkey" PRIMARY KEY ("id")
     );
 

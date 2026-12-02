@@ -808,6 +808,7 @@ type SandboxOperatorConfigFile struct {
 
 	ProviderRefreshInterval time.Duration `mapstructure:"providerRefreshInterval" json:"providerRefreshInterval,omitempty" default:"30s"`
 	MaxFileBytes            int64         `mapstructure:"maxFileBytes" json:"maxFileBytes,omitempty" default:"2097152"`
+	RunTokenTTL             time.Duration `mapstructure:"runTokenTtl" json:"runTokenTtl,omitempty" default:"1h"`
 
 	AllowEmptyInfraCIDRs bool `mapstructure:"allowEmptyInfraCidrs" json:"allowEmptyInfraCidrs,omitempty" default:"false"`
 	InsecureDestinations bool `mapstructure:"insecureDestinations" json:"insecureDestinations,omitempty" default:"false"`
@@ -1081,6 +1082,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.sandboxOperator.drainTimeout", "SERVER_SANDBOX_OPERATOR_DRAIN_TIMEOUT")
 	_ = v.BindEnv("runtime.sandboxOperator.providerRefreshInterval", "SERVER_SANDBOX_OPERATOR_PROVIDER_REFRESH_INTERVAL")
 	_ = v.BindEnv("runtime.sandboxOperator.maxFileBytes", "SERVER_SANDBOX_OPERATOR_MAX_FILE_BYTES")
+	_ = v.BindEnv("runtime.sandboxOperator.runTokenTtl", "SERVER_SANDBOX_OPERATOR_RUN_TOKEN_TTL")
 	_ = v.BindEnv("runtime.sandboxOperator.allowEmptyInfraCidrs", "SERVER_SANDBOX_OPERATOR_ALLOW_EMPTY_INFRA_CIDRS")
 	_ = v.BindEnv("runtime.sandboxOperator.insecureDestinations", "SERVER_SANDBOX_OPERATOR_INSECURE_DESTINATIONS")
 	_ = v.BindEnv("runtime.serverlessOperatorEnabled", "SERVER_SERVERLESS_OPERATOR_ENABLED")

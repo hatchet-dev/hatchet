@@ -77,13 +77,13 @@ func (a *GRPCAuthN) Middleware(ctx context.Context, header http.Header) (context
 		return nil, forbidden
 	}
 
-	ctx = pkgauthz.WithPrincipal(ctx, pkgauthz.TokenPrincipal{
-		TokenID:      tokenUUID,
-		Kind:         pkgauthz.TenantAPIToken,
-		TenantID:     &tenantId,
-		ReadOnly:     dbToken.ReadOnly,
-		Capabilities: pkgauthz.TokenCapabilities(dbToken.Capabilities, dbToken.ReadOnly),
-	})
+	principal, err := pkgauthz.TokenPrincipalFromRow(tokenUUID, tenantId, dbToken.ReadOnly, dbToken.Capabilities, dbToken.RunContext)
+	if err != nil {
+		a.l.Error().Ctx(ctx).Err(err).Msg("could not decode the run context of the token")
+		return nil, forbidden
+	}
+
+	ctx = pkgauthz.WithPrincipal(ctx, principal)
 
 	return context.WithValue(ctx, "tenant", queriedTenant), nil
 }

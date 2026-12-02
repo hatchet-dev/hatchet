@@ -80,6 +80,8 @@ type CreateTaskOpts struct {
 	// (optional) the additional metadata for the task
 	AdditionalMetadata []byte
 
+	AuthContext []byte
+
 	// (optional) the desired worker id
 	DesiredWorkerId *uuid.UUID
 
@@ -308,6 +310,8 @@ type TaskRepository interface {
 	// FlattenExternalIds is a non-cached method to look up all tasks in a workflow run by their external ids.
 	// This is non-cacheable because tasks can be added to a workflow run as it executes.
 	FlattenExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) ([]*sqlcv1.FlattenExternalIdsRow, error)
+
+	IsWorkflowRunFinalized(ctx context.Context, tenantId uuid.UUID, externalId uuid.UUID) (bool, error)
 
 	// ResolveTaskExternalIds is a heavily cached method to map task external ids to the tasks' primary keys.
 	// External ids which do not belong to a task (including those of DAGs) are left out of the result.
@@ -1341,6 +1345,26 @@ func (r *TaskRepositoryImpl) failTasksTx(ctx context.Context, tx sqlcv1.DBTX, te
 		},
 		RetriedTasks: retriedTasks,
 	}, nil
+}
+
+func (r *TaskRepositoryImpl) IsWorkflowRunFinalized(ctx context.Context, tenantId uuid.UUID, externalId uuid.UUID) (bool, error) {
+	db := r.pool.ForTenant(tenantId)
+
+	tasks, err := r.lookupExternalIds(ctx, db, tenantId, []uuid.UUID{externalId})
+	if err != nil {
+		return false, err
+	}
+
+	if len(tasks) == 0 {
+		return true, nil
+	}
+
+	finalized, _, err := r.verifyAllTasksFinalized(ctx, db, tenantId, tasks)
+	if err != nil {
+		return false, err
+	}
+
+	return len(finalized) > 0, nil
 }
 
 func (r *TaskRepositoryImpl) ListFinalizedWorkflowRuns(ctx context.Context, tenantId uuid.UUID, rootExternalIds []uuid.UUID) ([]*ListFinalizedWorkflowRunsResponse, error) {
@@ -2798,6 +2822,7 @@ func (r *sharedRepository) insertTasks(
 	displayNames := make([]string, len(tasks))
 	retryCounts := make([]int32, len(tasks))
 	additionalMetadatas := make([][]byte, len(tasks))
+	authContexts := make([][]byte, len(tasks))
 	initialStates := make([]string, len(tasks))
 	initialStateReasons := make([]pgtype.Text, len(tasks))
 	dagIds := make([]pgtype.Int8, len(tasks))
@@ -2894,6 +2919,10 @@ func (r *sharedRepository) insertTasks(
 
 		if len(task.AdditionalMetadata) > 0 {
 			additionalMetadatas[i] = task.AdditionalMetadata
+		}
+
+		if len(task.AuthContext) > 0 {
+			authContexts[i] = task.AuthContext
 		}
 
 		if task.InitialState == sqlcv1.V1TaskInitialStateQUEUED && stepConfig.BatchGroupKey.Valid && stepConfig.BatchGroupKey.String != "" {
@@ -3214,6 +3243,7 @@ func (r *sharedRepository) insertTasks(
 				ChildTaskDesiredWorkerLabels: make([][]byte, 0),
 				TaskInputPayloadVersions:     make([]int16, 0),
 				MaxReassignmentsAlloweds:     make([]pgtype.Int4, 0),
+				AuthContexts:                 make([][]byte, 0),
 			}
 		}
 
@@ -3244,6 +3274,7 @@ func (r *sharedRepository) insertTasks(
 		params.Displaynames = append(params.Displaynames, displayNames[i])
 		params.Retrycounts = append(params.Retrycounts, retryCounts[i])
 		params.Additionalmetadatas = append(params.Additionalmetadatas, additionalMetadatas[i])
+		params.AuthContexts = append(params.AuthContexts, authContexts[i])
 		params.InitialStates = append(params.InitialStates, initialStates[i])
 		params.InitialStateReasons = append(params.InitialStateReasons, initialStateReasons[i])
 		params.Dagids = append(params.Dagids, dagIds[i])
@@ -5660,6 +5691,7 @@ type WorkflowRunDetails struct {
 	ReadableIdToDetails map[StepReadableId]TaskRunDetails
 	InputPayload        []byte
 	AdditionalMetadata  []byte
+	AuthContext         []byte
 
 	OrchestratorStatus *statusutils.V1RunStatus // used for dag orchestrator to override the dag status
 }
@@ -5837,6 +5869,7 @@ func (r *TaskRepositoryImpl) GetWorkflowRunResultDetails(ctx context.Context, te
 			InputPayload:        input,
 			ReadableIdToDetails: taskRunDetails,
 			AdditionalMetadata:  additionalMeta,
+			AuthContext:         firstTask.AuthContext,
 			OrchestratorStatus:  orchestratorStatus,
 		}, nil
 	}
@@ -5875,6 +5908,7 @@ func (r *TaskRepositoryImpl) GetWorkflowRunResultDetails(ctx context.Context, te
 		InputPayload:        input,
 		ReadableIdToDetails: taskRunDetails,
 		AdditionalMetadata:  additionalMeta,
+		AuthContext:         firstTask.AuthContext,
 		OrchestratorStatus:  orchestratorStatus,
 	}, nil
 }

@@ -43,6 +43,8 @@ func startSandboxOperator(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 	sup := superviseServerless(context.Background(), &l, func(ctx context.Context) error {
 		return sandboxoperator.Run(ctx, sandboxoperator.Deps{
 			Repo:       sc.V1.Sandbox(),
+			Tokens:     sc.V1.APIToken(),
+			JWTManager: sc.Auth.JWTManager,
 			Host:       host,
 			Dialer:     dialer,
 			Encryption: sc.Encryption,
@@ -62,6 +64,7 @@ func startSandboxOperator(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 				DrainTimeout:            cf.DrainTimeout,
 				ProviderRefreshInterval: cf.ProviderRefreshInterval,
 				MaxFileBytes:            cf.MaxFileBytes,
+				RunTokenTTL:             cf.RunTokenTTL,
 			},
 		})
 	})

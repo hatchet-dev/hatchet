@@ -24,6 +24,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -1317,6 +1318,15 @@ func (s *DispatcherImpl) subscribeToWorkflowRunsV1(
 			if err != nil {
 				s.l.Warn().Ctx(ctx).Err(err).Msg("invalid workflow run id")
 				continue
+			}
+
+			if principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal); ok && principal.Kind == pkgauthz.RunToken {
+				task, err := s.repov1.Tasks().GetTaskByExternalId(ctx, tenantId, workflowRunId, false)
+
+				if err != nil || !principal.MayReadRun(task.AuthContext) {
+					s.l.Warn().Ctx(ctx).Msgf("run token may not subscribe to run %s", workflowRunId)
+					continue
+				}
 			}
 
 			acks.addWorkflowRun(workflowRunId)

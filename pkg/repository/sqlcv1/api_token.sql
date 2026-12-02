@@ -16,7 +16,8 @@ INSERT INTO "APIToken" (
     "expiresAt",
     "internal",
     "readOnly",
-    "capabilities"
+    "capabilities",
+    "runContext"
 ) VALUES (
     coalesce(@id::uuid, gen_random_uuid()),
     CURRENT_TIMESTAMP,
@@ -26,8 +27,18 @@ INSERT INTO "APIToken" (
     @expiresAt::timestamp,
     COALESCE(sqlc.narg('internal')::boolean, FALSE),
     @readOnly::boolean,
-    sqlc.narg('capabilities')::text[]
+    sqlc.narg('capabilities')::text[],
+    sqlc.narg('runContext')::jsonb
 ) RETURNING *;
+
+-- name: IncrementAPITokenSpawnCount :one
+UPDATE
+    "APIToken"
+SET
+    "spawnCount" = "spawnCount" + 1
+WHERE
+    "id" = @id::uuid
+RETURNING "spawnCount";
 
 
 -- name: RevokeAPIToken :exec

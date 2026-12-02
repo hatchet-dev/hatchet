@@ -159,7 +159,7 @@ func (q *Queries) CountSandboxProviders(ctx context.Context, db DBTX, tenantid u
 const createSandbox = `-- name: CreateSandbox :one
 INSERT INTO v1_sandbox (id, tenant_id, provider_id, template, metadata, idle_ttl_ms, latest_snapshot_id, egress)
 VALUES ($1::TEXT, $2::UUID, $3::UUID, $4::TEXT, $5::JSONB, $6::BIGINT, $7::TEXT, $8::JSONB)
-RETURNING id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress
+RETURNING id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress, run_token_id
 `
 
 type CreateSandboxParams struct {
@@ -200,6 +200,7 @@ func (q *Queries) CreateSandbox(ctx context.Context, db DBTX, arg CreateSandboxP
 		&i.LastUsedAt,
 		&i.DeletedAt,
 		&i.Egress,
+		&i.RunTokenID,
 	)
 	return &i, err
 }
@@ -403,7 +404,7 @@ func (q *Queries) DeleteUnreferencedSandboxSnapshots(ctx context.Context, db DBT
 }
 
 const getSandbox = `-- name: GetSandbox :one
-SELECT id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress
+SELECT id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress, run_token_id
 FROM v1_sandbox
 WHERE tenant_id = $1::UUID AND id = $2::TEXT AND deleted_at IS NULL
 `
@@ -431,12 +432,13 @@ func (q *Queries) GetSandbox(ctx context.Context, db DBTX, arg GetSandboxParams)
 		&i.LastUsedAt,
 		&i.DeletedAt,
 		&i.Egress,
+		&i.RunTokenID,
 	)
 	return &i, err
 }
 
 const getSandboxIncludingDeleted = `-- name: GetSandboxIncludingDeleted :one
-SELECT id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress
+SELECT id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress, run_token_id
 FROM v1_sandbox
 WHERE tenant_id = $1::UUID AND id = $2::TEXT
 `
@@ -464,6 +466,7 @@ func (q *Queries) GetSandboxIncludingDeleted(ctx context.Context, db DBTX, arg G
 		&i.LastUsedAt,
 		&i.DeletedAt,
 		&i.Egress,
+		&i.RunTokenID,
 	)
 	return &i, err
 }
@@ -932,7 +935,7 @@ func (q *Queries) ListSandboxProvidersForUnits(ctx context.Context, db DBTX, arg
 }
 
 const listSandboxes = `-- name: ListSandboxes :many
-SELECT id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress
+SELECT id, tenant_id, provider_id, external_id, template, status, status_error, metadata, idle_ttl_ms, latest_snapshot_id, created_at, last_used_at, deleted_at, egress, run_token_id
 FROM v1_sandbox
 WHERE
     tenant_id = $1::UUID
@@ -973,6 +976,7 @@ func (q *Queries) ListSandboxes(ctx context.Context, db DBTX, arg ListSandboxesP
 			&i.LastUsedAt,
 			&i.DeletedAt,
 			&i.Egress,
+			&i.RunTokenID,
 		); err != nil {
 			return nil, err
 		}
@@ -1187,6 +1191,23 @@ type SetSandboxLatestSnapshotParams struct {
 
 func (q *Queries) SetSandboxLatestSnapshot(ctx context.Context, db DBTX, arg SetSandboxLatestSnapshotParams) error {
 	_, err := db.Exec(ctx, setSandboxLatestSnapshot, arg.Snapshotid, arg.Tenantid, arg.ID)
+	return err
+}
+
+const setSandboxRunToken = `-- name: SetSandboxRunToken :exec
+UPDATE v1_sandbox
+SET run_token_id = $1::UUID
+WHERE tenant_id = $2::UUID AND id = $3::TEXT
+`
+
+type SetSandboxRunTokenParams struct {
+	Runtokenid uuid.UUID `json:"runtokenid"`
+	Tenantid   uuid.UUID `json:"tenantid"`
+	ID         string    `json:"id"`
+}
+
+func (q *Queries) SetSandboxRunToken(ctx context.Context, db DBTX, arg SetSandboxRunTokenParams) error {
+	_, err := db.Exec(ctx, setSandboxRunToken, arg.Runtokenid, arg.Tenantid, arg.ID)
 	return err
 }
 

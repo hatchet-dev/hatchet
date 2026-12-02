@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/hatchet-dev/hatchet/pkg/auth/token"
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
@@ -34,10 +35,13 @@ type Config struct {
 	ProviderRefreshInterval time.Duration
 	MaxFileBytes            int64
 	TurnTimeout             time.Duration
+	RunTokenTTL             time.Duration
 }
 
 type Deps struct {
 	Repo       repository.SandboxRepository
+	Tokens     repository.APITokenRepository
+	JWTManager token.JWTManager
 	Host       operator.Host
 	Dialer     safeclient.Dialer
 	Encryption encryption.EncryptionService
@@ -84,6 +88,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.TurnTimeout <= 0 {
 		c.TurnTimeout = 24 * time.Hour
+	}
+	if c.RunTokenTTL <= 0 {
+		c.RunTokenTTL = time.Hour
 	}
 	return c
 }

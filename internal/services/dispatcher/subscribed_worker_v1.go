@@ -316,6 +316,11 @@ func populateAssignedAction(tenantID uuid.UUID, task *sqlcv1.V1Task, runtime *sq
 		action.AdditionalMetadata = &metadataStr
 	}
 
+	if task.AuthContext != nil {
+		authContext := string(task.AuthContext)
+		action.AuthContext = &authContext
+	}
+
 	if task.ParentTaskExternalID != nil {
 		parentId := task.ParentTaskExternalID.String()
 		action.ParentWorkflowRunId = &parentId
