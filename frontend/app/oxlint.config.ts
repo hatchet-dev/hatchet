@@ -25,7 +25,6 @@ const migrationPending = {
   'react/refs': 'off',
   'react/rules-of-hooks': 'off',
   'react/set-state-in-effect': 'off',
-  'react/static-components': 'off',
   'typescript/array-type': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',
@@ -105,6 +104,12 @@ export default defineConfig({
         'storybook/use-storybook-expect': 'error',
         'storybook/use-storybook-testing-library': 'error',
       },
+    },
+    {
+      // getTemplate returns the registry's template, the same component on
+      // every render.
+      files: ['src/components/v1/molecules/json-schema-form/templates.tsx'],
+      rules: { 'react/static-components': 'off' },
     },
     {
       files: ['.storybook/main.{js,cjs,mjs,ts}'],

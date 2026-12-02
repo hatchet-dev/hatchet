@@ -24,18 +24,24 @@ function statusToFriendlyName(status: V1TaskStatus) {
   }
 }
 
-function statusToIcon(status: V1TaskStatus) {
+function StatusIcon({
+  status,
+  className,
+}: {
+  status: V1TaskStatus;
+  className?: string;
+}) {
   switch (status) {
     case V1TaskStatus.COMPLETED:
-      return CheckCircleIcon;
+      return <CheckCircleIcon className={className} />;
     case V1TaskStatus.FAILED:
-      return X;
+      return <X className={className} />;
     case V1TaskStatus.CANCELLED:
-      return Ban;
+      return <Ban className={className} />;
     case V1TaskStatus.RUNNING:
-      return PlayIcon;
+      return <PlayIcon className={className} />;
     case V1TaskStatus.QUEUED:
-      return ClockIcon;
+      return <ClockIcon className={className} />;
     default:
       const exhaustivenessCheck: never = status;
       throw new Error(`Unknown status: ${exhaustivenessCheck}`);
@@ -92,7 +98,6 @@ function MetricBadge({
     return null;
   }
 
-  const IconComponent = statusToIcon(status);
   const friendlyName = statusToFriendlyName(status);
   const formattedCount = metric.count.toLocaleString('en-US');
 
@@ -109,7 +114,7 @@ function MetricBadge({
       <span className="flex items-center gap-1">
         <span>{formattedCount}</span>
         <span className="cq-xl:inline hidden">{friendlyName}</span>
-        <IconComponent className="cq-xl:hidden size-4" />
+        <StatusIcon status={status} className="cq-xl:hidden size-4" />
       </span>
     </Badge>
   );
