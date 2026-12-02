@@ -1310,13 +1310,17 @@ func TestScheduler_Replenish_MultipleSlotTypes_CallsRepoPerTypeAndPopulatesSlots
 	require.Equal(t, 2, countByType[repo.SlotTypeDurable])
 }
 
-// A small pool of one slot type must be rebuilt once it is half used, even while a large pool
-// of another type keeps most of the worker's slots free.
-func TestScheduler_Replenish_RebuildsWhenOneSlotTypeIsHalfUsed(t *testing.T) {
+// Each pool is judged on its own: a small pool of one slot type is rebuilt once it is half
+// used, and again on every heuristic replenish while it has no free slot, even while a large
+// pool of another type keeps most of the worker's slots free. A task that arrives once the
+// database has released a slot is then assigned on its first pass.
+func TestScheduler_Replenish_RebuildsEachPoolOnItsOwn(t *testing.T) {
 	tenantId := uuid.New()
 	workerId := uuid.New()
 
 	var availabilityReads atomic.Int32
+	var defaultAvailable atomic.Int32
+	defaultAvailable.Store(4)
 
 	ar := &mockAssignmentRepo{
 		listActionsForWorkersFn: func(context.Context, uuid.UUID, []uuid.UUID) ([]*sqlcv1.ListActionsForWorkersRow, error) {
@@ -1334,7 +1338,7 @@ func TestScheduler_Replenish_RebuildsWhenOneSlotTypeIsHalfUsed(t *testing.T) {
 			availabilityReads.Add(1)
 
 			return []*sqlcv1.ListAvailableSlotsForWorkersAndTypesRow{
-				{ID: workerId, SlotType: repo.SlotTypeDefault, AvailableSlots: 4},
+				{ID: workerId, SlotType: repo.SlotTypeDefault, AvailableSlots: defaultAvailable.Load()},
 				{ID: workerId, SlotType: repo.SlotTypeDurable, AvailableSlots: 100},
 			}, nil
 		},
@@ -1344,20 +1348,67 @@ func TestScheduler_Replenish_RebuildsWhenOneSlotTypeIsHalfUsed(t *testing.T) {
 	s.setWorkers([]*repo.ListActiveWorkersResult{testWorker(workerId)})
 
 	require.NoError(t, s.replenish(context.Background(), true))
+	require.Equal(t, int32(1), availabilityReads.Load())
 
 	var a *action
 	onLoop(t, s, func() { a = s.actions["A"] })
 	require.NotNil(t, a)
 
-	// take two of the four default slots; 100 of the worker's 104 slots stay free
-	for taskId := int64(1); taskId <= 2; taskId++ {
-		r := assignOne(t, s, a, testQI(tenantId, "A", taskId), nil, defaultRequest(), nil, nil)
-		require.True(t, r.succeeded)
-		s.ack([]int{r.ackId})
+	defaultFree := func() int {
+		n := -1
+		onLoop(t, s, func() { n = len(s.poolsByWorker[workerId][repo.SlotTypeDefault].free) })
+		return n
 	}
 
+	taskId := int64(0)
+	take := func(n int) {
+		for i := 0; i < n; i++ {
+			taskId++
+			r := assignOne(t, s, a, testQI(tenantId, "A", taskId), nil, defaultRequest(), nil, nil)
+			require.True(t, r.succeeded)
+			s.ack([]int{r.ackId})
+		}
+	}
+
+	// nothing taken: nothing to rebuild
+	require.NoError(t, s.replenish(context.Background(), false))
+	require.Equal(t, int32(1), availabilityReads.Load())
+
+	// two of the four default slots taken while 100 of the worker's 104 slots stay free: the
+	// default pool is half used and rebuilt from what the database now reports
+	take(2)
+	defaultAvailable.Store(2)
 	require.NoError(t, s.replenish(context.Background(), false))
 	require.Equal(t, int32(2), availabilityReads.Load(), "a half-used pool was not rebuilt")
+	require.Equal(t, 2, defaultFree())
+
+	// built with two free and both still free: left alone
+	require.NoError(t, s.replenish(context.Background(), false))
+	require.Equal(t, int32(2), availabilityReads.Load())
+
+	// drained, and the database has nothing free either: rebuilt with no free slot, and
+	// then rebuilt again on every heuristic replenish, since only a rebuild can see a release
+	take(2)
+	defaultAvailable.Store(0)
+	require.NoError(t, s.replenish(context.Background(), false))
+	require.Equal(t, int32(3), availabilityReads.Load(), "a drained pool was not rebuilt")
+	require.Equal(t, 0, defaultFree())
+
+	require.NoError(t, s.replenish(context.Background(), false))
+	require.Equal(t, int32(4), availabilityReads.Load(), "a pool built with no free slot was not rebuilt again")
+
+	// the database releases a slot: the next heuristic replenish picks it up, a pool with
+	// its one free slot still free is then left alone, and the next task is assigned on its
+	// first pass
+	defaultAvailable.Store(1)
+	require.NoError(t, s.replenish(context.Background(), false))
+	require.Equal(t, int32(5), availabilityReads.Load(), "a released slot was not picked up")
+	require.Equal(t, 1, defaultFree())
+
+	require.NoError(t, s.replenish(context.Background(), false))
+	require.Equal(t, int32(5), availabilityReads.Load())
+
+	take(1)
 }
 
 func TestScheduler_Replenish_UnackedCountsPerSlotType(t *testing.T) {
@@ -1587,7 +1638,6 @@ func TestScheduler_Replenish_CreatesActionAndSlots(t *testing.T) {
 
 	actionSlots := slotsForAction(t, s, a)
 	require.Len(t, actionSlots, 3)
-	require.Equal(t, 3, a.lastReplenishedSlotCount)
 	require.Equal(t, 1, a.lastReplenishedWorkerCount)
 
 	for _, sl := range actionSlots {
@@ -1621,8 +1671,7 @@ func TestScheduler_Replenish_RemovesActionWhenWorkerPoolHasNoCapacity(t *testing
 	used := newSlot(w, repo.SlotTypeDefault)
 	used.used = true
 
-	a := seedActionPools(t, s, "A", used)
-	onLoop(t, s, func() { a.lastReplenishedSlotCount = 2 })
+	seedActionPools(t, s, "A", used)
 
 	err := s.replenish(context.Background(), false)
 	require.NoError(t, err)
@@ -1668,9 +1717,8 @@ func TestScheduler_Replenish_RefreshesAllWorkerPoolsWhenTriggered(t *testing.T) 
 	w2 := &worker{ListActiveWorkersResult: testWorker(w2Id)}
 	w3 := &worker{ListActiveWorkersResult: testWorker(w3Id)}
 
-	// seedAction creates an action with enough active slots that the heuristic does not
-	// independently mark it for replenish (activeCount > lastReplenishedSlotCount/2
-	// and worker count unchanged).
+	// seedAction creates an action whose pool the heuristic does not independently mark
+	// for replenish (both slots free and worker count unchanged).
 	seedAction := func(actionId string, workerCount int, w *worker) *action {
 		a := seedActionPools(t, s, actionId,
 			newSlot(w, repo.SlotTypeDefault),
@@ -1678,7 +1726,6 @@ func TestScheduler_Replenish_RefreshesAllWorkerPoolsWhenTriggered(t *testing.T) 
 		)
 
 		onLoop(t, s, func() {
-			a.lastReplenishedSlotCount = 2
 			a.lastReplenishedWorkerCount = workerCount
 		})
 
@@ -1763,7 +1810,6 @@ func TestScheduler_Replenish_DenseSharedActions(t *testing.T) {
 			a := s.actions[aid]
 			require.NotNil(t, a, "action %s missing after replenish", aid)
 			require.Len(t, a.workerIds, numWorkers, "action %s should index every worker", aid)
-			require.Equal(t, numWorkers, a.lastReplenishedSlotCount)
 			require.Equal(t, numWorkers, a.lastReplenishedWorkerCount)
 		}
 		require.Len(t, s.pools, numWorkers)
@@ -1855,8 +1901,7 @@ func TestScheduler_Replenish_UpdatesAllActionIndexes(t *testing.T) {
 	s.setWorkers([]*repo.ListActiveWorkersResult{testWorker(workerId)})
 
 	// Seed actions so the replenish-decision logic runs: A's capacity is fully
-	// consumed (triggers), B thinks it replenished many more slots than are
-	// active (triggers).
+	// consumed (triggers), B's slot is free (does not); both indexes are updated.
 	w := &worker{ListActiveWorkersResult: testWorker(workerId)}
 	usedSlot := newSlot(w, repo.SlotTypeDefault)
 	usedSlot.used = true
@@ -1864,9 +1909,7 @@ func TestScheduler_Replenish_UpdatesAllActionIndexes(t *testing.T) {
 	aA := seedActionPools(t, s, "A", usedSlot)
 	aB := seedActionPools(t, s, "B", newSlot(w, repo.SlotTypeDefault))
 	onLoop(t, s, func() {
-		aA.lastReplenishedSlotCount = 2
 		aA.lastReplenishedWorkerCount = 1
-		aB.lastReplenishedSlotCount = 100
 		aB.lastReplenishedWorkerCount = 1
 	})
 
@@ -1977,13 +2020,15 @@ func TestScheduler_TryAssignBatch_ParkedRetryTimesOut(t *testing.T) {
 	require.True(t, res[0].noSlots)
 }
 
-// A heuristic replenish rebuilds the pools of an action whose assignment
-// missed for lack of free slots of the requested type, even when the
-// action's other slot types keep its active count above the rebuild
-// thresholds, and reports the restored capacity.
+// An assignment that misses for lack of free slots of the requested type marks the action
+// starved. The heuristic replenish that follows rebuilds its pools, and once the database
+// has a slot of that type again, clears the marker and reports the restored capacity.
 func TestScheduler_Replenish_RebuildsStarvedAction(t *testing.T) {
 	tenantId := uuid.New()
 	workerId := uuid.New()
+
+	// the database holds the worker's only default slot until the test releases it
+	var defaultAvailable atomic.Int32
 
 	ar := &mockAssignmentRepo{
 		listActionsForWorkersFn: func(ctx context.Context, tenantId uuid.UUID, workerIds []uuid.UUID) ([]*sqlcv1.ListActionsForWorkersRow, error) {
@@ -1998,9 +2043,8 @@ func TestScheduler_Replenish_RebuildsStarvedAction(t *testing.T) {
 			}, nil
 		},
 		listAvailableSlotsForWorkersAndTypesFn: func(ctx context.Context, tenantId uuid.UUID, params sqlcv1.ListAvailableSlotsForWorkersAndTypesParams) ([]*sqlcv1.ListAvailableSlotsForWorkersAndTypesRow, error) {
-			// the database has released the default slot again
 			return []*sqlcv1.ListAvailableSlotsForWorkersAndTypesRow{
-				{ID: workerId, SlotType: repo.SlotTypeDefault, AvailableSlots: 1},
+				{ID: workerId, SlotType: repo.SlotTypeDefault, AvailableSlots: defaultAvailable.Load()},
 				{ID: workerId, SlotType: repo.SlotTypeDurable, AvailableSlots: 10},
 			}, nil
 		},
@@ -2027,10 +2071,7 @@ func TestScheduler_Replenish_RebuildsStarvedAction(t *testing.T) {
 		slots = append(slots, newSlot(w, repo.SlotTypeDurable))
 	}
 	a := seedActionPools(t, s, "A", slots...)
-	onLoop(t, s, func() {
-		a.lastReplenishedSlotCount = 11
-		a.lastReplenishedWorkerCount = 1
-	})
+	onLoop(t, s, func() { a.lastReplenishedWorkerCount = 1 })
 
 	defaultFree := func() int {
 		n := -1
@@ -2040,11 +2081,12 @@ func TestScheduler_Replenish_RebuildsStarvedAction(t *testing.T) {
 		return n
 	}
 
-	// control: 10 of 11 slots active is above every threshold, so a heuristic
-	// replenish leaves the drained default pool alone
+	// control: the drained default pool is rebuilt, but the database has no default slot
+	// either, and an action that has not missed is not starved: nothing is restored
 	require.NoError(t, s.replenish(context.Background(), false))
 	require.Equal(t, 0, defaultFree())
 	require.Empty(t, restored)
+	onLoop(t, s, func() { require.False(t, a.IsStarved()) })
 
 	// an assignment misses on the default type: the action is starved
 	r := assignOne(t, s, a, testQI(tenantId, "A", 1), nil, defaultRequest(), nil, nil)
@@ -2054,7 +2096,8 @@ func TestScheduler_Replenish_RebuildsStarvedAction(t *testing.T) {
 		require.Equal(t, map[string]map[slotTypeSetKey]struct{}{"q": {repo.SlotTypeDefault: {}}}, a.starved)
 	})
 
-	// the next heuristic replenish rebuilds it from the database
+	// the database releases the slot: the next heuristic replenish picks it up
+	defaultAvailable.Store(1)
 	require.NoError(t, s.replenish(context.Background(), false))
 	require.Equal(t, 1, defaultFree())
 	onLoop(t, s, func() { require.False(t, s.actions["A"].IsStarved()) })
@@ -2107,7 +2150,6 @@ func TestScheduler_Replenish_StarvedActionWithoutCapacityIsNotRestored(t *testin
 	used := newSlot(w, repo.SlotTypeDefault)
 	used.used = true
 	a := seedActionPools(t, s, "A", used, newSlot(w, repo.SlotTypeDurable))
-	onLoop(t, s, func() { a.lastReplenishedSlotCount = 2 })
 
 	r := assignOne(t, s, a, testQI(tenantId, "A", 1), nil, defaultRequest(), nil, nil)
 	require.True(t, r.noSlots)
@@ -2293,12 +2335,9 @@ func TestScheduler_Replenish_ConstrainedStickyMissDoesNotSpin(t *testing.T) {
 	}
 
 	a, qi := seedStickyConstrainedAction(t, s, tenantId, stickyWorkerId, otherWorkerId)
-	// one of two slots active trips the half-used threshold, so the heuristic
-	// replenish below rebuilds the action's pools whether or not it is marked
-	onLoop(t, s, func() {
-		a.lastReplenishedSlotCount = 2
-		a.lastReplenishedWorkerCount = 2
-	})
+	// the sticky worker's pool has no free slot, so the heuristic replenish below
+	// rebuilds the action's pools whether or not it is marked
+	onLoop(t, s, func() { a.lastReplenishedWorkerCount = 2 })
 
 	require.True(t, assignOne(t, s, a, qi, nil, defaultRequest(), nil, nil).noSlots)
 	require.Len(t, s.notifyReplenishCh, 0, "a constrained miss must not request a replenish")

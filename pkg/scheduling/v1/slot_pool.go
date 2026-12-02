@@ -100,9 +100,11 @@ func (p *slotPool) reset(slots []*slot, expiresAt time.Time) {
 	p.builtFree = len(p.free)
 }
 
-// halfUsedAt reports whether assignments have taken at least half of the slots that were free
-// when the pool was built. Such a slot stays taken in memory after its task finished, until
-// the pool is rebuilt. A pool that was built without a free slot has handed out nothing.
-func (p *slotPool) halfUsedAt(now time.Time) bool {
-	return p != nil && p.builtFree > 0 && !p.staleAt(now) && len(p.free) <= p.builtFree/2
+// needsRebuildAt reports whether the pool should be rebuilt from the database: it is stale,
+// or at most half of the slots that were free when it was built are still free. A slot stays
+// taken in memory after its task finished, until the pool is rebuilt, so a pool built with no
+// free slot is rebuilt on every call: a release is what gives it a slot, and only a rebuild
+// can see it.
+func (p *slotPool) needsRebuildAt(now time.Time) bool {
+	return p.staleAt(now) || len(p.free) <= p.builtFree/2
 }

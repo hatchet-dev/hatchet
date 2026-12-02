@@ -204,8 +204,7 @@ func TestQueuer_CapacityRestoredDuringFlushRequeuesMisses(t *testing.T) {
 	}))
 	s.setWorkers([]*v1repo.ListActiveWorkersResult{testWorker(workerId)})
 
-	// drained default pool, idle durable pool: only the starved marker makes
-	// a heuristic replenish rebuild this action
+	// drained default pool, idle durable pool
 	w := &worker{ListActiveWorkersResult: testWorker(workerId)}
 	used := newSlot(w, v1repo.SlotTypeDefault)
 	used.used = true
@@ -214,10 +213,7 @@ func TestQueuer_CapacityRestoredDuringFlushRequeuesMisses(t *testing.T) {
 		slots = append(slots, newSlot(w, v1repo.SlotTypeDurable))
 	}
 	a := seedActionPools(t, s, "A", slots...)
-	onLoop(t, s, func() {
-		a.lastReplenishedSlotCount = 11
-		a.lastReplenishedWorkerCount = 1
-	})
+	onLoop(t, s, func() { a.lastReplenishedWorkerCount = 1 })
 
 	qi := testQI(tenantId, "A", 1)
 	qr := &blockingFlushQueueRepo{
