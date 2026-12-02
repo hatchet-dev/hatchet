@@ -5,7 +5,6 @@ import { defineConfig } from 'oxlint';
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
   '@nkzw/no-instanceof': 'off',
-  '@nkzw/require-use-effect-arguments': 'off',
   eqeqeq: 'off',
   'import/no-namespace': 'off',
   'no-case-declarations': 'off',
