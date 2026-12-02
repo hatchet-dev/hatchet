@@ -839,3 +839,86 @@ listDurableEventLog:
     summary: List durable event log
     tags:
       - Durable Tasks
+
+listDurableTaskStages:
+  get:
+    x-resources: ["tenant", "durable-task"]
+    description: >-
+      Lists one branch of a durable task's event log collapsed into stages. Each stage holds the
+      entries spawned between two awaits, with RUN entries from one bulk spawn merged into a
+      single batch node, so the response grows with the number of awaits rather than checkpoints.
+    operationId: v1-durable-task:stages:list
+    x-payloads: true
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+      - description: The durable task external id
+        in: path
+        name: durable-task
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+      - description: The branch to collapse. Defaults to the latest branch.
+        in: query
+        name: branchId
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - description: The number of stages to skip
+        in: query
+        name: stageOffset
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - description: The maximum number of stages to return
+        in: query
+        name: stageLimit
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1DurableTaskStages"
+        description: Successfully listed stages
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "404":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Not found
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: List durable task stages
+    tags:
+      - Durable Tasks

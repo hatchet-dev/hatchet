@@ -474,6 +474,14 @@ V1DurableEventLogEntry:
   $ref: "./v1/workflow_run.yaml#/V1DurableEventLogEntry"
 V1DurableEventLogList:
   $ref: "./v1/workflow_run.yaml#/V1DurableEventLogList"
+V1DurableTaskStageNode:
+  $ref: "./v1/workflow_run.yaml#/V1DurableTaskStageNode"
+V1DurableTaskStage:
+  $ref: "./v1/workflow_run.yaml#/V1DurableTaskStage"
+V1DurableTaskBranchPoint:
+  $ref: "./v1/workflow_run.yaml#/V1DurableTaskBranchPoint"
+V1DurableTaskStages:
+  $ref: "./v1/workflow_run.yaml#/V1DurableTaskStages"
 V1LogLine:
   $ref: "./v1/logs.yaml#/V1LogLine"
 V1LogLineLevel:

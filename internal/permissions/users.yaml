@@ -204,3 +204,4 @@ roles:
       - V1TenantLogLineGetPointMetrics
       - TenantFeatureFlagEvaluate
       - V1DurableTaskEventLogList
+      - V1DurableTaskStagesList

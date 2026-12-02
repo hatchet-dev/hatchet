@@ -260,6 +260,135 @@ V1DurableEventLogList:
   items:
     $ref: "#/V1DurableEventLogEntry"
 
+V1DurableTaskStageNode:
+  type: object
+  description: >-
+    One node in a stage. RUN entries spawned together for the same workflow are merged into one
+    node; WAIT_FOR and MEMO entries are always one node each.
+  properties:
+    kind:
+      $ref: "#/V1DurableEventLogKind"
+    firstNodeId:
+      type: integer
+      format: int64
+    lastNodeId:
+      type: integer
+      format: int64
+    count:
+      type: integer
+      format: int64
+      description: The number of event log entries merged into this node.
+    satisfiedCount:
+      type: integer
+      format: int64
+    failedCount:
+      type: integer
+      format: int64
+      description: The number of child runs that failed. Always 0 for WAIT_FOR and MEMO.
+    insertedAt:
+      type: string
+      format: date-time
+    firstSatisfiedAt:
+      type: string
+      format: date-time
+    medianSatisfiedAt:
+      type: string
+      format: date-time
+    lastSatisfiedAt:
+      type: string
+      format: date-time
+    workflowName:
+      type: string
+      description: The spawned workflow, for RUN nodes.
+    userMessage:
+      x-payload: true
+      type: string
+      description: The label sent with a durable wait, for single-entry nodes.
+    waitData:
+      $ref: "#/V1WaitData"
+    childRunExternalId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      description: The spawned child run, only set when count is 1.
+    errorMessage:
+      x-payload: true
+      type: string
+      description: The error of the first failed child run.
+  required:
+    - kind
+    - firstNodeId
+    - lastNodeId
+    - count
+    - satisfiedCount
+    - failedCount
+    - insertedAt
+
+V1DurableTaskStage:
+  type: object
+  properties:
+    index:
+      type: integer
+      format: int64
+    nodes:
+      type: array
+      items:
+        $ref: "#/V1DurableTaskStageNode"
+  required:
+    - index
+    - nodes
+
+V1DurableTaskBranchPoint:
+  type: object
+  properties:
+    parentBranchId:
+      type: integer
+      format: int64
+    branchId:
+      type: integer
+      format: int64
+    firstNodeId:
+      type: integer
+      format: int64
+      description: The node the replay started from.
+    createdAt:
+      type: string
+      format: date-time
+  required:
+    - parentBranchId
+    - branchId
+    - firstNodeId
+    - createdAt
+
+V1DurableTaskStages:
+  type: object
+  properties:
+    branchId:
+      type: integer
+      format: int64
+      description: The branch these stages were built from.
+    latestBranchId:
+      type: integer
+      format: int64
+    totalStages:
+      type: integer
+      format: int64
+    branchPoints:
+      type: array
+      items:
+        $ref: "#/V1DurableTaskBranchPoint"
+    stages:
+      type: array
+      items:
+        $ref: "#/V1DurableTaskStage"
+  required:
+    - branchId
+    - latestBranchId
+    - totalStages
+    - branchPoints
+    - stages
+
 
 V1BranchDurableTaskRequest:
   properties:
