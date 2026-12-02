@@ -22,7 +22,6 @@ const migrationPending = {
   'react/preserve-manual-memoization': 'off',
   'react/purity': 'off',
   'react/refs': 'off',
-  'react/rules-of-hooks': 'off',
   'react/set-state-in-effect': 'off',
   'typescript/array-type': 'off',
   'typescript/no-explicit-any': 'off',
@@ -103,6 +102,11 @@ export default defineConfig({
         'storybook/use-storybook-expect': 'error',
         'storybook/use-storybook-testing-library': 'error',
       },
+    },
+    {
+      // Playwright fixtures call `use()`, which isn't a React hook.
+      files: ['e2e/**'],
+      rules: { 'react/rules-of-hooks': 'off' },
     },
     {
       // Tests capture a hook's latest return value from inside the render.
