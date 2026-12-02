@@ -49,6 +49,9 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
   const [syncedTenantId, setSyncedTenantId] = useState<string>();
   const hadUserRef = useRef(false);
 
+  // before_send reads these on every event, so they're set during render: an
+  // effect would let events through until it runs.
+  /* oxlint-disable react/globals */
   tenantAnalyticsOptOut = !!tenant?.analyticsOptOut;
   const isCapturePaused =
     isUserLoading ||
@@ -57,6 +60,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
         (!!tenantId && tenant?.metadata.id !== tenantId) ||
         (!!tenant && tenant.metadata.id !== syncedTenantId)));
   capturePaused = isCapturePaused;
+  /* oxlint-enable react/globals */
 
   const config = useMemo(() => {
     if (import.meta.env.DEV) {

@@ -17,7 +17,6 @@ const migrationPending = {
   'quality/no-reflect-get': 'off',
   'quality/no-unknown-returns': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
-  'react/globals': 'off',
   'react/incompatible-library': 'off',
   'react/no-unescaped-entities': 'off',
   'react/preserve-manual-memoization': 'off',
@@ -104,6 +103,11 @@ export default defineConfig({
         'storybook/use-storybook-expect': 'error',
         'storybook/use-storybook-testing-library': 'error',
       },
+    },
+    {
+      // Tests capture a hook's latest return value from inside the render.
+      files: ['**/*.test.{ts,tsx}'],
+      rules: { 'react/globals': 'off' },
     },
     {
       // getTemplate returns the registry's template, the same component on
