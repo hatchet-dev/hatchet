@@ -1846,6 +1846,62 @@ type V1DurableEventLogKind = enums.V1DurableEventLogKind
 // V1DurableEventLogList defines model for V1DurableEventLogList.
 type V1DurableEventLogList = []V1DurableEventLogEntry
 
+// V1DurableTaskBranchPoint defines model for V1DurableTaskBranchPoint.
+type V1DurableTaskBranchPoint struct {
+	BranchId  int64     `json:"branchId"`
+	CreatedAt time.Time `json:"createdAt"`
+
+	// FirstNodeId The node the replay started from.
+	FirstNodeId    int64 `json:"firstNodeId"`
+	ParentBranchId int64 `json:"parentBranchId"`
+}
+
+// V1DurableTaskStage defines model for V1DurableTaskStage.
+type V1DurableTaskStage struct {
+	Index int64                    `json:"index"`
+	Nodes []V1DurableTaskStageNode `json:"nodes"`
+}
+
+// V1DurableTaskStageNode One node in a stage. RUN entries spawned together for the same workflow are merged into one node; WAIT_FOR and MEMO entries are always one node each.
+type V1DurableTaskStageNode struct {
+	// ChildRunExternalId The spawned child run, only set when count is 1.
+	ChildRunExternalId *openapi_types.UUID `json:"childRunExternalId,omitempty"`
+
+	// Count The number of event log entries merged into this node.
+	Count int64 `json:"count"`
+
+	// ErrorMessage The error of the first failed child run.
+	ErrorMessage *string `json:"errorMessage,omitempty"`
+
+	// FailedCount The number of child runs that failed. Always 0 for WAIT_FOR and MEMO.
+	FailedCount       int64                 `json:"failedCount"`
+	FirstNodeId       int64                 `json:"firstNodeId"`
+	FirstSatisfiedAt  *time.Time            `json:"firstSatisfiedAt,omitempty"`
+	InsertedAt        time.Time             `json:"insertedAt"`
+	Kind              V1DurableEventLogKind `json:"kind"`
+	LastNodeId        int64                 `json:"lastNodeId"`
+	LastSatisfiedAt   *time.Time            `json:"lastSatisfiedAt,omitempty"`
+	MedianSatisfiedAt *time.Time            `json:"medianSatisfiedAt,omitempty"`
+	SatisfiedCount    int64                 `json:"satisfiedCount"`
+
+	// UserMessage The label sent with a durable wait, for single-entry nodes.
+	UserMessage *string     `json:"userMessage,omitempty"`
+	WaitData    *V1WaitData `json:"waitData,omitempty"`
+
+	// WorkflowName The spawned workflow, for RUN nodes.
+	WorkflowName *string `json:"workflowName,omitempty"`
+}
+
+// V1DurableTaskStages defines model for V1DurableTaskStages.
+type V1DurableTaskStages struct {
+	// BranchId The branch these stages were built from.
+	BranchId       int64                      `json:"branchId"`
+	BranchPoints   []V1DurableTaskBranchPoint `json:"branchPoints"`
+	LatestBranchId int64                      `json:"latestBranchId"`
+	Stages         []V1DurableTaskStage       `json:"stages"`
+	TotalStages    int64                      `json:"totalStages"`
+}
+
 // V1DurableWaitCondition defines model for V1DurableWaitCondition.
 type V1DurableWaitCondition struct {
 	EventKey        *string                    `json:"eventKey,omitempty"`
@@ -3113,6 +3169,18 @@ type V1DurableTaskEventLogListParams struct {
 	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// V1DurableTaskStagesListParams defines parameters for V1DurableTaskStagesList.
+type V1DurableTaskStagesListParams struct {
+	// BranchId The branch to collapse. Defaults to the latest branch.
+	BranchId *int64 `form:"branchId,omitempty" json:"branchId,omitempty"`
+
+	// StageOffset The number of stages to skip
+	StageOffset *int64 `form:"stageOffset,omitempty" json:"stageOffset,omitempty"`
+
+	// StageLimit The maximum number of stages to return
+	StageLimit *int64 `form:"stageLimit,omitempty" json:"stageLimit,omitempty"`
+}
+
 // V1EventListParams defines parameters for V1EventList.
 type V1EventListParams struct {
 	// Offset The number to skip
@@ -4180,6 +4248,9 @@ type ClientInterface interface {
 	// V1DurableTaskEventLogList request
 	V1DurableTaskEventLogList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// V1DurableTaskStagesList request
+	V1DurableTaskStagesList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskStagesListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// V1EventList request
 	V1EventList(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -5038,6 +5109,18 @@ func (c *Client) V1DurableTaskBranch(ctx context.Context, tenant openapi_types.U
 
 func (c *Client) V1DurableTaskEventLogList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1DurableTaskEventLogListRequest(c.Server, tenant, durableTask, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1DurableTaskStagesList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskStagesListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1DurableTaskStagesListRequest(c.Server, tenant, durableTask, params)
 	if err != nil {
 		return nil, err
 	}
@@ -8442,6 +8525,101 @@ func NewV1DurableTaskEventLogListRequest(server string, tenant openapi_types.UUI
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1DurableTaskStagesListRequest generates requests for V1DurableTaskStagesList
+func NewV1DurableTaskStagesListRequest(server string, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskStagesListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "durable-task", runtime.ParamLocationPath, durableTask)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/durable-tasks/%s/stages", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.BranchId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "branchId", runtime.ParamLocationQuery, *params.BranchId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.StageOffset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "stageOffset", runtime.ParamLocationQuery, *params.StageOffset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.StageLimit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "stageLimit", runtime.ParamLocationQuery, *params.StageLimit); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -16537,6 +16715,9 @@ type ClientWithResponsesInterface interface {
 	// V1DurableTaskEventLogListWithResponse request
 	V1DurableTaskEventLogListWithResponse(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*V1DurableTaskEventLogListResponse, error)
 
+	// V1DurableTaskStagesListWithResponse request
+	V1DurableTaskStagesListWithResponse(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskStagesListParams, reqEditors ...RequestEditorFn) (*V1DurableTaskStagesListResponse, error)
+
 	// V1EventListWithResponse request
 	V1EventListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*V1EventListResponse, error)
 
@@ -17721,6 +17902,32 @@ func (r V1DurableTaskEventLogListResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r V1DurableTaskEventLogListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1DurableTaskStagesListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1DurableTaskStages
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1DurableTaskStagesListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1DurableTaskStagesListResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -21329,6 +21536,15 @@ func (c *ClientWithResponses) V1DurableTaskEventLogListWithResponse(ctx context.
 	return ParseV1DurableTaskEventLogListResponse(rsp)
 }
 
+// V1DurableTaskStagesListWithResponse request returning *V1DurableTaskStagesListResponse
+func (c *ClientWithResponses) V1DurableTaskStagesListWithResponse(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskStagesListParams, reqEditors ...RequestEditorFn) (*V1DurableTaskStagesListResponse, error) {
+	rsp, err := c.V1DurableTaskStagesList(ctx, tenant, durableTask, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1DurableTaskStagesListResponse(rsp)
+}
+
 // V1EventListWithResponse request returning *V1EventListResponse
 func (c *ClientWithResponses) V1EventListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*V1EventListResponse, error) {
 	rsp, err := c.V1EventList(ctx, tenant, params, reqEditors...)
@@ -24096,6 +24312,60 @@ func ParseV1DurableTaskEventLogListResponse(rsp *http.Response) (*V1DurableTaskE
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest V1DurableEventLogList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1DurableTaskStagesListResponse parses an HTTP response from a V1DurableTaskStagesListWithResponse call
+func ParseV1DurableTaskStagesListResponse(rsp *http.Response) (*V1DurableTaskStagesListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1DurableTaskStagesListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1DurableTaskStages
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

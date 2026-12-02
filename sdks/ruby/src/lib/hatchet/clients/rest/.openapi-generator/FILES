@@ -206,6 +206,10 @@ lib/hatchet-sdk-rest/models/v1_create_webhook_request_hmac.rb
 lib/hatchet-sdk-rest/models/v1_dag_children.rb
 lib/hatchet-sdk-rest/models/v1_durable_event_log_entry.rb
 lib/hatchet-sdk-rest/models/v1_durable_event_log_kind.rb
+lib/hatchet-sdk-rest/models/v1_durable_task_branch_point.rb
+lib/hatchet-sdk-rest/models/v1_durable_task_stage.rb
+lib/hatchet-sdk-rest/models/v1_durable_task_stage_node.rb
+lib/hatchet-sdk-rest/models/v1_durable_task_stages.rb
 lib/hatchet-sdk-rest/models/v1_durable_wait_condition.rb
 lib/hatchet-sdk-rest/models/v1_durable_wait_condition_kind.rb
 lib/hatchet-sdk-rest/models/v1_event.rb

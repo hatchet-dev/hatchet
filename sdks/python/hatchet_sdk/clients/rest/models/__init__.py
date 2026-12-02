@@ -353,6 +353,16 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.models.v1_durable_event_log_kind import (
         V1DurableEventLogKind,
     )
+    from hatchet_sdk.clients.rest.models.v1_durable_task_branch_point import (
+        V1DurableTaskBranchPoint,
+    )
+    from hatchet_sdk.clients.rest.models.v1_durable_task_stage import V1DurableTaskStage
+    from hatchet_sdk.clients.rest.models.v1_durable_task_stage_node import (
+        V1DurableTaskStageNode,
+    )
+    from hatchet_sdk.clients.rest.models.v1_durable_task_stages import (
+        V1DurableTaskStages,
+    )
     from hatchet_sdk.clients.rest.models.v1_durable_wait_condition import (
         V1DurableWaitCondition,
     )
@@ -727,6 +737,10 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1DagChildren": "hatchet_sdk.clients.rest.models.v1_dag_children",
     "V1DurableEventLogEntry": "hatchet_sdk.clients.rest.models.v1_durable_event_log_entry",
     "V1DurableEventLogKind": "hatchet_sdk.clients.rest.models.v1_durable_event_log_kind",
+    "V1DurableTaskBranchPoint": "hatchet_sdk.clients.rest.models.v1_durable_task_branch_point",
+    "V1DurableTaskStage": "hatchet_sdk.clients.rest.models.v1_durable_task_stage",
+    "V1DurableTaskStageNode": "hatchet_sdk.clients.rest.models.v1_durable_task_stage_node",
+    "V1DurableTaskStages": "hatchet_sdk.clients.rest.models.v1_durable_task_stages",
     "V1DurableWaitCondition": "hatchet_sdk.clients.rest.models.v1_durable_wait_condition",
     "V1DurableWaitConditionKind": "hatchet_sdk.clients.rest.models.v1_durable_wait_condition_kind",
     "V1Event": "hatchet_sdk.clients.rest.models.v1_event",

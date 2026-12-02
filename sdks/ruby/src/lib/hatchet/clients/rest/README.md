@@ -110,6 +110,7 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::DefaultApi* | [**webhook_list**](docs/DefaultApi.md#webhook_list) | **GET** /api/v1/tenants/{tenant}/webhook-workers | List webhooks
 *HatchetSdkRest::DefaultApi* | [**webhook_requests_list**](docs/DefaultApi.md#webhook_requests_list) | **GET** /api/v1/webhook-workers/{webhook}/requests | List webhook requests
 *HatchetSdkRest::DurableTasksApi* | [**v1_durable_task_event_log_list**](docs/DurableTasksApi.md#v1_durable_task_event_log_list) | **GET** /api/v1/stable/tenants/{tenant}/durable-tasks/{durable-task} | List durable event log
+*HatchetSdkRest::DurableTasksApi* | [**v1_durable_task_stages_list**](docs/DurableTasksApi.md#v1_durable_task_stages_list) | **GET** /api/v1/stable/tenants/{tenant}/durable-tasks/{durable-task}/stages | List durable task stages
 *HatchetSdkRest::EventApi* | [**event_create**](docs/EventApi.md#event_create) | **POST** /api/v1/tenants/{tenant}/events | Create event
 *HatchetSdkRest::EventApi* | [**event_create_bulk**](docs/EventApi.md#event_create_bulk) | **POST** /api/v1/tenants/{tenant}/events/bulk | Bulk Create events
 *HatchetSdkRest::EventApi* | [**event_data_get**](docs/EventApi.md#event_data_get) | **GET** /api/v1/events/{event}/data | Get event data
@@ -424,6 +425,10 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1DagChildren](docs/V1DagChildren.md)
  - [HatchetSdkRest::V1DurableEventLogEntry](docs/V1DurableEventLogEntry.md)
  - [HatchetSdkRest::V1DurableEventLogKind](docs/V1DurableEventLogKind.md)
+ - [HatchetSdkRest::V1DurableTaskBranchPoint](docs/V1DurableTaskBranchPoint.md)
+ - [HatchetSdkRest::V1DurableTaskStage](docs/V1DurableTaskStage.md)
+ - [HatchetSdkRest::V1DurableTaskStageNode](docs/V1DurableTaskStageNode.md)
+ - [HatchetSdkRest::V1DurableTaskStages](docs/V1DurableTaskStages.md)
  - [HatchetSdkRest::V1DurableWaitCondition](docs/V1DurableWaitCondition.md)
  - [HatchetSdkRest::V1DurableWaitConditionKind](docs/V1DurableWaitConditionKind.md)
  - [HatchetSdkRest::V1Event](docs/V1Event.md)
