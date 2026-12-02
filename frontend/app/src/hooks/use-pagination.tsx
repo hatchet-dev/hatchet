@@ -70,7 +70,7 @@ const serializeDeps = (deps?: DependencyList): string => {
   try {
     return JSON.stringify(deps);
   } catch {
-    return deps.map((dep) => String(dep)).join('|');
+    return deps.map(String).join('|');
   }
 };
 
