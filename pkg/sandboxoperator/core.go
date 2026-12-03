@@ -32,9 +32,10 @@ type Config struct {
 	LeaseMaxClaimPerTick int32
 	DrainTimeout         time.Duration
 
-	ProviderRefreshInterval time.Duration
-	MaxFileBytes            int64
-	TurnTimeout             time.Duration
+	ProviderRefreshInterval   time.Duration
+	MaxFileBytes              int64
+	TurnTimeout               time.Duration
+	MaxLiveSandboxesPerTenant int64
 }
 
 type Deps struct {
@@ -87,6 +88,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.TurnTimeout <= 0 {
 		c.TurnTimeout = 24 * time.Hour
+	}
+	if c.MaxLiveSandboxesPerTenant <= 0 {
+		c.MaxLiveSandboxesPerTenant = 1000
 	}
 	return c
 }

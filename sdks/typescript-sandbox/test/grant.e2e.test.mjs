@@ -45,6 +45,9 @@ const toolChild = tools?.task({
 });
 const plainChild = hatchet?.task({ name: 'plain-child', fn: async () => ({ ok: true }) });
 const plainTask = hatchet?.task({ name: 'plain-task', fn: async () => ({ ok: true }) });
+const plainDag = hatchet?.workflow({ name: 'plain-dag' });
+const dagFirst = plainDag?.task({ name: 'first', fn: async () => ({ ok: true }) });
+plainDag?.task({ name: 'second', parents: [dagFirst], fn: async () => ({ ok: true }) });
 const refundOrder = tools?.task({
   name: 'tool-refund-order',
   fn: async (input, ctx) => {
@@ -68,7 +71,8 @@ const refundOrder = tools?.task({
 const agentSession = hatchet?.durableTask({
   name: 'grant-agent-session',
   executionTimeout: '30m',
-  fn: async (input) => {
+  retries: 1,
+  fn: async (input, ctx) => {
     const sandbox = await hatchet.sandbox.create({
       provider,
       template,
@@ -82,6 +86,9 @@ const agentSession = hatchet?.durableTask({
     const dump = await sandbox.exec('printenv HATCHET_CLIENT_TOKEN > token.txt');
     if (dump.exitCode !== 0) {
       throw new Error(`the sandbox has no HATCHET_CLIENT_TOKEN: ${dump.stderr}`);
+    }
+    if (input.failFirst && ctx.retryCount() === 0) {
+      throw new Error('the first attempt fails on purpose');
     }
     if (input.holdMs) {
       await sleep(input.holdMs);
@@ -123,6 +130,15 @@ async function sandboxClient(role, grant, holdMs) {
   return { ref, ownRunId, info, sandbox, client: HatchetClient.init({ token }) };
 }
 
+async function untilRun(id, ready) {
+  for (let i = 0; i < 180; i++) {
+    const details = await hatchet.runs.get(id);
+    if (ready(details)) return details;
+    await sleep(1000);
+  }
+  throw new Error(`run ${id} did not reach the expected state`);
+}
+
 const forged = { customerId: 'forged', refundLimitCents: 1 };
 const refund = (client, orderId, amountCents = 500) =>
   client
@@ -142,7 +158,7 @@ const unwrap = (out, name) => (out && typeof out === 'object' && name in out ? o
 test('grant: a sandbox calls Hatchet as its session and nothing more', opts, async (t) => {
   const toolsWorker = await tools.worker(`${suite}-tools`, { workflows: [refundOrder, toolChild] });
   const agentWorker = await hatchet.worker(`${suite}-agent`, {
-    workflows: [agentSession, plainTask, plainChild],
+    workflows: [agentSession, plainTask, plainChild, plainDag],
   });
   toolsWorker.start();
   agentWorker.start();
@@ -152,6 +168,7 @@ test('grant: a sandbox calls Hatchet as its session and nothing more', opts, asy
     'tool-child',
     'plain-task',
     'plain-child',
+    'plain-dag',
     'grant-agent-session',
   ]) {
     await registered(name);
@@ -200,6 +217,20 @@ test('grant: a sandbox calls Hatchet as its session and nothing more', opts, asy
       'runs.get goes over REST, a run token has none'
     );
     assert.match(await failure(client.runs.getDetails(ownRunId)), /did not trigger/);
+    const dagRef = await hatchet.runNoWait(plainDag, {});
+    const dagRunId = await dagRef.getWorkflowRunId();
+    await dagRef.output;
+    assert.match(
+      await failure(client.runs.getDetails(dagRunId)),
+      /did not trigger/,
+      'a DAG run of the tenant is not readable either'
+    );
+    assert.ok(await hatchet.runRef(dagRunId).output, 'the tenant token reads the finished DAG');
+    assert.equal(
+      await Promise.race([client.runRef(dagRunId).output, sleep(10_000).then(() => 'nothing')]),
+      'nothing',
+      'subscribing to a DAG run the token did not trigger yields nothing'
+    );
     assert.match(
       await failure(client.workflows.list()),
       /40[13]|unauthori[sz]ed|forbidden/i,
@@ -226,17 +257,66 @@ test('grant: a sandbox calls Hatchet as its session and nothing more', opts, asy
     );
 
     await ref.output;
-    assert.match(
-      await failure(refund(client, 'o_after')),
-      /has ended|invalid auth token/,
-      'the owning run ended, the first refusal names it and revokes the row so later ones see an invalid token'
-    );
+    assert.match(await failure(refund(client, 'o_after')), /has ended/, 'the owning run ended');
 
     await sandbox.kill();
     assert.match(
       await failure(refund(client, 'o_killed')),
       /invalid auth token|unauthenticated/i,
       'kill revoked the token'
+    );
+  });
+
+  await t.test('a retried agent session keeps its sandbox and its token', async () => {
+    const { ref, ownRunId, sandbox, client } = await sandboxClient(
+      'retry',
+      { sessionId: 'conv-1', workflows: ['tool-*'], failFirst: true },
+      60_000
+    );
+    await untilRun(
+      ownRunId,
+      (d) => d.run.status === 'RUNNING' && d.tasks.some((task) => (task.retryCount ?? 0) >= 1)
+    );
+    const rows = await hatchet.sandbox.list({ metadata: { ...tags, role: 'retry' } });
+    assert.equal(
+      rows.length,
+      1,
+      'the retry replayed sandbox.create instead of making another sandbox'
+    );
+    const out = await refund(client, 'o_retry');
+    assert.equal(
+      out.refundId,
+      'refund-o_retry-cust-42',
+      'the token minted before the failure still works after the retry'
+    );
+    await ref.output;
+    await sandbox.kill();
+  });
+
+  await t.test('a replayed agent session brings its sandbox token back', async () => {
+    const { ref, ownRunId, sandbox, client } = await sandboxClient(
+      'replay',
+      { sessionId: 'conv-1', workflows: ['tool-*'] },
+      45_000
+    );
+    await ref.output;
+    assert.match(await failure(refund(client, 'o_ended')), /has ended/);
+    await hatchet.runs.replay({ ids: [ownRunId] });
+    await untilRun(ownRunId, (d) => d.run.status === 'RUNNING');
+    const out = await refund(client, 'o_replayed');
+    assert.equal(
+      out.refundId,
+      'refund-o_replayed-cust-42',
+      'the same token works again while the replayed run is alive'
+    );
+    const rows = await hatchet.sandbox.list({ metadata: { ...tags, role: 'replay' } });
+    assert.equal(rows.length, 1, 'the replay reconnected to the same sandbox');
+    await hatchet.runRef(ownRunId).output;
+    await sandbox.kill();
+    assert.match(
+      await failure(refund(client, 'o_killed_after_replay')),
+      /invalid auth token|unauthenticated/i,
+      'kill still ends it for good'
     );
   });
 

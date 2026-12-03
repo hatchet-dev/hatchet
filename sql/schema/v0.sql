@@ -1201,6 +1201,10 @@ CREATE INDEX "MessageQueueItem_queueId_expiresAt_readAfter_status_id_idx" ON "Me
 -- CreateIndex
 CREATE UNIQUE INDEX "APIToken_id_key" ON "APIToken" ("id" ASC);
 
+CREATE INDEX "APIToken_tenantId_user_idx" ON "APIToken" ("tenantId") WHERE "internal" = false;
+
+CREATE INDEX "APIToken_runToken_createdAt_idx" ON "APIToken" ("createdAt") WHERE "runContext" IS NOT NULL;
+
 -- CreateIndex
 CREATE UNIQUE INDEX "Action_id_key" ON "Action" ("id" ASC);
 

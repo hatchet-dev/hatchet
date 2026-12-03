@@ -35,7 +35,8 @@ INSERT INTO "APIToken" (
 DELETE FROM "APIToken" t
 WHERE
     t."runContext" IS NOT NULL
-    AND COALESCE(t."revokedAt", t."createdAt") < @cutoff::timestamp
+    AND t."createdAt" < @cutoff::timestamp
+    AND (t."revokedAt" IS NULL OR t."revokedAt" < @cutoff::timestamp)
     AND NOT EXISTS (
         SELECT 1 FROM v1_sandbox s WHERE s.run_token_id = t."id" AND s.deleted_at IS NULL
     );

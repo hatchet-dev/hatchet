@@ -35,6 +35,7 @@ type SandboxRepository interface {
 
 	CreateSandbox(ctx context.Context, tenantId uuid.UUID, opts CreateSandboxOpts) (*sqlcv1.V1Sandbox, error)
 	GetSandbox(ctx context.Context, tenantId uuid.UUID, id string) (*sqlcv1.V1Sandbox, error)
+	CountLiveSandboxes(ctx context.Context, tenantId uuid.UUID) (int64, error)
 	GetSandboxIncludingDeleted(ctx context.Context, tenantId uuid.UUID, id string) (*sqlcv1.V1Sandbox, error)
 	ListSandboxes(ctx context.Context, tenantId uuid.UUID, id string, metadata map[string]string) ([]*sqlcv1.V1Sandbox, error)
 	SetSandboxInstance(ctx context.Context, tenantId uuid.UUID, id, externalId string, status enums.V1SandboxStatus, statusError string) error
@@ -274,6 +275,10 @@ func (r *sandboxRepository) ListSandboxes(ctx context.Context, tenantId uuid.UUI
 		params.Metadata = b
 	}
 	return r.queries.ListSandboxes(ctx, r.pool.ForTenant(tenantId), params)
+}
+
+func (r *sandboxRepository) CountLiveSandboxes(ctx context.Context, tenantId uuid.UUID) (int64, error) {
+	return r.queries.CountLiveSandboxes(ctx, r.pool.ForTenant(tenantId), tenantId)
 }
 
 func (r *sandboxRepository) SetSandboxInstance(ctx context.Context, tenantId uuid.UUID, id, externalId string, status enums.V1SandboxStatus, statusError string) error {

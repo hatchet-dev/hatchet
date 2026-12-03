@@ -43,6 +43,7 @@ type APITokenRepository interface {
 	DeleteAPIToken(ctx context.Context, tenantId, id uuid.UUID) error
 	IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error)
 	PruneRunTokens(ctx context.Context, cutoff time.Time) (int64, error)
+	CacheRunAlive(id uuid.UUID, check func() (bool, error)) (bool, error)
 }
 
 type apiTokenRepository struct {
@@ -66,6 +67,24 @@ func (a *apiTokenRepository) RevokeAPIToken(ctx context.Context, tenantId uuid.U
 
 func (a *apiTokenRepository) IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error) {
 	return a.queries.IncrementAPITokenSpawnCount(ctx, a.pool.ForTenant(tenantId), id)
+}
+
+func (a *apiTokenRepository) CacheRunAlive(id uuid.UUID, check func() (bool, error)) (bool, error) {
+	key := "run-alive:" + id.String()
+
+	if _, ok := a.c.Get(key); ok {
+		return true, nil
+	}
+
+	alive, err := check()
+
+	if err != nil || !alive {
+		return alive, err
+	}
+
+	a.c.Set(key, struct{}{})
+
+	return true, nil
 }
 
 func (a *apiTokenRepository) PruneRunTokens(ctx context.Context, cutoff time.Time) (int64, error) {

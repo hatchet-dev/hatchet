@@ -68,6 +68,10 @@ func (s *stubAPITokenRepository) PruneRunTokens(context.Context, time.Time) (int
 	return 0, nil
 }
 
+func (s *stubAPITokenRepository) CacheRunAlive(_ uuid.UUID, check func() (bool, error)) (bool, error) {
+	return check()
+}
+
 func (s *stubAPITokenRepository) DeleteAPIToken(ctx context.Context, tenantId, id uuid.UUID) error {
 	return nil
 }

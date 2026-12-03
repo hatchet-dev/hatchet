@@ -143,6 +143,19 @@ func (q *Queries) CountClaimableSandboxLeases(ctx context.Context, db DBTX, coun
 	return &i, err
 }
 
+const countLiveSandboxes = `-- name: CountLiveSandboxes :one
+SELECT count(*)
+FROM v1_sandbox
+WHERE tenant_id = $1::UUID AND deleted_at IS NULL
+`
+
+func (q *Queries) CountLiveSandboxes(ctx context.Context, db DBTX, tenantid uuid.UUID) (int64, error) {
+	row := db.QueryRow(ctx, countLiveSandboxes, tenantid)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSandboxProviders = `-- name: CountSandboxProviders :one
 SELECT COUNT(*)
 FROM v1_sandbox_provider

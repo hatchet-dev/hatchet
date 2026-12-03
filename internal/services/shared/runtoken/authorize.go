@@ -21,17 +21,19 @@ func CheckOwningRun(ctx context.Context, repo v1.Repository, principal pkgauthz.
 		return nil
 	}
 
-	finalized, err := repo.Tasks().ListFinalizedWorkflowRuns(ctx, *principal.TenantID, []uuid.UUID{principal.Run.RunID})
+	alive, err := repo.APIToken().CacheRunAlive(principal.TokenID, func() (bool, error) {
+		finalized, err := repo.Tasks().ListFinalizedWorkflowRuns(ctx, *principal.TenantID, []uuid.UUID{principal.Run.RunID})
+
+		return len(finalized) == 0, err
+	})
 
 	if err != nil {
 		return fmt.Errorf("could not check the run that owns the token: %w", err)
 	}
 
-	if len(finalized) == 0 {
+	if alive {
 		return nil
 	}
-
-	_ = repo.APIToken().RevokeAPIToken(ctx, *principal.TenantID, principal.TokenID)
 
 	return ErrRunEnded
 }

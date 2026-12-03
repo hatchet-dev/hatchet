@@ -630,7 +630,7 @@ func (s *DispatcherImpl) SubscribeToWorkflowRuns(ctx context.Context, connectStr
 }
 
 // mayReadRun is true for every principal but a run token, and for a run token only when the run
-// carries its auth context. A run that does not exist yet passes, since the task row lands after the
+// carries its auth context, whether it is a single task or a DAG. A run that does not exist yet passes, since the rows land after the
 // trigger returns and the client subscribes in between, so sendEvent checks again before sending.
 func (s *DispatcherImpl) mayReadRun(ctx context.Context, tenantId, workflowRunId uuid.UUID) bool {
 	principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal)
@@ -639,13 +639,17 @@ func (s *DispatcherImpl) mayReadRun(ctx context.Context, tenantId, workflowRunId
 		return true
 	}
 
-	task, err := s.repov1.Tasks().GetTaskByExternalId(ctx, tenantId, workflowRunId, false)
+	tasks, err := s.repov1.Tasks().FlattenExternalIds(ctx, tenantId, []uuid.UUID{workflowRunId})
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
+		return false
+	}
+
+	if len(tasks) == 0 {
 		return true
 	}
 
-	return err == nil && principal.MayReadRun(task.AuthContext)
+	return principal.MayReadRun(tasks[0].AuthContext)
 }
 
 func waitFor(wg *sync.WaitGroup, timeout time.Duration, l *zerolog.Logger) {

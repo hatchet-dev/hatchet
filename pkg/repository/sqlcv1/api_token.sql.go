@@ -196,7 +196,8 @@ const pruneRunTokens = `-- name: PruneRunTokens :execrows
 DELETE FROM "APIToken" t
 WHERE
     t."runContext" IS NOT NULL
-    AND COALESCE(t."revokedAt", t."createdAt") < $1::timestamp
+    AND t."createdAt" < $1::timestamp
+    AND (t."revokedAt" IS NULL OR t."revokedAt" < $1::timestamp)
     AND NOT EXISTS (
         SELECT 1 FROM v1_sandbox s WHERE s.run_token_id = t."id" AND s.deleted_at IS NULL
     )

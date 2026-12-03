@@ -278,6 +278,11 @@ INSERT INTO v1_sandbox (id, tenant_id, provider_id, template, metadata, idle_ttl
 VALUES (@id::TEXT, @tenantId::UUID, @providerId::UUID, sqlc.narg('template')::TEXT, @metadata::JSONB, @idleTtlMs::BIGINT, sqlc.narg('latestSnapshotId')::TEXT, sqlc.narg('egress')::JSONB)
 RETURNING *;
 
+-- name: CountLiveSandboxes :one
+SELECT count(*)
+FROM v1_sandbox
+WHERE tenant_id = @tenantId::UUID AND deleted_at IS NULL;
+
 -- name: GetSandbox :one
 SELECT *
 FROM v1_sandbox
