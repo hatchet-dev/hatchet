@@ -173,7 +173,6 @@ WITH inputs AS (
         UNNEST(@branchIds::BIGINT[]) AS branch_id,
         UNNEST(@childTaskIsFailures::BOOLEAN[]) AS child_task_is_failure,
         UNNEST(@childTaskErrorMessages::TEXT[]) AS child_task_error_message,
-        -- a JSON array per entry, since Postgres arrays can't nest; empty when not known
         UNNEST(@satisfiedKeys::TEXT[]) AS satisfied_keys
 ), satisfied_orders_to_apply AS (
     SELECT

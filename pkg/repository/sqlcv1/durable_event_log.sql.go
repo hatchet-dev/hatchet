@@ -1556,7 +1556,6 @@ WITH inputs AS (
         UNNEST($6::BIGINT[]) AS branch_id,
         UNNEST($7::BOOLEAN[]) AS child_task_is_failure,
         UNNEST($8::TEXT[]) AS child_task_error_message,
-        -- a JSON array per entry, since Postgres arrays can't nest; empty when not known
         UNNEST($9::TEXT[]) AS satisfied_keys
 ), satisfied_orders_to_apply AS (
     SELECT
