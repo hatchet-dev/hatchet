@@ -79,8 +79,9 @@ export const SourceName = ({
           Svix
         </span>
       );
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source: ${exhaustiveCheck}`);
+    }
   }
 };

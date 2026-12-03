@@ -18,9 +18,10 @@ function statusToFriendlyName(status: V1TaskStatus) {
       return 'Queued';
     case V1TaskStatus.RUNNING:
       return 'Running';
-    default:
+    default: {
       const exhaustivenessCheck: never = status;
       throw new Error(`Unknown status: ${exhaustivenessCheck}`);
+    }
   }
 }
 
@@ -42,9 +43,10 @@ function StatusIcon({
       return <PlayIcon className={className} />;
     case V1TaskStatus.QUEUED:
       return <ClockIcon className={className} />;
-    default:
+    default: {
       const exhaustivenessCheck: never = status;
       throw new Error(`Unknown status: ${exhaustivenessCheck}`);
+    }
   }
 }
 

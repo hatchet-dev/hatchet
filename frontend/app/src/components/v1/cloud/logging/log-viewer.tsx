@@ -94,9 +94,10 @@ const levelToStyle = (
           dot: 'bg-gray-500',
           content: 'debug',
         };
-      default:
+      default: {
         const exhaustiveCheck: never = level;
         throw new Error(`Unhandled log level: ${exhaustiveCheck}`);
+      }
     }
   }
 };

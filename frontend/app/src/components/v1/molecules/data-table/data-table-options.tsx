@@ -78,7 +78,7 @@ function FilterControl<TData>({
   }
 
   switch (filter.type) {
-    case ToolbarType.TimeRange:
+    case ToolbarType.TimeRange: {
       const config = filter.timeRangeConfig;
       if (!config) {
         return null;
@@ -151,6 +151,7 @@ function FilterControl<TData>({
           )}
         </div>
       );
+    }
     case ToolbarType.Switch:
       return (
         <div className="flex items-center justify-between rounded-md border bg-muted/10 px-3 py-2 hover:bg-muted/50">
@@ -169,7 +170,7 @@ function FilterControl<TData>({
           />
         </div>
       );
-    case ToolbarType.KeyValue:
+    case ToolbarType.KeyValue: {
       const currentKVPairs = Array.isArray(value)
         ? value
         : value
@@ -293,7 +294,8 @@ function FilterControl<TData>({
           </div>
         </div>
       );
-    case ToolbarType.Array:
+    }
+    case ToolbarType.Array: {
       const currentArrayValues = Array.isArray(value)
         ? value
         : value
@@ -365,8 +367,9 @@ function FilterControl<TData>({
           </div>
         </div>
       );
+    }
     case ToolbarType.Checkbox:
-    case ToolbarType.Radio:
+    case ToolbarType.Radio: {
       if (!filter.options) {
         return null;
       }
@@ -540,7 +543,8 @@ function FilterControl<TData>({
           </div>
         </div>
       );
-    case ToolbarType.Search:
+    }
+    case ToolbarType.Search: {
       const currentSearchTerm = value ? String(value) || '' : '';
 
       return (
@@ -557,10 +561,11 @@ function FilterControl<TData>({
           className="h-8 w-full text-xs placeholder:text-muted-foreground/50"
         />
       );
-
-    default:
+    }
+    default: {
       const exhaustiveCheck: never = filter.type;
       return exhaustiveCheck;
+    }
   }
 }
 

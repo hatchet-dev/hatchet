@@ -239,9 +239,10 @@ export const AuthSetup = ({
           return (
             <HMACAuth register={register} watch={watch} setValue={setValue} />
           );
-        default:
+        default: {
           const exhaustiveCheck: never = authMethod;
           throw new Error(`Unhandled auth method: ${exhaustiveCheck}`);
+        }
       }
     case V1WebhookSourceName.GITHUB:
       return <PreconfiguredHMACAuth register={register} />;
@@ -276,8 +277,9 @@ export const AuthSetup = ({
           helpText="You can find your signing secret in the Svix dashboard under the endpoint's settings."
         />
       );
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
