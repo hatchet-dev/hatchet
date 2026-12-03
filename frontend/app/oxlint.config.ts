@@ -8,7 +8,6 @@ const migrationPending = {
   'no-case-declarations': 'off',
   'no-console': 'off',
   'quality/no-chained-type-assertions': 'off',
-  'quality/no-conditional-empty-object-spread': 'off',
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/incompatible-library': 'off',
@@ -53,6 +52,9 @@ export default defineConfig({
     // Apostrophes and quotes render fine in JSX text, and tsc already rejects
     // a stray `>` or `}`.
     'react/no-unescaped-entities': 'off',
+    // Omitting a key with a conditional spread is clearer than building the
+    // object in statements.
+    'quality/no-conditional-empty-object-spread': 'off',
     // `== null` is the check for null or undefined.
     eqeqeq: ['error', 'always', { null: 'ignore' }],
     // Its fix, top-level await, holds up every module importing the file and
