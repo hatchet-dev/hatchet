@@ -82,10 +82,11 @@ type sharedRepository struct {
 	// taskKeyCache has no TTL because a task's external id maps to the same primary key for as long as the task exists
 	taskKeyCache *lru.Cache[taskExternalIdTenantIdTuple, IdInsertedAt]
 
-	wrapTaskInputInStepRunData bool
-	enablePayloadConsolidation bool
-	reassignUnackedTasks       bool
-	childRunDirectSpawn        bool
+	wrapTaskInputInStepRunData    bool
+	enablePayloadConsolidation    bool
+	offloadTaskAdditionalMetadata bool
+	reassignUnackedTasks          bool
+	childRunDirectSpawn           bool
 }
 
 func newSharedRepository(
@@ -142,35 +143,36 @@ func newSharedRepository(
 	}
 
 	s := &sharedRepository{
-		pool:                        pool,
-		ddlPool:                     ddlPool,
-		v:                           v,
-		l:                           l,
-		queries:                     queries,
-		limitConfig:                 c,
-		queueCache:                  queueCache,
-		concurrencyStrategyCache:    concurrencyStrategyCache,
-		tenantIdWorkflowNameCache:   tenantIdWorkflowNameCache,
-		workflowIdNameCache:         workflowIdNameCache,
-		stepsInWorkflowVersionCache: stepsInWorkflowVersionCache,
-		stepIdConfigCache:           stepIdConfigCache,
-		stepIdLabelsCache:           stepIdLabelsCache,
-		stepIdSlotRequestsCache:     stepIdSlotRequestsCache,
-		stepIdHasBatchConfigCache:   stepIdHasBatchConfigCache,
-		stepIdMatchConditionsCache:  stepIdMatchConditionsCache,
-		stepIdExpressionsCache:      stepIdExpressionsCache,
-		streamTopicSeenCache:        streamTopicSeenCache,
-		rateLimitPauseCache:         rateLimitPauseCache,
-		eventKeyWorkflowsCache:      eventKeyWorkflowsCache,
-		celParser:                   celParser,
-		boolExprEvaluator:           boolExprEvaluator,
-		taskLookupCache:             lookupCache,
-		taskKeyCache:                taskKeyCache,
-		payloadStore:                payloadStore,
-		wrapTaskInputInStepRunData:  payloadStoreOpts.WrapTaskInputInStepRunData,
-		enablePayloadConsolidation:  payloadStoreOpts.EnablePayloadConsolidation,
-		reassignUnackedTasks:        reassignUnackedTasks,
-		childRunDirectSpawn:         childRunDirectSpawn,
+		pool:                          pool,
+		ddlPool:                       ddlPool,
+		v:                             v,
+		l:                             l,
+		queries:                       queries,
+		limitConfig:                   c,
+		queueCache:                    queueCache,
+		concurrencyStrategyCache:      concurrencyStrategyCache,
+		tenantIdWorkflowNameCache:     tenantIdWorkflowNameCache,
+		workflowIdNameCache:           workflowIdNameCache,
+		stepsInWorkflowVersionCache:   stepsInWorkflowVersionCache,
+		stepIdConfigCache:             stepIdConfigCache,
+		stepIdLabelsCache:             stepIdLabelsCache,
+		stepIdSlotRequestsCache:       stepIdSlotRequestsCache,
+		stepIdHasBatchConfigCache:     stepIdHasBatchConfigCache,
+		stepIdMatchConditionsCache:    stepIdMatchConditionsCache,
+		stepIdExpressionsCache:        stepIdExpressionsCache,
+		streamTopicSeenCache:          streamTopicSeenCache,
+		rateLimitPauseCache:           rateLimitPauseCache,
+		eventKeyWorkflowsCache:        eventKeyWorkflowsCache,
+		celParser:                     celParser,
+		boolExprEvaluator:             boolExprEvaluator,
+		taskLookupCache:               lookupCache,
+		taskKeyCache:                  taskKeyCache,
+		payloadStore:                  payloadStore,
+		wrapTaskInputInStepRunData:    payloadStoreOpts.WrapTaskInputInStepRunData,
+		enablePayloadConsolidation:    payloadStoreOpts.EnablePayloadConsolidation,
+		offloadTaskAdditionalMetadata: payloadStoreOpts.OffloadTaskAdditionalMetadata,
+		reassignUnackedTasks:          reassignUnackedTasks,
+		childRunDirectSpawn:           childRunDirectSpawn,
 	}
 
 	tenantLimitRepository := newTenantLimitRepository(s, c, shouldEnforceLimits, cacheDuration)

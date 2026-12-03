@@ -2266,27 +2266,42 @@ func (r *TaskRepositoryImpl) GetQueueSizes(ctx context.Context, tenantId uuid.UU
 // exported.
 const PrometheusMetadataKeyPrefix = "prom_"
 
-// additionalMetadataHasKeysNotReadFromTaskColumn decides whether a task gets a payload row for its additional
-// metadata. Only the prom_ keys are read straight from v1_task.additional_metadata, by GetQueueSizesByMetadata,
-// which aggregates them in SQL. Every triggered task carries a traceparent, so nearly every task gets a row.
-func additionalMetadataHasKeysNotReadFromTaskColumn(additionalMetadata []byte) bool {
+// additionalMetadataKeysReadFromTaskColumn returns the prom_ keys of a task's additional metadata, the only keys
+// read straight from v1_task.additional_metadata (GetQueueSizesByMetadata aggregates them in SQL), and whether
+// the metadata has any other key. Every triggered task carries a traceparent, so nearly every task has one.
+func additionalMetadataKeysReadFromTaskColumn(additionalMetadata []byte) (promKeys []byte, hasOtherKeys bool) {
 	if len(additionalMetadata) == 0 {
-		return false
+		return nil, false
 	}
 
 	keys := make(map[string]json.RawMessage)
 
 	if err := json.Unmarshal(additionalMetadata, &keys); err != nil {
-		return true
+		return nil, true
 	}
 
 	for key := range keys {
 		if !strings.HasPrefix(key, PrometheusMetadataKeyPrefix) {
-			return true
+			hasOtherKeys = true
+			delete(keys, key)
 		}
 	}
 
-	return false
+	if !hasOtherKeys {
+		return additionalMetadata, false
+	}
+
+	if len(keys) == 0 {
+		return nil, true
+	}
+
+	promKeys, err := json.Marshal(keys)
+
+	if err != nil {
+		return nil, true
+	}
+
+	return promKeys, true
 }
 
 func (r *TaskRepositoryImpl) GetQueueSizesByMetadata(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.GetQueueSizesByMetadataRow, error) {
@@ -2837,7 +2852,9 @@ func (r *sharedRepository) insertTasks(
 	displayNames := make([]string, len(tasks))
 	retryCounts := make([]int32, len(tasks))
 	additionalMetadatas := make([][]byte, len(tasks))
+	taskColumnAdditionalMetadatas := make([][]byte, len(tasks))
 	additionalMetadataPayloadReferenceIds := make([]*uuid.UUID, len(tasks))
+	externalIdToOffloadedAdditionalMetadata := make(map[uuid.UUID][]byte)
 	initialStates := make([]string, len(tasks))
 	initialStateReasons := make([]pgtype.Text, len(tasks))
 	dagIds := make([]pgtype.Int8, len(tasks))
@@ -2936,9 +2953,15 @@ func (r *sharedRepository) insertTasks(
 			additionalMetadatas[i] = task.AdditionalMetadata
 		}
 
-		if additionalMetadataHasKeysNotReadFromTaskColumn(task.AdditionalMetadata) {
-			additionalMetadataPayloadReferenceId := NewPayloadReferenceId()
-			additionalMetadataPayloadReferenceIds[i] = &additionalMetadataPayloadReferenceId
+		taskColumnAdditionalMetadatas[i] = additionalMetadatas[i]
+
+		if r.offloadTaskAdditionalMetadata {
+			if promKeys, hasOtherKeys := additionalMetadataKeysReadFromTaskColumn(task.AdditionalMetadata); hasOtherKeys {
+				additionalMetadataPayloadReferenceId := NewPayloadReferenceId()
+				additionalMetadataPayloadReferenceIds[i] = &additionalMetadataPayloadReferenceId
+				taskColumnAdditionalMetadatas[i] = promKeys
+				externalIdToOffloadedAdditionalMetadata[task.ExternalId] = task.AdditionalMetadata
+			}
 		}
 
 		if task.InitialState == sqlcv1.V1TaskInitialStateQUEUED && stepConfig.BatchGroupKey.Valid && stepConfig.BatchGroupKey.String != "" {
@@ -3289,7 +3312,7 @@ func (r *sharedRepository) insertTasks(
 		params.Externalids = append(params.Externalids, externalIds[i])
 		params.Displaynames = append(params.Displaynames, displayNames[i])
 		params.Retrycounts = append(params.Retrycounts, retryCounts[i])
-		params.Additionalmetadatas = append(params.Additionalmetadatas, additionalMetadatas[i])
+		params.Additionalmetadatas = append(params.Additionalmetadatas, taskColumnAdditionalMetadatas[i])
 		params.AdditionalMetadataPayloadReferenceIds = append(params.AdditionalMetadataPayloadReferenceIds, additionalMetadataPayloadReferenceIds[i])
 		params.InitialStates = append(params.InitialStates, initialStates[i])
 		params.InitialStateReasons = append(params.InitialStateReasons, initialStateReasons[i])
@@ -3356,6 +3379,12 @@ func (r *sharedRepository) insertTasks(
 		}
 
 		for _, task := range createdTasks {
+			// callers store the payload row and publish the task to OLAP from this value, so it carries the
+			// full metadata rather than the prom_ keys the row was inserted with
+			if offloadedAdditionalMetadata, ok := externalIdToOffloadedAdditionalMetadata[task.ExternalID]; ok {
+				task.AdditionalMetadata = offloadedAdditionalMetadata
+			}
+
 			withPayload := V1TaskWithPayload{
 				V1Task:           task,
 				Runtime:          nil,

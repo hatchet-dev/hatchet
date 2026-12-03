@@ -288,12 +288,13 @@ func TestDuplicateCompletionReportsInOneBatchEachStoreTheirOutputUnderTheirOwnRe
 	}
 }
 
-func TestTaskAdditionalMetadataIsReadFromItsPayloadRowAndNotFromTheTaskColumn(t *testing.T) {
+func TestOffloadedTaskAdditionalMetadataLeavesOnlyPromKeysOnTheTaskAndIsReadFromItsPayloadRow(t *testing.T) {
 	pool, cleanup := setupPostgresWithMigration(t)
 	t.Cleanup(func() { cleanup() })
 
 	repo := newBatchTestRepository(pool)
 	shared := repo.sharedRepository
+	shared.offloadTaskAdditionalMetadata = true
 	ctx := context.Background()
 
 	workflowOpts := minimalWorkflowOpts("additional-metadata-payload", "v1", nil)
@@ -305,7 +306,7 @@ func TestTaskAdditionalMetadataIsReadFromItsPayloadRowAndNotFromTheTaskColumn(t 
 			TriggerTaskData: &TriggerTaskData{
 				WorkflowName:       workflowOpts.Name,
 				Data:               []byte(`{"order_id": 1}`),
-				AdditionalMetadata: []byte(`{"customer": "acme"}`),
+				AdditionalMetadata: []byte(`{"customer": "acme", "prom_region": "us"}`),
 			},
 			ExternalId: uuid.New(),
 		},
@@ -315,16 +316,16 @@ func TestTaskAdditionalMetadataIsReadFromItsPayloadRowAndNotFromTheTaskColumn(t 
 
 	parent := tasks[0]
 	require.NotNil(t, parent.AdditionalMetadataPayloadReferenceID)
+	assert.Contains(t, string(parent.AdditionalMetadata), "acme", "the created task is published to OLAP with its full metadata")
 
-	// the column and the payload row hold the same value until the column is reduced to the prom_ keys, so
-	// the row is overwritten here to tell the two sources apart
-	payloadOnlyMetadata := []byte(`{"customer": "acme", "only_in_payload": true}`)
-	parentRef := TaskAdditionalMetadataPayloadRef(internalTenantId, parent.ID, parent.InsertedAt, parent.AdditionalMetadataPayloadReferenceID)
-	require.NoError(t, shared.payloadStore.OverwriteExisting(ctx, pool, parentRef.StoreOpts(NewPayload[TaskAdditionalMetadataShape](payloadOnlyMetadata))))
+	metas, err := repo.ListTaskMetas(ctx, internalTenantId, []int64{parent.ID})
+	require.NoError(t, err)
+	require.Len(t, metas, 1)
+	assert.JSONEq(t, `{"prom_region": "us"}`, string(metas[0].AdditionalMetadata))
 
 	details, err := repo.GetWorkflowRunResultDetails(ctx, internalTenantId, parent.ExternalID)
 	require.NoError(t, err)
-	assert.JSONEq(t, string(payloadOnlyMetadata), string(details.AdditionalMetadata))
+	assert.JSONEq(t, string(parent.AdditionalMetadata), string(details.AdditionalMetadata))
 
 	parentRow, err := shared.GetTaskByExternalId(ctx, internalTenantId, parent.ExternalID, true)
 	require.NoError(t, err)
@@ -339,5 +340,5 @@ func TestTaskAdditionalMetadataIsReadFromItsPayloadRowAndNotFromTheTaskColumn(t 
 
 	childMetadata := make(map[string]interface{})
 	require.NoError(t, json.Unmarshal(child.AdditionalMetadata, &childMetadata))
-	assert.Equal(t, true, childMetadata["only_in_payload"])
+	assert.Equal(t, "acme", childMetadata["customer"])
 }

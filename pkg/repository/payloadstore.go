@@ -368,6 +368,7 @@ type PayloadStoreRepositoryOpts struct {
 	EnableWindowSizeOptimization         bool
 	WrapTaskInputInStepRunData           bool
 	EnablePayloadConsolidation           bool
+	OffloadTaskAdditionalMetadata        bool
 }
 
 func NewPayloadStoreRepository(
