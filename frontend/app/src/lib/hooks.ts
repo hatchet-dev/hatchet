@@ -51,7 +51,7 @@ export function useApiError(
       };
 
   const handleError = (error: AxiosError) => {
-    console.log(error);
+    console.error(error);
 
     const status = error.response?.status;
     const data: unknown = error.response?.data;

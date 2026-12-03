@@ -6,7 +6,6 @@ import { defineConfig } from 'oxlint';
 const migrationPending = {
   'import/no-namespace': 'off',
   'no-case-declarations': 'off',
-  'no-console': 'off',
   'quality/no-chained-type-assertions': 'off',
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
@@ -55,6 +54,7 @@ export default defineConfig({
     // Omitting a key with a conditional spread is clearer than building the
     // object in statements.
     'quality/no-conditional-empty-object-spread': 'off',
+    'no-console': ['error', { allow: ['warn', 'error'] }],
     // `== null` is the check for null or undefined.
     eqeqeq: ['error', 'always', { null: 'ignore' }],
     // Its fix, top-level await, holds up every module importing the file and

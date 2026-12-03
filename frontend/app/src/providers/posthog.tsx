@@ -78,17 +78,12 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
     }
 
     if (tenant?.analyticsOptOut) {
-      console.info(
-        'Skipping Analytics initialization due to opt-out, we respect user privacy.',
-      );
       return;
     }
 
     if (!config?.apiKey) {
       return;
     }
-
-    console.info('Initializing Analytics, opt out in settings.');
 
     // Consent travels with the visitor from hatchet.run / docs.hatchet.run via
     // cookies on `.hatchet.run`; a direct landing with no cookie resolves to
