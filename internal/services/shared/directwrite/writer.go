@@ -185,7 +185,7 @@ func (w *Writer) TryWriteAsync(ctx context.Context, msg *msgqueue.Message) bool 
 		defer w.end()
 
 		// the only error apply can return here comes from sendToQueue, which already logs it
-		_ = w.apply(ctx, msg)
+		_ = w.apply(ctx, msg, true)
 	}()
 
 	return true
@@ -203,10 +203,14 @@ func (w *Writer) write(ctx context.Context, msg *msgqueue.Message) error {
 		return w.sendToQueue(ctx, msg)
 	}
 
-	return w.apply(ctx, msg)
+	return w.apply(ctx, msg, false)
 }
 
-func (w *Writer) apply(ctx context.Context, msg *msgqueue.Message) error {
+// apply runs msg on the slot the caller acquired. holdSlotThroughFallback keeps that slot until the
+// queue fallback returns: an async write's caller has already returned, so the slot is all that bounds
+// the goroutines waiting on a slow queue, and holding it sends later acks to the caller's batching
+// buffer instead. A synchronous caller waits on the fallback itself, which bounds it.
+func (w *Writer) apply(ctx context.Context, msg *msgqueue.Message, holdSlotThroughFallback bool) error {
 	start := time.Now()
 	err := w.handle(msg)
 
@@ -235,7 +239,11 @@ func (w *Writer) apply(ctx context.Context, msg *msgqueue.Message) error {
 		return nil
 	}
 
-	w.release()
+	if holdSlotThroughFallback {
+		defer w.release()
+	} else {
+		w.release()
+	}
 
 	w.record(msg.ID, resultFallbackError, time.Since(start))
 
