@@ -38,6 +38,7 @@ type SandboxRepository interface {
 
 	CreateSandbox(ctx context.Context, tenantId uuid.UUID, opts CreateSandboxOpts) (*sqlcv1.V1Sandbox, error)
 	GetSandbox(ctx context.Context, tenantId uuid.UUID, id string) (*sqlcv1.V1Sandbox, error)
+	ReserveSandboxInstance(ctx context.Context, tenantId uuid.UUID, id string, maxActive int64) error
 	GetSandboxIncludingDeleted(ctx context.Context, tenantId uuid.UUID, id string) (*sqlcv1.V1Sandbox, error)
 	ListSandboxes(ctx context.Context, tenantId uuid.UUID, id string, metadata map[string]string) ([]*sqlcv1.V1Sandbox, error)
 	SetSandboxInstance(ctx context.Context, tenantId uuid.UUID, id, externalId string, status enums.V1SandboxStatus, statusError string) error
@@ -230,7 +231,6 @@ type CreateSandboxOpts struct {
 	IdleTTL      time.Duration
 	FromSnapshot string
 	Egress       []byte
-	MaxActive    int64
 }
 
 func (r *sandboxRepository) CreateSandbox(ctx context.Context, tenantId uuid.UUID, opts CreateSandboxOpts) (*sqlcv1.V1Sandbox, error) {
@@ -248,24 +248,7 @@ func (r *sandboxRepository) CreateSandbox(ctx context.Context, tenantId uuid.UUI
 	if opts.FromSnapshot != "" {
 		from = sqlchelpers.TextFromStr(opts.FromSnapshot)
 	}
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool.ForTenant(tenantId), r.l)
-	if err != nil {
-		return nil, err
-	}
-	defer rollback()
-	if opts.MaxActive > 0 {
-		if err := r.queries.LockTenantSandboxes(ctx, tx, tenantId.String()); err != nil {
-			return nil, err
-		}
-		active, err := r.queries.CountActiveSandboxes(ctx, tx, tenantId)
-		if err != nil {
-			return nil, err
-		}
-		if active >= opts.MaxActive {
-			return nil, fmt.Errorf("%w: this tenant already has %d sandboxes running or starting, the limit is %d", ErrSandboxLimit, active, opts.MaxActive)
-		}
-	}
-	sb, err := r.queries.CreateSandbox(ctx, tx, sqlcv1.CreateSandboxParams{
+	return r.queries.CreateSandbox(ctx, r.pool.ForTenant(tenantId), sqlcv1.CreateSandboxParams{
 		ID:               opts.ID,
 		Tenantid:         tenantId,
 		Providerid:       opts.ProviderID,
@@ -275,13 +258,28 @@ func (r *sandboxRepository) CreateSandbox(ctx context.Context, tenantId uuid.UUI
 		LatestSnapshotId: from,
 		Egress:           opts.Egress,
 	})
+}
+
+func (r *sandboxRepository) ReserveSandboxInstance(ctx context.Context, tenantId uuid.UUID, id string, maxActive int64) error {
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool.ForTenant(tenantId), r.l)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := commit(ctx); err != nil {
-		return nil, err
+	defer rollback()
+	if err := r.queries.LockTenantSandboxes(ctx, tx, tenantId.String()); err != nil {
+		return err
 	}
-	return sb, nil
+	active, err := r.queries.CountOtherActiveSandboxes(ctx, tx, sqlcv1.CountOtherActiveSandboxesParams{Tenantid: tenantId, ID: id})
+	if err != nil {
+		return err
+	}
+	if active >= maxActive {
+		return fmt.Errorf("%w: this tenant already has %d sandboxes running or starting, the limit is %d", ErrSandboxLimit, active, maxActive)
+	}
+	if err := r.queries.SetSandboxCreating(ctx, tx, sqlcv1.SetSandboxCreatingParams{Tenantid: tenantId, ID: id}); err != nil {
+		return err
+	}
+	return commit(ctx)
 }
 
 func (r *sandboxRepository) GetSandbox(ctx context.Context, tenantId uuid.UUID, id string) (*sqlcv1.V1Sandbox, error) {

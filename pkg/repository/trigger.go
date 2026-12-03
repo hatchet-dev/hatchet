@@ -3146,7 +3146,7 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 		}
 
 		for _, opt := range opts {
-			if opt.AuthContext != nil && !workflowVersion.RequiresAuth {
+			if opt.AuthContext != nil && opt.ParentExternalId == nil && !workflowVersion.RequiresAuth {
 				return nil, fmt.Errorf("workflow %s is not registered with requires_auth, so a sandbox cannot trigger it", workflowVersion.WorkflowName)
 			}
 

@@ -240,9 +240,7 @@ func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input T
 				}
 				sb.Egress = egress
 			}
-		} else if sb, err = r.repo.CreateSandbox(ctx, r.tenantId, repository.CreateSandboxOpts{ID: sandboxID, ProviderID: provider.row.ID, Template: input.Image, Metadata: withProviderMetadata(provider, metadata), IdleTTL: ttl, FromSnapshot: input.SnapshotID, Egress: egress, MaxActive: r.cfg.MaxLiveSandboxesPerTenant}); errors.Is(err, repository.ErrSandboxLimit) {
-			return TurnResult{}, err
-		} else if err != nil {
+		} else if sb, err = r.repo.CreateSandbox(ctx, r.tenantId, repository.CreateSandboxOpts{ID: sandboxID, ProviderID: provider.row.ID, Template: input.Image, Metadata: withProviderMetadata(provider, metadata), IdleTTL: ttl, FromSnapshot: input.SnapshotID, Egress: egress}); err != nil {
 			return TurnResult{}, fmt.Errorf("record sandbox %s: %w", sandboxID, err)
 		}
 		if input.Grant != nil {
@@ -517,6 +515,10 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 		}
 		opts.FromSnapshot = snap.ExternalID
 		log(fmt.Sprintf("restoring from snapshot %s (%s)", snap.ID, snap.ExternalID))
+	}
+	if err := r.repo.ReserveSandboxInstance(ctx, r.tenantId, sb.ID, r.cfg.MaxLiveSandboxesPerTenant); err != nil {
+		_ = r.repo.SetSandboxInstance(ctx, r.tenantId, sb.ID, "", enums.V1SandboxStatusFAILED, userMessage(err))
+		return Instance{}, false, err
 	}
 	inst, err := d.Create(ctx, opts)
 	if err != nil {

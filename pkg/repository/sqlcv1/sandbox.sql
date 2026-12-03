@@ -281,10 +281,15 @@ RETURNING *;
 -- name: LockTenantSandboxes :exec
 SELECT pg_advisory_xact_lock(hashtext(@tenantId::text)::bigint);
 
--- name: CountActiveSandboxes :one
+-- name: CountOtherActiveSandboxes :one
 SELECT count(*)
 FROM v1_sandbox
-WHERE tenant_id = @tenantId::UUID AND deleted_at IS NULL AND status IN ('CREATING', 'RUNNING');
+WHERE tenant_id = @tenantId::UUID AND id <> @id::TEXT AND deleted_at IS NULL AND status IN ('CREATING', 'RUNNING');
+
+-- name: SetSandboxCreating :exec
+UPDATE v1_sandbox
+SET status = 'CREATING', status_error = NULL, last_used_at = NOW()
+WHERE tenant_id = @tenantId::UUID AND id = @id::TEXT;
 
 -- name: GetSandbox :one
 SELECT *

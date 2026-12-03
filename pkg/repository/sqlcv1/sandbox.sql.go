@@ -95,19 +95,6 @@ func (q *Queries) ClaimSandboxLeases(ctx context.Context, db DBTX, arg ClaimSand
 	return items, nil
 }
 
-const countActiveSandboxes = `-- name: CountActiveSandboxes :one
-SELECT count(*)
-FROM v1_sandbox
-WHERE tenant_id = $1::UUID AND deleted_at IS NULL AND status IN ('CREATING', 'RUNNING')
-`
-
-func (q *Queries) CountActiveSandboxes(ctx context.Context, db DBTX, tenantid uuid.UUID) (int64, error) {
-	row := db.QueryRow(ctx, countActiveSandboxes, tenantid)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countClaimableSandboxLeases = `-- name: CountClaimableSandboxLeases :one
 WITH unowned AS (
     SELECT COUNT(*) AS n, COALESCE(SUM(u.provider_count), 0) AS w
@@ -154,6 +141,24 @@ func (q *Queries) CountClaimableSandboxLeases(ctx context.Context, db DBTX, coun
 	var i CountClaimableSandboxLeasesRow
 	err := row.Scan(&i.UnitCount, &i.ProviderCount)
 	return &i, err
+}
+
+const countOtherActiveSandboxes = `-- name: CountOtherActiveSandboxes :one
+SELECT count(*)
+FROM v1_sandbox
+WHERE tenant_id = $1::UUID AND id <> $2::TEXT AND deleted_at IS NULL AND status IN ('CREATING', 'RUNNING')
+`
+
+type CountOtherActiveSandboxesParams struct {
+	Tenantid uuid.UUID `json:"tenantid"`
+	ID       string    `json:"id"`
+}
+
+func (q *Queries) CountOtherActiveSandboxes(ctx context.Context, db DBTX, arg CountOtherActiveSandboxesParams) (int64, error) {
+	row := db.QueryRow(ctx, countOtherActiveSandboxes, arg.Tenantid, arg.ID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countSandboxProviders = `-- name: CountSandboxProviders :one
@@ -1151,6 +1156,22 @@ func (q *Queries) ReleaseUnentitledSandboxLeases(ctx context.Context, db DBTX, p
 		return nil, err
 	}
 	return items, nil
+}
+
+const setSandboxCreating = `-- name: SetSandboxCreating :exec
+UPDATE v1_sandbox
+SET status = 'CREATING', status_error = NULL, last_used_at = NOW()
+WHERE tenant_id = $1::UUID AND id = $2::TEXT
+`
+
+type SetSandboxCreatingParams struct {
+	Tenantid uuid.UUID `json:"tenantid"`
+	ID       string    `json:"id"`
+}
+
+func (q *Queries) SetSandboxCreating(ctx context.Context, db DBTX, arg SetSandboxCreatingParams) error {
+	_, err := db.Exec(ctx, setSandboxCreating, arg.Tenantid, arg.ID)
+	return err
 }
 
 const setSandboxEgress = `-- name: SetSandboxEgress :exec
