@@ -236,6 +236,15 @@ export function workflowToProto(
 
   const durableTaskSet = new Set(workflow._durableTasks);
 
+  if (opts.requiresAuth) {
+    const batched = workflow._tasks.find((task) => batchOf(task));
+    if (batched) {
+      throw new Error(
+        `task ${batched.name} is a batch task, a client created with withAuth cannot register it because the auth handler runs once per task run`
+      );
+    }
+  }
+
   return {
     name: workflow.name,
     description: workflow.description || '',

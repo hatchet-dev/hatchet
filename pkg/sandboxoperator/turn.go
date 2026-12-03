@@ -240,11 +240,9 @@ func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input T
 				}
 				sb.Egress = egress
 			}
-		} else if live, err := r.repo.CountLiveSandboxes(ctx, r.tenantId); err != nil {
-			return TurnResult{}, fmt.Errorf("count live sandboxes: %w", err)
-		} else if live >= r.cfg.MaxLiveSandboxesPerTenant {
-			return TurnResult{}, fmt.Errorf("this tenant already has %d live sandboxes, the limit is %d", live, r.cfg.MaxLiveSandboxesPerTenant)
-		} else if sb, err = r.repo.CreateSandbox(ctx, r.tenantId, repository.CreateSandboxOpts{ID: sandboxID, ProviderID: provider.row.ID, Template: input.Image, Metadata: withProviderMetadata(provider, metadata), IdleTTL: ttl, FromSnapshot: input.SnapshotID, Egress: egress}); err != nil {
+		} else if sb, err = r.repo.CreateSandbox(ctx, r.tenantId, repository.CreateSandboxOpts{ID: sandboxID, ProviderID: provider.row.ID, Template: input.Image, Metadata: withProviderMetadata(provider, metadata), IdleTTL: ttl, FromSnapshot: input.SnapshotID, Egress: egress, MaxActive: r.cfg.MaxLiveSandboxesPerTenant}); errors.Is(err, repository.ErrSandboxLimit) {
+			return TurnResult{}, err
+		} else if err != nil {
 			return TurnResult{}, fmt.Errorf("record sandbox %s: %w", sandboxID, err)
 		}
 		if input.Grant != nil {

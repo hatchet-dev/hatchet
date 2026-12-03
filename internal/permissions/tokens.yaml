@@ -89,8 +89,6 @@ capabilities:
       - /v1.AdminService/TriggerWorkflowRun
       - /v1.AdminService/GetRunDetails
       - /Dispatcher/SubscribeToWorkflowRuns
-      - /EventsService/PutLog
-      - /EventsService/PutStreamEvent
 
   runs:read:
     group: "Runs"

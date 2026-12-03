@@ -305,7 +305,7 @@ func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) 
 			return sandboxoperator.Instance{}, sandboxoperator.ResourcesError("archil", opts.Resources, errors.New("a fork keeps the size of its source; set resources on the sandbox you snapshot"))
 		}
 		if len(opts.Env) > 0 {
-			return sandboxoperator.Instance{}, sandboxoperator.EnvError("archil", errors.New("a fork keeps the environment of its source"))
+			return sandboxoperator.Instance{}, sandboxoperator.EnvError("archil", errors.New("a fork keeps the environment of its source, so a sandbox with a grant cannot be restored from a snapshot on this provider, create a new sandbox instead"))
 		}
 		sb, err = d.fork(ctx, opts.FromSnapshot)
 	} else {

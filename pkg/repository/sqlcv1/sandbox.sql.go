@@ -95,6 +95,19 @@ func (q *Queries) ClaimSandboxLeases(ctx context.Context, db DBTX, arg ClaimSand
 	return items, nil
 }
 
+const countActiveSandboxes = `-- name: CountActiveSandboxes :one
+SELECT count(*)
+FROM v1_sandbox
+WHERE tenant_id = $1::UUID AND deleted_at IS NULL AND status IN ('CREATING', 'RUNNING')
+`
+
+func (q *Queries) CountActiveSandboxes(ctx context.Context, db DBTX, tenantid uuid.UUID) (int64, error) {
+	row := db.QueryRow(ctx, countActiveSandboxes, tenantid)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countClaimableSandboxLeases = `-- name: CountClaimableSandboxLeases :one
 WITH unowned AS (
     SELECT COUNT(*) AS n, COALESCE(SUM(u.provider_count), 0) AS w
@@ -141,19 +154,6 @@ func (q *Queries) CountClaimableSandboxLeases(ctx context.Context, db DBTX, coun
 	var i CountClaimableSandboxLeasesRow
 	err := row.Scan(&i.UnitCount, &i.ProviderCount)
 	return &i, err
-}
-
-const countLiveSandboxes = `-- name: CountLiveSandboxes :one
-SELECT count(*)
-FROM v1_sandbox
-WHERE tenant_id = $1::UUID AND deleted_at IS NULL
-`
-
-func (q *Queries) CountLiveSandboxes(ctx context.Context, db DBTX, tenantid uuid.UUID) (int64, error) {
-	row := db.QueryRow(ctx, countLiveSandboxes, tenantid)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const countSandboxProviders = `-- name: CountSandboxProviders :one
@@ -1042,6 +1042,15 @@ func (q *Queries) ListUnreferencedSandboxSnapshots(ctx context.Context, db DBTX,
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTenantSandboxes = `-- name: LockTenantSandboxes :exec
+SELECT pg_advisory_xact_lock(hashtext($1::text)::bigint)
+`
+
+func (q *Queries) LockTenantSandboxes(ctx context.Context, db DBTX, tenantid string) error {
+	_, err := db.Exec(ctx, lockTenantSandboxes, tenantid)
+	return err
 }
 
 const pruneSandboxTurns = `-- name: PruneSandboxTurns :execrows
