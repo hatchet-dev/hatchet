@@ -71,7 +71,7 @@ func stubTriggerStep(t *testing.T, async map[string]bool) triggerStepFn {
 		case isSkipped:
 			// dag itself marks the task skipped/completed without needing IsSatisfied.
 		case async[actionId]:
-			// left unsatisfied; test drives completion via responseCh.
+			// left unsatisfied; the test sends the satisfied entry via responseCh.
 		default:
 			result.IsSatisfied = true
 			result.ResultPayload, _ = json.Marshal(map[string]any{"ok": true})
@@ -240,7 +240,7 @@ func deliverSatisfiedResults(triggerStep triggerStepFn, responseCh chan *v1contr
 
 	return func(ctx context.Context, reqs []stepTriggerRequest) ([]*operator.DAGStepTriggerResult, error) {
 		results := make([]*operator.DAGStepTriggerResult, 0, len(reqs))
-		completions := make([]*v1contracts.DurableTaskResponse, 0, len(reqs))
+		satisfiedEntries := make([]*v1contracts.DurableTaskResponse, 0, len(reqs))
 
 		for _, req := range reqs {
 			result, err := triggerStep(ctx, req.actionId, req.workflowName, req.childIndex, req.parentTaskRunIds, req.isSkipped, req.isCancelled, req.parentReExecuted)
@@ -255,7 +255,7 @@ func deliverSatisfiedResults(triggerStep triggerStepFn, responseCh chan *v1contr
 				continue
 			}
 
-			completions = append(completions, &v1contracts.DurableTaskResponse{
+			satisfiedEntries = append(satisfiedEntries, &v1contracts.DurableTaskResponse{
 				Message: &v1contracts.DurableTaskResponse_EntryCompleted{
 					EntryCompleted: &v1contracts.DurableTaskEventLogEntryCompletedResponse{
 						Ref:          &v1contracts.DurableEventLogEntryRef{NodeId: result.NodeId, BranchId: result.BranchId},
@@ -280,9 +280,9 @@ func deliverSatisfiedResults(triggerStep triggerStepFn, responseCh chan *v1contr
 				return
 			}
 
-			for _, completion := range completions {
+			for _, satisfiedEntry := range satisfiedEntries {
 				select {
-				case responseCh <- completion:
+				case responseCh <- satisfiedEntry:
 				case <-stop:
 					return
 				}
@@ -834,7 +834,7 @@ func TestDag_SkipOrGroupAcrossParents(t *testing.T) {
 	require.True(t, g.isCompleted)
 }
 
-func TestDag_AsyncCompletionViaEntryCompleted(t *testing.T) {
+func TestDag_AsyncSatisfiedEntryViaEntryCompleted(t *testing.T) {
 	a := newTestTask("a", "action-a", 0)
 	b := newTestTask("b", "action-b", 1, a)
 
@@ -846,7 +846,7 @@ func TestDag_AsyncCompletionViaEntryCompleted(t *testing.T) {
 	first := recvTriggered(t, triggered)
 	require.Equal(t, "action-a", first.actionId)
 
-	// b depends on a, so it must not be triggered until a's completion lands.
+	// b depends on a, so it must not be triggered until a's entry is satisfied.
 	select {
 	case unexpected := <-triggered:
 		t.Fatalf("%q triggered before its parent completed", unexpected.actionId)
@@ -956,7 +956,7 @@ func TestDag_AsyncCancelViaErrorMessage(t *testing.T) {
 }
 
 // Reproduces the restore race behind spurious nondeterminism errors: a wait registration is
-// still un-acked (i.e. possibly not yet ingested into the log) while a completion for an
+// still un-acked (i.e. possibly not yet ingested into the log) while the satisfied entry for an
 // earlier registration arrives. The resulting run trigger is ingested outside the session
 // channel, so emitting it before the ack would let it claim the registration's node id.
 func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
@@ -1700,7 +1700,7 @@ func TestDag_EntryCompletedRacesAheadOfWaitForAck(t *testing.T) {
 	// Drive the dispatcher side ourselves (instead of using newFakeDispatcher) so we can choose
 	// to deliver the skip watch's EntryCompleted before the WaitForAck that would normally
 	// precede it. b registers its skip watch first and holds its wait watch until that
-	// registration is acknowledged (one registration is in flight at a time). Completions are
+	// registration is acknowledged (one registration is in flight at a time). Satisfied entries are
 	// applied only once no registration is in flight and nothing more can be emitted, so b
 	// registers its wait watch before the held skip is applied.
 	recvWaitFor := func() *v1contracts.DurableTaskWaitForRequest {

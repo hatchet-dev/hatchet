@@ -19,7 +19,7 @@ type stepOutput struct {
 }
 
 // The waiters share one event, so its push satisfies their log entries in log order. On the
-// replay after the eviction, the first waiter's completion then arrives before the third waiter
+// replay after the eviction, the first waiter's satisfied entry then arrives before the third waiter
 // has registered again, whatever order the engine lists the steps in. Applying it right away
 // would trigger the first waiter into the log position of the third waiter's registration.
 func TestDagOperatorReplayAfterEviction(t *testing.T) {
