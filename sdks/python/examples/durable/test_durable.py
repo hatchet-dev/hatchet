@@ -21,6 +21,7 @@ from examples.durable.worker import (
     durable_sleep_event_spawn,
     durable_spawn_dag,
     durable_spawn_many_dags,
+    durable_spawn_with_reordered_child_input,
     durable_task,
     durable_with_bulk_spawn,
     durable_with_spawn,
@@ -44,8 +45,6 @@ from examples.test_utils import (
 from hatchet_sdk import CancelledRunError, Hatchet
 
 TIMING_TOLERANCE = 2.0
-
-requires_durable_eviction = pytest.mark.usefixtures("_skip_unless_durable_eviction")
 
 
 async def _push_event_until_task_completes(
@@ -132,7 +131,6 @@ async def test_durable_workflow(hatchet: Hatchet) -> None:
     assert "event" in wait_group_2["resolved"]
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_sleep_cancel_replay(hatchet: Hatchet) -> None:
     first_sleep = await wait_for_sleep_twice.aio_run(wait_for_result=False)
@@ -174,7 +172,6 @@ async def test_durable_child_bulk_spawn() -> None:
     ]
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_sleep_event_spawn_replay(hatchet: Hatchet) -> None:
     start = time.time()
@@ -199,7 +196,6 @@ async def test_durable_sleep_event_spawn_replay(hatchet: Hatchet) -> None:
     assert replay_elapsed < SLEEP_TIME + TIMING_TOLERANCE
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_child_key_dedup_replay(hatchet: Hatchet) -> None:
     ref = await durable_child_key_dedup_replay.aio_run(wait_for_result=False)
@@ -221,7 +217,6 @@ async def test_durable_child_key_dedup_replay(hatchet: Hatchet) -> None:
     assert replayed_result.runtime < SLEEP_TIME
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_completed_replay(hatchet: Hatchet) -> None:
     ref = await wait_for_sleep_twice.aio_run(wait_for_result=False)
@@ -254,7 +249,6 @@ async def test_durable_spawn_dag() -> None:
     assert elapsed <= 15
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_non_determinism(hatchet: Hatchet) -> None:
     ref = await durable_non_determinism.aio_run(wait_for_result=False)
@@ -287,7 +281,15 @@ async def test_durable_non_determinism(hatchet: Hatchet) -> None:
     assert replayed_result.attempt_number == 2
 
 
-@requires_durable_eviction
+@pytest.mark.asyncio(loop_scope="session")
+async def test_durable_non_determinism_error_shows_child_input_difference() -> None:
+    result = await durable_spawn_with_reordered_child_input.aio_run()
+
+    assert "input differs at byte 2:" in result.non_determinism_message
+    assert 'expected: {"foo":"bar","baz":123' in result.non_determinism_message
+    assert 'received: {"baz":123,"foo":"bar"' in result.non_determinism_message
+
+
 @pytest.mark.parametrize("node_id", [1, 2, 3])
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_replay_reset(hatchet: Hatchet, node_id: int) -> None:
@@ -323,7 +325,6 @@ async def test_durable_replay_reset(hatchet: Hatchet, node_id: int) -> None:
     assert reset_elapsed >= sleeps_to_redo * REPLAY_RESET_SLEEP_TIME
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_branching_off_branch(hatchet: Hatchet) -> None:
     ref = await durable_replay_reset.aio_run(wait_for_result=False)
@@ -371,7 +372,6 @@ async def test_durable_branching_off_branch(hatchet: Hatchet) -> None:
     assert reset_elapsed >= sleeps_to_redo * REPLAY_RESET_SLEEP_TIME
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_memoization_via_replay(hatchet: Hatchet) -> None:
     message = str(uuid4())
@@ -391,7 +391,6 @@ async def test_durable_memoization_via_replay(hatchet: Hatchet) -> None:
     assert result_1.message == result_2.message
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_memo_now_caching(hatchet: Hatchet) -> None:
     ref = await memo_now_caching.aio_run(wait_for_result=False)

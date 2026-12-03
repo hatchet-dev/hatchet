@@ -1,8 +1,8 @@
 import {
   isBeforeRetention,
   isTimeWindowOutsideRetention,
-  type TimeWindowPreset,
 } from '@/lib/utils/retention';
+import type { TimeWindowPreset } from '@/lib/utils/retention';
 import { useCallback, useMemo, useState } from 'react';
 
 export type RetentionAttempt =

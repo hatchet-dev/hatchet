@@ -1,17 +1,17 @@
+import type { ProviderCreateFormData } from '../hooks/use-sandbox-providers';
 import {
   buildCreateRequest,
   defaultCreateValues,
-  ProviderCreateFormData,
   providerCreateFormSchema,
   useSandboxProviderMutations,
 } from '../hooks/use-sandbox-providers';
 import { KIND_ORDER, KINDS } from '../lib/kinds';
+import type { SharedFormFields } from './form-fields';
 import {
   ApiKeyField,
   FieldErrorText,
   ProviderFields,
   RequiredMark,
-  SharedFormFields,
 } from './form-fields';
 import { ProviderIcon } from './provider-icon';
 import { Alert, AlertDescription } from '@/components/v1/ui/alert';
@@ -26,15 +26,16 @@ import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
+import { V1SandboxProviderKind } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useNavigate } from '@tanstack/react-router';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { ArrowLeft, Box } from 'lucide-react';
 import { useCallback, useState } from 'react';
-import { useForm, UseFormRegister } from 'react-hook-form';
+import type { UseFormRegister } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 
 export const CreateProviderDialog = ({
   open,
@@ -46,7 +47,7 @@ export const CreateProviderDialog = ({
   const { tenantId } = useCurrentTenantId();
   const navigate = useNavigate();
   const { create } = useSandboxProviderMutations();
-  const [kind, setKind] = useState<SandboxProviderKind | undefined>();
+  const [kind, setKind] = useState<V1SandboxProviderKind | undefined>();
   const [apiErrors, setApiErrors] = useState<string[]>([]);
   const { handleApiError } = useApiError({ setErrors: setApiErrors });
 
@@ -59,7 +60,7 @@ export const CreateProviderDialog = ({
     formState: { errors },
   } = useForm<ProviderCreateFormData>({
     resolver: zodResolver(providerCreateFormSchema),
-    defaultValues: defaultCreateValues(SandboxProviderKind.DAYTONA),
+    defaultValues: defaultCreateValues(V1SandboxProviderKind.DAYTONA),
   });
 
   const values = watch();
@@ -70,7 +71,7 @@ export const CreateProviderDialog = ({
     setApiErrors([]);
   }, [onOpenChange]);
 
-  const pickKind = (picked: SandboxProviderKind) => {
+  const pickKind = (picked: V1SandboxProviderKind) => {
     reset(defaultCreateValues(picked));
     setKind(picked);
     setApiErrors([]);

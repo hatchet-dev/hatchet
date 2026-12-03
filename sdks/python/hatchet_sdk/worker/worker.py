@@ -7,7 +7,6 @@ import sys
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from concurrent.futures import Future
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
-from datetime import UTC, datetime
 from multiprocessing import Queue
 from types import FrameType
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -17,9 +16,7 @@ from hatchet_sdk.clients.dispatcher.dispatcher import DispatcherClient
 from hatchet_sdk.clients.listeners.run_event_listener import RunEventListenerClient
 from hatchet_sdk.clients.listeners.workflow_listener import PooledWorkflowRunListener
 from hatchet_sdk.config import ClientConfig
-from hatchet_sdk.deprecated.deprecation import emit_deprecation_notice, semver_less_than
-from hatchet_sdk.deprecated.worker import legacy_aio_start
-from hatchet_sdk.engine_version import MinEngineVersion
+from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from hatchet_sdk.exceptions import (
     LifespanSetupError,
     LoopAlreadyRunningError,
@@ -91,12 +88,10 @@ class Worker:
         self._status: WorkerStatus = "INITIALIZED"
 
         self._action_listener_process: BaseProcess | None = None
-        self._durable_action_listener_process: BaseProcess | None = None
 
         self._action_listener_health_check: asyncio.Task[None]
 
         self._action_runner: WorkerActionRunLoopManager | None = None
-        self._legacy_durable_action_runner: WorkerActionRunLoopManager | None = None
         self._engine_version: str | None = None
 
         self._ctx = multiprocessing.get_context("spawn")
@@ -105,8 +100,6 @@ class Worker:
         self._event_queue: Queue[
             ActionEvent | QueuedBatchActionEvent | STOP_LOOP_TYPE
         ] = self._ctx.Queue()
-        self._durable_action_queue: Queue[Action | STOP_LOOP_TYPE] | None = None
-        self._durable_event_queue: Queue[ActionEvent | STOP_LOOP_TYPE] | None = None
 
         # The listener subprocess writes its worker_id here once it has
         # registered with the engine.  The worker reads it back so it can
@@ -221,56 +214,15 @@ class Worker:
         if self._loop:
             self._loop.stop()
 
-    def _emit_legacy_slot_deprecation(self) -> None:
-        emit_deprecation_notice(
-            feature="legacy-engine",
-            message=(
-                "Connected to an older Hatchet engine that does not support "
-                "multiple slot types. Falling back to legacy worker registration. "
-                "Please upgrade your Hatchet engine to the latest version."
-            ),
-            start=datetime(2026, 2, 12, tzinfo=UTC),
-            error_days=180,
-        )
-
-    def _check_eviction_support(self, engine_version: str) -> None:
-        """Warn and strip eviction policies if the engine is too old to support them."""
-        if not semver_less_than(engine_version, MinEngineVersion.DURABLE_EVICTION):
-            return
-
-        tasks_with_eviction = [
-            task
-            for task in self._action_registry.values()
-            if task._eviction_policy is not None
-        ]
-        if not tasks_with_eviction:
-            return
-
-        names = ", ".join(t.name for t in tasks_with_eviction)
-        emit_deprecation_notice(
-            feature="pre-eviction-engine",
-            message=(
-                f"Engine {engine_version} does not support durable eviction "
-                f"(requires >= {MinEngineVersion.DURABLE_EVICTION}). "
-                f"Eviction policies will be ignored for tasks: {names}. "
-                "Please upgrade your Hatchet engine."
-            ),
-            start=datetime(2026, 3, 3, tzinfo=UTC),
-            error_days=180,
-        )
-
-    async def _check_engine_version(self) -> str | None:
-        """Returns the engine version string, or None if engine is legacy (pre-slot-config).
-
-        Compares the engine's semantic version against the minimum required
-        version for slot_config support. Returns the version string for modern
-        engines so callers can branch on specific versions.
-        """
+    async def _get_engine_version(self) -> str:
         version = await self._dispatcher_client.get_version()
 
-        if not version or semver_less_than(version, MinEngineVersion.SLOT_CONFIG):
-            self._emit_legacy_slot_deprecation()
-            return None
+        if not version or semver_less_than(version, MinEngineVersion.WORKER):
+            raise RuntimeError(
+                f"Hatchet engine {version or '(unknown version)'} is not supported. "
+                f"This SDK requires engine >= {MinEngineVersion.WORKER}. "
+                "Upgrade your Hatchet engine."
+            )
 
         return version
 
@@ -306,14 +258,7 @@ class Worker:
                 "no actions registered, register workflows or actions before starting worker"
             )
 
-        # Check engine version and fall back to legacy dual-worker mode if needed
-        engine_version = await self._check_engine_version()
-        if engine_version is None:
-            await legacy_aio_start(self)
-            return
-
-        self._engine_version = engine_version
-        self._check_eviction_support(engine_version)
+        self._engine_version = await self._get_engine_version()
 
         lifespan_context = None
         if self._lifespan:
@@ -495,16 +440,9 @@ class Worker:
         self._start_exit_task(self._exit_forcefully)
 
     def _close_queues(self) -> None:
-        queues: list[Queue[Any] | None] = [
-            self._action_queue,
-            self._event_queue,
-            self._durable_action_queue,
-            self._durable_event_queue,
-        ]
+        queues: list[Queue[Any]] = [self._action_queue, self._event_queue]
 
         for queue in queues:
-            if queue is None:
-                continue
             try:
                 queue.cancel_join_thread()
                 queue.close()
@@ -516,19 +454,16 @@ class Worker:
         # rather than sending OS signals.
         self._stop_listener_event.set()
 
-        for process in [
-            self._action_listener_process,
-            self._durable_action_listener_process,
-        ]:
-            if process is not None and process.pid is not None:
-                try:
-                    process.join(timeout=5)
+        process = self._action_listener_process
+        if process is not None and process.pid is not None:
+            try:
+                process.join(timeout=5)
 
-                    if process.is_alive():
-                        process.kill()
-                        process.join(timeout=1)
-                except Exception:
-                    pass
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=1)
+            except Exception:
+                pass
 
     async def _close(self) -> None:
         logger.info(f"closing worker '{self.name}'...")
@@ -536,10 +471,6 @@ class Worker:
 
         if self._action_runner is not None:
             self._action_runner.cleanup()
-
-        # Also clean up the durable action runner (legacy mode)
-        if self._legacy_durable_action_runner is not None:
-            self._legacy_durable_action_runner.cleanup()
 
         await self._action_listener_health_check
 
@@ -596,23 +527,12 @@ class Worker:
         if self._action_runner:
             await self._action_runner.exit_gracefully()
 
-        if self._legacy_durable_action_runner:
-            await self._legacy_durable_action_runner.exit_gracefully()
-
         # Only now that in-flight tasks have finished draining is it safe to
         # stop the gRPC stream.
         self._stop_listener_action_loops()
 
         # drain event_send_loop
         self._event_queue.put(STOP_LOOP)
-        if self._durable_event_queue is not None:
-            self._durable_event_queue.put(STOP_LOOP)
-
-        durable_action_listener_process = self._durable_action_listener_process
-        if durable_action_listener_process is not None:
-            await asyncio.get_event_loop().run_in_executor(
-                None, durable_action_listener_process.join
-            )
 
         try:
             await self._cleanup_lifespan()

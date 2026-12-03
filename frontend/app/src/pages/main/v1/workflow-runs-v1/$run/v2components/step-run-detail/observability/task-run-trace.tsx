@@ -1,9 +1,8 @@
 import { useRunDetailSearch } from '../../../../hooks/use-run-detail-search';
-import { TraceTimeline, type VisibleRange } from './timeline/trace-timeline';
-import {
-  groupSiblings,
-  type SpanGroupInfo,
-} from './timeline/trace-timeline-utils';
+import { TraceTimeline } from './timeline/trace-timeline';
+import type { VisibleRange } from './timeline/trace-timeline';
+import { groupSiblings } from './timeline/trace-timeline-utils';
+import type { SpanGroupInfo } from './timeline/trace-timeline-utils';
 import { getStableKey } from './utils/span-tree-utils';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
 import type { FilteredSpanTree } from '@/components/v1/cloud/observability/trace-search';
@@ -115,8 +114,7 @@ function collectAllKeys(nodes: OtelSpanTree[]): string[] {
   const keys: string[] = [];
   for (const node of nodes) {
     if (node.children.length > 0) {
-      keys.push(getStableKey(node));
-      keys.push(...collectAllKeys(node.children));
+      keys.push(getStableKey(node), ...collectAllKeys(node.children));
     }
   }
   return keys;
@@ -133,8 +131,10 @@ function collectKeysUpToDepth(
   const keys: string[] = [];
   for (const node of nodes) {
     if (node.children.length > 0) {
-      keys.push(getStableKey(node));
-      keys.push(...collectKeysUpToDepth(node.children, maxDepth, depth + 1));
+      keys.push(
+        getStableKey(node),
+        ...collectKeysUpToDepth(node.children, maxDepth, depth + 1),
+      );
     }
   }
   return keys;
@@ -407,9 +407,9 @@ export function TaskRunTrace({
         if (!container) {
           return;
         }
-        const row = container.querySelector(
+        const row = container.querySelector<HTMLElement>(
           `[data-row-key="${key}"]`,
-        ) as HTMLElement | null;
+        );
         row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       });
     });

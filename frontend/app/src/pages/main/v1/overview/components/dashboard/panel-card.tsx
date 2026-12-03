@@ -7,7 +7,7 @@ import {
 } from '@/components/v1/ui/card';
 import { Skeleton } from '@/components/v1/ui/skeleton';
 import { cn } from '@/lib/utils';
-import { type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 // Shared chrome for every overview dashboard panel: a light card with an
 // icon + uppercase mono title, an optional subtitle, an optional header

@@ -2,17 +2,17 @@ import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import useControlPlane from '@/hooks/use-control-plane';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import {
-  queries,
+import type {
   V1AdditionalMetadataOperator,
   V1RunningFilter,
   V1TaskSummary,
   V1TaskStatus,
 } from '@/lib/api';
+import { queries } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { UNKNOWN_PAGE_COUNT } from '@/lib/pagination';
 import { useQuery } from '@tanstack/react-query';
-import { RowSelectionState } from '@tanstack/react-table';
+import type { RowSelectionState } from '@tanstack/react-table';
 import { useCallback, useMemo, useState } from 'react';
 
 type UseRunsProps = {
@@ -167,7 +167,7 @@ export const useRuns = ({
 
         return findRow(tableRows);
       })
-      .filter((row) => row !== undefined) as V1TaskSummary[];
+      .filter((row) => row !== undefined);
   }, [rowSelection, tableRows]);
 
   if (listTasksQuery.data === 'timeout') {

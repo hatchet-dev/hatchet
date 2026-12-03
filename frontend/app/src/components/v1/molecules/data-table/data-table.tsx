@@ -1,9 +1,9 @@
 import { DataTablePagination } from './data-table-pagination';
-import {
-  DataTableToolbar,
+import type {
   ShowTableActionsProps,
   ToolbarFilters,
 } from './data-table-toolbar';
+import { DataTableToolbar } from './data-table-toolbar';
 import { Skeleton } from '@/components/v1/ui/skeleton';
 import {
   Table,
@@ -16,7 +16,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ConfirmActionModal } from '@/pages/main/v1/task-runs-v1/actions';
 import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-columns';
-import {
+import type {
   ColumnDef,
   ColumnFiltersState,
   ExpandedState,
@@ -26,6 +26,8 @@ import {
   RowSelectionState,
   SortingState,
   VisibilityState,
+} from '@tanstack/react-table';
+import {
   flexRender,
   getCoreRowModel,
   getFacetedRowModel,
@@ -76,11 +78,7 @@ interface DataTableProps<TData extends IDGetter<TData>, TValue> {
   isPlaceholderData?: boolean;
   enableRowSelection?: boolean;
   getRowId?:
-    | ((
-        originalRow: TData,
-        index: number,
-        parent?: Row<TData> | undefined,
-      ) => string)
+    | ((originalRow: TData, index: number, parent?: Row<TData>) => string)
     | undefined;
   manualSorting?: boolean;
   manualFiltering?: boolean;
@@ -183,7 +181,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
     getSortedRowModel: getSortedRowModel(),
     getFacetedRowModel: getFacetedRowModel(),
     getFacetedUniqueValues: getFacetedUniqueValues(),
-    getSubRows: getSubRows,
+    getSubRows,
     onExpandedChange: setExpanded,
     // TODO: Figure this out
     getRowCanExpand: (row) => row.subRows.length > 0,

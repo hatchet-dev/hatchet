@@ -1,5 +1,5 @@
 import { KINDS } from '../lib/kinds';
-import { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
+import { V1SandboxProviderKind } from '@/lib/api/generated/data-contracts';
 import { cn } from '@/lib/utils';
 
 const DaytonaIcon = ({ className }: { className?: string }) => (
@@ -67,23 +67,49 @@ const FreestyleIcon = ({ className }: { className?: string }) => (
   </svg>
 );
 
+const ModalIcon = ({ className }: { className?: string }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M4.89 5.57 0 14.002l2.521 4.4h5.05l4.396-7.718 4.512 7.709 4.996.037L24 14.057l-4.857-8.452-5.073-.015-2.076 3.598L9.94 5.57Zm.837.729h3.787l1.845 3.252H7.572Zm9.189.021 3.803.012 4.228 7.355-3.736-.027zm-9.82.346L6.94 9.914l-4.209 7.389-1.892-3.3Zm9.187.014 4.297 7.343-1.892 3.282-4.3-7.344zm-6.713 3.6h3.79l-4.212 7.394H3.361Zm11.64 4.109 3.74.027-1.893 3.281-3.74-.027z" />
+  </svg>
+);
+
+const VercelIcon = ({ className }: { className?: string }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="m12 1.608 12 20.784H0Z" />
+  </svg>
+);
+
 export const ProviderIcon = ({
   kind,
   className,
 }: {
-  kind: SandboxProviderKind;
+  kind: V1SandboxProviderKind;
   className?: string;
 }) => {
   const cls = cn('size-4 shrink-0', className);
   switch (kind) {
-    case SandboxProviderKind.DAYTONA:
+    case V1SandboxProviderKind.DAYTONA:
       return <DaytonaIcon className={cls} />;
-    case SandboxProviderKind.E2B:
+    case V1SandboxProviderKind.E2B:
       return <E2BIcon className={cls} />;
-    case SandboxProviderKind.ARCHIL:
+    case V1SandboxProviderKind.ARCHIL:
       return <ArchilIcon className={cls} />;
-    case SandboxProviderKind.FREESTYLE:
+    case V1SandboxProviderKind.FREESTYLE:
       return <FreestyleIcon className={cls} />;
+    case V1SandboxProviderKind.MODAL:
+      return <ModalIcon className={cls} />;
+    case V1SandboxProviderKind.VERCEL:
+      return <VercelIcon className={cls} />;
     default:
       const exhaustiveCheck: never = kind;
       throw new Error(`Unhandled sandbox provider kind: ${exhaustiveCheck}`);
@@ -94,7 +120,7 @@ export const ProviderName = ({
   kind,
   className,
 }: {
-  kind: SandboxProviderKind;
+  kind: V1SandboxProviderKind;
   className?: string;
 }) => (
   <span className={cn('inline-flex items-center gap-x-2', className)}>

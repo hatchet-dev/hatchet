@@ -1,10 +1,10 @@
+import type { ChartConfig } from '@/components/v1/ui/chart';
 import {
-  ChartConfig,
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
 } from '@/components/v1/ui/chart';
-import { V1LogsPointMetric } from '@/lib/api';
+import type { V1LogsPointMetric } from '@/lib/api';
 import { useState } from 'react';
 import {
   BarChart,

@@ -9,9 +9,8 @@ import {
   CONNECTOR_GAP,
   SHOW_MORE_BATCH,
   rowHighlightClass,
-  type FlatRow,
-  type SpanGroupInfo,
 } from './trace-timeline-utils';
+import type { FlatRow, SpanGroupInfo } from './trace-timeline-utils';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
 import { Button } from '@/components/v1/ui/button';
 import {
@@ -22,7 +21,8 @@ import {
 } from '@/components/v1/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { ChevronRight, ChevronDown, AlertCircle } from 'lucide-react';
-import { memo, type ReactNode } from 'react';
+import { memo } from 'react';
+import type { ReactNode } from 'react';
 
 function ConnectorLines({
   depth,

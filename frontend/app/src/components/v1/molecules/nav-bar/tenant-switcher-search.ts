@@ -90,7 +90,7 @@ export function getHighlightRanges(
 
   const merged: HighlightRange[] = [];
   for (const range of ranges) {
-    const last = merged[merged.length - 1];
+    const last = merged.at(-1);
     if (last && range.start <= last.end) {
       last.end = Math.max(last.end, range.end);
     } else {

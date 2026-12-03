@@ -4,7 +4,8 @@ import ErrorBoundary from './pages/error/index.tsx';
 import { concurrencySearchSchema } from './pages/main/v1/concurrency/search';
 import Root from './pages/root.tsx';
 import { userUniverseQuery } from './providers/user-universe';
-import api, { TenantMember } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import api from '@/lib/api';
 import {
   controlPlaneApi,
   fetchControlPlaneStatus,
@@ -21,7 +22,7 @@ import {
   redirect,
 } from '@tanstack/react-router';
 import { Outlet } from '@tanstack/react-router';
-import { FC } from 'react';
+import type { FC } from 'react';
 import { validate } from 'uuid';
 import { z } from 'zod';
 
@@ -750,42 +751,6 @@ const tenantSandboxProviderRoute = createRoute({
   ),
 });
 
-const tenantManagedWorkersRoute = createRoute({
-  getParentRoute: () => tenantRoute,
-  path: 'managed-workers',
-  component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/index.tsx'),
-    'default',
-  ),
-});
-
-const tenantManagedWorkersTemplateRoute = createRoute({
-  getParentRoute: () => tenantRoute,
-  path: 'managed-workers/demo-template',
-  component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/demo-template/index.tsx'),
-    'default',
-  ),
-});
-
-const tenantManagedWorkersCreateRoute = createRoute({
-  getParentRoute: () => tenantRoute,
-  path: 'managed-workers/create',
-  component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/create/index.tsx'),
-    'default',
-  ),
-});
-
-const tenantManagedWorkerRoute = createRoute({
-  getParentRoute: () => tenantRoute,
-  path: 'managed-workers/$managedWorker',
-  component: lazyRouteComponent(
-    () => import('./pages/main/v1/managed-workers/$managed-worker/index.tsx'),
-    'default',
-  ),
-});
-
 const tenantOrganizationsAndTenantsRoute = createRoute({
   getParentRoute: () => tenantRoute,
   path: 'organizations-and-tenants',
@@ -1184,10 +1149,6 @@ const tenantRoutes = [
   tenantEndpointRoute,
   tenantSandboxProvidersRoute,
   tenantSandboxProviderRoute,
-  tenantManagedWorkersRoute,
-  tenantManagedWorkersTemplateRoute,
-  tenantManagedWorkersCreateRoute,
-  tenantManagedWorkerRoute,
   tenantOrganizationsAndTenantsRoute,
   tenantLegacySettingsIndexRoute,
   tenantLegacySettingsOverviewRoute,
@@ -1345,10 +1306,6 @@ export const appRoutes = {
   tenantEndpointRoute,
   tenantSandboxProvidersRoute,
   tenantSandboxProviderRoute,
-  tenantManagedWorkersRoute,
-  tenantManagedWorkersTemplateRoute,
-  tenantManagedWorkersCreateRoute,
-  tenantManagedWorkerRoute,
   tenantOrganizationsAndTenantsRoute,
   tenantSettingsLayoutRoute,
   tenantSettingsIndexRoute,

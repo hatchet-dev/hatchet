@@ -204,10 +204,10 @@ WHERE
 
 type CountWorkersParams struct {
 	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   pgtype.Bool      `json:"includeOperators"`
+	IncludeOperators   *bool            `json:"includeOperators"`
 	ActionId           pgtype.Text      `json:"actionId"`
 	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         pgtype.Bool      `json:"assignable"`
+	Assignable         *bool            `json:"assignable"`
 	Statuses           []string         `json:"statuses"`
 	LabelKeys          []string         `json:"labelKeys"`
 	LabelValues        []string         `json:"labelValues"`
@@ -470,6 +470,11 @@ const getActiveWorkerById = `-- name: GetActiveWorkerById :one
 SELECT
     w.id, w."createdAt", w."updatedAt", w."deletedAt", w."tenantId", w."lastHeartbeatAt", w.name, w."dispatcherId", w."maxRuns", w."isActive", w."lastListenerEstablished", w."lastListenerSessionId", w."isPaused", w.type, w."webhookId", w."operatorId", w.language, w."languageVersion", w.os, w."runtimeExtra", w."sdkVersion", w."durableTaskDispatcherId", w."actionHash", w."operatorActionCount", w."isExemptFromLimits",
     ww."url" AS "webhookUrl",
+    EXISTS (
+        SELECT 1
+        FROM v1_operator op
+        WHERE op.id = w."operatorId" AND op.kind = 'DAG'
+    ) AS "isDagOperatorWorker",
     w."maxRuns" - (
         SELECT COUNT(*)
         FROM v1_task_runtime runtime
@@ -496,9 +501,10 @@ type GetActiveWorkerByIdParams struct {
 }
 
 type GetActiveWorkerByIdRow struct {
-	Worker         Worker      `json:"worker"`
-	WebhookUrl     pgtype.Text `json:"webhookUrl"`
-	RemainingSlots int32       `json:"remainingSlots"`
+	Worker              Worker      `json:"worker"`
+	WebhookUrl          pgtype.Text `json:"webhookUrl"`
+	IsDagOperatorWorker bool        `json:"isDagOperatorWorker"`
+	RemainingSlots      int32       `json:"remainingSlots"`
 }
 
 func (q *Queries) GetActiveWorkerById(ctx context.Context, db DBTX, arg GetActiveWorkerByIdParams) (*GetActiveWorkerByIdRow, error) {
@@ -531,6 +537,7 @@ func (q *Queries) GetActiveWorkerById(ctx context.Context, db DBTX, arg GetActiv
 		&i.Worker.OperatorActionCount,
 		&i.Worker.IsExemptFromLimits,
 		&i.WebhookUrl,
+		&i.IsDagOperatorWorker,
 		&i.RemainingSlots,
 	)
 	return &i, err
@@ -1006,6 +1013,11 @@ WHERE
     AND "lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
     AND "isActive" = true
     AND "isPaused" = false
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v1_operator op
+        WHERE op.id = "Worker"."operatorId" AND op.kind = 'DAG'
+    )
 GROUP BY "tenantId", "language", "languageVersion", "sdkVersion", "os"
 `
 
@@ -1098,6 +1110,11 @@ WHERE
     AND "lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
     AND "isActive" = true
     AND "isPaused" = false
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v1_operator op
+        WHERE op.id = "Worker"."operatorId" AND op.kind = 'DAG'
+    )
 GROUP BY "tenantId"
 `
 
@@ -1513,7 +1530,7 @@ type ListSemaphoreSlotsWithStateForWorkerRow struct {
 	BatchKey_2                           pgtype.Text        `json:"batch_key_2"`
 	RetryBackoffFactor                   pgtype.Float8      `json:"retry_backoff_factor"`
 	RetryMaxBackoff                      pgtype.Int4        `json:"retry_max_backoff"`
-	IsDurable                            pgtype.Bool        `json:"is_durable"`
+	IsDurable                            bool               `json:"is_durable"`
 	DesiredWorkerLabel                   []byte             `json:"desired_worker_label"`
 	TriggeringEventExternalID            *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey                   pgtype.Text        `json:"triggering_event_key"`
@@ -1847,10 +1864,10 @@ LIMIT
 
 type ListWorkersParams struct {
 	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   pgtype.Bool      `json:"includeOperators"`
+	IncludeOperators   *bool            `json:"includeOperators"`
 	ActionId           pgtype.Text      `json:"actionId"`
 	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         pgtype.Bool      `json:"assignable"`
+	Assignable         *bool            `json:"assignable"`
 	Statuses           []string         `json:"statuses"`
 	LabelKeys          []string         `json:"labelKeys"`
 	LabelValues        []string         `json:"labelValues"`
@@ -2194,7 +2211,7 @@ RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "lastHeartbeatA
 type UpdateWorkerParams struct {
 	DispatcherId      *uuid.UUID       `json:"dispatcherId"`
 	LastHeartbeatAt   pgtype.Timestamp `json:"lastHeartbeatAt"`
-	IsPaused          pgtype.Bool      `json:"isPaused"`
+	IsPaused          *bool            `json:"isPaused"`
 	ID                uuid.UUID        `json:"id"`
 	Tenantid          uuid.UUID        `json:"tenantid"`
 	ListenerSessionId *uuid.UUID       `json:"listenerSessionId"`

@@ -8,19 +8,20 @@ import {
   selectDailyMeters,
   inventoryAllowancesFromPlan,
   shardUsageRows,
+  shouldNotifyUsageFeature,
   sumUsageSeries,
   tenantUsageChart,
   toUsageDisplayRows,
   usageMetric,
 } from './usage-features';
-import {
+import type {
   OrganizationTenantResourceLimits,
   OrganizationUsageFeature,
   SubscriptionPlan,
   SubscriptionPlanFeature,
-  TenantResource,
   TenantResourceLimit,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { TenantResource } from '@/lib/api/generated/control-plane/data-contracts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -234,6 +235,22 @@ describe('shardUsageRows', () => {
   });
 });
 
+describe('shouldNotifyUsageFeature', () => {
+  it('skips features the billing page hides', () => {
+    assert.equal(shouldNotifyUsageFeature('ingested_bytes'), false);
+  });
+
+  it('skips period thresholds, daily caps and tenants', () => {
+    assert.equal(shouldNotifyUsageFeature('task_runs'), false);
+    assert.equal(shouldNotifyUsageFeature('task_runs_daily_limit'), false);
+    assert.equal(shouldNotifyUsageFeature('tenants'), false);
+  });
+
+  it('alerts on visible plan limits', () => {
+    assert.equal(shouldNotifyUsageFeature('users'), true);
+  });
+});
+
 describe('toUsageDisplayRows', () => {
   it('hides autumn daily-limit rows and attaches the live meter', () => {
     const rows = toUsageDisplayRows(
@@ -311,7 +328,7 @@ describe('toUsageDisplayRows', () => {
       feature('worker_slots_limit', {
         name: 'Concurrent Runs',
         usage: 0,
-        includedUsage: 500000,
+        includedUsage: 500_000,
       }),
       feature('active_storage_gb', {
         name: 'GB Active Storage',
@@ -348,7 +365,7 @@ describe('toUsageDisplayRows', () => {
       feature('task_runs', {
         name: 'Task Runs',
         usage: 250,
-        includedUsage: 100000,
+        includedUsage: 100_000,
       }),
       feature('events', { name: 'External Events', usage: 8, unlimited: true }),
     ]);
@@ -571,7 +588,7 @@ describe('stream bytes', () => {
   it('formats bytes in decimal units', () => {
     assert.equal(formatBytes(0), '0 B');
     assert.equal(formatBytes(999), '999 B');
-    assert.equal(formatBytes(1_500), '1.5 KB');
+    assert.equal(formatBytes(1500), '1.5 KB');
     assert.equal(formatBytes(52_428_800), '52.4 MB');
     assert.equal(formatBytes(3_000_000_000_000), '3 TB');
   });
@@ -581,7 +598,7 @@ describe('stream bytes', () => {
       formatObservedUsage(2_500_000, '7d', 'stream_delivered_bytes'),
       '2.5 MB in the last 7 days',
     );
-    assert.equal(formatObservedUsage(2_500, '7d'), '2,500 in the last 7 days');
+    assert.equal(formatObservedUsage(2500, '7d'), '2,500 in the last 7 days');
   });
 
   it('lists stream rows as period totals only once there is usage', () => {

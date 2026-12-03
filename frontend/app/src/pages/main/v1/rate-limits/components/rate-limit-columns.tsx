@@ -1,11 +1,11 @@
 import { LimitIndicator } from '../../tenant-settings/resource-limits/components/resource-limit-columns';
-import { RateLimitWithMetadata } from '../hooks/use-rate-limits';
+import type { RateLimitWithMetadata } from '../hooks/use-rate-limits';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { Badge } from '@/components/v1/ui/badge';
 import { capitalize } from '@/lib/utils';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 
 export const RateLimitColumn = {
   key: 'Key',

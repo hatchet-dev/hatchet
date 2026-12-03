@@ -1,5 +1,6 @@
 import type { VisibleRange } from './trace-timeline-utils';
-import { useState, useCallback, useRef, type RefObject } from 'react';
+import { useState, useCallback, useRef } from 'react';
+import type { RefObject } from 'react';
 
 export type BrushRange = { lo: number; hi: number };
 

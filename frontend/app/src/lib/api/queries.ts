@@ -1,4 +1,4 @@
-import {
+import type {
   V1ConcurrencyScope,
   V1EventList,
   V1TaskSummaryList,
@@ -9,10 +9,8 @@ import api, {
   controlPlaneApi,
   SELF_HOSTED_LIST_TIMEOUT_MS,
 } from './api';
-import { TemplateOptions } from './generated/cloud/data-contracts';
 import { createQueryKeyStore } from '@lukemorales/query-key-factory';
 import { AxiosError } from 'axios';
-import invariant from 'tiny-invariant';
 
 type ListEventQuery = Parameters<typeof api.eventList>[1];
 type ListRateLimitsQuery = Parameters<typeof api.rateLimitList>[1];
@@ -22,8 +20,6 @@ type ListWorkersQuery = Parameters<typeof api.workerList>[1];
 type ListLogLineQuery = Parameters<typeof api.v1LogLineList>[1];
 type ListWorkflowRunsQuery = Parameters<typeof api.workflowRunList>[1];
 type ListWorkflowsQuery = Parameters<typeof api.workflowList>[1];
-export type ListCloudLogsQuery = Parameters<typeof cloudApi.logList>[1];
-type GetCloudMetricsQuery = Parameters<typeof cloudApi.metricsCpuGet>[1];
 type WorkflowRunMetrics = Parameters<typeof api.workflowRunGetMetrics>[1];
 type WorkflowRunEventsMetrics = Parameters<
   typeof cloudApi.workflowRunEventsGetMetrics
@@ -103,101 +99,6 @@ export const queries = createQueryKeyStore({
     }),
   },
   cloud: {
-    createComputeDemoTemplate: (tenant: string, template: TemplateOptions) => ({
-      queryKey: ['compute-demo-template:create', tenant, template],
-      queryFn: async () =>
-        (
-          await cloudApi.managedWorkerTemplateCreate(tenant, {
-            name: template,
-          })
-        ).data,
-    }),
-
-    listSandboxProviders: (
-      tenant: string,
-      query: { offset: number; limit: number },
-    ) => ({
-      queryKey: ['sandbox-provider:list', tenant, query],
-      queryFn: async () =>
-        (await cloudApi.sandboxProviderList(tenant, query)).data,
-    }),
-    getSandboxProvider: (provider: string) => ({
-      queryKey: ['sandbox-provider:get', provider],
-      queryFn: async () => (await cloudApi.sandboxProviderGet(provider)).data,
-    }),
-    listSandboxProviderEvents: (provider: string) => ({
-      queryKey: ['sandbox-provider:events', provider],
-      queryFn: async () =>
-        (await cloudApi.sandboxProviderEventsList(provider, { limit: 200 }))
-          .data,
-    }),
-    getManagedWorker: (worker: string) => ({
-      queryKey: ['managed-worker:get', worker],
-      queryFn: async () => (await cloudApi.managedWorkerGet(worker)).data,
-    }),
-    listManagedWorkers: (tenant: string) => ({
-      queryKey: ['managed-worker:list', tenant],
-      queryFn: async () => (await cloudApi.managedWorkerList(tenant)).data,
-    }),
-    listManagedWorkerInstances: (managedWorkerId: string) => ({
-      queryKey: ['managed-worker:list:instances', managedWorkerId],
-      queryFn: async () =>
-        (await cloudApi.managedWorkerInstancesList(managedWorkerId)).data,
-    }),
-    getManagedWorkerLogs: (
-      managedWorkerId: string,
-      query: ListCloudLogsQuery,
-    ) => ({
-      queryKey: ['managed-worker:get:logs', managedWorkerId, query],
-      queryFn: async () =>
-        (await cloudApi.logList(managedWorkerId, query)).data,
-    }),
-    getBuild: (buildId: string) => ({
-      queryKey: ['build:get', buildId],
-      queryFn: async () => (await cloudApi.buildGet(buildId)).data,
-    }),
-    getBuildLogs: (buildId: string) => ({
-      queryKey: ['build-logs:list', buildId],
-      queryFn: async () => (await cloudApi.buildLogsList(buildId)).data,
-    }),
-    getIacLogs: (managedWorkerId: string, deployKey: string) => ({
-      queryKey: ['iac-logs:list', managedWorkerId, deployKey],
-      queryFn: async () =>
-        (
-          await cloudApi.iacLogsList(managedWorkerId, {
-            deployKey,
-          })
-        ).data,
-    }),
-    getManagedWorkerCpuMetrics: (
-      managedWorkerId: string,
-      query: GetCloudMetricsQuery,
-    ) => ({
-      queryKey: ['managed-worker:get:cpu-metrics', managedWorkerId, query],
-      queryFn: async () =>
-        (await cloudApi.metricsCpuGet(managedWorkerId, query)).data,
-    }),
-    getManagedWorkerMemoryMetrics: (
-      managedWorkerId: string,
-      query: GetCloudMetricsQuery,
-    ) => ({
-      queryKey: ['managed-worker:get:memory-metrics', managedWorkerId, query],
-      queryFn: async () =>
-        (await cloudApi.metricsMemoryGet(managedWorkerId, query)).data,
-    }),
-    getManagedWorkerDiskMetrics: (
-      managedWorkerId: string,
-      query: GetCloudMetricsQuery,
-    ) => ({
-      queryKey: ['managed-worker:get:disk-metrics', managedWorkerId, query],
-      queryFn: async () =>
-        (await cloudApi.metricsDiskGet(managedWorkerId, query)).data,
-    }),
-    listManagedWorkerEvents: (managedWorkerId: string) => ({
-      queryKey: ['managed-worker:get:events', managedWorkerId],
-      queryFn: async () =>
-        (await cloudApi.managedWorkerEventsList(managedWorkerId)).data,
-    }),
     workflowRunMetrics: (tenant: string, query: WorkflowRunEventsMetrics) => ({
       queryKey: ['workflow-run:metrics', tenant, query],
       queryFn: async () =>
@@ -226,6 +127,16 @@ export const queries = createQueryKeyStore({
     list: (tenant: string) => ({
       queryKey: ['api-token:list', tenant],
       queryFn: async () => (await api.apiTokenList(tenant)).data,
+    }),
+    capabilities: (tenant: string) => ({
+      queryKey: ['api-token:capability-list', tenant],
+      queryFn: async () => (await api.apiTokenCapabilityList(tenant)).data,
+    }),
+  },
+  roles: {
+    list: (tenant: string) => ({
+      queryKey: ['tenant:role-list', tenant],
+      queryFn: async () => (await api.tenantRoleList(tenant)).data,
     }),
   },
   emailGroups: {
@@ -264,7 +175,7 @@ export const queries = createQueryKeyStore({
       queryFn: async () =>
         (
           await api.workflowVersionGet(workflow, {
-            version: version,
+            version,
           })
         ).data,
     }),
@@ -322,9 +233,25 @@ export const queries = createQueryKeyStore({
     }),
   },
   v1Webhooks: {
-    list: (tenant: string, params?: ListWebhooksQuery | undefined) => ({
+    list: (tenant: string, params?: ListWebhooksQuery) => ({
       queryKey: ['v1:webhook:list', tenant],
       queryFn: async () => (await api.v1WebhookList(tenant, params)).data,
+    }),
+  },
+  v1SandboxProviders: {
+    list: (tenant: string, query: { offset: number; limit: number }) => ({
+      queryKey: ['v1:sandbox-provider:list', tenant, query],
+      queryFn: async () =>
+        (await api.v1SandboxProviderList(tenant, query)).data,
+    }),
+    get: (provider: string) => ({
+      queryKey: ['v1:sandbox-provider:get', provider],
+      queryFn: async () => (await api.v1SandboxProviderGet(provider)).data,
+    }),
+    events: (provider: string) => ({
+      queryKey: ['v1:sandbox-provider:events', provider],
+      queryFn: async () =>
+        (await api.v1SandboxProviderEventsList(provider, { limit: 200 })).data,
     }),
   },
   v1ServerlessEndpoints: {
@@ -355,12 +282,12 @@ export const queries = createQueryKeyStore({
         try {
           return (await api.v1EventList(tenant, query, { timeout, signal }))
             .data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -385,12 +312,12 @@ export const queries = createQueryKeyStore({
               { timeout, signal },
             )
           ).data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -407,12 +334,12 @@ export const queries = createQueryKeyStore({
           return (
             await api.v1WorkflowRunCountGet(tenant, query, { timeout, signal })
           ).data.count;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -484,8 +411,8 @@ export const queries = createQueryKeyStore({
     list: (
       tenant: string,
       query: ListWorkflowRunsQuery,
-      taskRunId?: string | undefined,
-      workflowRunId?: string | undefined,
+      taskRunId?: string,
+      workflowRunId?: string,
     ) => ({
       queryKey: [
         'v1:workflow-run:list',
@@ -586,6 +513,11 @@ export const queries = createQueryKeyStore({
       queryFn: async ({ signal }) =>
         (await api.v1ConcurrencyStrategyList(tenant, { signal })).data,
     }),
+    totals: (tenant: string) => ({
+      queryKey: ['v1:concurrency:totals', tenant],
+      queryFn: async ({ signal }) =>
+        (await api.v1ConcurrencyTotalsGet(tenant, { signal })).data,
+    }),
     keys: (
       tenant: string,
       scope: V1ConcurrencyScope,
@@ -610,61 +542,6 @@ export const queries = createQueryKeyStore({
     get: (worker: string) => ({
       queryKey: ['worker:get', worker],
       queryFn: async () => (await api.workerGet(worker)).data,
-    }),
-  },
-  github: {
-    listInstallations: (tenant: string) => ({
-      queryKey: ['github-app:list:installations'],
-      queryFn: async () =>
-        (
-          await cloudApi.githubAppListInstallations({
-            tenant,
-          })
-        ).data,
-    }),
-    listRepos: (tenant: string, installation?: string) => ({
-      queryKey: ['github-app:list:repos', tenant, installation],
-      queryFn: async () => {
-        invariant(installation, 'Installation must be set');
-        const res = (
-          await cloudApi.githubAppListRepos(installation, {
-            tenant,
-          })
-        ).data;
-        return res;
-      },
-      enabled: !!installation,
-    }),
-    listBranches: (
-      tenant: string,
-      installation?: string,
-      repoOwner?: string,
-      repoName?: string,
-    ) => ({
-      queryKey: [
-        'github-app:list:branches',
-        tenant,
-        installation,
-        repoOwner,
-        repoName,
-      ],
-      queryFn: async () => {
-        invariant(installation, 'Installation must be set');
-        invariant(repoOwner, 'Repo owner must be set');
-        invariant(repoName, 'Repo name must be set');
-        const res = (
-          await cloudApi.githubAppListBranches(
-            installation,
-            repoOwner,
-            repoName,
-            {
-              tenant,
-            },
-          )
-        ).data;
-        return res;
-      },
-      enabled: !!installation && !!repoOwner && !!repoName,
     }),
   },
   webhookWorkers: {

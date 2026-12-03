@@ -1,6 +1,6 @@
 import { AnsiLine } from './ansi-line';
 import { formatLogMetadata, hasLogMetadata } from './log-metadata';
-import {
+import type {
   LogLine,
   V1LogLineLevelIncludingEvictionNotice,
 } from './log-search/use-logs';

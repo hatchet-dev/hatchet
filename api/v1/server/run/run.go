@@ -41,6 +41,7 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/logs"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/observability"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/proxy"
+	sandboxv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/sandbox"
 	serverlessv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/serverless"
 	streamsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/streams"
 	"github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/tasks"
@@ -88,6 +89,7 @@ type apiService struct {
 	*eventsv1.V1EventsService
 	*filtersv1.V1FiltersService
 	*serverlessv1.V1ServerlessService
+	*sandboxv1.V1SandboxService
 	*concurrencyv1.V1ConcurrencyService
 	*webhooksv1.V1WebhooksService
 	*celv1.V1CELService
@@ -120,6 +122,7 @@ func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *ap
 		V1EventsService:        eventsv1.NewV1EventsService(config),
 		V1FiltersService:       filtersv1.NewV1FiltersService(config),
 		V1ServerlessService:    serverlessv1.NewV1ServerlessService(config),
+		V1SandboxService:       sandboxv1.NewV1SandboxService(config),
 		V1ConcurrencyService:   concurrencyv1.NewV1ConcurrencyService(config),
 		V1WebhooksService:      webhooksv1.NewV1WebhooksService(config),
 		V1CELService:           celv1.NewV1CELService(config),
@@ -271,9 +274,10 @@ func retryableLimitErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandle
 		var limitErr *fairpool.LimitError
 
 		if errors.As(err, &limitErr) {
-			writeThrottled(fairpool.RetryAfter, c)
+			writeThrottled(limitErr.ClientMessage(), fairpool.RetryAfter, c)
 		} else if retryAfter, ok := proxy.ThrottleRetryAfter(err); ok {
-			writeThrottled(retryAfter, c)
+			// the engine's status does not say which bucket was full
+			writeThrottled(fairpool.ThrottledMessage, retryAfter, c)
 		} else {
 			next(err, c)
 		}
@@ -282,7 +286,7 @@ func retryableLimitErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandle
 
 // writeThrottled writes the 429 response. The cause stays with the caller: the access logger
 // records the error returned by the handler chain, not what is written here.
-func writeThrottled(retryAfter time.Duration, c echo.Context) {
+func writeThrottled(message string, retryAfter time.Duration, c echo.Context) {
 	if c.Response().Committed {
 		return
 	}
@@ -294,7 +298,7 @@ func writeThrottled(retryAfter time.Duration, c echo.Context) {
 	if c.Request().Method == http.MethodHead {
 		err = c.NoContent(http.StatusTooManyRequests)
 	} else {
-		err = c.JSON(http.StatusTooManyRequests, apierrors.NewAPIErrors("too many concurrent database operations, retry shortly"))
+		err = c.JSON(http.StatusTooManyRequests, apierrors.NewAPIErrors(message))
 	}
 
 	if err != nil {
@@ -826,6 +830,22 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		}
 
 		return endpoint, endpoint.TenantID.String(), nil
+	})
+
+	populatorMW.RegisterGetter("v1-sandbox-provider", func(config *server.ServerConfig, parentId, id string) (result interface{}, uniqueParentId string, err error) {
+		idUuid, err := uuid.Parse(id)
+
+		if err != nil {
+			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid sandbox provider id")
+		}
+
+		provider, err := t.config.V1.Sandbox().GetProviderById(context.Background(), idUuid)
+
+		if err != nil {
+			return nil, "", err
+		}
+
+		return provider, provider.TenantID.String(), nil
 	})
 
 	authnMW := authn.NewAuthN(t.config)

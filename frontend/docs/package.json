@@ -2,7 +2,7 @@
   "name": "hatchet-docs",
   "version": "0.0.1",
   "description": "Hatchet documentation",
-  "packageManager": "pnpm@10.16.1",
+  "packageManager": "pnpm@10.34.9",
   "scripts": {
     "taskfile-dev": "pnpm run generate-examples && pnpm run generate-llms && pnpm run test-search -- --warn && next dev",
     "dev": "pnpm run generate-llms && pnpm run test-search -- --warn && next dev",
@@ -46,7 +46,7 @@
     "recharts": "^2.15.4",
     "shiki": "^1.29.2",
     "tailwind-merge": "^3.5.0",
-    "tailwindcss": "^4.1.16",
+    "tailwindcss": "^4.3.5",
     "tailwindcss-animate": "^1.0.7",
     "unist-util-visit": "^5.1.0",
     "zod": "^4.6.6",

@@ -21,13 +21,13 @@ import {
 } from '@/components/v1/ui/tabs';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, {
+import type {
   CronWorkflows,
-  queries,
   ScheduledWorkflows,
   V1WorkflowRunDetails,
   Workflow,
 } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { formatCron } from '@/lib/cron';
 import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
@@ -149,9 +149,9 @@ export function TriggerWorkflowForm({
       return {
         pretty: formatCron(cronExpression),
       };
-    } catch (e) {
-      console.error(e);
-      return { error: e as string };
+    } catch (error) {
+      console.error(error);
+      return { error: error as string };
     }
   }, [cronExpression]);
 
@@ -175,7 +175,7 @@ export function TriggerWorkflowForm({
       });
       return response.data;
     },
-    refetchInterval: 15000,
+    refetchInterval: 15_000,
   });
 
   const jsonSchema = selectedWorkflow?.inputJsonSchema;
@@ -355,7 +355,7 @@ export function TriggerWorkflowForm({
         input: inputObj,
         addlMeta: addlMetaObj,
         cron: cronExpression,
-        cronName: cronName,
+        cronName,
       });
     }
   };

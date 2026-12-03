@@ -156,6 +156,8 @@ CREATE TABLE "APIToken" (
     "nextAlertAt" TIMESTAMP(3),
     "internal" BOOLEAN NOT NULL DEFAULT false,
     "readOnly" BOOLEAN NOT NULL DEFAULT false,
+    "capabilities" TEXT[],
+    "revokedAt" TIMESTAMPTZ(3),
 
     CONSTRAINT "APIToken_pkey" PRIMARY KEY ("id")
 );
@@ -189,6 +191,7 @@ CREATE TABLE "Dispatcher" (
     "deletedAt" TIMESTAMP(3),
     "lastHeartbeatAt" TIMESTAMP(3),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "heartbeatingSince" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "Dispatcher_pkey" PRIMARY KEY ("id")
 );
@@ -925,7 +928,7 @@ CREATE TABLE "Workflow" (
     "tenantId" UUID NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
-    "isPaused" BOOLEAN DEFAULT false,
+    "isPaused" BOOLEAN NOT NULL DEFAULT false,
     "pausedWorkflowCronRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowScheduledRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowQueueTTL" INTERVAL,

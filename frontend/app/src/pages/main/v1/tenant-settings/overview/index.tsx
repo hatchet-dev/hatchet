@@ -11,17 +11,18 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
-import api, { UpdateTenantRequest } from '@/lib/api';
+import type { UpdateTenantRequest } from '@/lib/api';
+import api from '@/lib/api';
 import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
-import { MembershipsContextType } from '@/lib/outlet';
+import type { MembershipsContextType } from '@/lib/outlet';
 import { useOutletContext } from '@/lib/router-helpers';
 import {
   defaultOnboardingState,
   onboardingStorageKey,
 } from '@/pages/main/v1/overview/components/onboarding-state';
-import { type OrganizationTenantWithRegion } from '@/pages/main/v1/tenant-settings/organization';
+import type { OrganizationTenantWithRegion } from '@/pages/main/v1/tenant-settings/organization';
 import { TagBadge } from '@/pages/main/v1/tenant-settings/organization/components/tag-badge';
 import { DeleteTenantModal } from '@/pages/organizations/$organization/components/delete-tenant-modal';
 import { EditTenantTagsModal } from '@/pages/organizations/$organization/components/edit-tenant-tags-modal';
@@ -153,13 +154,13 @@ const TenantTags: React.FC = () => {
     isControlPlaneEnabled && isOrganizationOwner && !!organizationId;
 
   const organizationQuery = useQuery({
-    ...orgApi.organizationGetQuery(organizationId!),
+    ...orgApi.organizationGetQuery(organizationId),
     enabled: canEditTags,
   });
   // Widen the tag picker with tags defined on user groups but not yet applied
   // to any tenant — matches the org-side editor's suggestions.
   const userGroupsQuery = useQuery({
-    ...orgApi.userGroupsListQuery(organizationId!),
+    ...orgApi.userGroupsListQuery(organizationId),
     enabled: canEditTags,
   });
 
@@ -209,7 +210,7 @@ const TenantTags: React.FC = () => {
         <EditTenantTagsModal
           open={isEditing}
           onOpenChange={(open) => !open && setIsEditing(false)}
-          organizationId={organizationId!}
+          organizationId={organizationId}
           tenantId={tenantId}
           tenantName={tenant?.name || tenantId}
           initialTags={tags}

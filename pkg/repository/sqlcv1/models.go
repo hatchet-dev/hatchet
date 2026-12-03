@@ -2505,16 +2505,18 @@ func AllWorkflowRunStatusValues() []WorkflowRunStatus {
 }
 
 type APIToken struct {
-	ID          uuid.UUID        `json:"id"`
-	CreatedAt   pgtype.Timestamp `json:"createdAt"`
-	UpdatedAt   pgtype.Timestamp `json:"updatedAt"`
-	ExpiresAt   pgtype.Timestamp `json:"expiresAt"`
-	Revoked     bool             `json:"revoked"`
-	Name        pgtype.Text      `json:"name"`
-	TenantId    *uuid.UUID       `json:"tenantId"`
-	NextAlertAt pgtype.Timestamp `json:"nextAlertAt"`
-	Internal    bool             `json:"internal"`
-	ReadOnly    bool             `json:"readOnly"`
+	ID           uuid.UUID          `json:"id"`
+	CreatedAt    pgtype.Timestamp   `json:"createdAt"`
+	UpdatedAt    pgtype.Timestamp   `json:"updatedAt"`
+	ExpiresAt    pgtype.Timestamp   `json:"expiresAt"`
+	Revoked      bool               `json:"revoked"`
+	Name         pgtype.Text        `json:"name"`
+	TenantId     *uuid.UUID         `json:"tenantId"`
+	NextAlertAt  pgtype.Timestamp   `json:"nextAlertAt"`
+	Internal     bool               `json:"internal"`
+	ReadOnly     bool               `json:"readOnly"`
+	Capabilities []string           `json:"capabilities"`
+	RevokedAt    pgtype.Timestamptz `json:"revokedAt"`
 }
 
 type Action struct {
@@ -2538,12 +2540,13 @@ type ControllerPartition struct {
 }
 
 type Dispatcher struct {
-	ID              uuid.UUID        `json:"id"`
-	CreatedAt       pgtype.Timestamp `json:"createdAt"`
-	UpdatedAt       pgtype.Timestamp `json:"updatedAt"`
-	DeletedAt       pgtype.Timestamp `json:"deletedAt"`
-	LastHeartbeatAt pgtype.Timestamp `json:"lastHeartbeatAt"`
-	IsActive        bool             `json:"isActive"`
+	ID                uuid.UUID          `json:"id"`
+	CreatedAt         pgtype.Timestamp   `json:"createdAt"`
+	UpdatedAt         pgtype.Timestamp   `json:"updatedAt"`
+	DeletedAt         pgtype.Timestamp   `json:"deletedAt"`
+	LastHeartbeatAt   pgtype.Timestamp   `json:"lastHeartbeatAt"`
+	IsActive          bool               `json:"isActive"`
+	HeartbeatingSince pgtype.Timestamptz `json:"heartbeatingSince"`
 }
 
 type Event struct {
@@ -2591,7 +2594,7 @@ type GetGroupKeyRun struct {
 type GooseDbVersion struct {
 	ID        pgtype.Int4      `json:"id"`
 	VersionID pgtype.Int8      `json:"version_id"`
-	IsApplied pgtype.Bool      `json:"is_applied"`
+	IsApplied *bool            `json:"is_applied"`
 	Tstamp    pgtype.Timestamp `json:"tstamp"`
 }
 
@@ -3756,14 +3759,6 @@ type V1PayloadsOlap struct {
 	UpdatedAt           pgtype.Timestamptz    `json:"updated_at"`
 }
 
-type V1PayloadsOlapCutoverJobOffset struct {
-	Key            pgtype.Date        `json:"key"`
-	IsCompleted    bool               `json:"is_completed"`
-	LeaseProcessID uuid.UUID          `json:"lease_process_id"`
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	LastExternalID uuid.UUID          `json:"last_external_id"`
-}
-
 type V1PayloadsOlapOffloadedBlockIndex struct {
 	PayloadInsertedAtDate pgtype.Date `json:"payload_inserted_at_date"`
 	BlockExternalIDRange  UUIDRange   `json:"block_external_id_range"`
@@ -3862,6 +3857,7 @@ type V1Sandbox struct {
 	CreatedAt        pgtype.Timestamptz    `json:"created_at"`
 	LastUsedAt       pgtype.Timestamptz    `json:"last_used_at"`
 	DeletedAt        pgtype.Timestamptz    `json:"deleted_at"`
+	Egress           []byte                `json:"egress"`
 }
 
 type V1SandboxEvent struct {
@@ -3905,7 +3901,7 @@ type V1SandboxProvider struct {
 	Labels            []byte                      `json:"labels"`
 	Enabled           bool                        `json:"enabled"`
 	ProviderPartition int32                       `json:"provider_partition"`
-	Healthy           pgtype.Bool                 `json:"healthy"`
+	Healthy           *bool                       `json:"healthy"`
 	StatusError       pgtype.Text                 `json:"status_error"`
 	StatusChangedAt   pgtype.Timestamptz          `json:"status_changed_at"`
 	CreatedAt         pgtype.Timestamptz          `json:"created_at"`
@@ -3950,7 +3946,7 @@ type V1ServerlessEndpoint struct {
 	Labels                []byte                         `json:"labels"`
 	Enabled               bool                           `json:"enabled"`
 	EndpointPartition     int32                          `json:"endpoint_partition"`
-	Healthy               pgtype.Bool                    `json:"healthy"`
+	Healthy               *bool                          `json:"healthy"`
 	StatusError           pgtype.Text                    `json:"status_error"`
 	StatusChangedAt       pgtype.Timestamptz             `json:"status_changed_at"`
 	RegisteredActions     []string                       `json:"registered_actions"`
@@ -4129,7 +4125,7 @@ type V1Task struct {
 	BatchKey                             pgtype.Text        `json:"batch_key"`
 	RetryBackoffFactor                   pgtype.Float8      `json:"retry_backoff_factor"`
 	RetryMaxBackoff                      pgtype.Int4        `json:"retry_max_backoff"`
-	IsDurable                            pgtype.Bool        `json:"is_durable"`
+	IsDurable                            bool               `json:"is_durable"`
 	DesiredWorkerLabel                   []byte             `json:"desired_worker_label"`
 	TriggeringEventExternalID            *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey                   pgtype.Text        `json:"triggering_event_key"`
@@ -4398,7 +4394,7 @@ type Workflow struct {
 	TenantId                                uuid.UUID                         `json:"tenantId"`
 	Name                                    string                            `json:"name"`
 	Description                             pgtype.Text                       `json:"description"`
-	IsPaused                                pgtype.Bool                       `json:"isPaused"`
+	IsPaused                                bool                              `json:"isPaused"`
 	PausedWorkflowCronRunQueueBehavior      *enums.WorkflowPauseQueueBehavior `json:"pausedWorkflowCronRunQueueBehavior"`
 	PausedWorkflowScheduledRunQueueBehavior *enums.WorkflowPauseQueueBehavior `json:"pausedWorkflowScheduledRunQueueBehavior"`
 	PausedWorkflowQueueTTL                  pgtype.Interval                   `json:"pausedWorkflowQueueTTL"`

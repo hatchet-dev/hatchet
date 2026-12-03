@@ -4,7 +4,7 @@ import {
   formatQuantity,
 } from './invoice-formatters';
 import { Badge } from '@/components/v1/ui/badge';
-import { OrganizationInvoicePreview } from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationInvoicePreview } from '@/lib/api/generated/control-plane/data-contracts';
 
 export function InvoiceLineItems({
   preview,

@@ -21,7 +21,8 @@ INSERT INTO "APIToken" (
     "name",
     "expiresAt",
     "internal",
-    "readOnly"
+    "readOnly",
+    "capabilities"
 ) VALUES (
     coalesce($1::uuid, gen_random_uuid()),
     CURRENT_TIMESTAMP,
@@ -30,17 +31,19 @@ INSERT INTO "APIToken" (
     $3::text,
     $4::timestamp,
     COALESCE($5::boolean, FALSE),
-    $6::boolean
-) RETURNING id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly"
+    $6::boolean,
+    $7::text[]
+) RETURNING id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt"
 `
 
 type CreateAPITokenParams struct {
-	ID        uuid.UUID        `json:"id"`
-	TenantId  *uuid.UUID       `json:"tenantId"`
-	Name      pgtype.Text      `json:"name"`
-	Expiresat pgtype.Timestamp `json:"expiresat"`
-	Internal  pgtype.Bool      `json:"internal"`
-	Readonly  bool             `json:"readonly"`
+	ID           uuid.UUID        `json:"id"`
+	TenantId     *uuid.UUID       `json:"tenantId"`
+	Name         pgtype.Text      `json:"name"`
+	Expiresat    pgtype.Timestamp `json:"expiresat"`
+	Internal     *bool            `json:"internal"`
+	Readonly     bool             `json:"readonly"`
+	Capabilities []string         `json:"capabilities"`
 }
 
 func (q *Queries) CreateAPIToken(ctx context.Context, db DBTX, arg CreateAPITokenParams) (*APIToken, error) {
@@ -51,6 +54,7 @@ func (q *Queries) CreateAPIToken(ctx context.Context, db DBTX, arg CreateAPIToke
 		arg.Expiresat,
 		arg.Internal,
 		arg.Readonly,
+		arg.Capabilities,
 	)
 	var i APIToken
 	err := row.Scan(
@@ -64,6 +68,8 @@ func (q *Queries) CreateAPIToken(ctx context.Context, db DBTX, arg CreateAPIToke
 		&i.NextAlertAt,
 		&i.Internal,
 		&i.ReadOnly,
+		&i.Capabilities,
+		&i.RevokedAt,
 	)
 	return &i, err
 }
@@ -88,7 +94,7 @@ func (q *Queries) DeleteAPIToken(ctx context.Context, db DBTX, arg DeleteAPIToke
 
 const getAPITokenById = `-- name: GetAPITokenById :one
 SELECT
-    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly"
+    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt"
 FROM
     "APIToken"
 WHERE
@@ -109,13 +115,15 @@ func (q *Queries) GetAPITokenById(ctx context.Context, db DBTX, id uuid.UUID) (*
 		&i.NextAlertAt,
 		&i.Internal,
 		&i.ReadOnly,
+		&i.Capabilities,
+		&i.RevokedAt,
 	)
 	return &i, err
 }
 
 const listAPITokensByTenant = `-- name: ListAPITokensByTenant :many
 SELECT
-    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly"
+    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt"
 FROM
     "APIToken"
 WHERE
@@ -144,6 +152,8 @@ func (q *Queries) ListAPITokensByTenant(ctx context.Context, db DBTX, tenantid u
 			&i.NextAlertAt,
 			&i.Internal,
 			&i.ReadOnly,
+			&i.Capabilities,
+			&i.RevokedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -160,7 +170,8 @@ UPDATE
     "APIToken"
 SET
     "expiresAt" = CURRENT_TIMESTAMP - INTERVAL '1 second',
-    "revoked" = TRUE
+    "revoked" = TRUE,
+    "revokedAt" = CURRENT_TIMESTAMP
 WHERE
     "id" = $1::uuid
 `

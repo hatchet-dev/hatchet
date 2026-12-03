@@ -9,7 +9,7 @@ import { queries, V1TaskStatus, WorkerStatus } from '@/lib/api';
 import { useQuery } from '@tanstack/react-query';
 import { RiBarChart2Line } from 'react-icons/ri';
 
-const REFETCH_MS = 20000;
+const REFETCH_MS = 20_000;
 
 export function StatsPanel({
   tenantId,

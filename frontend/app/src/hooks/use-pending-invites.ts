@@ -1,8 +1,9 @@
 import useControlPlane from '@/hooks/use-control-plane';
-import api, { TenantInvite } from '@/lib/api';
+import type { TenantInvite } from '@/lib/api';
+import api from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import { OrganizationInvite } from '@/lib/api/generated/cloud/data-contracts';
-import { OrganizationInviteTenant } from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationInvite } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationInviteTenant } from '@/lib/api/generated/control-plane/data-contracts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 

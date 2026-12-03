@@ -12,7 +12,7 @@ export function formatDuration(
 
   if (precise) {
     if (unit === 'ns' && ms < 1) {
-      const us = value / 1_000;
+      const us = value / 1000;
       return us < 1 ? '<1µs' : `${Math.round(us)}µs`;
     }
     if (ms < 1) {

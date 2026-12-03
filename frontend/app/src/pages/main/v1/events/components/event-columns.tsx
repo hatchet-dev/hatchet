@@ -3,8 +3,8 @@ import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
-import { V1Event } from '@/lib/api';
-import { ColumnDef } from '@tanstack/react-table';
+import type { V1Event } from '@/lib/api';
+import type { ColumnDef } from '@tanstack/react-table';
 
 export const EventColumn = {
   id: 'Event ID',

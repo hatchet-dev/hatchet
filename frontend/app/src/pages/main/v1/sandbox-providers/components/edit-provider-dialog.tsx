@@ -1,17 +1,13 @@
+import type { ProviderUpdateFormData } from '../hooks/use-sandbox-providers';
 import {
   buildUpdateRequest,
-  ProviderUpdateFormData,
   providerUpdateFormSchema,
   updateFormValues,
   useSandboxProviderMutations,
 } from '../hooks/use-sandbox-providers';
 import { KINDS } from '../lib/kinds';
-import {
-  ApiKeyField,
-  FieldErrorText,
-  ProviderFields,
-  SharedFormFields,
-} from './form-fields';
+import type { SharedFormFields } from './form-fields';
+import { ApiKeyField, FieldErrorText, ProviderFields } from './form-fields';
 import { Alert, AlertDescription } from '@/components/v1/ui/alert';
 import { Button } from '@/components/v1/ui/button';
 import {
@@ -24,19 +20,20 @@ import {
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
-import { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useEffect, useState } from 'react';
-import { useForm, UseFormRegister } from 'react-hook-form';
+import type { UseFormRegister } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 
 export const EditProviderDialog = ({
   provider,
   open,
   onOpenChange,
 }: {
-  provider: SandboxProvider;
+  provider: V1SandboxProvider;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) => {
@@ -52,7 +49,7 @@ export const EditProviderDialog = ({
     reset,
     formState: { errors },
   } = useForm<ProviderUpdateFormData>({
-    resolver: zodResolver(providerUpdateFormSchema),
+    resolver: zodResolver(providerUpdateFormSchema(provider.kind)),
     defaultValues: updateFormValues(provider),
   });
 

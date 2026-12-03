@@ -1,18 +1,15 @@
 import { billingUsageDismissKey } from './dismissed';
-import { Notification, NotificationColor } from './types';
+import type { Notification, NotificationColor } from './types';
 import {
   dailyLimitAlerts,
-  isDailyLimitFeature,
-  isPeriodUsageFeature,
+  shouldNotifyUsageFeature,
 } from '@/components/v1/cloud/billing/usage-features';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
-import { OrganizationUsageFeature } from '@/lib/api/generated/control-plane/data-contracts';
-import {
-  getUsageLimitStatus,
-  ResourceLimitStatus,
-} from '@/lib/resource-limit-status';
+import type { OrganizationUsageFeature } from '@/lib/api/generated/control-plane/data-contracts';
+import type { ResourceLimitStatus } from '@/lib/resource-limit-status';
+import { getUsageLimitStatus } from '@/lib/resource-limit-status';
 import { useAppContext } from '@/providers/app-context';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
@@ -38,14 +35,7 @@ const featureToNotification = (
   organizationName: string,
   timestamp: string,
 ): Notification | null => {
-  // Period included amounts for task runs / events are billing thresholds,
-  // not hard caps. Daily caps notify from the shard meter. Tenant count stays
-  // on the billing page and does not raise the header alert.
-  if (
-    isPeriodUsageFeature(feature.featureId) ||
-    isDailyLimitFeature(feature.featureId) ||
-    feature.featureId === 'tenants'
-  ) {
+  if (!shouldNotifyUsageFeature(feature.featureId)) {
     return null;
   }
 

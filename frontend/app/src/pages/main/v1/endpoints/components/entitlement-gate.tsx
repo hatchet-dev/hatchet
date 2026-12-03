@@ -3,7 +3,7 @@ import { Button } from '@/components/v1/ui/button';
 import { Loading } from '@/components/v1/ui/loading';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantEntitlements } from '@/hooks/use-tenant-entitlements';
-import { ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 /**
  * Renders the Endpoints pages only for a tenant with the serverless operator entitlement. The
