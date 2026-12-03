@@ -1,12 +1,10 @@
 package server
 
 import (
-	"context"
 	"crypto/tls"
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
@@ -30,7 +28,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/integrations/email"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
-	"github.com/hatchet-dev/hatchet/pkg/operator"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/scheduling"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
@@ -368,6 +365,10 @@ type ConfigFileRuntime struct {
 
 	// ServerlessOperator holds the knobs of the in-engine serverless operator (SERVER_SERVERLESS_OPERATOR_*).
 	ServerlessOperator ServerlessOperatorConfigFile `mapstructure:"serverlessOperator" json:"serverlessOperator,omitempty"`
+
+	SandboxOperatorEnabled bool `mapstructure:"sandboxOperatorEnabled" json:"sandboxOperatorEnabled,omitempty" default:"false"`
+
+	SandboxOperator SandboxOperatorConfigFile `mapstructure:"sandboxOperator" json:"sandboxOperator,omitempty"`
 
 	// SchedulerConcurrencyRateLimit is the rate limit for scheduler concurrency strategy execution (per second)
 	SchedulerConcurrencyRateLimit int `mapstructure:"schedulerConcurrencyRateLimit" json:"schedulerConcurrencyRateLimit,omitempty" default:"20"`
@@ -794,6 +795,24 @@ type ServerlessOperatorConfigFile struct {
 	HTTPIdleConnTimeout     time.Duration `mapstructure:"httpIdleConnTimeout" json:"httpIdleConnTimeout,omitempty" default:"90s"`
 }
 
+type SandboxOperatorConfigFile struct {
+	OperatorName string `mapstructure:"operatorName" json:"operatorName,omitempty" default:"sandbox"`
+	DefaultSlots int32  `mapstructure:"defaultSlots" json:"defaultSlots,omitempty" default:"1000"`
+
+	LeaseTTL             time.Duration `mapstructure:"leaseTtl" json:"leaseTtl,omitempty" default:"15s"`
+	HeartbeatInterval    time.Duration `mapstructure:"heartbeatInterval" json:"heartbeatInterval,omitempty" default:"5s"`
+	RebalanceInterval    time.Duration `mapstructure:"rebalanceInterval" json:"rebalanceInterval,omitempty" default:"5s"`
+	ShedHysteresis       float64       `mapstructure:"shedHysteresis" json:"shedHysteresis,omitempty" default:"0.2"`
+	LeaseMaxClaimPerTick int32         `mapstructure:"leaseMaxClaimPerTick" json:"leaseMaxClaimPerTick,omitempty" default:"1024"`
+	DrainTimeout         time.Duration `mapstructure:"drainTimeout" json:"drainTimeout,omitempty" default:"60s"`
+
+	ProviderRefreshInterval time.Duration `mapstructure:"providerRefreshInterval" json:"providerRefreshInterval,omitempty" default:"30s"`
+	MaxFileBytes            int64         `mapstructure:"maxFileBytes" json:"maxFileBytes,omitempty" default:"2097152"`
+
+	AllowEmptyInfraCIDRs bool `mapstructure:"allowEmptyInfraCidrs" json:"allowEmptyInfraCidrs,omitempty" default:"false"`
+	InsecureDestinations bool `mapstructure:"insecureDestinations" json:"insecureDestinations,omitempty" default:"false"`
+}
+
 type ConfigFileMonitoring struct {
 	// Enabled controls whether the monitoring service is enabled for this Hatchet instance.
 	Enabled bool `mapstructure:"enabled" json:"enabled,omitempty" default:"true"`
@@ -956,8 +975,6 @@ type ServerConfig struct {
 
 	GRPCInterceptors []connect.UnaryInterceptorFunc
 
-	InprocOperators []InprocOperator
-
 	Version string
 
 	CronOperations CronOperationsConfigFile
@@ -1000,15 +1017,6 @@ func (c *ServerConfig) HasService(name string) bool {
 
 func (c *ServerConfig) AddGRPCUnaryInterceptor(interceptor connect.UnaryInterceptorFunc) {
 	c.GRPCInterceptors = append(c.GRPCInterceptors, interceptor)
-}
-
-type InprocOperator struct {
-	Name string
-	Run  func(ctx context.Context, processId uuid.UUID, host operator.Host) error
-}
-
-func (c *ServerConfig) AddInprocOperator(op InprocOperator) {
-	c.InprocOperators = append(c.InprocOperators, op)
 }
 
 func BindAllEnv(v *viper.Viper) {
@@ -1062,6 +1070,19 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")
+	_ = v.BindEnv("runtime.sandboxOperatorEnabled", "SERVER_SANDBOX_OPERATOR_ENABLED")
+	_ = v.BindEnv("runtime.sandboxOperator.operatorName", "SERVER_SANDBOX_OPERATOR_OPERATOR_NAME")
+	_ = v.BindEnv("runtime.sandboxOperator.defaultSlots", "SERVER_SANDBOX_OPERATOR_DEFAULT_SLOTS")
+	_ = v.BindEnv("runtime.sandboxOperator.leaseTtl", "SERVER_SANDBOX_OPERATOR_LEASE_TTL")
+	_ = v.BindEnv("runtime.sandboxOperator.heartbeatInterval", "SERVER_SANDBOX_OPERATOR_HEARTBEAT_INTERVAL")
+	_ = v.BindEnv("runtime.sandboxOperator.rebalanceInterval", "SERVER_SANDBOX_OPERATOR_REBALANCE_INTERVAL")
+	_ = v.BindEnv("runtime.sandboxOperator.shedHysteresis", "SERVER_SANDBOX_OPERATOR_SHED_HYSTERESIS")
+	_ = v.BindEnv("runtime.sandboxOperator.leaseMaxClaimPerTick", "SERVER_SANDBOX_OPERATOR_LEASE_MAX_CLAIM_PER_TICK")
+	_ = v.BindEnv("runtime.sandboxOperator.drainTimeout", "SERVER_SANDBOX_OPERATOR_DRAIN_TIMEOUT")
+	_ = v.BindEnv("runtime.sandboxOperator.providerRefreshInterval", "SERVER_SANDBOX_OPERATOR_PROVIDER_REFRESH_INTERVAL")
+	_ = v.BindEnv("runtime.sandboxOperator.maxFileBytes", "SERVER_SANDBOX_OPERATOR_MAX_FILE_BYTES")
+	_ = v.BindEnv("runtime.sandboxOperator.allowEmptyInfraCidrs", "SERVER_SANDBOX_OPERATOR_ALLOW_EMPTY_INFRA_CIDRS")
+	_ = v.BindEnv("runtime.sandboxOperator.insecureDestinations", "SERVER_SANDBOX_OPERATOR_INSECURE_DESTINATIONS")
 	_ = v.BindEnv("runtime.serverlessOperatorEnabled", "SERVER_SERVERLESS_OPERATOR_ENABLED")
 	_ = v.BindEnv("runtime.serverlessOperator.operatorName", "SERVER_SERVERLESS_OPERATOR_OPERATOR_NAME")
 	_ = v.BindEnv("runtime.serverlessOperator.defaultSlots", "SERVER_SERVERLESS_OPERATOR_DEFAULT_SLOTS")

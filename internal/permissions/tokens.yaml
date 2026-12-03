@@ -29,7 +29,7 @@ capabilities:
     bundle: true
     label: "Read"
     description: "Everything a tenant viewer can read."
-    inherits: [runs:read, crons:read, schedules:read, workflows:read, events:read, filters:read, webhooks:read, serverless:read, workers:read, rate-limits:read, streams:read, metrics:read, tenant:read, infra:read]
+    inherits: [runs:read, crons:read, schedules:read, workflows:read, events:read, filters:read, webhooks:read, serverless:read, sandbox:read, workers:read, rate-limits:read, streams:read, metrics:read, tenant:read, infra:read]
 
   # everything a worker process does, including spawning children and registering its workflows
   worker:
@@ -283,6 +283,22 @@ capabilities:
       - V1ServerlessEndpointUpdate
       - V1ServerlessEndpointDelete
 
+  sandbox:read:
+    group: "Workers"
+    description: "View sandbox providers"
+    rest:
+      - V1SandboxProviderGet
+      - V1SandboxProviderList
+      - V1SandboxProviderEventsList
+
+  sandbox:write:
+    group: "Workers"
+    description: "Create and change sandbox providers"
+    rest:
+      - V1SandboxProviderCreate
+      - V1SandboxProviderUpdate
+      - V1SandboxProviderDelete
+
   workers:read:
     group: "Workers"
     description: "View workers"
@@ -361,13 +377,13 @@ capabilities:
   infra:read:
     extension: read
     group: "Infrastructure"
-    description: "View sandbox providers and autoscaling, with their logs and metrics"
+    description: "View autoscaling, with its logs and metrics"
 
   # empty in OSS, so never listed there
   infra:write:
     extension: write
     group: "Infrastructure"
-    description: "Change sandbox providers and autoscaling"
+    description: "Change autoscaling"
 
   tenant:read:
     group: "Tenant"

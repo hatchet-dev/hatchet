@@ -6,11 +6,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 
 type ProviderState = 'healthy' | 'unhealthy' | 'pending' | 'disabled';
 
-const providerState = (provider: SandboxProvider): ProviderState => {
+const providerState = (provider: V1SandboxProvider): ProviderState => {
   if (!provider.enabled) {
     return 'disabled';
   }
@@ -51,7 +51,7 @@ const STATES: Record<
 export const ProviderStatusBadge = ({
   provider,
 }: {
-  provider: SandboxProvider;
+  provider: V1SandboxProvider;
 }) => {
   const state = STATES[providerState(provider)];
 

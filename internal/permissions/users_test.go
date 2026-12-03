@@ -81,6 +81,9 @@ var memberOnlyOps = []string{
 	"V1ServerlessEndpointCreate",
 	"V1ServerlessEndpointUpdate",
 	"V1ServerlessEndpointDelete",
+	"V1SandboxProviderCreate",
+	"V1SandboxProviderUpdate",
+	"V1SandboxProviderDelete",
 }
 
 func operationIdsFromSpec() []string {
