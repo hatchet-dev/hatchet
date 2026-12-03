@@ -172,7 +172,9 @@ WITH inputs AS (
         UNNEST(@nodeIds::BIGINT[]) AS node_id,
         UNNEST(@branchIds::BIGINT[]) AS branch_id,
         UNNEST(@childTaskIsFailures::BOOLEAN[]) AS child_task_is_failure,
-        UNNEST(@childTaskErrorMessages::TEXT[]) AS child_task_error_message
+        UNNEST(@childTaskErrorMessages::TEXT[]) AS child_task_error_message,
+        -- a JSON array per entry, since Postgres arrays can't nest; empty when not known
+        UNNEST(@satisfiedKeys::TEXT[]) AS satisfied_keys
 ), satisfied_orders_to_apply AS (
     SELECT
         e.durable_task_id,
@@ -214,7 +216,12 @@ WITH inputs AS (
         satisfied_at = COALESCE(e.satisfied_at, NOW()),
         satisfied_order = COALESCE(e.satisfied_order, so.satisfied_order),
         child_task_is_failure = inputs.child_task_is_failure,
-        child_task_error_message = CASE WHEN inputs.child_task_is_failure THEN NULLIF(inputs.child_task_error_message, '') ELSE NULL END
+        child_task_error_message = CASE WHEN inputs.child_task_is_failure THEN NULLIF(inputs.child_task_error_message, '') ELSE NULL END,
+        satisfied_keys = CASE
+            WHEN e.kind = 'WAIT_FOR' AND inputs.satisfied_keys <> ''
+                THEN ARRAY(SELECT jsonb_array_elements_text(inputs.satisfied_keys::JSONB))
+            ELSE e.satisfied_keys
+        END
     FROM inputs
     LEFT JOIN satisfied_orders_to_apply so USING(durable_task_id, durable_task_inserted_at, branch_id, node_id)
     WHERE e.durable_task_id = inputs.durable_task_id

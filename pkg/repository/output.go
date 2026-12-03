@@ -3,6 +3,7 @@ package repository
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -217,6 +218,32 @@ func (e *TaskOutputEvent) FailureForDurableEntry() (bool, string) {
 	}
 
 	return false, ""
+}
+
+// The aggregated data only holds satisfied conditions, so its keys are the ones that resolved the
+// match. They come back JSON-encoded to fit one TEXT[] element per entry.
+func SatisfiedKeysFromMatchData(data []byte) (string, error) {
+	var outer map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(data, &outer); err != nil {
+		return "", fmt.Errorf("failed to unmarshal match data: %w", err)
+	}
+
+	keys := make([]string, 0)
+	for _, keyMap := range outer {
+		for key := range keyMap {
+			keys = append(keys, key)
+		}
+	}
+
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+
+	b, err := json.Marshal(keys)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal satisfied keys: %w", err)
+	}
+
+	return string(b), nil
 }
 
 func ExtractFailureFromMatchData(data []byte) (bool, *string, error) {

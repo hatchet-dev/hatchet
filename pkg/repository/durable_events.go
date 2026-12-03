@@ -445,6 +445,8 @@ type DurableWaitCondition struct {
 	SleepDurationMs *int64                   `json:"sleepDurationMs,omitempty"`
 	EventKey        *string                  `json:"eventKey,omitempty"`
 	WorkflowName    *string                  `json:"workflowName,omitempty"`
+	// Matches the entry's satisfied_keys, so a reader can tell which condition resolved the wait.
+	ReadableDataKey string `json:"readableDataKey,omitempty"`
 }
 
 type DurableWaitOrGroup struct {
@@ -550,9 +552,9 @@ func waitDataFromWaitForConditions(conditions []CreateExternalSignalConditionOpt
 		var cond DurableWaitCondition
 		switch c.Kind {
 		case CreateExternalSignalConditionKindSLEEP:
-			cond = DurableWaitCondition{Kind: DurableWaitConditionKindSleep, SleepDurationMs: parseDurationMs(c.SleepFor)}
+			cond = DurableWaitCondition{Kind: DurableWaitConditionKindSleep, SleepDurationMs: parseDurationMs(c.SleepFor), ReadableDataKey: c.ReadableDataKey}
 		case CreateExternalSignalConditionKindUSEREVENT:
-			cond = DurableWaitCondition{Kind: DurableWaitConditionKindUserEvent, EventKey: c.UserEventKey}
+			cond = DurableWaitCondition{Kind: DurableWaitConditionKindUserEvent, EventKey: c.UserEventKey, ReadableDataKey: c.ReadableDataKey}
 		default:
 			continue
 		}
@@ -3270,6 +3272,7 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 		Branchids:                make([]int64, 0, len(unsatisfiedEntries)),
 		Childtaskisfailures:      make([]bool, 0, len(unsatisfiedEntries)),
 		Childtaskerrormessages:   make([]string, 0, len(unsatisfiedEntries)),
+		Satisfiedkeys:            make([]string, 0, len(unsatisfiedEntries)),
 		Mindurabletaskinsertedat: lookupParams.Mindurabletaskinsertedat,
 		Maxdurabletaskinsertedat: lookupParams.Maxdurabletaskinsertedat,
 	}
@@ -3284,6 +3287,7 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 		updateParams.Branchids = append(updateParams.Branchids, entry.BranchID)
 		updateParams.Childtaskisfailures = append(updateParams.Childtaskisfailures, isFailure)
 		updateParams.Childtaskerrormessages = append(updateParams.Childtaskerrormessages, errorMessage)
+		updateParams.Satisfiedkeys = append(updateParams.Satisfiedkeys, "")
 	}
 
 	satisfiedRows, err := r.queries.UpdateDurableEventLogEntriesSatisfied(ctx, tx, updateParams)
