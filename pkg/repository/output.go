@@ -221,8 +221,8 @@ func (e *TaskOutputEvent) FailureForDurableEntry() (bool, string) {
 }
 
 // The aggregated data only holds satisfied conditions, so its keys are the ones that resolved the
-// match. They come back JSON-encoded to fit one TEXT[] element per entry.
-func SatisfiedKeysFromMatchData(data []byte) (string, error) {
+// match.
+func satisfiedKeysFromMatchData(data []byte) (string, error) {
 	var outer map[string]map[string]json.RawMessage
 	if err := json.Unmarshal(data, &outer); err != nil {
 		return "", fmt.Errorf("failed to unmarshal match data: %w", err)

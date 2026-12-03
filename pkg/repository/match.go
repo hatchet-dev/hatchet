@@ -832,10 +832,11 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 				return nil, fmt.Errorf("failed to extract failure information from match data for durable task with external id %s, durable task id %d and durable task inserted at %s: %w", *durableTaskExternalId, durableTaskId.Int64, durableTaskInsertedAt.Time, extractErr)
 			}
 
-			keys, keysErr := SatisfiedKeysFromMatchData(match.McAggregatedData)
+			keys, keysErr := satisfiedKeysFromMatchData(match.McAggregatedData)
 
 			if keysErr != nil {
-				return nil, fmt.Errorf("failed to extract satisfied keys from match data for durable task with external id %s: %w", *durableTaskExternalId, keysErr)
+				m.l.Error().Err(keysErr).Msgf("failed to extract satisfied keys from match data for durable task with external id %s", *durableTaskExternalId)
+				keys = ""
 			}
 
 			cb := SatisfiedEntry{

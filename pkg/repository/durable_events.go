@@ -445,7 +445,7 @@ type DurableWaitCondition struct {
 	SleepDurationMs *int64                   `json:"sleepDurationMs,omitempty"`
 	EventKey        *string                  `json:"eventKey,omitempty"`
 	WorkflowName    *string                  `json:"workflowName,omitempty"`
-	// Matches the entry's satisfied_keys, so a reader can tell which condition resolved the wait.
+	// Joins against satisfied_keys.
 	ReadableDataKey string `json:"readableDataKey,omitempty"`
 }
 
