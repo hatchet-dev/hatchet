@@ -806,6 +806,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 	durableTaskBranchIds := make([]int64, 0)
 	isFailures := make([]bool, 0)
 	errorMessages := make([]string, 0)
+	satisfiedKeys := make([]string, 0)
 	payloadsToStore := make([]StorePayloadOpts, 0)
 	idInsertedAtNodeIdToSatisfiedEntry := make(map[DurableTaskNodeIdKey]SatisfiedEntry)
 
@@ -829,6 +830,12 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 
 			if extractErr != nil {
 				return nil, fmt.Errorf("failed to extract failure information from match data for durable task with external id %s, durable task id %d and durable task inserted at %s: %w", *durableTaskExternalId, durableTaskId.Int64, durableTaskInsertedAt.Time, extractErr)
+			}
+
+			keys, keysErr := SatisfiedKeysFromMatchData(match.McAggregatedData)
+
+			if keysErr != nil {
+				return nil, fmt.Errorf("failed to extract satisfied keys from match data for durable task with external id %s: %w", *durableTaskExternalId, keysErr)
 			}
 
 			cb := SatisfiedEntry{
@@ -856,6 +863,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 			}
 
 			errorMessages = append(errorMessages, errorMsgToInsert)
+			satisfiedKeys = append(satisfiedKeys, keys)
 		}
 	}
 
@@ -888,6 +896,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 		Durabletaskinsertedats:   durableTaskInsertedAts,
 		Childtaskisfailures:      isFailures,
 		Childtaskerrormessages:   errorMessages,
+		Satisfiedkeys:            satisfiedKeys,
 		Mindurabletaskinsertedat: durableTaskInsertedAtBounds.Min,
 		Maxdurabletaskinsertedat: durableTaskInsertedAtBounds.Max,
 	})
