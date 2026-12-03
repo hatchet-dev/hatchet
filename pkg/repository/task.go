@@ -311,8 +311,6 @@ type TaskRepository interface {
 	// This is non-cacheable because tasks can be added to a workflow run as it executes.
 	FlattenExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) ([]*sqlcv1.FlattenExternalIdsRow, error)
 
-	IsWorkflowRunFinalized(ctx context.Context, tenantId uuid.UUID, externalId uuid.UUID) (bool, error)
-
 	// ResolveTaskExternalIds is a heavily cached method to map task external ids to the tasks' primary keys.
 	// External ids which do not belong to a task (including those of DAGs) are left out of the result.
 	// A key in the result does not prove the task row still exists, because v1_lookup_table rows and
@@ -1346,26 +1344,6 @@ func (r *TaskRepositoryImpl) failTasksTx(ctx context.Context, tx sqlcv1.DBTX, te
 		},
 		RetriedTasks: retriedTasks,
 	}, nil
-}
-
-func (r *TaskRepositoryImpl) IsWorkflowRunFinalized(ctx context.Context, tenantId uuid.UUID, externalId uuid.UUID) (bool, error) {
-	db := r.pool.ForTenant(tenantId)
-
-	tasks, err := r.lookupExternalIds(ctx, db, tenantId, []uuid.UUID{externalId})
-	if err != nil {
-		return false, err
-	}
-
-	if len(tasks) == 0 {
-		return true, nil
-	}
-
-	finalized, _, err := r.verifyAllTasksFinalized(ctx, db, tenantId, tasks)
-	if err != nil {
-		return false, err
-	}
-
-	return len(finalized) > 0, nil
 }
 
 func (r *TaskRepositoryImpl) ListFinalizedWorkflowRuns(ctx context.Context, tenantId uuid.UUID, rootExternalIds []uuid.UUID) ([]*ListFinalizedWorkflowRunsResponse, error) {

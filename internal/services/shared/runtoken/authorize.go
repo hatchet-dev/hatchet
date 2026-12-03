@@ -21,13 +21,13 @@ func CheckOwningRun(ctx context.Context, repo v1.Repository, principal pkgauthz.
 		return nil
 	}
 
-	ended, err := repo.Tasks().IsWorkflowRunFinalized(ctx, *principal.TenantID, principal.Run.RunID)
+	finalized, err := repo.Tasks().ListFinalizedWorkflowRuns(ctx, *principal.TenantID, []uuid.UUID{principal.Run.RunID})
 
 	if err != nil {
 		return fmt.Errorf("could not check the run that owns the token: %w", err)
 	}
 
-	if !ended {
+	if len(finalized) == 0 {
 		return nil
 	}
 

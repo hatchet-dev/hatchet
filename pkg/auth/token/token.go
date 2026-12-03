@@ -75,7 +75,10 @@ func WithRunContext(rc authz.RunContext) GenerateOption {
 	}
 }
 
-var ErrInvalidCapabilities = errors.New("invalid capabilities")
+var (
+	ErrInvalidCapabilities = errors.New("invalid capabilities")
+	ErrInvalidRunContext   = errors.New("invalid run context")
+)
 
 func ValidateCapabilities(capabilities []string) error {
 	if len(capabilities) == 0 {
@@ -150,7 +153,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 	switch {
 	case o.runContext != nil:
 		if o.runContext.RunID == uuid.Nil || len(o.runContext.Workflows) == 0 {
-			return nil, fmt.Errorf("%w: a run token needs the owning run id and a workflow list", ErrInvalidCapabilities)
+			return nil, fmt.Errorf("%w: a run token needs the owning run id and a workflow list", ErrInvalidRunContext)
 		}
 
 		encoded, err := json.Marshal(o.runContext)
