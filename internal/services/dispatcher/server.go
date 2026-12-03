@@ -2769,27 +2769,34 @@ func (s *DispatcherImpl) listWorkflowRuns(ctx context.Context, tenantId uuid.UUI
 		workflowRunIdsToLookup = append(workflowRunIdsToLookup, workflowRunId)
 	}
 
-	foundWorkflowRuns := make(map[uuid.UUID]*listWorkflowRunsResult)
-
 	flattenedRows, err := s.repov1.Tasks().FlattenExternalIds(ctx, tenantId, workflowRunIdsToLookup)
 
 	if err != nil {
 		return nil, err
 	}
 
-	for _, row := range flattenedRows {
+	firstRowOfEachWorkflowRun := enumerables.UniqBy(flattenedRows, func(row *sqlcv1.FlattenExternalIdsRow) uuid.UUID {
+		return row.WorkflowRunID
+	})
+
+	additionalMetadataPayloads, err := s.repov1.Payloads().TaskAdditionalMetadata().Retrieve(ctx, nil, v1.TaskAdditionalMetadataPayloadRefs(tenantId, firstRowOfEachWorkflowRun)...)
+
+	if err != nil {
+		return nil, err
+	}
+
+	for _, row := range firstRowOfEachWorkflowRun {
 		workflowRunId := row.WorkflowRunID
-		if _, ok := foundWorkflowRuns[workflowRunId]; ok {
-			continue
-		}
 
 		result := &listWorkflowRunsResult{
 			WorkflowRunId: workflowRunId,
 		}
 
-		if len(row.AdditionalMetadata) > 0 {
+		additionalMetadata := v1.TaskAdditionalMetadataFromPayloadOrColumn(additionalMetadataPayloads, tenantId, row)
+
+		if len(additionalMetadata) > 0 {
 			var additionalMetaMap map[string]interface{}
-			err = json.Unmarshal(row.AdditionalMetadata, &additionalMetaMap)
+			err = json.Unmarshal(additionalMetadata, &additionalMetaMap)
 			if err != nil {
 				return nil, err
 			}

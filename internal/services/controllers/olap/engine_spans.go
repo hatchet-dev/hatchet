@@ -7,14 +7,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
 
+	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
 type engineSpanEvent struct {
@@ -393,6 +396,24 @@ func buildEventEmittedSpan(
 	wfRunID := sourceWorkflowRunExternalID
 	span.WorkflowRunID = &wfRunID
 	return span
+}
+
+// monitoringEventReadsTaskAdditionalMetadata lets handleCreateMonitoringEvent skip reading the task's additional
+// metadata payload row for most events. It must stay in step with the two readers: the orchestrator's DAG status
+// update, and the events synthesizeEngineSpans builds a span for.
+func monitoringEventReadsTaskAdditionalMetadata(msg *tasktypes.CreateMonitoringEventPayload, taskMeta *sqlcv1.ListTaskMetasRow) bool {
+	if taskMeta.IsDagOrchestrator {
+		return !msg.WillRetry
+	}
+
+	return slices.Contains([]enums.V1EventTypeOlap{
+		enums.V1EventTypeOlapSENTTOWORKER,
+		enums.V1EventTypeOlapFINISHED,
+		enums.V1EventTypeOlapFAILED,
+		enums.V1EventTypeOlapCANCELLED,
+		enums.V1EventTypeOlapTIMEDOUT,
+		enums.V1EventTypeOlapSCHEDULINGTIMEDOUT,
+	}, msg.EventType)
 }
 
 func (tc *OLAPControllerImpl) synthesizeEngineSpans(ctx context.Context, tenantId uuid.UUID, events []engineSpanEvent) {
