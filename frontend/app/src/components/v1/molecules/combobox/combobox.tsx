@@ -101,9 +101,9 @@ export function Combobox({
                 variant="secondary"
                 className="rounded-sm px-1 font-normal lg:hidden"
               >
-                {type == ToolbarType.Radio
+                {type === ToolbarType.Radio
                   ? // get the label of the value
-                    options?.find(({ value }) => value == values[0])?.label ||
+                    options?.find(({ value }) => value === values[0])?.label ||
                     values[0]
                   : values.length}
               </Badge>
@@ -122,7 +122,7 @@ export function Combobox({
                       variant="secondary"
                       className="flex items-center space-x-1 rounded-sm px-1 font-normal"
                     >
-                      {options?.find(({ value }) => value == option)?.label ||
+                      {options?.find(({ value }) => value === option)?.label ||
                         option}
                       <Button
                         variant="ghost"
@@ -219,7 +219,7 @@ export function Combobox({
               </CommandEmpty>
               <CommandGroup>
                 {options?.map((option) => {
-                  const isSelected = values.indexOf(option.value) != -1;
+                  const isSelected = values.indexOf(option.value) !== -1;
                   return (
                     <CommandItem
                       key={option.value}

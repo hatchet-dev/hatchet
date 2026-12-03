@@ -124,7 +124,7 @@ function ScheduledRunsTable({
       title: ScheduledRunColumn.metadata,
       type: ToolbarType.KeyValue,
     },
-  ].filter((filter) => filterVisibility[filter.columnId] != false);
+  ].filter((filter) => filterVisibility[filter.columnId] !== false);
 
   const actions = canWrite
     ? [

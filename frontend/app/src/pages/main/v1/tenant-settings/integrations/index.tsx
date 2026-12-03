@@ -209,7 +209,7 @@ function EmailGroupsList() {
       {
         columnLabel: 'Created',
         cellRenderer: (group: TenantAlertEmailGroup) =>
-          group.metadata.id != 'default' ? (
+          group.metadata.id !== 'default' ? (
             <RelativeDate date={group.metadata.createdAt} />
           ) : (
             <div />

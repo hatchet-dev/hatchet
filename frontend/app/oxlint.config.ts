@@ -4,7 +4,6 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  eqeqeq: 'off',
   'import/no-namespace': 'off',
   'no-case-declarations': 'off',
   'no-console': 'off',
@@ -52,6 +51,8 @@ export default defineConfig({
     'eslint-plugin-storybook',
   ],
   rules: {
+    // `== null` is the check for null or undefined.
+    eqeqeq: ['error', 'always', { null: 'ignore' }],
     // Its fix, top-level await, holds up every module importing the file and
     // so delays app startup. It also misfires on Zod's `.catch()`.
     'unicorn/prefer-top-level-await': 'off',
