@@ -2769,25 +2769,24 @@ func (s *DispatcherImpl) listWorkflowRuns(ctx context.Context, tenantId uuid.UUI
 		workflowRunIdsToLookup = append(workflowRunIdsToLookup, workflowRunId)
 	}
 
-	foundWorkflowRuns := make(map[uuid.UUID]*listWorkflowRunsResult)
-
 	flattenedRows, err := s.repov1.Tasks().FlattenExternalIds(ctx, tenantId, workflowRunIdsToLookup)
 
 	if err != nil {
 		return nil, err
 	}
 
-	additionalMetadataPayloads, err := s.repov1.Payloads().TaskAdditionalMetadata().Retrieve(ctx, nil, v1.TaskAdditionalMetadataPayloadRefs(tenantId, flattenedRows)...)
+	firstRowOfEachWorkflowRun := enumerables.UniqBy(flattenedRows, func(row *sqlcv1.FlattenExternalIdsRow) uuid.UUID {
+		return row.WorkflowRunID
+	})
+
+	additionalMetadataPayloads, err := s.repov1.Payloads().TaskAdditionalMetadata().Retrieve(ctx, nil, v1.TaskAdditionalMetadataPayloadRefs(tenantId, firstRowOfEachWorkflowRun)...)
 
 	if err != nil {
 		return nil, err
 	}
 
-	for _, row := range flattenedRows {
+	for _, row := range firstRowOfEachWorkflowRun {
 		workflowRunId := row.WorkflowRunID
-		if _, ok := foundWorkflowRuns[workflowRunId]; ok {
-			continue
-		}
 
 		result := &listWorkflowRunsResult{
 			WorkflowRunId: workflowRunId,
