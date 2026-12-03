@@ -20,7 +20,7 @@ import { Separator } from '@/components/v1/ui/separator';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { CheckIcon, PlusCircledIcon } from '@radix-ui/react-icons';
-import * as React from 'react';
+import type { ComponentType } from 'react';
 import { useForm } from 'react-hook-form';
 import { BiX } from 'react-icons/bi';
 import { z } from 'zod';
@@ -55,7 +55,7 @@ export function Combobox({
   options?: {
     label: string;
     value: string;
-    icon?: React.ComponentType<{ className?: string }>;
+    icon?: ComponentType<{ className?: string }>;
   }[];
   setValues: (selectedValues: string[]) => void;
   onSearchChange?: (value: string) => void;

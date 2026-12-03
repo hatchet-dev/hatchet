@@ -4,7 +4,6 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  'import/no-namespace': 'off',
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/incompatible-library': 'off',
@@ -140,6 +139,12 @@ export default defineConfig({
     {
       files: ['.storybook/main.{js,cjs,mjs,ts}'],
       rules: { 'storybook/no-uninstalled-addons': 'error' },
+    },
+    {
+      // shadcn components import Radix as `* as XPrimitive`; keep them close
+      // to what the shadcn CLI generates.
+      files: ['src/components/v1/ui/**'],
+      rules: { 'import/no-namespace': 'off' },
     },
     // The preset re-enables some of these in its own file overrides.
     { files: ['**/*'], rules: migrationPending },
