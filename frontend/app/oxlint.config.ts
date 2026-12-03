@@ -12,7 +12,6 @@ const migrationPending = {
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/incompatible-library': 'off',
-  'react/no-unescaped-entities': 'off',
   'react/preserve-manual-memoization': 'off',
   'react/purity': 'off',
   'react/refs': 'off',
@@ -51,6 +50,9 @@ export default defineConfig({
     'eslint-plugin-storybook',
   ],
   rules: {
+    // Apostrophes and quotes render fine in JSX text, and tsc already rejects
+    // a stray `>` or `}`.
+    'react/no-unescaped-entities': 'off',
     // `== null` is the check for null or undefined.
     eqeqeq: ['error', 'always', { null: 'ignore' }],
     // Its fix, top-level await, holds up every module importing the file and
