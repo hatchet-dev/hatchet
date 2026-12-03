@@ -161,7 +161,13 @@ func (m *MQPubBuffer) Pub(ctx context.Context, queue Queue, msg *Message, wait b
 	select {
 	case msgBuf.notifier <- struct{}{}:
 	case <-m.ctx.Done():
-		// Stop may have drained this buffer before the message landed in it.
+	}
+
+	// Stop may have drained this buffer before the message landed in it, and the notifier is no
+	// guarantee once stopped: select picks it at random when both cases are ready, and the flush it
+	// wakes is skipped if an earlier flush still holds the semaphore, which nothing releases after
+	// Stop. A message that landed before the cancel is also found by Stop's own drain.
+	if m.ctx.Err() != nil {
 		msgBuf.drainAll()
 	}
 

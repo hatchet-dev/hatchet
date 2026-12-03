@@ -178,6 +178,48 @@ func TestTryWriteAsyncLeavesOverflowToTheCaller(t *testing.T) {
 	assert.Equal(t, 0, mq.sentCount())
 }
 
+// stallingMQ holds every send until release is closed, like a broker that has stopped accepting
+// publishes without failing them.
+type stallingMQ struct {
+	fakeMQ
+	sending atomic.Int32
+	release chan struct{}
+}
+
+func (m *stallingMQ) SendMessage(ctx context.Context, q msgqueue.Queue, msg *msgqueue.Message) error {
+	m.sending.Add(1)
+	defer m.sending.Add(-1)
+
+	select {
+	case <-m.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	return m.fakeMQ.SendMessage(ctx, q, msg)
+}
+
+// An async write that falls back keeps its slot until the queue takes the message. Its caller has
+// already returned, so otherwise a fast-failing database and a stalled queue would let every ack start
+// another goroutine and its own publish, instead of reaching the caller's batching buffer.
+func TestTryWriteAsyncHoldsItsSlotThroughTheQueueFallback(t *testing.T) {
+	mq := &stallingMQ{release: make(chan struct{})}
+
+	w := newWriter(t, func(uuid.UUID, string, [][]byte) error {
+		return errors.New("database unavailable")
+	}, mq, Opts{Slots: 2})
+
+	require.True(t, w.TryWriteAsync(context.Background(), newMsg(t)))
+	require.True(t, w.TryWriteAsync(context.Background(), newMsg(t)))
+	require.Eventually(t, func() bool { return mq.sending.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
+
+	assert.False(t, w.TryWriteAsync(context.Background(), newMsg(t)), "a slot freed while its fallback was still publishing")
+
+	close(mq.release)
+	require.NoError(t, w.Close(context.Background()))
+	assert.Equal(t, 2, mq.sentCount())
+}
+
 func TestCloseWaitsForBackgroundWrites(t *testing.T) {
 	mq := &fakeMQ{}
 	release := make(chan struct{})
