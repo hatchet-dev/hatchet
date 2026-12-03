@@ -3290,8 +3290,8 @@ CREATE TABLE v1_durable_event_log_entry (
     user_message TEXT,
     wait_data JSONB,
     -- For a WAIT_FOR entry, the readable data keys of the conditions that resolved it, which tells
-    -- an or-wait's event apart from its timeout without reading the result payload. NULL for
-    -- entries satisfied before this column existed.
+    -- an or-wait's event apart from its timeout without reading the result payload. NULL until
+    -- satisfied, for other kinds, and for entries satisfied before this column existed.
     satisfied_keys TEXT[],
 
     -- Set when the entry's trigger side effect (spawning a child RUN / registering WAIT_FOR match

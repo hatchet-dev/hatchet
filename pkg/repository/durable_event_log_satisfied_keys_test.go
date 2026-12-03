@@ -26,13 +26,13 @@ func TestSatisfiedKeysFromMatchData(t *testing.T) {
 		"no aggregated conditions": {`{}`, `[]`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := SatisfiedKeysFromMatchData([]byte(tc.data))
+			got, err := satisfiedKeysFromMatchData([]byte(tc.data))
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
 	}
 
-	_, err := SatisfiedKeysFromMatchData([]byte(`not json`))
+	_, err := satisfiedKeysFromMatchData([]byte(`not json`))
 	require.Error(t, err)
 }
 
