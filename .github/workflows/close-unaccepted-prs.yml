@@ -73,6 +73,7 @@ jobs:
                       closingIssuesReferences(first:20) {
                         nodes {
                           number
+                          repository { nameWithOwner }
                           labels(first:50) { nodes { name } }
                           assignees(first:20) { nodes { login } }
                         }
@@ -86,8 +87,10 @@ jobs:
                 number,
               });
               const nodes = res.repository.pullRequest.closingIssuesReferences.nodes || [];
+              const repo = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
               return nodes.some(issue =>
-                (issue.labels.nodes || []).some(l => l.name.toLowerCase() === ACCEPTED_LABEL)
+                issue.repository.nameWithOwner.toLowerCase() === repo
+                && (issue.labels.nodes || []).some(l => l.name.toLowerCase() === ACCEPTED_LABEL)
                 && (issue.assignees.nodes || []).some(a => a.login.toLowerCase() === author.toLowerCase())
               );
             }
