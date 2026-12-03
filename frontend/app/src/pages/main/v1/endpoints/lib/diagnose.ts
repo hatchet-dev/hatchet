@@ -68,6 +68,16 @@ function includesAny(haystack: string, needles: string[]): boolean {
   return needles.some((n) => haystack.includes(n));
 }
 
+const explain = (
+  id: FailureId,
+  steps: CopyRef[],
+  params?: CopyParams,
+): FailureExplanation => ({
+  title: ref(`failure.${id}.title`, params),
+  detail: ref(`failure.${id}.detail` as CopyKey, params),
+  steps,
+});
+
 /**
  * Explains why one request to an endpoint failed, from its error text and,
  * when known, the HTTP status and the healthcheck stage it reached.
@@ -88,16 +98,6 @@ export function explainFailure(
   const logsStep = platform.logsCommand
     ? ref('failure.step.logsCommand', { command: platform.logsCommand })
     : ref('failure.step.logs');
-
-  const explain = (
-    id: FailureId,
-    steps: CopyRef[],
-    params?: CopyParams,
-  ): FailureExplanation => ({
-    title: ref(`failure.${id}.title`, params),
-    detail: ref(`failure.${id}.detail` as CopyKey, params),
-    steps,
-  });
 
   if (lower.includes('no token for tenant')) {
     return {

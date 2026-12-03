@@ -111,7 +111,10 @@ export const EditProviderDialog = ({
 
           <ProviderFields
             kind={provider.kind}
-            register={register as unknown as UseFormRegister<SharedFormFields>}
+            register={
+              // oxlint-disable-next-line quality/no-chained-type-assertions -- register is invariant in the form type, so a subset form can't accept it
+              register as unknown as UseFormRegister<SharedFormFields>
+            }
             errors={errors}
             enabled={values.enabled}
             onEnabledChange={(checked) => setValue('enabled', checked)}

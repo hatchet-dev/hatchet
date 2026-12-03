@@ -8,12 +8,12 @@ import type {
 } from '@/pages/main/v1/task-runs-v1/actions';
 import { TableActions } from '@/pages/main/v1/workflow-runs-v1/components/task-runs-table/table-actions';
 import type { Table } from '@tanstack/react-table';
-import * as React from 'react';
+import type { ComponentType } from 'react';
 
 export interface FilterOption {
   label: string;
   value: string;
-  icon?: React.ComponentType<{ className?: string }>;
+  icon?: ComponentType<{ className?: string }>;
   subFilterColumnId?: string;
   subOptions?: FilterOption[];
 }

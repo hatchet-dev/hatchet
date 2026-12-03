@@ -158,5 +158,5 @@ export const useToolbarFilters = ({
       title: 'Idempotency Key',
       type: ToolbarType.Array,
     },
-  ].filter((filter) => filterVisibility[filter.columnId] != false);
+  ].filter((filter) => filterVisibility[filter.columnId] !== false);
 };

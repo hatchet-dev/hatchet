@@ -78,6 +78,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
     }
 
     if (tenant?.analyticsOptOut) {
+      // oxlint-disable-next-line no-console -- tells users their opt-out is honored
       console.info(
         'Skipping Analytics initialization due to opt-out, we respect user privacy.',
       );
@@ -88,6 +89,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
       return;
     }
 
+    // oxlint-disable-next-line no-console -- tells users how to opt out
     console.info('Initializing Analytics, opt out in settings.');
 
     // Consent travels with the visitor from hatchet.run / docs.hatchet.run via

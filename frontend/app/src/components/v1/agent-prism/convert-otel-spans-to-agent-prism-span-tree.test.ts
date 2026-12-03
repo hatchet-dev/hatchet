@@ -3,7 +3,7 @@ import {
   findSubtreeByTaskRunId,
 } from './convert-otel-spans-to-agent-prism-span-tree';
 import type { RelevantOpenTelemetrySpanProperties } from './span-tree-type';
-import * as assert from 'node:assert';
+import assert from 'node:assert';
 import { describe, test } from 'node:test';
 
 const OtelStatusCode = { UNSET: 'UNSET', OK: 'OK', ERROR: 'ERROR' } as const;

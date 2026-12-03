@@ -4,21 +4,13 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  eqeqeq: 'off',
-  'import/no-namespace': 'off',
-  'no-case-declarations': 'off',
-  'no-console': 'off',
-  'quality/no-chained-type-assertions': 'off',
-  'quality/no-conditional-empty-object-spread': 'off',
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/incompatible-library': 'off',
-  'react/no-unescaped-entities': 'off',
   'react/preserve-manual-memoization': 'off',
   'react/purity': 'off',
   'react/refs': 'off',
   'react/set-state-in-effect': 'off',
-  'typescript/array-type': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',
   'typescript/no-misused-promises': 'off',
@@ -30,7 +22,6 @@ const migrationPending = {
   'typescript/no-unsafe-return': 'off',
   'typescript/no-unsafe-type-assertion': 'off',
   'typescript/only-throw-error': 'off',
-  'unicorn/consistent-function-scoping': 'off',
 } as const;
 
 export default defineConfig({
@@ -52,6 +43,16 @@ export default defineConfig({
     'eslint-plugin-storybook',
   ],
   rules: {
+    // Apostrophes and quotes render fine in JSX text, and tsc already rejects
+    // a stray `>` or `}`.
+    'react/no-unescaped-entities': 'off',
+    // Omitting a key with a conditional spread is clearer than building the
+    // object in statements.
+    'quality/no-conditional-empty-object-spread': 'off',
+    'no-console': ['error', { allow: ['warn', 'error'] }],
+    'typescript/array-type': ['error', { default: 'array' }],
+    // `== null` is the check for null or undefined.
+    eqeqeq: ['error', 'always', { null: 'ignore' }],
     // Its fix, top-level await, holds up every module importing the file and
     // so delays app startup. It also misfires on Zod's `.catch()`.
     'unicorn/prefer-top-level-await': 'off',
@@ -102,18 +103,48 @@ export default defineConfig({
       },
     },
     {
-      // Playwright fixtures call `use()`, which isn't a React hook.
+      // Playwright fixtures call `use()`, which isn't a React hook. Support
+      // helpers aren't `*.spec.ts`, so they don't get the preset's test rules.
       files: ['e2e/**'],
-      rules: { 'react/rules-of-hooks': 'off' },
+      rules: {
+        'react/rules-of-hooks': 'off',
+        'typescript/no-explicit-any': 'off',
+        'typescript/no-non-null-assertion': 'off',
+        'typescript/no-unsafe-argument': 'off',
+        'typescript/no-unsafe-assignment': 'off',
+        'typescript/no-unsafe-member-access': 'off',
+        'typescript/only-throw-error': 'off',
+        'typescript/unbound-method': 'off',
+      },
     },
     {
-      // Tests capture a hook's latest return value from inside the render.
+      // Tests cast fixtures and stubs, and pass invalid input with `as never`.
+      files: ['**/*.test.{ts,tsx}', 'e2e/**'],
+      rules: {
+        'quality/no-chained-type-assertions': 'off',
+        'typescript/no-unsafe-type-assertion': 'off',
+      },
+    },
+    {
+      // Tests capture a hook's latest return value from inside the render, and
+      // keep helpers next to the cases that use them. The node:test runner
+      // awaits the promises `test()`, `it()` and `describe()` return.
       files: ['**/*.test.{ts,tsx}'],
-      rules: { 'react/globals': 'off' },
+      rules: {
+        'react/globals': 'off',
+        'typescript/no-floating-promises': 'off',
+        'unicorn/consistent-function-scoping': 'off',
+      },
     },
     {
       files: ['.storybook/main.{js,cjs,mjs,ts}'],
       rules: { 'storybook/no-uninstalled-addons': 'error' },
+    },
+    {
+      // shadcn components import Radix as `* as XPrimitive`; keep them close
+      // to what the shadcn CLI generates.
+      files: ['src/components/v1/ui/**'],
+      rules: { 'import/no-namespace': 'off' },
     },
     // The preset re-enables some of these in its own file overrides.
     { files: ['**/*'], rules: migrationPending },

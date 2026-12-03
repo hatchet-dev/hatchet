@@ -186,9 +186,10 @@ function useSidePanelData(): SidePanelData {
           ),
           hideHistory: true,
         };
-      default:
+      default: {
         const exhaustiveCheck: never = panelType;
         throw new Error(`Unhandled action type: ${exhaustiveCheck}`);
+      }
     }
   }, [props]);
 
