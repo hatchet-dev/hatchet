@@ -34,12 +34,10 @@ function tenantRequest(tenantId: string): InternalAxiosRequestConfig {
 function stubControlPlane(tokens: TenantExchangeToken[]) {
   const calls = { count: 0 };
 
-  // oxlint-disable-next-line quality/no-chained-type-assertions -- stubs a typed API method
   controlPlaneApi.metadataGet = (async () => ({
     data: {},
   })) as unknown as typeof controlPlaneApi.metadataGet;
 
-  // oxlint-disable-next-line quality/no-chained-type-assertions -- stubs a typed API method
   controlPlaneApi.exchangeTokenCreate = (async () => {
     const data = tokens[Math.min(calls.count, tokens.length - 1)];
     calls.count += 1;

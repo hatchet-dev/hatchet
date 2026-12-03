@@ -104,16 +104,36 @@ export default defineConfig({
       },
     },
     {
-      // Playwright fixtures call `use()`, which isn't a React hook.
+      // Playwright fixtures call `use()`, which isn't a React hook. Support
+      // helpers aren't `*.spec.ts`, so they don't get the preset's test rules.
       files: ['e2e/**'],
-      rules: { 'react/rules-of-hooks': 'off' },
+      rules: {
+        'react/rules-of-hooks': 'off',
+        'typescript/no-explicit-any': 'off',
+        'typescript/no-non-null-assertion': 'off',
+        'typescript/no-unsafe-argument': 'off',
+        'typescript/no-unsafe-assignment': 'off',
+        'typescript/no-unsafe-member-access': 'off',
+        'typescript/only-throw-error': 'off',
+        'typescript/unbound-method': 'off',
+      },
+    },
+    {
+      // Tests cast fixtures and stubs, and pass invalid input with `as never`.
+      files: ['**/*.test.{ts,tsx}', 'e2e/**'],
+      rules: {
+        'quality/no-chained-type-assertions': 'off',
+        'typescript/no-unsafe-type-assertion': 'off',
+      },
     },
     {
       // Tests capture a hook's latest return value from inside the render, and
-      // keep helpers next to the cases that use them.
+      // keep helpers next to the cases that use them. The node:test runner
+      // awaits the promises `test()`, `it()` and `describe()` return.
       files: ['**/*.test.{ts,tsx}'],
       rules: {
         'react/globals': 'off',
+        'typescript/no-floating-promises': 'off',
         'unicorn/consistent-function-scoping': 'off',
       },
     },
