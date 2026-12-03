@@ -25,7 +25,6 @@ const migrationPending = {
   'typescript/no-unsafe-return': 'off',
   'typescript/no-unsafe-type-assertion': 'off',
   'typescript/only-throw-error': 'off',
-  'unicorn/consistent-function-scoping': 'off',
 } as const;
 
 export default defineConfig({
@@ -111,9 +110,13 @@ export default defineConfig({
       rules: { 'react/rules-of-hooks': 'off' },
     },
     {
-      // Tests capture a hook's latest return value from inside the render.
+      // Tests capture a hook's latest return value from inside the render, and
+      // keep helpers next to the cases that use them.
       files: ['**/*.test.{ts,tsx}'],
-      rules: { 'react/globals': 'off' },
+      rules: {
+        'react/globals': 'off',
+        'unicorn/consistent-function-scoping': 'off',
+      },
     },
     {
       files: ['.storybook/main.{js,cjs,mjs,ts}'],

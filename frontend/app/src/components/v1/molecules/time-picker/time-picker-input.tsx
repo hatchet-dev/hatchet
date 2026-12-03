@@ -17,6 +17,10 @@ interface TimePickerInputProps extends React.InputHTMLAttributes<HTMLInputElemen
   onLeftFocus?: () => void;
 }
 
+const valueToTwoDigits = (value: number) => {
+  return value < 10 ? `0${value}` : value;
+};
+
 const TimePickerInput = React.forwardRef<
   HTMLInputElement,
   TimePickerInputProps
@@ -107,10 +111,6 @@ const TimePickerInput = React.forwardRef<
         const tempDate = new Date(date);
         setDate(setDateByType(tempDate, newValue, picker, period));
       }
-    };
-
-    const valueToTwoDigits = (value: number) => {
-      return value < 10 ? `0${value}` : value;
     };
 
     return (

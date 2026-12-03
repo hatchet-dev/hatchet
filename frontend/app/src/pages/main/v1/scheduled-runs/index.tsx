@@ -63,6 +63,8 @@ export default function ScheduledRunsPage(
   );
 }
 
+const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+
 function ScheduledRunsTable({
   workflowId,
   initColumnVisibility = {
@@ -145,8 +147,6 @@ function ScheduledRunsTable({
   const selectedIds = Object.entries(rowSelection)
     .filter(([, selected]) => !!selected)
     .map(([id]) => id);
-
-  const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
   const [cancelParams, setCancelParams] = useState<{
     scheduledRunIds: string[];

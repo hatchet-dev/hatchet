@@ -18,6 +18,11 @@ interface CodeEditorProps {
   jsonSchema?: object;
 }
 
+const handleBeforeMount = (monaco: Monaco) => {
+  monaco.editor.defineTheme('pastels-on-dark', getMonacoTheme());
+  monaco.editor.setTheme('pastels-on-dark');
+};
+
 export function CodeEditor({
   code = '',
   setCode,
@@ -73,11 +78,6 @@ export function CodeEditor({
     },
     [language, jsonSchema, hasJsonSchema, modelPath, editorId],
   );
-
-  const handleBeforeMount = (monaco: Monaco) => {
-    monaco.editor.defineTheme('pastels-on-dark', getMonacoTheme());
-    monaco.editor.setTheme('pastels-on-dark');
-  };
 
   const handleMount: OnMount = (_, monaco) => {
     monacoRef.current = monaco;
