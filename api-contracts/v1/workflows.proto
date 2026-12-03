@@ -11,6 +11,7 @@ import "v1/shared/trigger.proto";
 // AdminService represents a set of RPCs for admin management of tasks, workflows, etc.
 service AdminService {
     rpc PutWorkflow(CreateWorkflowVersionRequest) returns (CreateWorkflowVersionResponse);
+    rpc CreateDynamicDag(CreateWorkflowVersionRequest) returns (CreateDynamicDagResponse);
     rpc CancelTasks(CancelTasksRequest) returns (CancelTasksResponse);
     rpc ReplayTasks(ReplayTasksRequest) returns (ReplayTasksResponse);
     rpc TriggerWorkflowRun(TriggerWorkflowRunRequest) returns (TriggerWorkflowRunResponse);
@@ -205,6 +206,12 @@ message CreateTaskRateLimit {
     optional string units_expr = 4; // (optional) a CEL expression for determining the number of units consumed
     optional string limit_values_expr = 5; // (optional) a CEL expression for determining the total amount of rate limit units
     optional RateLimitDuration duration = 6; // (optional) the default rate limit window to use for dynamic rate limits
+}
+
+message CreateDynamicDagResponse {
+    CreateWorkflowVersionRequest dag = 1;
+    string workflow_id = 2;
+    string workflow_version_id = 3;
 }
 
 // CreateWorkflowVersionResponse represents the response after creating a workflow version.

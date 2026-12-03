@@ -1367,7 +1367,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 
 					for _, condition := range additionalMatches {
 						switch condition.Kind {
-						case sqlcv1.V1StepMatchConditionKindSLEEP:
+						case enums.V1StepMatchConditionKindSLEEP:
 							c, err := r.durableSleepCondition(
 								ctx,
 								tx,
@@ -1383,7 +1383,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 							}
 
 							groupConditions = append(groupConditions, *c)
-						case sqlcv1.V1StepMatchConditionKindUSEREVENT:
+						case enums.V1StepMatchConditionKindUSEREVENT:
 							groupConditions = append(groupConditions, r.userEventCondition(
 								condition.OrGroupID,
 								condition.ReadableDataKey,
@@ -1391,7 +1391,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 								condition.Expression.String,
 								condition.Action,
 							))
-						case sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE:
+						case enums.V1StepMatchConditionKindPARENTOVERRIDE:
 							continue
 						}
 					}
@@ -1550,12 +1550,12 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 					parentOverrideMatches := make([]*sqlcv1.V1StepMatchCondition, 0)
 
 					for _, match := range additionalMatches {
-						if match.Kind == sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+						if match.Kind == enums.V1StepMatchConditionKindPARENTOVERRIDE {
 							if match.ParentReadableID.String == readableId {
 								parentOverrideMatches = append(parentOverrideMatches, match)
 							}
 
-							if match.Action == sqlcv1.V1MatchConditionActionSKIP {
+							if match.Action == enums.V1MatchConditionActionSKIP {
 								hasAnySkippingParentOverrides = true
 							}
 						} else {
@@ -2319,20 +2319,20 @@ func getParentInDAGGroupMatch(
 	parentOverrideMatches []*sqlcv1.V1StepMatchCondition,
 	hasUserEventOrSleepMatches, hasAnySkippingParentOverrides bool,
 ) []GroupMatchCondition {
-	completeAction := sqlcv1.V1MatchConditionActionQUEUE
+	completeAction := enums.V1MatchConditionActionQUEUE
 
 	if hasUserEventOrSleepMatches {
-		completeAction = sqlcv1.V1MatchConditionActionCREATEMATCH
+		completeAction = enums.V1MatchConditionActionCREATEMATCH
 	}
 
-	actionsToOverrides := enumerables.GroupBy(parentOverrideMatches, func(match *sqlcv1.V1StepMatchCondition) sqlcv1.V1MatchConditionAction {
+	actionsToOverrides := enumerables.GroupBy(parentOverrideMatches, func(match *sqlcv1.V1StepMatchCondition) enums.V1MatchConditionAction {
 		return match.Action
 	})
 
 	res := []GroupMatchCondition{}
 
-	if len(actionsToOverrides[sqlcv1.V1MatchConditionActionQUEUE]) > 0 {
-		for _, override := range actionsToOverrides[sqlcv1.V1MatchConditionActionQUEUE] {
+	if len(actionsToOverrides[enums.V1MatchConditionActionQUEUE]) > 0 {
+		for _, override := range actionsToOverrides[enums.V1MatchConditionActionQUEUE] {
 			hint := parentExternalId.String()
 			res = append(res, GroupMatchCondition{
 				GroupId:           override.OrGroupID,
@@ -2359,9 +2359,9 @@ func getParentInDAGGroupMatch(
 		})
 	}
 
-	if len(actionsToOverrides[sqlcv1.V1MatchConditionActionSKIP]) > 0 {
+	if len(actionsToOverrides[enums.V1MatchConditionActionSKIP]) > 0 {
 		hint := parentExternalId.String()
-		for _, override := range actionsToOverrides[sqlcv1.V1MatchConditionActionSKIP] {
+		for _, override := range actionsToOverrides[enums.V1MatchConditionActionSKIP] {
 			res = append(res, GroupMatchCondition{
 				GroupId:           override.OrGroupID,
 				EventType:         sqlcv1.V1EventTypeINTERNAL,
@@ -2369,7 +2369,7 @@ func getParentInDAGGroupMatch(
 				ReadableDataKey:   parentReadableId,
 				EventResourceHint: &hint,
 				Expression:        override.Expression.String,
-				Action:            sqlcv1.V1MatchConditionActionSKIP,
+				Action:            enums.V1MatchConditionActionSKIP,
 			})
 		}
 	} else if !hasAnySkippingParentOverrides {
@@ -2381,12 +2381,12 @@ func getParentInDAGGroupMatch(
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "has(output.skipped) && output.skipped",
-			Action:            sqlcv1.V1MatchConditionActionSKIP,
+			Action:            enums.V1MatchConditionActionSKIP,
 		})
 	}
 
-	if len(actionsToOverrides[sqlcv1.V1MatchConditionActionCANCEL]) > 0 {
-		for _, override := range actionsToOverrides[sqlcv1.V1MatchConditionActionCANCEL] {
+	if len(actionsToOverrides[enums.V1MatchConditionActionCANCEL]) > 0 {
+		for _, override := range actionsToOverrides[enums.V1MatchConditionActionCANCEL] {
 			hint := parentExternalId.String()
 			res = append(res,
 				GroupMatchCondition{
@@ -2397,7 +2397,7 @@ func getParentInDAGGroupMatch(
 					ReadableDataKey:   parentReadableId,
 					EventResourceHint: &hint,
 					Expression:        override.Expression.String,
-					Action:            sqlcv1.V1MatchConditionActionCANCEL,
+					Action:            enums.V1MatchConditionActionCANCEL,
 				},
 				// always add the original cancel group match conditions. these can't be modified otherwise DAGs risk
 				// getting stuck in a concurrency queue.
@@ -2408,7 +2408,7 @@ func getParentInDAGGroupMatch(
 					ReadableDataKey:   parentReadableId,
 					EventResourceHint: &hint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCANCEL,
+					Action:            enums.V1MatchConditionActionCANCEL,
 				}, GroupMatchCondition{
 					GroupId:           override.OrGroupID,
 					EventType:         sqlcv1.V1EventTypeINTERNAL,
@@ -2416,7 +2416,7 @@ func getParentInDAGGroupMatch(
 					ReadableDataKey:   parentReadableId,
 					EventResourceHint: &hint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCANCEL,
+					Action:            enums.V1MatchConditionActionCANCEL,
 				})
 		}
 	} else {
@@ -2428,7 +2428,7 @@ func getParentInDAGGroupMatch(
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCANCEL,
+			Action:            enums.V1MatchConditionActionCANCEL,
 		}, GroupMatchCondition{
 			GroupId:           cancelGroupId,
 			EventType:         sqlcv1.V1EventTypeINTERNAL,
@@ -2436,7 +2436,7 @@ func getParentInDAGGroupMatch(
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCANCEL,
+			Action:            enums.V1MatchConditionActionCANCEL,
 		})
 	}
 
@@ -2454,7 +2454,7 @@ func getChildWorkflowGroupMatches(taskExternalId uuid.UUID, stepReadableId strin
 			ReadableDataKey:   stepReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCREATE,
+			Action:            enums.V1MatchConditionActionCREATE,
 		},
 		{
 			GroupId:           groupId,
@@ -2463,7 +2463,7 @@ func getChildWorkflowGroupMatches(taskExternalId uuid.UUID, stepReadableId strin
 			ReadableDataKey:   stepReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCREATE,
+			Action:            enums.V1MatchConditionActionCREATE,
 		},
 		{
 			GroupId:           groupId,
@@ -2472,7 +2472,7 @@ func getChildWorkflowGroupMatches(taskExternalId uuid.UUID, stepReadableId strin
 			ReadableDataKey:   stepReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCREATE,
+			Action:            enums.V1MatchConditionActionCREATE,
 		},
 	}
 }
@@ -2488,7 +2488,7 @@ func getParentOnFailureGroupMatches(createGroupId, parentExternalId uuid.UUID, p
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionQUEUE,
+			Action:            enums.V1MatchConditionActionQUEUE,
 		},
 		{
 			GroupId:           cancelGroupId,
@@ -2497,7 +2497,7 @@ func getParentOnFailureGroupMatches(createGroupId, parentExternalId uuid.UUID, p
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionSKIP,
+			Action:            enums.V1MatchConditionActionSKIP,
 		},
 		{
 			GroupId:           cancelGroupId,
@@ -2506,7 +2506,7 @@ func getParentOnFailureGroupMatches(createGroupId, parentExternalId uuid.UUID, p
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionSKIP,
+			Action:            enums.V1MatchConditionActionSKIP,
 		},
 	}
 }

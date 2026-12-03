@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -36,17 +37,17 @@ func (q *Queries) CleanupMatchWithMatchConditions(ctx context.Context, db DBTX, 
 }
 
 type CreateMatchConditionsParams struct {
-	V1MatchID         int64                  `json:"v1_match_id"`
-	TenantID          uuid.UUID              `json:"tenant_id"`
-	EventType         V1EventType            `json:"event_type"`
-	EventKey          string                 `json:"event_key"`
-	EventResourceHint pgtype.Text            `json:"event_resource_hint"`
-	ReadableDataKey   string                 `json:"readable_data_key"`
-	OrGroupID         uuid.UUID              `json:"or_group_id"`
-	Expression        pgtype.Text            `json:"expression"`
-	Action            V1MatchConditionAction `json:"action"`
-	IsSatisfied       bool                   `json:"is_satisfied"`
-	Data              []byte                 `json:"data"`
+	V1MatchID         int64                        `json:"v1_match_id"`
+	TenantID          uuid.UUID                    `json:"tenant_id"`
+	EventType         V1EventType                  `json:"event_type"`
+	EventKey          string                       `json:"event_key"`
+	EventResourceHint pgtype.Text                  `json:"event_resource_hint"`
+	ReadableDataKey   string                       `json:"readable_data_key"`
+	OrGroupID         uuid.UUID                    `json:"or_group_id"`
+	Expression        pgtype.Text                  `json:"expression"`
+	Action            enums.V1MatchConditionAction `json:"action"`
+	IsSatisfied       bool                         `json:"is_satisfied"`
+	Data              []byte                       `json:"data"`
 }
 
 const deleteCompletionMatchesHeldOnChildTasks = `-- name: DeleteCompletionMatchesHeldOnChildTasks :exec
@@ -470,37 +471,37 @@ LEFT JOIN
 `
 
 type SaveSatisfiedMatchConditionsRow struct {
-	ID                            int64                  `json:"id"`
-	TenantID                      uuid.UUID              `json:"tenant_id"`
-	Kind                          V1MatchKind            `json:"kind"`
-	IsSatisfied                   bool                   `json:"is_satisfied"`
-	ExistingData                  []byte                 `json:"existing_data"`
-	SignalTaskID                  pgtype.Int8            `json:"signal_task_id"`
-	SignalTaskInsertedAt          pgtype.Timestamptz     `json:"signal_task_inserted_at"`
-	SignalTaskExternalID          *uuid.UUID             `json:"signal_task_external_id"`
-	SignalExternalID              *uuid.UUID             `json:"signal_external_id"`
-	SignalKey                     pgtype.Text            `json:"signal_key"`
-	TriggerDagID                  pgtype.Int8            `json:"trigger_dag_id"`
-	TriggerDagInsertedAt          pgtype.Timestamptz     `json:"trigger_dag_inserted_at"`
-	TriggerStepID                 *uuid.UUID             `json:"trigger_step_id"`
-	TriggerStepIndex              pgtype.Int8            `json:"trigger_step_index"`
-	TriggerExternalID             *uuid.UUID             `json:"trigger_external_id"`
-	TriggerWorkflowRunID          *uuid.UUID             `json:"trigger_workflow_run_id"`
-	TriggerParentTaskExternalID   *uuid.UUID             `json:"trigger_parent_task_external_id"`
-	TriggerParentTaskID           pgtype.Int8            `json:"trigger_parent_task_id"`
-	TriggerParentTaskInsertedAt   pgtype.Timestamptz     `json:"trigger_parent_task_inserted_at"`
-	TriggerChildIndex             pgtype.Int8            `json:"trigger_child_index"`
-	TriggerChildKey               pgtype.Text            `json:"trigger_child_key"`
-	TriggerExistingTaskID         pgtype.Int8            `json:"trigger_existing_task_id"`
-	TriggerExistingTaskInsertedAt pgtype.Timestamptz     `json:"trigger_existing_task_inserted_at"`
-	TriggerPriority               pgtype.Int4            `json:"trigger_priority"`
-	TriggerEventExternalID        *uuid.UUID             `json:"trigger_event_external_id"`
-	TriggerEventKey               pgtype.Text            `json:"trigger_event_key"`
-	TriggerDesiredWorkerLabels    []byte                 `json:"trigger_desired_worker_labels"`
-	DurableEventLogEntryNodeID    pgtype.Int8            `json:"durable_event_log_entry_node_id"`
-	DurableEventLogEntryBranchID  pgtype.Int8            `json:"durable_event_log_entry_branch_id"`
-	Action                        V1MatchConditionAction `json:"action"`
-	McAggregatedData              []byte                 `json:"mc_aggregated_data"`
+	ID                            int64                        `json:"id"`
+	TenantID                      uuid.UUID                    `json:"tenant_id"`
+	Kind                          V1MatchKind                  `json:"kind"`
+	IsSatisfied                   bool                         `json:"is_satisfied"`
+	ExistingData                  []byte                       `json:"existing_data"`
+	SignalTaskID                  pgtype.Int8                  `json:"signal_task_id"`
+	SignalTaskInsertedAt          pgtype.Timestamptz           `json:"signal_task_inserted_at"`
+	SignalTaskExternalID          *uuid.UUID                   `json:"signal_task_external_id"`
+	SignalExternalID              *uuid.UUID                   `json:"signal_external_id"`
+	SignalKey                     pgtype.Text                  `json:"signal_key"`
+	TriggerDagID                  pgtype.Int8                  `json:"trigger_dag_id"`
+	TriggerDagInsertedAt          pgtype.Timestamptz           `json:"trigger_dag_inserted_at"`
+	TriggerStepID                 *uuid.UUID                   `json:"trigger_step_id"`
+	TriggerStepIndex              pgtype.Int8                  `json:"trigger_step_index"`
+	TriggerExternalID             *uuid.UUID                   `json:"trigger_external_id"`
+	TriggerWorkflowRunID          *uuid.UUID                   `json:"trigger_workflow_run_id"`
+	TriggerParentTaskExternalID   *uuid.UUID                   `json:"trigger_parent_task_external_id"`
+	TriggerParentTaskID           pgtype.Int8                  `json:"trigger_parent_task_id"`
+	TriggerParentTaskInsertedAt   pgtype.Timestamptz           `json:"trigger_parent_task_inserted_at"`
+	TriggerChildIndex             pgtype.Int8                  `json:"trigger_child_index"`
+	TriggerChildKey               pgtype.Text                  `json:"trigger_child_key"`
+	TriggerExistingTaskID         pgtype.Int8                  `json:"trigger_existing_task_id"`
+	TriggerExistingTaskInsertedAt pgtype.Timestamptz           `json:"trigger_existing_task_inserted_at"`
+	TriggerPriority               pgtype.Int4                  `json:"trigger_priority"`
+	TriggerEventExternalID        *uuid.UUID                   `json:"trigger_event_external_id"`
+	TriggerEventKey               pgtype.Text                  `json:"trigger_event_key"`
+	TriggerDesiredWorkerLabels    []byte                       `json:"trigger_desired_worker_labels"`
+	DurableEventLogEntryNodeID    pgtype.Int8                  `json:"durable_event_log_entry_node_id"`
+	DurableEventLogEntryBranchID  pgtype.Int8                  `json:"durable_event_log_entry_branch_id"`
+	Action                        enums.V1MatchConditionAction `json:"action"`
+	McAggregatedData              []byte                       `json:"mc_aggregated_data"`
 }
 
 // NOTE: we have to break this into a separate query because CTEs can't see modified rows

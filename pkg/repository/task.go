@@ -4703,12 +4703,12 @@ func (r *TaskRepositoryImpl) ReplayTasks(ctx context.Context, tenantId uuid.UUID
 							parentOverrideMatches := make([]*sqlcv1.V1StepMatchCondition, 0)
 
 							for _, match := range additionalMatches {
-								if match.Kind == sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+								if match.Kind == enums.V1StepMatchConditionKindPARENTOVERRIDE {
 									if match.ParentReadableID.String == readableId {
 										parentOverrideMatches = append(parentOverrideMatches, match)
 									}
 
-									if match.Action == sqlcv1.V1MatchConditionActionSKIP {
+									if match.Action == enums.V1MatchConditionActionSKIP {
 										hasAnySkippingParentOverrides = true
 									}
 								} else {

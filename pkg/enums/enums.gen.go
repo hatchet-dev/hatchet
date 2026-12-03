@@ -576,6 +576,50 @@ func AllV1LogLineLevelValues() []V1LogLineLevel {
 	}
 }
 
+type V1MatchConditionAction string
+
+const (
+	V1MatchConditionActionCREATE      V1MatchConditionAction = "CREATE"
+	V1MatchConditionActionQUEUE       V1MatchConditionAction = "QUEUE"
+	V1MatchConditionActionCANCEL      V1MatchConditionAction = "CANCEL"
+	V1MatchConditionActionSKIP        V1MatchConditionAction = "SKIP"
+	V1MatchConditionActionCREATEMATCH V1MatchConditionAction = "CREATE_MATCH"
+)
+
+func (e *V1MatchConditionAction) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V1MatchConditionAction(s)
+	case string:
+		*e = V1MatchConditionAction(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V1MatchConditionAction: %T", src)
+	}
+	return nil
+}
+
+func (e V1MatchConditionAction) Valid() bool {
+	switch e {
+	case V1MatchConditionActionCREATE,
+		V1MatchConditionActionQUEUE,
+		V1MatchConditionActionCANCEL,
+		V1MatchConditionActionSKIP,
+		V1MatchConditionActionCREATEMATCH:
+		return true
+	}
+	return false
+}
+
+func AllV1MatchConditionActionValues() []V1MatchConditionAction {
+	return []V1MatchConditionAction{
+		V1MatchConditionActionCREATE,
+		V1MatchConditionActionQUEUE,
+		V1MatchConditionActionCANCEL,
+		V1MatchConditionActionSKIP,
+		V1MatchConditionActionCREATEMATCH,
+	}
+}
+
 type V1OtelSpanKind string
 
 const (
@@ -966,6 +1010,44 @@ func AllV1ServerlessEndpointKindValues() []V1ServerlessEndpointKind {
 		V1ServerlessEndpointKindGENERICHTTP,
 		V1ServerlessEndpointKindCLOUDFLAREWORKERS,
 		V1ServerlessEndpointKindVERCEL,
+	}
+}
+
+type V1StepMatchConditionKind string
+
+const (
+	V1StepMatchConditionKindPARENTOVERRIDE V1StepMatchConditionKind = "PARENT_OVERRIDE"
+	V1StepMatchConditionKindUSEREVENT      V1StepMatchConditionKind = "USER_EVENT"
+	V1StepMatchConditionKindSLEEP          V1StepMatchConditionKind = "SLEEP"
+)
+
+func (e *V1StepMatchConditionKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V1StepMatchConditionKind(s)
+	case string:
+		*e = V1StepMatchConditionKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V1StepMatchConditionKind: %T", src)
+	}
+	return nil
+}
+
+func (e V1StepMatchConditionKind) Valid() bool {
+	switch e {
+	case V1StepMatchConditionKindPARENTOVERRIDE,
+		V1StepMatchConditionKindUSEREVENT,
+		V1StepMatchConditionKindSLEEP:
+		return true
+	}
+	return false
+}
+
+func AllV1StepMatchConditionKindValues() []V1StepMatchConditionKind {
+	return []V1StepMatchConditionKind{
+		V1StepMatchConditionKindPARENTOVERRIDE,
+		V1StepMatchConditionKindUSEREVENT,
+		V1StepMatchConditionKindSLEEP,
 	}
 }
 

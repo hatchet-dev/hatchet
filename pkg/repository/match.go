@@ -161,7 +161,7 @@ type GroupMatchCondition struct {
 
 	Expression string
 
-	Action sqlcv1.V1MatchConditionAction
+	Action enums.V1MatchConditionAction
 
 	// (optional) the data which was used to satisfy the condition (relevant for replays)
 	Data []byte
@@ -226,7 +226,7 @@ func (r *sharedRepository) registerSignalMatchConditions(ctx context.Context, tx
 					condition.OrGroupId,
 					condition.ReadableDataKey,
 					*condition.SleepFor,
-					sqlcv1.V1MatchConditionActionCREATE,
+					enums.V1MatchConditionActionCREATE,
 				)
 
 				if err != nil {
@@ -244,7 +244,7 @@ func (r *sharedRepository) registerSignalMatchConditions(ctx context.Context, tx
 					condition.ReadableDataKey,
 					*condition.UserEventKey,
 					condition.Expression,
-					sqlcv1.V1MatchConditionActionCREATE,
+					enums.V1MatchConditionActionCREATE,
 				)
 				userEventCondition.EventResourceHint = condition.UserEventScope
 				conditions = append(conditions, userEventCondition)
@@ -645,7 +645,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 
 		for _, match := range satisfiedMatches {
 			if match.TriggerStepID != nil && match.TriggerExternalID != nil {
-				if match.Action == sqlcv1.V1MatchConditionActionCREATEMATCH {
+				if match.Action == enums.V1MatchConditionActionCREATEMATCH {
 					dependentMatches = append(dependentMatches, match)
 					continue
 				}
@@ -674,14 +674,14 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 					}
 
 					switch matchData.Action() {
-					case sqlcv1.V1MatchConditionActionQUEUE:
+					case enums.V1MatchConditionActionQUEUE:
 						opt.Input = m.newTaskInput(input, matchData, nil, nil)
 						opt.InitialState = sqlcv1.V1TaskInitialStateQUEUED
-					case sqlcv1.V1MatchConditionActionCANCEL:
+					case enums.V1MatchConditionActionCANCEL:
 						opt.InitialState = sqlcv1.V1TaskInitialStateCANCELLED
-					case sqlcv1.V1MatchConditionActionSKIP:
+					case enums.V1MatchConditionActionSKIP:
 						opt.InitialState = sqlcv1.V1TaskInitialStateSKIPPED
-					case sqlcv1.V1MatchConditionActionCREATE, sqlcv1.V1MatchConditionActionCREATEMATCH:
+					case enums.V1MatchConditionActionCREATE, enums.V1MatchConditionActionCREATEMATCH:
 					}
 
 					replayTaskOpts = append(replayTaskOpts, opt)
@@ -697,15 +697,15 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 					}
 
 					switch matchData.Action() {
-					case sqlcv1.V1MatchConditionActionQUEUE:
+					case enums.V1MatchConditionActionQUEUE:
 						opt.Input = m.newTaskInput(input, matchData, nil, nil)
 						opt.DesiredWorkerId = m.DesiredWorkerId(opt.Input)
 						opt.InitialState = sqlcv1.V1TaskInitialStateQUEUED
-					case sqlcv1.V1MatchConditionActionCANCEL:
+					case enums.V1MatchConditionActionCANCEL:
 						opt.InitialState = sqlcv1.V1TaskInitialStateCANCELLED
-					case sqlcv1.V1MatchConditionActionSKIP:
+					case enums.V1MatchConditionActionSKIP:
 						opt.InitialState = sqlcv1.V1TaskInitialStateSKIPPED
-					case sqlcv1.V1MatchConditionActionCREATE, sqlcv1.V1MatchConditionActionCREATEMATCH:
+					case enums.V1MatchConditionActionCREATE, enums.V1MatchConditionActionCREATEMATCH:
 					}
 
 					if match.TriggerDagID.Valid && match.TriggerDagInsertedAt.Valid {
@@ -1419,7 +1419,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 	additionalMatchStepIds := make([]uuid.UUID, 0, len(satisfiedMatches))
 
 	for _, match := range satisfiedMatches {
-		if match.Action == sqlcv1.V1MatchConditionActionCREATEMATCH && match.TriggerStepID != nil {
+		if match.Action == enums.V1MatchConditionActionCREATEMATCH && match.TriggerStepID != nil {
 			additionalMatchStepIds = append(additionalMatchStepIds, *match.TriggerStepID)
 		}
 	}
@@ -1452,7 +1452,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 	additionalMatches := make([]CreateMatchOpts, 0, len(satisfiedMatches))
 
 	for _, match := range satisfiedMatches {
-		if match.TriggerStepID != nil && match.Action == sqlcv1.V1MatchConditionActionCREATEMATCH {
+		if match.TriggerStepID != nil && match.Action == enums.V1MatchConditionActionCREATEMATCH {
 			conditions, ok := stepIdsToConditions[match.TriggerStepID.String()]
 
 			if !ok {
@@ -1494,7 +1494,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 
 			for _, condition := range conditions {
 				switch condition.Kind {
-				case sqlcv1.V1StepMatchConditionKindSLEEP:
+				case enums.V1StepMatchConditionKindSLEEP:
 					c, err := m.durableSleepCondition(
 						ctx,
 						tx,
@@ -1510,7 +1510,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 					}
 
 					opt.Conditions = append(opt.Conditions, *c)
-				case sqlcv1.V1StepMatchConditionKindUSEREVENT:
+				case enums.V1StepMatchConditionKindUSEREVENT:
 					opt.Conditions = append(opt.Conditions, m.userEventCondition(
 						condition.OrGroupID,
 						condition.ReadableDataKey,
@@ -1518,7 +1518,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 						condition.Expression.String,
 						condition.Action,
 					))
-				case sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE:
+				case enums.V1StepMatchConditionKindPARENTOVERRIDE:
 					continue
 				}
 			}
@@ -1538,7 +1538,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 	return nil
 }
 
-func (m *sharedRepository) durableSleepCondition(ctx context.Context, tx sqlcv1.DBTX, tenantId uuid.UUID, orGroupId uuid.UUID, readableDataKey, sleepDuration string, action sqlcv1.V1MatchConditionAction) (*GroupMatchCondition, error) {
+func (m *sharedRepository) durableSleepCondition(ctx context.Context, tx sqlcv1.DBTX, tenantId uuid.UUID, orGroupId uuid.UUID, readableDataKey, sleepDuration string, action enums.V1MatchConditionAction) (*GroupMatchCondition, error) {
 	// FIXME: make this a proper bulk write
 	sleep, err := m.queries.CreateDurableSleep(ctx, tx, sqlcv1.CreateDurableSleepParams{
 		TenantID:       tenantId,
@@ -1567,7 +1567,7 @@ func (m *sharedRepository) durableSleepCondition(ctx context.Context, tx sqlcv1.
 	}, nil
 }
 
-func (m *sharedRepository) userEventCondition(orGroupId uuid.UUID, readableDataKey, eventKey, expression string, action sqlcv1.V1MatchConditionAction) GroupMatchCondition {
+func (m *sharedRepository) userEventCondition(orGroupId uuid.UUID, readableDataKey, eventKey, expression string, action enums.V1MatchConditionAction) GroupMatchCondition {
 	return GroupMatchCondition{
 		GroupId:         orGroupId,
 		EventType:       sqlcv1.V1EventTypeUSER,
