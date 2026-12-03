@@ -5,7 +5,6 @@ import { defineConfig } from 'oxlint';
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
   'import/no-namespace': 'off',
-  'quality/no-chained-type-assertions': 'off',
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/incompatible-library': 'off',
