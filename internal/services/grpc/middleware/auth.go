@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	authtoken "github.com/hatchet-dev/hatchet/pkg/auth/token"
@@ -81,6 +82,14 @@ func (a *GRPCAuthN) Middleware(ctx context.Context, header http.Header) (context
 	if err != nil {
 		a.l.Error().Ctx(ctx).Err(err).Msg("could not decode the run context of the token")
 		return nil, forbidden
+	}
+
+	if err := runtoken.CheckOwningRun(ctx, a.config.V1, principal); err != nil {
+		if errors.Is(err, runtoken.ErrRunEnded) {
+			return nil, connect.NewError(connect.CodeUnauthenticated, err)
+		}
+
+		return nil, a.couldNotCheckToken(ctx, err)
 	}
 
 	ctx = pkgauthz.WithPrincipal(ctx, principal)

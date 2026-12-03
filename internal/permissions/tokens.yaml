@@ -85,6 +85,7 @@ capabilities:
     group: "Processes"
     description: "Run a sandbox harness: trigger allowed tool runs and read their results"
     grpc:
+      - /WorkflowService/TriggerWorkflow
       - /v1.AdminService/TriggerWorkflowRun
       - /v1.AdminService/GetRunDetails
       - /Dispatcher/SubscribeToWorkflowRuns

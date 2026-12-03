@@ -35,7 +35,6 @@ type Config struct {
 	ProviderRefreshInterval time.Duration
 	MaxFileBytes            int64
 	TurnTimeout             time.Duration
-	RunTokenTTL             time.Duration
 }
 
 type Deps struct {
@@ -89,9 +88,6 @@ func (c Config) withDefaults() Config {
 	if c.TurnTimeout <= 0 {
 		c.TurnTimeout = 24 * time.Hour
 	}
-	if c.RunTokenTTL <= 0 {
-		c.RunTokenTTL = time.Hour
-	}
 	return c
 }
 
@@ -132,6 +128,11 @@ func Run(ctx context.Context, deps Deps) error {
 			case <-ticker.C:
 				if _, err := deps.Repo.PruneTurns(gctx, time.Now().Add(-turnRetention)); err != nil && gctx.Err() == nil {
 					l.Warn().Err(err).Msg("could not prune sandbox turns")
+				}
+				if deps.Tokens != nil {
+					if _, err := deps.Tokens.PruneRunTokens(gctx, time.Now().Add(-turnRetention)); err != nil && gctx.Err() == nil {
+						l.Warn().Err(err).Msg("could not prune run tokens")
+					}
 				}
 			}
 		}

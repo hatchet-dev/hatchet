@@ -164,6 +164,9 @@ func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input T
 		if err := input.Grant.validate(); err != nil {
 			return TurnResult{}, err
 		}
+		if _, err := uuid.Parse(parentRunID); err != nil {
+			return TurnResult{}, errNoOwningRun
+		}
 	}
 	switch input.Fn {
 	case CreateFn:
@@ -529,17 +532,21 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 	return inst, true, nil
 }
 
+const runTokenExpiry = 10 * 365 * 24 * time.Hour
+
+var errNoOwningRun = errors.New("grant needs sandbox.create to be called from inside a task run, the sandbox's access ends with that run")
+
 func (r *turnRunner) issueRunToken(ctx context.Context, sb *sqlcv1.V1Sandbox, parentRunID string, rc authz.RunContext) (string, error) {
 	if r.jwt == nil || r.tokens == nil {
 		return "", errors.New("this sandbox operator cannot mint run tokens")
 	}
 	ownerID, err := uuid.Parse(parentRunID)
 	if err != nil {
-		return "", errors.New("grant needs sandbox.create to be called from inside a task run, the sandbox's access ends with that run")
+		return "", errNoOwningRun
 	}
 	rc.RunID = ownerID
 	rc.SandboxID = sb.ID
-	expires := time.Now().Add(r.cfg.RunTokenTTL)
+	expires := time.Now().Add(runTokenExpiry)
 	minted, err := r.jwt.GenerateTenantToken(ctx, r.tenantId, "sandbox "+sb.ID, true, false, &expires, token.WithRunContext(rc))
 	if err != nil {
 		return "", fmt.Errorf("mint run token for sandbox %s: %w", sb.ID, err)

@@ -192,6 +192,24 @@ func (q *Queries) ListAPITokensByTenant(ctx context.Context, db DBTX, tenantid u
 	return items, nil
 }
 
+const pruneRunTokens = `-- name: PruneRunTokens :execrows
+DELETE FROM "APIToken" t
+WHERE
+    t."runContext" IS NOT NULL
+    AND COALESCE(t."revokedAt", t."createdAt") < $1::timestamp
+    AND NOT EXISTS (
+        SELECT 1 FROM v1_sandbox s WHERE s.run_token_id = t."id" AND s.deleted_at IS NULL
+    )
+`
+
+func (q *Queries) PruneRunTokens(ctx context.Context, db DBTX, cutoff pgtype.Timestamp) (int64, error) {
+	result, err := db.Exec(ctx, pruneRunTokens, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeAPIToken = `-- name: RevokeAPIToken :exec
 UPDATE
     "APIToken"

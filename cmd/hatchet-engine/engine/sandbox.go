@@ -64,7 +64,6 @@ func startSandboxOperator(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 				DrainTimeout:            cf.DrainTimeout,
 				ProviderRefreshInterval: cf.ProviderRefreshInterval,
 				MaxFileBytes:            cf.MaxFileBytes,
-				RunTokenTTL:             cf.RunTokenTTL,
 			},
 		})
 	})

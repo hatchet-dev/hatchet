@@ -881,7 +881,7 @@ type AssignedAction struct {
 	BatchKey *string `protobuf:"bytes,28,opt,name=batchKey,proto3,oneof" json:"batchKey,omitempty"`
 	// (optional) inserted_at of the assigned task. The DAG operator uses this to prune durable log partitions.
 	TaskInsertedAt *timestamppb.Timestamp `protobuf:"bytes,29,opt,name=task_inserted_at,json=taskInsertedAt,proto3,oneof" json:"task_inserted_at,omitempty"`
-	// (optional) JSON auth context the engine attached to the run. Set only on runs triggered by a run token.
+	// (optional) JSON auth context the engine attached to the run
 	AuthContext *string `protobuf:"bytes,30,opt,name=auth_context,json=authContext,proto3,oneof" json:"auth_context,omitempty"`
 }
 

@@ -10,13 +10,13 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/internal/statusutils"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
@@ -515,14 +515,10 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("tenant has reached %d%% of its task runs limit", trLimit))
 	}
 
-	var authContext []byte
+	authContext, err := runtoken.Authorize(ctx, a.repo, tenantId, req.WorkflowName, false)
 
-	if principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal); ok && principal.Kind == pkgauthz.RunToken {
-		authContext, err = a.authorizeRunTokenTrigger(ctx, tenantId, principal, req.WorkflowName)
-
-		if err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
 	}
 
 	opt, err := a.newTriggerOpt(ctx, tenantId, req, authContext)
@@ -704,62 +700,6 @@ func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.Get
 		Done:               done,
 		IsEvicted:          anyEvicted,
 	}, nil
-}
-
-func (a *AdminServiceImpl) authorizeRunTokenTrigger(ctx context.Context, tenantId uuid.UUID, principal pkgauthz.TokenPrincipal, workflowName string) ([]byte, error) {
-	rc := principal.Run
-
-	if rc == nil || principal.TenantID == nil || *principal.TenantID != tenantId {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("run token is not bound to this tenant"))
-	}
-
-	ended, err := a.repo.Tasks().IsWorkflowRunFinalized(ctx, tenantId, rc.RunID)
-
-	if err != nil {
-		return nil, fmt.Errorf("could not check the run that owns the token: %w", err)
-	}
-
-	if ended {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("the run that owns this token has ended"))
-	}
-
-	if !rc.MayRun(workflowName) {
-		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("this sandbox was not granted workflow %s", workflowName))
-	}
-
-	workflow, err := a.repo.Workflows().GetWorkflowByName(ctx, tenantId, workflowName)
-
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("workflow %s not found", workflowName))
-		}
-
-		return nil, fmt.Errorf("could not get workflow: %w", err)
-	}
-
-	version, err := a.repo.Workflows().GetLatestWorkflowVersion(ctx, tenantId, workflow.ID)
-
-	if err != nil {
-		return nil, fmt.Errorf("could not get workflow version: %w", err)
-	}
-
-	if !version.WorkflowVersion.RequiresAuth {
-		return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("workflow %s is not registered with requires_auth, so a sandbox cannot trigger it", workflowName))
-	}
-
-	if rc.MaxRuns > 0 {
-		count, err := a.repo.APIToken().IncrementSpawnCount(ctx, tenantId, principal.TokenID)
-
-		if err != nil {
-			return nil, fmt.Errorf("could not count the run: %w", err)
-		}
-
-		if count > rc.MaxRuns {
-			return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("this sandbox has used all %d runs it was granted", rc.MaxRuns))
-		}
-	}
-
-	return json.Marshal(rc.AuthContext(principal.TokenID))
 }
 
 func (a *AdminServiceImpl) newTriggerOpt(

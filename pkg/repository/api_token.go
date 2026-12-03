@@ -42,6 +42,7 @@ type APITokenRepository interface {
 	RevokeAPIToken(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error
 	DeleteAPIToken(ctx context.Context, tenantId, id uuid.UUID) error
 	IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error)
+	PruneRunTokens(ctx context.Context, cutoff time.Time) (int64, error)
 }
 
 type apiTokenRepository struct {
@@ -65,6 +66,10 @@ func (a *apiTokenRepository) RevokeAPIToken(ctx context.Context, tenantId uuid.U
 
 func (a *apiTokenRepository) IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error) {
 	return a.queries.IncrementAPITokenSpawnCount(ctx, a.pool.ForTenant(tenantId), id)
+}
+
+func (a *apiTokenRepository) PruneRunTokens(ctx context.Context, cutoff time.Time) (int64, error) {
+	return a.queries.PruneRunTokens(ctx, a.pool.ForShared(), sqlchelpers.TimestampFromTime(cutoff))
 }
 
 func (a *apiTokenRepository) ListAPITokensByTenant(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.APIToken, error) {

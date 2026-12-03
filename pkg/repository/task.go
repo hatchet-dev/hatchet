@@ -767,6 +767,7 @@ func (r *sharedRepository) GetTaskByExternalId(ctx context.Context, tenantId, ta
 		DesiredWorkerID:           res.DesiredWorkerID,
 		TriggeringEventExternalID: res.TriggeringEventExternalID,
 		TriggeringEventKey:        res.TriggeringEventKey,
+		AuthContext:               res.AuthContext,
 	}
 
 	r.taskLookupCache.Add(key, &row)

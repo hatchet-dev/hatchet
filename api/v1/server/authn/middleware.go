@@ -16,6 +16,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/middleware"
 	"github.com/hatchet-dev/hatchet/api/v1/server/middleware/redirect"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
@@ -375,6 +376,12 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 	principal, err := authz.TokenPrincipalFromRow(tokenUUID, tenantId, dbToken.ReadOnly, dbToken.Capabilities, dbToken.RunContext)
 	if err != nil {
 		a.l.Error().Ctx(ctx).Err(err).Msg("could not decode the run context of the token")
+		return forbidden
+	}
+
+	if err := runtoken.CheckOwningRun(ctx, a.config.V1, principal); err != nil {
+		a.l.Debug().Ctx(ctx).Err(err).Msg("run token refused")
+
 		return forbidden
 	}
 
