@@ -95,8 +95,9 @@ type Scheduler struct {
 	// for the contract. Advanced on the run loop, read from any goroutine.
 	capacityEpoch atomic.Uint64
 
-	// warmedSlotTypes tracks (worker, slot type) pairs whose slots have appeared in the
-	// in-memory pool at least once. An empty pool is ambiguous — a worker which has not
+	// warmedSlotTypes tracks (worker, slot type) pairs whose pool contents are known: a
+	// replenish has applied an availability read for the pair, or its slots have been
+	// seen in the in-memory pool. An empty pool is ambiguous — a worker which has not
 	// been replenished yet looks identical to a fully saturated one — so utilization is
 	// only derived from capacity once the pair has warmed up.
 	warmedSlotTypes map[uuid.UUID]map[string]struct{}
@@ -710,6 +711,18 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			}
 			slots = append(slots, unackedSlots...)
 			pool.reset(slots, expiresAt)
+
+			// An applied availability read settles the pair's utilization even when
+			// it leaves the pool empty: every slot is then held by a running task. A
+			// worker whose slots are all taken between two snapshots is only ever
+			// seen with an empty pool, so the read is what marks it warm.
+			if _, ok := availableByPool[key]; ok {
+				if s.warmedSlotTypes[key.workerId] == nil {
+					s.warmedSlotTypes[key.workerId] = make(map[string]struct{})
+				}
+
+				s.warmedSlotTypes[key.workerId][key.slotType] = struct{}{}
+			}
 
 			nextPools[key] = pool
 			if nextPoolsByWorker[key.workerId] == nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	repo "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -1053,6 +1054,156 @@ func TestScheduler_GetSnapshotInput_WarmupAndSaturation(t *testing.T) {
 	require.True(t, ok)
 	require.NotContains(t, in.WorkerSlotUtilization, workerId)
 	onLoop(t, s, func() { require.Empty(t, s.warmedSlotTypes) })
+}
+
+// A worker whose only slot is assigned, flushed and replenished away before any
+// snapshot runs is never seen with a slot in its pool. It must still report as
+// saturated, and its slots must reach the worker label gauges.
+func TestScheduler_GetSnapshotInput_ReportsWorkerSaturatedBeforeFirstSnapshot(t *testing.T) {
+	ctx := context.Background()
+	tenantId := uuid.New()
+	workerId := uuid.New()
+
+	available := map[uuid.UUID]map[string]int32{workerId: {repo.SlotTypeDefault: 1}}
+	s := newTestScheduler(t, tenantId, starvedActionRepo(available))
+	s.setWorkers([]*repo.ListActiveWorkersResult{{
+		ID:               workerId,
+		Name:             "w1",
+		Labels:           []*sqlcv1.ListManyWorkerLabelsRow{strLabel("pool", "gpu")},
+		TotalSlotsByType: map[string]int{repo.SlotTypeDefault: 1},
+	}})
+
+	require.NoError(t, s.replenish(ctx, true))
+
+	var a *action
+	onLoop(t, s, func() { a = s.actions["A"] })
+	res := assignOne(t, s, a, testQI(tenantId, "A", 1), nil, defaultRequest(), nil, nil)
+	require.True(t, res.succeeded)
+
+	// the flush persists the assignment, so the next availability read finds no free slot
+	available[workerId][repo.SlotTypeDefault] = 0
+	s.ack([]int{res.ackId})
+	require.NoError(t, s.replenish(ctx, false))
+
+	in, ok := s.getSnapshotInput(ctx)
+	require.True(t, ok)
+	require.Equal(t, &SlotUtilization{UtilizedSlots: 1, NonUtilizedSlots: 0}, in.WorkerSlotUtilization[workerId])
+
+	ext := NewPrometheusExtension(nil)
+	t.Cleanup(func() { require.NoError(t, ext.CleanupTenant(tenantId)) })
+	ext.ReportSnapshot(ctx, tenantId, in)
+
+	series := map[LabelPairPromLabels]float64{defaultSeries("pool", "gpu"): 1}
+	require.Equal(t, series, collectLabelPairSeries(t, prometheus.TenantWorkerLabelSlots, tenantId.String()))
+	require.Equal(t, series, collectLabelPairSeries(t, prometheus.TenantUsedWorkerLabelSlots, tenantId.String()))
+}
+
+// A scheduler can first see a worker while every slot of a type is held by a
+// running task, e.g. after an engine restart.
+func TestScheduler_GetSnapshotInput_ReportsWorkerFullAtFirstReplenish(t *testing.T) {
+	workerId := uuid.New()
+
+	available := map[uuid.UUID]map[string]int32{workerId: {repo.SlotTypeDefault: 0, repo.SlotTypeDurable: 10}}
+	s := newTestScheduler(t, uuid.New(), starvedActionRepo(available))
+	s.setWorkers([]*repo.ListActiveWorkersResult{{
+		ID:               workerId,
+		Name:             "w1",
+		TotalSlotsByType: map[string]int{repo.SlotTypeDefault: 5, repo.SlotTypeDurable: 10},
+	}})
+
+	require.NoError(t, s.replenish(context.Background(), true))
+
+	in, ok := s.getSnapshotInput(context.Background())
+	require.True(t, ok)
+
+	byType := in.WorkerSlotUtilizationByType[workerId]
+	require.Equal(t, &SlotUtilization{UtilizedSlots: 5, NonUtilizedSlots: 0}, byType[repo.SlotTypeDefault])
+	require.Equal(t, &SlotUtilization{UtilizedSlots: 0, NonUtilizedSlots: 10}, byType[repo.SlotTypeDurable])
+}
+
+// Only an applied availability read warms a worker: one which joins after the
+// read, or whose read fails, keeps reporting zero slots rather than saturation.
+func TestScheduler_GetSnapshotInput_WorkerWithoutAvailabilityReadReportsNoSlots(t *testing.T) {
+	ctx := context.Background()
+	first, late := uuid.New(), uuid.New()
+	activeWorker := func(id uuid.UUID) *repo.ListActiveWorkersResult {
+		return &repo.ListActiveWorkersResult{ID: id, Name: "w", TotalSlotsByType: map[string]int{repo.SlotTypeDefault: 3}}
+	}
+	utilization := func(s *Scheduler, id uuid.UUID) *SlotUtilization {
+		in, ok := s.getSnapshotInput(ctx)
+		require.True(t, ok)
+		return in.WorkerSlotUtilization[id]
+	}
+
+	t.Run("joins_after_replenish", func(t *testing.T) {
+		available := map[uuid.UUID]map[string]int32{first: {repo.SlotTypeDefault: 0}, late: {repo.SlotTypeDefault: 0}}
+		s := newTestScheduler(t, uuid.New(), starvedActionRepo(available))
+		s.setWorkers([]*repo.ListActiveWorkersResult{activeWorker(first)})
+
+		require.NoError(t, s.replenish(ctx, true))
+		s.addWorker(activeWorker(late))
+
+		require.Equal(t, &SlotUtilization{UtilizedSlots: 3}, utilization(s, first))
+		require.Equal(t, &SlotUtilization{}, utilization(s, late))
+
+		require.NoError(t, s.replenish(ctx, true))
+		require.Equal(t, &SlotUtilization{UtilizedSlots: 3}, utilization(s, late))
+	})
+
+	t.Run("availability_read_fails", func(t *testing.T) {
+		ar := starvedActionRepo(map[uuid.UUID]map[string]int32{first: {repo.SlotTypeDefault: 0}})
+		ar.listAvailableSlotsForWorkersAndTypesFn = func(context.Context, uuid.UUID, sqlcv1.ListAvailableSlotsForWorkersAndTypesParams) ([]*sqlcv1.ListAvailableSlotsForWorkersAndTypesRow, error) {
+			return nil, fmt.Errorf("boom")
+		}
+		s := newTestScheduler(t, uuid.New(), ar)
+		s.setWorkers([]*repo.ListActiveWorkersResult{activeWorker(first)})
+
+		require.Error(t, s.replenish(ctx, true))
+		require.Equal(t, &SlotUtilization{}, utilization(s, first))
+		onLoop(t, s, func() { require.Empty(t, s.warmedSlotTypes) })
+	})
+}
+
+// A worker removed while a replenish is in flight must not have warm state
+// written back for it when that cycle applies.
+func TestScheduler_Replenish_DoesNotWarmWorkerRemovedMidCycle(t *testing.T) {
+	for _, tt := range []struct {
+		remove func(s *Scheduler, workerId uuid.UUID)
+		name   string
+	}{
+		{name: "remove_worker", remove: func(s *Scheduler, workerId uuid.UUID) { s.removeWorker(workerId) }},
+		{name: "set_workers", remove: func(s *Scheduler, _ uuid.UUID) { s.setWorkers(nil) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			workerId := uuid.New()
+			reading, resume := make(chan struct{}), make(chan struct{})
+
+			ar := starvedActionRepo(map[uuid.UUID]map[string]int32{workerId: {repo.SlotTypeDefault: 0}})
+			readAvailable := ar.listAvailableSlotsForWorkersAndTypesFn
+			ar.listAvailableSlotsForWorkersAndTypesFn = func(ctx context.Context, tenantId uuid.UUID, params sqlcv1.ListAvailableSlotsForWorkersAndTypesParams) ([]*sqlcv1.ListAvailableSlotsForWorkersAndTypesRow, error) {
+				close(reading)
+				<-resume
+				return readAvailable(ctx, tenantId, params)
+			}
+
+			s := newTestScheduler(t, uuid.New(), ar)
+			s.setWorkers([]*repo.ListActiveWorkersResult{{
+				ID:               workerId,
+				Name:             "w1",
+				TotalSlotsByType: map[string]int{repo.SlotTypeDefault: 1},
+			}})
+
+			done := make(chan error, 1)
+			go func() { done <- s.replenish(context.Background(), true) }()
+
+			<-reading
+			tt.remove(s, workerId)
+			close(resume)
+			require.NoError(t, <-done)
+
+			onLoop(t, s, func() { require.Empty(t, s.warmedSlotTypes) })
+		})
+	}
 }
 
 func TestScheduler_GetSnapshotInput_FallsBackToWalkedCountsWithoutCapacity(t *testing.T) {
