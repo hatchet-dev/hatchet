@@ -505,12 +505,12 @@ func (t *tenantManager) startBatchSchedulerLocked(ctx context.Context, stepId uu
 			case t.resultsCh <- res:
 			default:
 				// Ensure we don't block indefinitely; fall back to goroutine. The batch tick
-				// that emits is a registered result producer, so the send it hands off is
-				// counted as an extension of it and a drain waits for it too.
-				t.cf.producers.extend()
+				// that emits is registered with the shutdown guard, so the send it hands off
+				// is counted as an extension of it and a drain waits for it too.
+				t.cf.shutdownGuard.extend()
 
 				go func() {
-					defer t.cf.producers.leave()
+					defer t.cf.shutdownGuard.unregister()
 
 					t.resultsCh <- res
 				}()

@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestResultProducers_DrainWaitsForRegisteredRunsAndRefusesNewOnes(t *testing.T) {
-	r := newResultProducers()
+func TestShutdownGuard_DrainWaitsForRegisteredRunsAndRefusesNewOnes(t *testing.T) {
+	r := newShutdownGuard()
 
-	require.True(t, r.enter())
+	require.True(t, r.register())
 
 	drained := make(chan error, 1)
 	go func() { drained <- r.drain(context.Background()) }()
@@ -22,10 +22,10 @@ func TestResultProducers_DrainWaitsForRegisteredRunsAndRefusesNewOnes(t *testing
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	require.False(t, r.enter(), "a run must not be admitted while draining")
+	require.False(t, r.register(), "a run must not be admitted while draining")
 
 	r.extend()
-	r.leave()
+	r.unregister()
 
 	select {
 	case err := <-drained:
@@ -33,7 +33,7 @@ func TestResultProducers_DrainWaitsForRegisteredRunsAndRefusesNewOnes(t *testing
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	r.leave()
+	r.unregister()
 
 	select {
 	case err := <-drained:
@@ -45,25 +45,25 @@ func TestResultProducers_DrainWaitsForRegisteredRunsAndRefusesNewOnes(t *testing
 	require.NoError(t, r.drain(context.Background()), "a second drain returns at once")
 }
 
-func TestResultProducers_DrainReturnsContextErrorWhileARunIsStillRegistered(t *testing.T) {
-	r := newResultProducers()
+func TestShutdownGuard_DrainReturnsContextErrorWhileARunIsStillRegistered(t *testing.T) {
+	r := newShutdownGuard()
 
-	require.True(t, r.enter())
+	require.True(t, r.register())
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 
 	require.ErrorIs(t, r.drain(ctx), context.DeadlineExceeded)
 
-	r.leave()
+	r.unregister()
 }
 
-func TestResultProducers_NilGatesNothing(t *testing.T) {
-	var r *resultProducers
+func TestShutdownGuard_NilGatesNothing(t *testing.T) {
+	var r *shutdownGuard
 
-	require.True(t, r.enter())
+	require.True(t, r.register())
 	r.extend()
-	r.leave()
-	r.leave()
+	r.unregister()
+	r.unregister()
 	require.NoError(t, r.drain(context.Background()))
 }

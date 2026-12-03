@@ -68,8 +68,8 @@ type Queuer struct {
 
 	cleanup func()
 
-	// producers gates and counts flushes, which commit and send to resultsCh
-	producers *resultProducers
+	// shutdownGuard admits and counts flushes, which commit and send to resultsCh
+	shutdownGuard *shutdownGuard
 
 	isCleanedUp bool
 
@@ -149,7 +149,7 @@ func newQueuer(conf *sharedConfig, tenantId uuid.UUID, queueName string, s *Sche
 		tenantId:      tenantId,
 		queueName:     queueName,
 		promGate:      conf.promGate,
-		producers:     conf.producers,
+		shutdownGuard: conf.shutdownGuard,
 		l:             &queueLogger,
 		s:             s,
 		limit:         defaultLimit,
@@ -407,17 +407,17 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 			go func(ar *assignResults) {
 				defer wg.Done()
 
-				// The flush commits, so it registers as a result producer first. Once the
-				// pool drains its results it is refused, and its items stay queued for
+				// The flush commits, so it registers with the shutdown guard first. Once
+				// the pool drains its results it is refused, and its items stay queued for
 				// another scheduler. An admitted flush is not cancelled with the loop (a
 				// write cancelled while it commits can fail with its assignments in the
 				// database, and then no result is sent for them), and the drain waits for
 				// its result.
-				if !q.producers.enter() {
+				if !q.shutdownGuard.register() {
 					return
 				}
 
-				defer q.producers.leave()
+				defer q.shutdownGuard.unregister()
 
 				startFlush := time.Now()
 

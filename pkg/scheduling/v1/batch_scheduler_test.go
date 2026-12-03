@@ -1042,16 +1042,16 @@ func TestBatchSchedulerEvictsEmptiedGroupWithStaleDeadline(t *testing.T) {
 	require.False(t, scheduler.groupIsIdle(group))
 }
 
-// A tick is a result producer: once the pool drains its results, a tick neither reads nor
-// writes nor emits, so what is buffered stays queued for another scheduler. Before the drain
-// the same tick fetches and emits.
+// A tick registers with the shutdown guard: once the pool drains its results, a tick neither
+// reads nor writes nor emits, so what is buffered stays queued for another scheduler. Before
+// the drain the same tick fetches and emits.
 func TestBatchSchedulerTickIsRefusedOnceResultsAreDrained(t *testing.T) {
 	tenantId := uuid.MustParse("00000000-0000-0000-0000-000000000006")
 	stepId := uuid.MustParse("00000000-0000-0000-0000-000000000060")
 
 	newScheduler := func(repo *fakeBatchRepo, emitted *[]*QueueResults) *BatchScheduler {
 		cf := newTestSharedConfig(repo)
-		cf.producers = newResultProducers()
+		cf.shutdownGuard = newShutdownGuard()
 
 		scheduler := newBatchScheduler(
 			cf,
@@ -1098,7 +1098,7 @@ func TestBatchSchedulerTickIsRefusedOnceResultsAreDrained(t *testing.T) {
 	emitted = nil
 	scheduler = newScheduler(repo, &emitted)
 
-	require.NoError(t, scheduler.cf.producers.drain(context.Background()))
+	require.NoError(t, scheduler.cf.shutdownGuard.drain(context.Background()))
 	require.NoError(t, scheduler.tick())
 	require.Empty(t, repo.listExcludeCalls, "a tick after the drain reads nothing")
 	require.Empty(t, emitted, "a tick after the drain emits nothing")

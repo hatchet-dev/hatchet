@@ -293,9 +293,8 @@ func (s *Scheduler) Start() (func() error, error) {
 	queueResults := s.pool.GetResultsCh()
 
 	// A result holds assignments that are already committed, so it is published even after
-	// the scheduler is asked to stop: the loop runs until the cleanup has drained the pool's
-	// producers and closed stopResults, and returns once what was left in the channel is
-	// published.
+	// the scheduler is asked to stop: the loop runs until the cleanup has drained the pool
+	// and closed stopResults, and returns once what was left in the channel is published.
 	publishCtx := context.WithoutCancel(ctx)
 	stopResults := make(chan struct{})
 	resultsPublished := make(chan struct{})

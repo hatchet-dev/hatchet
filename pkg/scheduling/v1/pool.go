@@ -42,8 +42,8 @@ type sharedConfig struct {
 
 	concurrencyInMemoryIndexEnabled bool
 
-	// producers counts the runs that may still send to resultsCh (see resultProducers)
-	producers *resultProducers
+	// shutdownGuard admits and counts the runs that may still send to resultsCh
+	shutdownGuard *shutdownGuard
 }
 
 // SchedulingPool is responsible for managing a pool of tenantManagers.
@@ -106,7 +106,7 @@ func NewSchedulingPool(
 			schedulerAdvisoryLockTimeout:           schedulerAdvisoryLockTimeout,
 			concurrencyInMemoryIndexEnabled:        concurrencyInMemoryIndexEnabled,
 			taskRepo:                               taskRepo,
-			producers:                              newResultProducers(),
+			shutdownGuard:                          newShutdownGuard(),
 		},
 		resultsCh:                   resultsCh,
 		concurrencyResultsCh:        concurrencyResultsCh,
@@ -222,7 +222,7 @@ func (p *SchedulingPool) cleanupTenants(toCleanup []*tenantManager) {
 // results, so that nothing more arrives on the results channel once it returns nil. When ctx
 // ends first it returns ctx's error, and the runs still registered may send after it.
 func (p *SchedulingPool) DrainResults(ctx context.Context) error {
-	return p.cf.producers.drain(ctx)
+	return p.cf.shutdownGuard.drain(ctx)
 }
 
 func (p *SchedulingPool) Replenish(ctx context.Context, tenantId uuid.UUID) {
@@ -317,11 +317,11 @@ func (p *SchedulingPool) RunOptimisticScheduling(ctx context.Context, tenantId u
 	}
 
 	// a draining pool admits no run that would commit; the caller falls back to the queue
-	if !p.cf.producers.enter() {
+	if !p.cf.shutdownGuard.register() {
 		return nil, nil, nil, nil, ErrNoOptimisticSlots
 	}
 
-	defer p.cf.producers.leave()
+	defer p.cf.shutdownGuard.unregister()
 
 	return tm.runOptimisticScheduling(ctx, opts, localWorkerIds)
 }
@@ -350,11 +350,11 @@ func (p *SchedulingPool) RunOptimisticSchedulingFromEvents(ctx context.Context, 
 	}
 
 	// a draining pool admits no run that would commit; the caller falls back to the queue
-	if !p.cf.producers.enter() {
+	if !p.cf.shutdownGuard.register() {
 		return nil, nil, ErrNoOptimisticSlots
 	}
 
-	defer p.cf.producers.leave()
+	defer p.cf.shutdownGuard.unregister()
 
 	return tm.runOptimisticSchedulingFromEvents(ctx, opts, localWorkerIds)
 }

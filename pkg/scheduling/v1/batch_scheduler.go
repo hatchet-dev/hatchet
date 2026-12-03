@@ -344,14 +344,14 @@ func (b *BatchScheduler) shouldMemoryLimitFlush(group *batchGroup) (bool, int) {
 
 func (b *BatchScheduler) tick() error {
 	// Every send to the results channel (waiting events, schedule timeouts, assignments)
-	// happens inside a tick, so the tick is the result producer: it registers before it
-	// writes anything. Once the pool drains its results no tick runs, and what is buffered
-	// stays queued for another scheduler.
-	if !b.cf.producers.enter() {
+	// happens inside a tick, so the tick is what registers with the shutdown guard, before
+	// it writes anything. Once the pool drains its results no tick runs, and what is
+	// buffered stays queued for another scheduler.
+	if !b.cf.shutdownGuard.register() {
 		return nil
 	}
 
-	defer b.cf.producers.leave()
+	defer b.cf.shutdownGuard.unregister()
 
 	ctx, span := telemetry.NewSpan(b.ctx, "batch-scheduler-tick")
 	defer span.End()
