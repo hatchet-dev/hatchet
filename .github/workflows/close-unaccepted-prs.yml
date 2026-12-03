@@ -105,9 +105,17 @@ jobs:
               return comments.some(c => c.body && c.body.includes(MARKER));
             }
 
-            async function processPR(pr) {
-              const number = pr.number;
+            async function processPR({ number }) {
+              const { data: pr } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: number,
+              });
 
+              if (pr.state !== 'open') {
+                core.info(`#${number}: not open, skipping`);
+                return;
+              }
               if (pr.draft) {
                 core.info(`#${number}: draft, skipping`);
                 return;
