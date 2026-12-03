@@ -11,7 +11,7 @@ import type { VariantProps } from 'class-variance-authority';
 import { intervalToDuration } from 'date-fns';
 import type { Duration as DateFnsDuration } from 'date-fns';
 import { Clock } from 'lucide-react';
-import * as React from 'react';
+import type { HTMLAttributes } from 'react';
 
 function formatDuration(duration: DateFnsDuration, rawTimeMs: number): string {
   const parts = [];
@@ -78,7 +78,7 @@ const durationVariants = cva('text-sm', {
 
 interface DurationProps
   extends
-    React.HTMLAttributes<HTMLDivElement>,
+    HTMLAttributes<HTMLDivElement>,
     VariantProps<typeof durationVariants> {
   start?: string | Date | null;
   end?: string | Date | null;

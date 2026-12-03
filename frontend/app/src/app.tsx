@@ -3,6 +3,7 @@ import { REFERRAL_CODE_KEY, sanitizeReferralCode } from './lib/referral';
 import { captureUtmParams } from './lib/utm';
 import queryClient from './query-client.tsx';
 import Router from './router.tsx';
+// oxlint-disable-next-line import/no-namespace -- `init` and the integration names are too generic unprefixed
 import * as Sentry from '@sentry/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import ReactDOM from 'react-dom/client';

@@ -1,3 +1,4 @@
+// oxlint-disable-next-line import/no-namespace -- the sandboxed bootstrap requires the whole module
 import * as magicLinkHelpers from '../pages/auth/magic-link/magic-link';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

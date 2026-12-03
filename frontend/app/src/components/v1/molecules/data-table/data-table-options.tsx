@@ -42,8 +42,7 @@ import { Cross2Icon, MixerHorizontalIcon } from '@radix-ui/react-icons';
 import { ChevronDownIcon } from '@radix-ui/react-icons';
 import type { ColumnFiltersState, Table } from '@tanstack/react-table';
 import type { Column } from '@tanstack/react-table';
-import * as React from 'react';
-import { startTransition } from 'react';
+import { Fragment, startTransition, useMemo, useRef, useState } from 'react';
 
 interface FilterControlProps<TData> {
   table: Table<TData>;
@@ -65,13 +64,13 @@ function FilterControl<TData>({
   filter,
 }: FilterControlProps<TData>) {
   const value = column?.getFilterValue();
-  const [searchTerm, setSearchTerm] = React.useState('');
-  const keyInputRef = React.useRef<HTMLInputElement>(null);
-  const valueInputRef = React.useRef<HTMLInputElement>(null);
-  const arrayValueInputRef = React.useRef<HTMLInputElement>(null);
-  const [newKey, setNewKey] = React.useState('');
-  const [newValue, setNewValue] = React.useState('');
-  const [newArrayValue, setNewArrayValue] = React.useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const valueInputRef = useRef<HTMLInputElement>(null);
+  const arrayValueInputRef = useRef<HTMLInputElement>(null);
+  const [newKey, setNewKey] = useState('');
+  const [newValue, setNewValue] = useState('');
+  const [newArrayValue, setNewArrayValue] = useState('');
 
   if (!filter.type) {
     return null;
@@ -416,7 +415,7 @@ function FilterControl<TData>({
                   option.subOptions?.map((s) => s.value) || [];
 
                 return (
-                  <React.Fragment key={option.value}>
+                  <Fragment key={option.value}>
                     <div className="flex items-center space-x-2 rounded-md px-2 py-1.5 hover:bg-muted/50">
                       <Checkbox
                         id={`${filter.columnId}-${option.value}`}
@@ -532,7 +531,7 @@ function FilterControl<TData>({
                           </div>
                         );
                       })}
-                  </React.Fragment>
+                  </Fragment>
                 );
               })
             ) : (
@@ -594,7 +593,7 @@ export function DataTableOptions<TData>({
   onResetFilters,
 }: DataTableOptionsProps<TData>) {
   const cf: ColumnFiltersState | undefined = table.getState().columnFilters;
-  const activeFiltersCount = React.useMemo(
+  const activeFiltersCount = useMemo(
     () =>
       cf?.filter((f) => {
         if (
@@ -883,7 +882,7 @@ export function DataTableOptionsContent<TData>({
   onResetFilters,
   activeFiltersCount = 0,
 }: DataTableOptionsContentProps<TData>) {
-  const [selectedTab, setSelectedTab] = React.useState<'filters' | 'columns'>(
+  const [selectedTab, setSelectedTab] = useState<'filters' | 'columns'>(
     'filters',
   );
 

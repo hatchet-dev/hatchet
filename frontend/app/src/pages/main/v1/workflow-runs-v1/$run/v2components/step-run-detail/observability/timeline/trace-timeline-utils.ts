@@ -75,9 +75,9 @@ export type FlatRow = FlatSpanRow | FlatGroupRow | FlatShowMoreRow;
 export function groupSiblings(
   children: OtelSpanTree[],
   parentSpanId?: string,
-): Array<
+): (
   { kind: 'span'; span: OtelSpanTree } | { kind: 'group'; group: SpanGroupInfo }
-> {
+)[] {
   if (children.length <= GROUP_THRESHOLD) {
     return children.map((span) => ({ kind: 'span' as const, span }));
   }
@@ -91,10 +91,10 @@ export function groupSiblings(
     byName.get(name)!.push(child);
   }
 
-  const result: Array<
+  const result: (
     | { kind: 'span'; span: OtelSpanTree }
     | { kind: 'group'; group: SpanGroupInfo }
-  > = [];
+  )[] = [];
   const emittedGroups = new Set<string>();
 
   for (const child of children) {

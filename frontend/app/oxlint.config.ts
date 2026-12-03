@@ -4,7 +4,6 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  'import/no-namespace': 'off',
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
   'react/incompatible-library': 'off',
@@ -12,7 +11,6 @@ const migrationPending = {
   'react/purity': 'off',
   'react/refs': 'off',
   'react/set-state-in-effect': 'off',
-  'typescript/array-type': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',
   'typescript/no-misused-promises': 'off',
@@ -52,6 +50,7 @@ export default defineConfig({
     // object in statements.
     'quality/no-conditional-empty-object-spread': 'off',
     'no-console': ['error', { allow: ['warn', 'error'] }],
+    'typescript/array-type': ['error', { default: 'array' }],
     // `== null` is the check for null or undefined.
     eqeqeq: ['error', 'always', { null: 'ignore' }],
     // Its fix, top-level await, holds up every module importing the file and
@@ -140,6 +139,12 @@ export default defineConfig({
     {
       files: ['.storybook/main.{js,cjs,mjs,ts}'],
       rules: { 'storybook/no-uninstalled-addons': 'error' },
+    },
+    {
+      // shadcn components import Radix as `* as XPrimitive`; keep them close
+      // to what the shadcn CLI generates.
+      files: ['src/components/v1/ui/**'],
+      rules: { 'import/no-namespace': 'off' },
     },
     // The preset re-enables some of these in its own file overrides.
     { files: ['**/*'], rules: migrationPending },
