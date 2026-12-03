@@ -193,6 +193,7 @@ export type ClientConfig = Omit<
 } & {
   logger: LogConstructor;
   middleware?: TaskMiddleware;
+  authHandler?: AuthHandlerFn;
   requiresAuth?: boolean;
 };
 export type ClientTLSConfig = z.infer<typeof ClientTLSConfigSchema>;

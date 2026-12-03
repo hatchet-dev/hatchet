@@ -9,8 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `HatchetClient.withAuth(handler)` marks every workflow declared on the returned client as requiring auth and runs `handler` on the worker before each task. The handler receives `ctx.authContext()`, the identity the engine attached to a run triggered with a sandbox run token, and the fields it returns overwrite same-named task input keys. The engine refuses run-token triggers of workflows that were not registered this way.
-- `Context.authContext()` returns the engine-attached `AuthContext` of the run, or `undefined` for runs that have none.
+- `HatchetClient.withAuth(handler)` marks every workflow declared on the returned client as requiring auth and runs `handler` on the worker before each task, ahead of any middleware. The handler receives the `AuthContext` the engine attached to a run triggered from a sandbox, or `undefined` when the run was triggered any other way, and the fields it returns overwrite same-named task input keys. A sandbox can only trigger workflows that were registered this way.
 
 ## [1.49.2] - 2026-11-30
 

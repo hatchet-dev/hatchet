@@ -121,7 +121,7 @@ const egress = z.union(
 );
 
 export interface Grant {
-  /** The session the sandbox acts for. Tasks read it through `ctx.authContext()`. */
+  /** The session the sandbox acts for. The `withAuth` handler on the tools worker receives it. */
   session: { id: string; metadata?: Record<string, string> };
   /** Workflow names the sandbox may run, exact or with a trailing `*`. */
   workflows: string[];

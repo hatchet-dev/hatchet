@@ -27,7 +27,6 @@ import { CreateWorkflowDurableTaskOpts, CreateWorkflowTaskOpts } from '@hatchet/
 import { JsonObject, OutputType } from '@hatchet/v1/types';
 import { Action as ConditionAction } from '@hatchet/protoc/v1/shared/condition';
 import type { HatchetClient } from '@hatchet/v1/client/client';
-import type { AuthContext } from '@hatchet/clients/hatchet-client/client-config';
 import { applyNamespace } from '@hatchet/util/apply-namespace';
 import { convertDesiredWorkerLabels } from '@hatchet/clients/admin/trigger-request';
 import { createAbortError, rethrowIfAborted } from '@hatchet/util/abort-error';
@@ -694,14 +693,6 @@ export class Context<T, K = {}> {
     // parse the additional metadata
     const res: Record<string, string> = parseJSON(this.action.additionalMetadata);
     return res;
-  }
-
-  /**
-   * The identity the engine attached to this run when it was triggered with a sandbox run token.
-   * @returns The auth context, or undefined when the run has none.
-   */
-  authContext(): AuthContext | undefined {
-    return this.action.authContext ? parseJSON(this.action.authContext) : undefined;
   }
 
   /**
