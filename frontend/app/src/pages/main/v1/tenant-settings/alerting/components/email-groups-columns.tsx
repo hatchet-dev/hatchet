@@ -1,6 +1,6 @@
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
 import { Badge } from '@/components/v1/ui/badge';
-import useCanWrite from '@/hooks/use-can-write';
+import useCanWrite, { useIsTenantAdmin } from '@/hooks/use-can-write';
 import type { TenantAlertEmailGroup } from '@/lib/api';
 
 export function EmailGroupCell({ group }: { group: TenantAlertEmailGroup }) {
@@ -50,27 +50,30 @@ export function EmailGroupActions({
   onToggleMembersClick: (val: boolean) => void;
 }) {
   const canWrite = useCanWrite();
+  const isTenantAdmin = useIsTenantAdmin();
 
   return (
     <div className="mr-4 flex items-center justify-end space-x-2">
       <TableRowActions
         row={group}
-        actions={
-          canWrite
+        actions={[
+          ...(canWrite && group.metadata.id != 'default'
             ? [
-                group.metadata.id != 'default'
-                  ? {
-                      label: 'Delete',
-                      onClick: () => onDeleteClick(group),
-                    }
-                  : {
-                      label: alertTenantEmailsSet ? 'Disable' : 'Enable',
-                      onClick: () =>
-                        onToggleMembersClick(!alertTenantEmailsSet),
-                    },
+                {
+                  label: 'Delete',
+                  onClick: () => onDeleteClick(group),
+                },
               ]
-            : []
-        }
+            : []),
+          ...(isTenantAdmin && group.metadata.id == 'default'
+            ? [
+                {
+                  label: alertTenantEmailsSet ? 'Disable' : 'Enable',
+                  onClick: () => onToggleMembersClick(!alertTenantEmailsSet),
+                },
+              ]
+            : []),
+        ]}
       />
     </div>
   );
