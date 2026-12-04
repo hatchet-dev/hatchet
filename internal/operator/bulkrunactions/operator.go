@@ -326,7 +326,13 @@ func memoize(ctx context.Context, durable operator.DurableChannel, key string, c
 		case *v1.DurableTaskResponse_MemoAck:
 			memoAck = m.MemoAck
 		case *v1.DurableTaskResponse_Error:
-			return nil, fmt.Errorf("%w: durable task error on memo %s: %s", errRetryFailsTheSameWay, key, m.Error.GetErrorMessage())
+			err := fmt.Errorf("durable task error on memo %s: %s", key, m.Error.GetErrorMessage())
+
+			if m.Error.GetErrorType() == v1.DurableTaskErrorType_DURABLE_TASK_ERROR_TYPE_NONDETERMINISM {
+				return nil, fmt.Errorf("%w: %w", errRetryFailsTheSameWay, err)
+			}
+
+			return nil, err
 		case *v1.DurableTaskResponse_ServerEvict:
 			return nil, fmt.Errorf("%w: %s", errInvocationEvicted, m.ServerEvict.GetReason())
 		}
