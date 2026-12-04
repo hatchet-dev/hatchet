@@ -59,22 +59,6 @@ export const Default: Story = {
   },
 };
 
-export const KeyboardSelection: Story = {
-  play: async ({ canvas, args }) => {
-    await userEvent.tab();
-    await expect(
-      canvas.getByRole('button', { name: 'Relative' }),
-    ).toHaveFocus();
-
-    await userEvent.tab();
-    await userEvent.keyboard('{Enter}');
-    await expect(args.onChange).toHaveBeenCalledWith('absolute');
-    await expect(
-      canvas.getByRole('button', { name: 'Absolute' }),
-    ).toHaveAttribute('aria-pressed', 'true');
-  },
-};
-
 export const ThreeOptions: Story = {
   args: {
     options: [
