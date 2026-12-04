@@ -233,15 +233,6 @@ export function useInviteActions({
     ],
   );
 
-  const reset = useCallback(() => {
-    processedIdsRef.current = new Set();
-    acceptedTenantInfosRef.current = [];
-    setPendingId(undefined);
-    setProcessedIds(new Set());
-    setAcceptedTenantInfos([]);
-    setErrors([]);
-  }, []);
-
   return {
     pendingId,
     processedIds,
@@ -251,6 +242,5 @@ export function useInviteActions({
     handleTenantReject,
     handleOrgAccept,
     handleOrgReject,
-    reset,
   };
 }

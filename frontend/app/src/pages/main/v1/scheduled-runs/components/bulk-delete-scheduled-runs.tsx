@@ -1,3 +1,4 @@
+import { useFilterCount } from '../hooks/use-filter-count';
 import { useToast } from '@/components/v1/hooks/use-toast';
 import { ConfirmDialog } from '@/components/v1/molecules/confirm-dialog';
 import { Input } from '@/components/v1/ui/input';
@@ -7,7 +8,7 @@ import api from '@/lib/api';
 import type { ScheduledWorkflowsBulkDeleteFilter } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
@@ -29,11 +30,8 @@ export function BulkDeleteScheduledRuns({
   const { handleApiError } = useApiError({});
 
   const isFilterMode = scheduledRunIds.length === 0 && !!filter;
-  const [filterCount, setFilterCount] = useState<number | undefined>(undefined);
-  const [isFilterCountLoading, setIsFilterCountLoading] = useState(false);
-  const [filterCountError, setFilterCountError] = useState<string | undefined>(
-    undefined,
-  );
+  const { filterCount, isFilterCountLoading, filterCountError } =
+    useFilterCount(filter, open && isFilterMode);
   const [lastResult, setLastResult] = useState<
     | {
         deletedIds: string[];
@@ -52,76 +50,13 @@ export function BulkDeleteScheduledRuns({
     total?: number;
   }>({ phase: 'idle', processed: 0 });
 
-  useEffect(() => {
-    if (!open) {
-      setConfirmationText('');
-      setProgress({ phase: 'idle', processed: 0 });
-    }
-
-    if (!open || !isFilterMode || !filter) {
-      setFilterCount(undefined);
-      setIsFilterCountLoading(false);
-      setFilterCountError(undefined);
-      setLastResult(undefined);
-      return;
-    }
-
-    let cancelled = false;
-    setIsFilterCountLoading(true);
-    setFilterCountError(undefined);
-    setFilterCount(undefined);
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    setConfirmationText('');
+    setProgress({ phase: 'idle', processed: 0 });
     setLastResult(undefined);
-
-    const limit = 200;
-
-    const load = async () => {
-      const first = await api.workflowScheduledList(tenantId, {
-        ...filter,
-        limit,
-        offset: 0,
-      });
-
-      const numPages = first.data?.pagination?.num_pages ?? 0;
-      const firstLen = first.data?.rows?.length ?? 0;
-
-      if (numPages <= 1) {
-        if (!cancelled) {
-          setFilterCount(firstLen);
-        }
-        return;
-      }
-
-      const lastOffset = (numPages - 1) * limit;
-      const last = await api.workflowScheduledList(tenantId, {
-        ...filter,
-        limit,
-        offset: lastOffset,
-      });
-      const lastLen = last.data?.rows?.length ?? 0;
-
-      if (!cancelled) {
-        setFilterCount((numPages - 1) * limit + lastLen);
-      }
-    };
-
-    load()
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setFilterCountError(
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsFilterCountLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, isFilterMode, filter, tenantId]);
+  }
 
   const deleteMutation = useMutation({
     mutationKey: [
