@@ -130,7 +130,7 @@ type SharedOperator[T any] struct {
 	tenantId        uuid.UUID
 	shutdown        bool
 
-	inFlight map[string]context.CancelFunc
+	inFlight map[string]*context.CancelFunc
 
 	// lastActions is the action set the operator last advertised, so UpdateWorkerActions
 	// sends only the difference. It is not guarded by mu: UpdateWorkerActions is the only
@@ -415,14 +415,17 @@ func (s *SharedOperator[T]) RegisterCancellableContext(ctx context.Context, task
 
 	s.mu.Lock()
 	if s.inFlight == nil {
-		s.inFlight = make(map[string]context.CancelFunc)
+		s.inFlight = make(map[string]*context.CancelFunc)
 	}
-	s.inFlight[taskRunExternalId] = cancel
+	s.inFlight[taskRunExternalId] = &cancel
 	s.mu.Unlock()
 
 	return cctx, func() {
 		s.mu.Lock()
-		delete(s.inFlight, taskRunExternalId)
+		// A later invocation of the same task replaces the entry while this one is still ending.
+		if s.inFlight[taskRunExternalId] == &cancel {
+			delete(s.inFlight, taskRunExternalId)
+		}
 		s.mu.Unlock()
 
 		cancel()
@@ -440,7 +443,7 @@ func (s *SharedOperator[T]) CancelTask(taskRunExternalId string) bool {
 	s.mu.Unlock()
 
 	if ok {
-		cancel()
+		(*cancel)()
 	}
 
 	// if we didn't find it in the map, that means the task has either completed, or already been cancelled

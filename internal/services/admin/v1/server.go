@@ -11,9 +11,11 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
@@ -32,94 +34,254 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 	// FIXME-ANALYTICS: Count number of tasks cancelled
 	a.analytics.Count(ctx, analytics.TaskRun, analytics.Cancel)
 
-	externalIds := make([]uuid.UUID, 0)
+	externalIds, err := parseRunExternalIds(req.ExternalIds)
 
-	for _, idStr := range req.ExternalIds {
-		id, err := uuid.Parse(idStr)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
-		}
-		externalIds = append(externalIds, id)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(externalIds) != 0 && req.Filter != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
 	}
 
-	if len(externalIds) == 0 && req.Filter != nil {
-		statuses, err := v1.ReadableStatusesForFilter(req.Filter.Statuses, v1.RunningStatusFilterAll)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
+		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.CancelWorkflowName, req.Filter); err != nil {
+			return nil, err
 		}
 
-		var (
-			since       = req.Filter.Since.AsTime()
-			until       *time.Time
-			workflowIds       = []uuid.UUID{}
-			limit       int64 = 20000
-			offset      int64
-		)
+		return &contracts.CancelTasksResponse{}, nil
+	}
 
-		if len(req.Filter.WorkflowIds) > 0 {
-			for _, id := range req.Filter.WorkflowIds {
-				parsedId, err := uuid.Parse(id)
-				if err != nil {
-					return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
-				}
-
-				workflowIds = append(workflowIds, parsedId)
-			}
-		}
-
-		if req.Filter.Until != nil {
-			t := req.Filter.Until.AsTime()
-			until = &t
-		}
-
-		var additionalMetadataFilters map[string]interface{}
-
-		if len(req.Filter.AdditionalMetadata) > 0 {
-			additionalMetadataFilters = make(map[string]interface{})
-			for _, v := range req.Filter.AdditionalMetadata {
-				kv_pairs := strings.SplitN(v, ":", 2)
-				if len(kv_pairs) == 2 {
-					additionalMetadataFilters[kv_pairs[0]] = kv_pairs[1]
-				} else {
-					return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid additional metadata filter: %s", v))
-				}
-			}
-		}
-
-		opts := v1.ListWorkflowRunOpts{
-			CreatedAfter:       since,
-			FinishedBefore:     until,
-			Statuses:           statuses,
-			WorkflowIds:        workflowIds,
-			Limit:              limit,
-			Offset:             offset,
-			AdditionalMetadata: additionalMetadataFilters,
-			IncludePayloads:    false,
-		}
-
-		runs, _, err := a.repo.OLAP().ListWorkflowRuns(ctx, tenant.ID, opts)
+	if req.Filter != nil {
+		externalIds, _, err = a.ListRunsMatchingFilter(ctx, tenant.ID, req.Filter, nil, maxRunsCancelledByFilterInRequest)
 
 		if err != nil {
 			return nil, err
 		}
-
-		runExternalIds := make([]uuid.UUID, len(runs))
-
-		for i, run := range runs {
-			runExternalIds[i] = run.ExternalID
-		}
-
-		externalIds = append(externalIds, runExternalIds...)
 	}
 
-	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenant.ID, externalIds)
+	if err := a.CancelRunsByExternalIds(ctx, tenant.ID, externalIds); err != nil {
+		return nil, err
+	}
+
+	return &contracts.CancelTasksResponse{
+		CancelledTasks: enumerables.Map(externalIds, uuid.UUID.String),
+	}, nil
+}
+
+func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.ReplayTasksRequest) (*contracts.ReplayTasksResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+	// FIXME-ANALYTICS: Count number of tasks replayed
+	a.analytics.Count(ctx, analytics.TaskRun, analytics.Replay)
+
+	externalIds, err := parseRunExternalIds(req.ExternalIds)
 
 	if err != nil {
 		return nil, err
+	}
+
+	if len(externalIds) != 0 && req.Filter != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
+	}
+
+	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
+		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.ReplayWorkflowName, req.Filter); err != nil {
+			return nil, err
+		}
+
+		return &contracts.ReplayTasksResponse{}, nil
+	}
+
+	if req.Filter != nil {
+		externalIds, _, err = a.ListRunsMatchingFilter(ctx, tenant.ID, req.Filter, nil, maxRunsReplayedByFilterInRequest)
+
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	replayedTaskExternalIds, err := a.replayRunsByExternalIds(ctx, tenant.ID, externalIds)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &contracts.ReplayTasksResponse{
+		ReplayedTasks: replayedTaskExternalIds,
+	}, nil
+}
+
+func (a *AdminServiceImpl) ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
+	_, err := a.replayRunsByExternalIds(ctx, tenantId, externalIds)
+
+	return err
+}
+
+const (
+	maxRunsCancelledByFilterInRequest = 20000
+	maxRunsReplayedByFilterInRequest  = 1000
+)
+
+func (a *AdminServiceImpl) triggerBulkRunAction(
+	ctx context.Context,
+	targetTenantId uuid.UUID,
+	workflowName string,
+	filter *contracts.TasksFilter,
+) error {
+	if _, err := listWorkflowRunOptsFromTasksFilter(filter); err != nil {
+		return err
+	}
+
+	internalTenant, err := a.repo.Tenant().GetTenantBySlug(ctx, v1.InternalTenantSlug)
+
+	if err != nil {
+		return fmt.Errorf("could not get internal tenant: %w", err)
+	}
+
+	marshalledFilter, err := protojson.Marshal(filter)
+
+	if err != nil {
+		return fmt.Errorf("could not marshal filter: %w", err)
+	}
+
+	input := bulkrunactions.Input{
+		TargetTenantId: targetTenantId,
+		Filter:         marshalledFilter,
+	}
+
+	data, err := json.Marshal(input)
+
+	if err != nil {
+		return fmt.Errorf("could not marshal bulk run action input: %w", err)
+	}
+
+	opt := &v1.WorkflowNameTriggerOpts{
+		TriggerTaskData: &v1.TriggerTaskData{
+			WorkflowName: workflowName,
+			Data:         data,
+		},
+	}
+
+	if err := a.generateExternalIds(ctx, internalTenant.ID, []*v1.WorkflowNameTriggerOpts{opt}); err != nil {
+		return fmt.Errorf("could not generate external ids: %w", err)
+	}
+
+	if _, err := a.ingest(ctx, internalTenant.ID, opt); err != nil {
+		return fmt.Errorf("could not trigger %s: %w", workflowName, err)
+	}
+
+	return nil
+}
+
+func parseRunExternalIds(ids []string) ([]uuid.UUID, error) {
+	externalIds := make([]uuid.UUID, len(ids))
+
+	for i, idStr := range ids {
+		id, err := uuid.Parse(idStr)
+
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
+		}
+
+		externalIds[i] = id
+	}
+
+	return externalIds, nil
+}
+
+func listWorkflowRunOptsFromTasksFilter(filter *contracts.TasksFilter) (v1.ListWorkflowRunOpts, error) {
+	statuses, err := v1.ReadableStatusesForFilter(filter.Statuses, v1.RunningStatusFilterAll)
+
+	if err != nil {
+		return v1.ListWorkflowRunOpts{}, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	workflowIds := make([]uuid.UUID, len(filter.WorkflowIds))
+
+	for i, id := range filter.WorkflowIds {
+		workflowIds[i], err = uuid.Parse(id)
+
+		if err != nil {
+			return v1.ListWorkflowRunOpts{}, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+		}
+	}
+
+	var until *time.Time
+
+	if filter.Until != nil {
+		t := filter.Until.AsTime()
+		until = &t
+	}
+
+	var additionalMetadataFilters map[string]interface{}
+
+	if len(filter.AdditionalMetadata) > 0 {
+		additionalMetadataFilters = make(map[string]interface{})
+
+		for _, v := range filter.AdditionalMetadata {
+			key, value, found := strings.Cut(v, ":")
+
+			if !found {
+				return v1.ListWorkflowRunOpts{}, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid additional metadata filter: %s", v))
+			}
+
+			additionalMetadataFilters[key] = value
+		}
+	}
+
+	return v1.ListWorkflowRunOpts{
+		CreatedAfter:       filter.Since.AsTime(),
+		FinishedBefore:     until,
+		Statuses:           statuses,
+		WorkflowIds:        workflowIds,
+		AdditionalMetadata: additionalMetadataFilters,
+		IncludePayloads:    false,
+	}, nil
+}
+
+// ListRunsMatchingFilter returns up to limit runs matching filter, newest first, starting after
+// listedAfterRun. The returned run is the last one listed, to pass as listedAfterRun for the next
+// page; it is nil once no runs are left.
+func (a *AdminServiceImpl) ListRunsMatchingFilter(
+	ctx context.Context,
+	tenantId uuid.UUID,
+	filter *contracts.TasksFilter,
+	listedAfterRun *v1.IdInsertedAt,
+	limit int,
+) ([]uuid.UUID, *v1.IdInsertedAt, error) {
+	opts, err := listWorkflowRunOptsFromTasksFilter(filter)
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	opts.Limit = int64(limit)
+	opts.ListedAfterRun = listedAfterRun
+
+	runs, err := a.repo.OLAP().ListWorkflowRunIds(ctx, tenantId, opts)
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if len(runs) == 0 {
+		return nil, nil, nil
+	}
+
+	lastListedRun := runs[len(runs)-1]
+
+	externalIds := enumerables.Map(runs, func(run *sqlcv1.FetchWorkflowRunIdsRow) uuid.UUID {
+		return run.ExternalID
+	})
+
+	return externalIds, &v1.IdInsertedAt{ID: lastListedRun.ID, InsertedAtUnixMicros: lastListedRun.InsertedAt.Time.UnixMicro()}, nil
+}
+
+func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
+	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenantId, externalIds)
+
+	if err != nil {
+		return err
 	}
 
 	tasksToCancel := []v1.TaskIdInsertedAtRetryCount{}
@@ -132,13 +294,12 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 		})
 	}
 
-	// send the payload to the tasks controller, and send the list of tasks back to the client
 	toCancel := tasktypes.CancelTasksPayload{
 		Tasks: tasksToCancel,
 	}
 
 	msg, err := msgqueue.NewTenantMessage(
-		tenant.ID,
+		tenantId,
 		msgqueue.MsgIDCancelTasks,
 		false,
 		true,
@@ -146,116 +307,16 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 	)
 
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	err = a.mq.SendMessage(ctx, msgqueue.TASK_PROCESSING_QUEUE, msg)
-
-	if err != nil {
-		return nil, err
-	}
-
-	externalIdsToReturn := make([]string, len(externalIds))
-	for i, id := range externalIds {
-		externalIdsToReturn[i] = id.String()
-	}
-
-	return &contracts.CancelTasksResponse{
-		CancelledTasks: externalIdsToReturn,
-	}, nil
+	return a.mq.SendMessage(ctx, msgqueue.TASK_PROCESSING_QUEUE, msg)
 }
 
-func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.ReplayTasksRequest) (*contracts.ReplayTasksResponse, error) {
-	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-	// FIXME-ANALYTICS: Count number of tasks replayed
-	a.analytics.Count(ctx, analytics.TaskRun, analytics.Replay)
-
-	externalIds := make([]uuid.UUID, 0)
-	for _, idStr := range req.ExternalIds {
-		id, err := uuid.Parse(idStr)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
-		}
-
-		externalIds = append(externalIds, id)
-	}
-
-	if len(externalIds) != 0 && req.Filter != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
-	}
-
-	if len(externalIds) == 0 && req.Filter != nil {
-		statuses, err := v1.ReadableStatusesForFilter(req.Filter.Statuses, v1.RunningStatusFilterAll)
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, err)
-		}
-
-		var (
-			since       = req.Filter.Since.AsTime()
-			until       *time.Time
-			workflowIds       = []uuid.UUID{}
-			limit       int64 = 1000
-			offset      int64
-		)
-
-		if len(req.Filter.WorkflowIds) > 0 {
-			for _, id := range req.Filter.WorkflowIds {
-				parsedId, err := uuid.Parse(id)
-				if err != nil {
-					return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
-				}
-				workflowIds = append(workflowIds, parsedId)
-			}
-		}
-
-		if req.Filter.Until != nil {
-			t := req.Filter.Until.AsTime()
-			until = &t
-		}
-
-		var additionalMetadataFilters map[string]interface{}
-
-		if len(req.Filter.AdditionalMetadata) > 0 {
-			additionalMetadataFilters = make(map[string]interface{})
-			for _, v := range req.Filter.AdditionalMetadata {
-				kv_pairs := strings.SplitN(v, ":", 2)
-				if len(kv_pairs) == 2 {
-					additionalMetadataFilters[kv_pairs[0]] = kv_pairs[1]
-				} else {
-					return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid additional metadata filter: %s", v))
-				}
-			}
-		}
-
-		opts := v1.ListWorkflowRunOpts{
-			CreatedAfter:       since,
-			FinishedBefore:     until,
-			Statuses:           statuses,
-			WorkflowIds:        workflowIds,
-			Limit:              limit,
-			Offset:             offset,
-			AdditionalMetadata: additionalMetadataFilters,
-			IncludePayloads:    false,
-		}
-
-		runs, _, err := a.repo.OLAP().ListWorkflowRuns(ctx, tenant.ID, opts)
-
-		if err != nil {
-			return nil, err
-		}
-
-		runExternalIds := make([]uuid.UUID, len(runs))
-
-		for i, run := range runs {
-			runExternalIds[i] = run.ExternalID
-		}
-
-		externalIds = append(externalIds, runExternalIds...)
-	}
-
+func (a *AdminServiceImpl) replayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) ([]string, error) {
 	tasksToReplay := []tasktypes.TaskIdInsertedAtRetryCountWithExternalId{}
 
-	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenant.ID, externalIds)
+	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenantId, externalIds)
 
 	if err != nil {
 		return nil, err
@@ -271,18 +332,18 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		wholeRunOrchestrators[task.ExternalID] = true
 
 		// a whole-run replay forces every step of the DAG to re-run
-		childExternalIds, err := a.repo.Tasks().ListDurableOrchestratorChildExternalIds(ctx, tenant.ID, task.ExternalID)
+		childExternalIds, err := a.repo.Tasks().ListDurableOrchestratorChildExternalIds(ctx, tenantId, task.ExternalID)
 
 		if err != nil {
 			return nil, fmt.Errorf("failed to list orchestrator children for replay: %w", err)
 		}
 
-		if _, err := a.repo.DurableEvents().HandleBranchForDAGReplay(ctx, tenant.ID, task, childExternalIds); err != nil {
+		if _, err := a.repo.DurableEvents().HandleBranchForDAGReplay(ctx, tenantId, task, childExternalIds); err != nil {
 			return nil, fmt.Errorf("failed to branch durable task for replay: %w", err)
 		}
 	}
 
-	tasks, err = a.handleOperatorDAGStepReplays(ctx, tenant.ID, tasks, wholeRunOrchestrators)
+	tasks, err = a.handleOperatorDAGStepReplays(ctx, tenantId, tasks, wholeRunOrchestrators)
 
 	if err != nil {
 		return nil, err
@@ -354,7 +415,7 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		}
 
 		msg, err := msgqueue.NewTenantMessage(
-			tenant.ID,
+			tenantId,
 			msgqueue.MsgIDReplayTasks,
 			false,
 			true,
@@ -378,9 +439,7 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	return &contracts.ReplayTasksResponse{
-		ReplayedTasks: replayedIds,
-	}, nil
+	return replayedIds, nil
 }
 
 // handleOperatorDAGStepReplays rewrites the replay set for selected steps of operator-managed

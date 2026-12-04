@@ -37,6 +37,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/internal/services/admin"
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	dispatchercontracts "github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
@@ -846,6 +847,7 @@ func TestIdleConnectionSurvivesClientKeepalive(t *testing.T) {
 // trigger a run, then read its details. The rest stay unimplemented.
 type unaryAdminV1 struct {
 	v1connect.UnimplementedAdminServiceHandler
+	bulkrunactions.RunActions
 
 	calls atomic.Int64
 }
