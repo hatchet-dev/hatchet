@@ -806,7 +806,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 	durableTaskBranchIds := make([]int64, 0)
 	isFailures := make([]bool, 0)
 	errorMessages := make([]string, 0)
-	satisfiedKeys := make([]string, 0)
+	satisfiedKeys := make([][]byte, 0)
 	payloadsToStore := make([]StorePayloadOpts, 0)
 	idInsertedAtNodeIdToSatisfiedEntry := make(map[DurableTaskNodeIdKey]SatisfiedEntry)
 
@@ -836,7 +836,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 
 			if keysErr != nil {
 				m.l.Error().Err(keysErr).Msgf("failed to extract satisfied keys from match data for durable task with external id %s", *durableTaskExternalId)
-				keys = ""
+				keys = nil
 			}
 
 			cb := SatisfiedEntry{

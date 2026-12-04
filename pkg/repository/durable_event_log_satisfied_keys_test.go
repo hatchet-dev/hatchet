@@ -28,7 +28,7 @@ func TestSatisfiedKeysFromMatchData(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got, err := satisfiedKeysFromMatchData([]byte(tc.data))
 			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
+			require.JSONEq(t, tc.want, string(got))
 		})
 	}
 

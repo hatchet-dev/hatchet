@@ -1577,7 +1577,7 @@ WITH inputs AS (
         UNNEST($6::BIGINT[]) AS branch_id,
         UNNEST($7::BOOLEAN[]) AS child_task_is_failure,
         UNNEST($8::TEXT[]) AS child_task_error_message,
-        UNNEST($9::TEXT[]) AS satisfied_keys
+        UNNEST($9::JSONB[]) AS satisfied_keys
 ), satisfied_orders_to_apply AS (
     SELECT
         e.durable_task_id,
@@ -1621,8 +1621,8 @@ WITH inputs AS (
         child_task_is_failure = inputs.child_task_is_failure,
         child_task_error_message = CASE WHEN inputs.child_task_is_failure THEN NULLIF(inputs.child_task_error_message, '') ELSE NULL END,
         satisfied_keys = CASE
-            WHEN e.kind = 'WAIT_FOR' AND inputs.satisfied_keys <> ''
-                THEN ARRAY(SELECT jsonb_array_elements_text(inputs.satisfied_keys::JSONB))
+            WHEN e.kind = 'WAIT_FOR' AND inputs.satisfied_keys IS NOT NULL
+                THEN ARRAY(SELECT jsonb_array_elements_text(inputs.satisfied_keys))
             ELSE e.satisfied_keys
         END
     FROM inputs
@@ -1663,7 +1663,7 @@ type UpdateDurableEventLogEntriesSatisfiedParams struct {
 	Branchids                []int64              `json:"branchids"`
 	Childtaskisfailures      []bool               `json:"childtaskisfailures"`
 	Childtaskerrormessages   []string             `json:"childtaskerrormessages"`
-	Satisfiedkeys            []string             `json:"satisfiedkeys"`
+	Satisfiedkeys            [][]byte             `json:"satisfiedkeys"`
 }
 
 type UpdateDurableEventLogEntriesSatisfiedRow struct {

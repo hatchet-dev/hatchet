@@ -3272,7 +3272,7 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 		Branchids:                make([]int64, 0, len(unsatisfiedEntries)),
 		Childtaskisfailures:      make([]bool, 0, len(unsatisfiedEntries)),
 		Childtaskerrormessages:   make([]string, 0, len(unsatisfiedEntries)),
-		Satisfiedkeys:            make([]string, 0, len(unsatisfiedEntries)),
+		Satisfiedkeys:            make([][]byte, 0, len(unsatisfiedEntries)),
 		Mindurabletaskinsertedat: lookupParams.Mindurabletaskinsertedat,
 		Maxdurabletaskinsertedat: lookupParams.Maxdurabletaskinsertedat,
 	}
@@ -3287,7 +3287,7 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 		updateParams.Branchids = append(updateParams.Branchids, entry.BranchID)
 		updateParams.Childtaskisfailures = append(updateParams.Childtaskisfailures, isFailure)
 		updateParams.Childtaskerrormessages = append(updateParams.Childtaskerrormessages, errorMessage)
-		updateParams.Satisfiedkeys = append(updateParams.Satisfiedkeys, "")
+		updateParams.Satisfiedkeys = append(updateParams.Satisfiedkeys, nil)
 	}
 
 	satisfiedRows, err := r.queries.UpdateDurableEventLogEntriesSatisfied(ctx, tx, updateParams)

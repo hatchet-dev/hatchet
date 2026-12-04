@@ -222,10 +222,10 @@ func (e *TaskOutputEvent) FailureForDurableEntry() (bool, string) {
 
 // The aggregated data only holds satisfied conditions, so its keys are the ones that resolved the
 // match.
-func satisfiedKeysFromMatchData(data []byte) (string, error) {
+func satisfiedKeysFromMatchData(data []byte) ([]byte, error) {
 	var outer map[string]map[string]json.RawMessage
 	if err := json.Unmarshal(data, &outer); err != nil {
-		return "", fmt.Errorf("failed to unmarshal match data: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal match data: %w", err)
 	}
 
 	keys := make([]string, 0)
@@ -240,10 +240,10 @@ func satisfiedKeysFromMatchData(data []byte) (string, error) {
 
 	b, err := json.Marshal(keys)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal satisfied keys: %w", err)
+		return nil, fmt.Errorf("failed to marshal satisfied keys: %w", err)
 	}
 
-	return string(b), nil
+	return b, nil
 }
 
 func ExtractFailureFromMatchData(data []byte) (bool, *string, error) {
