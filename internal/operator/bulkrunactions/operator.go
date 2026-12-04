@@ -140,11 +140,13 @@ func (o *Operator) HandleAction(_ context.Context, action *contracts.AssignedAct
 	switch action.ActionType {
 	case contracts.ActionType_START_STEP_RUN:
 		release := o.RecordTask()
+		ctx, unregister := o.RegisterCancellableContext(o.ctx, action.TaskRunExternalId)
 
 		go func() {
 			defer release()
+			defer unregister()
 
-			o.run(action)
+			o.run(ctx, action)
 		}()
 	case contracts.ActionType_CANCEL_STEP_RUN:
 		o.CancelTask(action.TaskRunExternalId)
@@ -154,11 +156,8 @@ func (o *Operator) HandleAction(_ context.Context, action *contracts.AssignedAct
 	return nil
 }
 
-func (o *Operator) run(action *contracts.AssignedAction) {
+func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 	l := o.Logger().With().Str("task_run_external_id", action.TaskRunExternalId).Str("action_id", action.ActionId).Logger()
-
-	ctx, unregister := o.RegisterCancellableContext(o.ctx, action.TaskRunExternalId)
-	defer unregister()
 
 	if err := o.SendStarted(action); err != nil {
 		l.Error().Err(err).Msg("could not report bulk run action started")

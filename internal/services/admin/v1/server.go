@@ -273,6 +273,10 @@ func (a *AdminServiceImpl) listRunExternalIdsMatchingFilter(ctx context.Context,
 
 	opts.Limit = listRunExternalIdsPageSize
 
+	if maxRuns != noMaxRuns {
+		opts.Limit = int64(maxRuns)
+	}
+
 	externalIds := make([]uuid.UUID, 0)
 
 	for {
@@ -286,11 +290,7 @@ func (a *AdminServiceImpl) listRunExternalIdsMatchingFilter(ctx context.Context,
 			externalIds = append(externalIds, run.ExternalID)
 		}
 
-		if maxRuns != noMaxRuns && len(externalIds) >= maxRuns {
-			return externalIds[:maxRuns], nil
-		}
-
-		if int64(len(runs)) < opts.Limit {
+		if maxRuns != noMaxRuns || int64(len(runs)) < opts.Limit {
 			return externalIds, nil
 		}
 
