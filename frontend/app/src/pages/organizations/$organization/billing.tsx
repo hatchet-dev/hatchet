@@ -201,18 +201,14 @@ function OrganizationBillingContent() {
     null,
   );
 
-  useEffect(() => {
-    if (syncState !== 'syncing' || !expectedPlanCode) {
-      return;
-    }
-
-    if (
-      activePlanCode === expectedPlanCode ||
-      upcomingPlanCode === expectedPlanCode
-    ) {
-      setSyncState('done');
-    }
-  }, [syncState, expectedPlanCode, activePlanCode, upcomingPlanCode]);
+  if (
+    syncState === 'syncing' &&
+    expectedPlanCode &&
+    (activePlanCode === expectedPlanCode ||
+      upcomingPlanCode === expectedPlanCode)
+  ) {
+    setSyncState('done');
+  }
 
   useEffect(() => {
     if (syncState !== 'syncing') {

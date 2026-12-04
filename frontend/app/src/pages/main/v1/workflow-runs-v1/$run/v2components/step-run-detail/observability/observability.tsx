@@ -163,16 +163,20 @@ export const Observability = (props: ObservabilityProps) => {
   const { queryString, setQueryString } = useRunDetailSearch();
 
   const GRACE_PERIOD_MS = 15_000;
-  const [inGracePeriod, setInGracePeriod] = useState(false);
+  const [graceExpired, setGraceExpired] = useState(false);
+  const [prevIsRunning, setPrevIsRunning] = useState(isRunning);
+  if (isRunning !== prevIsRunning) {
+    setPrevIsRunning(isRunning);
+    setGraceExpired(false);
+  }
   useEffect(() => {
     if (isRunning) {
-      setInGracePeriod(false);
       return;
     }
-    setInGracePeriod(true);
-    const timer = setTimeout(() => setInGracePeriod(false), GRACE_PERIOD_MS);
+    const timer = setTimeout(() => setGraceExpired(true), GRACE_PERIOD_MS);
     return () => clearTimeout(timer);
   }, [isRunning]);
+  const inGracePeriod = !isRunning && !graceExpired;
 
   const tracesQuery = useQuery({
     queryKey: [tenant, runExternalId],
