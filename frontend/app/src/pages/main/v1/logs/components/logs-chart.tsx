@@ -76,9 +76,10 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
   const [actualLeft, setActualLeft] = useState<string | null>(null);
   const [actualRight, setActualRight] = useState<string | null>(null);
   const [isSelecting, setIsSelecting] = useState(false);
+  const [mountedAt] = useState(Date.now);
 
   const minDate = new Date(since);
-  const maxDate = new Date(until ?? new Date().toISOString());
+  const maxDate = new Date(until ?? mountedAt);
 
   const handleMouseDown = (e: any) => {
     if (e?.activeLabel) {

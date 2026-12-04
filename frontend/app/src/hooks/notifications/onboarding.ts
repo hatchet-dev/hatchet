@@ -4,7 +4,7 @@ import { queries } from '@/lib/api';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 function exactlyOneElement<T>(array: T[]): array is [T] {
   return array.length === 1;
@@ -13,6 +13,7 @@ function exactlyOneElement<T>(array: T[]): array is [T] {
 export const useOnboardingNotifications = () => {
   const { tenantMemberships } = useUserUniverse();
   const authDisabled = useAuthDisabled();
+  const [createdAt] = useState(() => new Date().toISOString());
 
   const tenants = useMemo(
     () =>
@@ -61,7 +62,7 @@ export const useOnboardingNotifications = () => {
         shortTitle: 'Get started',
         title: 'Get started with Hatchet',
         message: 'Create an API token and run your first workflow',
-        timestamp: new Date().toISOString(),
+        timestamp: createdAt,
         url: appRoutes.tenantOverviewRoute.to.replace('$tenant', tenantId),
       },
     ];
@@ -72,6 +73,7 @@ export const useOnboardingNotifications = () => {
     workflowQuery.data,
     tokenQuery.data,
     authDisabled,
+    createdAt,
   ]);
 
   return {

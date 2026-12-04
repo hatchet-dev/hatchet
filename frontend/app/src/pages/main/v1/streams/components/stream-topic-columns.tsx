@@ -31,6 +31,7 @@ const LIVE_MS = 5 * 60 * 1000;
 const IDLE_MS = 24 * 60 * 60 * 1000;
 
 function ActivityDot({ lastPublishedAt }: { lastPublishedAt: string }) {
+  // oxlint-disable-next-line react/purity -- activity is relative to the time of each re-render
   const sinceMs = Date.now() - new Date(lastPublishedAt).getTime();
 
   if (sinceMs < LIVE_MS) {
