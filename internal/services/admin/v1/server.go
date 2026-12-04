@@ -16,7 +16,6 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
-	"github.com/hatchet-dev/hatchet/internal/queueutils"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
@@ -69,7 +68,7 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 		}
 	}
 
-	if err := a.cancelRunsByExternalIds(ctx, tenant.ID, externalIds); err != nil {
+	if err := a.CancelRunsByExternalIds(ctx, tenant.ID, externalIds); err != nil {
 		return nil, err
 	}
 
@@ -128,46 +127,18 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	}, nil
 }
 
-func (a *AdminServiceImpl) CancelRuns(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID, filter *contracts.TasksFilter) (int, error) {
-	if filter != nil {
-		var err error
-
-		externalIds, err = a.listRunExternalIdsMatchingFilter(ctx, tenantId, filter, noMaxRuns)
-
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	err := queueutils.BatchLinear(bulkRunActionPageSize, externalIds, func(page []uuid.UUID) error {
-		return a.cancelRunsByExternalIds(ctx, tenantId, page)
-	})
-
-	return len(externalIds), err
+func (a *AdminServiceImpl) ListRunExternalIdsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *contracts.TasksFilter) ([]uuid.UUID, error) {
+	return a.listRunExternalIdsMatchingFilter(ctx, tenantId, filter, noMaxRuns)
 }
 
-func (a *AdminServiceImpl) ReplayRuns(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID, filter *contracts.TasksFilter) (int, error) {
-	if filter != nil {
-		var err error
+func (a *AdminServiceImpl) ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
+	_, err := a.replayRunsByExternalIds(ctx, tenantId, externalIds)
 
-		externalIds, err = a.listRunExternalIdsMatchingFilter(ctx, tenantId, filter, noMaxRuns)
-
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	err := queueutils.BatchLinear(bulkRunActionPageSize, externalIds, func(page []uuid.UUID) error {
-		_, err := a.replayRunsByExternalIds(ctx, tenantId, page)
-
-		return err
-	})
-
-	return len(externalIds), err
+	return err
 }
 
 const (
-	bulkRunActionPageSize = 1000
+	listRunExternalIdsPageSize = 1000
 
 	maxRunsCancelledByFilterInRequest = 20000
 	maxRunsReplayedByFilterInRequest  = 1000
@@ -300,7 +271,7 @@ func (a *AdminServiceImpl) listRunExternalIdsMatchingFilter(ctx context.Context,
 		return nil, err
 	}
 
-	opts.Limit = bulkRunActionPageSize
+	opts.Limit = listRunExternalIdsPageSize
 
 	externalIds := make([]uuid.UUID, 0)
 
@@ -327,7 +298,7 @@ func (a *AdminServiceImpl) listRunExternalIdsMatchingFilter(ctx context.Context,
 	}
 }
 
-func (a *AdminServiceImpl) cancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
+func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
 	tasks, err := a.repo.Tasks().FlattenExternalIds(ctx, tenantId, externalIds)
 
 	if err != nil {

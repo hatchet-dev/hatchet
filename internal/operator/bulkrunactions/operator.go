@@ -12,6 +12,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1 "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -25,6 +26,8 @@ const (
 	replayActionId = ReplayWorkflowName + ":" + ReplayWorkflowName
 
 	slots = 10
+
+	pageSize = 1000
 
 	// A bulk action publishes its runs in pages with a pause between them, so its duration grows
 	// with the number of runs the filter matches.
@@ -43,8 +46,9 @@ type Output struct {
 }
 
 type RunActions interface {
-	CancelRuns(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID, filter *v1.TasksFilter) (int, error)
-	ReplayRuns(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID, filter *v1.TasksFilter) (int, error)
+	ListRunExternalIdsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *v1.TasksFilter) ([]uuid.UUID, error)
+	CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+	ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
 }
 
 type Config struct{}
@@ -77,7 +81,7 @@ func New(op *sqlcv1.V1Operator, l *zerolog.Logger, runActions RunActions) (*Oper
 
 func OpenOpts() operator.OpenOpts {
 	return operator.OpenOpts{
-		SlotConfig: map[string]int32{"default": slots},
+		SlotConfig: map[string]int32{repository.SlotTypeDurable: slots},
 	}
 }
 
@@ -116,6 +120,7 @@ func workflowVersion(name, actionId string) *v1.CreateWorkflowVersionRequest {
 			ReadableId: name,
 			Action:     actionId,
 			Timeout:    taskTimeout,
+			IsDurable:  true,
 		}},
 		ConcurrencyArr: []*v1.Concurrency{{
 			Expression:    "input.target_tenant_id",
@@ -198,22 +203,126 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 
 	input := payload.Input
 
-	var filter *v1.TasksFilter
+	var actOnPage func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+
+	switch action.ActionId {
+	case cancelActionId:
+		actOnPage = o.runActions.CancelRunsByExternalIds
+	case replayActionId:
+		actOnPage = o.runActions.ReplayRunsByExternalIds
+	default:
+		return 0, fmt.Errorf("unknown action %s", action.ActionId)
+	}
+
+	taskExternalId, err := uuid.Parse(action.TaskRunExternalId)
+
+	if err != nil {
+		return 0, fmt.Errorf("invalid task run external id %q: %w", action.TaskRunExternalId, err)
+	}
+
+	durable, err := o.OpenDurable(ctx, taskExternalId, action.GetDurableTaskInvocationCount())
+
+	if err != nil {
+		return 0, fmt.Errorf("could not open durable session: %w", err)
+	}
+
+	defer func() { _ = durable.Close() }()
+
+	externalIds := input.ExternalIds
 
 	if len(input.Filter) > 0 {
-		filter = &v1.TasksFilter{}
+		filter := &v1.TasksFilter{}
 
 		if err := protojson.Unmarshal(input.Filter, filter); err != nil {
 			return 0, fmt.Errorf("could not decode filter: %w", err)
 		}
+
+		// The matching runs are memoized because acting on a run can move it out of the filter, so
+		// a later invocation that listed them again would skip the pages this one had not reached.
+		memoizedExternalIds, err := memoize(ctx, durable, "matching_run_external_ids", func() ([]byte, error) {
+			matching, err := o.runActions.ListRunExternalIdsMatchingFilter(ctx, input.TargetTenantId, filter)
+
+			if err != nil {
+				return nil, err
+			}
+
+			return json.Marshal(matching)
+		})
+
+		if err != nil {
+			return 0, err
+		}
+
+		if err := json.Unmarshal(memoizedExternalIds, &externalIds); err != nil {
+			return 0, fmt.Errorf("could not decode memoized run external ids: %w", err)
+		}
 	}
 
-	switch action.ActionId {
-	case cancelActionId:
-		return o.runActions.CancelRuns(ctx, input.TargetTenantId, input.ExternalIds, filter)
-	case replayActionId:
-		return o.runActions.ReplayRuns(ctx, input.TargetTenantId, input.ExternalIds, filter)
-	default:
-		return 0, fmt.Errorf("unknown action %s", action.ActionId)
+	for pageStart := 0; pageStart < len(externalIds); pageStart += pageSize {
+		page := externalIds[pageStart:min(pageStart+pageSize, len(externalIds))]
+
+		_, err := memoize(ctx, durable, fmt.Sprintf("page_starting_at_%d", pageStart), func() ([]byte, error) {
+			return []byte("{}"), actOnPage(ctx, input.TargetTenantId, page)
+		})
+
+		if err != nil {
+			return pageStart, err
+		}
 	}
+
+	return len(externalIds), nil
+}
+
+func memoize(ctx context.Context, durable operator.DurableChannel, key string, compute func() ([]byte, error)) ([]byte, error) {
+	err := durable.Send(ctx, &v1.DurableTaskRequest{
+		Message: &v1.DurableTaskRequest_Memo{Memo: &v1.DurableTaskMemoRequest{Key: []byte(key)}},
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not send memo request %s: %w", key, err)
+	}
+
+	var memoAck *v1.DurableTaskEventMemoAckResponse
+
+	for memoAck == nil {
+		resp, err := durable.Recv(ctx)
+
+		if err != nil {
+			return nil, fmt.Errorf("could not receive memo ack %s: %w", key, err)
+		}
+
+		switch m := resp.GetMessage().(type) {
+		case *v1.DurableTaskResponse_MemoAck:
+			memoAck = m.MemoAck
+		case *v1.DurableTaskResponse_Error:
+			return nil, fmt.Errorf("durable task error on memo %s: %s", key, m.Error.GetErrorMessage())
+		case *v1.DurableTaskResponse_ServerEvict:
+			return nil, fmt.Errorf("invocation evicted: %s", m.ServerEvict.GetReason())
+		}
+	}
+
+	// A memo that an earlier invocation requested but never stored exists with no payload.
+	if memoAck.GetMemoAlreadyExisted() && len(memoAck.GetMemoResultPayload()) > 0 {
+		return memoAck.GetMemoResultPayload(), nil
+	}
+
+	payload, err := compute()
+
+	if err != nil {
+		return nil, err
+	}
+
+	err = durable.Send(ctx, &v1.DurableTaskRequest{
+		Message: &v1.DurableTaskRequest_CompleteMemo{CompleteMemo: &v1.DurableTaskCompleteMemoRequest{
+			Ref:     memoAck.GetRef(),
+			MemoKey: []byte(key),
+			Payload: payload,
+		}},
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not store memo %s: %w", key, err)
+	}
+
+	return payload, nil
 }
