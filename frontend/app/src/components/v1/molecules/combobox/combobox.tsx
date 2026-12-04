@@ -13,6 +13,7 @@ import {
 import { Input } from '@/components/v1/ui/input';
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/v1/ui/popover';
@@ -71,75 +72,88 @@ export function Combobox({
   });
 
   const submit = (data: KeyValuePair | ArrayInput) => {
+    const next = [...values];
     if ('key' in data) {
-      values.push(`${data.key}:${data.value}`);
+      next.push(`${data.key}:${data.value}`);
     } else {
-      data.values.split(',').forEach((value) => values.push(value.trim()));
+      data.values.split(',').forEach((value) => next.push(value.trim()));
     }
-    setValues(values);
+    setValues(next);
     reset();
   };
 
   const remove = (filter: string) => {
     const index = values.indexOf(filter);
     if (index > -1) {
-      values.splice(index, 1);
+      setValues(values.filter((_, i) => i !== index));
+      return;
     }
     setValues(values);
   };
 
+  const labelFor = (value: string) =>
+    options?.find((option) => option.value == value)?.label || value;
+
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="h-8 border-dashed">
-          {icon || <PlusCircledIcon className="mr-2 size-4" />}
-          {title}
-          {values.length > 0 && (
-            <>
-              <Separator orientation="vertical" className="mx-2 h-4" />
-              <Badge
-                variant="secondary"
-                className="rounded-sm px-1 font-normal lg:hidden"
-              >
-                {type == ToolbarType.Radio
-                  ? // get the label of the value
-                    options?.find(({ value }) => value == values[0])?.label ||
-                    values[0]
-                  : values.length}
-              </Badge>
-              <div className="hidden space-x-1 lg:flex">
-                {values.length > 2 ? (
+      {/* The applied values sit beside the trigger, not inside it: their
+          remove buttons cannot be nested in the trigger button. The shared
+          border makes them read as one control, and the options open
+          anchored to it. */}
+      <PopoverAnchor asChild>
+        <div className="inline-flex h-8 items-center rounded-md border border-dashed border-input shadow-sm">
+          <PopoverTrigger asChild>
+            <Button variant="ghost" size="sm" className="h-full">
+              {icon || <PlusCircledIcon className="mr-2 size-4" />}
+              {title}
+              {values.length > 0 && (
+                <>
+                  <Separator orientation="vertical" className="mx-2 h-4" />
                   <Badge
                     variant="secondary"
-                    className="rounded-sm px-1 font-normal"
+                    className="rounded-sm px-1 font-normal lg:hidden"
                   >
-                    {values.length} selected
+                    {type == ToolbarType.Radio
+                      ? labelFor(values[0])
+                      : values.length}
                   </Badge>
-                ) : (
-                  values.map((option, index) => (
+                  {values.length > 2 && (
                     <Badge
-                      key={index}
                       variant="secondary"
-                      className="flex items-center space-x-1 rounded-sm px-1 font-normal"
+                      className="hidden rounded-sm px-1 font-normal lg:inline-flex"
                     >
-                      {options?.find(({ value }) => value == option)?.label ||
-                        option}
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        className="ml-2"
-                        onClick={() => remove(option)}
-                      >
-                        <BiX className="size-3" />
-                      </Button>
+                      {values.length} selected
                     </Badge>
-                  ))
-                )}
-              </div>
-            </>
+                  )}
+                </>
+              )}
+            </Button>
+          </PopoverTrigger>
+          {values.length > 0 && values.length <= 2 && (
+            <div className="hidden items-center space-x-1 pr-2 lg:flex">
+              {values.map((option, index) => (
+                <Badge
+                  key={index}
+                  variant="secondary"
+                  className="flex items-center space-x-1 rounded-sm px-1 font-normal"
+                >
+                  {labelFor(option)}
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="ml-2"
+                    type="button"
+                    aria-label={`Remove ${labelFor(option)}`}
+                    onClick={() => remove(option)}
+                  >
+                    <BiX className="size-3" />
+                  </Button>
+                </Badge>
+              ))}
+            </div>
           )}
-        </Button>
-      </PopoverTrigger>
+        </div>
+      </PopoverAnchor>
       <PopoverContent className="w-[300px] p-2" align="start">
         {[ToolbarType.Array, ToolbarType.KeyValue].includes(type) && (
           <div>
@@ -155,6 +169,8 @@ export function Combobox({
                     variant="ghost"
                     size="icon"
                     className="ml-2 shrink-0"
+                    type="button"
+                    aria-label={`Remove ${filter}`}
                     onClick={() => remove(filter)}
                   >
                     <BiX className="size-4" />
@@ -225,16 +241,14 @@ export function Combobox({
                       key={option.value}
                       onSelect={() => {
                         if (isSelected) {
-                          values.splice(values.indexOf(option.value), 1);
-                        } else {
-                          if (type === ToolbarType.Radio) {
-                            setValues([option.value]);
-                            return;
-                          } else {
-                            values.push(option.value);
-                          }
+                          setValues(values.filter((v) => v !== option.value));
+                          return;
                         }
-                        setValues(values);
+                        if (type === ToolbarType.Radio) {
+                          setValues([option.value]);
+                          return;
+                        }
+                        setValues([...values, option.value]);
                       }}
                     >
                       <div

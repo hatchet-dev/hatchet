@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 const LOCAL_STORAGE_EVENT = 'hatchet:local-storage';
 
@@ -30,31 +30,46 @@ export function useLocalStorageState<T>(
     setState(readStoredValue());
   }
 
+  // The latest value, so functional updates can be resolved outside React's
+  // state updater: storage writes and the same-tab sync event are side
+  // effects, and updaters may run during render (and twice in StrictMode).
+  // Sync events update it too, so a functional update right after another
+  // instance's (or tab's) change builds on that change before it commits.
+  const latestRef = useRef(state);
+  useLayoutEffect(() => {
+    latestRef.current = state;
+  });
+
   const setValue = (value: SetStateValue<T>) => {
+    const next =
+      typeof value === 'function'
+        ? (value as (prev: T) => T)(latestRef.current)
+        : value;
+    latestRef.current = next;
+    setState(next);
+
     try {
-      setState((prev) => {
-        const next =
-          typeof value === 'function' ? (value as (prev: T) => T)(prev) : value;
-        window.localStorage.setItem(key, JSON.stringify(next));
-        // Ensure other hook instances in the same tab update too (the native `storage`
-        // event does not fire within the same document).
-        window.dispatchEvent(
-          new CustomEvent(LOCAL_STORAGE_EVENT, {
-            detail: { key, value: next },
-          }),
-        );
-        return next;
-      });
+      window.localStorage.setItem(key, JSON.stringify(next));
     } catch (error) {
       console.warn(`Error setting localStorage key "${key}":`, error);
     }
+
+    // Ensure other hook instances in the same tab update too (the native
+    // `storage` event does not fire within the same document).
+    window.dispatchEvent(
+      new CustomEvent(LOCAL_STORAGE_EVENT, {
+        detail: { key, value: next },
+      }),
+    );
   };
 
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === key && e.newValue) {
         try {
-          setState(JSON.parse(e.newValue));
+          const next = JSON.parse(e.newValue) as T;
+          latestRef.current = next;
+          setState(next);
         } catch (error) {
           console.warn(
             `Error parsing localStorage change for key "${key}":`,
@@ -70,6 +85,7 @@ export function useLocalStorageState<T>(
         return;
       }
 
+      latestRef.current = custom.detail.value as T;
       setState(custom.detail.value as T);
     };
 

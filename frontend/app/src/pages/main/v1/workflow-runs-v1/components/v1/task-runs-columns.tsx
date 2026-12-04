@@ -2,6 +2,21 @@ import type { AdditionalMetadataClick } from '../../../events/components/additio
 import { AdditionalMetadata } from '../../../events/components/additional-metadata';
 import { V1RunStatus } from '../../../workflow-runs/components/run-statuses';
 import { replayAsNewDisabledReason } from '../../hooks/use-replay-as-new';
+import {
+  additionalMetadataKey,
+  createdAtKey,
+  durationKey,
+  finishedAtKey,
+  flattenDAGsKey,
+  idempotencyKeyKey,
+  parentTaskExternalIdKey,
+  runningFilterKey,
+  startedAtKey,
+  statusKey,
+  TaskRunColumn,
+  taskNameKey,
+  workflowKey,
+} from './task-runs-column-keys';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
 import RelativeDate from '@/components/v1/molecules/relative-date';
@@ -23,43 +38,22 @@ import { Link } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { useState } from 'react';
 
-export const TaskRunColumn = {
-  taskName: 'Task Name',
-  status: 'Status',
-  workflow: 'Workflow',
-  parentTaskExternalId: 'Parent Task External ID',
-  flattenDAGs: 'Flatten DAGs',
-  runningFilter: 'Running Filter',
-  createdAt: 'Created At',
-  startedAt: 'Started At',
-  finishedAt: 'Finished At',
-  duration: 'Duration',
-  additionalMetadata: 'Metadata',
-  idempotencyKey: 'Idempotency Key',
-  additionalMetadataOperator: 'Metadata Match',
-} as const;
-
-export type TaskRunColumnKeys = keyof typeof TaskRunColumn;
-
-export const workflowKey: TaskRunColumnKeys = 'workflow';
-const parentTaskExternalIdKey: TaskRunColumnKeys = 'parentTaskExternalId';
-export const flattenDAGsKey: TaskRunColumnKeys = 'flattenDAGs';
-export const createdAtKey: TaskRunColumnKeys = 'createdAt';
-const startedAtKey: TaskRunColumnKeys = 'startedAt';
-const finishedAtKey: TaskRunColumnKeys = 'finishedAt';
-const durationKey: TaskRunColumnKeys = 'duration';
-export const additionalMetadataKey: TaskRunColumnKeys = 'additionalMetadata';
-export const additionalMetadataOperatorKey: TaskRunColumnKeys =
-  'additionalMetadataOperator';
-const taskNameKey: TaskRunColumnKeys = 'taskName';
-export const statusKey: TaskRunColumnKeys = 'status';
-
-export const createdAfterKey = 'createdAfter';
-export const finishedBeforeKey = 'finishedBefore';
-export const isCustomTimeRangeKey = 'isCustomTimeRange';
-export const timeWindowKey = 'timeWindow';
-export const runningFilterKey: TaskRunColumnKeys = 'runningFilter';
-export const idempotencyKeyKey: TaskRunColumnKeys = 'idempotencyKey';
+export {
+  additionalMetadataKey,
+  additionalMetadataOperatorKey,
+  createdAfterKey,
+  createdAtKey,
+  finishedBeforeKey,
+  flattenDAGsKey,
+  idempotencyKeyKey,
+  isCustomTimeRangeKey,
+  runningFilterKey,
+  statusKey,
+  TaskRunColumn,
+  timeWindowKey,
+  workflowKey,
+} from './task-runs-column-keys';
+export type { TaskRunColumnKeys } from './task-runs-column-keys';
 
 function IdempotencyKeyCell({
   value,
@@ -199,12 +193,13 @@ export const columns: (
         );
       } else {
         return (
-          <div
-            className="min-w-fit cursor-pointer whitespace-nowrap hover:underline"
+          <button
+            type="button"
+            className="block w-full min-w-fit cursor-pointer whitespace-nowrap text-left hover:underline"
             onClick={() => onTaskRunIdClick(row.original.metadata.id)}
           >
             {row.original.displayName}
-          </div>
+          </button>
         );
       }
     },

@@ -46,6 +46,8 @@ interface ScheduledWorkflowRunsTableProps {
   showMetrics?: boolean;
 }
 
+const countFormatter = new Intl.NumberFormat();
+
 export default function ScheduledRunsPage(
   props: ScheduledWorkflowRunsTableProps,
 ) {
@@ -146,7 +148,7 @@ function ScheduledRunsTable({
     .filter(([, selected]) => !!selected)
     .map(([id]) => id);
 
-  const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+  const formatCount = (n: number) => countFormatter.format(n);
 
   const [cancelParams, setCancelParams] = useState<{
     scheduledRunIds: string[];

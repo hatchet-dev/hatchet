@@ -24,6 +24,8 @@ type NewOrganizationInputFormProps = {
   submitLabel?: string;
 };
 
+const EMPTY_SHARDS: OrganizationAvailableShard[] = [];
+
 export function NewOrganizationInputForm({
   defaultOrganizationName = '',
   defaultTenantName = '',
@@ -31,7 +33,7 @@ export function NewOrganizationInputForm({
   onSubmit,
   isSaving,
   showRegionSelect = false,
-  availableShards = [],
+  availableShards = EMPTY_SHARDS,
   isShardsLoading = false,
   submitLabel = 'Get started',
 }: NewOrganizationInputFormProps) {

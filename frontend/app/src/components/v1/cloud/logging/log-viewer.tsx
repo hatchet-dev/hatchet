@@ -463,12 +463,13 @@ export function LogViewer({
           className="col-span-full grid grid-cols-subgrid sticky top-0 z-10 bg-gradient-to-b from-background/95 to-background/0 from-75%"
           style={{ gridColumn: `1 / span ${colCount}` }}
         >
-          <div
-            className="px-2 py-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground cursor-pointer select-none hover:text-foreground transition-colors"
+          <button
+            type="button"
+            className="px-2 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground cursor-pointer select-none hover:text-foreground transition-colors"
             onClick={() => setShowRelativeTime((prev) => !prev)}
           >
             Timestamp
-          </div>
+          </button>
           <div className="px-2 py-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             Level
           </div>
@@ -537,9 +538,21 @@ export function LogViewer({
                       log.taskExternalId &&
                       'cursor-pointer hover:text-foreground hover:underline',
                   )}
+                  role={onViewRun && log.taskExternalId ? 'button' : undefined}
+                  tabIndex={onViewRun && log.taskExternalId ? 0 : undefined}
                   onClick={
                     onViewRun && log.taskExternalId
                       ? () => onViewRun(log.taskExternalId!)
+                      : undefined
+                  }
+                  onKeyDown={
+                    onViewRun && log.taskExternalId
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onViewRun(log.taskExternalId!);
+                          }
+                        }
                       : undefined
                   }
                 >
@@ -550,6 +563,27 @@ export function LogViewer({
                 className={cn(
                   'px-3 py-1.5 font-mono text-xs text-foreground flex flex-row items-baseline gap-x-1 min-w-0',
                 )}
+                // Only a line without its own controls (link, fields, error
+                // details) is exposed as a button: a button's children are
+                // presentational, which would hide those controls.
+                {...(!log.linkTo &&
+                  !hasLogMetadata(log.metadata) &&
+                  !log.error && {
+                    role: 'button',
+                    tabIndex: 0,
+                    'aria-expanded': selectedLogIndex === ix,
+                    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+                      if (e.target !== e.currentTarget) {
+                        return;
+                      }
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedLogIndex((prev) =>
+                          prev === ix ? undefined : ix,
+                        );
+                      }
+                    },
+                  })}
                 onClick={() => {
                   setSelectedLogIndex((prev) => (prev === ix ? undefined : ix));
                 }}

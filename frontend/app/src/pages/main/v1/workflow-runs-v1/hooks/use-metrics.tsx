@@ -11,6 +11,7 @@ export const useMetrics = ({
   createdAfter,
   createdBefore,
   showQueueMetrics,
+  enabled = true,
 }: {
   workflowIds: string[] | undefined;
   parentTaskExternalId: string | undefined;
@@ -18,6 +19,7 @@ export const useMetrics = ({
   createdAfter?: string;
   createdBefore?: string;
   showQueueMetrics: boolean;
+  enabled?: boolean;
 }) => {
   const { tenantId } = useCurrentTenantId();
   const { refetchInterval } = useRefetchInterval();
@@ -42,6 +44,7 @@ export const useMetrics = ({
       refetchInterval,
     ),
     placeholderData: (prev) => prev,
+    enabled,
   });
 
   const runStatusCounts = rawStatusCounts || [];
@@ -51,7 +54,7 @@ export const useMetrics = ({
       queries.metrics.getStepRunQueueMetrics(tenantId),
       refetchInterval,
     ),
-    enabled: showQueueMetrics,
+    enabled: enabled && showQueueMetrics,
   });
 
   const queueMetrics = queueMetricsRaw?.queues || {};

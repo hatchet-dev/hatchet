@@ -512,6 +512,23 @@ const tenantRoute = createRoute({
 
     return null;
   },
+  // The access check and tenant bootstrap are skipped only while moving
+  // between pages of the tenant that is already active, which would
+  // otherwise refetch memberships, the tenant and control-plane meta on every
+  // click. Entering a tenant reruns them, including returning to one whose
+  // earlier match the router still has cached; so does router.invalidate().
+  // The router's `cause` cannot tell tenants apart (it is "stay" for any
+  // match of this route), so the active matches are checked instead: while
+  // a navigation loads, router.state.matches still holds the current page.
+  // Hover preloads keep the router's default rule (reload once the cached
+  // match is older than the preload stale time).
+  shouldReload: ({ params, preload }): boolean | undefined =>
+    preload
+      ? undefined
+      : !router.state.matches.some(
+          (match) =>
+            (match.params as { tenant?: string }).tenant === params.tenant,
+        ),
   component: lazyRouteComponent(() => import('./pages/main/v1'), 'default'),
   notFoundComponent: () => <NotFound />,
 });

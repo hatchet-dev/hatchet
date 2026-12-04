@@ -35,7 +35,13 @@ export const TableActions = ({ onTriggerWorkflow }: TableActionsProps) => {
 
     if (!hideTriggerRunButton) {
       baseActions = [
-        <Button key="trigger" size="sm" onClick={onTriggerWorkflow}>
+        <Button
+          key="trigger"
+          size="sm"
+          // The text is hidden at narrow widths, leaving only the icon.
+          aria-label="Trigger Run"
+          onClick={onTriggerWorkflow}
+        >
           <span className="cq-xl:inline hidden text-sm">Trigger Run</span>
           {/* important: this icon can't be the `rightIcon` in the button b/c it's dynamically shown */}
           <Play className="cq-xl:hidden size-4" />

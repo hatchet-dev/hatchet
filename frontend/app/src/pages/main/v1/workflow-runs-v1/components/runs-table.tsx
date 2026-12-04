@@ -36,7 +36,14 @@ import { withPolling } from '@/lib/api/polling';
 import { docsPages } from '@/lib/generated/docs';
 import { timeWindowLabel } from '@/lib/utils/retention';
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 const GetWorkflowChart = () => {
   const { tenantId } = useCurrentTenantId();
@@ -142,9 +149,20 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
   const [selectedAdditionalMetaRunId, setSelectedAdditionalMetaRunId] =
     useState<string | null>(null);
 
+  // The column handlers must stay stable across renders: the columns are
+  // rebuilt when a handler changes, and flexRender then remounts every cell,
+  // which drops keyboard focus and open cell popovers on each poll. The
+  // filters (and their setters) are new on every render, so the handlers
+  // read the latest ones through a ref.
+  const { open: openSidePanel } = sidePanel;
+  const filtersRef = useRef(filters);
+  useLayoutEffect(() => {
+    filtersRef.current = filters;
+  });
+
   const handleTaskRunIdClick = useCallback(
     (taskRunId: string) => {
-      sidePanel.open({
+      openSidePanel({
         type: 'task-run-details',
         content: {
           taskRunId,
@@ -153,7 +171,7 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
         },
       });
     },
-    [sidePanel],
+    [openSidePanel],
   );
 
   const handleAdditionalMetadataOpenChange = useCallback(
@@ -171,17 +189,14 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
 
   const handleAdditionalMetadataClick = useCallback(
     (m: AdditionalMetadataProp) => {
-      filters.setAdditionalMetadata(m);
+      filtersRef.current.setAdditionalMetadata(m);
     },
-    [filters],
+    [],
   );
 
-  const handleIdempotencyKeyClick = useCallback(
-    (idempotencyKey: string) => {
-      filters.setIdempotencyKey(idempotencyKey);
-    },
-    [filters],
-  );
+  const handleIdempotencyKeyClick = useCallback((idempotencyKey: string) => {
+    filtersRef.current.setIdempotencyKey(idempotencyKey);
+  }, []);
 
   const {
     canReplayAsNew,

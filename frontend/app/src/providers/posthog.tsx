@@ -200,10 +200,10 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
     }
   }, [user, isUserLoading, initialized]);
 
-  const contextValue: PostHogContextValue = {
-    isReady: initialized,
-    isCapturePaused,
-  };
+  const contextValue = useMemo<PostHogContextValue>(
+    () => ({ isReady: initialized, isCapturePaused }),
+    [initialized, isCapturePaused],
+  );
 
   return (
     <PostHogContext.Provider value={contextValue}>

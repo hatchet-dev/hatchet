@@ -55,7 +55,7 @@ import { useParams } from '@tanstack/react-router';
 import { isAxiosError } from 'axios';
 import { useAtom } from 'jotai';
 import { RefreshCcw } from 'lucide-react';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 class StatusError extends Error {
   status: number;
@@ -150,7 +150,7 @@ export default function Run() {
   // Once we've shown the redirect-404 page, stay on it during subsequent refetches
   // instead of flashing back to the full-page spinner (which would unmount the component
   // and reset the icon spin animation state).
-  const seenRedirect404 = useRef(false);
+  const [seenRedirect404, setSeenRedirect404] = useState(false);
 
   const taskRunQuery = useQuery({
     queryKey: ['workflow-run', run],
@@ -204,19 +204,17 @@ export default function Run() {
   if (
     taskRunQuery.isError &&
     wasRedirectedFromTrigger === true &&
-    getErrorStatus(taskRunQuery.error) === 404
+    getErrorStatus(taskRunQuery.error) === 404 &&
+    !seenRedirect404
   ) {
-    seenRedirect404.current = true;
+    setSeenRedirect404(true);
   }
 
-  if (taskRunQuery.isLoading && !seenRedirect404.current) {
+  if (taskRunQuery.isLoading && !seenRedirect404) {
     return <Spinner />;
   }
 
-  if (
-    taskRunQuery.isError ||
-    (seenRedirect404.current && taskRunQuery.isLoading)
-  ) {
+  if (taskRunQuery.isError || (seenRedirect404 && taskRunQuery.isLoading)) {
     const status = taskRunQuery.isError
       ? getErrorStatus(taskRunQuery.error)
       : 404;
@@ -290,7 +288,7 @@ export default function Run() {
 
   if (runData.type === 'task') {
     return (
-      <RunsProvider tableKey={`task-runs-${run}`}>
+      <RunsProvider tableKey={`task-runs-${run}`} actionsOnly>
         <RunDetailSearchProvider>
           <ExpandedTaskRun id={run} />
         </RunDetailSearchProvider>
@@ -300,7 +298,7 @@ export default function Run() {
 
   if (runData.type === 'dag') {
     return (
-      <RunsProvider tableKey={`workflow-runs-${run}`}>
+      <RunsProvider tableKey={`workflow-runs-${run}`} actionsOnly>
         <RunDetailSearchProvider>
           <ExpandedWorkflowRun id={run} />
         </RunDetailSearchProvider>

@@ -97,8 +97,10 @@ const INVENTORY_FEATURES = new Set(['crons', 'scheduled_runs', 'webhooks']);
 
 type RangePreset = UsageRangePreset;
 
+const usageCountFormatter = new Intl.NumberFormat('en-US');
+
 function formatUsageCount(value: number) {
-  return new Intl.NumberFormat('en-US').format(value);
+  return usageCountFormatter.format(value);
 }
 
 function usagePercent(feature: OrganizationUsageFeature) {

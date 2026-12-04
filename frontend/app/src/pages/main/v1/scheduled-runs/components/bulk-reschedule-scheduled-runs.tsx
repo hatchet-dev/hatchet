@@ -11,6 +11,8 @@ import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+const countFormatter = new Intl.NumberFormat();
+
 export function BulkRescheduleScheduledRuns({
   open,
   scheduledRunIds,
@@ -29,7 +31,7 @@ export function BulkRescheduleScheduledRuns({
   const { tenantId } = useCurrentTenantId();
   const { toast } = useToast();
   const { handleApiError } = useApiError({});
-  const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+  const formatCount = (n: number) => countFormatter.format(n);
 
   const initialById = useMemo(() => {
     const m = new Map<string, ScheduledWorkflows>();

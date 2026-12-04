@@ -15,7 +15,7 @@ import {
 } from '@/components/v1/ui/table';
 import { cn } from '@/lib/utils';
 import { ConfirmActionModal } from '@/pages/main/v1/task-runs-v1/actions';
-import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-columns';
+import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-column-keys';
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -100,13 +100,17 @@ interface ExtraDataTableProps {
   tableActions?: ShowTableActionsProps;
 }
 
+const EMPTY_FILTERS: ToolbarFilters = [];
+const EMPTY_ACTIONS: JSX.Element[] = [];
+const EMPTY_HIDDEN_FILTERS: string[] = [];
+
 export function DataTable<TData extends IDGetter<TData>, TValue>({
   columns,
   error,
   data,
-  filters = [],
-  leftActions = [],
-  rightActions = [],
+  filters = EMPTY_FILTERS,
+  leftActions = EMPTY_ACTIONS,
+  rightActions = EMPTY_ACTIONS,
   endActions,
   searchBar,
   sorting,
@@ -130,7 +134,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   manualSorting = true,
   manualFiltering = true,
   getSubRows,
-  hiddenFilters = [],
+  hiddenFilters = EMPTY_HIDDEN_FILTERS,
   onResetFilters,
   columnKeyToName,
   refetchProps,
@@ -151,7 +155,14 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
       loadingNoData
         ? columns.map((column) => ({
             ...column,
-            cell: () => <Skeleton className="h-4 w-[100px]" />,
+            // h-9 matches the tallest common cell content (buttons, badges),
+            // so placeholder rows are as tall as loaded rows and the table
+            // does not shift when data arrives.
+            cell: () => (
+              <div className="flex h-9 items-center">
+                <Skeleton className="h-4 w-[100px]" />
+              </div>
+            ),
           }))
         : columns,
     [loadingNoData, columns],
@@ -303,7 +314,12 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
             </TableHeader>
             <TableBody className="w-full">
               {table.getRowModel().rows.map((row) => (
-                <React.Fragment key={row.id}>
+                // Placeholder rows get their own keys so loaded rows mount
+                // fresh instead of reusing (and visibly reflowing) the
+                // skeleton cells when the column widths change.
+                <React.Fragment
+                  key={loadingNoData ? `skeleton-${row.id}` : row.id}
+                >
                   {getTableRow(row)}
                   {row.getIsExpanded() &&
                     row.subRows.map((r) => getTableRow(r))}

@@ -242,6 +242,14 @@ export function isByteUsageFeature(featureId: string) {
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
 
+const integerFormatter = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 0,
+});
+const decimalFormatter = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 1,
+});
+const countFormatter = new Intl.NumberFormat('en-US');
+
 export function formatBytes(bytes: number) {
   let value = bytes;
   let unit = 0;
@@ -249,16 +257,16 @@ export function formatBytes(bytes: number) {
     value /= 1000;
     unit++;
   }
-  const formatted = new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: unit === 0 ? 0 : 1,
-  }).format(value);
+  const formatted = (unit === 0 ? integerFormatter : decimalFormatter).format(
+    value,
+  );
   return `${formatted} ${BYTE_UNITS[unit]}`;
 }
 
 export function formatUsageValue(featureId: string, value: number) {
   return isByteUsageFeature(featureId)
     ? formatBytes(value)
-    : new Intl.NumberFormat('en-US').format(value);
+    : countFormatter.format(value);
 }
 
 // the value of featureId in a daily point or a tenant's totals

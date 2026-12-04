@@ -169,6 +169,11 @@ export function useLogs({
     isPollingRef.current = false;
     timeoutIdRef.current = null;
 
+    // A poll still in flight at cleanup must not schedule another one:
+    // otherwise its loop keeps running with this effect's task and filters
+    // alongside the loop the next effect run starts.
+    let cancelled = false;
+
     const pollForNewLogs = async () => {
       // Prevent overlapping requests
       if (isPollingRef.current) {
@@ -191,6 +196,11 @@ export function useLogs({
         };
 
         const response = await api.v1LogLineList(taskRun.metadata.id, params);
+        // A poll that outlived its effect must not feed its (old filter's)
+        // timestamp or rows into the next polling loop.
+        if (cancelled) {
+          return;
+        }
         const newRows = response.data.rows;
 
         if (newRows && newRows.length > 0) {
@@ -234,20 +244,24 @@ export function useLogs({
       } catch (error) {
         console.error('Failed to poll for new logs:', error);
       } finally {
-        isPollingRef.current = false;
-        // Schedule next poll using setTimeout chaining
-        timeoutIdRef.current = setTimeout(pollForNewLogs, 1000);
+        // Once cancelled, the polling flag and timer belong to the next
+        // effect run, so a late poll leaves them alone.
+        if (!cancelled) {
+          isPollingRef.current = false;
+          // Schedule next poll using setTimeout chaining
+          timeoutIdRef.current = setTimeout(pollForNewLogs, 1000);
+        }
       }
     };
 
     pollForNewLogs();
 
     return () => {
+      cancelled = true;
       if (timeoutIdRef.current) {
         clearTimeout(timeoutIdRef.current);
       }
       // Reset polling state to ensure clean teardown
-      // Note: If a poll is in-flight, it will also set this to false when complete
       isPollingRef.current = false;
     };
   }, [

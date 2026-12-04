@@ -9,6 +9,8 @@ import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 
+const countFormatter = new Intl.NumberFormat();
+
 export function BulkDeleteScheduledRuns({
   open,
   scheduledRunIds,
@@ -25,7 +27,7 @@ export function BulkDeleteScheduledRuns({
   const { tenantId } = useCurrentTenantId();
   const { toast } = useToast();
   const { handleApiError } = useApiError({});
-  const formatCount = (n: number) => new Intl.NumberFormat().format(n);
+  const formatCount = (n: number) => countFormatter.format(n);
 
   const isFilterMode = scheduledRunIds.length === 0 && !!filter;
   const [filterCount, setFilterCount] = useState<number | undefined>(undefined);

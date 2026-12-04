@@ -79,12 +79,13 @@ export const columns = ({
         <DataTableColumnHeader column={column} title={ScheduledRunColumn.id} />
       ),
       cell: ({ row }) => (
-        <div
-          className="min-w-fit cursor-pointer whitespace-nowrap hover:underline"
+        <button
+          type="button"
+          className="block w-full min-w-fit cursor-pointer whitespace-nowrap text-left hover:underline"
           onClick={() => onRowClick?.(row.original)}
         >
           {row.original.metadata.id}
-        </div>
+        </button>
       ),
       enableSorting: false,
       enableHiding: true,

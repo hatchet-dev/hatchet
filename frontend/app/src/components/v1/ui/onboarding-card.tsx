@@ -75,6 +75,7 @@ export function OnboardingCard({
           variant="ghost"
           size="icon"
           onClick={dismiss}
+          aria-label="Dismiss"
           className="absolute right-2 top-2 size-6 text-muted-foreground"
         >
           <X className="size-3.5" />

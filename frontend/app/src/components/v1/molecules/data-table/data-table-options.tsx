@@ -67,6 +67,7 @@ function FilterControl<TData>({
   const value = column?.getFilterValue();
   const [searchTerm, setSearchTerm] = React.useState('');
   const keyInputRef = React.useRef<HTMLInputElement>(null);
+  const kvInputId = React.useId();
   const valueInputRef = React.useRef<HTMLInputElement>(null);
   const arrayValueInputRef = React.useRef<HTMLInputElement>(null);
   const [newKey, setNewKey] = React.useState('');
@@ -225,6 +226,7 @@ function FilterControl<TData>({
                     <Button
                       variant="icon"
                       size="xs"
+                      aria-label={`Remove ${val}`}
                       onClick={() => {
                         const newValues = currentKVPairs.filter(
                           (_, i) => i !== index,
@@ -245,8 +247,14 @@ function FilterControl<TData>({
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-xs text-muted-foreground">Key</label>
+                <label
+                  htmlFor={`${kvInputId}-key`}
+                  className="text-xs text-muted-foreground"
+                >
+                  Key
+                </label>
                 <Input
+                  id={`${kvInputId}-key`}
                   ref={keyInputRef}
                   placeholder="ENV"
                   value={newKey}
@@ -263,8 +271,14 @@ function FilterControl<TData>({
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-xs text-muted-foreground">Value</label>
+                <label
+                  htmlFor={`${kvInputId}-value`}
+                  className="text-xs text-muted-foreground"
+                >
+                  Value
+                </label>
                 <Input
+                  id={`${kvInputId}-value`}
                   ref={valueInputRef}
                   placeholder="PRODUCTION"
                   value={newValue}
@@ -658,7 +672,17 @@ export function DataTableOptions<TData>({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="sm" className="flex-shrink-0">
+        {/* The text is hidden at narrow widths, leaving only the icon. */}
+        <Button
+          variant="outline"
+          size="sm"
+          className="flex-shrink-0"
+          aria-label={
+            activeFiltersCount > 0
+              ? `Filters, ${activeFiltersCount} active`
+              : 'Filters'
+          }
+        >
           <MixerHorizontalIcon className="size-4" />
           <span className="cq-xl:inline ml-2 hidden text-sm">Filters</span>
           {activeFiltersCount > 0 && (
@@ -754,6 +778,7 @@ function FiltersContent<TData>({
                     <Button
                       variant="icon"
                       size="xs"
+                      aria-label={`Clear ${filter.title} filter`}
                       onClick={() =>
                         table
                           .getColumn(filter.columnId)

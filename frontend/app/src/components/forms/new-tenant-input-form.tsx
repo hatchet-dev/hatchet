@@ -92,6 +92,9 @@ function OrganizationSelect({
   );
 }
 
+const EMPTY_SHARDS: OrganizationAvailableShard[] = [];
+const EMPTY_TAGS: string[] = [];
+
 export function NewTenantInputForm({
   defaultTenantName = '',
   isSaving = false,
@@ -101,10 +104,10 @@ export function NewTenantInputForm({
   onOrganizationIdChange,
   onSubmit,
   showRegionSelect = false,
-  availableShards = [],
+  availableShards = EMPTY_SHARDS,
   isShardsLoading = false,
   showTagsInput = false,
-  allTenantTags = [],
+  allTenantTags = EMPTY_TAGS,
 }: NewTenantInputFormProps) {
   const [tenantName, setTenantName] = useState(defaultTenantName);
   const [selectedDeploymentRegion, setSelectedDeploymentRegion] = useState<

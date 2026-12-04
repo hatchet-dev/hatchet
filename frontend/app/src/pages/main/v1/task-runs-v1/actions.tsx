@@ -24,7 +24,7 @@ import { useApiError } from '@/lib/hooks';
 import { cn } from '@/lib/utils';
 import { XCircleIcon } from '@heroicons/react/24/outline';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { capitalize } from 'lodash';
+import capitalize from 'lodash/capitalize';
 import { Repeat1 } from 'lucide-react';
 import { useCallback } from 'react';
 
@@ -118,10 +118,14 @@ const useTaskRunActions = () => {
 
   const handleTaskRunActionInner = useCallback(
     async (params: TaskRunActionsParams) => {
-      const resp = await handleAction(params);
+      try {
+        const resp = await handleAction(params);
 
-      if (resp.data?.ids) {
-        handleActionProcessed(params.actionType, resp.data.ids);
+        if (resp.data?.ids) {
+          handleActionProcessed(params.actionType, resp.data.ids);
+        }
+      } catch {
+        // The mutation's onError already reports the failure to the user.
       }
     },
     [handleAction, handleActionProcessed],
@@ -334,6 +338,7 @@ const BaseActionButton = ({
             className={cn('text-sm gap-2', className)}
             variant={'outline'}
             disabled={disabled}
+            aria-label={showLabel ? undefined : label}
             onClick={() => {
               setSelectedActionType(params.actionType);
 

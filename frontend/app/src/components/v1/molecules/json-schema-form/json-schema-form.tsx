@@ -4,7 +4,7 @@ import Form from '@rjsf/core';
 import type { ErrorTransformer } from '@rjsf/utils';
 import { getDefaultFormState } from '@rjsf/utils';
 import validator from '@rjsf/validator-ajv8';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 const transformErrors: ErrorTransformer = (errors) =>
   errors.map((error) =>
@@ -30,7 +30,9 @@ export default function JsonSchemaForm({
     [schema],
   );
   const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+  });
 
   const [formData] = useState(() =>
     getDefaultFormState(validator, rjsfSchema, initialValue, rjsfSchema),

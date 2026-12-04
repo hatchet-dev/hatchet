@@ -140,26 +140,37 @@ export function SidebarProvider({
     }
   }, [isWide]);
 
+  const value = useMemo<SidebarProviderState>(
+    () => ({
+      sidebarOpen,
+      setSidebarOpen: (open: SidebarState) => {
+        setSidebarOpen(open);
+      },
+      toggleSidebarOpen: () => {
+        setSidebarOpen((state) => (state === 'open' ? 'closed' : 'open'));
+      },
+      isWide,
+      sidebarWidth,
+      collapsed,
+      setCollapsed,
+      toggleCollapsed,
+      expandedWidth,
+      setExpandedWidth,
+    }),
+    [
+      sidebarOpen,
+      isWide,
+      sidebarWidth,
+      collapsed,
+      setCollapsed,
+      toggleCollapsed,
+      expandedWidth,
+      setExpandedWidth,
+    ],
+  );
+
   return (
-    <SidebarProviderContext.Provider
-      {...props}
-      value={{
-        sidebarOpen,
-        setSidebarOpen: (open: SidebarState) => {
-          setSidebarOpen(open);
-        },
-        toggleSidebarOpen: () => {
-          setSidebarOpen((state) => (state === 'open' ? 'closed' : 'open'));
-        },
-        isWide,
-        sidebarWidth,
-        collapsed,
-        setCollapsed,
-        toggleCollapsed,
-        expandedWidth,
-        setExpandedWidth,
-      }}
-    >
+    <SidebarProviderContext.Provider {...props} value={value}>
       {children}
     </SidebarProviderContext.Provider>
   );

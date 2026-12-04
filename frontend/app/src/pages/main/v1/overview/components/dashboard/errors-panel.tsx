@@ -10,7 +10,7 @@ import {
   TableRow,
 } from '@/components/v1/ui/table';
 import useControlPlane from '@/hooks/use-control-plane';
-import { queries, V1TaskStatus } from '@/lib/api';
+import { queries, V1TaskStatus, V1WorkflowType } from '@/lib/api';
 import type { V1TaskSummary } from '@/lib/api';
 import {
   isFailureEventType,
@@ -28,12 +28,30 @@ const ERROR_LIMIT = 5;
 // reach user code (a scheduling timeout, an execution timeout, a cancellation)
 // record their reason solely as a task event, so for those rows the reason is
 // read from the run's most recent failure event, the same source and wording
-// the run detail page uses.
-function ErrorReason({ run }: { run: V1TaskSummary }) {
-  const eventsQuery = useQuery({
-    ...queries.v1WorkflowRuns.listTaskEvents(run.metadata.id),
-    enabled: !run.errorMessage,
+// the run detail page uses. A standalone task row's id is a task id, which
+// the workflow-run events endpoint does not resolve, so those rows read the
+// task's own events.
+function ErrorReason({
+  tenantId,
+  run,
+}: {
+  tenantId: string;
+  run: V1TaskSummary;
+}) {
+  const isStandaloneTask = run.type === V1WorkflowType.TASK;
+  const taskEventsQuery = useQuery({
+    ...queries.v1TaskEvents.list(
+      tenantId,
+      { offset: 0, limit: 50 },
+      run.metadata.id,
+    ),
+    enabled: !run.errorMessage && isStandaloneTask,
   });
+  const runEventsQuery = useQuery({
+    ...queries.v1WorkflowRuns.listTaskEvents(run.metadata.id),
+    enabled: !run.errorMessage && !isStandaloneTask,
+  });
+  const eventsQuery = isStandaloneTask ? taskEventsQuery : runEventsQuery;
 
   if (run.errorMessage) {
     return <>{truncateError(run.errorMessage)}</>;
@@ -114,19 +132,23 @@ export function ErrorsPanel({
                   <TableCell className="whitespace-nowrap align-top text-xs text-muted-foreground">
                     <RelativeDate date={row.createdAt} />
                   </TableCell>
-                  <TableCell className="align-top">
+                  {/* Run names are often long generated ids. Truncating them
+                      keeps the error column, the reason this panel exists,
+                      inside the card instead of behind a horizontal scroll. */}
+                  <TableCell className="max-w-[16rem] align-top">
                     <Link
                       to={appRoutes.tenantRunRoute.to}
                       params={{ tenant: tenantId, run: row.metadata.id }}
-                      className="whitespace-nowrap text-sm hover:underline"
+                      className="block truncate text-sm hover:underline"
+                      title={row.displayName}
                     >
                       {row.displayName}
                     </Link>
                   </TableCell>
-                  <TableCell className="align-top">
+                  <TableCell className="min-w-[10rem] align-top">
                     <div className="flex flex-col gap-1">
                       <span className="line-clamp-2 font-mono text-xs text-muted-foreground">
-                        <ErrorReason run={row} />
+                        <ErrorReason tenantId={tenantId} run={row} />
                       </span>
                       <Link
                         to={appRoutes.tenantRunRoute.to}

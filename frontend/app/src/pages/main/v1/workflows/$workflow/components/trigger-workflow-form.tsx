@@ -33,7 +33,7 @@ import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { debounce } from 'lodash';
+import debounce from 'lodash/debounce';
 import {
   lazy,
   Suspense,

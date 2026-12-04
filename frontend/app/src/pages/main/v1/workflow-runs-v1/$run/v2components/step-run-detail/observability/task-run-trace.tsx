@@ -11,8 +11,6 @@ import { useSidePanel } from '@/hooks/use-side-panel';
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-const CONTEXT_EXPAND_SENTINEL = '__context_expand_done__';
-
 function findSpanInTrees(
   nodes: OtelSpanTree[],
   spanId: string,
@@ -207,9 +205,12 @@ export function TaskRunTrace({
     endPct: 1,
   });
 
-  const prevFocusedRef = useRef(focusedTaskRunId);
-  if (focusedTaskRunId && focusedTaskRunId !== prevFocusedRef.current) {
-    prevFocusedRef.current = focusedTaskRunId;
+  // Tracked in state, not a ref: React may discard a render, and the
+  // expansion below must only be skipped once it has actually committed.
+  const [prevFocusedTaskRunId, setPrevFocusedTaskRunId] =
+    useState(focusedTaskRunId);
+  if (focusedTaskRunId && focusedTaskRunId !== prevFocusedTaskRunId) {
+    setPrevFocusedTaskRunId(focusedTaskRunId);
     const result = findSpanByTaskRunId(spanTrees, focusedTaskRunId);
     if (result) {
       setExpandedSpansIds((prev) => {
@@ -224,15 +225,12 @@ export function TaskRunTrace({
     }
   }
 
-  const contextExpandRef = useRef<string | null>(null);
+  const [contextExpanded, setContextExpanded] = useState(false);
 
-  if (
-    contextTaskRunId &&
-    contextExpandRef.current !== CONTEXT_EXPAND_SENTINEL
-  ) {
+  if (contextTaskRunId && !contextExpanded) {
     const result = findSpanByTaskRunId(spanTrees, contextTaskRunId);
     if (result) {
-      contextExpandRef.current = CONTEXT_EXPAND_SENTINEL;
+      setContextExpanded(true);
       setExpandedSpansIds((prev) => {
         const next = new Set(prev);
         for (const id of result.ancestorKeys) {
