@@ -261,9 +261,6 @@ func listWorkflowRunOptsFromTasksFilter(filter *contracts.TasksFilter) (v1.ListW
 	}, nil
 }
 
-// listRunExternalIdsMatchingFilter reads every matching run before the caller acts on any of them:
-// cancelling or replaying a run moves it out of a status filter, which would shift the offsets of
-// the pages not read yet.
 func (a *AdminServiceImpl) listRunExternalIdsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *contracts.TasksFilter, maxRuns int) ([]uuid.UUID, error) {
 	opts, err := listWorkflowRunOptsFromTasksFilter(filter)
 
@@ -288,13 +285,21 @@ func (a *AdminServiceImpl) listRunExternalIdsMatchingFilter(ctx context.Context,
 
 		for _, run := range runs {
 			externalIds = append(externalIds, run.ExternalID)
+
+			insertedAtUnixMicros := run.InsertedAt.Time.UnixMicro()
+
+			isListedLast := opts.ListedAfterRun == nil ||
+				insertedAtUnixMicros < opts.ListedAfterRun.InsertedAtUnixMicros ||
+				(insertedAtUnixMicros == opts.ListedAfterRun.InsertedAtUnixMicros && run.ID < opts.ListedAfterRun.ID)
+
+			if isListedLast {
+				opts.ListedAfterRun = &v1.IdInsertedAt{ID: run.ID, InsertedAtUnixMicros: insertedAtUnixMicros}
+			}
 		}
 
 		if maxRuns != noMaxRuns || int64(len(runs)) < opts.Limit {
 			return externalIds, nil
 		}
-
-		opts.Offset += opts.Limit
 	}
 }
 

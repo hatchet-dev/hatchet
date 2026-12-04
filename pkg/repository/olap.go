@@ -124,6 +124,10 @@ type ListWorkflowRunOpts struct {
 	IncludeTotalCount bool
 
 	IdempotencyKeys *[]string
+
+	// ListedAfterRun limits the result to the runs that follow this run in the listing order,
+	// which is newest first.
+	ListedAfterRun *IdInsertedAt
 }
 
 type ReadTaskRunMetricsOpts struct {
@@ -1259,6 +1263,11 @@ func fetchWorkflowRunIdsParamsFromOpts(tenantId uuid.UUID, opts ListWorkflowRunO
 
 	if opts.FinishedBefore != nil {
 		params.Until = sqlchelpers.TimestamptzFromTime(*opts.FinishedBefore)
+	}
+
+	if opts.ListedAfterRun != nil {
+		params.ListedAfterRunInsertedAt = sqlchelpers.TimestamptzFromUnixMicros(opts.ListedAfterRun.InsertedAtUnixMicros)
+		params.ListedAfterRunId = opts.ListedAfterRun.ID
 	}
 
 	return params, nil
