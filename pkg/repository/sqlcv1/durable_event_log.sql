@@ -173,7 +173,7 @@ WITH inputs AS (
         UNNEST(@branchIds::BIGINT[]) AS branch_id,
         UNNEST(@childTaskIsFailures::BOOLEAN[]) AS child_task_is_failure,
         UNNEST(@childTaskErrorMessages::TEXT[]) AS child_task_error_message,
-        UNNEST(@satisfiedKeys::TEXT[]) AS satisfied_keys
+        UNNEST(@satisfiedKeys::JSONB[]) AS satisfied_keys
 ), satisfied_orders_to_apply AS (
     SELECT
         e.durable_task_id,
@@ -217,8 +217,8 @@ WITH inputs AS (
         child_task_is_failure = inputs.child_task_is_failure,
         child_task_error_message = CASE WHEN inputs.child_task_is_failure THEN NULLIF(inputs.child_task_error_message, '') ELSE NULL END,
         satisfied_keys = CASE
-            WHEN e.kind = 'WAIT_FOR' AND inputs.satisfied_keys <> ''
-                THEN ARRAY(SELECT jsonb_array_elements_text(inputs.satisfied_keys::JSONB))
+            WHEN e.kind = 'WAIT_FOR' AND inputs.satisfied_keys IS NOT NULL
+                THEN ARRAY(SELECT jsonb_array_elements_text(inputs.satisfied_keys))
             ELSE e.satisfied_keys
         END
     FROM inputs
