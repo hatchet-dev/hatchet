@@ -91,6 +91,7 @@ function IdempotencyKeyCell({
               {truncated}
             </span>
             <button
+              type="button"
               className="flex-shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
               onClick={handleCopy}
               aria-label="Copy idempotency key"

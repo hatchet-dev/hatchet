@@ -241,7 +241,7 @@ export function NewTenantInputForm({
               ))}
             </div>
           )}
-          {allTenantTags.filter((t) => !tags.includes(t)).length > 0 && (
+          {allTenantTags.some((t) => !tags.includes(t)) && (
             <Select onValueChange={addTag} disabled={isSaving} value="">
               <SelectTrigger>
                 <SelectValue placeholder="Add an existing tag…" />

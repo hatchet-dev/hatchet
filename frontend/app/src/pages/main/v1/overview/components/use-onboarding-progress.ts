@@ -106,6 +106,9 @@ export type OnboardingProgress = {
   completedRun?: { runId: string; workerId?: string };
 };
 
+const hasRows = (data: V1TaskSummaryList | 'timeout' | undefined) =>
+  data !== 'timeout' && (data?.rows?.length ?? 0) > 0;
+
 // Live onboarding completion detection for the onboarding overlay. Polls
 // workers and runs every 2s until a qualifying run completes, then stops.
 // Nothing can qualify before a selection is confirmed, so the queries stay
@@ -118,9 +121,6 @@ export function useOnboardingProgress(
 
   const enabled = !!tenantId && !!selectionConfirmedAt;
   const since = selectionConfirmedAt ?? new Date(0).toISOString();
-
-  const hasRows = (data: V1TaskSummaryList | 'timeout' | undefined) =>
-    data !== 'timeout' && (data?.rows?.length ?? 0) > 0;
 
   const qualifiedRunQuery = useQuery({
     ...queries.v1WorkflowRuns.list(

@@ -91,7 +91,9 @@ const useSaveTenant = ({
       await invalidateUserUniverse();
       // Yield a tick so React can flush the universe context update
       // before afterSave navigates away.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       if (data.type === 'cloud') {
         localStorage.setItem(WELCOME_KEY, WELCOME_TRIGGER.TenantCreated);
         queryClient.invalidateQueries({

@@ -4,7 +4,7 @@ import {
 } from './shard-deployment-key';
 import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
 import { OrganizationAvailableShardClass } from '@/lib/api/generated/control-plane/data-contracts';
-import * as assert from 'node:assert';
+import assert from 'node:assert';
 import { describe, test } from 'node:test';
 
 const sharedShard = {
@@ -30,11 +30,11 @@ const dedicatedNamedShard = {
 
 describe('shard-deployment-key rendering', () => {
   test('shardDeploymentKey', () => {
-    const cases: Array<{
+    const cases: {
       name: string;
       shard: OrganizationAvailableShard;
       want: string;
-    }> = [
+    }[] = [
       {
         name: 'existing unnamed shared shard',
         shard: sharedShard,
@@ -68,11 +68,11 @@ describe('shard-deployment-key rendering', () => {
   });
 
   test('formatShardDeploymentKey', () => {
-    const cases: Array<{
+    const cases: {
       name: string;
       region: string | undefined;
       want: string | undefined;
-    }> = [
+    }[] = [
       {
         name: 'existing unnamed compact region',
         region: 'aws:us-west-2',
