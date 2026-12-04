@@ -6,7 +6,6 @@ import { defineConfig } from 'oxlint';
 const migrationPending = {
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
-  'react/set-state-in-effect': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',
   'typescript/no-misused-promises': 'off',

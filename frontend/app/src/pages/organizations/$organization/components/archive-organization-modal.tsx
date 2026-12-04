@@ -13,7 +13,7 @@ import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { ExclamationTriangleIcon } from '@heroicons/react/24/outline';
 import { useMutation } from '@tanstack/react-query';
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 
 interface ArchiveOrganizationModalProps {
   open: boolean;
@@ -51,11 +51,13 @@ export function ArchiveOrganizationModal({
     onError: handleApiError,
   });
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (!open) {
       setTypedName('');
     }
-  }, [open]);
+  }
 
   // Mirrors the rules enforced by the archive endpoint, so the user sees why
   // archiving is blocked instead of the request failing on submit.
