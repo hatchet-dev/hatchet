@@ -256,8 +256,8 @@ type ConfigFileRuntime struct {
 	// Whether we can perform writes from the gRPC API and fall back to sending messages through RabbitMQ if we exhaust slots
 	GRPCTriggerWritesEnabled bool `mapstructure:"grpcTriggerWritesEnabled" json:"grpcTriggerWritesEnabled,omitempty" default:"true"`
 
-	// BulkRunActionsOperatorEnabled makes cancel and replay requests run as tasks of the bulk run
-	// actions operator in the internal tenant, instead of inside the request.
+	// BulkRunActionsOperatorEnabled makes cancel and replay requests that select runs by filter run
+	// as tasks of the bulk run actions operator in the internal tenant, instead of inside the request.
 	BulkRunActionsOperatorEnabled bool `mapstructure:"bulkRunActionsOperatorEnabled" json:"bulkRunActionsOperatorEnabled,omitempty" default:"false"`
 
 	// The number of slots for gRPC writes

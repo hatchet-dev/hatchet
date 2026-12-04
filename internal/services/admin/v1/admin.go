@@ -60,9 +60,9 @@ type AdminServiceOpts struct {
 	optimisticSchedulingEnabled bool
 
 	grpcTriggersEnabled bool
+	grpcTriggerSlots    int
 
 	bulkRunActionsOperatorEnabled bool
-	grpcTriggerSlots              int
 
 	promGate *prometheus.Gate
 

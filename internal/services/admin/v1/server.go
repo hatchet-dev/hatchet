@@ -294,7 +294,6 @@ func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId
 		})
 	}
 
-	// send the payload to the tasks controller, and send the list of tasks back to the client
 	toCancel := tasktypes.CancelTasksPayload{
 		Tasks: tasksToCancel,
 	}

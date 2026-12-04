@@ -69,10 +69,7 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 	}
 
 	if err := upsertBulkRunActionsOperator(sc); err != nil {
-		host.Close()
-		_ = svc.Cleanup()
-
-		return nil, err
+		l.Error().Err(err).Msg("bulk run actions operator is not hosted by this engine")
 	}
 
 	c, err := claimer.New(

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -31,9 +30,9 @@ const (
 
 	pageSize = 1000
 
-	// A bulk action lists and publishes its runs one page at a time, so its duration grows with the
-	// number of runs the filter matches.
-	taskTimeout = "24h"
+	// A task whose completion event is lost holds its target tenant's concurrency key until this
+	// timeout fails it. A bulk action that needs longer is retried and resumes from its memoized pages.
+	taskTimeout = "30m"
 
 	maxRetries = 5
 
@@ -41,13 +40,7 @@ const (
 	retryBackoffMaxSeconds = 300
 )
 
-var (
-	errInvocationEvicted = errors.New("invocation evicted")
-
-	// errRetryFailsTheSameWay marks failures that come from the task's input or its durable log,
-	// which a retry reads again unchanged.
-	errRetryFailsTheSameWay = errors.New("retry fails the same way")
-)
+var errInvocationEvicted = errors.New("invocation evicted")
 
 type Input struct {
 	TargetTenantId uuid.UUID       `json:"target_tenant_id"`
@@ -71,10 +64,8 @@ type RunActions interface {
 	ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
 }
 
-type Config struct{}
-
 type Operator struct {
-	*operator.SharedOperator[Config]
+	*operator.SharedOperator[struct{}]
 
 	runActions RunActions
 
@@ -83,7 +74,7 @@ type Operator struct {
 }
 
 func New(op *sqlcv1.V1Operator, l *zerolog.Logger, runActions RunActions) (*Operator, error) {
-	shared, err := operator.NewSharedOperator(op, l, nil, Config{})
+	shared, err := operator.NewSharedOperator(op, l, nil, struct{}{})
 
 	if err != nil {
 		return nil, err
@@ -214,9 +205,7 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 	default:
 		l.Error().Err(err).Int("run_count", runCount).Msg("bulk run action failed")
 
-		shouldNotRetry := errors.Is(err, errRetryFailsTheSameWay) || connect.CodeOf(err) == connect.CodeInvalidArgument
-
-		if err := o.SendFailed(action, err.Error(), shouldNotRetry); err != nil {
+		if err := o.SendFailed(action, err.Error(), false); err != nil {
 			l.Error().Err(err).Msg("could not report bulk run action failed")
 		}
 	}
@@ -228,10 +217,15 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 	}
 
 	if err := json.Unmarshal([]byte(action.ActionPayload), &payload); err != nil {
-		return 0, fmt.Errorf("%w: could not decode input: %w", errRetryFailsTheSameWay, err)
+		return 0, fmt.Errorf("could not decode input: %w", err)
 	}
 
 	input := payload.Input
+	filter := &v1.TasksFilter{}
+
+	if err := protojson.Unmarshal(input.Filter, filter); err != nil {
+		return 0, fmt.Errorf("could not decode filter: %w", err)
+	}
 
 	var actOnPage func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
 
@@ -241,7 +235,7 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 	case replayActionId:
 		actOnPage = o.runActions.ReplayRunsByExternalIds
 	default:
-		return 0, fmt.Errorf("%w: unknown action %s", errRetryFailsTheSameWay, action.ActionId)
+		return 0, fmt.Errorf("unknown action %s", action.ActionId)
 	}
 
 	taskExternalId, err := uuid.Parse(action.TaskRunExternalId)
@@ -257,12 +251,6 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 	}
 
 	defer func() { _ = durable.Close() }()
-
-	filter := &v1.TasksFilter{}
-
-	if err := protojson.Unmarshal(input.Filter, filter); err != nil {
-		return 0, fmt.Errorf("%w: could not decode filter: %w", errRetryFailsTheSameWay, err)
-	}
 
 	runCount := 0
 
@@ -326,13 +314,7 @@ func memoize(ctx context.Context, durable operator.DurableChannel, key string, c
 		case *v1.DurableTaskResponse_MemoAck:
 			memoAck = m.MemoAck
 		case *v1.DurableTaskResponse_Error:
-			err := fmt.Errorf("durable task error on memo %s: %s", key, m.Error.GetErrorMessage())
-
-			if m.Error.GetErrorType() == v1.DurableTaskErrorType_DURABLE_TASK_ERROR_TYPE_NONDETERMINISM {
-				return nil, fmt.Errorf("%w: %w", errRetryFailsTheSameWay, err)
-			}
-
-			return nil, err
+			return nil, fmt.Errorf("durable task error on memo %s: %s", key, m.Error.GetErrorMessage())
 		case *v1.DurableTaskResponse_ServerEvict:
 			return nil, fmt.Errorf("%w: %s", errInvocationEvicted, m.ServerEvict.GetReason())
 		}
