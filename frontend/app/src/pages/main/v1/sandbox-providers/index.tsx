@@ -5,11 +5,8 @@ import { ProviderName } from './components/provider-icon';
 import { ProviderStatusBadge } from './components/provider-status-badge';
 import { useSandboxProviders } from './hooks/use-sandbox-providers';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table';
-import {
-  DataTableTimestamp,
-  timestampColumnMeta,
-} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
+import RelativeDate from '@/components/v1/molecules/relative-date';
 import { Button } from '@/components/v1/ui/button';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
@@ -73,9 +70,8 @@ function SandboxProvidersPageContent() {
       {
         id: 'created',
         header: 'Created',
-        meta: timestampColumnMeta,
         cell: ({ row }) => (
-          <DataTableTimestamp date={row.original.metadata.createdAt} />
+          <RelativeDate date={row.original.metadata.createdAt} />
         ),
       },
       {
