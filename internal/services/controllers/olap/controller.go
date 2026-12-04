@@ -204,6 +204,7 @@ func WithPrometheusMetricsEnabled(enabled bool) OLAPControllerOpt {
 	}
 }
 
+// WithObservabilityEnabled must be set for the controller to write engine spans; it defaults to false.
 func WithObservabilityEnabled(enabled bool) OLAPControllerOpt {
 	return func(opts *OLAPControllerOpts) {
 		opts.observabilityEnabled = enabled
