@@ -3,8 +3,10 @@ package bulkrunactions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -29,24 +31,42 @@ const (
 
 	pageSize = 1000
 
-	// A bulk action publishes its runs in pages with a pause between them, so its duration grows
-	// with the number of runs the filter matches.
+	// A bulk action lists and publishes its runs one page at a time, so its duration grows with the
+	// number of runs the filter matches.
 	taskTimeout = "24h"
+
+	maxRetries = 5
+
+	retryBackoffFactor     = 2
+	retryBackoffMaxSeconds = 300
+)
+
+var (
+	errInvocationEvicted = errors.New("invocation evicted")
+
+	// errRetryFailsTheSameWay marks failures that come from the task's input or its durable log,
+	// which a retry reads again unchanged.
+	errRetryFailsTheSameWay = errors.New("retry fails the same way")
 )
 
 type Input struct {
-	TargetTenantId uuid.UUID   `json:"target_tenant_id"`
-	ExternalIds    []uuid.UUID `json:"external_ids,omitempty"`
-
-	Filter json.RawMessage `json:"filter,omitempty"`
+	TargetTenantId uuid.UUID       `json:"target_tenant_id"`
+	Filter         json.RawMessage `json:"filter"`
 }
 
 type Output struct {
 	RunCount int `json:"run_count"`
 }
 
+// filterPage is what one page of a filtered bulk action memoizes. LastListedRun is nil once the
+// filter has no runs left.
+type filterPage struct {
+	LastListedRun *repository.IdInsertedAt `json:"last_listed_run,omitempty"`
+	RunCount      int                      `json:"run_count"`
+}
+
 type RunActions interface {
-	ListRunExternalIdsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *v1.TasksFilter) ([]uuid.UUID, error)
+	ListRunsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *v1.TasksFilter, listedAfterRun *repository.IdInsertedAt, limit int) ([]uuid.UUID, *repository.IdInsertedAt, error)
 	CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
 	ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
 }
@@ -113,6 +133,8 @@ func (o *Operator) Start(ctx context.Context, s operator.Session) error {
 func workflowVersion(name, actionId string) *v1.CreateWorkflowVersionRequest {
 	maxRunsPerTargetTenant := int32(1)
 	limitStrategy := v1.ConcurrencyLimitStrategy_GROUP_ROUND_ROBIN
+	backoffFactor := float32(retryBackoffFactor)
+	backoffMaxSeconds := int32(retryBackoffMaxSeconds)
 
 	return &v1.CreateWorkflowVersionRequest{
 		Name: name,
@@ -121,6 +143,10 @@ func workflowVersion(name, actionId string) *v1.CreateWorkflowVersionRequest {
 			Action:     actionId,
 			Timeout:    taskTimeout,
 			IsDurable:  true,
+
+			Retries:           maxRetries,
+			BackoffFactor:     &backoffFactor,
+			BackoffMaxSeconds: &backoffMaxSeconds,
 		}},
 		ConcurrencyArr: []*v1.Concurrency{{
 			Expression:    "input.target_tenant_id",
@@ -178,6 +204,9 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 		}
 	case o.ctx.Err() != nil:
 		l.Warn().Err(err).Msg("bulk run action interrupted by operator shutdown; leaving task for reassignment")
+	case errors.Is(err, errInvocationEvicted):
+		// A newer invocation owns the task, and a failure reported from this one would end it.
+		l.Warn().Err(err).Msg("bulk run action invocation evicted; standing down without reporting")
 	case ctx.Err() != nil:
 		if err := o.SendCancelled(action); err != nil {
 			l.Error().Err(err).Msg("could not report bulk run action cancelled")
@@ -185,7 +214,9 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 	default:
 		l.Error().Err(err).Int("run_count", runCount).Msg("bulk run action failed")
 
-		if err := o.SendFailed(action, err.Error(), false); err != nil {
+		shouldNotRetry := errors.Is(err, errRetryFailsTheSameWay) || connect.CodeOf(err) == connect.CodeInvalidArgument
+
+		if err := o.SendFailed(action, err.Error(), shouldNotRetry); err != nil {
 			l.Error().Err(err).Msg("could not report bulk run action failed")
 		}
 	}
@@ -197,7 +228,7 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 	}
 
 	if err := json.Unmarshal([]byte(action.ActionPayload), &payload); err != nil {
-		return 0, fmt.Errorf("could not decode input: %w", err)
+		return 0, fmt.Errorf("%w: could not decode input: %w", errRetryFailsTheSameWay, err)
 	}
 
 	input := payload.Input
@@ -210,7 +241,7 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 	case replayActionId:
 		actOnPage = o.runActions.ReplayRunsByExternalIds
 	default:
-		return 0, fmt.Errorf("unknown action %s", action.ActionId)
+		return 0, fmt.Errorf("%w: unknown action %s", errRetryFailsTheSameWay, action.ActionId)
 	}
 
 	taskExternalId, err := uuid.Parse(action.TaskRunExternalId)
@@ -227,49 +258,50 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 
 	defer func() { _ = durable.Close() }()
 
-	externalIds := input.ExternalIds
+	filter := &v1.TasksFilter{}
 
-	if len(input.Filter) > 0 {
-		filter := &v1.TasksFilter{}
+	if err := protojson.Unmarshal(input.Filter, filter); err != nil {
+		return 0, fmt.Errorf("%w: could not decode filter: %w", errRetryFailsTheSameWay, err)
+	}
 
-		if err := protojson.Unmarshal(input.Filter, filter); err != nil {
-			return 0, fmt.Errorf("could not decode filter: %w", err)
-		}
+	runCount := 0
 
-		// The matching runs are memoized because acting on a run can move it out of the filter, so
-		// a later invocation that listed them again would skip the pages this one had not reached.
-		memoizedExternalIds, err := memoize(ctx, durable, "matching_run_external_ids", func() ([]byte, error) {
-			matching, err := o.runActions.ListRunExternalIdsMatchingFilter(ctx, input.TargetTenantId, filter)
+	// Each page is listed after the last run of the page before it, because acting on a run can
+	// move it out of the filter: listing by offset would skip the runs that took its place.
+	var listedAfterRun *repository.IdInsertedAt
+
+	for pageNumber := 0; ; pageNumber++ {
+		memoizedPage, err := memoize(ctx, durable, fmt.Sprintf("filter_page_%d", pageNumber), func() ([]byte, error) {
+			externalIds, lastListedRun, err := o.runActions.ListRunsMatchingFilter(ctx, input.TargetTenantId, filter, listedAfterRun, pageSize)
 
 			if err != nil {
 				return nil, err
 			}
 
-			return json.Marshal(matching)
+			if err := actOnPage(ctx, input.TargetTenantId, externalIds); err != nil {
+				return nil, err
+			}
+
+			return json.Marshal(filterPage{LastListedRun: lastListedRun, RunCount: len(externalIds)})
 		})
 
 		if err != nil {
-			return 0, err
+			return runCount, err
 		}
 
-		if err := json.Unmarshal(memoizedExternalIds, &externalIds); err != nil {
-			return 0, fmt.Errorf("could not decode memoized run external ids: %w", err)
+		var page filterPage
+
+		if err := json.Unmarshal(memoizedPage, &page); err != nil {
+			return runCount, fmt.Errorf("could not decode memoized page %d: %w", pageNumber, err)
 		}
+
+		if page.LastListedRun == nil {
+			return runCount, nil
+		}
+
+		runCount += page.RunCount
+		listedAfterRun = page.LastListedRun
 	}
-
-	for pageStart := 0; pageStart < len(externalIds); pageStart += pageSize {
-		page := externalIds[pageStart:min(pageStart+pageSize, len(externalIds))]
-
-		_, err := memoize(ctx, durable, fmt.Sprintf("page_starting_at_%d", pageStart), func() ([]byte, error) {
-			return []byte("{}"), actOnPage(ctx, input.TargetTenantId, page)
-		})
-
-		if err != nil {
-			return pageStart, err
-		}
-	}
-
-	return len(externalIds), nil
 }
 
 func memoize(ctx context.Context, durable operator.DurableChannel, key string, compute func() ([]byte, error)) ([]byte, error) {
@@ -294,9 +326,9 @@ func memoize(ctx context.Context, durable operator.DurableChannel, key string, c
 		case *v1.DurableTaskResponse_MemoAck:
 			memoAck = m.MemoAck
 		case *v1.DurableTaskResponse_Error:
-			return nil, fmt.Errorf("durable task error on memo %s: %s", key, m.Error.GetErrorMessage())
+			return nil, fmt.Errorf("%w: durable task error on memo %s: %s", errRetryFailsTheSameWay, key, m.Error.GetErrorMessage())
 		case *v1.DurableTaskResponse_ServerEvict:
-			return nil, fmt.Errorf("invocation evicted: %s", m.ServerEvict.GetReason())
+			return nil, fmt.Errorf("%w: %s", errInvocationEvicted, m.ServerEvict.GetReason())
 		}
 	}
 

@@ -44,24 +44,16 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
 	}
 
-	if req.Filter != nil {
-		if _, err := listWorkflowRunOptsFromTasksFilter(req.Filter); err != nil {
-			return nil, err
-		}
-	}
-
-	if a.bulkRunActionsOperatorEnabled {
-		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.CancelWorkflowName, externalIds, req.Filter); err != nil {
+	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
+		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.CancelWorkflowName, req.Filter); err != nil {
 			return nil, err
 		}
 
-		return &contracts.CancelTasksResponse{
-			CancelledTasks: req.ExternalIds,
-		}, nil
+		return &contracts.CancelTasksResponse{}, nil
 	}
 
 	if req.Filter != nil {
-		externalIds, err = a.listRunExternalIdsMatchingFilter(ctx, tenant.ID, req.Filter, maxRunsCancelledByFilterInRequest)
+		externalIds, _, err = a.ListRunsMatchingFilter(ctx, tenant.ID, req.Filter, nil, maxRunsCancelledByFilterInRequest)
 
 		if err != nil {
 			return nil, err
@@ -92,24 +84,16 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
 	}
 
-	if req.Filter != nil {
-		if _, err := listWorkflowRunOptsFromTasksFilter(req.Filter); err != nil {
-			return nil, err
-		}
-	}
-
-	if a.bulkRunActionsOperatorEnabled {
-		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.ReplayWorkflowName, externalIds, req.Filter); err != nil {
+	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
+		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.ReplayWorkflowName, req.Filter); err != nil {
 			return nil, err
 		}
 
-		return &contracts.ReplayTasksResponse{
-			ReplayedTasks: req.ExternalIds,
-		}, nil
+		return &contracts.ReplayTasksResponse{}, nil
 	}
 
 	if req.Filter != nil {
-		externalIds, err = a.listRunExternalIdsMatchingFilter(ctx, tenant.ID, req.Filter, maxRunsReplayedByFilterInRequest)
+		externalIds, _, err = a.ListRunsMatchingFilter(ctx, tenant.ID, req.Filter, nil, maxRunsReplayedByFilterInRequest)
 
 		if err != nil {
 			return nil, err
@@ -127,10 +111,6 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	}, nil
 }
 
-func (a *AdminServiceImpl) ListRunExternalIdsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *contracts.TasksFilter) ([]uuid.UUID, error) {
-	return a.listRunExternalIdsMatchingFilter(ctx, tenantId, filter, noMaxRuns)
-}
-
 func (a *AdminServiceImpl) ReplayRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {
 	_, err := a.replayRunsByExternalIds(ctx, tenantId, externalIds)
 
@@ -138,37 +118,35 @@ func (a *AdminServiceImpl) ReplayRunsByExternalIds(ctx context.Context, tenantId
 }
 
 const (
-	listRunExternalIdsPageSize = 1000
-
 	maxRunsCancelledByFilterInRequest = 20000
 	maxRunsReplayedByFilterInRequest  = 1000
-	noMaxRuns                         = 0
 )
 
 func (a *AdminServiceImpl) triggerBulkRunAction(
 	ctx context.Context,
 	targetTenantId uuid.UUID,
 	workflowName string,
-	externalIds []uuid.UUID,
 	filter *contracts.TasksFilter,
 ) error {
+	if _, err := listWorkflowRunOptsFromTasksFilter(filter); err != nil {
+		return err
+	}
+
 	internalTenant, err := a.repo.Tenant().GetTenantBySlug(ctx, v1.InternalTenantSlug)
 
 	if err != nil {
 		return fmt.Errorf("could not get internal tenant: %w", err)
 	}
 
-	input := bulkrunactions.Input{
-		TargetTenantId: targetTenantId,
-		ExternalIds:    externalIds,
+	marshalledFilter, err := protojson.Marshal(filter)
+
+	if err != nil {
+		return fmt.Errorf("could not marshal filter: %w", err)
 	}
 
-	if filter != nil {
-		input.Filter, err = protojson.Marshal(filter)
-
-		if err != nil {
-			return fmt.Errorf("could not marshal filter: %w", err)
-		}
+	input := bulkrunactions.Input{
+		TargetTenantId: targetTenantId,
+		Filter:         marshalledFilter,
 	}
 
 	data, err := json.Marshal(input)
@@ -261,46 +239,42 @@ func listWorkflowRunOptsFromTasksFilter(filter *contracts.TasksFilter) (v1.ListW
 	}, nil
 }
 
-func (a *AdminServiceImpl) listRunExternalIdsMatchingFilter(ctx context.Context, tenantId uuid.UUID, filter *contracts.TasksFilter, maxRuns int) ([]uuid.UUID, error) {
+// ListRunsMatchingFilter returns up to limit runs matching filter, newest first, starting after
+// listedAfterRun. The returned run is the last one listed, to pass as listedAfterRun for the next
+// page; it is nil once no runs are left.
+func (a *AdminServiceImpl) ListRunsMatchingFilter(
+	ctx context.Context,
+	tenantId uuid.UUID,
+	filter *contracts.TasksFilter,
+	listedAfterRun *v1.IdInsertedAt,
+	limit int,
+) ([]uuid.UUID, *v1.IdInsertedAt, error) {
 	opts, err := listWorkflowRunOptsFromTasksFilter(filter)
 
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	opts.Limit = listRunExternalIdsPageSize
+	opts.Limit = int64(limit)
+	opts.ListedAfterRun = listedAfterRun
 
-	if maxRuns != noMaxRuns {
-		opts.Limit = int64(maxRuns)
+	runs, err := a.repo.OLAP().ListWorkflowRunIds(ctx, tenantId, opts)
+
+	if err != nil {
+		return nil, nil, err
 	}
 
-	externalIds := make([]uuid.UUID, 0)
-
-	for {
-		runs, _, err := a.repo.OLAP().ListWorkflowRuns(ctx, tenantId, opts)
-
-		if err != nil {
-			return nil, err
-		}
-
-		for _, run := range runs {
-			externalIds = append(externalIds, run.ExternalID)
-
-			insertedAtUnixMicros := run.InsertedAt.Time.UnixMicro()
-
-			isListedLast := opts.ListedAfterRun == nil ||
-				insertedAtUnixMicros < opts.ListedAfterRun.InsertedAtUnixMicros ||
-				(insertedAtUnixMicros == opts.ListedAfterRun.InsertedAtUnixMicros && run.ID < opts.ListedAfterRun.ID)
-
-			if isListedLast {
-				opts.ListedAfterRun = &v1.IdInsertedAt{ID: run.ID, InsertedAtUnixMicros: insertedAtUnixMicros}
-			}
-		}
-
-		if maxRuns != noMaxRuns || int64(len(runs)) < opts.Limit {
-			return externalIds, nil
-		}
+	if len(runs) == 0 {
+		return nil, nil, nil
 	}
+
+	lastListedRun := runs[len(runs)-1]
+
+	externalIds := enumerables.Map(runs, func(run *sqlcv1.FetchWorkflowRunIdsRow) uuid.UUID {
+		return run.ExternalID
+	})
+
+	return externalIds, &v1.IdInsertedAt{ID: lastListedRun.ID, InsertedAtUnixMicros: lastListedRun.InsertedAt.Time.UnixMicro()}, nil
 }
 
 func (a *AdminServiceImpl) CancelRunsByExternalIds(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error {

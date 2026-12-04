@@ -291,6 +291,10 @@ type OLAPRepository interface {
 
 	ListTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) ([]*TaskWithPayloads, int, error)
 	ListWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*WorkflowRunData, int, error)
+
+	// ListWorkflowRunIds lists the same runs in the same order as ListWorkflowRuns, without
+	// reading anything else about them.
+	ListWorkflowRunIds(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*sqlcv1.FetchWorkflowRunIdsRow, error)
 	ListFailedWorkflowRunsByFinishedAt(ctx context.Context, tenantId uuid.UUID, finishedAfter, finishedThrough time.Time, limit int) ([]*WorkflowRunData, error)
 	CountTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) (int, error)
 	CountWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) (int, error)
@@ -1326,6 +1330,16 @@ func (r *OLAPRepositoryImpl) CountWorkflowRuns(ctx context.Context, tenantId uui
 	}
 
 	return int(count), nil
+}
+
+func (r *OLAPRepositoryImpl) ListWorkflowRunIds(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*sqlcv1.FetchWorkflowRunIdsRow, error) {
+	params, err := fetchWorkflowRunIdsParamsFromOpts(tenantId, opts)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return r.queries.FetchWorkflowRunIds(ctx, r.readPool.ForTenant(tenantId), params)
 }
 
 func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*WorkflowRunData, int, error) {
