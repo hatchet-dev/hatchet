@@ -6,8 +6,11 @@ import { EntitlementGate } from './components/entitlement-gate';
 import { PlatformBadge } from './components/platform-name';
 import { useEndpoints } from './hooks/use-endpoints';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
-import RelativeDate from '@/components/v1/molecules/relative-date';
 import { Button } from '@/components/v1/ui/button';
 import CopyToClipboard from '@/components/v1/ui/copy-to-clipboard';
 import {
@@ -127,9 +130,10 @@ function EndpointsPageContent() {
       {
         id: 'statusChanged',
         header: t('list.column.statusChanged'),
+        meta: timestampColumnMeta,
         cell: ({ row }) =>
           row.original.status.changedAt ? (
-            <RelativeDate date={row.original.status.changedAt} />
+            <DataTableTimestamp date={row.original.status.changedAt} />
           ) : (
             <span className="text-xs text-muted-foreground">—</span>
           ),
