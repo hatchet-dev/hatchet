@@ -1,4 +1,5 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs';
+import { isTimestampColumn } from './data-table-timestamp';
 import type {
   FilterSearchConfig,
   FilterOperatorConfig,
@@ -19,6 +20,8 @@ import {
 } from '@/components/v1/ui/dropdown-menu';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
+import type { SegmentedControlOption } from '@/components/v1/ui/segmented-control';
+import { SegmentedControl } from '@/components/v1/ui/segmented-control';
 import {
   Select,
   SelectContent,
@@ -26,6 +29,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
+import type { TimestampFormat } from '@/hooks/use-timestamp-format';
+import { useTimestampFormat } from '@/hooks/use-timestamp-format';
 import { V1TaskStatus } from '@/lib/api';
 import {
   additionalMetadataOperatorKey,
@@ -806,12 +811,41 @@ interface ColumnsContentProps<TData> {
   columnKeyToName?: Record<string, string>;
 }
 
+const TIMESTAMP_FORMAT_OPTIONS: SegmentedControlOption<TimestampFormat>[] = [
+  { value: 'relative', label: 'Relative' },
+  { value: 'absolute', label: 'Absolute' },
+];
+
+function TimestampFormatControl() {
+  const [timestampFormat, setTimestampFormat] = useTimestampFormat();
+
+  return (
+    <div className="space-y-1.5 border-b p-3">
+      <span
+        id="data-table-timestamp-format"
+        className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+      >
+        Timestamps
+      </span>
+      <SegmentedControl
+        aria-labelledby="data-table-timestamp-format"
+        options={TIMESTAMP_FORMAT_OPTIONS}
+        value={timestampFormat}
+        onChange={setTimestampFormat}
+      />
+    </div>
+  );
+}
+
 function ColumnsContent<TData>({
   table,
   columnKeyToName,
 }: ColumnsContentProps<TData>) {
+  const hasTimestampColumns = table.getAllColumns().some(isTimestampColumn);
+
   return (
     <div className="space-y-0">
+      {hasTimestampColumns && <TimestampFormatControl />}
       <div className="max-h-80 overflow-y-auto">
         <div className="space-y-1 p-3">
           {table
