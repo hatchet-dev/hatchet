@@ -256,6 +256,10 @@ type ConfigFileRuntime struct {
 	// Whether we can perform writes from the gRPC API and fall back to sending messages through RabbitMQ if we exhaust slots
 	GRPCTriggerWritesEnabled bool `mapstructure:"grpcTriggerWritesEnabled" json:"grpcTriggerWritesEnabled,omitempty" default:"true"`
 
+	// BulkRunActionsOperatorEnabled makes cancel and replay requests run as tasks of the bulk run
+	// actions operator in the internal tenant, instead of inside the request.
+	BulkRunActionsOperatorEnabled bool `mapstructure:"bulkRunActionsOperatorEnabled" json:"bulkRunActionsOperatorEnabled,omitempty" default:"false"`
+
 	// The number of slots for gRPC writes
 	GRPCTriggerWriteSlots int `mapstructure:"grpcTriggerWriteSlots" json:"grpcTriggerWriteSlots,omitempty" default:"5"`
 
@@ -1244,6 +1248,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.optimisticSchedulingEnabled", "SERVER_OPTIMISTIC_SCHEDULING_ENABLED")
 	_ = v.BindEnv("runtime.optimisticSchedulingSlots", "SERVER_OPTIMISTIC_SCHEDULING_SLOTS")
 	_ = v.BindEnv("runtime.grpcTriggerWritesEnabled", "SERVER_GRPC_TRIGGER_WRITES_ENABLED")
+	_ = v.BindEnv("runtime.bulkRunActionsOperatorEnabled", "SERVER_BULK_RUN_ACTIONS_OPERATOR_ENABLED")
 	_ = v.BindEnv("runtime.grpcTriggerWriteSlots", "SERVER_GRPC_TRIGGER_WRITE_SLOTS")
 
 	// internal client options
