@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
 	"github.com/hatchet-dev/hatchet/internal/services/scheduler/v1"
@@ -19,6 +20,7 @@ import (
 
 type AdminService interface {
 	v1connect.AdminServiceHandler
+	bulkrunactions.RunActions
 	Cleanup() error
 }
 
@@ -39,6 +41,8 @@ type AdminServiceImpl struct {
 	pubBuffer *msgqueue.MQPubBuffer
 
 	maxInternalRetryCount int32
+
+	bulkRunActionsOperatorEnabled bool
 }
 
 type AdminServiceOpt func(*AdminServiceOpts)
@@ -56,7 +60,9 @@ type AdminServiceOpts struct {
 	optimisticSchedulingEnabled bool
 
 	grpcTriggersEnabled bool
-	grpcTriggerSlots    int
+
+	bulkRunActionsOperatorEnabled bool
+	grpcTriggerSlots              int
 
 	promGate *prometheus.Gate
 
@@ -135,6 +141,12 @@ func WithGrpcTriggersEnabled(enabled bool) AdminServiceOpt {
 	}
 }
 
+func WithBulkRunActionsOperatorEnabled(enabled bool) AdminServiceOpt {
+	return func(opts *AdminServiceOpts) {
+		opts.bulkRunActionsOperatorEnabled = enabled
+	}
+}
+
 func WithGrpcTriggerSlots(slots int) AdminServiceOpt {
 	return func(opts *AdminServiceOpts) {
 		opts.grpcTriggerSlots = slots
@@ -193,6 +205,8 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                    tw,
 		pubBuffer:             pubBuffer,
 		maxInternalRetryCount: opts.maxInternalRetryCount,
+
+		bulkRunActionsOperatorEnabled: opts.bulkRunActionsOperatorEnabled,
 	}, nil
 }
 

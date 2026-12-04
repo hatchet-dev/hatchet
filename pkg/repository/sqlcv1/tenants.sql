@@ -436,8 +436,6 @@ tenants_to_update AS (
         ROW_NUMBER() OVER () AS row_number
     FROM
         "Tenant" AS tenants
-    WHERE
-        tenants."slug" != 'internal'
 )
 UPDATE
     "Tenant" AS tenants
@@ -473,11 +471,8 @@ WITH active_partitions AS (
     FROM
         "Tenant" AS tenants
     WHERE
-        tenants."slug" != 'internal' AND
-        (
-            "schedulerPartitionId" IS NULL OR
-            "schedulerPartitionId" IN (SELECT "id" FROM inactive_partitions)
-        )
+        "schedulerPartitionId" IS NULL OR
+        "schedulerPartitionId" IN (SELECT "id" FROM inactive_partitions)
 ), update_tenants AS (
     UPDATE "Tenant" AS tenants
     SET "schedulerPartitionId" = partitions."id"
