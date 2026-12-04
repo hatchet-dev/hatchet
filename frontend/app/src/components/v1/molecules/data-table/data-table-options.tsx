@@ -20,6 +20,8 @@ import {
 } from '@/components/v1/ui/dropdown-menu';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
+import type { SegmentedControlOption } from '@/components/v1/ui/segmented-control';
+import { SegmentedControl } from '@/components/v1/ui/segmented-control';
 import {
   Select,
   SelectContent,
@@ -30,7 +32,6 @@ import {
 import type { TimestampFormat } from '@/hooks/use-timestamp-format';
 import { useTimestampFormat } from '@/hooks/use-timestamp-format';
 import { V1TaskStatus } from '@/lib/api';
-import { cn } from '@/lib/utils';
 import {
   additionalMetadataOperatorKey,
   flattenDAGsKey,
@@ -809,7 +810,7 @@ interface ColumnsContentProps<TData> {
   columnKeyToName?: Record<string, string>;
 }
 
-const TIMESTAMP_FORMAT_OPTIONS: { value: TimestampFormat; label: string }[] = [
+const TIMESTAMP_FORMAT_OPTIONS: SegmentedControlOption<TimestampFormat>[] = [
   { value: 'relative', label: 'Relative' },
   { value: 'absolute', label: 'Absolute' },
 ];
@@ -825,27 +826,12 @@ function TimestampFormatControl() {
       >
         Timestamps
       </span>
-      <div
-        role="group"
+      <SegmentedControl
         aria-labelledby="data-table-timestamp-format"
-        className="flex w-full gap-0.5 rounded-md border bg-muted p-0.5"
-      >
-        {TIMESTAMP_FORMAT_OPTIONS.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={timestampFormat === option.value}
-            onClick={() => setTimestampFormat(option.value)}
-            className={cn(
-              'h-6 flex-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:text-foreground',
-              timestampFormat === option.value &&
-                'bg-background text-foreground shadow-sm',
-            )}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
+        options={TIMESTAMP_FORMAT_OPTIONS}
+        value={timestampFormat}
+        onChange={setTimestampFormat}
+      />
     </div>
   );
 }
