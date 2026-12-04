@@ -9,7 +9,6 @@ import (
 )
 
 type action struct {
-	lastReplenishedSlotCount   int
 	lastReplenishedWorkerCount int
 
 	// workerIds is the thin action index into Scheduler.pools.
@@ -199,4 +198,20 @@ func (a *action) activeCount(poolsByWorker map[uuid.UUID]map[string]*slotPool, n
 		}
 	}
 	return count
+}
+
+// hasPoolNeedingRebuild reports whether one pool of the action's workers needs a rebuild
+// (see slotPool.needsRebuildAt). The free slots of a worker's other slot types say nothing
+// about that pool, so each is checked on its own: a large pool of one type must not hide a
+// small pool of another type that is running out or has run out.
+func (a *action) hasPoolNeedingRebuild(poolsByWorker map[uuid.UUID]map[string]*slotPool, now time.Time) bool {
+	for _, workerId := range a.workerIds {
+		for _, pool := range poolsByWorker[workerId] {
+			if pool.needsRebuildAt(now) {
+				return true
+			}
+		}
+	}
+
+	return false
 }

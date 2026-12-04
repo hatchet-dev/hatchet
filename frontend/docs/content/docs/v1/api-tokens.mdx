@@ -17,6 +17,8 @@ A new token starts with no capabilities. Select either, or individual capabiliti
 
 When creating a token through the REST API with an admin or owner session, pass the capabilities in the create request, for example `"capabilities": ["worker"]`. Omitting `capabilities` creates a token holding `all`, with both read and write access. The `hatchet-admin token create` command takes the same list through `--capabilities`. Token list responses include each token's `capabilities`. API tokens cannot authenticate token-creation requests.
 
+On Hatchet Cloud, you can also create API tokens with the [Terraform provider](/v1/terraform-provider).
+
 ## Capabilities
 
 Capabilities are grouped by resource, and most come in pairs such as `runs:read` and `runs:trigger`. Two cover a whole process:

@@ -5,6 +5,12 @@ All notable changes to `@hatchet-dev/serverless` will be documented in this chan
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-02
+
+### Changed
+
+- The errors that fail a durable invocation when the operator breaks the protocol now say "satisfied entry" instead of "completion": `more than N satisfied entries are pending without a waiter` and `the satisfied entry payload for entry ... is not JSON`. The `maxPendingCompletions` option keeps its name.
+
 ## [0.2.0] - 2026-10-28
 
 ### Added

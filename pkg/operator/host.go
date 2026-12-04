@@ -181,21 +181,21 @@ type Session interface {
 // the slot is free again once the ack, or the error that replaces it, has arrived.
 // register_worker is the host's and is refused. worker_status may be sent to report the
 // entries the invocation is blocked on; a host whose transport reports them itself drops it.
-// Responses arrive in engine order, with an entry completion never ahead of the ack that
+// Responses arrive in engine order, with a satisfied entry never ahead of the ack that
 // names its entry.
 //
 // An entry the operator learns of outside the channel has no ack on it: the DAG operator's
 // children are created by the engine-internal writer, which returns their refs directly. The
 // operator registers such a ref with ExpectEntry, which stands in for the ack; without it the
-// channel would hold the entry's completion for an ack that never comes.
+// channel would hold the satisfied entry for an ack that never comes.
 type DurableChannel interface {
 	Send(ctx context.Context, req *v1.DurableTaskRequest) error
 	Recv(ctx context.Context) (*v1.DurableTaskResponse, error)
 
-	// ExpectEntry registers an entry of the invocation whose completion the operator awaits
-	// and which no request on this channel acknowledged. A completion that already arrived is
+	// ExpectEntry registers an entry of the invocation that the operator waits to see satisfied
+	// and which no request on this channel acknowledged. An entry already satisfied is
 	// delivered on the next Recv; one that arrives later is delivered as it comes. Registering
-	// an entry twice, or after its completion was delivered, changes nothing.
+	// an entry twice, or after it was delivered satisfied, changes nothing.
 	ExpectEntry(branchId, nodeId int64) error
 
 	Close() error

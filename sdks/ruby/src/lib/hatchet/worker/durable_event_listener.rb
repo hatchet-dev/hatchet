@@ -70,7 +70,7 @@ module Hatchet
         # pending callback key => monotonic time it was registered at
         @waiting_since = {}
         # key -> [inserted_at, result] (rudimentary TTL cache)
-        @buffered_completions = {}
+        @buffered_satisfied_entries = {}
         @received_satisfied_orders = ReceivedSatisfiedOrders.new
 
         @running = false
@@ -156,10 +156,10 @@ module Hatchet
       def wait_for_callback(durable_task_external_id, invocation_count, branch_id, node_id)
         key = [durable_task_external_id, invocation_count, branch_id, node_id]
 
-        buffered = @mu.synchronize { @buffered_completions.delete(key) }
+        buffered = @mu.synchronize { @buffered_satisfied_entries.delete(key) }
         if buffered
           @logger&.debug(
-            "durable event listener wait_for_callback: buffered completion hit " \
+            "durable event listener wait_for_callback: buffered satisfied entry hit " \
             "task=#{durable_task_external_id} invocation=#{invocation_count} " \
             "branch_id=#{branch_id} node_id=#{node_id}",
           )
@@ -244,7 +244,7 @@ module Hatchet
         @request_queue << ::V1::DurableTaskRequest.new(complete_memo: complete)
       end
 
-      # Drop pending callbacks / acks / buffered completions whose invocation
+      # Drop pending callbacks / acks / buffered satisfied entries whose invocation
       # count is ``<= invocation_count`` for the given task id.
       def cleanup_task_state(durable_task_external_id, invocation_count)
         @mu.synchronize do
@@ -260,7 +260,7 @@ module Hatchet
             @pending_event_acks.delete(k)&.close
           end
 
-          @buffered_completions.delete_if { |k, _| k[0] == durable_task_external_id && k[1] <= invocation_count }
+          @buffered_satisfied_entries.delete_if { |k, _| k[0] == durable_task_external_id && k[1] <= invocation_count }
           @received_satisfied_orders.delete_through(durable_task_external_id, invocation_count)
         end
       end
@@ -665,7 +665,7 @@ module Hatchet
           if queue
             queue << [:ok, result]
           else
-            @buffered_completions[key] = [Time.now, result]
+            @buffered_satisfied_entries[key] = [Time.now, result]
           end
         end
       end
@@ -772,7 +772,7 @@ module Hatchet
         @mu.synchronize do
           @pending_callbacks.each_value { |q| q << [:err, exc] }
           @pending_callbacks.clear
-          @buffered_completions.clear
+          @buffered_satisfied_entries.clear
         end
       end
 

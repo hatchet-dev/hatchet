@@ -53,6 +53,7 @@
     "middleware",
     "environments",
     "api-tokens",
+    "terraform-provider",
     "troubleshooting",
     "---Labs Preview---",
     "durable-streams",

@@ -242,7 +242,7 @@ func TestOpenDurableEngineEndsSession(t *testing.T) {
 	assert.ErrorIs(t, err, operatorsvc.ErrSessionEnded)
 }
 
-// The engine delivers a completion for an already satisfied entry as soon as the invocation
+// The engine delivers an already satisfied entry as soon as the invocation
 // registers, which on a replay is before the operator sent the wait_for that names it. The
 // operator expects the ack first, so the entry is held until its ack has been returned.
 func TestOpenDurableHoldsEntriesUntilTheirAck(t *testing.T) {
@@ -410,7 +410,7 @@ func TestOpenDurableCloseUnblocks(t *testing.T) {
 }
 
 // An entry the operator learned of outside the channel (a DAG child created by the direct
-// trigger) has no ack: ExpectEntry stands in for it, releasing a completion that already
+// trigger) has no ack: ExpectEntry stands in for it, releasing a satisfied entry that already
 // arrived and letting a later one through as it comes.
 func TestOpenDurableExpectEntryStandsInForTheAck(t *testing.T) {
 	tenant := &sqlcv1.Tenant{ID: uuid.New()}
@@ -430,19 +430,19 @@ func TestOpenDurableExpectEntryStandsInForTheAck(t *testing.T) {
 
 	held, err := ch.Recv(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), held.GetEntryCompleted().GetRef().GetNodeId(), "the held completion is released")
+	assert.Equal(t, int64(1), held.GetEntryCompleted().GetRef().GetNodeId(), "the held satisfied entry is released")
 
 	require.NoError(t, ch.ExpectEntry(1, 2))
 	inv.Responses <- entryCompleted(1, 2)
 
 	later, err := ch.Recv(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), later.GetEntryCompleted().GetRef().GetNodeId(), "a completion after the expectation is delivered as it comes")
+	assert.Equal(t, int64(2), later.GetEntryCompleted().GetRef().GetNodeId(), "an entry satisfied after the expectation is delivered as it comes")
 }
 
-// A completion is delivered once: the engine resends satisfied entries the operator reports as
+// A satisfied entry is delivered once: the engine resends satisfied entries the operator reports as
 // awaited, and a repeat must neither be delivered again nor be retained.
-func TestOpenDurableDeliversACompletionOnce(t *testing.T) {
+func TestOpenDurableDeliversASatisfiedEntryOnce(t *testing.T) {
 	tenant := &sqlcv1.Tenant{ID: uuid.New()}
 	svc := newTestService(t, nil)
 	session, workerId := durableSession(t, svc, tenant)
