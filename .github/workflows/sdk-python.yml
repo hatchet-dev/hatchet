@@ -18,6 +18,9 @@ defaults:
   run:
     working-directory: ./sdks/python
 
+env:
+  POSTGRES_EXTRA_ARGS: "-c fsync=off -c synchronous_commit=off -c full_page_writes=off"
+
 jobs:
   lint:
     runs-on: ubicloud-standard-4

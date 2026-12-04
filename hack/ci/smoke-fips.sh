@@ -25,7 +25,7 @@ docker network create "$NET" >/dev/null
 docker run -d --name fipssmoke-pg --network "$NET" \
   -e POSTGRES_USER=hatchet -e POSTGRES_PASSWORD=hatchet -e POSTGRES_DB=hatchet \
   -e POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256 --auth-local=scram-sha-256" \
-  postgres:15.6 -c password_encryption=scram-sha-256 >/dev/null
+  postgres:15.6 -c password_encryption=scram-sha-256 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 for _ in $(seq 1 30); do docker exec fipssmoke-pg pg_isready -U hatchet >/dev/null 2>&1 && break; sleep 2; done
 
 docker run -d --name fipssmoke-lite --network "$NET" \

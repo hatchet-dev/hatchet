@@ -72,7 +72,7 @@ docker network create "$NET" >/dev/null
 echo "::group::api"
 docker volume create authcheck-cfg >/dev/null
 docker run -d --name authcheck-pg-api --network "$NET" \
-  -e POSTGRES_USER=hatchet -e POSTGRES_PASSWORD=hatchet -e POSTGRES_DB=hatchet postgres:15.6 >/dev/null
+  -e POSTGRES_USER=hatchet -e POSTGRES_PASSWORD=hatchet -e POSTGRES_DB=hatchet postgres:15.6 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 wait_for_pg authcheck-pg-api || { echo "::error::api postgres not ready"; exit 1; }
 DBURL_API="postgresql://hatchet:hatchet@authcheck-pg-api:5432/hatchet?sslmode=disable"
 docker run --rm --network "$NET" -e DATABASE_URL="$DBURL_API" "$MIGRATE_IMAGE" /hatchet/hatchet-migrate \
@@ -106,7 +106,7 @@ echo "::endgroup::"
 
 echo "::group::lite"
 docker run -d --name authcheck-pg-lite --network "$NET" \
-  -e POSTGRES_USER=hatchet -e POSTGRES_PASSWORD=hatchet -e POSTGRES_DB=hatchet postgres:15.6 >/dev/null
+  -e POSTGRES_USER=hatchet -e POSTGRES_PASSWORD=hatchet -e POSTGRES_DB=hatchet postgres:15.6 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
 wait_for_pg authcheck-pg-lite || { echo "::error::lite postgres not ready"; exit 1; }
 docker run -d --name authcheck-lite --network "$NET" \
   -e DATABASE_URL="postgresql://hatchet:hatchet@authcheck-pg-lite:5432/hatchet?sslmode=disable" \
