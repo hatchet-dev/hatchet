@@ -266,8 +266,10 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 				return nil, err
 			}
 
-			if err := actOnPage(ctx, input.TargetTenantId, externalIds); err != nil {
-				return nil, err
+			if len(externalIds) > 0 {
+				if err := actOnPage(ctx, input.TargetTenantId, externalIds); err != nil {
+					return nil, err
+				}
 			}
 
 			return json.Marshal(filterPage{LastListedRun: lastListedRun, RunCount: len(externalIds)})
