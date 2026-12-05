@@ -28,6 +28,18 @@ SELECT create_v1_range_partition('v1_payloads_olap'::TEXT, (NOW() + INTERVAL '2 
 
 ALTER TABLE v1_task_events_olap ADD COLUMN external_id UUID;
 ALTER TABLE v1_payload ADD COLUMN external_id UUID;
+
+DECLARE
+    partition_name text;
+BEGIN
+    FOR partition_name IN
+        SELECT inhrelid::regclass::text
+        FROM pg_inherits
+        WHERE inhparent = 'v1_payload'::regclass
+    LOOP
+        EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I UNIQUE (external_id)', partition_name, partition_name || '_external_id_uq');
+    END LOOP;
+END $$;
 -- +goose StatementEnd
 
 -- +goose Down
