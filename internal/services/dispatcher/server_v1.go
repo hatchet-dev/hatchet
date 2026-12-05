@@ -1609,6 +1609,11 @@ func (d *DispatcherServiceImpl) evictDurableTask(
 	d.analytics.Count(ctx, analytics.DurableTask, analytics.Evict)
 
 	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, tenantId, taskExternalId, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// This only happens if we dropped the task by retention, so there's nothing we can do here and should stop trying to evict
+		d.l.Warn().Str("task_external_id", taskExternalId.String()).Msg("skipping eviction of durable task with no task row")
+		return &v1.EvictTaskResult{}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("task not found: %w", err)
 	}
