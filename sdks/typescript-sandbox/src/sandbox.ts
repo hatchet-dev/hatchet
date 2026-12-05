@@ -4,6 +4,7 @@ import { Files } from './files.js';
 import { setupTelemetry } from './otel.js';
 import {
   commandOutput,
+  grant,
   metadata,
   sandboxInfo,
   turnInput,
@@ -89,6 +90,8 @@ export interface SandboxOpts {
   provider?: string;
   /** Machine size. Providers that cannot honour a field fail the create with their own message. A self-hosted Brickie cluster ignores it, since its machine sizes come from the cluster's Helm values. */
   resources?: Resources;
+  /** Let code inside the sandbox call Hatchet as this session, for these workflows only. The sandbox receives a `HATCHET_CLIENT_TOKEN` scoped to the grant. Only workflows registered by a `withAuth` client can be run. The create must run inside a task, the access ends when that task's run ends. */
+  grant?: Grant;
   /** Outbound network policy. Omitted keeps the provider's default. The policy replaces that default rather than adding to it, and is applied again whenever the sandbox is restored. Providers that cannot express a policy fail the create with their own message. A self-hosted Brickie cluster ignores it, since its network policies come from the cluster's Helm values. */
   egress?: Egress;
 }
@@ -116,6 +119,15 @@ const egress = z.union(
   ],
   { error: "expected 'allow-all', 'deny-all', { allow: [...] } or { deny: [...] }" }
 );
+
+export interface Grant {
+  /** The session the sandbox acts for. The `withAuth` handler on the tools worker receives it. */
+  session: { id: string; metadata?: Record<string, string> };
+  /** Workflow names the sandbox may run, exact or with a trailing `*`. */
+  workflows: string[];
+  /** Cap on runs over the sandbox's life. Omitted means unlimited. */
+  maxRuns?: number;
+}
 
 export interface Resources {
   /** Whole cores. */
@@ -183,6 +195,7 @@ const sandboxOpts = z
     provider: nonEmpty.optional(),
     resources: resources.optional(),
     egress: egress.optional(),
+    grant: grant.optional(),
   })
   .refine((o) => !o.inheritParentMetadata || o.from !== undefined, {
     error: 'inheritParentMetadata needs from',
@@ -312,6 +325,7 @@ export class Sandbox {
       inheritMetadata: o.inheritParentMetadata,
       resources: o.resources,
       egress: o.egress,
+      grant: o.grant,
     });
     return new Sandbox(run, created.sandboxId, o.template, metadataOf(created.output));
   }

@@ -123,7 +123,7 @@ func newTenantSession(deps Deps, tenantId uuid.UUID) *tenantSession {
 		deps:     deps,
 		tenantId: tenantId,
 		l:        l,
-		runner:   newTurnRunner(tenantId, deps.Repo, deps.Config, &l),
+		runner:   newTurnRunner(tenantId, deps, &l),
 		ctx:      ctx,
 		cancel:   cancel,
 		done:     make(chan struct{}),
@@ -382,7 +382,7 @@ func (ts *tenantSession) execute(action *operatorclient.AssignedAction) {
 	}
 	l := ts.l.With().Str("run_id", action.TaskRunExternalId).Logger()
 	log := func(msg string) { l.Info().Msg(msg) }
-	result, err := ts.runner.run(tctx, action.TaskRunExternalId, payload.Input, log)
+	result, err := ts.runner.run(tctx, action.TaskRunExternalId, action.GetParentWorkflowRunId(), payload.Input, log)
 	if err != nil {
 		if tctx.Err() != nil {
 			ts.sendEvent(action, operatorclient.StepEventTypeCancelled, "cancelled", nil)

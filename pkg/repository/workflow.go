@@ -65,6 +65,8 @@ type CreateWorkflowVersionOpts struct {
 
 	DefaultPriority *int32 `validate:"omitempty,min=1,max=3"`
 
+	RequiresAuth bool `json:"requiresAuth,omitempty"`
+
 	DefaultFilters []types.DefaultFilter `json:"defaultFilters,omitempty" validate:"omitempty,dive"`
 
 	InputJsonSchema []byte `json:"inputJsonSchema,omitempty"`
@@ -982,6 +984,7 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 		CreateWorkflowVersionOpts: optsJson,
 		InputJsonSchema:           opts.InputJsonSchema,
 		IsUsingDagOperator:        &isUsingDagOperator,
+		Requiresauth:              opts.RequiresAuth,
 	}
 
 	if opts.Sticky != nil {

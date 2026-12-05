@@ -181,6 +181,9 @@ func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) 
 	maps.Copy(metadata, opts.Metadata)
 	var sb sandbox
 	body := map[string]any{"templateID": template, "timeout": d.idleSeconds(opts.IdleTTL), "autoPause": true, "metadata": metadata}
+	if len(opts.Env) > 0 {
+		body["envVars"] = opts.Env
+	}
 	if e := opts.Egress; e != nil {
 		switch {
 		case e.DenyAll():

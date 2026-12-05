@@ -81,6 +81,15 @@ capabilities:
       - /v1.V1Dispatcher/ListenForDurableEvent
       - /v1.V1Streams/Subscribe
 
+  run-token:
+    group: "Processes"
+    description: "Run a sandbox harness: trigger allowed tool runs and read their results"
+    grpc:
+      - /WorkflowService/TriggerWorkflow
+      - /v1.AdminService/TriggerWorkflowRun
+      - /v1.AdminService/GetRunDetails
+      - /Dispatcher/SubscribeToWorkflowRuns
+
   runs:read:
     group: "Runs"
     description: "View runs and their results"
