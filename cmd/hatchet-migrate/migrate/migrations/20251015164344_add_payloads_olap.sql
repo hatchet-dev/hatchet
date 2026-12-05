@@ -29,6 +29,7 @@ SELECT create_v1_range_partition('v1_payloads_olap'::TEXT, (NOW() + INTERVAL '2 
 ALTER TABLE v1_task_events_olap ADD COLUMN external_id UUID;
 ALTER TABLE v1_payload ADD COLUMN external_id UUID;
 
+DO $$
 DECLARE
     partition_name text;
 BEGIN
