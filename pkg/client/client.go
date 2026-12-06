@@ -501,6 +501,15 @@ func (c *clientImpl) Close() error {
 		return nil
 	}
 
+	if event, ok := c.event.(*eventClientImpl); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), logFlushTimeout)
+		defer cancel()
+
+		if err := event.flushLogs(ctx); err != nil {
+			c.l.Warn().Err(err).Msg("dropping log lines that were still queued at close")
+		}
+	}
+
 	return c.conn.Close()
 }
 

@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel"
@@ -97,6 +99,10 @@ type EventClient interface {
 	// PutLogWithTimestamp writes a log line to the given task run with an explicit timestamp.
 	PutLogWithTimestamp(ctx context.Context, taskRunId, msg string, level *string, taskRetryCount *int32, createdAt *timestamppb.Timestamp) error
 
+	// QueueLog queues a log line for the given task run and returns at once. Queued lines are sent
+	// in batches in the background; a line that finds the queue full is dropped.
+	QueueLog(taskRunId, msg string, level *string, taskRetryCount *int32, createdAt *timestamppb.Timestamp)
+
 	// PutStreamEvent publishes a chunk of streaming output for the given task run,
 	// delivered to subscribers of the run's stream.
 	PutStreamEvent(ctx context.Context, stepRunId string, message []byte, options ...StreamEventOption) error
@@ -124,11 +130,23 @@ type eventClientImpl struct {
 	ctx *contextLoader
 
 	sharedMeta map[string]string
+
+	logsMu   sync.Mutex
+	logQueue []*eventcontracts.PutLogRequest
+	// closed once the queue drains; nil while no drain is running
+	logsIdle chan struct{}
+
+	// latched once an engine that predates BulkPutLog answers Unimplemented
+	bulkPutLogUnsupported atomic.Bool
 }
 
-func newEvent(conn *grpc.ClientConn, opts *sharedClientOpts) EventClient {
+func newEvent(conn *grpc.ClientConn, opts *sharedClientOpts) *eventClientImpl {
+	return newEventClient(eventcontracts.NewEventsServiceClient(conn), opts)
+}
+
+func newEventClient(client eventcontracts.EventsServiceClient, opts *sharedClientOpts) *eventClientImpl {
 	return &eventClientImpl{
-		client:     eventcontracts.NewEventsServiceClient(conn),
+		client:     client,
 		tenantId:   opts.tenantId,
 		namespace:  opts.namespace,
 		l:          opts.l,
