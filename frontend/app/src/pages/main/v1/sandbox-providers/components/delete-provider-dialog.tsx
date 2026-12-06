@@ -15,7 +15,7 @@ import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import type { AxiosError } from 'axios';
 import { Info } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 const EFFECTS = [
   {
@@ -48,12 +48,14 @@ export const DeleteProviderDialog = ({
   const [checked, setChecked] = useState<boolean[]>(EFFECTS.map(() => false));
   const [typed, setTyped] = useState('');
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (open) {
       setChecked(EFFECTS.map(() => false));
       setTyped('');
     }
-  }, [open]);
+  }
 
   const confirmed = checked.every(Boolean) && typed.trim() === provider.name;
 
