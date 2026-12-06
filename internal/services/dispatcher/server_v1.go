@@ -2074,6 +2074,7 @@ func (d *DispatcherServiceImpl) TriggerDAGSteps(ctx context.Context, tenantId uu
 				UserMessage:               &stepLabel,
 				Data:                      []byte(req.Input),
 				AdditionalMetadata:        req.AdditionalMetadata,
+				AuthContext:               task.AuthContext,
 				ParentExternalId:          &task.ExternalID,
 				ParentTaskId:              &task.ID,
 				ParentTaskInsertedAt:      &task.InsertedAt.Time,

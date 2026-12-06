@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/hatchet-dev/hatchet/pkg/auth/token"
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/operator/safeclient"
@@ -31,13 +32,16 @@ type Config struct {
 	LeaseMaxClaimPerTick int32
 	DrainTimeout         time.Duration
 
-	ProviderRefreshInterval time.Duration
-	MaxFileBytes            int64
-	TurnTimeout             time.Duration
+	ProviderRefreshInterval   time.Duration
+	MaxFileBytes              int64
+	TurnTimeout               time.Duration
+	MaxLiveSandboxesPerTenant int64
 }
 
 type Deps struct {
 	Repo       repository.SandboxRepository
+	Tokens     repository.APITokenRepository
+	JWTManager token.JWTManager
 	Host       operator.Host
 	Dialer     safeclient.Dialer
 	Encryption encryption.EncryptionService
@@ -85,6 +89,9 @@ func (c Config) withDefaults() Config {
 	if c.TurnTimeout <= 0 {
 		c.TurnTimeout = 24 * time.Hour
 	}
+	if c.MaxLiveSandboxesPerTenant <= 0 {
+		c.MaxLiveSandboxesPerTenant = 1000
+	}
 	return c
 }
 
@@ -125,6 +132,11 @@ func Run(ctx context.Context, deps Deps) error {
 			case <-ticker.C:
 				if _, err := deps.Repo.PruneTurns(gctx, time.Now().Add(-turnRetention)); err != nil && gctx.Err() == nil {
 					l.Warn().Err(err).Msg("could not prune sandbox turns")
+				}
+				if deps.Tokens != nil {
+					if _, err := deps.Tokens.PruneRunTokens(gctx, time.Now().Add(-turnRetention)); err != nil && gctx.Err() == nil {
+						l.Warn().Err(err).Msg("could not prune run tokens")
+					}
 				}
 			}
 		}

@@ -579,6 +579,7 @@ CREATE TABLE v1_task (
     child_task_desired_worker_labels JSONB,
     task_input_payload_version SMALLINT NOT NULL DEFAULT 1,
     max_reassignments_allowed INTEGER,
+    auth_context JSONB,
     CONSTRAINT v1_task_pkey PRIMARY KEY (id, inserted_at)
 ) PARTITION BY RANGE(inserted_at);
 
@@ -3512,6 +3513,7 @@ CREATE TABLE v1_sandbox (
     last_used_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
     egress JSONB,
+    run_token_id UUID,
     CONSTRAINT v1_sandbox_pkey PRIMARY KEY (tenant_id, id)
 );
 

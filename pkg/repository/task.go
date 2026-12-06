@@ -80,6 +80,8 @@ type CreateTaskOpts struct {
 	// (optional) the additional metadata for the task
 	AdditionalMetadata []byte
 
+	AuthContext []byte
+
 	// (optional) the desired worker id
 	DesiredWorkerId *uuid.UUID
 
@@ -763,6 +765,7 @@ func (r *sharedRepository) GetTaskByExternalId(ctx context.Context, tenantId, ta
 		DesiredWorkerID:           res.DesiredWorkerID,
 		TriggeringEventExternalID: res.TriggeringEventExternalID,
 		TriggeringEventKey:        res.TriggeringEventKey,
+		AuthContext:               res.AuthContext,
 	}
 
 	r.taskLookupCache.Add(key, &row)
@@ -2798,6 +2801,7 @@ func (r *sharedRepository) insertTasks(
 	displayNames := make([]string, len(tasks))
 	retryCounts := make([]int32, len(tasks))
 	additionalMetadatas := make([][]byte, len(tasks))
+	authContexts := make([][]byte, len(tasks))
 	initialStates := make([]string, len(tasks))
 	initialStateReasons := make([]pgtype.Text, len(tasks))
 	dagIds := make([]pgtype.Int8, len(tasks))
@@ -2894,6 +2898,10 @@ func (r *sharedRepository) insertTasks(
 
 		if len(task.AdditionalMetadata) > 0 {
 			additionalMetadatas[i] = task.AdditionalMetadata
+		}
+
+		if len(task.AuthContext) > 0 {
+			authContexts[i] = task.AuthContext
 		}
 
 		if task.InitialState == sqlcv1.V1TaskInitialStateQUEUED && stepConfig.BatchGroupKey.Valid && stepConfig.BatchGroupKey.String != "" {
@@ -3214,6 +3222,7 @@ func (r *sharedRepository) insertTasks(
 				ChildTaskDesiredWorkerLabels: make([][]byte, 0),
 				TaskInputPayloadVersions:     make([]int16, 0),
 				MaxReassignmentsAlloweds:     make([]pgtype.Int4, 0),
+				AuthContexts:                 make([][]byte, 0),
 			}
 		}
 
@@ -3244,6 +3253,7 @@ func (r *sharedRepository) insertTasks(
 		params.Displaynames = append(params.Displaynames, displayNames[i])
 		params.Retrycounts = append(params.Retrycounts, retryCounts[i])
 		params.Additionalmetadatas = append(params.Additionalmetadatas, additionalMetadatas[i])
+		params.AuthContexts = append(params.AuthContexts, authContexts[i])
 		params.InitialStates = append(params.InitialStates, initialStates[i])
 		params.InitialStateReasons = append(params.InitialStateReasons, initialStateReasons[i])
 		params.Dagids = append(params.Dagids, dagIds[i])
@@ -5660,6 +5670,7 @@ type WorkflowRunDetails struct {
 	ReadableIdToDetails map[StepReadableId]TaskRunDetails
 	InputPayload        []byte
 	AdditionalMetadata  []byte
+	AuthContext         []byte
 
 	OrchestratorStatus *statusutils.V1RunStatus // used for dag orchestrator to override the dag status
 }
@@ -5837,6 +5848,7 @@ func (r *TaskRepositoryImpl) GetWorkflowRunResultDetails(ctx context.Context, te
 			InputPayload:        input,
 			ReadableIdToDetails: taskRunDetails,
 			AdditionalMetadata:  additionalMeta,
+			AuthContext:         firstTask.AuthContext,
 			OrchestratorStatus:  orchestratorStatus,
 		}, nil
 	}
@@ -5875,6 +5887,7 @@ func (r *TaskRepositoryImpl) GetWorkflowRunResultDetails(ctx context.Context, te
 		InputPayload:        input,
 		ReadableIdToDetails: taskRunDetails,
 		AdditionalMetadata:  additionalMeta,
+		AuthContext:         firstTask.AuthContext,
 		OrchestratorStatus:  orchestratorStatus,
 	}, nil
 }
