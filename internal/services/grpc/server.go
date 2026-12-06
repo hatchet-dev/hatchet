@@ -74,7 +74,8 @@ type Server struct {
 	tls           *tls.Config
 	insecure      bool
 
-	shutdownTimeout time.Duration
+	shutdownTimeout  time.Duration
+	maxConnectionAge time.Duration
 
 	http1BodyReadTimeout   time.Duration
 	http1UnaryWriteTimeout time.Duration
@@ -100,7 +101,8 @@ type ServerOpts struct {
 	tls           *tls.Config
 	insecure      bool
 
-	shutdownTimeout time.Duration
+	shutdownTimeout  time.Duration
+	maxConnectionAge time.Duration
 
 	http1BodyReadTimeout   time.Duration
 	http1UnaryWriteTimeout time.Duration
@@ -187,6 +189,15 @@ func WithShutdownTimeout(timeout time.Duration) ServerOpt {
 		if timeout > 0 {
 			opts.shutdownTimeout = timeout
 		}
+	}
+}
+
+// WithMaxConnectionAge retires each connection once it is older than maxAge, plus up to 20%
+// jitter, so that long-lived clients reconnect and spread over the engines that exist now.
+// Non-positive values disable it.
+func WithMaxConnectionAge(maxAge time.Duration) ServerOpt {
+	return func(opts *ServerOpts) {
+		opts.maxConnectionAge = maxAge
 	}
 }
 
@@ -284,7 +295,8 @@ func NewServer(fs ...ServerOpt) (*Server, error) {
 		tls:           opts.tls,
 		insecure:      opts.insecure,
 
-		shutdownTimeout: opts.shutdownTimeout,
+		shutdownTimeout:  opts.shutdownTimeout,
+		maxConnectionAge: opts.maxConnectionAge,
 
 		http1BodyReadTimeout:   opts.http1BodyReadTimeout,
 		http1UnaryWriteTimeout: opts.http1UnaryWriteTimeout,
@@ -375,7 +387,7 @@ func (s *Server) handler() (http.Handler, error) {
 
 	if s.otelCollector != nil {
 		// Register as the standard OTLP TraceService for OTEL SDK compatibility
-		routes.add(traceServiceName, "Export", false)
+		routes.add(traceServiceName, "Export", connect.StreamTypeUnary)
 		mux.Handle(traceServiceExportProcedure, connect.NewUnaryHandlerSimple(
 			traceServiceExportProcedure,
 			func(ctx context.Context, req *collectortracev1.ExportTraceServiceRequest) (*collectortracev1.ExportTraceServiceResponse, error) {
@@ -392,7 +404,7 @@ func (s *Server) handler() (http.Handler, error) {
 	}
 
 	// outermost first
-	return routes.unimplemented(deadlines.enforce(withStreamAbort(matchRequestCompression(mux)))), nil
+	return routes.retireAgedConnections(routes.unimplemented(deadlines.enforce(withStreamAbort(matchRequestCompression(mux))))), nil
 }
 
 // matchRequestCompression compresses a gRPC response only when its request was compressed,
@@ -467,6 +479,10 @@ func (s *Server) startGRPC() (func() error, error) {
 
 	if !s.insecure {
 		httpServer.TLSConfig = s.tls.Clone()
+	}
+
+	if s.maxConnectionAge > 0 {
+		httpServer.ConnContext = retireAfter(s.maxConnectionAge)
 	}
 
 	go func() {
