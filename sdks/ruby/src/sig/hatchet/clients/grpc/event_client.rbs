@@ -3,6 +3,10 @@ module Hatchet
     module Grpc
       class EventClient
         MAX_LOG_MESSAGE_LENGTH: Integer
+        MAX_LOG_BATCH_LINES: Integer
+        MAX_LOG_BATCH_BYTES: Integer
+        MAX_QUEUED_LOGS: Integer
+        LOG_SEND_TIMEOUT_SECONDS: Integer
 
         def initialize: (config: Config, channel: untyped) -> void
 
@@ -20,7 +24,8 @@ module Hatchet
           ?namespace: String?
         ) -> untyped
 
-        def put_log: (step_run_id: String, message: String) -> untyped
+        def put_log: (step_run_id: String, message: String) -> void
+        def flush_logs: (?timeout: Numeric) -> void
         def put_stream: (step_run_id: String, data: String) -> untyped
         def close: () -> void
       end

@@ -117,6 +117,7 @@ module Hatchet
 
         @pool.shutdown
         @pool.wait_for_termination(timeout)
+        @event_client.flush_logs
         stop_step_action_event_thread
 
         @durable_event_listener&.stop
