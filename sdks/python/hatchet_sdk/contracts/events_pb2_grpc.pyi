@@ -35,6 +35,7 @@ class EventsServiceStub:
     BulkPush: _grpc.UnaryUnaryMultiCallable[_events_pb2.BulkPushEventRequest, _events_pb2.Events]
     ReplaySingleEvent: _grpc.UnaryUnaryMultiCallable[_events_pb2.ReplayEventRequest, _events_pb2.Event]
     PutLog: _grpc.UnaryUnaryMultiCallable[_events_pb2.PutLogRequest, _events_pb2.PutLogResponse]
+    BulkPutLog: _grpc.UnaryUnaryMultiCallable[_events_pb2.BulkPutLogRequest, _events_pb2.BulkPutLogResponse]
     PutStreamEvent: _grpc.UnaryUnaryMultiCallable[_events_pb2.PutStreamEventRequest, _events_pb2.PutStreamEventResponse]
 
 @_typing.type_check_only
@@ -44,6 +45,7 @@ class EventsServiceAsyncStub(EventsServiceStub):
     BulkPush: _aio.UnaryUnaryMultiCallable[_events_pb2.BulkPushEventRequest, _events_pb2.Events]  # type: ignore[assignment]
     ReplaySingleEvent: _aio.UnaryUnaryMultiCallable[_events_pb2.ReplayEventRequest, _events_pb2.Event]  # type: ignore[assignment]
     PutLog: _aio.UnaryUnaryMultiCallable[_events_pb2.PutLogRequest, _events_pb2.PutLogResponse]  # type: ignore[assignment]
+    BulkPutLog: _aio.UnaryUnaryMultiCallable[_events_pb2.BulkPutLogRequest, _events_pb2.BulkPutLogResponse]  # type: ignore[assignment]
     PutStreamEvent: _aio.UnaryUnaryMultiCallable[_events_pb2.PutStreamEventRequest, _events_pb2.PutStreamEventResponse]  # type: ignore[assignment]
 
 class EventsServiceServicer(metaclass=_abc_1.ABCMeta):
@@ -74,6 +76,13 @@ class EventsServiceServicer(metaclass=_abc_1.ABCMeta):
         request: _events_pb2.PutLogRequest,
         context: _ServicerContext,
     ) -> _typing.Union[_events_pb2.PutLogResponse, _abc.Awaitable[_events_pb2.PutLogResponse]]: ...
+
+    @_abc_1.abstractmethod
+    def BulkPutLog(
+        self,
+        request: _events_pb2.BulkPutLogRequest,
+        context: _ServicerContext,
+    ) -> _typing.Union[_events_pb2.BulkPutLogResponse, _abc.Awaitable[_events_pb2.BulkPutLogResponse]]: ...
 
     @_abc_1.abstractmethod
     def PutStreamEvent(

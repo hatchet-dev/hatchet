@@ -53,6 +53,20 @@ class PutLogResponse(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
+class BulkPutLogRequest(_message.Message):
+    __slots__ = ("logs",)
+    LOGS_FIELD_NUMBER: _ClassVar[int]
+    logs: _containers.RepeatedCompositeFieldContainer[PutLogRequest]
+    def __init__(self, logs: _Optional[_Iterable[_Union[PutLogRequest, _Mapping]]] = ...) -> None: ...
+
+class BulkPutLogResponse(_message.Message):
+    __slots__ = ("rejected_count", "rejected_reason")
+    REJECTED_COUNT_FIELD_NUMBER: _ClassVar[int]
+    REJECTED_REASON_FIELD_NUMBER: _ClassVar[int]
+    rejected_count: int
+    rejected_reason: str
+    def __init__(self, rejected_count: _Optional[int] = ..., rejected_reason: _Optional[str] = ...) -> None: ...
+
 class PutStreamEventRequest(_message.Message):
     __slots__ = ("task_run_external_id", "created_at", "message", "metadata", "event_index")
     TASK_RUN_EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]

@@ -49,6 +49,17 @@ export interface PutLogRequest {
 
 export interface PutLogResponse {}
 
+export interface BulkPutLogRequest {
+  logs: PutLogRequest[];
+}
+
+export interface BulkPutLogResponse {
+  /** the number of log lines that failed validation and were not stored */
+  rejectedCount: number;
+  /** why the first rejected log line was rejected */
+  rejectedReason: string;
+}
+
 export interface PutStreamEventRequest {
   /** the task external run id for the request */
   taskRunExternalId: string;
@@ -526,6 +537,152 @@ export const PutLogResponse: MessageFns<PutLogResponse> = {
   },
   fromPartial(_: DeepPartial<PutLogResponse>): PutLogResponse {
     const message = createBasePutLogResponse();
+    return message;
+  },
+};
+
+function createBaseBulkPutLogRequest(): BulkPutLogRequest {
+  return { logs: [] };
+}
+
+export const BulkPutLogRequest: MessageFns<BulkPutLogRequest> = {
+  encode(message: BulkPutLogRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    for (const v of message.logs) {
+      PutLogRequest.encode(v!, writer.uint32(10).fork()).join();
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): BulkPutLogRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseBulkPutLogRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.logs.push(PutLogRequest.decode(reader, reader.uint32()));
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): BulkPutLogRequest {
+    return {
+      logs: globalThis.Array.isArray(object?.logs)
+        ? object.logs.map((e: any) => PutLogRequest.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: BulkPutLogRequest): unknown {
+    const obj: any = {};
+    if (message.logs?.length) {
+      obj.logs = message.logs.map((e) => PutLogRequest.toJSON(e));
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<BulkPutLogRequest>): BulkPutLogRequest {
+    return BulkPutLogRequest.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<BulkPutLogRequest>): BulkPutLogRequest {
+    const message = createBaseBulkPutLogRequest();
+    message.logs = object.logs?.map((e) => PutLogRequest.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseBulkPutLogResponse(): BulkPutLogResponse {
+  return { rejectedCount: 0, rejectedReason: '' };
+}
+
+export const BulkPutLogResponse: MessageFns<BulkPutLogResponse> = {
+  encode(message: BulkPutLogResponse, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.rejectedCount !== 0) {
+      writer.uint32(8).int32(message.rejectedCount);
+    }
+    if (message.rejectedReason !== '') {
+      writer.uint32(18).string(message.rejectedReason);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): BulkPutLogResponse {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseBulkPutLogResponse();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 8) {
+            break;
+          }
+
+          message.rejectedCount = reader.int32();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.rejectedReason = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): BulkPutLogResponse {
+    return {
+      rejectedCount: isSet(object.rejectedCount)
+        ? globalThis.Number(object.rejectedCount)
+        : isSet(object.rejected_count)
+          ? globalThis.Number(object.rejected_count)
+          : 0,
+      rejectedReason: isSet(object.rejectedReason)
+        ? globalThis.String(object.rejectedReason)
+        : isSet(object.rejected_reason)
+          ? globalThis.String(object.rejected_reason)
+          : '',
+    };
+  },
+
+  toJSON(message: BulkPutLogResponse): unknown {
+    const obj: any = {};
+    if (message.rejectedCount !== 0) {
+      obj.rejectedCount = Math.round(message.rejectedCount);
+    }
+    if (message.rejectedReason !== '') {
+      obj.rejectedReason = message.rejectedReason;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<BulkPutLogResponse>): BulkPutLogResponse {
+    return BulkPutLogResponse.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<BulkPutLogResponse>): BulkPutLogResponse {
+    const message = createBaseBulkPutLogResponse();
+    message.rejectedCount = object.rejectedCount ?? 0;
+    message.rejectedReason = object.rejectedReason ?? '';
     return message;
   },
 };
@@ -1033,6 +1190,14 @@ export const EventsServiceDefinition = {
       responseStream: false,
       options: {},
     },
+    bulkPutLog: {
+      name: 'BulkPutLog',
+      requestType: BulkPutLogRequest as typeof BulkPutLogRequest,
+      requestStream: false,
+      responseType: BulkPutLogResponse as typeof BulkPutLogResponse,
+      responseStream: false,
+      options: {},
+    },
     putStreamEvent: {
       name: 'PutStreamEvent',
       requestType: PutStreamEventRequest as typeof PutStreamEventRequest,
@@ -1061,6 +1226,10 @@ export interface EventsServiceImplementation<CallContextExt = {}> {
     request: PutLogRequest,
     context: CallContext & CallContextExt
   ): Promise<DeepPartial<PutLogResponse>>;
+  bulkPutLog(
+    request: BulkPutLogRequest,
+    context: CallContext & CallContextExt
+  ): Promise<DeepPartial<BulkPutLogResponse>>;
   putStreamEvent(
     request: PutStreamEventRequest,
     context: CallContext & CallContextExt
@@ -1084,6 +1253,10 @@ export interface EventsServiceClient<CallOptionsExt = {}> {
     request: DeepPartial<PutLogRequest>,
     options?: CallOptions & CallOptionsExt
   ): Promise<PutLogResponse>;
+  bulkPutLog(
+    request: DeepPartial<BulkPutLogRequest>,
+    options?: CallOptions & CallOptionsExt
+  ): Promise<BulkPutLogResponse>;
   putStreamEvent(
     request: DeepPartial<PutStreamEventRequest>,
     options?: CallOptions & CallOptionsExt

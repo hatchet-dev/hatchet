@@ -17,6 +17,7 @@ module EventsService
     rpc :BulkPush, ::BulkPushEventRequest, ::Events
     rpc :ReplaySingleEvent, ::ReplayEventRequest, ::Event
     rpc :PutLog, ::PutLogRequest, ::PutLogResponse
+    rpc :BulkPutLog, ::BulkPutLogRequest, ::BulkPutLogResponse
     rpc :PutStreamEvent, ::PutStreamEventRequest, ::PutStreamEventResponse
   end
 
