@@ -422,7 +422,8 @@ func (d *DispatcherServiceImpl) processDurableTaskMessage(
 	ctx context.Context,
 	invocation *durableTaskInvocation,
 	req *contracts.DurableTaskRequest,
-	registerTask func(string),
+	storeThisStreamInDurableInvocationsForTask func(taskExternalId string),
+	storeThisStreamInDurableInvocationsForWaitingTask func(taskExternalId string),
 ) {
 	if msg, isRegisterWorker := req.GetMessage().(*contracts.DurableTaskRequest_RegisterWorker); isRegisterWorker {
 		if err := d.handleRegisterWorker(ctx, invocation, msg.RegisterWorker); err != nil {
@@ -433,16 +434,16 @@ func (d *DispatcherServiceImpl) processDurableTaskMessage(
 
 	switch msg := req.GetMessage().(type) {
 	case *contracts.DurableTaskRequest_Memo:
-		registerTask(msg.Memo.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.Memo.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_TriggerRuns:
-		registerTask(msg.TriggerRuns.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.TriggerRuns.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_WaitFor:
-		registerTask(msg.WaitFor.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.WaitFor.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_WorkerStatus:
 		// a worker that reconnects mid-wait only sends status heartbeats, so this is
 		// the only chance to route pushed satisfied entries back to its new session
 		for _, entry := range msg.WorkerStatus.WaitingEntries {
-			registerTask(entry.DurableTaskExternalId)
+			storeThisStreamInDurableInvocationsForWaitingTask(entry.DurableTaskExternalId)
 		}
 	}
 
@@ -719,7 +720,20 @@ func (d *DispatcherServiceImpl) durableTask(
 
 	defer reqWg.Wait()
 
-	registerTask := func(externalIdStr string) {
+	// A request for a task means this stream runs the task's current invocation, so it overwrites
+	// the entry even if another stream stored itself for a later invocation since this stream
+	// last saw the task.
+	storeThisStreamInDurableInvocationsForTask := func(externalIdStr string) {
+		taskExtId, err := uuid.Parse(externalIdStr)
+		if err != nil {
+			return
+		}
+
+		d.durableInvocations.Store(durableInvocationsKey{tenantId: tenantId, taskId: taskExtId}, invocation)
+		registeredTasks[taskExtId] = struct{}{}
+	}
+
+	storeThisStreamInDurableInvocationsForWaitingTask := func(externalIdStr string) {
 		taskExtId, err := uuid.Parse(externalIdStr)
 		if err != nil {
 			return
@@ -790,16 +804,16 @@ func (d *DispatcherServiceImpl) durableTask(
 
 			switch msg := r.req.GetMessage().(type) {
 			case *contracts.DurableTaskRequest_Memo:
-				registerTask(msg.Memo.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.Memo.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_TriggerRuns:
-				registerTask(msg.TriggerRuns.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.TriggerRuns.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_WaitFor:
-				registerTask(msg.WaitFor.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.WaitFor.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_WorkerStatus:
 				// a worker that reconnects mid-wait only sends status heartbeats, so this is
 				// the only chance to route pushed satisfied entries back to its new session
 				for _, entry := range msg.WorkerStatus.WaitingEntries {
-					registerTask(entry.DurableTaskExternalId)
+					storeThisStreamInDurableInvocationsForWaitingTask(entry.DurableTaskExternalId)
 				}
 			}
 
@@ -901,7 +915,17 @@ func (d *DispatcherServiceImpl) RegisterDurableTask(ctx context.Context, externa
 
 	registeredTasks := make(map[uuid.UUID]struct{})
 
-	registerTask := func(externalIdStr string) {
+	storeThisStreamInDurableInvocationsForTask := func(externalIdStr string) {
+		taskExtId, err := uuid.Parse(externalIdStr)
+		if err != nil {
+			return
+		}
+
+		d.durableInvocations.Store(durableInvocationsKey{tenantId: invocation.tenantId, taskId: taskExtId}, invocation)
+		registeredTasks[taskExtId] = struct{}{}
+	}
+
+	storeThisStreamInDurableInvocationsForWaitingTask := func(externalIdStr string) {
 		taskExtId, err := uuid.Parse(externalIdStr)
 		if err != nil {
 			return
@@ -946,7 +970,7 @@ func (d *DispatcherServiceImpl) RegisterDurableTask(ctx context.Context, externa
 					return
 				}
 
-				d.processDurableTaskMessage(ctx, invocation, req, registerTask)
+				d.processDurableTaskMessage(ctx, invocation, req, storeThisStreamInDurableInvocationsForTask, storeThisStreamInDurableInvocationsForWaitingTask)
 			}
 		}
 	}()
