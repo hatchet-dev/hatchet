@@ -1027,6 +1027,34 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 		return taskMeta.ID
 	})
 
+	additionalMetadataRefs := make([]v1.PayloadRef[v1.TaskAdditionalMetadataShape], 0)
+
+	for _, msg := range msgs {
+		taskMeta := taskIdsToMetas[msg.TaskId]
+
+		if taskMeta == nil || taskMeta.AdditionalMetadataPayloadReferenceID == nil {
+			continue
+		}
+
+		if !tc.sample(taskMeta.WorkflowRunID.String()) || !monitoringEventReadsTaskAdditionalMetadata(msg, taskMeta) {
+			continue
+		}
+
+		additionalMetadataRefs = append(additionalMetadataRefs, v1.TaskAdditionalMetadataPayloadRef(tenantId, taskMeta.ID, taskMeta.InsertedAt, taskMeta.AdditionalMetadataPayloadReferenceID))
+	}
+
+	if len(additionalMetadataRefs) > 0 {
+		additionalMetadataPayloads, err := tc.repo.Payloads().TaskAdditionalMetadata().Retrieve(ctx, nil, enumerables.Uniq(additionalMetadataRefs)...)
+
+		if err != nil {
+			return fmt.Errorf("failed to retrieve task additional metadata: %w", err)
+		}
+
+		for ref, payload := range additionalMetadataPayloads {
+			taskIdsToMetas[ref.Id].AdditionalMetadata = payload.Bytes()
+		}
+	}
+
 	taskIds := make([]int64, 0)
 	taskInsertedAts := make([]pgtype.Timestamptz, 0)
 	retryCounts := make([]int32, 0)
