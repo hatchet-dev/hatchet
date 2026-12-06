@@ -102,9 +102,18 @@ type LogLineRepository interface {
 	GetLogLinePointMetrics(ctx context.Context, tenantId uuid.UUID, opts *GetLogLinePointMetricsOpts) ([]*sqlcv1.GetLogLinePointMetricsRow, error)
 }
 
+// BulkLogLineRepository is implemented by log stores that can write many lines in one call.
+// Callers fall back to LogLineRepository.PutLog per line for stores that do not implement it.
+type BulkLogLineRepository interface {
+	// PutLogs writes all lines or none of them.
+	PutLogs(ctx context.Context, tenantId uuid.UUID, opts []*CreateLogLineOpts) error
+}
+
 type logLineRepositoryImpl struct {
 	*sharedRepository
 }
+
+var _ BulkLogLineRepository = (*logLineRepositoryImpl)(nil)
 
 func newLogLineRepository(s *sharedRepository) LogLineRepository {
 	return &logLineRepositoryImpl{
@@ -230,37 +239,48 @@ func (r *logLineRepositoryImpl) ListLogLines(ctx context.Context, tenantId uuid.
 }
 
 func (r *logLineRepositoryImpl) PutLog(ctx context.Context, tenantId uuid.UUID, opts *CreateLogLineOpts) error {
+	return r.PutLogs(ctx, tenantId, []*CreateLogLineOpts{opts})
+}
+
+func (r *logLineRepositoryImpl) PutLogs(ctx context.Context, tenantId uuid.UUID, opts []*CreateLogLineOpts) error {
 	db := r.pool.ForTenant(tenantId)
 
-	if err := r.v.Validate(opts); err != nil {
-		return err
+	// lines without a timestamp share one, so they keep their write order through the id tiebreak
+	now := time.Now()
+	params := make([]sqlcv1.InsertLogLineParams, 0, len(opts))
+
+	for _, opt := range opts {
+		if err := r.v.Validate(opt); err != nil {
+			return err
+		}
+
+		createdAt := now
+
+		if opt.CreatedAt != nil {
+			createdAt = *opt.CreatedAt
+		}
+
+		level := enums.V1LogLineLevel("INFO")
+
+		if opt.Level != nil {
+			level = enums.V1LogLineLevel(*opt.Level)
+		}
+
+		params = append(params, sqlcv1.InsertLogLineParams{
+			CreatedAt:      sqlchelpers.TimestamptzFromTime(createdAt),
+			TenantID:       tenantId,
+			TaskID:         opt.TaskId,
+			TaskInsertedAt: opt.TaskInsertedAt,
+			Message:        opt.Message,
+			RetryCount:     int32(opt.RetryCount), // #nosec G115 -- retry count is engine-bounded, never near int32 range
+			Level:          level,
+			Metadata:       opt.Metadata,
+			WorkflowID:     &opt.WorkflowId,
+			StepID:         &opt.StepId,
+		})
 	}
 
-	var level enums.V1LogLineLevel
-
-	if opts.Level == nil {
-		level = enums.V1LogLineLevel("INFO")
-	} else {
-		level = enums.V1LogLineLevel(*opts.Level)
-	}
-
-	_, err := r.queries.InsertLogLine(
-		ctx,
-		db,
-		[]sqlcv1.InsertLogLineParams{
-			{
-				TenantID:       tenantId,
-				TaskID:         opts.TaskId,
-				TaskInsertedAt: opts.TaskInsertedAt,
-				Message:        opts.Message,
-				RetryCount:     int32(opts.RetryCount), // #nosec G115 -- retry count is engine-bounded, never near int32 range
-				Level:          level,
-				Metadata:       opts.Metadata,
-				WorkflowID:     &opts.WorkflowId,
-				StepID:         &opts.StepId,
-			},
-		},
-	)
+	_, err := r.queries.InsertLogLine(ctx, db, params)
 
 	return err
 }

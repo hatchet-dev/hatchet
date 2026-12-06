@@ -8,6 +8,8 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/rs/zerolog"
+
+	grpcmiddleware "github.com/hatchet-dev/hatchet/pkg/grpc/middleware"
 )
 
 // NewRequestGate authenticates and authorizes a call and applies the per-token rate limit once the
@@ -47,14 +49,34 @@ func admit(ctx context.Context, header http.Header, procedure string, authn *GRP
 		return authenticated, err
 	}
 
-	return authenticated, rateLimit(authenticated, limiter, procedure)
+	if err := rateLimit(authenticated, limiter, procedure); err != nil {
+		return authenticated, err
+	}
+
+	return grpcmiddleware.WithRateLimitCharge(authenticated, func(ctx context.Context, n int) error {
+		return chargeRateLimit(ctx, limiter, procedure, n)
+	}), nil
 }
 
 // rateLimit reports every limiter error as resource exhausted with the message clients have
 // always received, which names the method and embeds the limiter's own error.
 func rateLimit(ctx context.Context, limiter *HatchetRateLimiter, procedure string) error {
-	err := limiter.Limit(ctx, procedure)
+	return rateLimitError(procedure, limiter.Limit(ctx, procedure))
+}
 
+// chargeRateLimit takes n more tokens for a call the gate already admitted. A charge larger than
+// the bucket stays an invalid argument; running out is reported exactly like a rejected call.
+func chargeRateLimit(ctx context.Context, limiter *HatchetRateLimiter, procedure string, n int) error {
+	err := limiter.LimitN(ctx, procedure, n)
+
+	if connect.CodeOf(err) == connect.CodeInvalidArgument {
+		return err
+	}
+
+	return rateLimitError(procedure, err)
+}
+
+func rateLimitError(procedure string, err error) error {
 	if err == nil {
 		return nil
 	}

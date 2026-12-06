@@ -191,6 +191,33 @@ func (i *IngestorImpl) PutLog(ctx context.Context, req *contracts.PutLogRequest)
 	return i.putLogV1(ctx, tenant, req)
 }
 
+const maxBulkPutLogLines = 1000
+
+func (i *IngestorImpl) BulkPutLog(ctx context.Context, req *contracts.BulkPutLogRequest) (*contracts.BulkPutLogResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if len(req.Logs) == 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("No log lines to ingest"))
+	}
+
+	if len(req.Logs) > maxBulkPutLogLines {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: too many log lines - %d is over maximum (%d)", len(req.Logs), maxBulkPutLogLines))
+	}
+
+	if !i.isLogIngestionEnabled {
+		return &contracts.BulkPutLogResponse{}, nil
+	}
+
+	// the gate charged one token to admit the call; each line costs what a PutLog call does
+	if len(req.Logs) > 1 {
+		if err := grpcmiddleware.ChargeRateLimit(ctx, len(req.Logs)-1); err != nil {
+			return nil, err
+		}
+	}
+
+	return i.putLogsV1(ctx, tenant, req.Logs)
+}
+
 func toEvent(e *sqlcv1.Event) (*contracts.Event, error) {
 	tenantId := e.TenantId.String()
 	eventId := e.ID.String()
