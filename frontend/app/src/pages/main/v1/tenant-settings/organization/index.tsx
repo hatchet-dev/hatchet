@@ -40,21 +40,17 @@ import {
 } from '@/hooks/use-organizations';
 import type {
   ManagementToken,
-  OrganizationInvite,
-  OrganizationTenant,
-} from '@/lib/api/generated/cloud/data-contracts';
-import {
-  OrganizationInviteStatus,
-  TenantStatusType,
-} from '@/lib/api/generated/cloud/data-contracts';
-import type {
-  Organization as ControlPlaneOrganization,
   OrganizationAvailableShard,
+  OrganizationInvite,
   OrganizationInviteTenant,
   OrganizationMember,
-  OrganizationTenant as ControlPlaneOrganizationTenant,
+  OrganizationTenant,
 } from '@/lib/api/generated/control-plane/data-contracts';
-import { OrganizationAvailableShardClass } from '@/lib/api/generated/control-plane/data-contracts';
+import {
+  OrganizationAvailableShardClass,
+  OrganizationInviteStatus,
+  TenantStatusType,
+} from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { OFFICE_HOURS_URL, TRUST_CENTER_URL } from '@/lib/external-links';
 import { docsPages } from '@/lib/generated/docs';
@@ -102,14 +98,6 @@ import { AxiosError } from 'axios';
 import { formatDistanceToNow } from 'date-fns';
 import { useMemo, useState } from 'react';
 
-// FIXME: remove this once we migrate everyone to the control plane
-// The cloud `OrganizationTenant` lacks `region`/`tags`; the control-plane one
-// has both. Graft them on so callers don't have to cast.
-export type OrganizationTenantWithRegion = OrganizationTenant & {
-  region?: ControlPlaneOrganizationTenant['region'];
-  tags?: ControlPlaneOrganizationTenant['tags'];
-};
-
 const TERRAFORM_PROVIDER_DOCS_URL =
   'https://registry.terraform.io/providers/hatchet-dev/hatchet/latest/docs';
 
@@ -140,18 +128,6 @@ function formatTimeoutMs(ms: number): string {
   }
   return `${days} day${days !== 1 ? 's' : ''} ${remHours} hour${remHours !== 1 ? 's' : ''}`;
 }
-
-// The cloud client's OrganizationInvite lacks the control-plane-only `tenants`
-// field. `tenants` is absent (not `[]`) when there are no grants or the server
-// is older — never assume it exists.
-type OrganizationInviteWithTenants = OrganizationInvite & {
-  tenants?: OrganizationInviteTenant[];
-};
-
-// The cloud client's ManagementToken lacks the control-plane-only `tags` field.
-type ManagementTokenWithTags = ManagementToken & {
-  tags?: string[];
-};
 
 export type OrganizationSettingsSection =
   'general' | 'tenants' | 'team' | 'tokens' | 'regions' | 'sso' | 'compliance';
@@ -295,9 +271,9 @@ export function CloudOrganizationSettings({
   const [memberToEditRole, setMemberToEditRole] =
     useState<OrganizationMember | null>(null);
   const [tenantToEditTags, setTenantToEditTags] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
   const [tenantToTransfer, setTenantToTransfer] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
   const [showCreateTokenModal, setShowCreateTokenModal] = useState(false);
   const [tokenToDelete, setTokenToDelete] = useState<ManagementToken | null>(
     null,
@@ -305,7 +281,7 @@ export function CloudOrganizationSettings({
   const [inviteToCancel, setInviteToCancel] =
     useState<OrganizationInvite | null>(null);
   const [tenantToArchive, setTenantToArchive] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
   const [editedName, setEditedName] = useState('');
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedTimeout, setEditedTimeout] = useState('');
@@ -407,7 +383,7 @@ export function CloudOrganizationSettings({
   const organizationName = organization?.name ?? org?.name ?? '';
   const currentOrganizationName = organization?.name ?? '';
 
-  const visibleTenants: OrganizationTenantWithRegion[] = useMemo(
+  const visibleTenants: OrganizationTenant[] = useMemo(
     () =>
       (organization?.tenants ?? org?.tenants)?.filter(
         (tenant) => tenant.status !== TenantStatusType.ARCHIVED,
@@ -541,8 +517,6 @@ export function CloudOrganizationSettings({
                 organizationId={orgId}
                 currentUserEmail={currentUser?.email}
                 onDelete={setMemberToDelete}
-                // Role changes are control-plane-only; the legacy cloud
-                // management API is deprecated and has no update endpoint.
                 onChangeRole={
                   isControlPlaneEnabled ? setMemberToEditRole : undefined
                 }
@@ -556,25 +530,23 @@ export function CloudOrganizationSettings({
   const inviteColumns = [
     {
       columnLabel: 'Email',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <MemberEmail email={row.inviteeEmail} />
       ),
     },
     {
       columnLabel: 'Role',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
-        <RoleBadge role={row.role} />
-      ),
+      cellRenderer: (row: OrganizationInvite) => <RoleBadge role={row.role} />,
     },
     {
       columnLabel: 'Tenant Access',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <InviteTenantBadges tenants={row.tenants} />
       ),
     },
     {
       columnLabel: 'Status',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <Badge
           variant={
             row.status === OrganizationInviteStatus.PENDING
@@ -588,7 +560,7 @@ export function CloudOrganizationSettings({
     },
     {
       columnLabel: 'Expiry',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <span>{formatExpiry(row.expires)}</span>
       ),
     },
@@ -599,7 +571,7 @@ export function CloudOrganizationSettings({
             // Both pending and expired invites are listed, and both can be
             // removed (the delete works regardless of status) — an expired
             // invite left in the list otherwise has no way to be cleared.
-            cellRenderer: (row: OrganizationInviteWithTenants) => (
+            cellRenderer: (row: OrganizationInvite) => (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
@@ -723,7 +695,7 @@ export function CloudOrganizationSettings({
     },
     {
       columnLabel: 'Tags',
-      cellRenderer: (row: ManagementTokenWithTags) => {
+      cellRenderer: (row: ManagementToken) => {
         const rowTags = row.tags;
         return rowTags && rowTags.length > 0 ? (
           <div className="flex flex-wrap gap-1">
@@ -1422,10 +1394,7 @@ export function CloudOrganizationSettings({
           organizationId={orgId}
           organizationName={organizationName}
           activeTenantCount={visibleTenants.length}
-          subscriptionPlan={
-            (organization as ControlPlaneOrganization | undefined)?.subscription
-              ?.plan
-          }
+          subscriptionPlan={organization?.subscription?.plan}
           isEligibilityKnown={organizationQuery.isSuccess}
           onSuccess={async () => {
             await Promise.all([
@@ -1561,12 +1530,12 @@ export function OssOrganizationSettings() {
   const queryClient = useQueryClient();
 
   const [tenantToArchive, setTenantToArchive] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
 
   const visibleTenants = useMemo(
     () =>
       tenantMemberships
-        ?.map((m): OrganizationTenantWithRegion | null => {
+        ?.map((m): OrganizationTenant | null => {
           if (!m.tenant) {
             return null;
           }
@@ -1577,7 +1546,7 @@ export function OssOrganizationSettings() {
             slug: m.tenant.slug,
           };
         })
-        .filter((t): t is OrganizationTenantWithRegion => t !== null) || [],
+        .filter((t): t is OrganizationTenant => t !== null) || [],
     [tenantMemberships],
   );
 
@@ -1638,10 +1607,10 @@ function TenantsSection({
   defaultOrganizationId,
   canManageOrganization,
 }: {
-  tenants: OrganizationTenantWithRegion[];
-  onArchive: (tenant: OrganizationTenantWithRegion) => void;
-  onEditTags?: (tenant: OrganizationTenantWithRegion) => void;
-  onTransfer?: (tenant: OrganizationTenantWithRegion) => void;
+  tenants: OrganizationTenant[];
+  onArchive: (tenant: OrganizationTenant) => void;
+  onEditTags?: (tenant: OrganizationTenant) => void;
+  onTransfer?: (tenant: OrganizationTenant) => void;
   defaultOrganizationId?: string;
   canManageOrganization: boolean;
 }) {
@@ -1691,7 +1660,7 @@ function TenantsSection({
   const tenantColumns = [
     {
       columnLabel: 'Name',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <p className="min-w-0 truncate font-medium">
           {tenant.name ?? tenant.slug ?? tenant.id}
         </p>
@@ -1699,7 +1668,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'ID',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <div className="flex items-center gap-2">
           <span className="max-w-[10rem] truncate font-mono text-xs text-muted-foreground">
             {tenant.id}
@@ -1710,7 +1679,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'Tags',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => {
+      cellRenderer: (tenant: OrganizationTenant) => {
         const tags = tenant.tags ?? [];
         return tags.length > 0 ? (
           <TagList tags={tags} />
@@ -1721,13 +1690,13 @@ function TenantsSection({
     },
     {
       columnLabel: 'Status',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <Badge variant="outline">{tenant.status}</Badge>
       ),
     },
     {
       columnLabel: 'Region',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) =>
+      cellRenderer: (tenant: OrganizationTenant) =>
         tenant.region ? (
           <TenantRegionBadge region={tenant.region} />
         ) : (
@@ -1736,7 +1705,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'Members',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <Button
           variant="outline"
           size="sm"
@@ -1753,7 +1722,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'Actions',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <TenantActions
           row={{ ...tenant, metadata: { id: tenant.id } }}
           onArchive={onArchive}
@@ -1857,10 +1826,10 @@ function TenantActions({
   onTransfer,
   canManageOrganization,
 }: {
-  row: OrganizationTenantWithRegion & { metadata: { id: string } };
-  onArchive: (tenant: OrganizationTenantWithRegion) => void;
-  onEditTags?: (tenant: OrganizationTenantWithRegion) => void;
-  onTransfer?: (tenant: OrganizationTenantWithRegion) => void;
+  row: OrganizationTenant & { metadata: { id: string } };
+  onArchive: (tenant: OrganizationTenant) => void;
+  onEditTags?: (tenant: OrganizationTenant) => void;
+  onTransfer?: (tenant: OrganizationTenant) => void;
   canManageOrganization: boolean;
 }) {
   const navigate = useNavigate();

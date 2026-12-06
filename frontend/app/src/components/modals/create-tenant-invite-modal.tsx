@@ -34,7 +34,7 @@ import {
 import useControlPlane from '@/hooks/use-control-plane';
 import type { TenantMember } from '@/lib/api';
 import { TenantMemberRole } from '@/lib/api';
-import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
+import { TenantStatusType } from '@/lib/api/generated/control-plane/data-contracts';
 import type {
   CreateTenantInviteRequest,
   TenantInvite,
