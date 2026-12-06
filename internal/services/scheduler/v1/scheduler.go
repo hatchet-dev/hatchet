@@ -292,11 +292,25 @@ func (s *Scheduler) Start() (func() error, error) {
 
 	queueResults := s.pool.GetResultsCh()
 
+	// A result holds assignments that are already committed, so it is published even after
+	// the scheduler is asked to stop: the loop runs until the cleanup has drained the pool
+	// and closed stopResults, and returns once what was left in the channel is published.
+	publishCtx := context.WithoutCancel(ctx)
+	stopResults := make(chan struct{})
+	resultsPublished := make(chan struct{})
+
 	go func() {
+		defer close(resultsPublished)
+
+		publishing := sync.WaitGroup{}
+		defer publishing.Wait()
+
 		for {
 			select {
-			case <-ctx.Done():
-				return
+			case <-stopResults:
+				if len(queueResults) == 0 {
+					return
+				}
 			case res := <-queueResults:
 				s.l.Debug().Ctx(ctx).Msgf("partition: received queue results")
 
@@ -304,8 +318,12 @@ func (s *Scheduler) Start() (func() error, error) {
 					continue
 				}
 
+				publishing.Add(1)
+
 				go func(results *v1.QueueResults) {
-					err := s.scheduleStepRuns(ctx, results.TenantId, results)
+					defer publishing.Done()
+
+					err := s.scheduleStepRuns(publishCtx, results.TenantId, results)
 
 					if err != nil {
 						s.l.Error().Ctx(ctx).Err(err).Msg("could not schedule step runs")
@@ -363,6 +381,28 @@ func (s *Scheduler) Start() (func() error, error) {
 		}
 
 		wg.Wait()
+
+		// Stop every queuer, wait for the runs that are still committing (a flush that
+		// outlived its queuer, an optimistic run, a batch tick) to send their results, then
+		// publish what is in the channel while the publish buffer and the message queue are
+		// still there. After the drain no run commits, so nothing arrives once the channel
+		// is empty. The drain has no bound: a run that is still registered is in a database
+		// write, and closing the database pool at the end of the teardown waits for that
+		// write anyway, so a bound here would only let the message queue close before the
+		// result is published. SetTenants skips a call made during another one; none is in
+		// flight here, because the cron that makes them is shut down above.
+		s.pool.SetTenants(nil)
+
+		// DrainResults fails only when its context ends, which this one never does
+		_ = s.pool.DrainResults(context.Background())
+
+		close(stopResults)
+
+		select {
+		case <-resultsPublished:
+		case <-time.After(10 * time.Second):
+			s.l.Error().Msg("timed out publishing scheduling results; some assigned tasks may not be sent to their workers")
+		}
 
 		s.pubBuffer.Stop()
 
