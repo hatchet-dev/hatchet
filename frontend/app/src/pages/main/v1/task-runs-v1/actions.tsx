@@ -105,9 +105,10 @@ const useTaskRunActions = () => {
           return api.v1TaskCancel(tenantId, params);
         case 'replay':
           return api.v1TaskReplay(tenantId, params);
-        default:
+        default: {
           const exhaustiveCheck: never = actionType;
           throw new Error(`Unhandled action type: ${exhaustiveCheck}`);
+        }
       }
     },
     onError: handleApiError,
@@ -161,9 +162,10 @@ const actionTypeToLabel = (actionType: ActionType) => {
       return 'Cancel';
     case 'replay':
       return 'Replay';
-    default:
+    default: {
       const exhaustiveCheck: never = actionType;
       throw new Error(`Unhandled action type: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -399,8 +401,9 @@ export const TaskRunActionButton = ({
           showLabel={showLabel}
         />
       );
-    default:
+    default: {
       const exhaustiveCheck: never = actionType;
       throw new Error(`Unhandled action type: ${exhaustiveCheck}`);
+    }
   }
 };

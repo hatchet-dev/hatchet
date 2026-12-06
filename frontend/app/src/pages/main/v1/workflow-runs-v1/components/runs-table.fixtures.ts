@@ -82,6 +82,8 @@ const STATUS_CYCLE: V1TaskStatus[] = [
 
 const MINUTE = 60 * 1000;
 
+const iso = (t: number) => new Date(t).toISOString();
+
 // Dates are relative to load time so runs always fall inside the default
 // 1-day window and the relative times stay readable.
 function buildRuns(count: number): V1TaskSummary[] {
@@ -98,7 +100,6 @@ function buildRuns(count: number): V1TaskSummary[] {
         ? undefined
         : (started ?? created) + 1500 + (i % 7) * 2300;
     const id = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
-    const iso = (t: number) => new Date(t).toISOString();
 
     return {
       metadata: meta(id, iso(created)),

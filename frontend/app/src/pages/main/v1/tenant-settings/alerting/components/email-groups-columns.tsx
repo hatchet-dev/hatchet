@@ -6,7 +6,7 @@ import type { TenantAlertEmailGroup } from '@/lib/api';
 export function EmailGroupCell({ group }: { group: TenantAlertEmailGroup }) {
   return (
     <div>
-      {group.metadata.id == 'default' && (
+      {group.metadata.id === 'default' && (
         <Badge className="mr-2" variant="secondary">
           All Tenant Members
         </Badge>
@@ -29,7 +29,7 @@ export function EmailGroupStatusCell({
 }) {
   return (
     <div className="flex items-center justify-end space-x-2">
-      {group.metadata.id != 'default' || alertTenantEmailsSet ? (
+      {group.metadata.id !== 'default' || alertTenantEmailsSet ? (
         <Badge variant="successful">Enabled</Badge>
       ) : (
         <Badge variant="destructive">Disabled</Badge>
@@ -57,7 +57,7 @@ export function EmailGroupActions({
       <TableRowActions
         row={group}
         actions={[
-          ...(canWrite && group.metadata.id != 'default'
+          ...(canWrite && group.metadata.id !== 'default'
             ? [
                 {
                   label: 'Delete',
@@ -65,7 +65,7 @@ export function EmailGroupActions({
                 },
               ]
             : []),
-          ...(isTenantAdmin && group.metadata.id == 'default'
+          ...(isTenantAdmin && group.metadata.id === 'default'
             ? [
                 {
                   label: alertTenantEmailsSet ? 'Disable' : 'Enable',

@@ -43,7 +43,7 @@ export function parseSearchQuery(query: string): string[] {
 
 export function matchesSearch(
   words: string[],
-  fields: Array<string | undefined>,
+  fields: (string | undefined)[],
 ): boolean {
   if (words.length === 0) {
     return true;

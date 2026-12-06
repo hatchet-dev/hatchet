@@ -33,9 +33,12 @@ test('optional fields inside $defs collapse too', () => {
     properties: { step: { $ref: '#/$defs/Step' } },
   });
 
-  assert.deepEqual((schema.$defs?.Step as { properties: object }).properties, {
-    n: { type: 'integer' },
-  });
+  assert.deepEqual(
+    (schema.$defs?.Step as { properties: object } | undefined)?.properties,
+    {
+      n: { type: 'integer' },
+    },
+  );
 });
 
 test('required nullable fields keep null as a named option', () => {

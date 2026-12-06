@@ -296,7 +296,7 @@ function ConfirmationStep({
   onClose,
 }: {
   acceptedTenantInfos: AcceptedTenantInfo[];
-  acceptedTenants: Array<{ info: AcceptedTenantInfo; tenant: Tenant }>;
+  acceptedTenants: { info: AcceptedTenantInfo; tenant: Tenant }[];
   onSwitch: (tenant: Tenant) => void;
   onClose: () => void;
 }) {
