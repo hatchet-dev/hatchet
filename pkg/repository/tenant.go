@@ -92,6 +92,8 @@ type GetQueueMetricsResponse struct {
 	ByWorkflowId map[string]QueueMetric `json:"by_workflow"`
 }
 
+const InternalTenantSlug = "internal"
+
 type TenantRepository interface {
 	RegisterCreateCallback(callback UnscopedCallback[*sqlcv1.Tenant])
 	RegisterUpdateCallback(callback UnscopedCallback[*sqlcv1.Tenant])

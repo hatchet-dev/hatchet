@@ -84,7 +84,10 @@ const useTaskRunActions = () => {
       const count = ids.length;
 
       const t = toast({
-        title: `${prefix} ${count} task run${count > 1 ? 's' : ''}`,
+        title:
+          count === 0
+            ? `${prefix} task runs`
+            : `${prefix} ${count} task run${count > 1 ? 's' : ''}`,
         description: `This may take a few seconds. You don't need to hit ${action} again.`,
       });
 
