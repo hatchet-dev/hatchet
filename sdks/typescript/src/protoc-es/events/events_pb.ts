@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file events/events.proto.
  */
 export const file_events_events: GenFile = /*@__PURE__*/
-  fileDesc("ChNldmVudHMvZXZlbnRzLnByb3RvItcBCgVFdmVudBIRCgl0ZW5hbnRfaWQYASABKAkSEAoIZXZlbnRfaWQYAiABKAkSCwoDa2V5GAMgASgJEg8KB3BheWxvYWQYBCABKAkSMwoPZXZlbnRfdGltZXN0YW1wGAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIgChNhZGRpdGlvbmFsX21ldGFkYXRhGAYgASgJSACIAQESEgoFc2NvcGUYByABKAlIAYgBAUIWChRfYWRkaXRpb25hbF9tZXRhZGF0YUIICgZfc2NvcGUiIAoGRXZlbnRzEhYKBmV2ZW50cxgBIAMoCzIGLkV2ZW50ItIBCg1QdXRMb2dSZXF1ZXN0EhwKFHRhc2tfcnVuX2V4dGVybmFsX2lkGAEgASgJEi4KCmNyZWF0ZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB21lc3NhZ2UYAyABKAkSEgoFbGV2ZWwYBCABKAlIAIgBARIQCghtZXRhZGF0YRgFIAEoCRIdChB0YXNrX3JldHJ5X2NvdW50GAYgASgFSAGIAQFCCAoGX2xldmVsQhMKEV90YXNrX3JldHJ5X2NvdW50IhAKDlB1dExvZ1Jlc3BvbnNlIrIBChVQdXRTdHJlYW1FdmVudFJlcXVlc3QSHAoUdGFza19ydW5fZXh0ZXJuYWxfaWQYASABKAkSLgoKY3JlYXRlZF9hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDwoHbWVzc2FnZRgDIAEoDBIQCghtZXRhZGF0YRgFIAEoCRIYCgtldmVudF9pbmRleBgGIAEoA0gAiAEBQg4KDF9ldmVudF9pbmRleCIYChZQdXRTdHJlYW1FdmVudFJlc3BvbnNlIjkKFEJ1bGtQdXNoRXZlbnRSZXF1ZXN0EiEKBmV2ZW50cxgBIAMoCzIRLlB1c2hFdmVudFJlcXVlc3Qi4QEKEFB1c2hFdmVudFJlcXVlc3QSCwoDa2V5GAEgASgJEg8KB3BheWxvYWQYAiABKAkSMwoPZXZlbnRfdGltZXN0YW1wGAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIgChNhZGRpdGlvbmFsX21ldGFkYXRhGAQgASgJSACIAQESFQoIcHJpb3JpdHkYBSABKAVIAYgBARISCgVzY29wZRgGIAEoCUgCiAEBQhYKFF9hZGRpdGlvbmFsX21ldGFkYXRhQgsKCV9wcmlvcml0eUIICgZfc2NvcGUiJgoSUmVwbGF5RXZlbnRSZXF1ZXN0EhAKCGV2ZW50X2lkGAEgASgJMogCCg1FdmVudHNTZXJ2aWNlEiMKBFB1c2gSES5QdXNoRXZlbnRSZXF1ZXN0GgYuRXZlbnQiABIsCghCdWxrUHVzaBIVLkJ1bGtQdXNoRXZlbnRSZXF1ZXN0GgcuRXZlbnRzIgASMgoRUmVwbGF5U2luZ2xlRXZlbnQSEy5SZXBsYXlFdmVudFJlcXVlc3QaBi5FdmVudCIAEisKBlB1dExvZxIOLlB1dExvZ1JlcXVlc3QaDy5QdXRMb2dSZXNwb25zZSIAEkMKDlB1dFN0cmVhbUV2ZW50EhYuUHV0U3RyZWFtRXZlbnRSZXF1ZXN0GhcuUHV0U3RyZWFtRXZlbnRSZXNwb25zZSIAQkVaQ2dpdGh1Yi5jb20vaGF0Y2hldC1kZXYvaGF0Y2hldC9pbnRlcm5hbC9zZXJ2aWNlcy9pbmdlc3Rvci9jb250cmFjdHNiBnByb3RvMw", [file_google_protobuf_timestamp]);
+  fileDesc("ChNldmVudHMvZXZlbnRzLnByb3RvItcBCgVFdmVudBIRCgl0ZW5hbnRfaWQYASABKAkSEAoIZXZlbnRfaWQYAiABKAkSCwoDa2V5GAMgASgJEg8KB3BheWxvYWQYBCABKAkSMwoPZXZlbnRfdGltZXN0YW1wGAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIgChNhZGRpdGlvbmFsX21ldGFkYXRhGAYgASgJSACIAQESEgoFc2NvcGUYByABKAlIAYgBAUIWChRfYWRkaXRpb25hbF9tZXRhZGF0YUIICgZfc2NvcGUiIAoGRXZlbnRzEhYKBmV2ZW50cxgBIAMoCzIGLkV2ZW50ItIBCg1QdXRMb2dSZXF1ZXN0EhwKFHRhc2tfcnVuX2V4dGVybmFsX2lkGAEgASgJEi4KCmNyZWF0ZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB21lc3NhZ2UYAyABKAkSEgoFbGV2ZWwYBCABKAlIAIgBARIQCghtZXRhZGF0YRgFIAEoCRIdChB0YXNrX3JldHJ5X2NvdW50GAYgASgFSAGIAQFCCAoGX2xldmVsQhMKEV90YXNrX3JldHJ5X2NvdW50IhAKDlB1dExvZ1Jlc3BvbnNlIjEKEUJ1bGtQdXRMb2dSZXF1ZXN0EhwKBGxvZ3MYASADKAsyDi5QdXRMb2dSZXF1ZXN0IkUKEkJ1bGtQdXRMb2dSZXNwb25zZRIWCg5yZWplY3RlZF9jb3VudBgBIAEoBRIXCg9yZWplY3RlZF9yZWFzb24YAiABKAkisgEKFVB1dFN0cmVhbUV2ZW50UmVxdWVzdBIcChR0YXNrX3J1bl9leHRlcm5hbF9pZBgBIAEoCRIuCgpjcmVhdGVkX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIPCgdtZXNzYWdlGAMgASgMEhAKCG1ldGFkYXRhGAUgASgJEhgKC2V2ZW50X2luZGV4GAYgASgDSACIAQFCDgoMX2V2ZW50X2luZGV4IhgKFlB1dFN0cmVhbUV2ZW50UmVzcG9uc2UiOQoUQnVsa1B1c2hFdmVudFJlcXVlc3QSIQoGZXZlbnRzGAEgAygLMhEuUHVzaEV2ZW50UmVxdWVzdCLhAQoQUHVzaEV2ZW50UmVxdWVzdBILCgNrZXkYASABKAkSDwoHcGF5bG9hZBgCIAEoCRIzCg9ldmVudF90aW1lc3RhbXAYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiAKE2FkZGl0aW9uYWxfbWV0YWRhdGEYBCABKAlIAIgBARIVCghwcmlvcml0eRgFIAEoBUgBiAEBEhIKBXNjb3BlGAYgASgJSAKIAQFCFgoUX2FkZGl0aW9uYWxfbWV0YWRhdGFCCwoJX3ByaW9yaXR5QggKBl9zY29wZSImChJSZXBsYXlFdmVudFJlcXVlc3QSEAoIZXZlbnRfaWQYASABKAkywQIKDUV2ZW50c1NlcnZpY2USIwoEUHVzaBIRLlB1c2hFdmVudFJlcXVlc3QaBi5FdmVudCIAEiwKCEJ1bGtQdXNoEhUuQnVsa1B1c2hFdmVudFJlcXVlc3QaBy5FdmVudHMiABIyChFSZXBsYXlTaW5nbGVFdmVudBITLlJlcGxheUV2ZW50UmVxdWVzdBoGLkV2ZW50IgASKwoGUHV0TG9nEg4uUHV0TG9nUmVxdWVzdBoPLlB1dExvZ1Jlc3BvbnNlIgASNwoKQnVsa1B1dExvZxISLkJ1bGtQdXRMb2dSZXF1ZXN0GhMuQnVsa1B1dExvZ1Jlc3BvbnNlIgASQwoOUHV0U3RyZWFtRXZlbnQSFi5QdXRTdHJlYW1FdmVudFJlcXVlc3QaFy5QdXRTdHJlYW1FdmVudFJlc3BvbnNlIgBCRVpDZ2l0aHViLmNvbS9oYXRjaGV0LWRldi9oYXRjaGV0L2ludGVybmFsL3NlcnZpY2VzL2luZ2VzdG9yL2NvbnRyYWN0c2IGcHJvdG8z", [file_google_protobuf_timestamp]);
 
 /**
  * @generated from message Event
@@ -160,6 +160,49 @@ export const PutLogResponseSchema: GenMessage<PutLogResponse> = /*@__PURE__*/
   messageDesc(file_events_events, 3);
 
 /**
+ * @generated from message BulkPutLogRequest
+ */
+export type BulkPutLogRequest = Message<"BulkPutLogRequest"> & {
+  /**
+   * @generated from field: repeated PutLogRequest logs = 1;
+   */
+  logs: PutLogRequest[];
+};
+
+/**
+ * Describes the message BulkPutLogRequest.
+ * Use `create(BulkPutLogRequestSchema)` to create a new message.
+ */
+export const BulkPutLogRequestSchema: GenMessage<BulkPutLogRequest> = /*@__PURE__*/
+  messageDesc(file_events_events, 4);
+
+/**
+ * @generated from message BulkPutLogResponse
+ */
+export type BulkPutLogResponse = Message<"BulkPutLogResponse"> & {
+  /**
+   * the number of log lines that failed validation and were not stored
+   *
+   * @generated from field: int32 rejected_count = 1;
+   */
+  rejectedCount: number;
+
+  /**
+   * why the first rejected log line was rejected
+   *
+   * @generated from field: string rejected_reason = 2;
+   */
+  rejectedReason: string;
+};
+
+/**
+ * Describes the message BulkPutLogResponse.
+ * Use `create(BulkPutLogResponseSchema)` to create a new message.
+ */
+export const BulkPutLogResponseSchema: GenMessage<BulkPutLogResponse> = /*@__PURE__*/
+  messageDesc(file_events_events, 5);
+
+/**
  * @generated from message PutStreamEventRequest
  */
 export type PutStreamEventRequest = Message<"PutStreamEventRequest"> & {
@@ -202,7 +245,7 @@ export type PutStreamEventRequest = Message<"PutStreamEventRequest"> & {
  * Use `create(PutStreamEventRequestSchema)` to create a new message.
  */
 export const PutStreamEventRequestSchema: GenMessage<PutStreamEventRequest> = /*@__PURE__*/
-  messageDesc(file_events_events, 4);
+  messageDesc(file_events_events, 6);
 
 /**
  * @generated from message PutStreamEventResponse
@@ -215,7 +258,7 @@ export type PutStreamEventResponse = Message<"PutStreamEventResponse"> & {
  * Use `create(PutStreamEventResponseSchema)` to create a new message.
  */
 export const PutStreamEventResponseSchema: GenMessage<PutStreamEventResponse> = /*@__PURE__*/
-  messageDesc(file_events_events, 5);
+  messageDesc(file_events_events, 7);
 
 /**
  * @generated from message BulkPushEventRequest
@@ -232,7 +275,7 @@ export type BulkPushEventRequest = Message<"BulkPushEventRequest"> & {
  * Use `create(BulkPushEventRequestSchema)` to create a new message.
  */
 export const BulkPushEventRequestSchema: GenMessage<BulkPushEventRequest> = /*@__PURE__*/
-  messageDesc(file_events_events, 6);
+  messageDesc(file_events_events, 8);
 
 /**
  * @generated from message PushEventRequest
@@ -284,7 +327,7 @@ export type PushEventRequest = Message<"PushEventRequest"> & {
  * Use `create(PushEventRequestSchema)` to create a new message.
  */
 export const PushEventRequestSchema: GenMessage<PushEventRequest> = /*@__PURE__*/
-  messageDesc(file_events_events, 7);
+  messageDesc(file_events_events, 9);
 
 /**
  * @generated from message ReplayEventRequest
@@ -303,7 +346,7 @@ export type ReplayEventRequest = Message<"ReplayEventRequest"> & {
  * Use `create(ReplayEventRequestSchema)` to create a new message.
  */
 export const ReplayEventRequestSchema: GenMessage<ReplayEventRequest> = /*@__PURE__*/
-  messageDesc(file_events_events, 8);
+  messageDesc(file_events_events, 10);
 
 /**
  * @generated from service EventsService
@@ -340,6 +383,14 @@ export const EventsService: GenService<{
     methodKind: "unary";
     input: typeof PutLogRequestSchema;
     output: typeof PutLogResponseSchema;
+  },
+  /**
+   * @generated from rpc EventsService.BulkPutLog
+   */
+  bulkPutLog: {
+    methodKind: "unary";
+    input: typeof BulkPutLogRequestSchema;
+    output: typeof BulkPutLogResponseSchema;
   },
   /**
    * @generated from rpc EventsService.PutStreamEvent

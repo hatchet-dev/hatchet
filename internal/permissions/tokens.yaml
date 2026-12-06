@@ -63,6 +63,7 @@ capabilities:
       - /v1.V1Dispatcher/RegisterDurableEvent
       - /v1.V1Dispatcher/ListenForDurableEvent
       - /EventsService/PutLog
+      - /EventsService/BulkPutLog
       - /EventsService/PutStreamEvent
 
   operator:

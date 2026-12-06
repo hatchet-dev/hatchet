@@ -42,6 +42,9 @@ const (
 	EventsServiceReplaySingleEventProcedure = "/EventsService/ReplaySingleEvent"
 	// EventsServicePutLogProcedure is the fully-qualified name of the EventsService's PutLog RPC.
 	EventsServicePutLogProcedure = "/EventsService/PutLog"
+	// EventsServiceBulkPutLogProcedure is the fully-qualified name of the EventsService's BulkPutLog
+	// RPC.
+	EventsServiceBulkPutLogProcedure = "/EventsService/BulkPutLog"
 	// EventsServicePutStreamEventProcedure is the fully-qualified name of the EventsService's
 	// PutStreamEvent RPC.
 	EventsServicePutStreamEventProcedure = "/EventsService/PutStreamEvent"
@@ -53,6 +56,7 @@ type EventsServiceClient interface {
 	BulkPush(context.Context, *contracts.BulkPushEventRequest) (*contracts.Events, error)
 	ReplaySingleEvent(context.Context, *contracts.ReplayEventRequest) (*contracts.Event, error)
 	PutLog(context.Context, *contracts.PutLogRequest) (*contracts.PutLogResponse, error)
+	BulkPutLog(context.Context, *contracts.BulkPutLogRequest) (*contracts.BulkPutLogResponse, error)
 	PutStreamEvent(context.Context, *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error)
 }
 
@@ -91,6 +95,12 @@ func NewEventsServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(eventsServiceMethods.ByName("PutLog")),
 			connect.WithClientOptions(opts...),
 		),
+		bulkPutLog: connect.NewClient[contracts.BulkPutLogRequest, contracts.BulkPutLogResponse](
+			httpClient,
+			baseURL+EventsServiceBulkPutLogProcedure,
+			connect.WithSchema(eventsServiceMethods.ByName("BulkPutLog")),
+			connect.WithClientOptions(opts...),
+		),
 		putStreamEvent: connect.NewClient[contracts.PutStreamEventRequest, contracts.PutStreamEventResponse](
 			httpClient,
 			baseURL+EventsServicePutStreamEventProcedure,
@@ -106,6 +116,7 @@ type eventsServiceClient struct {
 	bulkPush          *connect.Client[contracts.BulkPushEventRequest, contracts.Events]
 	replaySingleEvent *connect.Client[contracts.ReplayEventRequest, contracts.Event]
 	putLog            *connect.Client[contracts.PutLogRequest, contracts.PutLogResponse]
+	bulkPutLog        *connect.Client[contracts.BulkPutLogRequest, contracts.BulkPutLogResponse]
 	putStreamEvent    *connect.Client[contracts.PutStreamEventRequest, contracts.PutStreamEventResponse]
 }
 
@@ -145,6 +156,15 @@ func (c *eventsServiceClient) PutLog(ctx context.Context, req *contracts.PutLogR
 	return nil, err
 }
 
+// BulkPutLog calls EventsService.BulkPutLog.
+func (c *eventsServiceClient) BulkPutLog(ctx context.Context, req *contracts.BulkPutLogRequest) (*contracts.BulkPutLogResponse, error) {
+	response, err := c.bulkPutLog.CallUnary(ctx, connect.NewRequest(req))
+	if response != nil {
+		return response.Msg, err
+	}
+	return nil, err
+}
+
 // PutStreamEvent calls EventsService.PutStreamEvent.
 func (c *eventsServiceClient) PutStreamEvent(ctx context.Context, req *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {
 	response, err := c.putStreamEvent.CallUnary(ctx, connect.NewRequest(req))
@@ -160,6 +180,7 @@ type EventsServiceHandler interface {
 	BulkPush(context.Context, *contracts.BulkPushEventRequest) (*contracts.Events, error)
 	ReplaySingleEvent(context.Context, *contracts.ReplayEventRequest) (*contracts.Event, error)
 	PutLog(context.Context, *contracts.PutLogRequest) (*contracts.PutLogResponse, error)
+	BulkPutLog(context.Context, *contracts.BulkPutLogRequest) (*contracts.BulkPutLogResponse, error)
 	PutStreamEvent(context.Context, *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error)
 }
 
@@ -194,6 +215,12 @@ func NewEventsServiceHandler(svc EventsServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(eventsServiceMethods.ByName("PutLog")),
 		connect.WithHandlerOptions(opts...),
 	)
+	eventsServiceBulkPutLogHandler := connect.NewUnaryHandlerSimple(
+		EventsServiceBulkPutLogProcedure,
+		svc.BulkPutLog,
+		connect.WithSchema(eventsServiceMethods.ByName("BulkPutLog")),
+		connect.WithHandlerOptions(opts...),
+	)
 	eventsServicePutStreamEventHandler := connect.NewUnaryHandlerSimple(
 		EventsServicePutStreamEventProcedure,
 		svc.PutStreamEvent,
@@ -210,6 +237,8 @@ func NewEventsServiceHandler(svc EventsServiceHandler, opts ...connect.HandlerOp
 			eventsServiceReplaySingleEventHandler.ServeHTTP(w, r)
 		case EventsServicePutLogProcedure:
 			eventsServicePutLogHandler.ServeHTTP(w, r)
+		case EventsServiceBulkPutLogProcedure:
+			eventsServiceBulkPutLogHandler.ServeHTTP(w, r)
 		case EventsServicePutStreamEventProcedure:
 			eventsServicePutStreamEventHandler.ServeHTTP(w, r)
 		default:
@@ -235,6 +264,10 @@ func (UnimplementedEventsServiceHandler) ReplaySingleEvent(context.Context, *con
 
 func (UnimplementedEventsServiceHandler) PutLog(context.Context, *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("EventsService.PutLog is not implemented"))
+}
+
+func (UnimplementedEventsServiceHandler) BulkPutLog(context.Context, *contracts.BulkPutLogRequest) (*contracts.BulkPutLogResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("EventsService.BulkPutLog is not implemented"))
 }
 
 func (UnimplementedEventsServiceHandler) PutStreamEvent(context.Context, *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {

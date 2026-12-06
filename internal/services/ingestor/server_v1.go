@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -14,6 +15,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/ingestor/contracts"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 
@@ -80,6 +82,119 @@ func (i *IngestorImpl) putLogV1(ctx context.Context, tenant *sqlcv1.Tenant, req 
 		return &contracts.PutLogResponse{}, nil
 	}
 
+	task, err := i.getLogTask(ctx, tenantId, taskExternalId)
+
+	if err != nil {
+		return nil, err
+	}
+
+	opts, err := i.newLogLine(task, req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	err = i.repov1.Logs().PutLog(ctx, tenantId, opts)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if i.o11yUsage != nil {
+		i.o11yUsage.AddLogs(tenantId, int64(proto.Size(req)))
+	}
+
+	return &contracts.PutLogResponse{}, nil
+}
+
+// putLogsV1 stores the valid lines of a batch in one write. Invalid lines are counted and the
+// first one is described in the response; a failed lookup or write fails the whole call, so the
+// client can retry it.
+func (i *IngestorImpl) putLogsV1(ctx context.Context, tenant *sqlcv1.Tenant, reqs []*contracts.PutLogRequest) (*contracts.BulkPutLogResponse, error) {
+	tenantId := tenant.ID
+	res := &contracts.BulkPutLogResponse{}
+
+	reject := func(idx int, reason string) {
+		if res.RejectedCount == 0 {
+			res.RejectedReason = fmt.Sprintf("logs[%d]: %s", idx, reason)
+		}
+
+		res.RejectedCount++
+	}
+
+	// a nil task marks an external id that was not found
+	tasks := make(map[uuid.UUID]*sqlcv1.FlattenExternalIdsRow)
+	lines := make([]*v1.CreateLogLineOpts, 0, len(reqs))
+	var size int64
+
+	for idx, req := range reqs {
+		taskExternalId, err := uuid.Parse(req.TaskRunExternalId)
+
+		if err != nil {
+			reject(idx, "task external run id is not a valid uuid")
+			continue
+		}
+
+		task, seen := tasks[taskExternalId]
+
+		if !seen {
+			task, err = i.getLogTask(ctx, tenantId, taskExternalId)
+
+			if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
+				return nil, err
+			}
+
+			tasks[taskExternalId] = task
+		}
+
+		if task == nil {
+			reject(idx, fmt.Sprintf("task run not found: %s", taskExternalId))
+			continue
+		}
+
+		line, err := i.newLogLine(task, req)
+
+		var invalid *connect.Error
+
+		if errors.As(err, &invalid) {
+			reject(idx, invalid.Message())
+			continue
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		lines = append(lines, line)
+		size += int64(proto.Size(req))
+	}
+
+	if len(lines) == 0 {
+		return res, nil
+	}
+
+	if bulk, ok := i.repov1.Logs().(v1.BulkLogLineRepository); ok {
+		if err := bulk.PutLogs(ctx, tenantId, lines); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, line := range lines {
+			if err := i.repov1.Logs().PutLog(ctx, tenantId, line); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	i.analytics.CountN(ctx, analytics.Log, analytics.Create, int64(len(lines)), nil)
+
+	if i.o11yUsage != nil {
+		i.o11yUsage.AddLogs(tenantId, size)
+	}
+
+	return res, nil
+}
+
+func (i *IngestorImpl) getLogTask(ctx context.Context, tenantId, taskExternalId uuid.UUID) (*sqlcv1.FlattenExternalIdsRow, error) {
 	task, err := i.repov1.Tasks().GetTaskByExternalId(ctx, tenantId, taskExternalId, false)
 
 	if err != nil {
@@ -90,9 +205,17 @@ func (i *IngestorImpl) putLogV1(ctx context.Context, tenant *sqlcv1.Tenant, req 
 		return nil, err
 	}
 
+	return task, nil
+}
+
+// newLogLine validates a log line for its task. Every connect error it returns describes an
+// invalid line; any other error is a failure to validate it.
+func (i *IngestorImpl) newLogLine(task *sqlcv1.FlattenExternalIdsRow, req *contracts.PutLogRequest) (*v1.CreateLogLineOpts, error) {
 	var createdAt *time.Time
 
-	if t := req.CreatedAt.AsTime(); !t.IsZero() {
+	// AsTime reads a missing timestamp as the Unix epoch
+	if req.CreatedAt != nil {
+		t := req.CreatedAt.AsTime()
 		createdAt = &t
 	}
 
@@ -106,6 +229,7 @@ func (i *IngestorImpl) putLogV1(ctx context.Context, tenant *sqlcv1.Tenant, req 
 		}
 
 		// Re-marshal to ensure consistent formatting
+		var err error
 		metadata, err = json.Marshal(metadataMap)
 		if err != nil {
 			return nil, fmt.Errorf("Failed to marshal metadata: %w", err)
@@ -143,15 +267,10 @@ func (i *IngestorImpl) putLogV1(ctx context.Context, tenant *sqlcv1.Tenant, req 
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
 	}
 
-	err = i.repov1.Logs().PutLog(ctx, tenantId, opts)
-
-	if err != nil {
-		return nil, err
+	// Postgres text cannot hold a null character, and one such line would fail its whole batch
+	if strings.ContainsRune(opts.Message, 0) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("Invalid request: message contains a null character"))
 	}
 
-	if i.o11yUsage != nil {
-		i.o11yUsage.AddLogs(tenantId, int64(proto.Size(req)))
-	}
-
-	return &contracts.PutLogResponse{}, nil
+	return opts, nil
 }

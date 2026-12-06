@@ -189,6 +189,7 @@ func (r *iteratorForInsertLogLine) Next() bool {
 
 func (r iteratorForInsertLogLine) Values() ([]interface{}, error) {
 	return []interface{}{
+		r.rows[0].CreatedAt,
 		r.rows[0].TenantID,
 		r.rows[0].TaskID,
 		r.rows[0].TaskInsertedAt,
@@ -206,5 +207,5 @@ func (r iteratorForInsertLogLine) Err() error {
 }
 
 func (q *Queries) InsertLogLine(ctx context.Context, db DBTX, arg []InsertLogLineParams) (int64, error) {
-	return db.CopyFrom(ctx, []string{"v1_log_line"}, []string{"tenant_id", "task_id", "task_inserted_at", "message", "metadata", "retry_count", "level", "workflow_id", "step_id"}, &iteratorForInsertLogLine{rows: arg})
+	return db.CopyFrom(ctx, []string{"v1_log_line"}, []string{"created_at", "tenant_id", "task_id", "task_inserted_at", "message", "metadata", "retry_count", "level", "workflow_id", "step_id"}, &iteratorForInsertLogLine{rows: arg})
 }

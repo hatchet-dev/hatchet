@@ -5,6 +5,16 @@ All notable changes to Hatchet's Ruby SDK will be documented in this changelog.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.3] - 2026-12-06
+
+### Changed
+
+- `EventClient#put_log` (and `context.log`) now queues the line and returns at once. Queued lines go out in batches through the new `BulkPutLog` RPC instead of one request per line, so a worker that logs heavily makes far fewer requests. Up to 1,000 lines wait in the queue; a line logged while it is full is dropped with a warning. A worker sends the lines still queued when it shuts down, waiting up to 5 seconds. Against an engine without `BulkPutLog`, the client falls back to one `PutLog` request per line.
+
+### Added
+
+- `EventClient#flush_logs`, which waits until the queued log lines have been sent.
+
 ## [0.13.2] - 2026-12-02
 
 ### Changed

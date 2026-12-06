@@ -24,6 +24,14 @@ RSpec.describe Hatchet::WorkerRuntime::Runner do
     runner.send(:stop_step_action_event_thread)
   end
 
+  it "sends the queued task logs on shutdown" do
+    allow(event_client).to receive(:flush_logs)
+
+    runner.shutdown(timeout: 1)
+
+    expect(event_client).to have_received(:flush_logs)
+  end
+
   it "sends STARTED asynchronously and includes retry_count" do
     action = double("action", retry_count: 3)
     started = Queue.new

@@ -1,5 +1,7 @@
 import { DEFAULT_LOGGER } from '@clients/hatchet-client/hatchet-logger';
 import { HatchetClient } from '@hatchet/v1';
+import { Status } from 'nice-grpc';
+import { BulkPutLogRequest, PutLogRequest } from '@hatchet/protoc/events/events';
 import { EventClient } from './event-client';
 import { mockChannel, mockFactory, mockTransport } from '../../legacy/legacy-client.test';
 
@@ -178,5 +180,155 @@ describe('EventClient', () => {
 
     // Test that an error is thrown when bulkPush fails
     await expect(client.bulkPush('type', events)).rejects.toThrow('bulk error');
+  });
+
+  describe('putLog', () => {
+    function gate() {
+      let release = () => {};
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release: () => release() };
+    }
+
+    function grpcError(code: Status) {
+      return Object.assign(new Error(`grpc ${code}`), { code });
+    }
+
+    // the first BulkPutLog waits for the gate, so the lines logged meanwhile queue up behind it
+    function holdFirstBatch() {
+      const inFlight = gate();
+      const batches: BulkPutLogRequest[] = [];
+      const bulkPutLog = jest.spyOn(client.client, 'bulkPutLog').mockImplementation(async (req) => {
+        batches.push(BulkPutLogRequest.fromPartial(req));
+        if (batches.length === 1) {
+          await inFlight.promise;
+        }
+        return { rejectedCount: 0, rejectedReason: '' };
+      });
+      return { batches, bulkPutLog, release: inFlight.release };
+    }
+
+    it('returns before the line is sent and batches the lines logged meanwhile', async () => {
+      const { batches, release } = holdFirstBatch();
+
+      for (let i = 0; i < 251; i += 1) {
+        await client.putLog('run', `line ${i}`, undefined, 2, { i });
+      }
+      release();
+      await client.flushLogs();
+
+      expect(batches.map((b) => b.logs.length)).toEqual([1, 100, 100, 50]);
+      expect(batches.flatMap((b) => b.logs.map((l) => l.message))).toEqual(
+        Array.from({ length: 251 }, (_, i) => `line ${i}`)
+      );
+      expect(batches[0].logs[0]).toEqual({
+        taskRunExternalId: 'run',
+        createdAt: expect.any(Date),
+        message: 'line 0',
+        level: 'INFO',
+        taskRetryCount: 2,
+        metadata: '{"i":0}',
+      });
+    });
+
+    it('keeps a batch under the byte budget, sending a larger line on its own', async () => {
+      const { batches, release } = holdFirstBatch();
+      const large = { blob: 'x'.repeat(1024 * 1024) };
+
+      await client.putLog('run', 'first');
+      await client.putLog('run', 'a', undefined, undefined, large);
+      await client.putLog('run', 'b', undefined, undefined, large);
+      await client.putLog('run', 'c', undefined, undefined, { blob: 'x'.repeat(4 * 1024 * 1024) });
+      await client.putLog('run', 'd', undefined, undefined, large);
+      release();
+      await client.flushLogs();
+
+      expect(batches.map((b) => b.logs.map((l) => l.message))).toEqual([
+        ['first'],
+        ['a', 'b'],
+        ['c'],
+        ['d'],
+      ]);
+    });
+
+    it('drops lines once the queue is full', async () => {
+      const { batches, release } = holdFirstBatch();
+      const warn = jest.spyOn(client.logger, 'warn').mockImplementation(() => {});
+
+      for (let i = 0; i < 1_000 + 6; i += 1) {
+        await client.putLog('run', `line ${i}`);
+      }
+      release();
+      await client.flushLogs();
+
+      expect(batches.reduce((n, b) => n + b.logs.length, 0)).toEqual(1_000 + 1);
+      expect(warn).toHaveBeenCalledWith('log queue is full, dropping log message');
+    });
+
+    it('skips a line that is too long', async () => {
+      const bulkPutLog = jest.spyOn(client.client, 'bulkPutLog');
+
+      await client.putLog('run', 'x'.repeat(1_001));
+      await client.flushLogs();
+
+      expect(bulkPutLog).not.toHaveBeenCalled();
+    });
+
+    it('sends one line at a time to an engine without BulkPutLog', async () => {
+      const bulkPutLog = jest
+        .spyOn(client.client, 'bulkPutLog')
+        .mockRejectedValue(grpcError(Status.UNIMPLEMENTED));
+      const sent: PutLogRequest[] = [];
+      jest.spyOn(client.client, 'putLog').mockImplementation(async (req) => {
+        sent.push(PutLogRequest.fromPartial(req));
+        return {};
+      });
+
+      await client.putLog('run', 'a');
+      await client.putLog('run', 'b');
+      await client.flushLogs();
+      await client.putLog('run', 'c');
+      await client.flushLogs();
+
+      expect(bulkPutLog).toHaveBeenCalledTimes(1);
+      expect(sent.map((l) => l.message)).toEqual(['a', 'b', 'c']);
+    });
+
+    it('does not fall back to PutLog when BulkPutLog fails otherwise', async () => {
+      jest.spyOn(client.client, 'bulkPutLog').mockRejectedValue(grpcError(Status.UNAVAILABLE));
+      const putLog = jest.spyOn(client.client, 'putLog');
+      const warn = jest.spyOn(client.logger, 'warn').mockImplementation(() => {});
+
+      await client.putLog('run', 'a');
+      await client.flushLogs();
+
+      expect(putLog).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not put logs'));
+    });
+
+    it('warns when the engine rejects lines', async () => {
+      jest
+        .spyOn(client.client, 'bulkPutLog')
+        .mockResolvedValue({ rejectedCount: 1, rejectedReason: 'logs[0]: task run not found' });
+      const warn = jest.spyOn(client.logger, 'warn').mockImplementation(() => {});
+
+      await client.putLog('run', 'a');
+      await client.flushLogs();
+
+      expect(warn).toHaveBeenCalledWith(
+        'Hatchet rejected 1 of 1 log lines: logs[0]: task run not found'
+      );
+    });
+
+    it('stops waiting for a flush after the timeout', async () => {
+      const { release } = holdFirstBatch();
+
+      await client.putLog('run', 'a');
+      await client.flushLogs(10);
+
+      release();
+      await client.flushLogs();
+    });
   });
 });

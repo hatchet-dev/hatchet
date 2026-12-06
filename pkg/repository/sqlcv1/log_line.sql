@@ -1,5 +1,6 @@
 -- name: InsertLogLine :copyfrom
 INSERT INTO v1_log_line (
+    created_at,
     tenant_id,
     task_id,
     task_inserted_at,
@@ -18,7 +19,8 @@ INSERT INTO v1_log_line (
     $6,
     $7,
     $8,
-    $9
+    $9,
+    $10
 );
 
 -- name: ListLogLines :many
@@ -38,7 +40,9 @@ WHERE
     AND (sqlc.narg('stepIds')::UUID[] IS NULL OR l.step_id = ANY(sqlc.narg('stepIds')::UUID[]))
 ORDER BY
     CASE WHEN @orderByDirection::TEXT = 'DESC' THEN l.created_at END DESC,
-    CASE WHEN @orderByDirection::TEXT = 'ASC' THEN l.created_at END ASC
+    CASE WHEN @orderByDirection::TEXT = 'DESC' THEN l.id END DESC,
+    CASE WHEN @orderByDirection::TEXT = 'ASC' THEN l.created_at END ASC,
+    CASE WHEN @orderByDirection::TEXT = 'ASC' THEN l.id END ASC
 LIMIT COALESCE(sqlc.narg('limit')::BIGINT, 1000)
 OFFSET COALESCE(sqlc.narg('offset')::BIGINT, 0);
 

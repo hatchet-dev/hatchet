@@ -94,6 +94,7 @@ func (q *Queries) GetLogLinePointMetrics(ctx context.Context, db DBTX, arg GetLo
 }
 
 type InsertLogLineParams struct {
+	CreatedAt      pgtype.Timestamptz   `json:"created_at"`
 	TenantID       uuid.UUID            `json:"tenant_id"`
 	TaskID         int64                `json:"task_id"`
 	TaskInsertedAt pgtype.Timestamptz   `json:"task_inserted_at"`
@@ -122,7 +123,9 @@ WHERE
     AND ($9::UUID[] IS NULL OR l.step_id = ANY($9::UUID[]))
 ORDER BY
     CASE WHEN $10::TEXT = 'DESC' THEN l.created_at END DESC,
-    CASE WHEN $10::TEXT = 'ASC' THEN l.created_at END ASC
+    CASE WHEN $10::TEXT = 'DESC' THEN l.id END DESC,
+    CASE WHEN $10::TEXT = 'ASC' THEN l.created_at END ASC,
+    CASE WHEN $10::TEXT = 'ASC' THEN l.id END ASC
 LIMIT COALESCE($12::BIGINT, 1000)
 OFFSET COALESCE($11::BIGINT, 0)
 `

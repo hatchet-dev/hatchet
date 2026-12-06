@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "grpc"
 require "json"
 require "google/protobuf/timestamp_pb"
 
@@ -17,6 +18,19 @@ module Hatchet
       class EventClient
         MAX_LOG_MESSAGE_LENGTH = 10_000
 
+        # the most log lines one BulkPutLog request carries
+        MAX_LOG_BATCH_LINES = 100
+
+        # well under gRPC's default 4 MiB message limit; a larger line still goes out on its own
+        MAX_LOG_BATCH_BYTES = 3 * 1024 * 1024
+
+        # lines waiting to be sent; a line that finds the queue full is dropped
+        MAX_QUEUED_LOGS = 1000
+
+        LOG_SEND_TIMEOUT_SECONDS = 30
+
+        QueuedLog = Struct.new(:request, :bytes)
+
         # @param config [Hatchet::Config] The Hatchet configuration
         # @param channel [GRPC::Core::Channel] Shared gRPC channel
         def initialize(config:, channel:)
@@ -24,6 +38,14 @@ module Hatchet
           @logger = config.logger
           @channel = channel
           @stub = nil
+
+          @log_mutex = Mutex.new
+          @log_queue = []
+          # set while a thread is sending lines; it stops at an empty queue
+          @log_draining = false
+          @logs_idle = ConditionVariable.new
+          # set once the engine answers BulkPutLog as unimplemented: it predates batching
+          @bulk_put_log_unsupported = false
         end
 
         # Push an event via gRPC.
@@ -106,11 +128,12 @@ module Hatchet
           ServerRetryDelay.call { @stub.bulk_push(request, metadata: @config.auth_metadata) }
         end
 
-        # Put a log message for a task run.
+        # Queue a log message for a task run and return at once. Lines queued
+        # while a request is in flight go out together in the next BulkPutLog request.
         #
         # @param step_run_id [String] The task run external ID
         # @param message [String] Log message (truncated to 10K chars)
-        # @return [PutLogResponse]
+        # @return [void]
         def put_log(step_run_id:, message:)
           ensure_connected!
 
@@ -128,7 +151,42 @@ module Hatchet
             message: truncated_message,
           )
 
-          @stub.put_log(request, metadata: @config.auth_metadata)
+          @log_mutex.synchronize do
+            if @log_queue.length >= MAX_QUEUED_LOGS
+              @logger.warn("log queue is full, dropping log message")
+              return
+            end
+
+            @log_queue << QueuedLog.new(request, ::PutLogRequest.encode(request).bytesize)
+            unless @log_draining
+              @log_draining = true
+              Thread.new { drain_logs }
+            end
+          end
+
+          nil
+        end
+
+        # Wait until every queued log line has been sent, or +timeout+ passes.
+        #
+        # @param timeout [Numeric] Seconds to wait
+        # @return [void]
+        def flush_logs(timeout: 5)
+          deadline = monotonic_now + timeout
+
+          @log_mutex.synchronize do
+            while @log_draining
+              remaining = deadline - monotonic_now
+              unless remaining.positive?
+                @logger.warn("some log lines were not sent within #{timeout}s")
+                return
+              end
+
+              @logs_idle.wait(@log_mutex, remaining)
+            end
+          end
+
+          nil
         end
 
         # Put a stream event for real-time streaming.
@@ -163,6 +221,75 @@ module Hatchet
         end
 
         private
+
+        def monotonic_now
+          Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        end
+
+        def drain_logs
+          while (batch = next_log_batch)
+            send_logs(batch)
+          end
+        end
+
+        # the next request's lines, or nil once the queue is empty
+        def next_log_batch
+          @log_mutex.synchronize do
+            if @log_queue.empty?
+              @log_draining = false
+              @logs_idle.broadcast
+              return nil
+            end
+
+            @log_queue.shift(fitting_logs).map(&:request)
+          end
+        end
+
+        # always at least one, so an oversized line still goes out on its own
+        def fitting_logs
+          total = 0
+          count = 0
+
+          while count < @log_queue.length && count < MAX_LOG_BATCH_LINES
+            nxt = @log_queue[count].bytes
+            break if count.positive? && total + nxt > MAX_LOG_BATCH_BYTES
+
+            total += nxt
+            count += 1
+          end
+
+          count
+        end
+
+        # sends lines as one request, or one request per line to an engine that predates BulkPutLog
+        def send_logs(requests)
+          unless @bulk_put_log_unsupported
+            begin
+              res = @stub.bulk_put_log(
+                ::BulkPutLogRequest.new(logs: requests),
+                metadata: @config.auth_metadata,
+                deadline: Time.now + LOG_SEND_TIMEOUT_SECONDS,
+              )
+              if res.rejected_count.positive?
+                @logger.warn("Hatchet rejected #{res.rejected_count} of #{requests.length} log lines: #{res.rejected_reason}")
+              end
+              return
+            rescue StandardError => e
+              unless e.is_a?(GRPC::Unimplemented)
+                @logger.warn("Failed to send logs to server: #{e.message}")
+                return
+              end
+              # nothing was stored, so the lines go out again below
+              @bulk_put_log_unsupported = true
+            end
+          end
+
+          requests.each do |request|
+            @stub.put_log(request, metadata: @config.auth_metadata, deadline: Time.now + LOG_SEND_TIMEOUT_SECONDS)
+          rescue StandardError => e
+            @logger.warn("Failed to send log to server: #{e.message}")
+          end
+        end
 
         def ensure_connected!
           return if @stub
