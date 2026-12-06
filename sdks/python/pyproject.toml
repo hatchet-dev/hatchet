@@ -28,6 +28,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+encryption = ["cryptography>=43.0.0"]
+
 otel = [
     "opentelemetry-api>=1.28.0,<2",
     "opentelemetry-sdk>=1.28.0,<2",

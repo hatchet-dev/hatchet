@@ -8,7 +8,7 @@ from textwrap import dedent
 from threading import Thread, current_thread
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel
 
 from hatchet_sdk.clients.admin import AdminClient
 from hatchet_sdk.clients.dispatcher.dispatcher import DispatcherClient
@@ -24,6 +24,7 @@ from hatchet_sdk.contracts.dispatcher_pb2 import (
     STEP_EVENT_TYPE_FAILED,
     STEP_EVENT_TYPE_STARTED,
 )
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted
 from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from hatchet_sdk.exceptions import (
     IllegalTaskOutputError,
@@ -58,7 +59,6 @@ from hatchet_sdk.runnables.task import Task
 from hatchet_sdk.runnables.types import (
     BatchMemberId,
     R,
-    TaskPayloadForInternalUse,
     TWorkflowInput,
 )
 from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
@@ -324,7 +324,7 @@ class Runner:
                 return
 
             try:
-                output = self.serialize_output(t._validators.task_output, output)
+                output = self.serialize_output(t, output)
 
                 self.event_queue.put(
                     ActionEvent(
@@ -472,7 +472,8 @@ class Runner:
             return cast("TWorkflowInput", None)
 
         return task._workflow.input_validator.validate_python(
-            input, context=HATCHET_PYDANTIC_SENTINEL
+            decrypt_payload_if_encrypted(input, self.config.payload_encryptor),
+            context=HATCHET_PYDANTIC_SENTINEL,
         )
 
     def _create_batch_input(
@@ -509,12 +510,13 @@ class Runner:
             )
         )
 
-        task_inputs = self._create_batch_input(task, action)
         context = self.create_context(action=action, task=task, is_durable=False)
 
         self._start_counting_slots(action.key, {"default": 1})
 
         try:
+            task_inputs = self._create_batch_input(task, action)
+
             if task._is_async_function:
                 outputs = await cast("Any", task._fn)(task_inputs, context)
             else:
@@ -531,9 +533,7 @@ class Runner:
 
             if broadcast:
                 try:
-                    serialized = self.serialize_output(
-                        task._validators.task_output, outputs
-                    )
+                    serialized = self.serialize_output(task, outputs)
                     if not serialized:
                         raise ValueError(
                             f"Batch task {action_id} returned empty broadcast output"
@@ -596,9 +596,7 @@ class Runner:
 
                 for task_run_external_id, output in outputs_by_task_run_id.items():
                     try:
-                        serialized = self.serialize_output(
-                            task._validators.task_output, output
-                        )
+                        serialized = self.serialize_output(task, output)
                         if not serialized:
                             raise ValueError(
                                 f"Batch task {action_id} has task run id {task_run_external_id} with empty output"
@@ -770,7 +768,6 @@ class Runner:
         task: Task[Any, Any],
         is_durable: bool = True,
     ) -> Context | DurableContext:
-
         ctx = (
             DurableContext(
                 action=action,
@@ -930,7 +927,7 @@ class Runner:
 
     def serialize_output(
         self,
-        validator: TypeAdapter[TaskPayloadForInternalUse],
+        task: Task[Any, Any],
         output: Any,  # noqa: ANN401
     ) -> str | None:
         if not output:
@@ -942,7 +939,7 @@ class Runner:
             )
 
         try:
-            serialized_output = validator.dump_json(
+            serialized_output = task._validators.task_output.dump_json(
                 output,  # type: ignore[arg-type]
                 context=HATCHET_PYDANTIC_SENTINEL,
             ).decode("utf-8")
@@ -956,14 +953,21 @@ class Runner:
         # This matches the literal "\u0000" preceded by an odd number of backslashes, rejecting payloads
         # that will decode to the null char.
         if re.search(r"(?<!\\)(\\\\)*\\u0000", serialized_output):
-            raise IllegalTaskOutputError(dedent(f"""
+            raise IllegalTaskOutputError(
+                dedent(f"""
                 Task outputs cannot contain the unicode null character \\u0000
 
                 Please see this Discord thread: https://discord.com/channels/1088927970518909068/1384324576166678710/1386714014565928992
                 Relevant Postgres documentation: https://www.postgresql.org/docs/current/datatype-json.html
 
                 Use `hatchet_sdk.{remove_null_unicode_character.__name__}` to sanitize your output if you'd like to remove the character.
-                """))
+                """)
+            )
+
+        if task._workflow._config.encrypt_payloads and self.config.payload_encryptor:
+            return self.config.payload_encryptor.encrypt(
+                serialized_output.encode("utf-8")
+            ).model_dump_json()
 
         return serialized_output
 

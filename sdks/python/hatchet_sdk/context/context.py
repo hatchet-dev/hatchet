@@ -30,6 +30,7 @@ from hatchet_sdk.conditions import (
     raise_for_duplicate_readable_data_keys,
 )
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
@@ -264,14 +265,17 @@ class Context:
             raise ValueError(f"{task.name} was skipped")
 
         try:
-            parent_task_output = cast("R", self._data.parents[task.name])
+            parent_task_output = self._data.parents[task.name]
         except KeyError as e:
             raise ValueError(f"Task output for '{task.name}' not found") from e
 
         return cast(
             "R",
             task._validators.task_output.validate_python(
-                parent_task_output, context=HATCHET_PYDANTIC_SENTINEL
+                decrypt_payload_if_encrypted(
+                    parent_task_output, self._admin_client.config.payload_encryptor
+                ),
+                context=HATCHET_PYDANTIC_SENTINEL,
             ),
         )
 

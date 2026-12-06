@@ -449,7 +449,7 @@ description = "Foreign Function Interface for Python calling C code."
 optional = true
 python-versions = ">=3.9"
 groups = ["main"]
-markers = "(extra == \"openai\" or extra == \"claude\") and platform_python_implementation != \"PyPy\""
+markers = "(extra == \"openai\" or extra == \"claude\" or extra == \"encryption\") and platform_python_implementation != \"PyPy\""
 files = [
     {file = "cffi-2.0.0-cp310-cp310-macosx_10_13_x86_64.whl", hash = "sha256:0cf2d91ecc3fcc0625c2c530fe004f82c110405f101548512cce44322fa8ac44"},
     {file = "cffi-2.0.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:f73b96c41e3b2adedc34a7356e64c8eb96e03a3782b535e043a986276ce12a49"},
@@ -740,7 +740,7 @@ description = "cryptography is a package which provides cryptographic recipes an
 optional = true
 python-versions = "!=3.9.0,!=3.9.1,>=3.9"
 groups = ["main"]
-markers = "extra == \"openai\" or extra == \"claude\""
+markers = "extra == \"openai\" or extra == \"claude\" or extra == \"encryption\""
 files = [
     {file = "cryptography-49.0.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:966fe0e9c67490071f14c0d2b1cb2dfb3023c5ce39457343931415f08382f2db"},
     {file = "cryptography-49.0.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:36d1709f992593689b45bda411498d62c6e365f2ca00b84657d4dadd24de16db"},
@@ -2771,7 +2771,7 @@ description = "C parser in Python"
 optional = true
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "(extra == \"openai\" or extra == \"claude\") and implementation_name != \"PyPy\" and platform_python_implementation != \"PyPy\""
+markers = "(extra == \"openai\" or extra == \"claude\" or extra == \"encryption\") and implementation_name != \"PyPy\" and platform_python_implementation != \"PyPy\""
 files = [
     {file = "pycparser-3.0-py3-none-any.whl", hash = "sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992"},
     {file = "pycparser-3.0.tar.gz", hash = "sha256:600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29"},
@@ -4262,6 +4262,7 @@ type = ["pytest-mypy"]
 [extras]
 claude = ["claude-agent-sdk", "mcp"]
 docs = ["bs4", "fastapi", "griffe-pydantic", "markdownify", "mkdocs", "mkdocstrings", "pydoclint", "types-beautifulsoup4", "uvicorn"]
+encryption = ["cryptography"]
 lint = ["black", "click", "mypy", "psutil", "pyright", "ruff", "ty", "types-grpcio", "types-grpcio-status", "types-protobuf", "types-psutil", "types-requests"]
 openai = ["openai-agents"]
 otel = ["opentelemetry-api", "opentelemetry-distro", "opentelemetry-exporter-otlp", "opentelemetry-exporter-otlp-proto-http", "opentelemetry-instrumentation", "opentelemetry-sdk"]
@@ -4270,4 +4271,4 @@ test = ["boto3", "botocore", "psycopg", "pytest", "pytest-asyncio", "pytest-env"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4"
-content-hash = "1bae97e89f70c252f2813ff90d2872dff7b62f4994ab594c848a452f7c008fa0"
+content-hash = "e6a4a0b4f19b9361005833f59046996d408aef86d28867c06900c3226b990b11"
