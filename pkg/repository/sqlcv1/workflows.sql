@@ -132,7 +132,8 @@ INSERT INTO "WorkflowVersion" (
     "dagShape",
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
-    "idempotencyMethod"
+    "idempotencyMethod",
+    "isDynamicDag"
 ) VALUES (
     @id::uuid,
     coalesce(sqlc.narg('createdAt')::timestamp, CURRENT_TIMESTAMP),
@@ -152,7 +153,8 @@ INSERT INTO "WorkflowVersion" (
     coalesce(sqlc.narg('dagShape')::jsonb, NULL),
     sqlc.narg('idempotencyKeyExpression')::text,
     sqlc.narg('idempotencyKeyTtlMs')::bigint,
-    sqlc.narg('idempotencyMethod')::idempotency_method
+    sqlc.narg('idempotencyMethod')::idempotency_method,
+    @isDynamicDag::boolean
 ) RETURNING *;
 
 -- name: CreateJob :one
@@ -369,6 +371,84 @@ SELECT
 -- The conflict handling is only here because of that trigger.
 ON CONFLICT (tenant_id, step_id, slot_type) DO UPDATE
     SET units = EXCLUDED.units, updated_at = CURRENT_TIMESTAMP;
+
+-- name: ListLatestStepsByActionIds :many
+WITH latest_workflow_versions AS (
+    SELECT DISTINCT ON (wv."workflowId")
+        wv."id"
+    FROM "Workflow" w
+    JOIN "WorkflowVersion" wv ON wv."workflowId" = w."id"
+    WHERE
+        w."tenantId" = @tenantId::uuid
+        AND w."deletedAt" IS NULL
+        AND wv."deletedAt" IS NULL
+        AND NOT wv."isDynamicDag"
+    ORDER BY wv."workflowId", wv."order" DESC
+)
+
+SELECT
+    s."id",
+    s."actionId",
+    (
+        SELECT COUNT(*)
+        FROM "Job" version_job
+        JOIN "Step" version_step ON version_step."jobId" = version_job."id"
+        WHERE version_job."workflowVersionId" = lwv."id"
+    ) AS "versionStepCount"
+FROM latest_workflow_versions lwv
+JOIN "Job" j ON j."workflowVersionId" = lwv."id"
+JOIN "Step" s ON s."jobId" = j."id"
+WHERE s."actionId" = ANY(@actionIds::text[]);
+
+-- name: CopyStepConfig :exec
+WITH source_step AS (
+    SELECT *
+    FROM "Step"
+    WHERE "id" = @sourceStepId::uuid AND "tenantId" = @tenantId::uuid
+), copied_step AS (
+    INSERT INTO "Step" (
+        "id",
+        "readableId",
+        "tenantId",
+        "jobId",
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    )
+    SELECT
+        @stepId::uuid,
+        @readableId::text,
+        "tenantId",
+        @jobId::uuid,
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    FROM source_step
+    RETURNING "id"
+), copied_desired_worker_labels AS (
+    INSERT INTO "StepDesiredWorkerLabel" ("stepId", "key", "strValue", "intValue", "required", "comparator", "weight")
+    SELECT copied_step."id", l."key", l."strValue", l."intValue", l."required", l."comparator", l."weight"
+    FROM "StepDesiredWorkerLabel" l, copied_step
+    WHERE l."stepId" = @sourceStepId::uuid
+)
+INSERT INTO v1_step_batch_config (step_id, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, broadcast_output)
+SELECT copied_step."id", bc.batch_max_size, bc.batch_max_interval, bc.batch_group_key, bc.batch_group_max_runs, bc.broadcast_output
+FROM v1_step_batch_config bc, copied_step
+WHERE bc.step_id = @sourceStepId::uuid;
 
 -- name: AddStepParents :exec
 INSERT INTO "_StepOrder" ("A", "B")
