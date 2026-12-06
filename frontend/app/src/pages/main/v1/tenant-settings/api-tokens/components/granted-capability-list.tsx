@@ -14,7 +14,7 @@ export function GrantedCapabilityList({
   const disabled = groupsWhere(catalog, (name) => !granted.has(name));
 
   return (
-    <div className="grid max-h-96 gap-4 overflow-y-auto">
+    <div className="grid gap-4">
       <CapabilityGroups groups={enabled} granted />
       {disabled.length > 0 && (
         <>
