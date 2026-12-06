@@ -4,6 +4,8 @@ import datetime
 import json
 from typing import TYPE_CHECKING
 
+import grpc
+from google.protobuf.timestamp_pb2 import Timestamp
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
@@ -26,6 +28,7 @@ from hatchet_sdk.config import ClientConfig
 from hatchet_sdk.connection import new_conn
 from hatchet_sdk.contracts.events_pb2 import (
     BulkPushEventRequest,
+    BulkPutLogRequest,
     PushEventRequest,
     PutLogRequest,
     PutStreamEventRequest,
@@ -145,6 +148,8 @@ class EventClient(BaseRestClient):
         self._retrying_aio_bulk_push_event = tenacity_retry(
             self._bulk_push_event, self.client_config.tenacity
         )
+        ## latched once an engine that predates BulkPutLog answers UNIMPLEMENTED
+        self._bulk_put_log_unsupported = False
 
     def _wra(self, client: ApiClient) -> "WorkflowRunsApi":
         from hatchet_sdk.clients.rest.api.workflow_runs_api import WorkflowRunsApi
@@ -347,28 +352,63 @@ class EventClient(BaseRestClient):
 
         return [Event.from_proto(event) for event in response.events]
 
-    def _log(
+    def _log_request(
         self,
         message: str,
         task_run_external_id: str,
         level: LogLevel | None = None,
         task_retry_count: int | None = None,
-    ) -> None:
+        created_at: Timestamp | None = None,
+    ) -> PutLogRequest:
         if len(message) > 10_000:
             logger.warning("truncating log message to 10,000 characters")
             message = message[:10_000]
 
-        client = self._get_or_create_client()
-        put_log = tenacity_retry(client.PutLog, self.client_config.tenacity)
-        request = PutLogRequest(
+        return PutLogRequest(
             task_run_external_id=task_run_external_id,
-            created_at=proto_timestamp_now(),
+            created_at=created_at or proto_timestamp_now(),
             message=message,
             level=level.value if level else None,
             task_retry_count=task_retry_count,
         )
 
+    def _put_log(self, request: PutLogRequest) -> None:
+        client = self._get_or_create_client()
+        put_log = tenacity_retry(client.PutLog, self.client_config.tenacity)
+
         put_log(request, metadata=create_authorization_header(self._token))
+
+    def _log_batch(self, requests: list[PutLogRequest]) -> None:
+        """Sends log lines in one BulkPutLog request, or one PutLog request per line to an engine that predates BulkPutLog."""
+        if not self._bulk_put_log_unsupported:
+            client = self._get_or_create_client()
+            bulk_put_log = tenacity_retry(
+                client.BulkPutLog, self.client_config.tenacity
+            )
+
+            try:
+                response = bulk_put_log(
+                    BulkPutLogRequest(logs=requests),
+                    metadata=create_authorization_header(self._token),
+                )
+            except grpc.RpcError as e:
+                if e.code() != grpc.StatusCode.UNIMPLEMENTED:
+                    raise
+                ## nothing was stored, so the batch goes out again below
+                self._bulk_put_log_unsupported = True
+            else:
+                if response.rejected_count:
+                    logger.warning(
+                        f"Hatchet rejected {response.rejected_count} of {len(requests)} log lines: {response.rejected_reason}"
+                    )
+                return
+
+        ## sent one by one, so a failed line does not take the rest of the batch with it
+        for request in requests:
+            try:
+                self._put_log(request)
+            except Exception:
+                logger.exception("failed to send log to Hatchet")
 
     def _create_put_stream_event_request(
         self, data: str | bytes, task_run_external_id: str, index: int
