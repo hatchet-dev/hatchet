@@ -367,8 +367,9 @@ type durableTaskInvocation struct {
 
 	isRunningOnOperator bool
 
-	releasesMu sync.Mutex
-	releases   map[orderedReleaseKey]*orderedRelease
+	releasesMu  sync.Mutex
+	releases    map[orderedReleaseKey]*orderedRelease
+	lastSweepAt time.Time // guarded by releasesMu
 }
 
 type orderedReleaseKey struct {
@@ -1817,8 +1818,10 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 		d.evictIdleOperatorTasks(ctx, invocation, uniqueExternalIds, staleExternalIds, callbacks)
 	}
 
-	d.evictTimedOutOrderedReleases(ctx, invocation)
-	invocation.pruneIdleReleases(durableReleaseIdleTTL)
+	if invocation.releaseSweepDue() {
+		d.evictTimedOutOrderedReleases(ctx, invocation)
+		invocation.pruneIdleReleases(durableReleaseIdleTTL)
+	}
 
 	return nil
 }
@@ -1872,7 +1875,30 @@ func (d *DispatcherServiceImpl) evictIdleOperatorTasks(
 // durableOrderedReleaseGapTimeout bounds how long a held EntryCompleted may wait for a
 // missing lower satisfied_order before the invocation is evicted to restart cleanly.
 const durableOrderedReleaseGapTimeout = 60 * time.Second
-const durableReleaseIdleTTL = 24 * time.Hour
+
+// durableReleaseIdleTTL bounds how long a release with nothing held is kept after its last
+// delivery. Task completion is reported on the worker's action stream, which this session never
+// sees, so every finished invocation leaves a release behind until it ages out and a long TTL
+// grows the map with every task ever completed on the session. A pruned release is rebuilt from
+// the highest satisfied_order the worker reports for invocations with a pending callback.
+const durableReleaseIdleTTL = 5 * time.Minute
+
+// durableReleaseSweepInterval bounds how often the gap-timeout and idle sweeps walk the whole
+// release map. Workers send worker_status on every callback registration, not just on a timer,
+// so sweeping on each one would cost O(registration rate x live releases).
+const durableReleaseSweepInterval = 5 * time.Second
+
+func (s *durableTaskInvocation) releaseSweepDue() bool {
+	s.releasesMu.Lock()
+	defer s.releasesMu.Unlock()
+
+	if time.Since(s.lastSweepAt) < durableReleaseSweepInterval {
+		return false
+	}
+
+	s.lastSweepAt = time.Now()
+	return true
+}
 
 func (d *DispatcherServiceImpl) evictTimedOutOrderedReleases(ctx context.Context, invocation *durableTaskInvocation) {
 	for _, timedOut := range invocation.timedOutOrderedReleases(durableOrderedReleaseGapTimeout) {
