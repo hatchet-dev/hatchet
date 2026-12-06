@@ -901,6 +901,9 @@ export class InternalWorker {
 
     this.logger.info('Successfully finished pending tasks.');
 
+    // the tasks' log lines are sent in the background
+    await this.client.events.flushLogs();
+
     // The durable listener stays up while tasks drain: stopping it earlier rejects every pending
     // wait registration with "DurableListener stopped", which surfaces as a task failure instead
     // of the eviction those tasks get above.
