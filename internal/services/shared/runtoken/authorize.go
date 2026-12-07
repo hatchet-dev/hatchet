@@ -22,7 +22,7 @@ func CheckOwningRun(ctx context.Context, repo v1.Repository, principal pkgauthz.
 	}
 
 	alive, err := repo.APIToken().CacheRunAlive(principal.TokenID, func() (bool, error) {
-		return owningRunAlive(ctx, repo, *principal.TenantID, principal.Run.RunID)
+		return tokenUsable(ctx, repo, *principal.TenantID, principal.TokenID, principal.Run.RunID)
 	})
 
 	if err != nil {
@@ -36,7 +36,13 @@ func CheckOwningRun(ctx context.Context, repo v1.Repository, principal pkgauthz.
 	return ErrRunEnded
 }
 
-func owningRunAlive(ctx context.Context, repo v1.Repository, tenantId, runId uuid.UUID) (bool, error) {
+func tokenUsable(ctx context.Context, repo v1.Repository, tenantId, tokenId, runId uuid.UUID) (bool, error) {
+	token, err := repo.APIToken().GetAPITokenById(ctx, tokenId)
+
+	if err != nil || token.Revoked {
+		return false, err
+	}
+
 	ids := []uuid.UUID{runId}
 
 	tasks, err := repo.Tasks().FlattenExternalIds(ctx, tenantId, ids)
