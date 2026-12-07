@@ -17,10 +17,10 @@ The Hatchet CLI supports managing multiple Hatchet instances and tenants using n
 hatchet login
 
 # A self-hosted instance, with a profile name of your choice
-hatchet login --host https://hatchet.example.com --name production
+hatchet login production --host https://hatchet.example.com
 ```
 
-The token holds every capability and expires after 7 days. Run `hatchet login` again to renew it. Without `--name`, it renews the default profile: it logs in to the same server with the profile's tenant preselected, updates the profile, and revokes the previous token. Pass `--name` to renew a different profile.
+The token holds every capability and expires after 7 days. Run `hatchet login` again to renew it. Without a profile name, it renews the default profile: it logs in to the same server with the profile's tenant preselected, updates the profile, and revokes the previous token. Pass a profile name, as in `hatchet login production`, to renew a different profile.
 
 If the browser runs on another machine (for example over SSH), pass `--no-browser`. The CLI prints the approval link, and once you approve, the dashboard shows the token for you to paste into the terminal.
 
@@ -31,7 +31,7 @@ To revoke the token and remove the profile:
 hatchet logout
 
 # A specific profile
-hatchet logout --name production
+hatchet logout production
 ```
 
 `hatchet logout` only revokes tokens that `hatchet login` created. A profile added with `hatchet profile add` is removed, but its token stays valid until you revoke it from the API Tokens page of the tenant settings.

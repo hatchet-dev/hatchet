@@ -38,13 +38,14 @@ const (
 )
 
 var loginCmd = &cobra.Command{
-	Use:   "login",
+	Use:   "login [profile]",
+	Args:  cobra.MaximumNArgs(1),
 	Short: "Create or renew a profile by approving an API token in the browser",
 	Long: `Open the Hatchet dashboard in your browser, where you sign in, pick a tenant, and approve a new API token.
 The token is handed back to the CLI and saved as a profile for that tenant.
 
-Without --name, login renews the default profile: it logs in to the same server with its tenant preselected,
-and revokes the token it replaces. With no default profile, or with --host and no --name, it creates a profile
+Without a profile, login renews the default profile: it logs in to the same server with its tenant preselected,
+and revokes the token it replaces. With no default profile, or with --host and no profile, it creates a profile
 named after the tenant you pick.
 
 On a machine that cannot open a browser, use --no-browser: open the printed link anywhere, approve,
@@ -53,16 +54,16 @@ and paste the token the dashboard shows.`,
   hatchet login
 
   # Log in to a self-hosted Hatchet instance and name the profile
-  hatchet login --host https://hatchet.example.com --name production
+  hatchet login production --host https://hatchet.example.com
 
   # Renew a specific profile
-  hatchet login --name production
+  hatchet login production
 
   # Log in over SSH, pasting the token shown in the dashboard
   hatchet login --no-browser`,
 	Run: func(cmd *cobra.Command, args []string) {
 		host, _ := cmd.Flags().GetString("host")
-		name, _ := cmd.Flags().GetString("name")
+		name := profileArg(cmd, args)
 		tenant, _ := cmd.Flags().GetString("tenant")
 		tlsStrategy, _ := cmd.Flags().GetString("tls-strategy")
 		noBrowser, _ := cmd.Flags().GetBool("no-browser")
@@ -123,7 +124,7 @@ and paste the token the dashboard shows.`,
 		if existing, err := cli.Profiles.GetProfileMetadata(name); err == nil {
 			// replacing is how an expired login is renewed, but a profile for another tenant is left alone
 			if existing.TenantId != profile.TenantId {
-				cli.Logger.Fatalf("profile '%s' belongs to another tenant. Pass --name to save this login under a different name. The new token stays valid until you revoke it from the API Tokens page of the tenant settings", name)
+				cli.Logger.Fatalf("profile '%s' belongs to another tenant. Pass a profile name to save this login under a different name. The new token stays valid until you revoke it from the API Tokens page of the tenant settings", name)
 			}
 
 			// revoked before it is overwritten, so renewing a login does not leave the previous token valid
@@ -146,18 +147,19 @@ and paste the token the dashboard shows.`,
 }
 
 var logoutCmd = &cobra.Command{
-	Use:   "logout",
+	Use:   "logout [profile]",
+	Args:  cobra.MaximumNArgs(1),
 	Short: "Revoke a profile's token and remove the profile",
 	Long: `Revoke the API token 'hatchet login' created for a profile, then remove the profile.
-Without --name, logout uses the default profile, or the only profile, and asks only when that is ambiguous.
+Without a profile, logout uses the default profile, or the only profile, and asks only when that is ambiguous.
 A profile whose token was added with 'hatchet profile add' is removed, but its token stays valid.`,
 	Example: `  # Log out of the default profile
   hatchet logout
 
   # Log out of a specific profile
-  hatchet logout --name production`,
+  hatchet logout production`,
 	Run: func(cmd *cobra.Command, args []string) {
-		name, _ := cmd.Flags().GetString("name")
+		name := profileArg(cmd, args)
 
 		if name == "" {
 			name = selectProfileForm(true)
@@ -187,12 +189,27 @@ func init() {
 	rootCmd.AddCommand(logoutCmd)
 
 	loginCmd.Flags().String("host", defaultLoginHost, "URL of the Hatchet dashboard to log in to (defaults to the default profile's server, then Hatchet Cloud)")
-	loginCmd.Flags().StringP("name", "n", "", "Profile to create or renew (defaults to the default profile, then the tenant name)")
+	loginCmd.Flags().StringP("name", "n", "", "Same as the profile argument")
 	loginCmd.Flags().String("tenant", "", "Tenant id to preselect on the approval page")
 	loginCmd.Flags().String("tls-strategy", "", "TLS strategy for the profile: tls or none (detected when not set)")
 	loginCmd.Flags().Bool("no-browser", false, "Print the approval link and paste the token instead of receiving it in a local callback")
 
-	logoutCmd.Flags().StringP("name", "n", "", "Profile to log out of (defaults to the default profile)")
+	logoutCmd.Flags().StringP("name", "n", "", "Same as the profile argument")
+}
+
+// profileArg reads the profile from the first argument, or from --name, which the profile commands use.
+func profileArg(cmd *cobra.Command, args []string) string {
+	name, _ := cmd.Flags().GetString("name")
+
+	if len(args) == 0 {
+		return name
+	}
+
+	if name != "" && name != args[0] {
+		cli.Logger.Fatalf("got profile '%s' as an argument and '%s' from --name; pass only one", args[0], name)
+	}
+
+	return args[0]
 }
 
 func revokeOrWarn(cmd *cobra.Command, name string) {
