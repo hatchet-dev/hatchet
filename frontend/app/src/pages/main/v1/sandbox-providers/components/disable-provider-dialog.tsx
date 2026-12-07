@@ -1,6 +1,6 @@
 import { useSandboxProviderMutations } from '../hooks/use-sandbox-providers';
 import { ConfirmDialog } from '@/components/v1/molecules/confirm-dialog';
-import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import type { AxiosError } from 'axios';
 
@@ -21,7 +21,7 @@ export const DisableProviderDialog = ({
   open,
   onOpenChange,
 }: {
-  provider: SandboxProvider;
+  provider: V1SandboxProvider;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) => {

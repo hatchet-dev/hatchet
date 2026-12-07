@@ -4,7 +4,7 @@ import {
   showsMagicLinkLogin,
   takeFragmentToken,
 } from './magic-link';
-import * as assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 describe('magic link login visibility', () => {

@@ -1,7 +1,7 @@
 import { useUserUniverse } from './user-universe';
 import useControlPlane from '@/hooks/use-control-plane';
 import type { Tenant, User } from '@/lib/api';
-import type { OrganizationForUserList } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationForUserList } from '@/lib/api/generated/control-plane/data-contracts';
 import type { TenantMember } from '@/lib/api/generated/data-contracts';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import { lastTenantAtom } from '@/lib/atoms';

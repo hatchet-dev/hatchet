@@ -173,7 +173,7 @@ export function applyTabChange(
 // second threshold, so a killed worker can read ACTIVE for up to that
 // long plus one poll interval.
 export function hasQualifiedWorker(
-  workers: Array<Pick<Worker, 'status' | 'metadata'>>,
+  workers: Pick<Worker, 'status' | 'metadata'>[],
   selectionConfirmedAt: string | null,
 ): boolean {
   if (!selectionConfirmedAt) {

@@ -86,7 +86,7 @@ export interface HandlerOptions {
    */
   maxFrameBytes?: number;
   /**
-   * How many completions the invocation keeps for durable entries whose waiter has not been
+   * How many satisfied entries the invocation keeps for durable entries whose waiter has not been
    * installed yet; more than that fails the invocation. Defaults to 4096.
    */
   maxPendingCompletions?: number;

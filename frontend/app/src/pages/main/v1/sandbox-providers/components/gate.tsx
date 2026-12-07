@@ -23,7 +23,7 @@ export const SandboxGate = ({ children }: { children: ReactNode }) => {
         <h3 className="text-lg font-semibold">Sandboxes are not enabled</h3>
         <p className="text-sm text-muted-foreground">
           {isSelfHosted
-            ? 'Sandboxes are a Hatchet Cloud feature.'
+            ? 'Sandboxes are not enabled yet. Set tenant_entitlement.sandbox_operator for the tenant (new tenants get it with SERVER_DEFAULT_TENANT_ENTITLEMENT_SANDBOX_OPERATOR=true) and enable the operator on the engine with SERVER_SANDBOX_OPERATOR_ENABLED=true.'
             : 'Sandboxes are not enabled for this tenant. Contact support to turn them on.'}
         </p>
         {!isSelfHosted && (

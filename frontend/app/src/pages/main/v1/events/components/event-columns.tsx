@@ -1,6 +1,9 @@
 import { AdditionalMetadata } from './additional-metadata';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
-import RelativeDate from '@/components/v1/molecules/relative-date';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
 import type { V1Event } from '@/lib/api';
@@ -91,10 +94,11 @@ export const columns = ({
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title={EventColumn.seenAt} />
       ),
+      meta: timestampColumnMeta,
       cell: ({ row }) => {
         return (
           <div>
-            <RelativeDate date={row.original.metadata.createdAt} />
+            <DataTableTimestamp date={row.original.metadata.createdAt} />
           </div>
         );
       },

@@ -130,6 +130,8 @@ V1ConcurrencyStrategyUsage:
   $ref: "./v1/concurrency.yaml#/V1ConcurrencyStrategyUsage"
 V1ConcurrencyStrategy:
   $ref: "./v1/concurrency.yaml#/V1ConcurrencyStrategy"
+V1ConcurrencyTotals:
+  $ref: "./v1/concurrency.yaml#/V1ConcurrencyTotals"
 V1ConcurrencyStrategyList:
   $ref: "./v1/concurrency.yaml#/V1ConcurrencyStrategyList"
 V1ConcurrencyKey:
@@ -172,6 +174,24 @@ V1ServerlessEndpointEvent:
   $ref: "./v1/serverless_endpoint.yaml#/V1ServerlessEndpointEvent"
 V1ServerlessEndpointEventList:
   $ref: "./v1/serverless_endpoint.yaml#/V1ServerlessEndpointEventList"
+V1SandboxProviderKind:
+  $ref: "./v1/sandbox_provider.yaml#/V1SandboxProviderKind"
+V1SandboxProviderStatus:
+  $ref: "./v1/sandbox_provider.yaml#/V1SandboxProviderStatus"
+V1SandboxProvider:
+  $ref: "./v1/sandbox_provider.yaml#/V1SandboxProvider"
+V1SandboxProviderList:
+  $ref: "./v1/sandbox_provider.yaml#/V1SandboxProviderList"
+V1CreateSandboxProviderRequest:
+  $ref: "./v1/sandbox_provider.yaml#/V1CreateSandboxProviderRequest"
+V1UpdateSandboxProviderRequest:
+  $ref: "./v1/sandbox_provider.yaml#/V1UpdateSandboxProviderRequest"
+V1SandboxProviderEventKind:
+  $ref: "./v1/sandbox_provider.yaml#/V1SandboxProviderEventKind"
+V1SandboxProviderEvent:
+  $ref: "./v1/sandbox_provider.yaml#/V1SandboxProviderEvent"
+V1SandboxProviderEventList:
+  $ref: "./v1/sandbox_provider.yaml#/V1SandboxProviderEventList"
 RateLimit:
   $ref: "./rate_limits.yaml#/RateLimit"
 RateLimitList:
@@ -318,6 +338,14 @@ CreateAPITokenResponse:
   $ref: "./api_tokens.yaml#/CreateAPITokenResponse"
 ListAPITokensResponse:
   $ref: "./api_tokens.yaml#/ListAPITokensResponse"
+TokenCapability:
+  $ref: "./api_tokens.yaml#/TokenCapability"
+TokenCapabilityList:
+  $ref: "./api_tokens.yaml#/TokenCapabilityList"
+TenantRole:
+  $ref: "./api_tokens.yaml#/TenantRole"
+TenantRoleList:
+  $ref: "./api_tokens.yaml#/TenantRoleList"
 RerunStepRunRequest:
   $ref: "./workflow_run.yaml#/RerunStepRunRequest"
 TriggerWorkflowRunRequest:

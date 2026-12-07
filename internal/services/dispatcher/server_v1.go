@@ -379,7 +379,7 @@ type orderedReleaseKey struct {
 type orderedRelease struct {
 	mu                           sync.Mutex
 	maxSatisfiedOrderSentAlready int64
-	bufferedCompletions          map[int64]*contracts.DurableTaskResponse
+	bufferedSatisfiedEntries     map[int64]*contracts.DurableTaskResponse
 	oldestBufferedAt             time.Time
 	lastActivityAt               time.Time
 }
@@ -388,16 +388,16 @@ func (rel *orderedRelease) takeReleasable() []*contracts.DurableTaskResponse {
 	var toSend []*contracts.DurableTaskResponse
 
 	for {
-		next, ok := rel.bufferedCompletions[rel.maxSatisfiedOrderSentAlready+1]
+		next, ok := rel.bufferedSatisfiedEntries[rel.maxSatisfiedOrderSentAlready+1]
 		if !ok {
 			break
 		}
-		delete(rel.bufferedCompletions, rel.maxSatisfiedOrderSentAlready+1)
+		delete(rel.bufferedSatisfiedEntries, rel.maxSatisfiedOrderSentAlready+1)
 		toSend = append(toSend, next)
 		rel.maxSatisfiedOrderSentAlready++
 	}
 
-	if len(rel.bufferedCompletions) == 0 {
+	if len(rel.bufferedSatisfiedEntries) == 0 {
 		rel.oldestBufferedAt = time.Time{}
 	}
 
@@ -440,7 +440,7 @@ func (d *DispatcherServiceImpl) processDurableTaskMessage(
 		registerTask(msg.WaitFor.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_WorkerStatus:
 		// a worker that reconnects mid-wait only sends status heartbeats, so this is
-		// the only chance to route pushed completions back to its new session
+		// the only chance to route pushed satisfied entries back to its new session
 		for _, entry := range msg.WorkerStatus.WaitingEntries {
 			registerTask(entry.DurableTaskExternalId)
 		}
@@ -482,8 +482,8 @@ func (s *durableTaskInvocation) getRelease(key orderedReleaseKey) (rel *orderedR
 	}
 
 	rel = &orderedRelease{
-		bufferedCompletions: make(map[int64]*contracts.DurableTaskResponse),
-		lastActivityAt:      time.Now(),
+		bufferedSatisfiedEntries: make(map[int64]*contracts.DurableTaskResponse),
+		lastActivityAt:           time.Now(),
 	}
 	s.releases[key] = rel
 	return rel, false
@@ -504,7 +504,7 @@ func (s *durableTaskInvocation) pruneIdleReleases(idle time.Duration) {
 
 	for key, rel := range s.releases {
 		rel.mu.Lock()
-		idleEnough := len(rel.bufferedCompletions) == 0 && now.Sub(rel.lastActivityAt) > idle
+		idleEnough := len(rel.bufferedSatisfiedEntries) == 0 && now.Sub(rel.lastActivityAt) > idle
 		rel.mu.Unlock()
 
 		if idleEnough {
@@ -526,7 +526,7 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 
 	if wasReplacedByNewerInvocation {
 		// the lower satisfied_orders of a replaced invocation will never arrive, so holding
-		// this completion would only end in a false timeout eviction
+		// this satisfied entry would only end in a false timeout eviction
 		return s.send(resp)
 	}
 
@@ -546,7 +546,7 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 		rel.maxSatisfiedOrderSentAlready++
 		toSend = append([]*contracts.DurableTaskResponse{resp}, rel.takeReleasable()...)
 	default:
-		if buffered, exists := rel.bufferedCompletions[order]; exists {
+		if buffered, exists := rel.bufferedSatisfiedEntries[order]; exists {
 			if buffered == nil || resp == nil {
 				return nil
 			}
@@ -562,7 +562,7 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 			return nil
 		}
 
-		rel.bufferedCompletions[order] = resp
+		rel.bufferedSatisfiedEntries[order] = resp
 		if rel.oldestBufferedAt.IsZero() {
 			rel.oldestBufferedAt = time.Now()
 		}
@@ -580,11 +580,11 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 	return nil
 }
 
-// Completions for a durable task are delivered to the worker in the order they were satisfied
+// Satisfied entries for a durable task are delivered to the worker in the order they were satisfied
 // (1, 2, 3, ...), and this engine-side counter tracks the last one sent on this stream. The
 // counter is in memory, so when the worker reconnects (network drop, engine restart) the new
-// stream starts the counter at 0 even though the worker may already have received completions 1
-// through N on the old stream. The next completion, N+1, would then be held waiting for 1..N,
+// stream starts the counter at 0 even though the worker may already have received satisfied entries 1
+// through N on the old stream. The next entry, N+1, would then be held waiting for 1..N,
 // which are never sent again, until the gap timeout evicts the task.
 //
 // The worker reports the highest satisfied order it has received in its status requests, so the
@@ -606,9 +606,9 @@ func (s *durableTaskInvocation) resumeOrderedRelease(key orderedReleaseKey, high
 	}
 
 	rel.maxSatisfiedOrderSentAlready = highestReceivedSatisfiedOrder
-	for order := range rel.bufferedCompletions {
+	for order := range rel.bufferedSatisfiedEntries {
 		if order <= highestReceivedSatisfiedOrder {
-			delete(rel.bufferedCompletions, order)
+			delete(rel.bufferedSatisfiedEntries, order)
 		}
 	}
 
@@ -639,13 +639,13 @@ func (s *durableTaskInvocation) timedOutOrderedReleases(timeout time.Duration) [
 
 	for key, rel := range s.releases {
 		rel.mu.Lock()
-		hasTimedOut := len(rel.bufferedCompletions) > 0 && !rel.oldestBufferedAt.IsZero() && now.Sub(rel.oldestBufferedAt) > timeout
+		hasTimedOut := len(rel.bufferedSatisfiedEntries) > 0 && !rel.oldestBufferedAt.IsZero() && now.Sub(rel.oldestBufferedAt) > timeout
 
 		if hasTimedOut {
 			timedOut = append(timedOut, timedOutOrderedRelease{
 				key:                   key,
 				missingSatisfiedOrder: rel.maxSatisfiedOrderSentAlready + 1,
-				heldSatisfiedOrders:   slices.Sorted(maps.Keys(rel.bufferedCompletions)),
+				heldSatisfiedOrders:   slices.Sorted(maps.Keys(rel.bufferedSatisfiedEntries)),
 			})
 		}
 
@@ -797,7 +797,7 @@ func (d *DispatcherServiceImpl) durableTask(
 				registerTask(msg.WaitFor.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_WorkerStatus:
 				// a worker that reconnects mid-wait only sends status heartbeats, so this is
-				// the only chance to route pushed completions back to its new session
+				// the only chance to route pushed satisfied entries back to its new session
 				for _, entry := range msg.WorkerStatus.WaitingEntries {
 					registerTask(entry.DurableTaskExternalId)
 				}
@@ -1126,7 +1126,7 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(invocation *durableTaskI
 		for _, entry := range result.TriggerRunsResult.Entries {
 			if entry.IsSatisfied {
 				taskExtId, _ := uuid.Parse(taskExternalId)
-				if err := deliverDurableEventLogEntryCompletionToSession(
+				if err := deliverSatisfiedDurableEventLogEntryToSession(
 					invocation,
 					taskExtId,
 					result.TriggerRunsResult.InvocationCount,
@@ -1137,7 +1137,7 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(invocation *durableTaskI
 					entry.ChildTaskIsFailure,
 					entry.ChildTaskErrorMessage,
 				); err != nil {
-					d.logDurableTaskRequestError(fmt.Errorf("failed to deliver callback completion for node %d: %w", entry.NodeId, err))
+					d.logDurableTaskRequestError(fmt.Errorf("failed to deliver satisfied entry for node %d: %w", entry.NodeId, err))
 					return
 				}
 			}
@@ -1145,7 +1145,7 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(invocation *durableTaskI
 	case enums.V1DurableEventLogKindMEMO:
 		if result.MemoResult.IsSatisfied {
 			taskExtId, _ := uuid.Parse(taskExternalId)
-			if err := deliverDurableEventLogEntryCompletionToSession(
+			if err := deliverSatisfiedDurableEventLogEntryToSession(
 				invocation,
 				taskExtId,
 				result.MemoResult.InvocationCount,
@@ -1156,13 +1156,13 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(invocation *durableTaskI
 				false,
 				nil,
 			); err != nil {
-				d.logDurableTaskRequestError(fmt.Errorf("failed to deliver callback completion for node %d: %w", result.MemoResult.NodeId, err))
+				d.logDurableTaskRequestError(fmt.Errorf("failed to deliver satisfied entry for node %d: %w", result.MemoResult.NodeId, err))
 			}
 		}
 	case enums.V1DurableEventLogKindWAITFOR:
 		if result.WaitForResult.IsSatisfied {
 			taskExtId, _ := uuid.Parse(taskExternalId)
-			if err := deliverDurableEventLogEntryCompletionToSession(
+			if err := deliverSatisfiedDurableEventLogEntryToSession(
 				invocation,
 				taskExtId,
 				result.WaitForResult.InvocationCount,
@@ -1173,7 +1173,7 @@ func (d *DispatcherServiceImpl) deliverSatisfiedEntries(invocation *durableTaskI
 				false,
 				nil,
 			); err != nil {
-				d.logDurableTaskRequestError(fmt.Errorf("failed to deliver callback completion for node %d: %w", result.WaitForResult.NodeId, err))
+				d.logDurableTaskRequestError(fmt.Errorf("failed to deliver satisfied entry for node %d: %w", result.WaitForResult.NodeId, err))
 			}
 		}
 	default:
@@ -1609,6 +1609,12 @@ func (d *DispatcherServiceImpl) evictDurableTask(
 	d.analytics.Count(ctx, analytics.DurableTask, analytics.Evict)
 
 	task, err := d.repo.Tasks().GetTaskByExternalId(ctx, tenantId, taskExternalId, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// This only happens if we dropped the task by retention, so there's nothing we can do here and should stop trying to evict.
+		// Reporting it as evicted makes callers send the worker or operator a server eviction notice, so it stops holding the run.
+		d.l.Warn().Str("task_external_id", taskExternalId.String()).Msg("skipping eviction of durable task with no task row")
+		return &v1.EvictTaskResult{WasEvicted: true}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("task not found: %w", err)
 	}
@@ -1773,7 +1779,7 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 
 					// the stream loop registered this task for the session when the status
 					// arrived, before the invocation count was known; a stale session must not
-					// keep routing completions
+					// keep routing satisfied entries
 					d.durableInvocations.CompareAndDelete(durableInvocationsKey{
 						tenantId: invocation.tenantId,
 						taskId:   extId,
@@ -1872,7 +1878,7 @@ func (d *DispatcherServiceImpl) evictTimedOutOrderedReleases(ctx context.Context
 	for _, timedOut := range invocation.timedOutOrderedReleases(durableOrderedReleaseGapTimeout) {
 		key := timedOut.key
 		reason := fmt.Sprintf(
-			"completions with satisfied_order %v were held for over %s waiting for satisfied_order %d, which had not arrived when the hold timed out",
+			"satisfied entries with satisfied_order %v were held for over %s waiting for satisfied_order %d, which had not arrived when the hold timed out",
 			timedOut.heldSatisfiedOrders, durableOrderedReleaseGapTimeout, timedOut.missingSatisfiedOrder,
 		)
 
@@ -1929,13 +1935,13 @@ func (d *DispatcherServiceImpl) deliverEntryCompleted(invocation *durableTaskInv
 	})
 }
 
-// ErrNoActiveDurableInvocation is returned by DeliverDurableEventLogEntryCompletion when this
+// ErrNoActiveDurableInvocation is returned by DeliverSatisfiedDurableEventLogEntry when this
 // dispatcher has no in-memory durable session for the task -- typically because an engine restart
 // wiped it and the worker has not reconnected yet, catching this error so that messages get sent do the DLQ
 // lets DispatchCallbacks re-route it once the worker reconnects to a live dispatcher.
 var ErrNoActiveDurableInvocation = errors.New("no active durable invocation found")
 
-func (d *DispatcherServiceImpl) DeliverDurableEventLogEntryCompletion(tenantId uuid.UUID, taskExternalId uuid.UUID, invocationCount int32, branchId, nodeId int64, payload []byte, satisfiedOrder *int64, isFailure bool, errorMessage *string) error {
+func (d *DispatcherServiceImpl) DeliverSatisfiedDurableEventLogEntry(tenantId uuid.UUID, taskExternalId uuid.UUID, invocationCount int32, branchId, nodeId int64, payload []byte, satisfiedOrder *int64, isFailure bool, errorMessage *string) error {
 	inv, ok := d.durableInvocations.Load(durableInvocationsKey{
 		tenantId: tenantId,
 		taskId:   taskExternalId,
@@ -1945,10 +1951,10 @@ func (d *DispatcherServiceImpl) DeliverDurableEventLogEntryCompletion(tenantId u
 		return fmt.Errorf("%w for task %s", ErrNoActiveDurableInvocation, taskExternalId)
 	}
 
-	return deliverDurableEventLogEntryCompletionToSession(inv, taskExternalId, invocationCount, branchId, nodeId, payload, satisfiedOrder, isFailure, errorMessage)
+	return deliverSatisfiedDurableEventLogEntryToSession(inv, taskExternalId, invocationCount, branchId, nodeId, payload, satisfiedOrder, isFailure, errorMessage)
 }
 
-func deliverDurableEventLogEntryCompletionToSession(inv *durableTaskInvocation, taskExternalId uuid.UUID, invocationCount int32, branchId, nodeId int64, payload []byte, satisfiedOrder *int64, isFailure bool, errorMessage *string) error {
+func deliverSatisfiedDurableEventLogEntryToSession(inv *durableTaskInvocation, taskExternalId uuid.UUID, invocationCount int32, branchId, nodeId int64, payload []byte, satisfiedOrder *int64, isFailure bool, errorMessage *string) error {
 	ref := &contracts.DurableEventLogEntryRef{
 		DurableTaskExternalId: taskExternalId.String(),
 		InvocationCount:       invocationCount,
@@ -2183,7 +2189,7 @@ func (d *DispatcherServiceImpl) TriggerDAGSteps(ctx context.Context, tenantId uu
 }
 
 func (d *DispatcherServiceImpl) deliverSatisfiedDAGStep(tenantId, orchestratorExternalId uuid.UUID, invocationCount int32, entry *v1.IngestTriggerRunsEntry) {
-	err := d.DeliverDurableEventLogEntryCompletion(
+	err := d.DeliverSatisfiedDurableEventLogEntry(
 		tenantId,
 		orchestratorExternalId,
 		invocationCount,
@@ -2200,9 +2206,9 @@ func (d *DispatcherServiceImpl) deliverSatisfiedDAGStep(tenantId, orchestratorEx
 	switch {
 	case err == nil:
 	case operatorSessionAlreadyEnded:
-		d.l.Debug().Err(err).Msgf("dag operator session ended before satisfied dag step completion was delivered for task %s node %d", orchestratorExternalId, entry.NodeId)
+		d.l.Debug().Err(err).Msgf("dag operator session ended before the satisfied dag step entry was delivered for task %s node %d", orchestratorExternalId, entry.NodeId)
 	default:
-		d.l.Error().Err(err).Msgf("failed to deliver satisfied dag step completion for task %s node %d", orchestratorExternalId, entry.NodeId)
+		d.l.Error().Err(err).Msgf("failed to deliver the satisfied dag step entry for task %s node %d", orchestratorExternalId, entry.NodeId)
 	}
 }
 

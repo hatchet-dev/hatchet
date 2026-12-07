@@ -17,6 +17,10 @@ interface TimePickerInputProps extends React.InputHTMLAttributes<HTMLInputElemen
   onLeftFocus?: () => void;
 }
 
+const valueToTwoDigits = (value: number) => {
+  return value < 10 ? `0${value}` : value;
+};
+
 const TimePickerInput = React.forwardRef<
   HTMLInputElement,
   TimePickerInputProps
@@ -109,10 +113,6 @@ const TimePickerInput = React.forwardRef<
       }
     };
 
-    const valueToTwoDigits = (value: number) => {
-      return value < 10 ? `0${value}` : value;
-    };
-
     return (
       <Input
         ref={ref}
@@ -122,7 +122,7 @@ const TimePickerInput = React.forwardRef<
           'w-[48px] text-center font-mono text-xs tabular-nums caret-transparent focus:bg-accent focus:text-accent-foreground [&::-webkit-inner-spin-button]:appearance-none',
           className,
         )}
-        value={value || valueToTwoDigits(parseInt(calculatedValue))}
+        value={value || valueToTwoDigits(Number.parseInt(calculatedValue))}
         onChange={(e) => {
           e.preventDefault();
           onChange?.(e);
