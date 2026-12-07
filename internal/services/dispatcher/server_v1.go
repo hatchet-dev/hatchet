@@ -1130,6 +1130,8 @@ func (d *DispatcherServiceImpl) sendNonDeterminismError(invocation *durableTaskI
 }
 
 func (d *DispatcherServiceImpl) sendStaleInvocationEviction(invocation *durableTaskInvocation, sie *v1.StaleInvocationError) error {
+	d.durableInvocations.CompareAndDelete(durableInvocationsKey{tenantId: invocation.tenantId, taskId: sie.TaskExternalId}, invocation)
+
 	return invocation.send(&contracts.DurableTaskResponse{
 		Message: &contracts.DurableTaskResponse_ServerEvict{
 			ServerEvict: &contracts.DurableTaskServerEvictNotice{
