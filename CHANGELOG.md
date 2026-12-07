@@ -20,7 +20,7 @@ Hatchet v0.123.0 brings sandboxes to self-hosted instances, API token capabiliti
 - Engine: a run whose filter or idempotency key expression fails at trigger time is created as FAILED with the evaluation error as its reason, instead of being dropped with only an engine log ([#5676](https://github.com/hatchet-dev/hatchet/pull/5676)).
 - Engine: with `SERVER_OBSERVABILITY_ENABLED` off, the engine no longer writes run spans. Set the flag to the same value on the API and the engine ([#5721](https://github.com/hatchet-dev/hatchet/pull/5721)).
 - Engine: connection cap rejections say "too many requests in flight" and name the tenant only when the tenant's own cap was hit. Status codes and retry hints are unchanged ([#5643](https://github.com/hatchet-dev/hatchet/pull/5643)).
-- Engine: RabbitMQ messages over 10 MB that still publish are logged as warnings instead of errors ([#5678](https://github.com/hatchet-dev/hatchet/pull/5678)).
+- Engine: RabbitMQ messages over 10 MB are logged as warnings instead of errors. The 16 MB message size limit is unchanged, and a message over it is still rejected with an error ([#5678](https://github.com/hatchet-dev/hatchet/pull/5678)).
 
 ### Fixed
 
