@@ -1,3 +1,45 @@
+## [0.123.0] - 2026-12-07
+
+Hatchet v0.123.0 brings sandboxes to self-hosted instances, API token capabilities, and per-task reassignment limits.
+
+### Highlights
+
+- **Sandboxes**: the sandbox operator now runs inside the open source engine, so a self-hosted instance can run untrusted code on a connected sandbox provider with every command recorded as a Hatchet task. Set `SERVER_SANDBOX_OPERATOR_ENABLED=true` and `SERVER_OPERATOR_INFRA_BLOCKED_CIDRS` on the engine. Sandboxes are a Labs feature. See [Sandboxes](https://docs.hatchet.run/v1/sandboxes?utm_source=changelog&utm_campaign=v0.123.0) ([#5702](https://github.com/hatchet-dev/hatchet/pull/5702)).
+- **Sandbox providers and egress**: Modal and Vercel join the supported sandbox providers, and `egress` on `create` sets a sandbox's outbound network policy. See [Sandbox Providers](https://docs.hatchet.run/v1/sandboxes/providers?utm_source=changelog&utm_campaign=v0.123.0) ([#5531](https://github.com/hatchet-dev/hatchet/pull/5531), [#5653](https://github.com/hatchet-dev/hatchet/pull/5653)).
+- **API token capabilities**: a token holds a set of capabilities such as `worker`, `read-only`, or `runs:read`, and every REST operation and gRPC call it makes must be granted by one of them. Existing tokens keep the access they were created with. REST and gRPC authorization now share one module. See [API Tokens](https://docs.hatchet.run/v1/api-tokens?utm_source=changelog&utm_campaign=v0.123.0) ([#5599](https://github.com/hatchet-dev/hatchet/pull/5599)).
+- **Reassignment limits**: `max_reassignments_allowed` on a task caps how many times it is reassigned to a new worker after its worker stops heartbeating or never acknowledges it. Once reached, the task fails, and `0` turns reassignment off for that task ([#5429](https://github.com/hatchet-dev/hatchet/pull/5429)).
+- Go SDK: a task can tell cancellation from durable eviction through the context cause, `hatchet.ErrTaskCancelled` or `hatchet.ErrTaskEvicted`, and `hatchet.WithTriggerContext` keeps a durable child trigger waiting for its run ID after the parent is cancelled. See [Cancellation](https://docs.hatchet.run/v1/cancellation?utm_source=changelog&utm_campaign=v0.123.0) ([#5604](https://github.com/hatchet-dev/hatchet/pull/5604), [#5607](https://github.com/hatchet-dev/hatchet/pull/5607)).
+- Engine: a durable task nondeterminism error caused by a changed child input shows the first byte where the inputs differ ([#5622](https://github.com/hatchet-dev/hatchet/pull/5622)).
+- Engine: fewer database round trips on the trigger and assignment paths, from pipelined queries, reusable plans for array inputs, and dropped lookups and indexes ([#5615](https://github.com/hatchet-dev/hatchet/pull/5615), [#5611](https://github.com/hatchet-dev/hatchet/pull/5611), [#5612](https://github.com/hatchet-dev/hatchet/pull/5612), [#5614](https://github.com/hatchet-dev/hatchet/pull/5614), [#5647](https://github.com/hatchet-dev/hatchet/pull/5647), [#5706](https://github.com/hatchet-dev/hatchet/pull/5706)).
+- Dashboard: data tables have a Relative / Absolute timestamp toggle in the Columns menu ([#5725](https://github.com/hatchet-dev/hatchet/pull/5725)).
+
+### Changed
+
+- API: `TenantUpdate` needs ADMIN or OWNER instead of MEMBER. That covers the tenant name, analytics opt-out, and alerting settings, and the dashboard shows them read-only to members ([#5691](https://github.com/hatchet-dev/hatchet/pull/5691)).
+- API: saving an event filter whose expression does not compile returns 400, and registering a workflow with an invalid default filter fails with `InvalidArgument`. Such filters were accepted and then silently dropped every matching event ([#5675](https://github.com/hatchet-dev/hatchet/pull/5675)).
+- Engine: a run whose filter or idempotency key expression fails at trigger time is created as FAILED with the evaluation error as its reason, instead of being dropped with only an engine log ([#5676](https://github.com/hatchet-dev/hatchet/pull/5676)).
+- Engine: with `SERVER_OBSERVABILITY_ENABLED` off, the engine no longer writes run spans. Set the flag to the same value on the API and the engine ([#5721](https://github.com/hatchet-dev/hatchet/pull/5721)).
+- Engine: connection cap rejections say "too many requests in flight" and name the tenant only when the tenant's own cap was hit. Status codes and retry hints are unchanged ([#5643](https://github.com/hatchet-dev/hatchet/pull/5643)).
+- Engine: RabbitMQ messages over 10 MB that still publish are logged as warnings instead of errors ([#5678](https://github.com/hatchet-dev/hatchet/pull/5678)).
+
+### Fixed
+
+- Engine: after an outage in which the engine could not record heartbeats, such as a Postgres failover, reassignment pauses until heartbeats have been recorded for one minute. Healthy workers previously had in-flight tasks reassigned and run twice. `hatchet_reassignments_paused_total` counts the skipped polls ([#5632](https://github.com/hatchet-dev/hatchet/pull/5632), [#5637](https://github.com/hatchet-dev/hatchet/pull/5637)).
+- Engine: a durable child whose parent was cancelled before the trigger was processed is no longer created as an orphan ([#5605](https://github.com/hatchet-dev/hatchet/pull/5605)).
+- Engine: with Postgres as the message queue, new DAGs no longer take up to 45s to start ([#5616](https://github.com/hatchet-dev/hatchet/pull/5616)).
+- Engine: `sleep for` works in a single-task workflow ([#5652](https://github.com/hatchet-dev/hatchet/pull/5652)).
+- Engine: evicting a task that retention already dropped no longer fails in a loop ([#5728](https://github.com/hatchet-dev/hatchet/pull/5728)).
+- Scheduler: queue items that left the queue without being assigned, such as cancelled tasks, are dropped from the in-memory retry list. They used to pile up until new items waited up to a second to be seen ([#5715](https://github.com/hatchet-dev/hatchet/pull/5715)).
+- Scheduler: slot pools are rebuilt when any slot type is half used, so a worker with a small pool next to a large one no longer sits at zero free slots ([#5705](https://github.com/hatchet-dev/hatchet/pull/5705)).
+- Scheduler: a worker that is saturated before its first utilization snapshot is included in the tenant slot gauges ([#5719](https://github.com/hatchet-dev/hatchet/pull/5719)).
+- Engine: the task events aggregate buckets each event by the minute it happened instead of the task's creation minute. Existing rows are not backfilled ([#5630](https://github.com/hatchet-dev/hatchet/pull/5630), [#5636](https://github.com/hatchet-dev/hatchet/pull/5636)).
+- Engine: the DAG operator no longer appears as a worker in Prometheus metrics ([#5645](https://github.com/hatchet-dev/hatchet/pull/5645)).
+- Engine: a pgoutbox consumer session's expiry no longer moves backwards ([#5655](https://github.com/hatchet-dev/hatchet/pull/5655)).
+- Dashboard: the Concurrency page shows "Slots in use" per strategy and server-computed totals that count each run once ([#5597](https://github.com/hatchet-dev/hatchet/pull/5597)).
+- Dashboard: a DAG stays queued until its first task starts, and its runtime spans the first task's start to the last task's end ([#5624](https://github.com/hatchet-dev/hatchet/pull/5624)).
+- Dashboard: empty states name the selected time window, the webhook URL shows the port, the API URL in tenant settings is no longer truncated, and a new API token wraps inside its dialog ([#5609](https://github.com/hatchet-dev/hatchet/pull/5609), [#5468](https://github.com/hatchet-dev/hatchet/pull/5468), [#5628](https://github.com/hatchet-dev/hatchet/pull/5628), [#5684](https://github.com/hatchet-dev/hatchet/pull/5684)).
+- Dashboard: stacked bar charts draw nothing for a zero count, and the worker detail and run children tables fill their panels ([#5633](https://github.com/hatchet-dev/hatchet/pull/5633), [#5642](https://github.com/hatchet-dev/hatchet/pull/5642)).
+
 ## [0.120.24] - 2026-11-23
 
 Hatchet v0.120.24 brings new streaming primitives, read-only API tokens, and signed container images. It also includes per-tenant database connection caps, bounded pool waits, and a large batch of engine, auth, and dashboard fixes.
