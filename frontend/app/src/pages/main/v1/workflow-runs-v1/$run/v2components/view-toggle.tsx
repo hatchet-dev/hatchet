@@ -14,9 +14,10 @@ const ToggleIcon = ({ view }: { view: ViewOptions | undefined }) => {
       return <FaSitemap />;
     case undefined:
       return null;
-    default:
+    default: {
       const exhaustiveCheck: never = view;
       throw new Error(`Unhandled case: ${exhaustiveCheck}`);
+    }
   }
 };
 

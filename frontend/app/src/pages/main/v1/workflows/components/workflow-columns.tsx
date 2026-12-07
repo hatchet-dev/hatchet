@@ -1,5 +1,8 @@
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
-import RelativeDate from '@/components/v1/molecules/relative-date';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import { WorkflowTriggers } from '@/components/v1/molecules/workflow-triggers/workflow-triggers';
 import { Badge } from '@/components/v1/ui/badge';
 import type { Workflow } from '@/lib/api';
@@ -80,6 +83,7 @@ export const columns: (tenantId: string) => ColumnDef<Workflow>[] = (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       const latestVersion = row.original.versions?.[0];
 
@@ -89,7 +93,7 @@ export const columns: (tenantId: string) => ColumnDef<Workflow>[] = (
 
       return (
         <div className="whitespace-nowrap">
-          <RelativeDate date={latestVersion.metadata.createdAt} />
+          <DataTableTimestamp date={latestVersion.metadata.createdAt} />
           {latestVersion.version && (
             <div className="font-mono text-xs text-muted-foreground">
               {latestVersion.version}
@@ -116,10 +120,11 @@ export const columns: (tenantId: string) => ColumnDef<Workflow>[] = (
         new Date(b.original.metadata.createdAt).getTime()
       );
     },
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
-          <RelativeDate date={row.original.metadata.createdAt} />
+          <DataTableTimestamp date={row.original.metadata.createdAt} />
         </div>
       );
     },

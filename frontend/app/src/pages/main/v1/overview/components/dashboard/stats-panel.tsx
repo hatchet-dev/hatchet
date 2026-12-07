@@ -11,6 +11,8 @@ import { RiBarChart2Line } from 'react-icons/ri';
 
 const REFETCH_MS = 20_000;
 
+const fmt = (n: number) => n.toLocaleString('en-US');
+
 export function StatsPanel({
   tenantId,
   since,
@@ -50,8 +52,6 @@ export function StatsPanel({
   const workersConnected = workers.filter(
     (worker) => worker.status === WorkerStatus.ACTIVE,
   ).length;
-
-  const fmt = (n: number) => n.toLocaleString('en-US');
 
   return (
     <PanelCard

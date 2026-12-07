@@ -67,7 +67,7 @@ const WorkflowRunVisualizer = ({
             };
           }),
         ) || []
-      ).filter((x) => Boolean(x)) as Edge[],
+      ).filter(Boolean) as Edge[],
     [shape, theme, taskRuns],
   );
 

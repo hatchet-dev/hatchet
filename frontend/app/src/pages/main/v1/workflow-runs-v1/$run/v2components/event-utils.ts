@@ -90,9 +90,10 @@ export function mapEventTypeToTitle(
       return 'Batch buffered';
     case undefined:
       return 'Unknown';
-    default:
+    default: {
       const exhaustiveCheck: never = eventType;
       throw new Error(`Unhandled case: ${exhaustiveCheck}`);
+    }
   }
 }
 

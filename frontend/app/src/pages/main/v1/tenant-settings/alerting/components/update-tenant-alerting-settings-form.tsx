@@ -8,7 +8,7 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import { Switch } from '@/components/v1/ui/switch';
-import useCanWrite from '@/hooks/use-can-write';
+import { useIsTenantAdmin } from '@/hooks/use-can-write';
 import type { TenantAlertingSettings } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -35,7 +35,7 @@ export function UpdateTenantAlertingSettings({
   className,
   ...props
 }: UpdateTenantAlertingSettingsProps) {
-  const canWrite = useCanWrite();
+  const isTenantAdmin = useIsTenantAdmin();
   const [enabledWorkflowAlerting, setEnabledWorkflowAlerting] = useState(
     props.alertingSettings.enableWorkflowRunFailureAlerts,
   );
@@ -81,7 +81,7 @@ export function UpdateTenantAlertingSettings({
           id="eta"
           checked={enabledExpiringTokenAlerting}
           onClick={() => setEnabledExpiringTokenAlerting((s) => !s)}
-          disabled={!canWrite}
+          disabled={!isTenantAdmin}
         />
       </AlertSettingRow>
 
@@ -93,7 +93,7 @@ export function UpdateTenantAlertingSettings({
           id="atrl"
           checked={enableTenantResourceLimitAlerts}
           onClick={() => setEnableTenantResourceLimitAlerts((s) => !s)}
-          disabled={!canWrite}
+          disabled={!isTenantAdmin}
         />
       </AlertSettingRow>
 
@@ -105,7 +105,7 @@ export function UpdateTenantAlertingSettings({
           id="awrf"
           checked={enabledWorkflowAlerting}
           onClick={() => setEnabledWorkflowAlerting((s) => !s)}
-          disabled={!canWrite}
+          disabled={!isTenantAdmin}
         />
       </AlertSettingRow>
 
@@ -119,7 +119,11 @@ export function UpdateTenantAlertingSettings({
               control={control}
               name="maxAlertingFrequency"
               render={({ field }) => (
-                <Select onValueChange={field.onChange} {...field}>
+                <Select
+                  onValueChange={field.onChange}
+                  {...field}
+                  disabled={!isTenantAdmin}
+                >
                   <SelectTrigger className="w-[140px]">
                     <SelectValue placeholder="Frequency..." />
                   </SelectTrigger>
@@ -138,7 +142,7 @@ export function UpdateTenantAlertingSettings({
         </AlertSettingRow>
       )}
 
-      {canWrite && (
+      {isTenantAdmin && (
         <div className="flex justify-end pt-4">
           <Button disabled={props.isLoading} className="w-fit">
             {props.isLoading && <Spinner />}

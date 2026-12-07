@@ -487,7 +487,7 @@ For how to enable and use internal trace export with these settings, see [Intern
 | `SERVER_OTEL_TRACE_ID_RATIO`             | OpenTelemetry trace ID ratio                                                                                                           | `1`           |
 | `SERVER_OTEL_COLLECTOR_AUTH`             | OpenTelemetry Collector Authorization header value                                                                                     |               |
 | `SERVER_OTEL_METRICS_ENABLED`            | Enable OpenTelemetry metrics collection                                                                                                | `false`       |
-| `SERVER_OBSERVABILITY_ENABLED`           | Enable the worker→engine OTel collector gRPC service and REST trace endpoints                                                          | `false`       |
+| `SERVER_OBSERVABILITY_ENABLED`           | Enable the worker→engine OTel collector gRPC service, the REST trace endpoints, and the spans the engine writes for each run           | `false`       |
 | `SERVER_OBSERVABILITY_MAX_BATCH_SIZE`    | Max spans accepted per Export RPC call                                                                                                 | `1000`        |
 | `K8S_POD_NAME`                           | Sets the `k8s.pod.name` OpenTelemetry resource attribute; typically populated from the pod name via the downward API                   |               |
 | `K8S_CLOUD_REGION`                       | Sets the `cloud.region` OpenTelemetry resource attribute. Falls back to `AWS_REGION` or `AWS_DEFAULT_REGION` if unset                  |               |
@@ -498,6 +498,14 @@ For how to enable and use internal trace export with these settings, see [Intern
 | `SERVER_PROMETHEUS_SERVER_USERNAME`      | Prometheus server username                                                                                                             |               |
 | `SERVER_PROMETHEUS_SERVER_PASSWORD`      | Prometheus server password                                                                                                             |               |
 | `SERVER_PROMETHEUS_SERVER_TENANT_SCOPED` | Gate the per-tenant metrics endpoint on each tenant's Prometheus metrics entitlement; when `false`, metrics are served for all tenants | `false`       |
+
+<Callout type="warning">
+  Set `SERVER_OBSERVABILITY_ENABLED` to the same value on the API and the
+  engine. The API serves traces only when it is enabled, and the engine writes
+  run spans only when it is enabled, so a mismatch leaves traces empty. With the
+  Helm charts, set it once in `sharedConfig.env`. Traces are only recorded for
+  runs created while the engine has it enabled.
+</Callout>
 
 ## Memory Limit Configuration
 

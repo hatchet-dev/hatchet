@@ -18,6 +18,7 @@ var adminAndOwnerOnly = []string{
 	"TenantInviteDelete",
 	"TenantMemberList",
 	"TenantMemberUpdate",
+	"TenantUpdate",
 	// members can list API tokens (read-only) but cannot create or revoke them, because
 	// tokens carry admin-level permissions
 	"ApiTokenCreate",
@@ -30,7 +31,6 @@ var adminAndOwnerOnly = []string{
 var memberOnlyOps = []string{
 	"ApiTokenList",
 	"StepRunUpdateCancel",
-	"TenantUpdate",
 	"WorkflowRunUpdateReplay",
 	"WorkflowScheduledBulkUpdate",
 	"SnsCreate",
@@ -161,6 +161,15 @@ func TestAuthorizeTenantOperationsViewerRepresentativeSample(t *testing.T) {
 	for _, operationId := range allowedForViewer {
 		assert.True(t, r.HasPermission(string(enums.TenantMemberRoleVIEWER), pkgauthz.REST(operationId, nil)), "operationId: %s", operationId)
 	}
+}
+
+func TestAuthorizeNoAuthTenantUpdate(t *testing.T) {
+	r, err := Users()
+	assert.Nil(t, err)
+
+	// authdisabled builds never consult the seeded admin's real role.
+	assert.True(t, r.HasPermission(RoleNoAuth, pkgauthz.REST("TenantUpdate", nil)))
+	assert.False(t, r.HasPermission(string(enums.TenantMemberRoleMEMBER), pkgauthz.REST("TenantUpdate", nil)))
 }
 
 func TestAuthorizeApiTokenOperationsByRole(t *testing.T) {

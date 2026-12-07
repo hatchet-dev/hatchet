@@ -16,8 +16,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import type { OrganizationMember } from '@/lib/api/generated/cloud/data-contracts';
-import { OrganizationMemberRoleType } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationMember } from '@/lib/api/generated/control-plane/data-contracts';
+import { OrganizationMemberRoleType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';

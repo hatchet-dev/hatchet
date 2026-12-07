@@ -22,6 +22,7 @@ DEFAULT_INSTALL_DIR="/usr/local/bin"
 USER_INSTALL_DIR="$HOME/.local/bin"
 GITHUB_API="https://api.github.com/repos/${REPO}"
 GITHUB_RELEASES="https://github.com/${REPO}/releases/download"
+STABLE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
 
 # Colors for output - Hatchet color scheme
 # Matching cmd/hatchet-cli/cli/internal/drivers/docker/hatchet_lite.go styles
@@ -208,19 +209,55 @@ get_version() {
         log_info "Fetching latest version..."
         # Use /releases and select the first stable core tag (vX.Y.Z).
         # This avoids non-CLI/scoped tags (e.g. vscode/v0.1.2) and prereleases.
-        if [ "$DOWNLOADER" = "curl" ]; then
-            VERSION=$(curl -fsSL "${GITHUB_API}/releases" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
-        else
-            VERSION=$(wget -qO- "${GITHUB_API}/releases" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+        VERSION=$(github_api_get "${GITHUB_API}/releases?per_page=100" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' | grep -E "$STABLE_TAG_PATTERN" | head -1)
+
+        if [ -z "$VERSION" ]; then
+            # The unauthenticated API allows 60 requests per hour per IP, so
+            # shared egress (CI runners, corporate NAT) hits 403s. The releases
+            # page redirect is not rate limited the same way.
+            log_warn "GitHub API lookup failed, falling back to the releases page redirect"
+            VERSION=$(latest_release_from_redirect)
         fi
 
         if [ -z "$VERSION" ]; then
-            log_error "Failed to fetch latest stable version"
+            log_error "Could not reach GitHub to determine the latest Hatchet CLI version."
+            log_error "This is usually a network issue or GitHub API rate limiting on your IP. Try again in a few minutes,"
+            log_error "or install a specific version directly: curl -fsSL https://install.hatchet.run/install.sh | bash -s -- vX.Y.Z"
+            log_error "Releases: https://github.com/${REPO}/releases"
             exit 1
         fi
 
         log_info "Latest version: $VERSION"
     fi
+}
+
+# GET a GitHub API URL anonymously. Deliberately does not pick up GITHUB_TOKEN
+# or similar from the environment; an install script should not send the
+# caller's credentials anywhere.
+github_api_get() {
+    local url="$1"
+
+    if [ "$DOWNLOADER" = "curl" ]; then
+        curl -fsSL -H "Accept: application/vnd.github+json" "$url"
+    else
+        wget -qO- --header="Accept: application/vnd.github+json" "$url"
+    fi
+}
+
+# Resolve the release GitHub marks as latest by following the redirect on the
+# releases page. Prints the tag only if it is a stable core release; SDK and
+# extension releases use scoped tags and are rejected.
+latest_release_from_redirect() {
+    local url="https://github.com/${REPO}/releases/latest"
+    local location
+
+    if [ "$DOWNLOADER" = "curl" ]; then
+        location=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$url" 2>/dev/null) || location=""
+    else
+        location=$(wget -qS --max-redirect=0 -O /dev/null "$url" 2>&1 | grep -i '^  Location:' | head -1 | sed -E 's/^ *[Ll]ocation: *//; s/[[:space:]]*$//')
+    fi
+
+    echo "$location" | sed -E 's#.*/releases/tag/##' | grep -E "$STABLE_TAG_PATTERN" || true
 }
 
 # Download file with progress

@@ -54,6 +54,7 @@ export function totalTaskCount(metrics: V1TaskRunMetric[] | undefined): number {
 // Sum of queued step-run counts across the queue map returned by
 // getStepRunQueueMetrics. The map is typed as `object` in the generated
 // client; values are per-queue counts.
+// oxlint-disable-next-line quality/no-object-parameters
 export function sumQueueMetrics(queues: object | undefined): number {
   if (!queues) {
     return 0;

@@ -46,9 +46,10 @@ export function formatDuration(
   return s > 0 ? `${m}m${s}s` : `${m}m`;
 }
 
+const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+
 export function formatTimestamp(iso: string, opts?: { ms?: boolean }): string {
   const d = new Date(iso);
-  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
   const date = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
   const time = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
   if (opts?.ms) {
