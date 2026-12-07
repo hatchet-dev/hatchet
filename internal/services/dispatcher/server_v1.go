@@ -369,7 +369,7 @@ type durableTaskInvocation struct {
 
 	releasesMu  sync.Mutex
 	releases    map[orderedReleaseKey]*orderedRelease
-	lastSweepAt time.Time // guarded by releasesMu
+	lastPurgeAt time.Time // guarded by releasesMu
 }
 
 type orderedReleaseKey struct {
@@ -1818,7 +1818,7 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 		d.evictIdleOperatorTasks(ctx, invocation, uniqueExternalIds, staleExternalIds, callbacks)
 	}
 
-	if invocation.releaseSweepDue() {
+	if invocation.releasePurgeDue() {
 		d.evictTimedOutOrderedReleases(ctx, invocation)
 		invocation.pruneIdleReleases(durableReleaseIdleTTL)
 	}
@@ -1883,20 +1883,20 @@ const durableOrderedReleaseGapTimeout = 60 * time.Second
 // the highest satisfied_order the worker reports for invocations with a pending callback.
 const durableReleaseIdleTTL = 5 * time.Minute
 
-// durableReleaseSweepInterval bounds how often the gap-timeout and idle sweeps walk the whole
+// durableReleasePurgeInterval bounds how often the gap-timeout and idle purges walk the whole
 // release map. Workers send worker_status on every callback registration, not just on a timer,
-// so sweeping on each one would cost O(registration rate x live releases).
-const durableReleaseSweepInterval = 5 * time.Second
+// so purging on each one would cost O(registration rate x live releases).
+const durableReleasePurgeInterval = 5 * time.Second
 
-func (s *durableTaskInvocation) releaseSweepDue() bool {
+func (s *durableTaskInvocation) releasePurgeDue() bool {
 	s.releasesMu.Lock()
 	defer s.releasesMu.Unlock()
 
-	if time.Since(s.lastSweepAt) < durableReleaseSweepInterval {
+	if time.Since(s.lastPurgeAt) < durableReleasePurgeInterval {
 		return false
 	}
 
-	s.lastSweepAt = time.Now()
+	s.lastPurgeAt = time.Now()
 	return true
 }
 

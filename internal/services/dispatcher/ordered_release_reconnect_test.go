@@ -53,7 +53,7 @@ func TestOrderedReleaseResumesAfterStreamReconnect(t *testing.T) {
 	require.Equal(t, []int64{1, 2, 3, 4}, delivered)
 }
 
-func TestIdleReleasesArePrunedAndSweepsAreThrottled(t *testing.T) {
+func TestIdleReleasesArePrunedAndPurgesAreThrottled(t *testing.T) {
 	d := newTestDispatcher()
 	tenantId, taskId := uuid.New(), uuid.New()
 	session := &durableTaskInvocation{tenantId: tenantId, l: d.l, sendFn: func(*contracts.DurableTaskResponse) error { return nil }}
@@ -68,9 +68,9 @@ func TestIdleReleasesArePrunedAndSweepsAreThrottled(t *testing.T) {
 	session.pruneIdleReleases(durableReleaseIdleTTL)
 	require.Empty(t, session.releases)
 
-	// worker_status arrives on every callback registration; sweep at most once per interval
-	require.True(t, session.releaseSweepDue())
-	require.False(t, session.releaseSweepDue())
-	session.lastSweepAt = time.Now().Add(-durableReleaseSweepInterval)
-	require.True(t, session.releaseSweepDue())
+	// worker_status arrives on every callback registration; purge at most once per interval
+	require.True(t, session.releasePurgeDue())
+	require.False(t, session.releasePurgeDue())
+	session.lastPurgeAt = time.Now().Add(-durableReleasePurgeInterval)
+	require.True(t, session.releasePurgeDue())
 }
