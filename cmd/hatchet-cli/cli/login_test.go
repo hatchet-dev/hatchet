@@ -22,14 +22,12 @@ func TestCliAuthorizeURL(t *testing.T) {
 	require.Contains(t, parsed.Query().Get("name"), "hatchet-cli")
 	require.False(t, parsed.Query().Has("tenant"))
 
-	u, err = cliAuthorizeURL("http://localhost:8080/hatchet?x=1", 0, "ignored", "tenant-id")
+	u, err = cliAuthorizeURL("http://localhost:8080/hatchet?x=1", 4567, "abc", "tenant-id")
 	require.NoError(t, err)
 
 	parsed, err = url.Parse(u)
 	require.NoError(t, err)
 	require.Equal(t, "/hatchet/cli/authorize", parsed.Path)
-	require.False(t, parsed.Query().Has("port"))
-	require.False(t, parsed.Query().Has("state"))
 	require.False(t, parsed.Query().Has("x"))
 	require.Equal(t, "tenant-id", parsed.Query().Get("tenant"))
 

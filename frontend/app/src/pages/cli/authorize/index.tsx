@@ -2,7 +2,6 @@ import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
 import { Button } from '@/components/v1/ui/button';
 import { InlineError } from '@/components/v1/ui/inline-error';
 import { Label } from '@/components/v1/ui/label';
-import { SecretCopier } from '@/components/v1/ui/secret-copier';
 import {
   Select,
   SelectContent,
@@ -43,12 +42,9 @@ export default function CliAuthorize() {
     chosenTenantId ??
     tenants.find((t) => t.metadata.id === requestedTenant)?.metadata.id ??
     tenants[0]?.metadata.id;
-  const [pastedToken, setPastedToken] = useState<string>();
   const [returning, setReturning] = useState(false);
 
   const tokenName = name ?? DEFAULT_TOKEN_NAME;
-  const hasCallback = port !== undefined && state !== undefined;
-  const malformed = (port === undefined) !== (state === undefined);
 
   const createTokenMutation = useMutation({
     mutationKey: ['api-token:create:cli', tenantId],
@@ -60,8 +56,7 @@ export default function CliAuthorize() {
         })
       ).data,
     onSuccess: ({ token }) => {
-      if (!hasCallback) {
-        setPastedToken(token);
+      if (port === undefined || state === undefined) {
         return;
       }
 
@@ -78,30 +73,13 @@ export default function CliAuthorize() {
 
   const cancel = () => navigate({ to: appRoutes.authenticatedRoute.to });
 
-  if (malformed) {
+  if (port === undefined || state === undefined) {
     return (
       <SetupScreen>
         <SetupCard title="This login link is incomplete">
           <p className="text-sm text-muted-foreground">
             Run <code>hatchet login</code> again and open the link it prints.
           </p>
-        </SetupCard>
-      </SetupScreen>
-    );
-  }
-
-  if (pastedToken) {
-    return (
-      <SetupScreen>
-        <SetupCard
-          title="Paste this token into your terminal"
-          description="This is the only time the token is shown."
-        >
-          <SecretCopier
-            secrets={{ HATCHET_CLIENT_TOKEN: pastedToken }}
-            className="text-sm"
-            copy
-          />
         </SetupCard>
       </SetupScreen>
     );

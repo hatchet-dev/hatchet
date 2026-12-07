@@ -65,7 +65,7 @@ If the user can approve a request in their browser, log in and let the dashboard
 hatchet login HATCHET_PROFILE
 ```
 
-The command waits until the user approves the request in the dashboard, then saves the profile. If the browser is on another machine, add `--no-browser` and ask the user to open the printed link and paste the token into the prompt.
+The command waits until the user approves the request in the dashboard, then saves the profile. If the browser does not open, ask the user to open the link the command prints.
 
 Otherwise, you need a Hatchet API token for the target deployment (Hatchet Cloud or the self-hosted instance). Ask the user for one if you do not have it. Then create a profile:
 

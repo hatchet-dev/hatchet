@@ -46,10 +46,7 @@ The token is handed back to the CLI and saved as a profile for that tenant.
 
 Without a profile, login renews the default profile: it logs in to the same server with its tenant preselected,
 and revokes the token it replaces. With no default profile, or with --host and no profile, it creates a profile
-named after the tenant you pick.
-
-On a machine that cannot open a browser, use --no-browser: open the printed link anywhere, approve,
-and paste the token the dashboard shows.`,
+named after the tenant you pick.`,
 	Example: `  # Renew the default profile, or log in to Hatchet Cloud when there is none
   hatchet login
 
@@ -57,16 +54,12 @@ and paste the token the dashboard shows.`,
   hatchet login production --host https://hatchet.example.com
 
   # Renew a specific profile
-  hatchet login production
-
-  # Log in over SSH, pasting the token shown in the dashboard
-  hatchet login --no-browser`,
+  hatchet login production`,
 	Run: func(cmd *cobra.Command, args []string) {
 		host, _ := cmd.Flags().GetString("host")
 		name := profileArg(cmd, args)
 		tenant, _ := cmd.Flags().GetString("tenant")
 		tlsStrategy, _ := cmd.Flags().GetString("tls-strategy")
-		noBrowser, _ := cmd.Flags().GetBool("no-browser")
 		hostSet := cmd.Flags().Changed("host")
 
 		// --host alone means a new server, so only a bare login falls back to the default profile
@@ -95,15 +88,7 @@ and paste the token the dashboard shows.`,
 			}
 		}
 
-		var token string
-		var err error
-
-		if noBrowser {
-			token, err = loginWithPastedToken(host, tenant)
-		} else {
-			token, err = loginWithBrowser(cmd.Context(), host, tenant)
-		}
-
+		token, err := loginWithBrowser(cmd.Context(), host, tenant)
 		if err != nil {
 			cli.Logger.Fatalf("could not log in: %v", err)
 		}
@@ -192,7 +177,6 @@ func init() {
 	loginCmd.Flags().StringP("name", "n", "", "Same as the profile argument")
 	loginCmd.Flags().String("tenant", "", "Tenant id to preselect on the approval page")
 	loginCmd.Flags().String("tls-strategy", "", "TLS strategy for the profile: tls or none (detected when not set)")
-	loginCmd.Flags().Bool("no-browser", false, "Print the approval link and paste the token instead of receiving it in a local callback")
 
 	logoutCmd.Flags().StringP("name", "n", "", "Same as the profile argument")
 }
@@ -276,19 +260,6 @@ func revokeLoginToken(cmd *cobra.Command, name string, profile *cliconfig.Profil
 	}
 }
 
-func loginWithPastedToken(host, tenant string) (string, error) {
-	authorizeURL, err := cliAuthorizeURL(host, 0, "", tenant)
-	if err != nil {
-		return "", err
-	}
-
-	fmt.Println(styles.InfoMessage("Open this link in a browser, approve the request, and paste the token it shows:"))
-	fmt.Println(styles.URL(authorizeURL))
-	fmt.Println()
-
-	return getApiTokenForm(), nil
-}
-
 func loginWithBrowser(ctx context.Context, host, tenant string) (string, error) {
 	state, err := randomLoginState()
 	if err != nil {
@@ -325,9 +296,7 @@ func loginWithBrowser(ctx context.Context, host, tenant string) (string, error) 
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	fmt.Println(styles.InfoMessage("Opening your browser to approve the login. If it does not open, visit:"))
-	fmt.Println(styles.URL(authorizeURL))
-	fmt.Println()
+	fmt.Printf("Redirecting you to %s to log in\n", styles.URL(authorizeURL))
 	openBrowser(authorizeURL)
 	fmt.Println("Waiting for approval in the browser (press Ctrl+C to cancel)...")
 
@@ -335,14 +304,12 @@ func loginWithBrowser(ctx context.Context, host, tenant string) (string, error) 
 	case token := <-tokens:
 		return token, nil
 	case <-time.After(loginTimeout):
-		return "", errors.New("timed out waiting for approval in the browser. If the browser runs on another machine, use --no-browser")
+		return "", errors.New("timed out waiting for approval in the browser")
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
 }
 
-// cliAuthorizeURL builds the dashboard approval link. A port of 0 asks the page to show the token
-// for pasting instead of sending it to a local callback.
 func cliAuthorizeURL(host string, port int, state, tenant string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(host))
 	if err != nil {
@@ -360,11 +327,8 @@ func cliAuthorizeURL(host string, port int, state, tenant string) (string, error
 
 	q := url.Values{}
 	q.Set("name", loginTokenName())
-
-	if port > 0 {
-		q.Set("port", strconv.Itoa(port))
-		q.Set("state", state)
-	}
+	q.Set("port", strconv.Itoa(port))
+	q.Set("state", state)
 
 	if tenant != "" {
 		q.Set("tenant", tenant)

@@ -22,7 +22,7 @@ hatchet login production --host https://hatchet.example.com
 
 The token holds every capability and expires after 7 days. Run `hatchet login` again to renew it. Without a profile name, it renews the default profile: it logs in to the same server with the profile's tenant preselected, updates the profile, and revokes the previous token. Pass a profile name, as in `hatchet login production`, to renew a different profile.
 
-If the browser runs on another machine (for example over SSH), pass `--no-browser`. The CLI prints the approval link, and once you approve, the dashboard shows the token for you to paste into the terminal.
+The CLI also prints the approval link, so you can open it yourself if the browser does not open. The browser must run on the same machine as the CLI, since the dashboard hands the token back through a local callback.
 
 To revoke the token and remove the profile:
 
