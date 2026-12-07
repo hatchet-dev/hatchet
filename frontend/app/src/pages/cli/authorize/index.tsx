@@ -19,7 +19,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 
 const DEFAULT_TOKEN_NAME = 'hatchet-cli';
-const TOKEN_EXPIRES_IN = `${90 * 24 * 60 * 60}s`;
+const TOKEN_EXPIRES_IN = `${7 * 24 * 60 * 60}s`;
 
 export default function CliAuthorize() {
   const {
@@ -125,8 +125,7 @@ export default function CliAuthorize() {
         title="Log in to the Hatchet CLI"
         description={
           <>
-            <code>{tokenName}</code> is asking for an API token. Only approve
-            this if you just ran <code>hatchet login</code>.
+            <code>{tokenName}</code> is asking for an API token.
           </>
         }
         footer={
@@ -171,9 +170,7 @@ export default function CliAuthorize() {
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              The CLI saves the token as a profile for this tenant. It holds
-              every capability and expires in 90 days unless revoked; run{' '}
-              <code>hatchet logout</code> to revoke it.
+              Run <code>hatchet logout</code> to revoke.
             </p>
           </div>
         )}
