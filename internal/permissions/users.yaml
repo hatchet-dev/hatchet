@@ -12,6 +12,8 @@ roles:
     inherits: [ADMIN]
   NOAUTH:
     inherits: [MEMBER]
+    permissions:
+      - TenantUpdate
   ADMIN:
     assignable: true
     label: "Admin"
@@ -27,6 +29,7 @@ roles:
       - TenantMemberList
       - TenantInviteUpdate
       - TenantInviteDelete
+      - TenantUpdate
   MEMBER:
     assignable: true
     # the extension's write operations (cloud infrastructure), and so ADMIN and OWNER, never VIEWER
@@ -37,7 +40,6 @@ roles:
     permissions:
       - ApiTokenList
       - StepRunUpdateCancel
-      - TenantUpdate
       - WorkflowRunUpdateReplay
       - WorkflowScheduledBulkUpdate
       - SnsCreate

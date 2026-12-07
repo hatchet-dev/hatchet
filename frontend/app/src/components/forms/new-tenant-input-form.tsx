@@ -9,8 +9,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import type { OrganizationForUser } from '@/lib/api/generated/cloud/data-contracts';
-import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
+import type {
+  OrganizationAvailableShard,
+  OrganizationForUser,
+} from '@/lib/api/generated/control-plane/data-contracts';
 import { shardDeploymentKey } from '@/lib/shard-deployment-key';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import type { KeyboardEvent } from 'react';

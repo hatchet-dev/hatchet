@@ -10,7 +10,7 @@ The following requirements apply to all contributions.
 - You must be [vouched](#building-trust-vouching) before opening a pull request. Pull requests from unvouched authors are closed automatically.
 - New contributors start with small pull requests and may have at most one open at a time. Changes to Hatchet's core come after we have worked together on a few of those.
 - Issues labeled [![good first issue](https://img.shields.io/github/labels/hatchet-dev/hatchet/good%20first%20issue)](https://github.com/hatchet-dev/hatchet/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22) are reserved for first-time contributors.
-- Pull requests should reference an issue labeled [![accepted](https://img.shields.io/github/labels/hatchet-dev/hatchet/accepted)](https://github.com/hatchet-dev/hatchet/issues?q=is%3Aissue%20state%3Aopen%20label%3Aaccepted). Open one first for anything non-trivial.
+- Pull requests must reference a corresponding issue labeled [![accepted](https://img.shields.io/github/labels/hatchet-dev/hatchet/accepted)](https://github.com/hatchet-dev/hatchet/issues?q=is%3Aissue%20state%3Aopen%20label%3Aaccepted) **and assigned to you**. Pull requests that do not meet this requirement will be automatically closed, even if you are vouched.
 - Your GitHub account's [Activity Overview](https://docs.github.com/en/account-and-profile/how-tos/contribution-settings/showing-an-overview-of-your-activity-on-your-profile) must be public.
 - AI usage must be disclosed and comply with [AI_POLICY.md](./AI_POLICY.md) (see [AI Usage](#ai-usage)).
 
@@ -93,8 +93,8 @@ We recommend installing these tools individually using your preferred package ma
 You need to be [vouched](#building-trust-vouching) before opening a pull request. Then, to keep our review queue focused:
 
 1. **Find or open an issue:** Check our [backlog](https://github.com/hatchet-dev/hatchet/issues) for a related issue, or open a new one describing your proposed change, and comment on the issue stating that you'd like to take it on.
-2. **Wait for the `accepted` label:** This tells you the team agrees with the change and nobody else is working on it.
-3. **Link the issue:** Link the issue from the PR description using a closing keyword (e.g., `Closes #123`).
+2. **Wait for assignment:** Wait for a maintainer to add the `accepted` label and assign the issue to you.
+3. **Link the issue:** When you open your pull request, you must link the issue from the PR description using a closing keyword (e.g., `Closes #123`).
 
 Next, ensure all changes are:
 

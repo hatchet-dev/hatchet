@@ -3442,26 +3442,27 @@ type V1DurableEventLogBranchPoint struct {
 }
 
 type V1DurableEventLogEntry struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
 }
 
 type V1DurableEventLogFile struct {
