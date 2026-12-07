@@ -5,8 +5,7 @@ hatchet = Hatchet()
 
 @hatchet.task()
 async def key_order_child_returns_dict(input: None, ctx: Context) -> dict[str, str]:
-    # Postgres jsonb stores object keys shortest first, so on replay this result
-    # comes back from storage as {"b": "2", "aaaa": "1"}
+    # jsonb stores shorter keys first, so a replay reads this back as {"b": "2", "aaaa": "1"}
     return {"aaaa": "1", "b": "2"}
 
 
