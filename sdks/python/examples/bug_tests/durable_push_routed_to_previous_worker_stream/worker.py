@@ -92,6 +92,12 @@ async def durable_task_waiting_for_unsent_event(
     await ctx.aio_wait_for_event(input.event_key, "true")
 
 
+def skip_enqueue_worker_status_for_long_pending_waiters(
+    _self: DurableEventListener,
+) -> None:
+    return None
+
+
 def main() -> None:
     if os.environ.get("HATCHET_TEST_SKIP_LONG_PENDING_WORKER_STATUS") == "1":
         # Without this, the worker re-requests a long-pending result on its own stream every
@@ -99,7 +105,7 @@ def main() -> None:
         patch.object(
             DurableEventListener,
             "_enqueue_worker_status_for_long_pending_waiters",
-            lambda _: None,
+            skip_enqueue_worker_status_for_long_pending_waiters,
         ).start()
 
     worker = hatchet.worker(
