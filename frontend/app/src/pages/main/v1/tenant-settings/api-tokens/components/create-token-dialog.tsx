@@ -125,7 +125,7 @@ export function CreateTokenDialog({ token, ...props }: CreateTokenDialogProps) {
 
   if (token) {
     return (
-      <DialogContent className="w-fit max-w-[700px]">
+      <DialogContent className="max-h-[90dvh] w-fit max-w-[700px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Keep it secret, keep it safe</DialogTitle>
         </DialogHeader>
@@ -158,7 +158,7 @@ export function CreateTokenDialog({ token, ...props }: CreateTokenDialogProps) {
 
   if (capabilitiesQuery.isError) {
     return (
-      <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
+      <DialogContent className="max-h-[90dvh] w-fit min-w-[500px] max-w-[80%] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Create a new API token</DialogTitle>
         </DialogHeader>
@@ -178,7 +178,7 @@ export function CreateTokenDialog({ token, ...props }: CreateTokenDialogProps) {
   }
 
   return (
-    <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
+    <DialogContent className="max-h-[90dvh] w-fit min-w-[500px] max-w-[80%] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Create a new API token</DialogTitle>
       </DialogHeader>
@@ -228,7 +228,7 @@ function CreateTokenForm({
     errors.capabilities?.message?.toString() || props.fieldErrors?.capabilities;
 
   return (
-    <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
+    <DialogContent className="max-h-[90dvh] w-fit min-w-[500px] max-w-[80%] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Create a new API token</DialogTitle>
       </DialogHeader>
@@ -370,7 +370,7 @@ function CapabilityPicker({
           </div>
         );
       })}
-      <div className="grid max-h-96 divide-y overflow-y-auto rounded-md border">
+      <div className="grid divide-y rounded-md border">
         {catalog.groups.map((group) => {
           const names = group.capabilities.map((c) => c.name);
           const selectedCount = names.filter((n) => value.includes(n)).length;
@@ -454,7 +454,7 @@ function ReviewCapabilities({
   const errors = Object.values(fieldErrors ?? {});
 
   return (
-    <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
+    <DialogContent className="max-h-[90dvh] w-fit min-w-[500px] max-w-[80%] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Review token access</DialogTitle>
       </DialogHeader>
