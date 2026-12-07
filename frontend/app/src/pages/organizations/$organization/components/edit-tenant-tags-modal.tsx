@@ -60,7 +60,7 @@ export function EditTenantTagsModal({
   });
 
   // Reconcile with the authoritative per-tenant tags once they load.
-  const [loadedTags, setLoadedTags] = useState(tagsQuery.data);
+  const [loadedTags, setLoadedTags] = useState<typeof tagsQuery.data>();
   if (tagsQuery.data && tagsQuery.data !== loadedTags) {
     setLoadedTags(tagsQuery.data);
     setTags(tagsQuery.data);
