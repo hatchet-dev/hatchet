@@ -244,6 +244,27 @@ export enum V1CELDebugResponseStatus {
   ERROR = "ERROR",
 }
 
+export enum V1SandboxProviderEventKind {
+  HEALTHCHECK_FAILED = "HEALTHCHECK_FAILED",
+  UNHEALTHY = "UNHEALTHY",
+  HEALTHY = "HEALTHY",
+  SANDBOX_CREATED = "SANDBOX_CREATED",
+  SANDBOX_CREATE_FAILED = "SANDBOX_CREATE_FAILED",
+  TURN_FAILED = "TURN_FAILED",
+  SNAPSHOT_FAILED = "SNAPSHOT_FAILED",
+  SANDBOX_DESTROYED = "SANDBOX_DESTROYED",
+}
+
+/** The kind of sandbox provider. */
+export enum V1SandboxProviderKind {
+  DAYTONA = "DAYTONA",
+  E2B = "E2B",
+  ARCHIL = "ARCHIL",
+  FREESTYLE = "FREESTYLE",
+  MODAL = "MODAL",
+  VERCEL = "VERCEL",
+}
+
 /** How far a failed healthcheck got. REQUEST: no HTTP response (DNS, TLS, connection, timeout or a blocked destination). STATUS: the endpoint answered with a non-2xx status. PARSE: the body is not a healthcheck response. CATALOG: the response parsed but the workflows or actions it declares were refused. */
 export enum V1ServerlessEndpointCheckStage {
   REQUEST = "REQUEST",
@@ -1251,7 +1272,7 @@ export interface V1ConcurrencyStrategy {
    */
   queuedKeyCount: number;
   /**
-   * Running runs, each holding a slot.
+   * Slots in use. A run keeps its slot until it finishes, so this includes runs waiting at a later strategy of their chain.
    * @format int64
    */
   runningCount: number;
@@ -1280,7 +1301,10 @@ export interface V1ConcurrencyKey {
    * @format int32
    */
   maxRuns: number;
-  /** @format int64 */
+  /**
+   * Slots in use on this key, including runs waiting at a later strategy of their chain.
+   * @format int64
+   */
   runningCount: number;
   /** @format int64 */
   queuedCount: number;
@@ -1299,6 +1323,30 @@ export interface V1ConcurrencyKeyList {
    * @format int64
    */
   total: number;
+}
+
+/** Tenant-wide counts. A run in a chain of strategies holds a slot in each of them, so these are not the sums of the per-strategy counts. */
+export interface V1ConcurrencyTotals {
+  /**
+   * Keys with a slot in use or a queued run, across all strategies.
+   * @format int64
+   */
+  keyCount: number;
+  /**
+   * Keys with at least one queued run, across all strategies.
+   * @format int64
+   */
+  queuedKeyCount: number;
+  /**
+   * Runs that passed every strategy of their chain, each counted once.
+   * @format int64
+   */
+  runningCount: number;
+  /**
+   * Runs waiting at a strategy. A run waits at one strategy at a time.
+   * @format int64
+   */
+  queuedCount: number;
 }
 
 export interface V1Filter {
@@ -1628,6 +1676,114 @@ export interface V1ServerlessEndpointEvent {
 
 export interface V1ServerlessEndpointEventList {
   rows: V1ServerlessEndpointEvent[];
+}
+
+/** The health of the provider as last observed by the sandbox operator, which is whether its credentials were accepted. Written on transitions only. */
+export interface V1SandboxProviderStatus {
+  /** Whether the last credential check succeeded. Absent until the operator has checked the provider. */
+  healthy?: boolean;
+  /** The error from the last failed check, if the provider is unhealthy. */
+  error?: string;
+  /**
+   * When the healthy flag last changed.
+   * @format date-time
+   */
+  changedAt?: string;
+}
+
+export interface V1SandboxProvider {
+  metadata: APIResourceMeta;
+  /** @format uuid */
+  tenantId: string;
+  /** The name of the provider. Unique within the tenant; the SDK selects it with metadata.provider. */
+  name: string;
+  /** The kind of sandbox provider. */
+  kind: V1SandboxProviderKind;
+  /** Provider settings as JSON. */
+  config: Record<string, any>;
+  /** The template or image a sandbox is created from when the SDK names none. */
+  defaultTemplate?: string;
+  /**
+   * The longest idle time a sandbox may ask for before the sandbox provider removes it, in seconds.
+   * @format int32
+   */
+  maxIdleTtlSeconds: number;
+  /** Default metadata for every sandbox this provider creates. The SDK's metadata overrides it key by key. */
+  labels: Record<string, string>;
+  /** Whether the operator serves sandboxes on this provider. */
+  enabled: boolean;
+  /** The health of the provider as last observed by the sandbox operator, which is whether its credentials were accepted. Written on transitions only. */
+  status: V1SandboxProviderStatus;
+}
+
+export interface V1SandboxProviderList {
+  pagination?: PaginationResponse;
+  rows?: V1SandboxProvider[];
+}
+
+export interface V1CreateSandboxProviderRequest {
+  /**
+   * The name of the provider. Unique within the tenant.
+   * @minLength 1
+   * @maxLength 255
+   */
+  name: string;
+  /** The kind of sandbox provider. */
+  kind: V1SandboxProviderKind;
+  /**
+   * The sandbox provider API key. It is write-only, stored encrypted and never returned.
+   * @minLength 1
+   */
+  apiKey: string;
+  /** Provider settings as JSON. Unknown keys are rejected. */
+  config?: Record<string, any>;
+  defaultTemplate?: string;
+  /**
+   * Defaults to 900.
+   * @format int32
+   */
+  maxIdleTtlSeconds?: number;
+  /** Default metadata for every sandbox this provider creates. */
+  labels?: Record<string, string>;
+  /** Defaults to true. */
+  enabled?: boolean;
+}
+
+/** Fields to update on a sandbox provider. Omitted fields are left unchanged. */
+export interface V1UpdateSandboxProviderRequest {
+  /**
+   * @minLength 1
+   * @maxLength 255
+   */
+  name?: string;
+  /**
+   * A new sandbox provider API key. Provide a value to rotate the key. It is never returned.
+   * @minLength 1
+   */
+  apiKey?: string;
+  /** Replaces the existing config. */
+  config?: Record<string, any>;
+  defaultTemplate?: string;
+  /** @format int32 */
+  maxIdleTtlSeconds?: number;
+  /** Replaces the default sandbox metadata. */
+  labels?: Record<string, string>;
+  enabled?: boolean;
+}
+
+export interface V1SandboxProviderEvent {
+  /** @format int64 */
+  id: number;
+  /** @format date-time */
+  createdAt: string;
+  kind: V1SandboxProviderEventKind;
+  sandboxId?: string;
+  message: string;
+  details: Record<string, any>;
+}
+
+export interface V1SandboxProviderEventList {
+  rows: V1SandboxProviderEvent[];
 }
 
 export interface V1CELDebugRequest {
@@ -2040,6 +2196,8 @@ export interface APIToken {
   name: string;
   /** Whether the token is limited to viewer access over REST and cannot use gRPC. */
   readOnly: boolean;
+  /** The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only. */
+  capabilities?: string[];
   /**
    * When the API token expires.
    * @format date-time
@@ -2060,6 +2218,11 @@ export interface CreateAPITokenRequest {
   name: string;
   /** Limit the token to viewer access over REST and deny all gRPC calls. Defaults to false. */
   readOnly?: boolean;
+  /**
+   * The capabilities that decide which REST operations and gRPC procedures the token can call, e.g. ["worker"] or ["events:push"]. Defaults to ["all"].
+   * @minItems 1
+   */
+  capabilities?: string[];
   /** The duration for which the token is valid. */
   expiresIn?: string;
 }
@@ -2067,6 +2230,40 @@ export interface CreateAPITokenRequest {
 export interface CreateAPITokenResponse {
   /** The API token. */
   token: string;
+}
+
+export interface TokenCapability {
+  /** The name to pass in an API token's capabilities. */
+  name: string;
+  /** A short display name for a bundle, e.g. "Read". */
+  label?: string;
+  /** What the capability lets a token do. */
+  description: string;
+  /** The section the capability is listed under. */
+  group?: string;
+  /** Whether the capability only stands for the capabilities in includes. */
+  bundle: boolean;
+  /** The listed capabilities this one grants through inheritance, for a bundle every one it stands for. */
+  includes: string[];
+}
+
+export interface TokenCapabilityList {
+  rows: TokenCapability[];
+}
+
+export interface TenantRole {
+  /** The role's name, as a tenant member's role. */
+  name: string;
+  /** A short display name, e.g. "Admin". */
+  label: string;
+  /** What a member with the role can do. */
+  description: string;
+  /** The REST operations the role allows, by operation id. */
+  operations: string[];
+}
+
+export interface TenantRoleList {
+  rows: TenantRole[];
 }
 
 /** A workflow ID. */

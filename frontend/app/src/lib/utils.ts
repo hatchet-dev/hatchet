@@ -27,9 +27,9 @@ export function getFieldErrors(apiErrors: APIErrors): Record<string, string> {
 export function capitalize(s: string) {
   if (!s) {
     return '';
-  } else if (s.length == 0) {
+  } else if (s.length === 0) {
     return s;
-  } else if (s.length == 1) {
+  } else if (s.length === 1) {
     return s.charAt(0).toUpperCase();
   }
 
@@ -196,7 +196,7 @@ export function parseDuration(input: string): number | null {
   let total = 0;
   for (const part of parts) {
     const result = ms(part.replaceAll(/\s/g, '') as ms.StringValue);
-    if (typeof result !== 'number' || isNaN(result)) {
+    if (typeof result !== 'number' || Number.isNaN(result)) {
       return null;
     }
     total += result;

@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import useCanWrite from '@/hooks/use-can-write';
-import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { DotsVerticalIcon } from '@radix-ui/react-icons';
 import type { AxiosError } from 'axios';
@@ -21,7 +21,7 @@ export const ProviderActionsMenu = ({
   provider,
   onDeleted,
 }: {
-  provider: SandboxProvider;
+  provider: V1SandboxProvider;
   onDeleted?: () => void;
 }) => {
   const canWrite = useCanWrite();

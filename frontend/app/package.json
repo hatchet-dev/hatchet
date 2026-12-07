@@ -109,7 +109,7 @@
     "@types/react": "^18.3.20",
     "@types/react-dom": "^18.3.5",
     "@types/react-syntax-highlighter": "^15.5.13",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react": "^6.3.0",
     "@vitest/browser": "^5.1.2",
     "@vitest/browser-playwright": "^5.1.2",
     "autoprefixer": "^10.7.0",
@@ -129,7 +129,7 @@
     "tsrs": "7.1.0-beta.tsrs6",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "vite": "^6.4.6",
+    "vite": "^8.4.0",
     "vitest": "^5.1.2"
   },
   "pnpm": {
@@ -155,7 +155,8 @@
       "@babel/core": "^7.29.6",
       "tmp": "^0.2.6",
       "uuid@8": "^11.1.1",
-      "dompurify": "^3.4.17",
+      "dompurify": "^3.5.0",
+      "minimatch@11": "^11.0.10",
       "nanoid": "^3.3.17",
       "immutable": "^5.1.8",
       "postcss": "^8.5.18"

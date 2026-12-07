@@ -85,6 +85,8 @@ paths:
     $ref: "./paths/v1/concurrency/concurrency.yaml#/V1ConcurrencyStrategyList"
   /api/v1/stable/tenants/{tenant}/concurrency/strategies/{scope}/{strategy}/keys:
     $ref: "./paths/v1/concurrency/concurrency.yaml#/V1ConcurrencyKeyList"
+  /api/v1/stable/tenants/{tenant}/concurrency/totals:
+    $ref: "./paths/v1/concurrency/concurrency.yaml#/V1ConcurrencyTotalsGet"
   /api/v1/stable/tenants/{tenant}/filters:
     $ref: "./paths/v1/filters/filter.yaml#/V1FilterListCreate"
   /api/v1/stable/tenants/{tenant}/filters/{v1-filter}:
@@ -99,6 +101,12 @@ paths:
     $ref: "./paths/v1/serverless/endpoints.yaml#/V1ServerlessEndpointGetUpdateDelete"
   /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint}/events:
     $ref: "./paths/v1/serverless/endpoints.yaml#/V1ServerlessEndpointEventList"
+  /api/v1/stable/tenants/{tenant}/sandbox/providers:
+    $ref: "./paths/v1/sandbox/providers.yaml#/V1SandboxProviderListCreate"
+  /api/v1/stable/sandbox/providers/{v1-sandbox-provider}:
+    $ref: "./paths/v1/sandbox/providers.yaml#/V1SandboxProviderGetUpdateDelete"
+  /api/v1/stable/sandbox/providers/{v1-sandbox-provider}/events:
+    $ref: "./paths/v1/sandbox/providers.yaml#/V1SandboxProviderEventList"
   /api/v1/stable/tenants/{tenant}/cel/debug:
     $ref: "./paths/v1/cel/cel.yaml#/V1CELDebug"
   /api/ready:
@@ -171,6 +179,10 @@ paths:
     $ref: "./paths/tenant/tenant.yaml#/inviteScoped"
   /api/v1/tenants/{tenant}/api-tokens:
     $ref: "./paths/api-tokens/api_tokens.yaml#/withTenant"
+  /api/v1/tenants/{tenant}/api-tokens/capabilities:
+    $ref: "./paths/api-tokens/api_tokens.yaml#/capabilities"
+  /api/v1/tenants/{tenant}/roles:
+    $ref: "./paths/api-tokens/api_tokens.yaml#/roles"
   /api/v1/api-tokens/{api-token}:
     $ref: "./paths/api-tokens/api_tokens.yaml#/revoke"
   /api/v1/tenants/{tenant}/queue-metrics:

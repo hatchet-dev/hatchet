@@ -37,7 +37,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
-import * as React from 'react';
+import { Fragment, useMemo, useState } from 'react';
 
 export interface IDGetter<T> {
   metadata: {
@@ -137,16 +137,19 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   tableActions,
   filtersInSidebar,
 }: DataTableProps<TData, TValue> & ExtraDataTableProps) {
-  const [expanded, setExpanded] = React.useState<ExpandedState>({});
+  const [expanded, setExpanded] = useState<ExpandedState>({});
 
   const loadingNoData = isLoading && !data.length;
 
-  const tableData = React.useMemo(
-    () => (loadingNoData ? Array(10).fill({ metadata: {} }) : data),
+  const tableData = useMemo(
+    () =>
+      loadingNoData
+        ? Array.from({ length: 10 }, () => ({ metadata: {} }) as TData)
+        : data,
     [loadingNoData, data],
   );
 
-  const tableColumns = React.useMemo(
+  const tableColumns = useMemo(
     () =>
       loadingNoData
         ? columns.map((column) => ({
@@ -303,11 +306,11 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
             </TableHeader>
             <TableBody className="w-full">
               {table.getRowModel().rows.map((row) => (
-                <React.Fragment key={row.id}>
+                <Fragment key={row.id}>
                   {getTableRow(row)}
                   {row.getIsExpanded() &&
                     row.subRows.map((r) => getTableRow(r))}
-                </React.Fragment>
+                </Fragment>
               ))}
             </TableBody>
           </Table>

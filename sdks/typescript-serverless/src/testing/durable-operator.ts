@@ -375,7 +375,7 @@ export class DurableOperator {
     entry.isFailure = failure !== undefined;
     entry.errorMessage = failure;
     entry.payload = failure === undefined ? encoder.encode(JSON.stringify(payload)) : undefined;
-    this.live.get(taskId)?.deliverCompletion(entry);
+    this.live.get(taskId)?.deliverSatisfiedEntry(entry);
   }
 
   /** Signed upgrade headers for the task and invocation, with optional overrides. */
@@ -1090,7 +1090,7 @@ class ActiveInvocation implements DurableRun {
         });
 
         if (replay) {
-          this.deliverCompletion(entry);
+          this.deliverSatisfiedEntry(entry);
         }
 
         return;
@@ -1117,7 +1117,7 @@ class ActiveInvocation implements DurableRun {
         this.respond({ waitForAck: { ref: this.ref(entry) } });
 
         if (entry.completed) {
-          this.deliverCompletion(entry);
+          this.deliverSatisfiedEntry(entry);
         } else if (
           entry.sleepDueAt !== undefined &&
           entry.sleepDueAt <= this.operator.clock.now()
@@ -1126,7 +1126,7 @@ class ActiveInvocation implements DurableRun {
           entry.payload = encoder.encode(
             JSON.stringify({ CREATE: { [entry.readableDataKey ?? 'sleep']: [{}] } })
           );
-          this.deliverCompletion(entry);
+          this.deliverSatisfiedEntry(entry);
         }
 
         return;
@@ -1173,7 +1173,7 @@ class ActiveInvocation implements DurableRun {
 
         for (const entry of entries) {
           if (entry.completed) {
-            this.deliverCompletion(entry);
+            this.deliverSatisfiedEntry(entry);
           }
         }
 
@@ -1198,11 +1198,11 @@ class ActiveInvocation implements DurableRun {
     entry.errorMessage = failure;
     entry.payload =
       failure === undefined ? encoder.encode(JSON.stringify(output ?? {})) : undefined;
-    this.deliverCompletion(entry);
+    this.deliverSatisfiedEntry(entry);
   }
 
   /** Sends entryCompleted for a completed entry while this invocation is connected. */
-  deliverCompletion(entry: LogEntry): void {
+  deliverSatisfiedEntry(entry: LogEntry): void {
     if (!entry.completed || this.pair.closed || this.done) {
       return;
     }

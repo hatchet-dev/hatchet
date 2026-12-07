@@ -25,7 +25,7 @@ import (
 
 // These tests run the interpreter over the engine's own channel (internal/services/operatorsvc
 // over the dispatcher double), which applies the two rules the raw test channel in dag_test.go
-// does not: an entry completion is held until the ack naming its ref, and one ack-bearing
+// does not: a satisfied entry is held until the ack naming its ref, and one ack-bearing
 // request is in flight at a time.
 
 type nopDagHandler struct{}
@@ -99,7 +99,7 @@ func engineChannel(t *testing.T) (operator.DurableChannel, *operatorsvctest.Dura
 }
 
 // A child the interpreter creates through the direct trigger callback has no trigger_runs ack
-// on the channel. Its completion must still reach the interpreter, even when it arrives before
+// on the channel. Its satisfied entry must still reach the interpreter, even when it arrives before
 // the callback has returned the child's ref.
 func TestDagOverEngineChannelCompletesDirectlyTriggeredChild(t *testing.T) {
 	ch, inv, externalId, workerId := engineChannel(t)
@@ -123,7 +123,7 @@ func TestDagOverEngineChannelCompletesDirectlyTriggeredChild(t *testing.T) {
 
 	require.NoError(t, dagDurableTask(ctx, []*task{a}, nil, externalId, workerId, 1, `{}`, ch, nil, trigger))
 	assert.True(t, a.isTriggered)
-	assert.True(t, a.isCompleted, "the child's completion was held for an ack that never comes")
+	assert.True(t, a.isCompleted, "the child's satisfied entry was held for an ack that never comes")
 }
 
 // A task with both a skip and a cancel condition needs two registrations. The channel admits

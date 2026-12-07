@@ -82,10 +82,11 @@ DATABASE_POSTGRES_SSL_MODE=disable
 ## Minimal Configuration Example
 
 <Callout type="warning">
-  This example is for local development when Hatchet connects to PostgreSQL
-  running on the same host. For Docker Compose deployments, use your database
-  service name, such as `postgres`, instead of `127.0.0.1`. See the [Docker
-  Compose deployment guide](/self-hosting/docker-compose).
+  This example is for local development only, not production. It connects to
+  PostgreSQL on the same host and sets `SERVER_AUTH_SET_EMAIL_VERIFIED`, which
+  marks every signup as verified without proof. For Docker Compose deployments,
+  use your database service name, such as `postgres`, instead of `127.0.0.1`.
+  See the [Docker Compose deployment guide](/self-hosting/docker-compose).
 </Callout>
 
 ```bash
@@ -167,6 +168,7 @@ Variables marked with ⚠️ are conditionally required when specific features a
 | `SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR` | Max Listen streams one gRPC operator may hold open on an engine replica; each stream is a live worker. `0` disables the cap                           | `100`                   |
 | `SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR`        | Max action links held across all workers of one gRPC operator; a delta over the cap is refused. `0` disables the cap                                  | `1000000`               |
 | `SERVER_DAG_OPERATOR_DEFAULT_SLOTS`                    | Durable slots the DAG operator's worker advertises when the operator's config sets no `slots` (how many DAG runs one dispatcher orchestrates at once) | `5000`                  |
+| `SERVER_OPERATOR_INFRA_BLOCKED_CIDRS`                  | Space-separated CIDRs the in-engine operators refuse to connect to, on top of the built-in private ranges (e.g. `10.0.0.0/8 fd00::/8`)                |                         |
 | `SERVER_SERVERLESS_OPERATOR_ENABLED`                   | Run the serverless operator inside the engine (needs `SERVER_OPERATOR_INFRA_BLOCKED_CIDRS`)                                                           | `false`                 |
 | `SERVER_SERVERLESS_OPERATOR_OPERATOR_NAME`             | Operator name serverless registrations attach their workers to                                                                                        | `serverless`            |
 | `SERVER_SERVERLESS_OPERATOR_DEFAULT_SLOTS`             | Default slots per serverless registration worker                                                                                                      | `10000`                 |
@@ -186,6 +188,20 @@ Variables marked with ⚠️ are conditionally required when specific features a
 | `SERVER_SERVERLESS_OPERATOR_WS_MAX_STREAMS`            | Max engine streams (run, event, durable event and durable stream topic subscriptions) one serverless invocation socket may hold open at once          | `16`                    |
 | `SERVER_SERVERLESS_OPERATOR_ALLOW_EMPTY_INFRA_CIDRS`   | Start the in-engine serverless operator without infra blocked CIDRs                                                                                   | `false`                 |
 | `SERVER_SERVERLESS_OPERATOR_INSECURE_DESTINATIONS`     | Disable the serverless delivery SSRF policy (local development only)                                                                                  | `false`                 |
+| `SERVER_SANDBOX_OPERATOR_ENABLED`                      | Run the sandbox operator inside the engine (needs `SERVER_OPERATOR_INFRA_BLOCKED_CIDRS`)                                                              | `false`                 |
+| `SERVER_SANDBOX_OPERATOR_OPERATOR_NAME`                | Operator name sandbox workers attach to                                                                                                               | `sandbox`               |
+| `SERVER_SANDBOX_OPERATOR_DEFAULT_SLOTS`                | Slots per sandbox worker                                                                                                                              | `1000`                  |
+| `SERVER_SANDBOX_OPERATOR_LEASE_TTL`                    | Sandbox process lease TTL                                                                                                                             | `15s`                   |
+| `SERVER_SANDBOX_OPERATOR_HEARTBEAT_INTERVAL`           | Sandbox process lease heartbeat interval                                                                                                              | `5s`                    |
+| `SERVER_SANDBOX_OPERATOR_REBALANCE_INTERVAL`           | Sandbox lease claim/shed tick                                                                                                                         | `5s`                    |
+| `SERVER_SANDBOX_OPERATOR_SHED_HYSTERESIS`              | Fraction above fair share tolerated before shedding sandbox units                                                                                     | `0.2`                   |
+| `SERVER_SANDBOX_OPERATOR_LEASE_MAX_CLAIM_PER_TICK`     | Max sandbox lease units claimed per tick                                                                                                              | `1024`                  |
+| `SERVER_SANDBOX_OPERATOR_DRAIN_TIMEOUT`                | Max time to await in-flight sandbox turns on unit loss or shutdown                                                                                    | `60s`                   |
+| `SERVER_SANDBOX_OPERATOR_PROVIDER_REFRESH_INTERVAL`    | Sandbox provider refresh interval                                                                                                                     | `30s`                   |
+| `SERVER_SANDBOX_OPERATOR_MAX_FILE_BYTES`               | Max size of a file read or written in one sandbox turn                                                                                                | `2097152`               |
+| `SERVER_SANDBOX_OPERATOR_ALLOW_EMPTY_INFRA_CIDRS`      | Start the sandbox operator without infra blocked CIDRs                                                                                                | `false`                 |
+| `SERVER_SANDBOX_OPERATOR_INSECURE_DESTINATIONS`        | Disable the sandbox operator SSRF policy (local development only)                                                                                     | `false`                 |
+| `SERVER_DEFAULT_TENANT_ENTITLEMENT_SANDBOX_OPERATOR`   | Turn sandboxes on for newly created tenants                                                                                                           | `false`                 |
 | `SERVER_OPTIMISTIC_SCHEDULING_ENABLED`                 | Enable optimistic scheduling                                                                                                                          | `true`                  |
 | `SERVER_OPTIMISTIC_SCHEDULING_SLOTS`                   | Slots to allocate for optimistic scheduling                                                                                                           | `5`                     |
 | `SERVER_CONCURRENCY_IN_MEMORY_INDEX_ENABLED`           | Use the in-memory index + outbox approach for concurrency strategies                                                                                  | `false`                 |
@@ -341,7 +357,7 @@ The remaining variables override the matching `DATABASE_` setting for the OLAP p
 | -------------------------------------- | ----------------------------------------------------------- | -------------------------------- |
 | `SERVER_AUTH_RESTRICTED_EMAIL_DOMAINS` | Restricted email domains                                    |                                  |
 | `SERVER_AUTH_BASIC_AUTH_ENABLED`       | Whether basic auth is enabled                               | `true`                           |
-| `SERVER_AUTH_SET_EMAIL_VERIFIED`       | Whether the user's email is set to verified automatically   | `false`                          |
+| `SERVER_AUTH_SET_EMAIL_VERIFIED`       | Marks every signup as verified. Never enable in production  | `false`                          |
 | `SERVER_AUTH_COOKIE_NAME`              | Name of the cookie                                          | `hatchet`                        |
 | `SERVER_AUTH_COOKIE_DOMAIN`            | Domain for the cookie                                       |                                  |
 | `SERVER_AUTH_COOKIE_SECRETS`           | Cookie secrets                                              |                                  |
@@ -470,7 +486,7 @@ For how to enable and use internal trace export with these settings, see [Intern
 | `SERVER_OTEL_TRACE_ID_RATIO`             | OpenTelemetry trace ID ratio                                                                                                           | `1`           |
 | `SERVER_OTEL_COLLECTOR_AUTH`             | OpenTelemetry Collector Authorization header value                                                                                     |               |
 | `SERVER_OTEL_METRICS_ENABLED`            | Enable OpenTelemetry metrics collection                                                                                                | `false`       |
-| `SERVER_OBSERVABILITY_ENABLED`           | Enable the worker→engine OTel collector gRPC service and REST trace endpoints                                                          | `false`       |
+| `SERVER_OBSERVABILITY_ENABLED`           | Enable the worker→engine OTel collector gRPC service, the REST trace endpoints, and the spans the engine writes for each run           | `false`       |
 | `SERVER_OBSERVABILITY_MAX_BATCH_SIZE`    | Max spans accepted per Export RPC call                                                                                                 | `1000`        |
 | `K8S_POD_NAME`                           | Sets the `k8s.pod.name` OpenTelemetry resource attribute; typically populated from the pod name via the downward API                   |               |
 | `K8S_CLOUD_REGION`                       | Sets the `cloud.region` OpenTelemetry resource attribute. Falls back to `AWS_REGION` or `AWS_DEFAULT_REGION` if unset                  |               |
@@ -481,6 +497,14 @@ For how to enable and use internal trace export with these settings, see [Intern
 | `SERVER_PROMETHEUS_SERVER_USERNAME`      | Prometheus server username                                                                                                             |               |
 | `SERVER_PROMETHEUS_SERVER_PASSWORD`      | Prometheus server password                                                                                                             |               |
 | `SERVER_PROMETHEUS_SERVER_TENANT_SCOPED` | Gate the per-tenant metrics endpoint on each tenant's Prometheus metrics entitlement; when `false`, metrics are served for all tenants | `false`       |
+
+<Callout type="warning">
+  Set `SERVER_OBSERVABILITY_ENABLED` to the same value on the API and the
+  engine. The API serves traces only when it is enabled, and the engine writes
+  run spans only when it is enabled, so a mismatch leaves traces empty. With the
+  Helm charts, set it once in `sharedConfig.env`. Traces are only recorded for
+  runs created while the engine has it enabled.
+</Callout>
 
 ## Memory Limit Configuration
 

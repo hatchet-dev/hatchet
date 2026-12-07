@@ -108,7 +108,7 @@ export function toSsoIdpInfo(
       clientSecret: values.clientSecret || undefined, // Send undefined if empty to keep existing
       ssoDomain: values.ssoDomain,
       usesPkce: values.usesPkce,
-    } as IdpInfoFromCustomer;
+    };
   } else if (values.provider === 'MicrosoftEntra') {
     return {
       idpType: 'MicrosoftEntra' as const,
@@ -116,9 +116,9 @@ export function toSsoIdpInfo(
       clientSecret: values.clientSecret || undefined, // Send undefined if empty to keep existing
       tenantId: values.tenantId,
       usesPkce: values.usesPkce,
-    } as IdpInfoFromCustomer;
+    };
   } else {
-    const v = values as Extract<typeof values, { authUrl: string }>;
+    const v = values;
     return {
       idpType: 'Generic' as const,
       clientId: v.clientId,
@@ -127,6 +127,6 @@ export function toSsoIdpInfo(
       tokenUrl: v.tokenUrl,
       userinfoUrl: v.userinfoUrl,
       usesPkce: v.usesPkce,
-    } as IdpInfoFromCustomer;
+    };
   }
 }

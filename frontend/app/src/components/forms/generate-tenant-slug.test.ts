@@ -1,5 +1,5 @@
 import { generateTenantSlug } from './generate-tenant-slug';
-import * as assert from 'node:assert';
+import assert from 'node:assert';
 import { test } from 'node:test';
 
 test('generateTenantSlug', () => {

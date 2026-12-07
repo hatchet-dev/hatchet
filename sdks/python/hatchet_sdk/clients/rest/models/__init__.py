@@ -237,10 +237,16 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.models.tenant_resource_policy import (
         TenantResourcePolicy,
     )
+    from hatchet_sdk.clients.rest.models.tenant_role import TenantRole
+    from hatchet_sdk.clients.rest.models.tenant_role_list import TenantRoleList
     from hatchet_sdk.clients.rest.models.tenant_step_run_queue_metrics import (
         TenantStepRunQueueMetrics,
     )
     from hatchet_sdk.clients.rest.models.tenant_version import TenantVersion
+    from hatchet_sdk.clients.rest.models.token_capability import TokenCapability
+    from hatchet_sdk.clients.rest.models.token_capability_list import (
+        TokenCapabilityList,
+    )
     from hatchet_sdk.clients.rest.models.trigger_run_result import TriggerRunResult
     from hatchet_sdk.clients.rest.models.trigger_workflow_run_request import (
         TriggerWorkflowRunRequest,
@@ -316,8 +322,14 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.models.v1_concurrency_strategy_usage import (
         V1ConcurrencyStrategyUsage,
     )
+    from hatchet_sdk.clients.rest.models.v1_concurrency_totals import (
+        V1ConcurrencyTotals,
+    )
     from hatchet_sdk.clients.rest.models.v1_create_filter_request import (
         V1CreateFilterRequest,
+    )
+    from hatchet_sdk.clients.rest.models.v1_create_sandbox_provider_request import (
+        V1CreateSandboxProviderRequest,
     )
     from hatchet_sdk.clients.rest.models.v1_create_serverless_endpoint_request import (
         V1CreateServerlessEndpointRequest,
@@ -379,6 +391,25 @@ if TYPE_CHECKING:
         V1RunningDetailCount,
     )
     from hatchet_sdk.clients.rest.models.v1_running_filter import V1RunningFilter
+    from hatchet_sdk.clients.rest.models.v1_sandbox_provider import V1SandboxProvider
+    from hatchet_sdk.clients.rest.models.v1_sandbox_provider_event import (
+        V1SandboxProviderEvent,
+    )
+    from hatchet_sdk.clients.rest.models.v1_sandbox_provider_event_kind import (
+        V1SandboxProviderEventKind,
+    )
+    from hatchet_sdk.clients.rest.models.v1_sandbox_provider_event_list import (
+        V1SandboxProviderEventList,
+    )
+    from hatchet_sdk.clients.rest.models.v1_sandbox_provider_kind import (
+        V1SandboxProviderKind,
+    )
+    from hatchet_sdk.clients.rest.models.v1_sandbox_provider_list import (
+        V1SandboxProviderList,
+    )
+    from hatchet_sdk.clients.rest.models.v1_sandbox_provider_status import (
+        V1SandboxProviderStatus,
+    )
     from hatchet_sdk.clients.rest.models.v1_serverless_endpoint import (
         V1ServerlessEndpoint,
     )
@@ -427,6 +458,9 @@ if TYPE_CHECKING:
     )
     from hatchet_sdk.clients.rest.models.v1_update_filter_request import (
         V1UpdateFilterRequest,
+    )
+    from hatchet_sdk.clients.rest.models.v1_update_sandbox_provider_request import (
+        V1UpdateSandboxProviderRequest,
     )
     from hatchet_sdk.clients.rest.models.v1_update_serverless_endpoint_request import (
         V1UpdateServerlessEndpointRequest,
@@ -670,8 +704,12 @@ _LAZY_IMPORTS: dict[str, str] = {
     "TenantResource": "hatchet_sdk.clients.rest.models.tenant_resource",
     "TenantResourceLimit": "hatchet_sdk.clients.rest.models.tenant_resource_limit",
     "TenantResourcePolicy": "hatchet_sdk.clients.rest.models.tenant_resource_policy",
+    "TenantRole": "hatchet_sdk.clients.rest.models.tenant_role",
+    "TenantRoleList": "hatchet_sdk.clients.rest.models.tenant_role_list",
     "TenantStepRunQueueMetrics": "hatchet_sdk.clients.rest.models.tenant_step_run_queue_metrics",
     "TenantVersion": "hatchet_sdk.clients.rest.models.tenant_version",
+    "TokenCapability": "hatchet_sdk.clients.rest.models.token_capability",
+    "TokenCapabilityList": "hatchet_sdk.clients.rest.models.token_capability_list",
     "TriggerRunResult": "hatchet_sdk.clients.rest.models.trigger_run_result",
     "TriggerWorkflowRunRequest": "hatchet_sdk.clients.rest.models.trigger_workflow_run_request",
     "UpdateCronWorkflowTriggerRequest": "hatchet_sdk.clients.rest.models.update_cron_workflow_trigger_request",
@@ -703,7 +741,9 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1ConcurrencyStrategy": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy",
     "V1ConcurrencyStrategyList": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy_list",
     "V1ConcurrencyStrategyUsage": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy_usage",
+    "V1ConcurrencyTotals": "hatchet_sdk.clients.rest.models.v1_concurrency_totals",
     "V1CreateFilterRequest": "hatchet_sdk.clients.rest.models.v1_create_filter_request",
+    "V1CreateSandboxProviderRequest": "hatchet_sdk.clients.rest.models.v1_create_sandbox_provider_request",
     "V1CreateServerlessEndpointRequest": "hatchet_sdk.clients.rest.models.v1_create_serverless_endpoint_request",
     "V1CreateWebhookRequest": "hatchet_sdk.clients.rest.models.v1_create_webhook_request",
     "V1CreateWebhookRequestAPIKey": "hatchet_sdk.clients.rest.models.v1_create_webhook_request_api_key",
@@ -732,6 +772,13 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1RestoreTaskResponse": "hatchet_sdk.clients.rest.models.v1_restore_task_response",
     "V1RunningDetailCount": "hatchet_sdk.clients.rest.models.v1_running_detail_count",
     "V1RunningFilter": "hatchet_sdk.clients.rest.models.v1_running_filter",
+    "V1SandboxProvider": "hatchet_sdk.clients.rest.models.v1_sandbox_provider",
+    "V1SandboxProviderEvent": "hatchet_sdk.clients.rest.models.v1_sandbox_provider_event",
+    "V1SandboxProviderEventKind": "hatchet_sdk.clients.rest.models.v1_sandbox_provider_event_kind",
+    "V1SandboxProviderEventList": "hatchet_sdk.clients.rest.models.v1_sandbox_provider_event_list",
+    "V1SandboxProviderKind": "hatchet_sdk.clients.rest.models.v1_sandbox_provider_kind",
+    "V1SandboxProviderList": "hatchet_sdk.clients.rest.models.v1_sandbox_provider_list",
+    "V1SandboxProviderStatus": "hatchet_sdk.clients.rest.models.v1_sandbox_provider_status",
     "V1ServerlessEndpoint": "hatchet_sdk.clients.rest.models.v1_serverless_endpoint",
     "V1ServerlessEndpointCheckStage": "hatchet_sdk.clients.rest.models.v1_serverless_endpoint_check_stage",
     "V1ServerlessEndpointEvent": "hatchet_sdk.clients.rest.models.v1_serverless_endpoint_event",
@@ -759,6 +806,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1TaskTimingList": "hatchet_sdk.clients.rest.models.v1_task_timing_list",
     "V1TriggerWorkflowRunRequest": "hatchet_sdk.clients.rest.models.v1_trigger_workflow_run_request",
     "V1UpdateFilterRequest": "hatchet_sdk.clients.rest.models.v1_update_filter_request",
+    "V1UpdateSandboxProviderRequest": "hatchet_sdk.clients.rest.models.v1_update_sandbox_provider_request",
     "V1UpdateServerlessEndpointRequest": "hatchet_sdk.clients.rest.models.v1_update_serverless_endpoint_request",
     "V1UpdateWebhookRequest": "hatchet_sdk.clients.rest.models.v1_update_webhook_request",
     "V1WaitItem": "hatchet_sdk.clients.rest.models.v1_wait_item",

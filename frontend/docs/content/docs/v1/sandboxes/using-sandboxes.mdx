@@ -11,9 +11,9 @@ import UniversalTabs from "@/components/UniversalTabs";
 # Using Sandboxes
 
 <Callout type="info">
-  Connecting a hosted sandbox provider is a Hatchet Cloud feature. To run
-  sandboxes in your own Kubernetes cluster, on Hatchet Cloud or on a self-hosted
-  Hatchet v0.110.0 or newer, use{" "}
+  A self-hosted Hatchet needs <code>SERVER_SANDBOX_OPERATOR_ENABLED=true</code>{" "}
+  and <code>SERVER_OPERATOR_INFRA_BLOCKED_CIDRS</code> on the engine. To run
+  sandboxes in your own Kubernetes cluster, use{" "}
   <a href="https://github.com/hatchet-dev/brickie">Brickie</a>. The same{" "}
   <code>@hatchet-dev/sandbox</code> SDK drives both. Brickie is in beta.
 </Callout>
@@ -101,7 +101,7 @@ const sandbox = await hatchet.sandbox.create({
 </UniversalTabs>
 
 - `read`, `write`, `list`, `exists`, `getInfo`, `makeDir`, `rename`, `copy` and `remove` are the file operations. A path outside the workspace throws a `FilesystemError` with code `invalid_path`.
-- `read` and `write` carry up to 2 MiB per file. Larger files are not supported on Hatchet Cloud providers yet. A larger `read` fails with code `too_large` and a larger `write` with code `invalid`. One workaround is to fetch the file inside the sandbox and operate on it there.
+- `read` and `write` carry up to 2 MiB per file. Larger files are not supported on hosted providers yet. A larger `read` fails with code `too_large` and a larger `write` with code `invalid`. One workaround is to fetch the file inside the sandbox and operate on it there.
 
 ## Resuming a paused sandbox
 

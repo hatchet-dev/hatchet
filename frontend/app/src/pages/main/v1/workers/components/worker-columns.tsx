@@ -1,7 +1,10 @@
 import { AdditionalMetadata } from '../../events/components/additional-metadata';
 import { SdkInfo } from './sdk-info';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
-import RelativeDate from '@/components/v1/molecules/relative-date';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import type { BadgeProps } from '@/components/v1/ui/badge';
 import { Badge } from '@/components/v1/ui/badge';
 import type { Worker } from '@/lib/api';
@@ -181,10 +184,11 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
-          <RelativeDate date={row.original.metadata.createdAt} />
+          <DataTableTimestamp date={row.original.metadata.createdAt} />
         </div>
       );
     },
@@ -236,11 +240,12 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
           {row.original.lastHeartbeatAt && (
-            <RelativeDate date={row.original.lastHeartbeatAt} />
+            <DataTableTimestamp date={row.original.lastHeartbeatAt} />
           )}
         </div>
       );
