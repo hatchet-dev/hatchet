@@ -76,10 +76,10 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
   const [actualLeft, setActualLeft] = useState<string | null>(null);
   const [actualRight, setActualRight] = useState<string | null>(null);
   const [isSelecting, setIsSelecting] = useState(false);
-  const [mountedAt] = useState(Date.now);
 
   const minDate = new Date(since);
-  const maxDate = new Date(until ?? mountedAt);
+  // oxlint-disable-next-line react/purity -- the axis label format follows the window up to now, which moves on each re-render
+  const maxDate = new Date(until ?? new Date().toISOString());
 
   const handleMouseDown = (e: any) => {
     if (e?.activeLabel) {

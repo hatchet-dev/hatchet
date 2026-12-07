@@ -32,28 +32,6 @@ interface InviteModalProps {
 }
 
 export function InviteModal({ isOpen, onClose }: InviteModalProps) {
-  return (
-    <Dialog
-      open={isOpen}
-      onOpenChange={(o) => {
-        if (!o) {
-          onClose();
-        }
-      }}
-    >
-      <DialogContent
-        className="max-w-2xl"
-        onOpenAutoFocus={(e) => e.preventDefault()}
-      >
-        <InviteModalContent isOpen={isOpen} onClose={onClose} />
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// Lives inside DialogContent, which unmounts on close, so the phase and
-// action state start fresh each time the modal opens.
-function InviteModalContent({ isOpen, onClose }: InviteModalProps) {
   const { pendingInvitesQuery, invalidate: invalidatePendingInvites } =
     usePendingInvites();
   const { tenantMemberships } = useUserUniverse();
@@ -75,6 +53,7 @@ function InviteModalContent({ isOpen, onClose }: InviteModalProps) {
     handleTenantReject,
     handleOrgAccept,
     handleOrgReject,
+    reset,
   } = useInviteActions({
     tenantInvites,
     organizationInvites,
@@ -83,8 +62,15 @@ function InviteModalContent({ isOpen, onClose }: InviteModalProps) {
     onConfirmation: () => setPhase('confirmation'),
   });
 
-  // Refresh the invite count once the modal closes.
-  useEffect(() => invalidatePendingInvites, [invalidatePendingInvites]);
+  // Reset all action state when the modal closes
+  useEffect(() => {
+    if (!isOpen) {
+      invalidatePendingInvites();
+      // oxlint-disable-next-line react/set-state-in-effect -- the action hooks must stay mounted so in-flight mutate() callbacks still run after close
+      setPhase('invites');
+      reset();
+    }
+  }, [isOpen, invalidatePendingInvites, reset]);
 
   // Close immediately if opened with stale data that resolves to 0 invites.
   // Gate on `!isFetching`: while a refetch is in flight react-query retains the
@@ -153,140 +139,154 @@ function InviteModalContent({ isOpen, onClose }: InviteModalProps) {
     processedIds.size === 0;
 
   return (
-    <>
-      {!isStaleClose && (
-        <>
-          {phase === 'invites' ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>{titleText}</DialogTitle>
-                <DialogDescription>
-                  {pendingCount === 1
-                    ? 'Accept or decline the invite below.'
-                    : `You have ${pendingCount} pending invite${pendingCount !== 1 ? 's' : ''}.`}
-                </DialogDescription>
-              </DialogHeader>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-16">Type</TableHead>
-                    <TableHead>Name</TableHead>
-                    <TableHead className="w-24">Role</TableHead>
-                    <TableHead className="w-44">From</TableHead>
-                    <TableHead className="w-20 text-right" />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {visibleTenantInvites.map((invite) => (
-                    <TableRow key={invite.metadata.id}>
-                      <TableCell>
-                        <Badge
-                          variant="secondary"
-                          className="text-xs font-normal"
-                        >
-                          Tenant
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-medium">
-                        {invite.tenantName ?? '—'}
-                      </TableCell>
-                      <TableCell className="capitalize text-muted-foreground">
-                        {invite.role.toLowerCase()}
-                      </TableCell>
-                      <TableCell
-                        className="max-w-[176px] truncate text-xs text-muted-foreground"
-                        title={invite.email}
-                      >
-                        {invite.email}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <InviteActions
-                          disabled={pendingId === invite.metadata.id}
-                          onAccept={() =>
-                            handleTenantAccept(
-                              invite.metadata.id,
-                              invite.tenantId,
-                              invite.tenantName ?? '',
-                            )
-                          }
-                          onDecline={() =>
-                            handleTenantReject(invite.metadata.id)
-                          }
-                        />
-                      </TableCell>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(o) => {
+        if (!o) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent
+        className="max-w-2xl"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        {!isStaleClose && (
+          <>
+            {phase === 'invites' ? (
+              <>
+                <DialogHeader>
+                  <DialogTitle>{titleText}</DialogTitle>
+                  <DialogDescription>
+                    {pendingCount === 1
+                      ? 'Accept or decline the invite below.'
+                      : `You have ${pendingCount} pending invite${pendingCount !== 1 ? 's' : ''}.`}
+                  </DialogDescription>
+                </DialogHeader>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="w-16">Type</TableHead>
+                      <TableHead>Name</TableHead>
+                      <TableHead className="w-24">Role</TableHead>
+                      <TableHead className="w-44">From</TableHead>
+                      <TableHead className="w-20 text-right" />
                     </TableRow>
-                  ))}
-                  {visibleOrgInvites.map((invite) => (
-                    <TableRow key={invite.metadata.id}>
-                      <TableCell>
-                        <Badge
-                          variant="secondary"
-                          className="text-xs font-normal"
+                  </TableHeader>
+                  <TableBody>
+                    {visibleTenantInvites.map((invite) => (
+                      <TableRow key={invite.metadata.id}>
+                        <TableCell>
+                          <Badge
+                            variant="secondary"
+                            className="text-xs font-normal"
+                          >
+                            Tenant
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-medium">
+                          {invite.tenantName ?? '—'}
+                        </TableCell>
+                        <TableCell className="capitalize text-muted-foreground">
+                          {invite.role.toLowerCase()}
+                        </TableCell>
+                        <TableCell
+                          className="max-w-[176px] truncate text-xs text-muted-foreground"
+                          title={invite.email}
                         >
-                          Org
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-medium">
-                        {invite.organizationName ?? '—'}
-                        {invite.tenants && invite.tenants.length > 0 && (
-                          <div className="mt-0.5 text-xs font-normal text-muted-foreground">
-                            Includes access to:{' '}
-                            {invite.tenants
-                              .slice(0, 3)
-                              .map(
-                                (tenant) =>
-                                  `${tenant.tenantName} (${formatMemberRole(tenant.tenantRole)})`,
+                          {invite.email}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <InviteActions
+                            disabled={pendingId === invite.metadata.id}
+                            onAccept={() =>
+                              handleTenantAccept(
+                                invite.metadata.id,
+                                invite.tenantId,
+                                invite.tenantName ?? '',
                               )
-                              .join(', ')}
-                            {invite.tenants.length > 3 &&
-                              ` and ${invite.tenants.length - 3} more`}
-                          </div>
-                        )}
-                      </TableCell>
-                      <TableCell className="capitalize text-muted-foreground">
-                        {invite.role.toLowerCase()}
-                      </TableCell>
-                      <TableCell
-                        className="max-w-[176px] truncate text-xs text-muted-foreground"
-                        title={invite.inviterEmail}
-                      >
-                        {invite.inviterEmail}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <InviteActions
-                          disabled={pendingId === invite.metadata.id}
-                          onAccept={() => handleOrgAccept(invite.metadata.id)}
-                          onDecline={() => handleOrgReject(invite.metadata.id)}
-                        />
-                      </TableCell>
-                    </TableRow>
+                            }
+                            onDecline={() =>
+                              handleTenantReject(invite.metadata.id)
+                            }
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {visibleOrgInvites.map((invite) => (
+                      <TableRow key={invite.metadata.id}>
+                        <TableCell>
+                          <Badge
+                            variant="secondary"
+                            className="text-xs font-normal"
+                          >
+                            Org
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-medium">
+                          {invite.organizationName ?? '—'}
+                          {invite.tenants && invite.tenants.length > 0 && (
+                            <div className="mt-0.5 text-xs font-normal text-muted-foreground">
+                              Includes access to:{' '}
+                              {invite.tenants
+                                .slice(0, 3)
+                                .map(
+                                  (tenant) =>
+                                    `${tenant.tenantName} (${formatMemberRole(tenant.tenantRole)})`,
+                                )
+                                .join(', ')}
+                              {invite.tenants.length > 3 &&
+                                ` and ${invite.tenants.length - 3} more`}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="capitalize text-muted-foreground">
+                          {invite.role.toLowerCase()}
+                        </TableCell>
+                        <TableCell
+                          className="max-w-[176px] truncate text-xs text-muted-foreground"
+                          title={invite.inviterEmail}
+                        >
+                          {invite.inviterEmail}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <InviteActions
+                            disabled={pendingId === invite.metadata.id}
+                            onAccept={() => handleOrgAccept(invite.metadata.id)}
+                            onDecline={() =>
+                              handleOrgReject(invite.metadata.id)
+                            }
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </>
+            ) : (
+              <ConfirmationStep
+                acceptedTenantInfos={acceptedTenantInfos}
+                acceptedTenants={acceptedTenants}
+                onSwitch={(tenant) => {
+                  setTenant(tenant);
+                  onClose();
+                }}
+                onClose={onClose}
+              />
+            )}
+            {errors.length > 0 && (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {errors.map((e, i) => (
+                    <p key={i}>{e}</p>
                   ))}
-                </TableBody>
-              </Table>
-            </>
-          ) : (
-            <ConfirmationStep
-              acceptedTenantInfos={acceptedTenantInfos}
-              acceptedTenants={acceptedTenants}
-              onSwitch={(tenant) => {
-                setTenant(tenant);
-                onClose();
-              }}
-              onClose={onClose}
-            />
-          )}
-          {errors.length > 0 && (
-            <Alert variant="destructive">
-              <AlertDescription>
-                {errors.map((e, i) => (
-                  <p key={i}>{e}</p>
-                ))}
-              </AlertDescription>
-            </Alert>
-          )}
-        </>
-      )}
-    </>
+                </AlertDescription>
+              </Alert>
+            )}
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
