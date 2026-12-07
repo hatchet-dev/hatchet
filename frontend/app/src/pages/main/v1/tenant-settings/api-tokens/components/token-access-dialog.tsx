@@ -20,7 +20,7 @@ export function TokenAccessDialog({
   const granted = tokenGrantedCapabilities(token, catalog);
 
   return (
-    <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
+    <DialogContent className="max-h-[90dvh] w-fit min-w-[500px] max-w-[80%] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>Token access</DialogTitle>
       </DialogHeader>

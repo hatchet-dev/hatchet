@@ -49,7 +49,9 @@ export default function MagicLinkConfirm() {
       // current-user key, and the app shell reads that key without refetching.
       queryClient.setQueryData(userGetCurrentQuery().queryKey, user);
       await invalidateUserUniverse();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       await navigate({ to: appRoutes.authenticatedRoute.to });
     } catch {
       setRetryErrors(["Couldn't finish signing in."]);

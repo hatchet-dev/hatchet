@@ -81,7 +81,7 @@ export const JobMiniMap = ({ onClick }: JobMiniMapProps) => {
       }
 
       const relationship = taskRunRelationships.find(
-        (r) => r.node == shapeItem.stepId,
+        (r) => r.node === shapeItem.stepId,
       );
 
       if (!relationship || relationship.parents.length === 0) {

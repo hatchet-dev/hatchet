@@ -36,6 +36,7 @@ const SCHEMA_MAP_KEYS = new Set([
 // `property` is set for the members of `properties`.
 function mapSubschemas(
   node: SchemaNode,
+  // oxlint-disable-next-line quality/no-unknown-returns -- walks untyped JSON Schema
   fn: (schema: unknown, property?: string) => unknown,
 ): SchemaNode {
   return Object.fromEntries(
@@ -77,6 +78,7 @@ function isNullable(node: SchemaNode): node is SchemaNode & {
 // is a value the workflow must be able to receive and an empty input would
 // only ever send nothing; it starts on null, and buildUiSchema names its
 // options.
+// oxlint-disable-next-line quality/no-unknown-returns -- walks untyped JSON Schema
 function collapseNullable(node: unknown, required = false): unknown {
   if (!isNode(node)) {
     return node;
@@ -139,6 +141,7 @@ function resolveRef(node: SchemaNode, root: SchemaNode): SchemaNode {
 
 // rjsf leaves a new array item or map value undefined until typed into, which
 // fails validation ("must be string") before the user has done anything.
+// oxlint-disable-next-line quality/no-unknown-returns -- walks untyped JSON Schema
 function seedStringDefaults(node: unknown): unknown {
   if (!isNode(node)) {
     return node;
@@ -267,6 +270,7 @@ export function hasFormFields(schema: unknown): schema is SchemaNode {
   );
 }
 
+// oxlint-disable-next-line quality/no-object-parameters -- accepts any JSON Schema object
 export function prepareSchema(schema: object): {
   schema: RJSFSchema;
   uiSchema: UiSchema;

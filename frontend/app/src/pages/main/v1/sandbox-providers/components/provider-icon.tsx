@@ -110,9 +110,10 @@ export const ProviderIcon = ({
       return <ModalIcon className={cls} />;
     case V1SandboxProviderKind.VERCEL:
       return <VercelIcon className={cls} />;
-    default:
+    default: {
       const exhaustiveCheck: never = kind;
       throw new Error(`Unhandled sandbox provider kind: ${exhaustiveCheck}`);
+    }
   }
 };
 

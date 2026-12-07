@@ -4,8 +4,8 @@ import type {
   ManagementTokenDuration,
   OrganizationForUser,
   OrganizationMember,
-} from '@/lib/api/generated/cloud/data-contracts';
-import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
+} from '@/lib/api/generated/control-plane/data-contracts';
+import { TenantStatusType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
