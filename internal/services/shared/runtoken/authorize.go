@@ -22,9 +22,7 @@ func CheckOwningRun(ctx context.Context, repo v1.Repository, principal pkgauthz.
 	}
 
 	alive, err := repo.APIToken().CacheRunAlive(principal.TokenID, func() (bool, error) {
-		finalized, err := repo.Tasks().ListFinalizedWorkflowRuns(ctx, *principal.TenantID, []uuid.UUID{principal.Run.RunID})
-
-		return len(finalized) == 0, err
+		return owningRunAlive(ctx, repo, *principal.TenantID, principal.Run.RunID)
 	})
 
 	if err != nil {
@@ -36,6 +34,20 @@ func CheckOwningRun(ctx context.Context, repo v1.Repository, principal pkgauthz.
 	}
 
 	return ErrRunEnded
+}
+
+func owningRunAlive(ctx context.Context, repo v1.Repository, tenantId, runId uuid.UUID) (bool, error) {
+	ids := []uuid.UUID{runId}
+
+	tasks, err := repo.Tasks().FlattenExternalIds(ctx, tenantId, ids)
+
+	if err != nil || len(tasks) == 0 {
+		return false, err
+	}
+
+	finalized, err := repo.Tasks().ListFinalizedWorkflowRuns(ctx, tenantId, ids)
+
+	return len(finalized) == 0, err
 }
 
 func Authorize(ctx context.Context, repo v1.Repository, tenantId uuid.UUID, workflowName string, isChild bool) ([]byte, error) {
