@@ -55,7 +55,15 @@ If no profiles exist or the correct one is missing, proceed to Step 5.
 
 ## Step 5: Create a Profile
 
-You need a Hatchet API token for the target deployment (Hatchet Cloud or the self-hosted instance). Ask the user for one if you do not have it. Then create a profile:
+If the user can approve a request in their browser, log in and let the dashboard create the token. Add `--host <dashboard URL>` for a self-hosted instance:
+
+```bash
+hatchet login --name HATCHET_PROFILE
+```
+
+The command waits until the user approves the request in the dashboard, then saves the profile. If the browser is on another machine, add `--no-browser` and ask the user to open the printed link and paste the token into the prompt.
+
+Otherwise, you need a Hatchet API token for the target deployment (Hatchet Cloud or the self-hosted instance). Ask the user for one if you do not have it. Then create a profile:
 
 ```bash
 hatchet profile add --name HATCHET_PROFILE --token <API_TOKEN>

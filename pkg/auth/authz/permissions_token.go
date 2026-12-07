@@ -38,7 +38,9 @@ func TokenCapabilities(stored []string, readOnly bool) []string {
 // tokenFile maps token capabilities to the REST operations and gRPC procedures they grant.
 //
 //	unavailable:
-//	  rest: [ApiTokenCreate]
+//	  rest: [ApiTokenCreate, ApiTokenUpdateRevoke]
+//	self:
+//	  rest: [ApiTokenUpdateRevoke]
 //	capabilities:
 //	  all:
 //	    rest: ["*"]
@@ -50,6 +52,9 @@ type tokenFile struct {
 	Unavailable struct {
 		REST []string `yaml:"rest"`
 	} `yaml:"unavailable"`
+	Self struct {
+		REST []string `yaml:"rest"`
+	} `yaml:"self"`
 	Capabilities map[string]struct {
 		Inherits    []string `yaml:"inherits"`
 		REST        []string `yaml:"rest"`
@@ -77,6 +82,7 @@ type TokenPermissions struct {
 	rest        grantGraph
 	grpc        grantGraph
 	unavailable map[string]struct{} // lower-cased REST operation ids
+	self        map[string]struct{} // lower-cased unavailable REST operation ids a token may still call on itself
 	info        []CapabilityInfo    // file order, without Includes
 	extension   extensionTargets
 }
@@ -91,7 +97,7 @@ func LoadTokenPermissions(yamlBytes []byte, spec *openapi3.T, services ...protor
 		return nil, err
 	}
 
-	p := &TokenPermissions{rest: grantGraph{}, grpc: grantGraph{}, unavailable: map[string]struct{}{}}
+	p := &TokenPermissions{rest: grantGraph{}, grpc: grantGraph{}, unavailable: map[string]struct{}{}, self: map[string]struct{}{}}
 
 	extensionTags := map[string]string{}
 
@@ -156,6 +162,14 @@ func LoadTokenPermissions(yamlBytes []byte, spec *openapi3.T, services ...protor
 		p.unavailable[strings.ToLower(name)] = struct{}{}
 	}
 
+	for _, name := range f.Self.REST {
+		if _, ok := p.unavailable[strings.ToLower(name)]; !ok {
+			return nil, fmt.Errorf("operation %s is listed under self but is not unavailable", name)
+		}
+
+		p.self[strings.ToLower(name)] = struct{}{}
+	}
+
 	scheme := bearerScheme
 	if err := checkCoverage("operation", specOperations(spec, &scheme), covered); err != nil {
 		return nil, err
@@ -190,6 +204,14 @@ func (p *TokenPermissions) Decide(_ context.Context, req Request) (Decision, err
 	switch a := req.Action.(type) {
 	case RESTAction:
 		if _, ok := p.unavailable[strings.ToLower(a.OperationID)]; ok {
+			_, selfOp := p.self[strings.ToLower(a.OperationID)]
+			sameTenant := a.TenantID != nil && t.TenantID != nil && *a.TenantID == *t.TenantID
+
+			// no capability is needed to act on itself, since revoking only itself can only lose access
+			if selfOp && sameTenant && a.APITokenID != nil && *a.APITokenID == t.TokenID {
+				return Allow(), nil
+			}
+
 			return Deny(TokenRestricted), nil
 		}
 

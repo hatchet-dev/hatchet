@@ -228,7 +228,8 @@ function AuthenticatedInner() {
         !pathname.startsWith('/onboarding/') &&
         !pathname.startsWith('/auth/')
       ) {
-        sessionStorage.setItem(REDIRECT_TARGET_KEY, pathname);
+        // href keeps the search params, which pages such as the CLI login approval carry their request in
+        sessionStorage.setItem(REDIRECT_TARGET_KEY, location.href);
       }
     };
 
@@ -325,7 +326,7 @@ function AuthenticatedInner() {
       const savedRedirect = sessionStorage.getItem(REDIRECT_TARGET_KEY);
       if (savedRedirect) {
         sessionStorage.removeItem(REDIRECT_TARGET_KEY);
-        navigate({ to: savedRedirect, replace: true } as never);
+        navigate({ href: savedRedirect, replace: true });
         return;
       }
 
@@ -392,6 +393,7 @@ function AuthenticatedInner() {
     navigate,
     lastTenant,
     pathname,
+    location.href,
     isOrganizationsPage,
     isTenantsPage,
     isOnboardingVerifyEmailPage,

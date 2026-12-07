@@ -8,6 +8,34 @@ import { Callout } from "@/components/nextra-compat";
 
 The Hatchet CLI supports managing multiple Hatchet instances and tenants using named profiles. This feature makes it easy to switch between different environments, such as development, staging, and production.
 
+## Logging In From the Browser
+
+`hatchet login` creates a profile without copying a token by hand. It opens the Hatchet dashboard, where you sign in, pick a tenant, and approve a new API token. The token is handed back to the CLI and saved as a profile named after the tenant.
+
+```sh
+# Hatchet Cloud
+hatchet login
+
+# A self-hosted instance, with a profile name of your choice
+hatchet login --host https://hatchet.example.com --name production
+```
+
+The token holds every capability and expires after 90 days. Run `hatchet login` again to renew it. Without `--name`, it renews the default profile: it logs in to the same server with the profile's tenant preselected, updates the profile, and revokes the previous token. Pass `--name` to renew a different profile.
+
+If the browser runs on another machine (for example over SSH), pass `--no-browser`. The CLI prints the approval link, and once you approve, the dashboard shows the token for you to paste into the terminal.
+
+To revoke the token and remove the profile:
+
+```sh
+# The default profile
+hatchet logout
+
+# A specific profile
+hatchet logout --name production
+```
+
+`hatchet logout` only revokes tokens that `hatchet login` created. A profile added with `hatchet profile add` is removed, but its token stays valid until you revoke it from the API Tokens page of the tenant settings.
+
 ## Creating a Profile
 
 You can create a new profile using the `hatchet profile add` command. You will need to provide a Hatchet API token for the profile.
