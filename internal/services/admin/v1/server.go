@@ -515,13 +515,7 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("tenant has reached %d%% of its task runs limit", trLimit))
 	}
 
-	authContext, err := runtoken.Authorize(ctx, a.repo, tenantId, req.WorkflowName, false)
-
-	if err != nil {
-		return nil, err
-	}
-
-	opt, err := a.newTriggerOpt(ctx, tenantId, req, authContext)
+	opt, err := a.newTriggerOpt(ctx, tenantId, req, nil)
 
 	if err != nil {
 		if re, ok := err.(*v1.TriggerOptInvalidArgumentError); ok {
@@ -529,6 +523,12 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		}
 
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
+	}
+
+	opt.AuthContext, err = runtoken.Authorize(ctx, a.repo, tenantId, req.WorkflowName, false)
+
+	if err != nil {
+		return nil, err
 	}
 
 	err = a.generateExternalIds(ctx, tenantId, []*v1.WorkflowNameTriggerOpts{opt})

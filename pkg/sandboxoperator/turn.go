@@ -525,7 +525,7 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 	}
 	inst, err := d.Create(ctx, opts)
 	if err != nil {
-		_ = r.repo.SetSandboxInstance(ctx, r.tenantId, sb.ID, "", enums.V1SandboxStatusFAILED, userMessage(err))
+		_ = r.repo.SetSandboxInstance(context.WithoutCancel(ctx), r.tenantId, sb.ID, "", enums.V1SandboxStatusFAILED, userMessage(err))
 		return Instance{}, false, fmt.Errorf("create sandbox instance: %w", err)
 	}
 	if err := r.repo.SetSandboxInstance(ctx, r.tenantId, sb.ID, inst.ID, enums.V1SandboxStatusRUNNING, ""); err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -637,6 +638,10 @@ func (s *DispatcherImpl) mayReadRun(ctx context.Context, tenantId, workflowRunId
 
 	if !ok || principal.Kind != pkgauthz.RunToken {
 		return true
+	}
+
+	if runtoken.CheckOwningRun(ctx, s.repov1, principal) != nil {
+		return false
 	}
 
 	tasks, err := s.repov1.Tasks().FlattenExternalIds(ctx, tenantId, []uuid.UUID{workflowRunId})
