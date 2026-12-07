@@ -47,6 +47,11 @@ from examples.bug_tests.durable_dag_idempotency_hang.worker import (
 )
 from examples.bug_tests.durable_dag_replay_satisfied_order_gap.worker import replay_gap
 from examples.bug_tests.durable_evict_timeout.worker import evictable_durable
+from examples.bug_tests.durable_replay_child_input_key_order.worker import (
+    durable_replay_child_input_key_order,
+    key_order_child_echoes_input,
+    key_order_child_returns_dict,
+)
 from examples.bug_tests.durable_spawn_index_collision.worker import (
     durable_spawn_index_collision,
     spawn_index_child_a,
@@ -374,6 +379,9 @@ def main() -> None:
             child_child_key_bug,
             durable_spawn_index_collision,
             spawn_index_child_a,
+            durable_replay_child_input_key_order,
+            key_order_child_returns_dict,
+            key_order_child_echoes_input,
             spawn_index_child_b,
             durable_child_key_dedup_replay,
             durable_spawn_many_dags,
