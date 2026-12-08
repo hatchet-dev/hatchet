@@ -10,8 +10,8 @@
 --      function copies with CREATE TABLE ... LIKE, or as the parent of a partitioned table.
 --   2. Partitions and ownership: v2_process, v2_partition, v2_tenant_partition.
 --   3. The log: v2_stream_chunk and the v2_stream_event template.
---   4. Configuration: v2_task_config and its side indexes.
---   5. Views: v2_active_tasks_view, v2_finalized_tasks_view, v2_durable_log_view, v2_wait_condition.
+--   4. Configuration: v2_task_version, its policy child tables and its side indexes.
+--   5. Views: v2_active_runs, v2_finalized_runs, v2_durable_log_view, v2_wait_condition.
 --   6. Durable streams as log topics: v2_stream_view, v2_stream_producer_cursor.
 --   7. Triggers and tenant resources: crons, schedules, event filters, rate limits, idempotency keys.
 --   8. Tenants, users and auth.  9. Tenant settings, alerting, integrations.  10. Workers.
@@ -40,8 +40,8 @@
 --     assignment and of single-threaded scheduling is the (tenant_id, namespace) pair.
 --   * Task ids are UUIDv7 and double as the topic id in the log. A task's lifecycle is the sequence of
 --     events on its topic; the task views are projections of that sequence.
---   * The DAG operator is always on: a DAG run is itself a task (the orchestrator), so a single
---     v2_task_config table replaces Workflow / WorkflowVersion / Job / Step and their satellites.
+--   * The DAG operator is always on: a DAG run is itself a task (the orchestrator), so v2_task_version
+--     and its child tables replace Workflow / WorkflowVersion / Job / Step and their satellites.
 --   * The scheduler is one single-threaded loop per (tenant_id, namespace) that keeps queue, slot,
 --     concurrency and timer state in memory and learns about changes through a pgoutbox topic. The
 --     tables here are the durable truth it rebuilds from on takeover, not the data structure it polls.
@@ -878,19 +878,20 @@ CREATE TABLE v2_stream_event (
 -- 4. Configuration
 -- -----------------------------------------------------------------------------------------------------
 
-CREATE TYPE v2_task_config_kind AS ENUM ('TASK', 'DURABLE_TASK', 'DAG');
+CREATE TYPE v2_task_version_kind AS ENUM ('TASK', 'DURABLE_TASK', 'DAG');
 CREATE TYPE v2_sticky_strategy AS ENUM ('NONE', 'SOFT', 'HARD');
 CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
 
--- v2_task_config is the whole of Workflow + WorkflowVersion + Job + Step + StepDesiredWorkerLabel +
+-- v2_task_version is the whole of Workflow + WorkflowVersion + Job + Step + StepDesiredWorkerLabel +
 -- StepExpression + StepRateLimit + StepBatchConfig + StepSlotRequest + StepMatchCondition +
 -- WorkflowConcurrency + v1_workflow_concurrency + v1_step_concurrency + WorkflowTriggerEventRef.
 --
 -- One row per task definition. Roots are identified by (tenant_id, namespace, name); DAG steps are
--- child rows identified by (parent_config_id, step_readable_id). A DAG is a config of kind 'DAG' whose
--- dag_shape lists its step rows; the DAG operator runs the DAG row as a task and spawns one task per
--- step row. A task references exactly one config row, so "what is the configuration of this task" is
--- one primary-key lookup. In v1 the same question is a six-table join per task.
+-- child rows identified by (parent_task_version_id, step_readable_id). A DAG is a version row of kind
+-- 'DAG' whose step rows are its children; the DAG operator runs the DAG row as a task and spawns one
+-- task per step row. A task references exactly one version row, so "what is the configuration of this
+-- task" is one primary-key lookup plus the policy child tables below. In v1 the same question is a
+-- six-table join per task.
 --
 -- A definition (tenant_id, namespace, name) has one row per version string it was registered with,
 -- each MUTABLE in place. Registration without a version overwrites the latest row (v0 when there
@@ -908,14 +909,14 @@ CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
 -- (expressions) or once per revision by the scheduler (limits), never filtered on in SQL; a jsonb
 -- array is cheaper to read than a join and cheaper to write than N rows. The shape of each column is
 -- documented inline; the Go types are the source of truth.
-CREATE TABLE v2_task_config (
+CREATE TABLE v2_task_version (
     id                       uuid                      NOT NULL,            -- UUIDv7, assigned at first registration
     tenant_id                uuid                      NOT NULL,
     namespace                text                      NOT NULL,
     -- roots: the user-facing task or DAG name. steps: "<dag name>/<step_readable_id>"
     name                     text                      NOT NULL,
-    kind                     v2_task_config_kind       NOT NULL,
-    parent_config_id         uuid,                                          -- steps only: the DAG row
+    kind                     v2_task_version_kind       NOT NULL,
+    parent_task_version_id         uuid,                                          -- steps only: the DAG row
     step_readable_id         text,                                          -- steps only
     -- semver as the API sent it, normalized to a leading v; v0 when the API sent none
     version                  text                      NOT NULL DEFAULT 'v0',
@@ -952,9 +953,9 @@ CREATE TABLE v2_task_config (
     -- [{"kind":"SLEEP|USER_EVENT|PARENT_OVERRIDE","readable_data_key":"...","action":"CREATE|QUEUE|CANCEL|SKIP",
     --   "or_group_id":"...","expression":null,"sleep_duration":"10s","event_key":null,"parent_readable_id":null}]
     wait_conditions          jsonb,
-    -- DAG only: {"steps":[{"config_id":"...","readable_id":"...","parents":["..."]}],"on_failure_config_id":"...|null"}
+    -- DAG only: {"steps":[{"task_version_id":"...","readable_id":"...","parents":["..."]}],"on_failure_task_version_id":"...|null"}
     dag_shape                jsonb,
-    -- roots only: event keys that trigger a run; mirrored into v2_task_config_event_trigger for the lookup path
+    -- roots only: event keys that trigger a run; mirrored into v2_task_version_event_trigger for the lookup path
     event_triggers           text[],
     input_schema             jsonb,
     -- {"key_expression":"input.id","ttl_ms":3600000,"method":"TTL|STATUS"}
@@ -971,50 +972,50 @@ CREATE TABLE v2_task_config (
     updated_at               timestamptz               NOT NULL DEFAULT now(),
     deleted_at               timestamptz,
 
-    CONSTRAINT v2_task_config_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_task_config_id_uuid7_check CHECK (v2_is_uuid7(id)),
-    CONSTRAINT v2_task_config_dag_shape_check CHECK ((kind = 'DAG') = (dag_shape IS NOT NULL)),
-    CONSTRAINT v2_task_config_action_check CHECK (kind = 'DAG' OR action_id IS NOT NULL),
-    CONSTRAINT v2_task_config_step_check CHECK ((parent_config_id IS NULL) = (step_readable_id IS NULL)),
-    CONSTRAINT v2_task_config_pause_check CHECK (
+    CONSTRAINT v2_task_version_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_task_version_id_uuid7_check CHECK (v2_is_uuid7(id)),
+    CONSTRAINT v2_task_version_dag_shape_check CHECK ((kind = 'DAG') = (dag_shape IS NOT NULL)),
+    CONSTRAINT v2_task_version_action_check CHECK (kind = 'DAG' OR action_id IS NOT NULL),
+    CONSTRAINT v2_task_version_step_check CHECK ((parent_task_version_id IS NULL) = (step_readable_id IS NULL)),
+    CONSTRAINT v2_task_version_pause_check CHECK (
         (paused_at IS NULL AND paused_cron_behavior IS NULL AND paused_scheduled_behavior IS NULL AND paused_queue_ttl IS NULL)
         OR (paused_at IS NOT NULL AND paused_cron_behavior IS NOT NULL AND paused_scheduled_behavior IS NOT NULL AND paused_queue_ttl IS NOT NULL)
     ),
-    CONSTRAINT v2_task_config_namespace_check CHECK (length(namespace) > 0)
+    CONSTRAINT v2_task_version_namespace_check CHECK (length(namespace) > 0)
 );
 
 -- resolve a root name to the version runs use (trigger, cron, schedule, API run)
-CREATE UNIQUE INDEX v2_task_config_latest_idx ON v2_task_config (tenant_id, namespace, name)
-    WHERE is_latest AND parent_config_id IS NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX v2_task_version_latest_idx ON v2_task_version (tenant_id, namespace, name)
+    WHERE is_latest AND parent_task_version_id IS NULL AND deleted_at IS NULL;
 -- resolve a root name and version to its row (registration)
-CREATE UNIQUE INDEX v2_task_config_version_idx ON v2_task_config (tenant_id, namespace, name, version)
-    WHERE parent_config_id IS NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX v2_task_version_version_idx ON v2_task_version (tenant_id, namespace, name, version)
+    WHERE parent_task_version_id IS NULL AND deleted_at IS NULL;
 -- resolve a step within its DAG (registration upsert, orchestrator spawn)
-CREATE UNIQUE INDEX v2_task_config_step_idx ON v2_task_config (parent_config_id, step_readable_id)
-    WHERE parent_config_id IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX v2_task_version_step_idx ON v2_task_version (parent_task_version_id, step_readable_id)
+    WHERE parent_task_version_id IS NOT NULL AND deleted_at IS NULL;
 
 -- Registration rewrites the row in place; fillfactor leaves room for those updates to stay HOT.
-ALTER TABLE v2_task_config SET (fillfactor = 80);
+ALTER TABLE v2_task_version SET (fillfactor = 80);
 
--- event key -> configs to run. Rewritten by the registration transaction, so a lookup never has to
--- consult the config row's event_triggers. Primary key order is the lookup: a user event on a
+-- event key -> task versions to run. Rewritten by the registration transaction, so a lookup never has
+-- to consult the version row's event_triggers. Primary key order is the lookup: a user event on a
 -- namespace resolves its triggers with one index range.
-CREATE TABLE v2_task_config_event_trigger (
+CREATE TABLE v2_task_version_event_trigger (
     tenant_id  uuid  NOT NULL,
     namespace  text  NOT NULL,
     event_key  text  NOT NULL,
-    config_id  uuid  NOT NULL,
-    CONSTRAINT v2_task_config_event_trigger_pkey PRIMARY KEY (tenant_id, namespace, event_key, config_id)
+    task_version_id  uuid  NOT NULL,
+    CONSTRAINT v2_task_version_event_trigger_pkey PRIMARY KEY (tenant_id, namespace, event_key, task_version_id)
 );
 
-CREATE INDEX v2_task_config_event_trigger_config_idx ON v2_task_config_event_trigger (config_id);
+CREATE INDEX v2_task_version_event_trigger_task_version_idx ON v2_task_version_event_trigger (task_version_id);
 
 CREATE TYPE v2_concurrency_limit_strategy AS ENUM (
     'GROUP_ROUND_ROBIN', 'CANCEL_IN_PROGRESS', 'CANCEL_NEWEST', 'CANCEL_QUEUED_EXCEPT_NEWEST', 'CANCEL_QUEUED_EXCEPT_OLDEST'
 );
 
 -- Shared (formerly tenant-scoped) concurrency strategies, referenced by name from
--- v2_task_config.concurrency[*].shared. Scoped to the namespace, not the tenant: a limit is enforced
+-- v2_task_version.concurrency[*].shared. Scoped to the namespace, not the tenant: a limit is enforced
 -- by exactly one single-threaded scheduler, and the scheduler is per namespace. Mutable in place; the
 -- scheduler reloads it on change.
 CREATE TABLE v2_concurrency_strategy (
@@ -1049,18 +1050,18 @@ CREATE TABLE v2_concurrency_strategy (
 -- projected state can skip the view entirely and enumerate their partition's chunks through
 -- v2_stream_chunk (partition_id, id) instead.
 
-CREATE TYPE v2_task_status AS ENUM (
-    'QUEUED',        -- eligible for assignment
-    'HELD',          -- waiting on a concurrency slot
-    'RATE_LIMITED',  -- waiting on a rate limit window
-    'BACKING_OFF',   -- waiting on retry_after
-    'WAITING',       -- waiting on v2_wait_condition rows (user events, sleeps, parents)
-    'PAUSED',        -- the config is paused (v2_task_config.paused_at)
-    'ASSIGNED',      -- sent to a worker, not yet acked
-    'RUNNING'        -- acked by the worker
+CREATE TYPE v2_run_status AS ENUM (
+    'QUEUED',                  -- eligible for assignment
+    'BLOCKED_BY_CONCURRENCY',  -- waiting on a concurrency slot
+    'BLOCKED_BY_RATE_LIMIT',   -- waiting on a rate limit window
+    'WAITING_FOR_RETRY',       -- waiting on retry_after
+    'WAITING_FOR_CONDITIONS',  -- waiting on v2_wait_condition rows (user events, sleeps, parents)
+    'PAUSED',                  -- the task version is paused (v2_task_version.paused_at)
+    'ASSIGNED',                -- sent to a worker, not yet acked
+    'RUNNING'                  -- acked by the worker
 );
 
-CREATE TYPE v2_task_final_status AS ENUM ('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED');
+CREATE TYPE v2_run_final_status AS ENUM ('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED');
 
 -- One row per task that is not yet finalized. This single table replaces v1_task (for live rows),
 -- v1_queue_item, v1_rate_limited_queue_items, v1_batched_queue_item, v1_paused_workflow_queue_item,
@@ -1074,19 +1075,19 @@ CREATE TYPE v2_task_final_status AS ENUM ('COMPLETED', 'FAILED', 'CANCELLED', 'S
 --
 -- Indexes are on immutable columns only. status, worker_id, timeout_at, retry_after and the other
 -- mutable columns are deliberately unindexed: the namespace scheduler holds queues, slots and timers
--- in memory and rebuilds them from a scan of its namespaces on takeover (v2_active_tasks_view_namespace_idx),
+-- in memory and rebuilds them from a scan of its namespaces on takeover (v2_active_runs_namespace_idx),
 -- so there is no poller that needs them, and leaving them unindexed means every update is HOT.
 -- fillfactor 70 leaves room on the page for those HOT chains between vacuums.
 --
 -- Not stored here: input (in the TASK_CREATED event, located by created_event_id and lower(chunk_ranges[1])),
--- the task's own config beyond the two snapshotted fields (one lookup through config_id), its
--- creation time (v2_uuid7_timestamp(id)).
-CREATE TABLE v2_active_tasks_view (
+-- the task's own configuration beyond the two snapshotted fields (one lookup through task_version_id),
+-- its creation time (v2_uuid7_timestamp(id)).
+CREATE TABLE v2_active_runs (
     id                     uuid                 NOT NULL,            -- UUIDv7; also the topic id
     tenant_id              uuid                 NOT NULL,
     namespace              text                 NOT NULL,
-    config_id              uuid                 NOT NULL,
-    status                 v2_task_status       NOT NULL DEFAULT 'QUEUED',
+    task_version_id              uuid                 NOT NULL,
+    status                 v2_run_status       NOT NULL DEFAULT 'QUEUED',
 
     -- place in the spawn tree. root_task_id is what the API calls the run; for a single task it is
     -- the task itself, for a DAG step it is the orchestrator (or the orchestrator's root).
@@ -1097,7 +1098,7 @@ CREATE TABLE v2_active_tasks_view (
     display_name           text                 NOT NULL,
 
     -- scheduling inputs, evaluated at insert and immutable afterwards. action_id and queue are
-    -- snapshotted from the (mutable) config so a queued task cannot move under the in-memory queue.
+    -- snapshotted from the (mutable) version row so a queued task cannot move under the in-memory queue.
     action_id              text,
     queue                  text,
     priority               integer              NOT NULL DEFAULT 1,
@@ -1130,14 +1131,14 @@ CREATE TABLE v2_active_tasks_view (
     last_event_id          bigint               NOT NULL,
     chunk_ranges           int8range[]          NOT NULL,
 
-    CONSTRAINT v2_active_tasks_view_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_active_tasks_view_id_uuid7_check CHECK (v2_is_uuid7(id))
+    CONSTRAINT v2_active_runs_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_active_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 );
 
 -- takeover scan: every live task of a namespace, in creation order
-CREATE INDEX v2_active_tasks_view_namespace_idx ON v2_active_tasks_view (tenant_id, namespace, id);
+CREATE INDEX v2_active_runs_namespace_idx ON v2_active_runs (tenant_id, namespace, id);
 
-ALTER TABLE v2_active_tasks_view SET (
+ALTER TABLE v2_active_runs SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
     autovacuum_analyze_scale_factor = '0.05',
@@ -1157,12 +1158,12 @@ ALTER TABLE v2_active_tasks_view SET (
 -- what the core engine needs after finalization: the pointers to the creation and final events for
 -- parents and durable replays, and the chunk list for the task detail page. last_event_id is kept
 -- separately from finalized_event_id because a late event (a log line after completion) moves it.
-CREATE TABLE v2_finalized_tasks_view (
+CREATE TABLE v2_finalized_runs (
     id                   uuid                   NOT NULL,
     tenant_id            uuid                   NOT NULL,
     namespace            text                   NOT NULL,
-    config_id            uuid                   NOT NULL,
-    status               v2_task_final_status   NOT NULL,
+    task_version_id            uuid                   NOT NULL,
+    status               v2_run_final_status   NOT NULL,
     root_task_id         uuid                   NOT NULL,
     parent_task_id       uuid,
     child_index          integer,
@@ -1178,8 +1179,8 @@ CREATE TABLE v2_finalized_tasks_view (
     additional_metadata  jsonb,
     last_event_id        bigint                 NOT NULL,
     chunk_ranges         int8range[]            NOT NULL,
-    CONSTRAINT v2_finalized_tasks_view_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_finalized_tasks_view_id_uuid7_check CHECK (v2_is_uuid7(id))
+    CONSTRAINT v2_finalized_runs_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_finalized_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
 
 -- Durable task bookkeeping: the counters v1 kept in v1_durable_event_log_file. The entries themselves
@@ -1839,14 +1840,14 @@ CREATE TABLE v2_task_tag (
 
 -- from v0 "_WorkflowToWorkflowTag" ("A" = Workflow id, "B" = WorkflowTag id). v2 task configs
 -- are identified by (tenant_id, namespace, name), so the join is keyed by task name.
-CREATE TABLE v2_task_config_tag (
+CREATE TABLE v2_task_version_tag (
     tenant_id uuid NOT NULL,
     namespace text NOT NULL,
     task_name text NOT NULL,
     tag_id uuid NOT NULL,
 
-    CONSTRAINT v2_task_config_tag_pkey PRIMARY KEY (tenant_id, namespace, task_name, tag_id),
-    CONSTRAINT v2_task_config_tag_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES v2_task_tag (id) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT v2_task_version_tag_pkey PRIMARY KEY (tenant_id, namespace, task_name, tag_id),
+    CONSTRAINT v2_task_version_tag_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES v2_task_tag (id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 CREATE UNIQUE INDEX v2_tenant_alerting_settings_tenant_id_key ON v2_tenant_alerting_settings (tenant_id);
@@ -1864,7 +1865,7 @@ CREATE UNIQUE INDEX v2_sns_integration_tenant_id_topic_arn_key ON v2_sns_integra
 CREATE UNIQUE INDEX v2_task_tag_tenant_id_name_key ON v2_task_tag (tenant_id, name);
 
 -- tags of a task config are read by the pk; this serves "configs carrying tag X"
-CREATE INDEX v2_task_config_tag_tag_id_idx ON v2_task_config_tag (tag_id);
+CREATE INDEX v2_task_version_tag_tag_id_idx ON v2_task_version_tag (tag_id);
 
 
 -- -----------------------------------------------------------------------------------------------------
@@ -2428,15 +2429,15 @@ ALTER TABLE v2_outbox_message SET (
 -- v2_lock_task locks a task's active row for the batch and checks its status. Locking BEFORE the
 -- batch takes event ids from the partition sequence is also what gives a topic ids in commit order:
 -- two writers of one task allocate in the order they got the lock.
-CREATE OR REPLACE FUNCTION v2_lock_task(p_tenant_id uuid, p_task_id uuid, p_statuses v2_task_status[] DEFAULT NULL, p_attempt integer DEFAULT NULL) RETURNS void
+CREATE OR REPLACE FUNCTION v2_lock_task(p_tenant_id uuid, p_task_id uuid, p_statuses v2_run_status[] DEFAULT NULL, p_attempt integer DEFAULT NULL) RETURNS void
     LANGUAGE plpgsql AS
 $$
 DECLARE
-    v_status v2_task_status;
+    v_status v2_run_status;
     v_attempt integer;
 BEGIN
     SELECT status, retry_count + internal_retry_count INTO v_status, v_attempt
-    FROM v2_active_tasks_view
+    FROM v2_active_runs
     WHERE id = p_task_id AND tenant_id = p_tenant_id
     FOR UPDATE;
 
@@ -2524,7 +2525,7 @@ $$;
 -- v0 "WorkerAssignEvent": v0 assignment debugging log, superseded by task events.
 -- v0 "Service", "_ServiceToWorker": v0 worker service grouping, unused since v1.
 -- v0 "Action", "_ActionToWorker": folded into v2_worker_action.
--- v0 "_WorkflowToWorkflowTag": folded into v2_task_config_tag (keyed by task name).
+-- v0 "_WorkflowToWorkflowTag": folded into v2_task_version_tag (keyed by task name).
 -- v0 "TenantVcsProvider" and enum "VcsProvider": dead GitHub VCS integration.
 -- v0 "Tenant".canUpgradeV1: v0 -> v1 upgrade flag.
 -- v0 "TenantAlertingSettings".tickerId: ticker pinning, see Ticker.

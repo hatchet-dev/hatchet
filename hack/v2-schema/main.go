@@ -112,7 +112,7 @@ func run(reset, bootstrap bool, schemaPath string) error {
 	for d := -1; d <= 2; d++ {
 		day := time.Now().UTC().AddDate(0, 0, d).Format("2006-01-02")
 
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_finalized_tasks_view', $1::date)`, day); err != nil {
+		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)`, day); err != nil {
 			return fmt.Errorf("could not create the finalized view partition for %s: %w", day, err)
 		}
 	}
