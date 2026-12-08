@@ -24,3 +24,15 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
 	return nil, errUnimplemented
 }
+
+func (i *IngestorImpl) replaySingleEventV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.ReplayEventRequest) (*contracts.Event, error) {
+	return nil, errUnimplemented
+}
+
+func (i *IngestorImpl) putStreamEventV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {
+	return nil, errUnimplemented
+}
+
+func (i *IngestorImpl) putLogV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {
+	return nil, errUnimplemented
+}

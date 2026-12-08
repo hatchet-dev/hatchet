@@ -23,6 +23,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
 
@@ -47,6 +48,9 @@ type OperatorServiceImpl struct {
 	svc     *operatorsvc.Service
 	durable durableTaskDelegate
 	l       *zerolog.Logger
+
+	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
+	repov2 repov2.Repository
 }
 
 type OperatorServiceOpt func(*OperatorServiceOpts)
@@ -61,6 +65,8 @@ type OperatorServiceOpts struct {
 
 	maxListenStreamsPerOperator int
 	maxActionsPerOperator       int64
+
+	repov2 repov2.Repository
 }
 
 func defaultOperatorServiceOpts() *OperatorServiceOpts {
@@ -100,6 +106,13 @@ func WithDispatcher(d *dispatcher.DispatcherImpl) OperatorServiceOpt {
 func WithRepository(r repository.Repository) OperatorServiceOpt {
 	return func(opts *OperatorServiceOpts) {
 		opts.repo = r
+	}
+}
+
+// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
+func WithRepositoryV2(r repov2.Repository) OperatorServiceOpt {
+	return func(opts *OperatorServiceOpts) {
+		opts.repov2 = r
 	}
 }
 
@@ -158,6 +171,7 @@ func New(fs ...OperatorServiceOpt) (*OperatorServiceImpl, error) {
 		svc:     svc,
 		durable: opts.dispatcher.V1(),
 		l:       &newLogger,
+		repov2:  opts.repov2,
 	}, nil
 }
 
