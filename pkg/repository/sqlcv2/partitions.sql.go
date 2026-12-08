@@ -85,7 +85,7 @@ func (q *Queries) CountLiveSchedulers(ctx context.Context, db DBTX) (int64, erro
 
 const createFinalizedPartition = `-- name: CreateFinalizedPartition :one
 SELECT
-    create_v2_uuid7_range_partition('v2_finalized_tasks_view', $1::date)
+    create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)
 `
 
 func (q *Queries) CreateFinalizedPartition(ctx context.Context, db DBTX, targetDate pgtype.Date) (int32, error) {

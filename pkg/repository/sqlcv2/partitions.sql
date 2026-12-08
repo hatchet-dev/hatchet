@@ -120,7 +120,7 @@ RETURNING id;
 
 -- name: CreateFinalizedPartition :one
 SELECT
-    create_v2_uuid7_range_partition('v2_finalized_tasks_view', @target_date::date);
+    create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
 
 -- name: AssertPartitionOwner :batchexec
 -- Fencing: aborts the batch it rides in when the process no longer owns the partition.
