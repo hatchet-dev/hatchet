@@ -84,7 +84,7 @@ function CronsTable() {
   const handleConfirmDelete = () => {
     if (showDeleteCron) {
       setShowDeleteCron(undefined);
-      refetch();
+      void refetch();
     }
   };
 

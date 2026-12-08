@@ -135,7 +135,7 @@ const AlertingSettings: React.FC = () => {
     },
     onSuccess: () => {
       setIsLoading(false);
-      alertingSettings.refetch();
+      void alertingSettings.refetch();
     },
     onError: handleApiError,
   });
@@ -281,7 +281,7 @@ function EmailGroupsList() {
         <CreateEmailGroup
           onSuccess={() => {
             setShowGroupsDialog(false);
-            listEmailGroupQuery.refetch();
+            void listEmailGroupQuery.refetch();
           }}
           showGroupDialog={showGroupsDialog}
           setShowGroupDialog={setShowGroupsDialog}
@@ -293,7 +293,7 @@ function EmailGroupsList() {
           setShowEmailGroupDelete={() => setDeleteEmailGroup(null)}
           onSuccess={() => {
             setDeleteEmailGroup(null);
-            listEmailGroupQuery.refetch();
+            void listEmailGroupQuery.refetch();
           }}
         />
       )}
@@ -453,7 +453,7 @@ function SlackWebhooksList() {
           setShowSlackWebhookDelete={() => setDeleteSlack(null)}
           onSuccess={() => {
             setDeleteSlack(null);
-            listWebhooksQuery.refetch();
+            void listWebhooksQuery.refetch();
           }}
         />
       )}
@@ -570,7 +570,7 @@ function SNSIntegrationsList() {
           showSNSDialog={showSNSDialog}
           setShowSNSDialog={setShowSNSDialog}
           onSuccess={() => {
-            listIntegrationsQuery.refetch();
+            void listIntegrationsQuery.refetch();
           }}
         />
       )}
@@ -580,7 +580,7 @@ function SNSIntegrationsList() {
           setShowSNSDelete={() => setDeleteSNS(null)}
           onSuccess={() => {
             setDeleteSNS(null);
-            listIntegrationsQuery.refetch();
+            void listIntegrationsQuery.refetch();
           }}
         />
       )}

@@ -240,7 +240,7 @@ export function useLogs({
       }
     };
 
-    pollForNewLogs();
+    void pollForNewLogs();
 
     return () => {
       if (timeoutIdRef.current) {
@@ -294,7 +294,7 @@ export function useLogs({
 
   const fetchOlderLogs = useCallback(() => {
     if (!getLogsQuery.isFetchingNextPage && getLogsQuery.hasNextPage) {
-      getLogsQuery.fetchNextPage();
+      void getLogsQuery.fetchNextPage();
     }
   }, [getLogsQuery]);
 
