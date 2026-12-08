@@ -968,10 +968,14 @@ class Runner:
                 return self.config.payload_encryptor.encrypt(
                     serialized_output.encode("utf-8")
                 ).model_dump_json(by_alias=True)
-            except Exception as e:
+            except Exception:
+                ## The key provider's error can name KMS resources, and the worker sends the message and
+                ## traceback of this error to the engine, so the original is only logged on the worker.
+                logger.exception("failed to encrypt task output")
+
                 raise IllegalTaskOutputError(
-                    f"Failed to encrypt task output: {e}"
-                ) from e
+                    "Failed to encrypt task output. See the worker logs for the key provider's error."
+                ) from None
 
         return serialized_output
 
