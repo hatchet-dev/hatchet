@@ -291,7 +291,7 @@ export function CloudOrganizationSettings({
   const [ssoIsConfigured, setSsoIsConfigured] = useState(false);
 
   const organizationEntitlementsQuery = useQuery({
-    ...orgApi.organizationEntitlementsGetQuery(orgId!),
+    ...orgApi.organizationEntitlementsGetQuery(orgId),
     enabled: !!orgId && canManageSso,
   });
   const canUseSso = organizationEntitlementsQuery.data?.canSSO === true;
@@ -352,22 +352,22 @@ export function CloudOrganizationSettings({
   };
 
   const organizationQuery = useQuery({
-    ...orgApi.organizationGetQuery(orgId!),
+    ...orgApi.organizationGetQuery(orgId),
     enabled: !!orgId,
   });
 
   const managementTokensQuery = useQuery({
-    ...orgApi.managementTokenListQuery(orgId!),
+    ...orgApi.managementTokenListQuery(orgId),
     enabled: !!orgId,
   });
 
   const organizationInvitesQuery = useQuery({
-    ...orgApi.organizationInviteListQuery(orgId!),
+    ...orgApi.organizationInviteListQuery(orgId),
     enabled: !!orgId,
   });
 
   const organizationAvailableShardsQuery = useQuery({
-    ...orgApi.organizationAvailableShardsQuery(orgId!),
+    ...orgApi.organizationAvailableShardsQuery(orgId),
     enabled: !!orgId && isControlPlaneEnabled && isOrganizationOwner,
   });
 
@@ -375,7 +375,7 @@ export function CloudOrganizationSettings({
   // exist on a user group without yet being applied to any tenant. Shares the
   // query cache with UserGroupsTab (same key), so this adds no extra request.
   const userGroupsQuery = useQuery({
-    ...orgApi.userGroupsListQuery(orgId!),
+    ...orgApi.userGroupsListQuery(orgId),
     enabled: !!orgId && isControlPlaneEnabled && isOrganizationOwner,
   });
 

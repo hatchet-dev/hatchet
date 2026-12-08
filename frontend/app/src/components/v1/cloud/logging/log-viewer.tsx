@@ -540,7 +540,7 @@ export function LogViewer({
                   )}
                   onClick={
                     onViewRun && log.taskExternalId
-                      ? () => onViewRun(log.taskExternalId!)
+                      ? onViewRun.bind(null, log.taskExternalId)
                       : undefined
                   }
                 >

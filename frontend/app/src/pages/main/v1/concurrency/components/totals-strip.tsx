@@ -33,11 +33,13 @@ export function TotalsStrip({
   const queuedKeys = totals?.queuedKeyCount ?? 0;
 
   const longest = strategies
-    .filter((s) => s.oldestQueuedAt)
+    .filter((s): s is V1ConcurrencyStrategy & { oldestQueuedAt: string } =>
+      Boolean(s.oldestQueuedAt),
+    )
     .sort(
       (a, b) =>
-        new Date(a.oldestQueuedAt!).getTime() -
-        new Date(b.oldestQueuedAt!).getTime(),
+        new Date(a.oldestQueuedAt).getTime() -
+        new Date(b.oldestQueuedAt).getTime(),
     )[0];
 
   return (
@@ -91,7 +93,7 @@ export function TotalsStrip({
             <button
               type="button"
               className="max-w-full truncate font-mono text-primary hover:underline"
-              onClick={() => onOpenKey(longest, longest.oldestQueuedKey!)}
+              onClick={onOpenKey.bind(null, longest, longest.oldestQueuedKey)}
             >
               {longest.oldestQueuedKey}
             </button>

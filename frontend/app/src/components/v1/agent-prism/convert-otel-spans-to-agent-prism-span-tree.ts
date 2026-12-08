@@ -233,9 +233,10 @@ function mergeQueuedSpans(nodes: OtelSpanTree[]): void {
     for (const node of nodes) {
       if (isStartStepRunSpan(node)) {
         const stepRunId = getStepRunId(node);
-        if (stepRunId && queuedByStepRunId.has(stepRunId)) {
-          node.queuedPhase = queuedByStepRunId.get(stepRunId);
-          toRemove.add(node.queuedPhase!.spanId);
+        const queued = stepRunId ? queuedByStepRunId.get(stepRunId) : undefined;
+        if (queued) {
+          node.queuedPhase = queued;
+          toRemove.add(queued.spanId);
         }
       }
     }
@@ -336,7 +337,7 @@ function synthesizeInProgressSpans(
       `__synthetic_running_${stepRunId}__`,
       node.parentSpanId,
       new Date(qEndMs).toISOString(),
-      { ...node.spanAttributes! },
+      { ...node.spanAttributes },
       { queuedPhase: node, inProgress: true },
     );
   }
@@ -651,7 +652,10 @@ function buildRawTree(
 
   const rootSpans: OtelSpanTree[] = [];
   for (const span of spans) {
-    const converted = spanMap.get(span.spanId)!;
+    const converted = spanMap.get(span.spanId);
+    if (!converted) {
+      continue;
+    }
     if (span.parentSpanId && span.parentSpanId !== span.spanId) {
       const parent = spanMap.get(span.parentSpanId);
       if (parent) {

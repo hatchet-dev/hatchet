@@ -84,11 +84,12 @@ export function groupSiblings(
 
   const byName = new Map<string, OtelSpanTree[]>();
   for (const child of children) {
-    const name = child.spanName;
-    if (!byName.has(name)) {
-      byName.set(name, []);
+    const siblings = byName.get(child.spanName);
+    if (siblings) {
+      siblings.push(child);
+    } else {
+      byName.set(child.spanName, [child]);
     }
-    byName.get(name)!.push(child);
   }
 
   const result: (
@@ -99,7 +100,7 @@ export function groupSiblings(
 
   for (const child of children) {
     const name = child.spanName;
-    const siblings = byName.get(name)!;
+    const siblings = byName.get(name) ?? [];
 
     if (siblings.length <= GROUP_THRESHOLD) {
       result.push({ kind: 'span' as const, span: child });
