@@ -133,6 +133,9 @@ message DurableTaskTriggerRunsRequest {
     string durable_task_external_id = 2;
 
     repeated TriggerWorkflowRequest trigger_opts = 3;
+
+    // Identical on every request a single spawn call is split into, so the chunks read back as one batch.
+    optional string spawn_id = 4;
 }
 
 message DurableTaskWaitForRequest {

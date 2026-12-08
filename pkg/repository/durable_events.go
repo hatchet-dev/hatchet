@@ -80,6 +80,9 @@ type IngestMemoOpts struct {
 
 type IngestTriggerRunsOpts struct {
 	TriggerOpts []*WorkflowNameTriggerOpts `validate:"required,min=1"`
+	// SpawnId is stored on the created entries but kept out of their idempotency keys: an SDK
+	// generates a new one when it replays the same spawn.
+	SpawnId *uuid.UUID // (optional)
 }
 
 type IngestWaitForOpts struct {
@@ -687,6 +690,7 @@ type GetOrCreateLogEntryOpt struct {
 	// (an in-place replay), so there is no run left for the trigger path to spawn.
 	IsTriggered bool
 	TriggerOpts *WorkflowNameTriggerOpts
+	SpawnId     uuid.UUID
 }
 
 func (o GetOrCreateLogEntryOpt) idempotencyKeyMatches(existing *sqlcv1.BulkGetDurableEventLogEntriesRow) bool {
@@ -1160,6 +1164,7 @@ func (r *durableEventsRepository) getOrCreateEventLogEntriesForTasks(
 		Istriggereds:                         make([]bool, 0),
 		Usermessages:                         make([]string, 0),
 		Waitdatas:                            make([]string, 0),
+		Spawnids:                             make([]uuid.UUID, 0),
 	}
 
 	for _, state := range survivingStates {
@@ -1184,6 +1189,7 @@ func (r *durableEventsRepository) getOrCreateEventLogEntriesForTasks(
 			}
 
 			createParams.Waitdatas = append(createParams.Waitdatas, entry.WaitData)
+			createParams.Spawnids = append(createParams.Spawnids, entry.SpawnId)
 		}
 	}
 
@@ -2161,6 +2167,11 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 
 		innerOpts := make([]GetOrCreateLogEntryOpt, len(opts.TriggerRuns.TriggerOpts))
 
+		var spawnId uuid.UUID
+		if opts.TriggerRuns.SpawnId != nil {
+			spawnId = *opts.TriggerRuns.SpawnId
+		}
+
 		nonSkipOffset := int64(0)
 		for i, triggerOpts := range opts.TriggerRuns.TriggerOpts {
 			if triggerOpts.ShouldSkip {
@@ -2228,6 +2239,7 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 				IsSatisfied:         isSatisfied,
 				IsTriggered:         childrenToReplay[triggerOpts.ExternalId],
 				TriggerOpts:         triggerOpts,
+				SpawnId:             spawnId,
 			}
 		}
 

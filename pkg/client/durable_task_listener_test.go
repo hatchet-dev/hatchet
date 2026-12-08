@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -797,6 +798,7 @@ func TestSendTriggerRunsRequestSplitsChildrenAcrossRequests(t *testing.T) {
 	}
 
 	requestSizes := make(chan int, 3)
+	spawnIDs := make(chan string, 3)
 	go func() {
 		nextNodeID := int64(0)
 		for range 3 {
@@ -814,6 +816,7 @@ func TestSendTriggerRunsRequestSplitsChildrenAcrossRequests(t *testing.T) {
 				nextNodeID++
 			}
 			requestSizes <- len(runEntries)
+			spawnIDs <- triggerRuns.GetSpawnId()
 
 			stream.recvCh <- &v1.DurableTaskResponse{
 				Message: &v1.DurableTaskResponse_TriggerRunsAck{
@@ -833,6 +836,12 @@ func TestSendTriggerRunsRequestSplitsChildrenAcrossRequests(t *testing.T) {
 	assert.Equal(t, triggerRunsMaxChildrenPerRequest, <-requestSizes)
 	assert.Equal(t, triggerRunsMaxChildrenPerRequest, <-requestSizes)
 	assert.Equal(t, 50, <-requestSizes)
+
+	spawnID := <-spawnIDs
+	_, err = uuid.Parse(spawnID)
+	require.NoError(t, err)
+	assert.Equal(t, spawnID, <-spawnIDs)
+	assert.Equal(t, spawnID, <-spawnIDs)
 
 	require.Len(t, entries, childCount)
 	for i, entry := range entries {

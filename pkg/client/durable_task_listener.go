@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -666,7 +667,8 @@ func (l *DurableTaskListener) forgetPendingCallbackLocked(key PendingCallbackKey
 
 // SendTriggerRunsRequest sends child workflow requests and waits for their event-log acks.
 // The children are sent in requests of at most triggerRunsMaxChildrenPerRequest, one after
-// the other, and the returned entries are in the order of triggerOpts.
+// the other, all carrying the same spawn id, and the returned entries are in the order of
+// triggerOpts.
 func (l *DurableTaskListener) SendTriggerRunsRequest(
 	ctx context.Context,
 	taskExternalID string,
@@ -674,9 +676,10 @@ func (l *DurableTaskListener) SendTriggerRunsRequest(
 	triggerOpts []*v1.TriggerWorkflowRequest,
 ) ([]TriggerRunAckEntry, error) {
 	entries := make([]TriggerRunAckEntry, 0, len(triggerOpts))
+	spawnID := uuid.NewString()
 
 	for triggerOptsForRequest := range slices.Chunk(triggerOpts, triggerRunsMaxChildrenPerRequest) {
-		entriesForRequest, err := l.sendSingleTriggerRunsRequest(ctx, taskExternalID, invocationCount, triggerOptsForRequest)
+		entriesForRequest, err := l.sendSingleTriggerRunsRequest(ctx, taskExternalID, invocationCount, spawnID, triggerOptsForRequest)
 		if err != nil {
 			return nil, err
 		}
@@ -691,6 +694,7 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 	ctx context.Context,
 	taskExternalID string,
 	invocationCount int32,
+	spawnID string,
 	triggerOpts []*v1.TriggerWorkflowRequest,
 ) ([]TriggerRunAckEntry, error) {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline && l.triggerAckTTL > 0 {
@@ -714,6 +718,7 @@ func (l *DurableTaskListener) sendSingleTriggerRunsRequest(
 				InvocationCount:       invocationCount,
 				DurableTaskExternalId: taskExternalID,
 				TriggerOpts:           triggerOpts,
+				SpawnId:               &spawnID,
 			},
 		},
 	}); err != nil {

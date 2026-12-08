@@ -1280,6 +1280,19 @@ func (d *DispatcherServiceImpl) handleMemo(
 	return nil
 }
 
+func parseSpawnId(spawnId *string) *uuid.UUID {
+	if spawnId == nil {
+		return nil
+	}
+
+	id, err := uuid.Parse(*spawnId)
+	if err != nil {
+		return nil
+	}
+
+	return &id
+}
+
 func (d *DispatcherServiceImpl) handleTriggerRuns(
 	ctx context.Context,
 	invocation *durableTaskInvocation,
@@ -1336,6 +1349,7 @@ func (d *DispatcherServiceImpl) handleTriggerRuns(
 		},
 		TriggerRuns: &v1.IngestTriggerRunsOpts{
 			TriggerOpts: triggerOpts,
+			SpawnId:     parseSpawnId(req.SpawnId),
 		},
 	})
 

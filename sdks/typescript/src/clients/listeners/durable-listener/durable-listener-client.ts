@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { EventEmitter, on } from 'events';
 import { Channel, ClientFactory } from 'nice-grpc';
 import { isAbortError } from 'abort-controller-x';
@@ -729,6 +730,7 @@ export class DurableListenerClient {
     event: RunChildrenEvent
   ): Promise<DurableTaskEventRunAck> {
     const runEntries: DurableTaskEventRunAck['runEntries'] = [];
+    const spawnId = randomUUID();
 
     for (
       let start = 0;
@@ -739,6 +741,7 @@ export class DurableListenerClient {
         invocationCount,
         durableTaskExternalId,
         triggerOpts: event.triggerOpts.slice(start, start + RUN_CHILDREN_MAX_CHILDREN_PER_REQUEST),
+        spawnId,
       };
       const ack = await this._sendRequestAndAwaitAck(durableTaskExternalId, invocationCount, {
         triggerRuns: triggerRunsReq,
