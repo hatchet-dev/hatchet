@@ -78,7 +78,11 @@ INSERT INTO v2_task_config (
     dag_shape,
     event_triggers,
     input_schema,
-    idempotency
+    idempotency,
+    paused_at,
+    paused_cron_behavior,
+    paused_scheduled_behavior,
+    paused_queue_ttl
 ) VALUES (
     @id::uuid,
     @tenant_id::uuid,
@@ -104,7 +108,11 @@ INSERT INTO v2_task_config (
     sqlc.narg('dag_shape')::jsonb,
     @event_triggers::text[],
     sqlc.narg('input_schema')::jsonb,
-    sqlc.narg('idempotency')::jsonb
+    sqlc.narg('idempotency')::jsonb,
+    sqlc.narg('paused_at')::timestamptz,
+    sqlc.narg('paused_cron_behavior')::v2_paused_queue_behavior,
+    sqlc.narg('paused_scheduled_behavior')::v2_paused_queue_behavior,
+    sqlc.narg('paused_queue_ttl')::interval
 ) RETURNING *;
 
 -- name: UpdateTaskConfig :one
@@ -138,6 +146,8 @@ WHERE
 RETURNING *;
 
 -- name: UpsertStepConfig :one
+-- A new step takes the pause state passed in, the definition's; an existing step keeps its own,
+-- which PauseTaskConfig set together with every other row of the definition.
 INSERT INTO v2_task_config (
     id,
     tenant_id,
@@ -155,12 +165,17 @@ INSERT INTO v2_task_config (
     retry_backoff_factor,
     retry_max_backoff,
     default_priority,
+    sticky,
     concurrency,
     rate_limits,
     desired_worker_labels,
     slot_requests,
     batch,
-    wait_conditions
+    wait_conditions,
+    paused_at,
+    paused_cron_behavior,
+    paused_scheduled_behavior,
+    paused_queue_ttl
 ) VALUES (
     @id::uuid,
     @tenant_id::uuid,
@@ -178,13 +193,20 @@ INSERT INTO v2_task_config (
     sqlc.narg('retry_backoff_factor')::double precision,
     sqlc.narg('retry_max_backoff')::interval,
     @default_priority::integer,
+    @sticky::v2_sticky_strategy,
     sqlc.narg('concurrency')::jsonb,
     sqlc.narg('rate_limits')::jsonb,
     sqlc.narg('desired_worker_labels')::jsonb,
     sqlc.narg('slot_requests')::jsonb,
     sqlc.narg('batch')::jsonb,
-    sqlc.narg('wait_conditions')::jsonb
-) ON CONFLICT (parent_config_id, step_readable_id) WHERE parent_config_id IS NOT NULL AND deleted_at IS NULL DO UPDATE SET
+    sqlc.narg('wait_conditions')::jsonb,
+    sqlc.narg('paused_at')::timestamptz,
+    sqlc.narg('paused_cron_behavior')::v2_paused_queue_behavior,
+    sqlc.narg('paused_scheduled_behavior')::v2_paused_queue_behavior,
+    sqlc.narg('paused_queue_ttl')::interval
+)
+ON CONFLICT (parent_config_id, step_readable_id) WHERE parent_config_id IS NOT NULL AND deleted_at IS NULL
+DO UPDATE SET
     kind = EXCLUDED.kind,
     checksum = EXCLUDED.checksum,
     action_id = EXCLUDED.action_id,
@@ -194,6 +216,7 @@ INSERT INTO v2_task_config (
     retry_backoff_factor = EXCLUDED.retry_backoff_factor,
     retry_max_backoff = EXCLUDED.retry_max_backoff,
     default_priority = EXCLUDED.default_priority,
+    sticky = EXCLUDED.sticky,
     concurrency = EXCLUDED.concurrency,
     rate_limits = EXCLUDED.rate_limits,
     desired_worker_labels = EXCLUDED.desired_worker_labels,
@@ -258,7 +281,8 @@ SELECT
 ON CONFLICT DO NOTHING;
 
 -- name: PauseTaskConfig :exec
--- Pause is state of the definition: every version row of the name and their step rows.
+-- Pause is state of the definition: every version row of the name and their step rows. Run under
+-- LockTaskConfigName in the same transaction, so a registration cannot add rows it misses.
 WITH roots AS (
     SELECT
         id
@@ -283,6 +307,7 @@ WHERE
     OR parent_config_id IN (SELECT id FROM roots);
 
 -- name: UnpauseTaskConfig :exec
+-- Run under LockTaskConfigName in the same transaction, as PauseTaskConfig.
 WITH roots AS (
     SELECT
         id

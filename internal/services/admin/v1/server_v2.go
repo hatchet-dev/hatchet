@@ -114,6 +114,12 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 		concurrency = append(concurrency, req.Concurrency)
 	}
 
+	readableIDs, err := validateTasks(req.Tasks)
+
+	if err != nil {
+		return nil, err
+	}
+
 	var errs []error
 
 	jsonb := func(b []byte, err error) []byte {
@@ -136,27 +142,7 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 
 	opts.Concurrency = jsonb(messageListJSON(concurrency))
 
-	readableIDs := make(map[string]bool, len(req.Tasks))
-
 	for _, task := range req.Tasks {
-		if task.ReadableId == "" {
-			return nil, fmt.Errorf("task %q is missing a readable id", task.Action)
-		}
-
-		if readableIDs[task.ReadableId] {
-			return nil, fmt.Errorf("task %q is declared twice", task.ReadableId)
-		}
-
-		readableIDs[task.ReadableId] = true
-	}
-
-	for _, task := range req.Tasks {
-		for _, parent := range task.Parents {
-			if !readableIDs[parent] {
-				return nil, fmt.Errorf("parent %q of task %q is not a task of the workflow", parent, task.ReadableId)
-			}
-		}
-
 		opts.Steps = append(opts.Steps, repov2.StepOpts{
 			ReadableID: task.ReadableId, Kind: taskKind(task), Parents: task.Parents, TaskConfigOpts: taskConfigOpts(task, &errs),
 		})
@@ -173,6 +159,63 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 	}
 
 	return opts, errors.Join(errs...)
+}
+
+// validateTasks checks that every task has its own readable id, that parents name tasks of the
+// workflow and that the parent graph has no cycle; it returns the set of readable ids.
+func validateTasks(tasks []*contracts.CreateTaskOpts) (map[string]bool, error) {
+	readableIDs := make(map[string]bool, len(tasks))
+
+	for _, task := range tasks {
+		if task.ReadableId == "" {
+			return nil, fmt.Errorf("task %q is missing a readable id", task.Action)
+		}
+
+		if readableIDs[task.ReadableId] {
+			return nil, fmt.Errorf("task %q is declared twice", task.ReadableId)
+		}
+
+		readableIDs[task.ReadableId] = true
+	}
+
+	// peel tasks whose parents are all peeled; what cannot be peeled is a cycle
+	waiting := make(map[string][]string, len(tasks))
+
+	for _, task := range tasks {
+		for _, parent := range task.Parents {
+			if !readableIDs[parent] {
+				return nil, fmt.Errorf("parent %q of task %q is not a task of the workflow", parent, task.ReadableId)
+			}
+		}
+
+		waiting[task.ReadableId] = task.Parents
+	}
+
+	for len(waiting) > 0 {
+		peeled := false
+
+		for id, parents := range waiting {
+			ready := true
+
+			for _, parent := range parents {
+				if _, blocked := waiting[parent]; blocked {
+					ready = false
+					break
+				}
+			}
+
+			if ready {
+				delete(waiting, id)
+				peeled = true
+			}
+		}
+
+		if !peeled {
+			return nil, errors.New("the tasks of the workflow depend on each other in a cycle")
+		}
+	}
+
+	return readableIDs, nil
 }
 
 func taskKind(task *contracts.CreateTaskOpts) sqlcv2.V2TaskConfigKind {
