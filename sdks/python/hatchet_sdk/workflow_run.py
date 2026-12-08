@@ -8,6 +8,7 @@ from hatchet_sdk.clients.listeners.run_event_listener import (
     RunEventListenerClient,
 )
 from hatchet_sdk.clients.listeners.workflow_listener import PooledWorkflowRunListener
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted
 from hatchet_sdk.exceptions import (
     CancelledRunError,
     FailedTaskRunExceptionGroup,
@@ -143,7 +144,9 @@ class WorkflowRunRef:
 
             if details.status == "COMPLETED":
                 return {
-                    readable_id: run.output
+                    readable_id: decrypt_payload_if_encrypted(
+                        run.output, self._admin_client.config.payload_encryptor
+                    )
                     for readable_id, run in details.task_runs.items()
                 } or {}
 

@@ -7,7 +7,7 @@ from base64 import b64decode, b64encode
 from collections import OrderedDict
 from datetime import timedelta
 from importlib.util import find_spec
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeGuard, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -111,7 +111,7 @@ class PayloadEncryptor:
     def __init__(
         self,
         key_provider: KeyProvider,
-        data_key_refresh_interval: timedelta = timedelta(minutes=5),
+        data_key_refresh_interval: timedelta = timedelta(hours=1),
     ) -> None:
         if find_spec("cryptography") is None:
             raise ImportError(
@@ -219,11 +219,15 @@ class PayloadEncryptor:
                 self._unwrapped_data_keys_by_wrapped_key.popitem(last=False)
 
 
+def _is_encrypted_payload(payload: JsonValue) -> TypeGuard[dict[str, Any]]:
+    return isinstance(payload, dict) and ENCRYPTED_PAYLOAD_KEY in payload
+
+
 def decrypt_payload_if_encrypted(
     payload: JsonValue,
     payload_encryptor: PayloadEncryptor | None,
 ) -> Any:  # noqa: ANN401
-    if not isinstance(payload, dict) or ENCRYPTED_PAYLOAD_KEY not in payload:
+    if not _is_encrypted_payload(payload):
         return payload
 
     if payload_encryptor is None:
@@ -234,6 +238,37 @@ def decrypt_payload_if_encrypted(
     encrypted_payload = EncryptedPayload.model_validate(payload[ENCRYPTED_PAYLOAD_KEY])
 
     return json.loads(payload_encryptor.decrypt(encrypted_payload))
+
+
+def decrypt_nested_payloads_or_omit_without_encryptor(
+    value: JsonValue,
+    payload_encryptor: PayloadEncryptor | None,
+) -> Any:  # noqa: ANN401
+    """
+    For run details, which are also read by clients that only need a run's status or metadata.
+    Every encrypted payload nested in `value` is replaced by its plain text, or by `None` if there is no `payload_encryptor`.
+    """
+    if _is_encrypted_payload(value):
+        if payload_encryptor is None:
+            return None
+
+        return decrypt_payload_if_encrypted(value, payload_encryptor)
+
+    if isinstance(value, dict):
+        return {
+            key: decrypt_nested_payloads_or_omit_without_encryptor(
+                nested, payload_encryptor
+            )
+            for key, nested in value.items()
+        }
+
+    if isinstance(value, list):
+        return [
+            decrypt_nested_payloads_or_omit_without_encryptor(nested, payload_encryptor)
+            for nested in value
+        ]
+
+    return value
 
 
 def validate_payload(

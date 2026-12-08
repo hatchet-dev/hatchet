@@ -30,7 +30,10 @@ from hatchet_sdk.clients.v1.api_client import (
     BaseRestClient,
     maybe_additional_metadata_to_kv,
 )
-from hatchet_sdk.encryption import decrypt_payload_if_encrypted
+from hatchet_sdk.encryption import (
+    decrypt_nested_payloads_or_omit_without_encryptor,
+    decrypt_payload_if_encrypted,
+)
 from hatchet_sdk.types.priority import priority_to_int
 from hatchet_sdk.types.run_status import RunStatus
 from hatchet_sdk.utils.aio import gather_max_concurrency
@@ -263,13 +266,28 @@ class RunsClient(BaseRestClient):
         Get task run details for a given task run ID.
 
         :param task_run_id: The ID of the task run to retrieve details for.
-        :return: Task run details for the specified task run ID.
+        :return: Task run details for the specified task run ID. Encrypted inputs and outputs are decrypted, or omitted if the client has no `payload_encryptor`.
         """
         with self.client() as client:
             v1_task_get = tenacity_retry(
                 self._ta(client).v1_task_get, self.client_config.tenacity
             )
-            return TaskRunSummary.from_rest_model(v1_task_get(task_run_id))
+            task = v1_task_get(task_run_id)
+
+        task.input = self._decrypt_or_omit_payload(task.input)
+        task.output = self._decrypt_or_omit_payload(task.output)
+
+        return TaskRunSummary.from_rest_model(task)
+
+    def _decrypt_or_omit_payload(
+        self, payload: JSONSerializableMapping
+    ) -> JSONSerializableMapping:
+        return (
+            decrypt_nested_payloads_or_omit_without_encryptor(
+                payload, self.client_config.payload_encryptor
+            )
+            or {}
+        )
 
     async def aio_get_task_run(self, task_run_id: str) -> TaskRunSummary:
         """
@@ -285,8 +303,22 @@ class RunsClient(BaseRestClient):
         Get workflow run details for a given workflow run ID.
 
         :param workflow_run_id: The ID of the workflow run to retrieve details for.
-        :return: Workflow run details for the specified workflow run ID.
+        :return: Workflow run details for the specified workflow run ID. Encrypted inputs and outputs are decrypted, or omitted if the client has no `payload_encryptor`.
         """
+        details = self._get_with_payloads_as_stored(workflow_run_id)
+
+        details.run.input = self._decrypt_or_omit_payload(details.run.input)
+        details.run.output = self._decrypt_or_omit_payload(details.run.output)
+
+        for task in details.tasks:
+            task.input = self._decrypt_or_omit_payload(task.input)
+            task.output = self._decrypt_or_omit_payload(task.output)
+
+        return details
+
+    def _get_with_payloads_as_stored(
+        self, workflow_run_id: str
+    ) -> V1WorkflowRunDetails:
         with self.client() as client:
             v1_workflow_run_get = tenacity_retry(
                 self._wra(client).v1_workflow_run_get, self.client_config.tenacity
@@ -309,8 +341,7 @@ class RunsClient(BaseRestClient):
         :param workflow_run_id: The ID of the workflow run to retrieve details for.
         :return: The task status
         """
-        details = self.get_details(workflow_run_id)
-        return details.status
+        return self._admin_client.get_details(workflow_run_id).status
 
     async def aio_get_status(self, workflow_run_id: str) -> RunStatus:
         """
@@ -852,7 +883,7 @@ class RunsClient(BaseRestClient):
         :param workflow_run_id: The external ID of the workflow run to retrieve the result for.
         :return: The result of the workflow run.
         """
-        details = self.get(workflow_run_id)
+        details = self._get_with_payloads_as_stored(workflow_run_id)
 
         return self._decrypt_run_output(details.run.output)
 
@@ -949,7 +980,19 @@ class RunsClient(BaseRestClient):
         )
 
     def get_details(self, workflow_run_id: str) -> WorkflowRunDetail:
-        return self._admin_client.get_details(workflow_run_id=workflow_run_id)
+        details = self._admin_client.get_details(workflow_run_id=workflow_run_id)
+        payload_encryptor = self.client_config.payload_encryptor
+
+        details.input = decrypt_nested_payloads_or_omit_without_encryptor(
+            details.input, payload_encryptor
+        )
+
+        for task_run in details.task_runs.values():
+            task_run.output = decrypt_nested_payloads_or_omit_without_encryptor(
+                task_run.output, payload_encryptor
+            )
+
+        return details
 
     async def aio_get_details(self, workflow_run_id: str) -> WorkflowRunDetail:
-        return await asyncio.to_thread(self._admin_client.get_details, workflow_run_id)
+        return await asyncio.to_thread(self.get_details, workflow_run_id)

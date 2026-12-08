@@ -10,6 +10,7 @@ from examples.encryption.worker import (
     hatchet,
     shout,
 )
+from hatchet_sdk import Hatchet
 
 
 @pytest.mark.parametrize(
@@ -30,12 +31,17 @@ async def test_engine_only_stores_ciphertext(on_demand_worker: Popen[Any]) -> No
 
     assert result[shout.name] == {"summary": "ANNA KARENINA: PROTAGONIST"}
 
-    ## checking that the OLAP db also doesn't persist the payload in plain text (REST API returns encrypted envelope too)
-    details = await hatchet.runs.aio_get(ref.workflow_run_id)
-    stored = json.dumps(
-        [details.run.input] + [task.output for task in details.tasks]
+    details_with_key = await hatchet.runs.aio_get(ref.workflow_run_id)
+
+    assert "anna karenina" in json.dumps(details_with_key.run.input).lower()
+
+    ## A client without the key only omits payloads that are encrypted, so plain text
+    ## in the OLAP db would show up here.
+    details_without_key = await Hatchet().runs.aio_get(ref.workflow_run_id)
+    readable_without_key = json.dumps(
+        [details_without_key.run.input, details_without_key.run.output]
+        + [[task.input, task.output] for task in details_without_key.tasks]
     ).lower()
 
-    assert "__hatchet_encrypted_payload" in stored
-    assert "anna karenina" not in stored
-    assert "protagonist" not in stored
+    assert "anna karenina" not in readable_without_key
+    assert "protagonist" not in readable_without_key
