@@ -29,7 +29,7 @@ from hatchet_sdk.contracts.v1.shared.trigger_pb2 import TriggerWorkflowRequest
 from hatchet_sdk.types.trigger import TriggerWorkflowOptions
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 _MODULE = "hatchet_sdk.clients.listeners.durable_event_listener"
 
@@ -603,9 +603,13 @@ async def test_run_children_chunks_share_one_spawn_id(harness: _Harness) -> None
     harness.admin_client._create_workflow_run_request.return_value = (
         TriggerWorkflowRequest(name="child")
     )
-    harness.admin_client.chunk_workflow_runs.side_effect = lambda reqs, _size: iter(
-        [reqs[:1], reqs[1:]]
-    )
+
+    def split_in_two(
+        reqs: list[TriggerWorkflowRequest], _size: int
+    ) -> Iterator[list[TriggerWorkflowRequest]]:
+        return iter([reqs[:1], reqs[1:]])
+
+    harness.admin_client.chunk_workflow_runs.side_effect = split_in_two
 
     first = await _spawn_in_two_chunks(harness, stream)
     second = await _spawn_in_two_chunks(harness, stream)
