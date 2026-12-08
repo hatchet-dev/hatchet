@@ -24,6 +24,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts/contractsconnect"
+	dispatcherv2 "github.com/hatchet-dev/hatchet/internal/services/dispatcher/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/recoveryutils"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/streams"
 	tasktypesv1 "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
@@ -76,6 +77,13 @@ type DispatcherImpl struct {
 	dispatcherId                        uuid.UUID
 	refreshTimeoutGroup                 singleflight.Group
 	refreshTimeoutBuf                   *refreshTimeoutBuffer
+	// v2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
+	v2 *dispatcherv2.Dispatcher
+}
+
+// isV2 reports whether the tenant's calls are served by the v2 engine.
+func (d *DispatcherImpl) isV2(ctx context.Context, tenant *sqlcv1.Tenant) bool {
+	return d.v2 != nil && d.v2.IsV2(ctx, tenant.ID)
 }
 
 // CancelStreamSessions hangs up all registered long-lived subscriber streams. It is
@@ -179,6 +187,7 @@ type DispatcherOpts struct {
 	streamEventBufferTimeout            time.Duration
 	dispatcherId                        uuid.UUID
 	promGate                            *prometheus.Gate
+	v2                                  *dispatcherv2.Dispatcher
 }
 
 func defaultDispatcherOpts() *DispatcherOpts {
@@ -282,6 +291,13 @@ func WithAnalytics(a analytics.Analytics) DispatcherOpt {
 	}
 }
 
+// WithDispatcherV2 sets the v2 engine's dispatcher, which serves tenants with a v2_tenant row.
+func WithDispatcherV2(d *dispatcherv2.Dispatcher) DispatcherOpt {
+	return func(opts *DispatcherOpts) {
+		opts.v2 = d
+	}
+}
+
 func WithPrometheusGate(gate *prometheus.Gate) DispatcherOpt {
 	return func(opts *DispatcherOpts) {
 		opts.promGate = gate
@@ -336,6 +352,7 @@ func New(fs ...DispatcherOpt) (*DispatcherImpl, error) {
 		dv:                                  opts.dv,
 		v:                                   v,
 		repov1:                              opts.repov1,
+		v2:                                  opts.v2,
 		dispatcherId:                        opts.dispatcherId,
 		workers:                             &workers{},
 		streamSessions:                      streams.NewRegistry(),
@@ -349,7 +366,7 @@ func New(fs ...DispatcherOpt) (*DispatcherImpl, error) {
 		streamEventBufferTimeout:            opts.streamEventBufferTimeout,
 		version:                             opts.version,
 		refreshTimeoutBuf:                   newRefreshTimeoutBuffer(),
-		serviceV1:                           newDispatcherService(opts.repov1, opts.mqv1, opts.pubsub, v, opts.l, opts.dispatcherId, opts.analytics, a, opts.promGate, opts.payloadSizeThreshold),
+		serviceV1:                           newDispatcherService(opts.repov1, opts.mqv1, opts.pubsub, v, opts.l, opts.dispatcherId, opts.analytics, a, opts.promGate, opts.payloadSizeThreshold).withV2(opts.v2),
 	}, nil
 }
 
