@@ -37,10 +37,12 @@ const KEY_B = 'hatchet:onboarding:tenant-b';
 
 type Marker = { marker: string } | null;
 
-let latest: {
+interface ProbeState {
   value: Marker;
   setValue: (value: Marker) => void;
-};
+}
+
+let latest: ProbeState;
 const committedValues: Marker[] = [];
 
 function Probe({ storageKey }: { storageKey: string }) {

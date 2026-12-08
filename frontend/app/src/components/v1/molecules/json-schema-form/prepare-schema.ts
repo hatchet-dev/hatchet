@@ -9,7 +9,9 @@
 // usable without each SDK having to emit rjsf-specific schemas.
 import type { RJSFSchema, UiSchema } from '@rjsf/utils';
 
-type SchemaNode = Record<string, unknown>;
+interface SchemaNode {
+  [key: string]: unknown;
+}
 
 const isNode = (value: unknown): value is SchemaNode =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -78,18 +80,15 @@ function isNullable(node: SchemaNode): node is SchemaNode & {
 // is a value the workflow must be able to receive and an empty input would
 // only ever send nothing; it starts on null, and buildUiSchema names its
 // options.
-// oxlint-disable-next-line quality/no-unknown-returns -- walks untyped JSON Schema
-function collapseNullable(node: unknown, required = false): unknown {
-  if (!isNode(node)) {
-    return node;
-  }
-
+function collapseNullable(node: SchemaNode, required = false): SchemaNode {
   const requiredProperties = Array.isArray(node.required) ? node.required : [];
   const walked = mapSubschemas(node, (child, property) =>
-    collapseNullable(
-      child,
-      property !== undefined && requiredProperties.includes(property),
-    ),
+    isNode(child)
+      ? collapseNullable(
+          child,
+          property !== undefined && requiredProperties.includes(property),
+        )
+      : child,
   );
 
   if (!isNullable(walked)) {
@@ -112,7 +111,7 @@ function collapseNullable(node: unknown, required = false): unknown {
   const { anyOf, ...rest } = walked;
   // `rest` holds the field-level keys (title, description, default) that sit
   // next to the anyOf, and they win over the inner type's own
-  const merged: SchemaNode = {
+  const merged = {
     ...(anyOf.find((option) => !isNullType(option)) as SchemaNode),
     ...rest,
   };
@@ -141,12 +140,10 @@ function resolveRef(node: SchemaNode, root: SchemaNode): SchemaNode {
 
 // rjsf leaves a new array item or map value undefined until typed into, which
 // fails validation ("must be string") before the user has done anything.
-// oxlint-disable-next-line quality/no-unknown-returns -- walks untyped JSON Schema
-function seedStringDefaults(node: unknown): unknown {
-  if (!isNode(node)) {
-    return node;
-  }
-  const walked = mapSubschemas(node, seedStringDefaults);
+function seedStringDefaults(node: SchemaNode): SchemaNode {
+  const walked = mapSubschemas(node, (child) =>
+    isNode(child) ? seedStringDefaults(child) : child,
+  );
   for (const key of ['items', 'additionalProperties']) {
     const child = walked[key];
     if (!isNode(child) || child.type !== 'string' || 'default' in child) {
@@ -154,12 +151,12 @@ function seedStringDefaults(node: unknown): unknown {
     }
     // '' is not an allowed value of an enum (e.g. a list of Literals), so
     // those start on their first allowed value instead
-    let seeded: unknown = '';
-    if ('const' in child) {
-      seeded = child.const;
-    } else if (Array.isArray(child.enum) && child.enum.length > 0) {
-      seeded = child.enum[0];
-    }
+    const seeded =
+      'const' in child
+        ? child.const
+        : Array.isArray(child.enum) && child.enum.length > 0
+          ? child.enum[0]
+          : '';
     walked[key] = { ...child, default: seeded };
   }
   return walked;
@@ -270,13 +267,15 @@ export function hasFormFields(schema: unknown): schema is SchemaNode {
   );
 }
 
-// oxlint-disable-next-line quality/no-object-parameters -- accepts any JSON Schema object
-export function prepareSchema(schema: object): {
+interface PreparedSchema {
   schema: RJSFSchema;
   uiSchema: UiSchema;
-} {
+}
+
+// oxlint-disable-next-line quality/no-object-parameters -- accepts any JSON Schema object
+export function prepareSchema(schema: object): PreparedSchema {
   // both passes return copies, so the deletes below leave `schema` alone
-  const prepared = seedStringDefaults(collapseNullable(schema)) as SchemaNode;
+  const prepared = seedStringDefaults(collapseNullable({ ...schema }));
 
   // the dialog already names the workflow, and a model docstring is rarely
   // written for the person filling the form

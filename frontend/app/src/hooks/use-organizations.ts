@@ -1,5 +1,6 @@
 import useControlPlane from '@/hooks/use-control-plane';
 import type {
+  CreateManagementTokenRequest,
   CreateManagementTokenResponse,
   ManagementTokenDuration,
   OrganizationForUser,
@@ -150,11 +151,7 @@ export function useOrganizations() {
       duration?: ManagementTokenDuration;
       tags?: string[];
     }) => {
-      const body: {
-        name: string;
-        duration?: ManagementTokenDuration;
-        tags?: string[];
-      } = {
+      const body: CreateManagementTokenRequest = {
         name: data.name,
       };
       if (data.duration != null) {

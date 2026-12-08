@@ -270,10 +270,12 @@ export function rowHighlightClass({
   return '';
 }
 
-export function computeTimeTicks(totalDurationMs: number): {
+interface TimeTicks {
   ticks: number[];
   maxTick: number;
-} {
+}
+
+export function computeTimeTicks(totalDurationMs: number): TimeTicks {
   if (totalDurationMs <= 0) {
     return { ticks: [0], maxTick: 0 };
   }

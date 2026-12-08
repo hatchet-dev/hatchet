@@ -469,7 +469,7 @@ function markRunningTaskSpans(
 
 const MIN_VALID_TIMESTAMP = new Date('2020-01-01').getTime();
 
-function taskStepAttrs(task: TaskSummaryForSynthesis): Record<string, string> {
+function taskStepAttrs(task: TaskSummaryForSynthesis) {
   return {
     [ATTR.SPAN_SOURCE]: 'engine',
     [ATTR.STEP_RUN_ID]: task.externalId,
@@ -633,7 +633,7 @@ function buildRawTree(
     RelevantOpenTelemetrySpanProperties,
     ...RelevantOpenTelemetrySpanProperties[],
   ],
-): { rootSpans: OtelSpanTree[]; spanMap: Map<string, OtelSpanTree> } {
+) {
   const spanMap = new Map<string, OtelSpanTree>();
 
   for (const span of spans) {

@@ -7,17 +7,19 @@ type FilterMapping<T> = {
   [K in keyof T]: string;
 };
 
+interface ZodColumnFilters<S> {
+  state: S;
+  columnFilters: ColumnFiltersState;
+  setColumnFilters: (updater: Updater<ColumnFiltersState>) => void;
+  resetFilters: () => void;
+}
+
 export function useZodColumnFilters<T extends z.ZodType>(
   schema: T,
   key: string,
   filterMapping: FilterMapping<z.infer<T>>,
   { replaceHistoryEntryOnChange = false } = {},
-): {
-  state: z.infer<T>;
-  columnFilters: ColumnFiltersState;
-  setColumnFilters: (updater: Updater<ColumnFiltersState>) => void;
-  resetFilters: () => void;
-} {
+): ZodColumnFilters<z.infer<T>> {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const state = useMemo((): z.infer<T> => {
