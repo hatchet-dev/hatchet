@@ -129,6 +129,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
       posthog.register(utms);
     }
 
+    // oxlint-disable-next-line react/set-state-in-effect -- records that posthog.init() ran
     setInitialized(true);
   }, [config, tenant, initialized]);
 
@@ -142,6 +143,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
         posthog.opt_out_capturing();
       }
       posthog.stopSessionRecording?.();
+      // oxlint-disable-next-line react/set-state-in-effect -- records that PostHog has this tenant's opt-out
       setSyncedTenantId(tenant.metadata.id);
       return;
     }
