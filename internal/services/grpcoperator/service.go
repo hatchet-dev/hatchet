@@ -49,7 +49,6 @@ type OperatorServiceImpl struct {
 	durable durableTaskDelegate
 	l       *zerolog.Logger
 
-	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
 	repov2 repov2.Repository
 }
 
@@ -109,7 +108,6 @@ func WithRepository(r repository.Repository) OperatorServiceOpt {
 	}
 }
 
-// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
 func WithRepositoryV2(r repov2.Repository) OperatorServiceOpt {
 	return func(opts *OperatorServiceOpts) {
 		opts.repov2 = r

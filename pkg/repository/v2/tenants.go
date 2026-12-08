@@ -39,6 +39,7 @@ type tenantRepository struct {
 
 	mu          sync.RWMutex
 	ids         map[uuid.UUID]struct{}
+	loaded      bool
 	lastRefresh time.Time
 
 	refreshMu sync.Mutex
@@ -187,17 +188,12 @@ func (r *tenantRepository) lookup(tenantID uuid.UUID) (found bool, stale bool) {
 }
 
 func (r *tenantRepository) refresh(ctx context.Context) error {
-	r.refreshMu.Lock()
-	defer r.refreshMu.Unlock()
-
-	r.mu.RLock()
-	stale := time.Since(r.lastRefresh) > tenantRefreshInterval
-	r.mu.RUnlock()
-
-	// another caller refreshed while this one waited for the lock
-	if !stale {
+	// another caller is refreshing: answer from the cached set rather than wait on its query
+	if !r.refreshMu.TryLock() {
 		return nil
 	}
+
+	defer r.refreshMu.Unlock()
 
 	tenantIDs, err := r.queries.ListTenantIDs(ctx, r.pool)
 
@@ -214,12 +210,16 @@ func (r *tenantRepository) refresh(ctx context.Context) error {
 		ids[id] = struct{}{}
 	}
 
-	// a failed read keeps the cached set and is retried once per interval, like a successful one
+	// a failed read keeps a loaded set and is retried once per interval, like a successful one; a
+	// set that never loaded is not an answer, so it is retried on the next call
 	r.mu.Lock()
 	if err == nil {
 		r.ids = ids
+		r.loaded = true
 	}
-	r.lastRefresh = time.Now()
+	if r.loaded {
+		r.lastRefresh = time.Now()
+	}
 	r.mu.Unlock()
 
 	if err != nil {

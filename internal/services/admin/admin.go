@@ -41,7 +41,6 @@ type AdminServiceImpl struct {
 	pubBuffer           *msgqueue.MQPubBuffer
 	grpcTriggersEnabled bool
 
-	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
 	repov2 repov2.Repository
 }
 
@@ -80,7 +79,6 @@ func WithRepositoryV1(r v1.Repository) AdminServiceOpt {
 	}
 }
 
-// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
 func WithRepositoryV2(r repov2.Repository) AdminServiceOpt {
 	return func(opts *AdminServiceOpts) {
 		opts.repov2 = r

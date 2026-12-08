@@ -41,7 +41,6 @@ type AdminServiceImpl struct {
 
 	maxInternalRetryCount int32
 
-	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
 	repov2 repov2.Repository
 }
 
@@ -69,7 +68,6 @@ type AdminServiceOpts struct {
 	repov2 repov2.Repository
 }
 
-// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
 func WithRepositoryV2(r repov2.Repository) AdminServiceOpt {
 	return func(opts *AdminServiceOpts) {
 		opts.repov2 = r

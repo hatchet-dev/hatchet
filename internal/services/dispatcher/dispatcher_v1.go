@@ -39,8 +39,7 @@ type DispatcherServiceImpl struct {
 	durableInvocations syncx.Map[durableInvocationsKey, *durableTaskInvocation]
 	workerInvocations  syncx.Map[uuid.UUID, *durableTaskInvocation]
 	dispatcherId       uuid.UUID
-	// v2 serves the durable task streams of tenants with a v2_tenant row
-	v2 *dispatcherv2.Dispatcher
+	v2                 *dispatcherv2.Dispatcher
 }
 
 // CancelStreamSessions hangs up all registered long-lived streams (durable event

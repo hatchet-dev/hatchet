@@ -186,6 +186,10 @@ func (d *DispatcherServiceImpl) ListenForDurableEvent(ctx context.Context, serve
 	sender := rpcstream.NewSender[contracts.DurableEvent](ctx, server)
 	defer sender.Close()
 
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); d.isV2(ctx, tenant.ID) {
+		return d.v2.ListenForDurableEvent(ctx, tenant.ID, server.Receive, sender.Send)
+	}
+
 	return d.listenForDurableEvent(ctx, server.Receive, sender)
 }
 
@@ -200,10 +204,6 @@ func (d *DispatcherServiceImpl) listenForDurableEvent(
 ) error {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
-
-	if d.isV2(ctx, tenantId) {
-		return d.v2.ListenForDurableEvent(ctx, tenantId, receive, sender.Send)
-	}
 	d.analytics.Count(ctx, analytics.Worker, analytics.Listen)
 
 	acks := &durableEventAcks{
@@ -671,6 +671,10 @@ func (d *DispatcherServiceImpl) DurableTask(ctx context.Context, server *connect
 	sender := rpcstream.NewSender[contracts.DurableTaskResponse](ctx, server)
 	defer sender.Close()
 
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); d.isV2(ctx, tenant.ID) {
+		return d.v2.DurableTask(ctx, tenant.ID, server.Receive, sender.Send)
+	}
+
 	return d.durableTask(ctx, server.Receive, sender)
 }
 
@@ -694,10 +698,6 @@ func (d *DispatcherServiceImpl) durableTask(
 ) error {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
-
-	if d.isV2(ctx, tenantId) {
-		return d.v2.DurableTask(ctx, tenantId, receive, sender.Send)
-	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

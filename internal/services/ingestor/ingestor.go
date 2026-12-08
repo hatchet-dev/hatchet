@@ -58,7 +58,6 @@ type IngestorOpts struct {
 	repov2 repov2.Repository
 }
 
-// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
 func WithRepositoryV2(r repov2.Repository) IngestorOptFunc {
 	return func(opts *IngestorOpts) {
 		opts.repov2 = r
@@ -174,7 +173,6 @@ type IngestorImpl struct {
 	pubBuffer *msgqueue.MQPubBuffer
 	o11yUsage *o11yusage.Aggregator
 
-	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
 	repov2 repov2.Repository
 }
 
