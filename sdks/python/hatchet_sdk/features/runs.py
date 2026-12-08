@@ -32,7 +32,7 @@ from hatchet_sdk.clients.v1.api_client import (
 )
 from hatchet_sdk.encryption import (
     decrypt_nested_payloads_or_omit_without_encryptor,
-    decrypt_payload_if_encrypted,
+    decrypt_run_output,
 )
 from hatchet_sdk.types.priority import priority_to_int
 from hatchet_sdk.types.run_status import RunStatus
@@ -274,6 +274,11 @@ class RunsClient(BaseRestClient):
             )
             task = v1_task_get(task_run_id)
 
+        return self._task_run_summary_with_decrypted_payloads(task)
+
+    def _task_run_summary_with_decrypted_payloads(
+        self, task: V1TaskSummary
+    ) -> TaskRunSummary:
         task.input = self._decrypt_or_omit_payload(task.input)
         task.output = self._decrypt_or_omit_payload(task.output)
 
@@ -606,7 +611,9 @@ class RunsClient(BaseRestClient):
                     include_payloads=include_payloads,
                 ).rows
 
-                runs.extend(TaskRunSummary.from_rest_model(run) for run in page)
+                runs.extend(
+                    self._task_run_summary_with_decrypted_payloads(run) for run in page
+                )
 
                 if len(page) < LIST_RUNS_PAGE_SIZE:
                     break
@@ -645,7 +652,7 @@ class RunsClient(BaseRestClient):
         :param triggering_event_id: The ID of the event that triggered the task run.
         :param include_payloads: Whether to include payloads in the response.
 
-        :return: A list of task runs matching the specified filters.
+        :return: A list of task runs matching the specified filters. Encrypted inputs and outputs are decrypted, or omitted if the client has no `payload_encryptor`.
         """
 
         date_ranges = partition_date_range(
@@ -708,7 +715,7 @@ class RunsClient(BaseRestClient):
         :param triggering_event_id: The ID of the event that triggered the task run.
         :param include_payloads: Whether to include payloads in the response.
 
-        :return: A list of task runs matching the specified filters.
+        :return: A list of task runs matching the specified filters. Encrypted inputs and outputs are decrypted, or omitted if the client has no `payload_encryptor`.
         """
 
         date_ranges = partition_date_range(
@@ -885,20 +892,9 @@ class RunsClient(BaseRestClient):
         """
         details = self._get_with_payloads_as_stored(workflow_run_id)
 
-        return self._decrypt_run_output(details.run.output)
-
-    def _decrypt_run_output(
-        self, output: JSONSerializableMapping
-    ) -> JSONSerializableMapping:
-        payload_encryptor = self.client_config.payload_encryptor
-
-        ## A task run's output is the task's output, and a DAG run's output is keyed by task name.
-        decrypted_output = decrypt_payload_if_encrypted(output, payload_encryptor)
-
-        return {
-            key: decrypt_payload_if_encrypted(value, payload_encryptor)
-            for key, value in decrypted_output.items()
-        }
+        return decrypt_run_output(
+            details.run.output, self.client_config.payload_encryptor
+        )
 
     async def aio_get_result(self, workflow_run_id: str) -> JSONSerializableMapping:
         """

@@ -177,6 +177,9 @@ class BaseWorkflow(Generic[TWorkflowInput]):
             )
 
         self._config = config
+        self._encryptor_for_outgoing_payloads = (
+            client.config.payload_encryptor if config.encrypt_payloads else None
+        )
         self._default_tasks: list[Task[TWorkflowInput, Any]] = []
         self._durable_tasks: list[Task[TWorkflowInput, Any]] = []
         self._on_failure_task: Task[TWorkflowInput, Any] | None = None
@@ -436,10 +439,8 @@ class BaseWorkflow(Generic[TWorkflowInput]):
                 "Declare one (e.g. `input_validator=dict[str, Any]`) to pass it an input."
             )
 
-        payload_encryptor = self._client.config.payload_encryptor
-
-        if self._config.encrypt_payloads and payload_encryptor is not None:
-            encrypted_input = payload_encryptor.encrypt(
+        if self._encryptor_for_outgoing_payloads is not None:
+            encrypted_input = self._encryptor_for_outgoing_payloads.encrypt(
                 self._config.input_validator.dump_json(
                     input,
                     context=HATCHET_PYDANTIC_SENTINEL,

@@ -4,8 +4,8 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from base64 import b64decode, b64encode
-from collections import OrderedDict
 from datetime import timedelta
+from functools import lru_cache
 from importlib.util import find_spec
 from typing import Any, Literal, TypeGuard, TypeVar
 
@@ -50,7 +50,6 @@ class EncryptedPayload(BaseModel):
 class KeyProvider(ABC):
     """
     Wraps and unwraps data keys with a key the customer controls (e.g. a KMS key).
-    Implementations must be picklable, because the client config is copied into the worker's action listener process.
     Both methods are called synchronously, including on the worker's event loop, so give the KMS client a short timeout.
 
     Rotating the wrapping key: every encrypted payload stores the `key_id` of the wrapping key its data key was wrapped with,
@@ -93,8 +92,11 @@ class PayloadEncryptor:
     after the key is `data_key_refresh_interval` old generates a new one. If the key provider fails then, the process
     logs the error and keeps the key it has for another `data_key_refresh_interval`. It only raises when it has no key yet.
 
-    Only the inputs and task outputs of runs triggered through this SDK are encrypted. Logs, streams, additional metadata,
-    event and filter payloads, and the messages and tracebacks of errors raised by your tasks are sent in plain text.
+    Only the inputs of runs triggered through a workflow or task object declared with `encrypt_payloads=True`, their task outputs,
+    and the results their durable tasks memoize are encrypted. Inputs sent any other way (`runs.create`, `crons.create`,
+    `scheduled.create`, events, the dashboard) are sent in plain text, and the worker runs them with a warning.
+    Logs, streams, additional metadata, event and filter payloads, and the messages and tracebacks of errors raised
+    by your tasks are also sent in plain text.
 
     Set `payload_encryptor` on every worker and client that reads payloads before any workflow sets `encrypt_payloads=True`,
     because a process without one fails every encrypted payload it receives.
@@ -125,17 +127,8 @@ class PayloadEncryptor:
         self._current_data_key: DataKey | None = None
         self._current_data_key_created_at_monotonic = 0.0
 
-        self._unwrapped_data_keys_lock = threading.Lock()
-        self._unwrapped_data_keys_by_wrapped_key: OrderedDict[bytes, bytes] = (
-            OrderedDict()
-        )
-
-    def __reduce__(
-        self,
-    ) -> tuple[type["PayloadEncryptor"], tuple[KeyProvider, timedelta]]:
-        return (
-            PayloadEncryptor,
-            (self._key_provider, self._data_key_refresh_interval),
+        self._unwrap_data_key = lru_cache(maxsize=MAX_CACHED_UNWRAPPED_DATA_KEYS)(
+            key_provider.unwrap_data_key
         )
 
     def encrypt(self, serialized_payload: bytes) -> dict[str, Any]:
@@ -190,36 +183,11 @@ class PayloadEncryptor:
 
                 self._current_data_key = data_key
                 self._current_data_key_created_at_monotonic = time.monotonic()
-                self._cache_unwrapped_data_key(data_key.wrapped, data_key.plaintext)
 
             return self._current_data_key
 
-    def _unwrap_data_key(self, key_id: str, wrapped: bytes) -> bytes:
-        with self._unwrapped_data_keys_lock:
-            cached = self._unwrapped_data_keys_by_wrapped_key.get(wrapped)
 
-            if cached is not None:
-                self._unwrapped_data_keys_by_wrapped_key.move_to_end(wrapped)
-                return cached
-
-        plaintext = self._key_provider.unwrap_data_key(key_id, wrapped)
-        self._cache_unwrapped_data_key(wrapped, plaintext)
-
-        return plaintext
-
-    def _cache_unwrapped_data_key(self, wrapped: bytes, plaintext: bytes) -> None:
-        with self._unwrapped_data_keys_lock:
-            self._unwrapped_data_keys_by_wrapped_key[wrapped] = plaintext
-            self._unwrapped_data_keys_by_wrapped_key.move_to_end(wrapped)
-
-            while (
-                len(self._unwrapped_data_keys_by_wrapped_key)
-                > MAX_CACHED_UNWRAPPED_DATA_KEYS
-            ):
-                self._unwrapped_data_keys_by_wrapped_key.popitem(last=False)
-
-
-def _is_encrypted_payload(payload: JsonValue) -> TypeGuard[dict[str, Any]]:
+def is_encrypted_payload(payload: JsonValue) -> TypeGuard[dict[str, Any]]:
     return isinstance(payload, dict) and ENCRYPTED_PAYLOAD_KEY in payload
 
 
@@ -227,7 +195,7 @@ def decrypt_payload_if_encrypted(
     payload: JsonValue,
     payload_encryptor: PayloadEncryptor | None,
 ) -> Any:  # noqa: ANN401
-    if not _is_encrypted_payload(payload):
+    if not is_encrypted_payload(payload):
         return payload
 
     if payload_encryptor is None:
@@ -240,6 +208,19 @@ def decrypt_payload_if_encrypted(
     return json.loads(payload_encryptor.decrypt(encrypted_payload))
 
 
+def decrypt_run_output(
+    output: JsonValue,
+    payload_encryptor: PayloadEncryptor | None,
+) -> dict[str, Any]:
+    ## The output of a standalone task's run is the task's output, and the output of a DAG's run is keyed by task name.
+    decrypted_output = decrypt_payload_if_encrypted(output, payload_encryptor)
+
+    return {
+        key: decrypt_payload_if_encrypted(value, payload_encryptor)
+        for key, value in decrypted_output.items()
+    }
+
+
 def decrypt_nested_payloads_or_omit_without_encryptor(
     value: JsonValue,
     payload_encryptor: PayloadEncryptor | None,
@@ -248,7 +229,7 @@ def decrypt_nested_payloads_or_omit_without_encryptor(
     For run details, which are also read by clients that only need a run's status or metadata.
     Every encrypted payload nested in `value` is replaced by its plain text, or by `None` if there is no `payload_encryptor`.
     """
-    if _is_encrypted_payload(value):
+    if is_encrypted_payload(value):
         if payload_encryptor is None:
             return None
 

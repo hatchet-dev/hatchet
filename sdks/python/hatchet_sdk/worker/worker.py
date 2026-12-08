@@ -349,7 +349,8 @@ class Worker:
                     self.name,
                     list(self._action_registry.keys()),
                     self._slot_config,
-                    self._config,
+                    ## The listener process never reads payloads, and a key provider (e.g. one holding a KMS client) is not necessarily picklable.
+                    self._config.model_copy(update={"payload_encryptor": None}),
                     self._action_queue,
                     self._event_queue,
                     self._labels,

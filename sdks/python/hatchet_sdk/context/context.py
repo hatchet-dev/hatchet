@@ -33,6 +33,8 @@ from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
 from hatchet_sdk.encryption import (
     PayloadEncryptor,
     decrypt_payload_if_encrypted,
+    decrypt_run_output,
+    is_encrypted_payload,
     validate_payload,
 )
 from hatchet_sdk.exceptions import TaskRunError
@@ -655,6 +657,7 @@ class DurableContext(Context):
         worker_labels: list[WorkerLabel],
         payload_encryptor: PayloadEncryptor | None,
         durable_eviction_manager: DurableEvictionManager | None = None,
+        encryptor_for_memo_results: PayloadEncryptor | None = None,
     ) -> None:
         super().__init__(
             action,
@@ -673,6 +676,7 @@ class DurableContext(Context):
         )
 
         self._wait_index = 0
+        self._encryptor_for_memo_results = encryptor_for_memo_results
         self._durable_eviction_manager = durable_eviction_manager
         self._send_event_lock = asyncio.Lock()
 
@@ -924,17 +928,7 @@ class DurableContext(Context):
         if result.is_failure:
             raise TaskRunError._deserialize(result.error_message or "child task failed")
 
-        ## The engine returns the output of a standalone child directly, and the outputs of a DAG child keyed by task name.
-        child_result = decrypt_payload_if_encrypted(
-            result.payload or {}, self._payload_encryptor
-        )
-
-        return {
-            task_name: decrypt_payload_if_encrypted(
-                task_output, self._payload_encryptor
-            )
-            for task_name, task_output in child_result.items()
-        }
+        return decrypt_run_output(result.payload or {}, self._payload_encryptor)
 
     async def _ensure_stream_started(self) -> None:
         await self._durable_listener.ensure_started(self._action.worker_id)
@@ -997,15 +991,30 @@ class DurableContext(Context):
             )
 
         if ack.memo_already_existed and ack.memo_result_payload:
-            serialized_result = ack.memo_result_payload
-            result = adapter.validate_json(
-                serialized_result, context=HATCHET_PYDANTIC_SENTINEL
-            )
+            stored_result = json.loads(ack.memo_result_payload)
+
+            if is_encrypted_payload(stored_result):
+                result = validate_payload(
+                    adapter,
+                    decrypt_payload_if_encrypted(
+                        stored_result, self._payload_encryptor
+                    ),
+                    hide_input_values_in_errors=True,
+                )
+            else:
+                result = adapter.validate_json(
+                    ack.memo_result_payload, context=HATCHET_PYDANTIC_SENTINEL
+                )
         else:
             result = await fn(*args, **kwargs)
             serialized_result = adapter.dump_json(
                 result, context=HATCHET_PYDANTIC_SENTINEL
             )
+
+            if self._encryptor_for_memo_results is not None:
+                serialized_result = json.dumps(
+                    self._encryptor_for_memo_results.encrypt(serialized_result)
+                ).encode("utf-8")
 
             await self._ensure_stream_started()
 

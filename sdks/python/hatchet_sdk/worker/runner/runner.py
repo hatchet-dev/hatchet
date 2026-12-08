@@ -25,7 +25,11 @@ from hatchet_sdk.contracts.dispatcher_pb2 import (
     STEP_EVENT_TYPE_FAILED,
     STEP_EVENT_TYPE_STARTED,
 )
-from hatchet_sdk.encryption import decrypt_payload_if_encrypted, validate_payload
+from hatchet_sdk.encryption import (
+    decrypt_payload_if_encrypted,
+    is_encrypted_payload,
+    validate_payload,
+)
 from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from hatchet_sdk.exceptions import (
     IllegalTaskOutputError,
@@ -472,6 +476,16 @@ class Runner:
         if not task._workflow.input_validator:
             return cast("TWorkflowInput", None)
 
+        if (
+            task._workflow._config.encrypt_payloads
+            and input
+            and not is_encrypted_payload(input)
+        ):
+            logger.warning(
+                f"`{task._workflow.name}` sets `encrypt_payloads=True`, but this run's input was sent in plain text. "
+                "Only inputs sent through a workflow or task object declared with `encrypt_payloads=True` are encrypted."
+            )
+
         return validate_payload(
             task._workflow.input_validator,
             decrypt_payload_if_encrypted(input, self.config.payload_encryptor),
@@ -786,6 +800,7 @@ class Runner:
                 durable_eviction_manager=self.durable_eviction_manager,
                 worker_labels=self.worker_labels,
                 payload_encryptor=self.config.payload_encryptor,
+                encryptor_for_memo_results=task._workflow._encryptor_for_outgoing_payloads,
             )
             if is_durable
             else Context(
@@ -973,15 +988,10 @@ class Runner:
                 Use `hatchet_sdk.{remove_null_unicode_character.__name__}` to sanitize your output if you'd like to remove the character.
                 """))
 
-        if not task._workflow._config.encrypt_payloads:
-            return serialized_output
-
-        payload_encryptor = self.config.payload_encryptor
+        payload_encryptor = task._workflow._encryptor_for_outgoing_payloads
 
         if payload_encryptor is None:
-            raise IllegalTaskOutputError(
-                f"`{task._workflow.name}` sets `encrypt_payloads=True`, but no `payload_encryptor` is set on the worker's client config."
-            )
+            return serialized_output
 
         try:
             return json.dumps(
