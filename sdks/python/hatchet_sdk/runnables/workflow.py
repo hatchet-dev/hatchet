@@ -170,6 +170,12 @@ class BaseWorkflow(Generic[TWorkflowInput]):
                 f"`{config.name}` sets `encrypt_payloads=True`, but no `payload_encryptor` is set on the client config."
             )
 
+        if config.encrypt_payloads and config.cron_input:
+            raise ValueError(
+                f"`{config.name}` sets `encrypt_payloads=True`, so it cannot set `cron_input`, which is registered with the workflow and "
+                "would create a new workflow version every time a worker starts. Create the cron with `create_cron` and pass the input there."
+            )
+
         self._config = config
         self._default_tasks: list[Task[TWorkflowInput, Any]] = []
         self._durable_tasks: list[Task[TWorkflowInput, Any]] = []
