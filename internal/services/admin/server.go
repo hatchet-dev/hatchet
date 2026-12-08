@@ -23,6 +23,10 @@ import (
 )
 
 func (a *AdminServiceImpl) TriggerWorkflow(ctx context.Context, req *v1contracts.TriggerWorkflowRequest) (*contracts.TriggerWorkflowResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); a.isV2(ctx, tenant) {
+		return a.triggerWorkflowV2(ctx, tenant, req)
+	}
+
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"is_child", req.ParentId != nil,
@@ -34,6 +38,10 @@ func (a *AdminServiceImpl) TriggerWorkflow(ctx context.Context, req *v1contracts
 }
 
 func (a *AdminServiceImpl) BulkTriggerWorkflow(ctx context.Context, req *contracts.BulkTriggerWorkflowRequest) (*contracts.BulkTriggerWorkflowResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); a.isV2(ctx, tenant) {
+		return a.bulkTriggerWorkflowV2(ctx, tenant, req)
+	}
+
 	for _, w := range req.Workflows {
 		a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 			"has_priority", w.Priority != nil,
@@ -49,6 +57,11 @@ func (a *AdminServiceImpl) BulkTriggerWorkflow(ctx context.Context, req *contrac
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.PutWorkflowRequest) (*contracts.WorkflowVersion, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if a.isV2(ctx, tenant) {
+		return a.putWorkflowV2(ctx, tenant, req)
+	}
+
 	a.analytics.Count(ctx, analytics.Workflow, analytics.Create, putWorkflowAnalyticsFeatureFlags(req.Opts))
 
 	createOpts, err := getCreateWorkflowOpts(req)
@@ -121,6 +134,11 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.PutWo
 func (a *AdminServiceImpl) ScheduleWorkflow(ctx context.Context, req *contracts.ScheduleWorkflowRequest) (*contracts.WorkflowVersion, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if a.isV2(ctx, tenant) {
+		return a.scheduleWorkflowV2(ctx, tenant, req)
+	}
+
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"is_child", req.ParentId != nil,
@@ -227,6 +245,11 @@ func (a *AdminServiceImpl) ScheduleWorkflow(ctx context.Context, req *contracts.
 func (a *AdminServiceImpl) PutRateLimit(ctx context.Context, req *contracts.PutRateLimitRequest) (*contracts.PutRateLimitResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if a.isV2(ctx, tenant) {
+		return a.putRateLimitV2(ctx, tenant, req)
+	}
+
 	a.analytics.Count(ctx, analytics.RateLimit, analytics.Create)
 
 	if req.Key == "" {
@@ -254,6 +277,10 @@ func (a *AdminServiceImpl) PutRateLimit(ctx context.Context, req *contracts.PutR
 func (a *AdminServiceImpl) PauseRateLimit(ctx context.Context, req *contracts.PauseRateLimitRequest) (*contracts.PauseRateLimitResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if a.isV2(ctx, tenant) {
+		return a.pauseRateLimitV2(ctx, tenant, req)
+	}
 
 	if req.Key == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("key is required"))

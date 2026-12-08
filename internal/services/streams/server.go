@@ -29,6 +29,10 @@ const subscribeTailPollInterval = 1 * time.Second
 const subscribeIdleHangupTimeout = 30 * time.Minute
 
 func (s *ServiceImpl) Publish(ctx context.Context, req *contracts.PublishStreamMessageRequest) (*contracts.PublishStreamMessageResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.publishV2(ctx, tenant, req)
+	}
+
 	entries := []*contracts.StreamPublishEntry{{Payload: req.Payload, PayloadRef: req.PayloadRef}}
 
 	if err := s.publish(ctx, req.Namespace, req.Topic, req.ProducerId, req.ProducerSeq, entries); err != nil {
@@ -39,6 +43,10 @@ func (s *ServiceImpl) Publish(ctx context.Context, req *contracts.PublishStreamM
 }
 
 func (s *ServiceImpl) PublishBatch(ctx context.Context, req *contracts.PublishStreamMessagesRequest) (*contracts.PublishStreamMessagesResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.publishBatchV2(ctx, tenant, req)
+	}
+
 	if len(req.Entries) == 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("entries is required"))
 	}
@@ -254,6 +262,10 @@ func wrapEntryError(i int, err error) error {
 }
 
 func (s *ServiceImpl) Subscribe(ctx context.Context, req *contracts.SubscribeStreamRequest, connectStream *connect.ServerStream[contracts.StreamMessage]) error {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.subscribeV2(ctx, tenant, req, connectStream.Send)
+	}
+
 	// the poller may send after this handler returns, which would panic on the raw stream
 	sender := rpcstream.NewSender[contracts.StreamMessage](ctx, connectStream)
 	defer sender.Close()
@@ -386,6 +398,10 @@ func (s *ServiceImpl) Reset(ctx context.Context, req *contracts.ResetStreamTopic
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if s.isV2(ctx, tenant) {
+		return s.resetV2(ctx, tenant, req)
+	}
+
 	telemetry.WithAttributes(trace.SpanFromContext(ctx),
 		telemetry.AttributeKV{Key: "tenant.id", Value: tenantId},
 		telemetry.AttributeKV{Key: "stream.namespace", Value: req.Namespace},
@@ -428,6 +444,10 @@ func (s *ServiceImpl) Reset(ctx context.Context, req *contracts.ResetStreamTopic
 func (s *ServiceImpl) GetTopicMetadata(ctx context.Context, req *contracts.GetStreamTopicMetadataRequest) (*contracts.StreamTopicMetadata, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.getTopicMetadataV2(ctx, tenant, req)
+	}
 
 	telemetry.WithAttributes(trace.SpanFromContext(ctx),
 		telemetry.AttributeKV{Key: "tenant.id", Value: tenantId},

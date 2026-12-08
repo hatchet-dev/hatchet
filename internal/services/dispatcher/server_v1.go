@@ -41,6 +41,10 @@ func (d *DispatcherServiceImpl) RegisterDurableEvent(ctx context.Context, req *c
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if d.isV2(ctx, tenantId) {
+		return d.v2.RegisterDurableEvent(ctx, tenantId, req)
+	}
+
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant_id", Value: tenantId})
 	d.analytics.Count(ctx, analytics.Worker, analytics.Register)
 	taskId, err := uuid.Parse(req.TaskId)
@@ -196,6 +200,10 @@ func (d *DispatcherServiceImpl) listenForDurableEvent(
 ) error {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if d.isV2(ctx, tenantId) {
+		return d.v2.ListenForDurableEvent(ctx, tenantId, receive, sender.Send)
+	}
 	d.analytics.Count(ctx, analytics.Worker, analytics.Listen)
 
 	acks := &durableEventAcks{
@@ -687,7 +695,7 @@ func (d *DispatcherServiceImpl) durableTask(
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
-	if d.v2 != nil && d.v2.IsV2(ctx, tenantId) {
+	if d.isV2(ctx, tenantId) {
 		return d.v2.DurableTask(ctx, tenantId, receive, sender.Send)
 	}
 
