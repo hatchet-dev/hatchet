@@ -192,6 +192,50 @@ func (q *Queries) ListAPITokensByTenant(ctx context.Context, db DBTX, tenantid u
 	return items, nil
 }
 
+const listAllAPITokensByTenant = `-- name: ListAllAPITokensByTenant :many
+SELECT
+    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt", "runContext", "spawnCount"
+FROM
+    "APIToken"
+WHERE
+    "tenantId" = $1::uuid
+`
+
+func (q *Queries) ListAllAPITokensByTenant(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*APIToken, error) {
+	rows, err := db.Query(ctx, listAllAPITokensByTenant, tenantid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*APIToken
+	for rows.Next() {
+		var i APIToken
+		if err := rows.Scan(
+			&i.ID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ExpiresAt,
+			&i.Revoked,
+			&i.Name,
+			&i.TenantId,
+			&i.NextAlertAt,
+			&i.Internal,
+			&i.ReadOnly,
+			&i.Capabilities,
+			&i.RevokedAt,
+			&i.RunContext,
+			&i.SpawnCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pruneRunTokens = `-- name: PruneRunTokens :execrows
 DELETE FROM "APIToken" t
 WHERE

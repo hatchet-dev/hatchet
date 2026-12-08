@@ -430,8 +430,12 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("grpc") {
 		cacheInstance := cache.New(10 * time.Second)
 
+		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
+		dv2 := dispatcherv2.New(sc.V2)
+
 		// create the dispatcher
 		d, err := dispatcher.New(
+			dispatcher.WithDispatcherV2(dv2),
 			dispatcher.WithAlerter(sc.Alerter),
 			dispatcher.WithMessageQueueV1(sc.MessageQueueV1),
 			dispatcher.WithPubSub(sc.PubSubV1),
@@ -461,6 +465,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			ingestor.WithMessageQueueV1(sc.MessageQueueV1),
 			ingestor.WithPubSub(sc.PubSubV1),
 			ingestor.WithRepositoryV1(sc.V1),
+			ingestor.WithRepositoryV2(sc.V2),
 			ingestor.WithLogIngestionEnabled(sc.Runtime.LogIngestionEnabled),
 			ingestor.WithLocalScheduler(localScheduler),
 			ingestor.WithLocalDispatcher(d),
@@ -494,6 +499,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminv1Svc, err := adminv1.NewAdminService(
 			adminv1.WithRepository(sc.V1),
+			adminv1.WithRepositoryV2(sc.V2),
 			adminv1.WithMessageQueue(sc.MessageQueueV1),
 			adminv1.WithPubSub(sc.PubSubV1),
 			adminv1.WithAnalytics(sc.Analytics),
