@@ -359,11 +359,18 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 		}
 	}
 
-	if existing != nil && existing.Checksum == opts.Checksum {
-		return fromRow(existing), nil
-	}
+	// shared strategies are the namespace's, not the version's: the latest declaration wins even when
+	// the version itself is unchanged, and the upserts take their row locks in name order so two
+	// registrations declaring the same strategies cannot deadlock
+	shared := slices.Clone(opts.SharedStrategies)
 
-	for _, strategy := range opts.SharedStrategies {
+	slices.SortStableFunc(shared, func(a, b SharedConcurrencyStrategyOpts) int { return strings.Compare(a.Name, b.Name) })
+
+	for i, strategy := range shared {
+		if i > 0 && shared[i-1].Name == strategy.Name {
+			continue
+		}
+
 		err = r.queries.UpsertConcurrencyStrategy(ctx, tx, sqlcv2.UpsertConcurrencyStrategyParams{
 			TenantID: tenantID, Namespace: namespace, Name: strategy.Name, Strategy: strategy.Strategy, Expression: strategy.Expression,
 			MaxRuns: strategy.MaxRuns, MaxRunsExpression: nullTextPtr(strategy.MaxRunsExpression),
@@ -372,6 +379,14 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 		if err != nil {
 			return nil, fmt.Errorf("could not write concurrency strategy %s: %w", strategy.Name, err)
 		}
+	}
+
+	if existing != nil && existing.Checksum == opts.Checksum {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+
+		return fromRow(existing), nil
 	}
 
 	id := uuid.New()
@@ -564,12 +579,13 @@ func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uui
 		return nil, err
 	}
 
-	if opts.Kind != sqlcv2.V2TaskVersionKindDAG {
-		return ids, nil
-	}
-
+	// a definition re-registered as a single task keeps no edges
 	if err := r.queries.DeleteTaskVersionStepParents(ctx, tx, rootID); err != nil {
 		return nil, err
+	}
+
+	if opts.Kind != sqlcv2.V2TaskVersionKindDAG {
+		return ids, nil
 	}
 
 	parents := make([]sqlcv2.InsertTaskVersionStepParentParams, 0, len(opts.Steps))

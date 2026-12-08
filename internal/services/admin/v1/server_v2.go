@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
@@ -113,12 +114,15 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 		}
 	}
 
-	// the workflow's strategies come first, in position order
-	concurrency := req.ConcurrencyArr
+	// the workflow's strategies come first, in position order: the legacy single one, then the array,
+	// as the v1 handler orders them
+	var concurrency []*contracts.Concurrency
 
 	if req.Concurrency != nil {
 		concurrency = append(concurrency, req.Concurrency)
 	}
+
+	concurrency = append(concurrency, req.ConcurrencyArr...)
 
 	readableIDs, err := validateTasks(req.Tasks)
 
@@ -238,15 +242,19 @@ func taskKind(task *contracts.CreateTaskOpts) sqlcv2.V2TaskVersionKind {
 // taskConfigOpts maps one task of the request to its row's execution columns and policy rows;
 // concurrency is the task's strategies in position order.
 func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Concurrency, put *repov2.PutTaskConfigOpts) (repov2.TaskConfigOpts, error) {
+	action, err := types.ParseActionID(task.Action)
+
+	if err != nil {
+		return repov2.TaskConfigOpts{}, err
+	}
+
 	opts := repov2.TaskConfigOpts{
-		ActionID:         task.Action,
+		ActionID:         action.String(),
 		ScheduleTimeout:  5 * time.Minute,
 		ExecutionTimeout: 60 * time.Second,
 		Retries:          task.Retries,
 		SlotRequests:     task.SlotRequests,
 	}
-
-	var err error
 
 	if task.Timeout != "" {
 		if opts.ExecutionTimeout, err = time.ParseDuration(task.Timeout); err != nil {
@@ -271,12 +279,22 @@ func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Con
 	}
 
 	if task.Batch != nil {
-		opts.Batch = &repov2.BatchOpts{MaxSize: task.Batch.BatchMaxSize, GroupKey: task.Batch.BatchGroupKey, GroupMaxRuns: task.Batch.BatchGroupMaxRuns}
+		// the v1 handler's defaults: one second, one group, 100 runs per group
+		maxInterval, groupKey, groupMaxRuns := time.Second, "'default'", int32(100)
 
 		if task.Batch.BatchMaxIntervalMs != nil {
-			maxInterval := time.Duration(*task.Batch.BatchMaxIntervalMs) * time.Millisecond
-			opts.Batch.MaxInterval = &maxInterval
+			maxInterval = time.Duration(*task.Batch.BatchMaxIntervalMs) * time.Millisecond
 		}
+
+		if task.Batch.BatchGroupKey != nil && *task.Batch.BatchGroupKey != "" {
+			groupKey = *task.Batch.BatchGroupKey
+		}
+
+		if task.Batch.BatchGroupMaxRuns != nil {
+			groupMaxRuns = *task.Batch.BatchGroupMaxRuns
+		}
+
+		opts.Batch = &repov2.BatchOpts{MaxSize: task.Batch.BatchMaxSize, MaxInterval: &maxInterval, GroupKey: &groupKey, GroupMaxRuns: &groupMaxRuns}
 
 		if task.Batch.BroadcastOutput != nil {
 			opts.Batch.BroadcastOutput = *task.Batch.BroadcastOutput
