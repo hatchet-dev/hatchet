@@ -24,7 +24,7 @@ from hatchet_sdk.contracts.dispatcher_pb2 import (
     STEP_EVENT_TYPE_FAILED,
     STEP_EVENT_TYPE_STARTED,
 )
-from hatchet_sdk.encryption import decrypt_payload_if_encrypted
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted, validate_payload
 from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from hatchet_sdk.exceptions import (
     IllegalTaskOutputError,
@@ -471,9 +471,10 @@ class Runner:
         if not task._workflow.input_validator:
             return cast("TWorkflowInput", None)
 
-        return task._workflow.input_validator.validate_python(
+        return validate_payload(
+            task._workflow.input_validator,
             decrypt_payload_if_encrypted(input, self.config.payload_encryptor),
-            context=HATCHET_PYDANTIC_SENTINEL,
+            hide_input_values_in_errors=task._workflow._config.encrypt_payloads,
         )
 
     def _create_batch_input(

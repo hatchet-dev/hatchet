@@ -30,7 +30,7 @@ from hatchet_sdk.conditions import (
     raise_for_duplicate_readable_data_keys,
 )
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
-from hatchet_sdk.encryption import decrypt_payload_if_encrypted
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted, validate_payload
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
@@ -259,7 +259,6 @@ class Context:
         :return: The output of the parent task, validated against the task's validators.
         :raises ValueError: If the task was skipped or if the task output for the task is not found.
         """
-        from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
 
         if self.was_skipped(task):
             raise ValueError(f"{task.name} was skipped")
@@ -271,11 +270,12 @@ class Context:
 
         return cast(
             "R",
-            task._validators.task_output.validate_python(
+            validate_payload(
+                task._validators.task_output,
                 decrypt_payload_if_encrypted(
                     parent_task_output, self._admin_client.config.payload_encryptor
                 ),
-                context=HATCHET_PYDANTIC_SENTINEL,
+                hide_input_values_in_errors=task._workflow._config.encrypt_payloads,
             ),
         )
 

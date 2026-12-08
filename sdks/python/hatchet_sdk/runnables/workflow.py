@@ -36,7 +36,7 @@ from hatchet_sdk.contracts.v1.workflows_pb2 import (
     CreateWorkflowVersionRequest,
 )
 from hatchet_sdk.contracts.v1.workflows_pb2 import StickyStrategy as StickyStrategyProto
-from hatchet_sdk.encryption import decrypt_payload_if_encrypted
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted, validate_payload
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.runnables.contextvars import (
     ctx_durable_context,
@@ -292,11 +292,12 @@ class BaseWorkflow(Generic[TWorkflowInput]):
 
         return cast(
             "TWorkflowInput",
-            self._config.input_validator.validate_python(
+            validate_payload(
+                self._config.input_validator,
                 decrypt_payload_if_encrypted(
                     ctx._workflow_input, self._client.config.payload_encryptor
                 ),
-                context=HATCHET_PYDANTIC_SENTINEL,
+                hide_input_values_in_errors=self._config.encrypt_payloads,
             ),
         )
 
@@ -1988,8 +1989,10 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
 
         return cast(
             "R",
-            self._output_validator.validate_python(
-                output, context=HATCHET_PYDANTIC_SENTINEL
+            validate_payload(
+                self._output_validator,
+                output,
+                hide_input_values_in_errors=self._config.encrypt_payloads,
             ),
         )
 

@@ -6,11 +6,24 @@ from abc import ABC, abstractmethod
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import OrderedDict
 from datetime import timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+)
 
 from hatchet_sdk.exceptions import PayloadDecryptionError
+from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
+
+if TYPE_CHECKING:
+    from pydantic_core import InitErrorDetails
+
+TPayload = TypeVar("TPayload")
 
 AES_GCM_NONCE_LENGTH_BYTES = 12
 
@@ -184,3 +197,24 @@ def decrypt_payload_if_encrypted(
     envelope = EncryptedPayloadEnvelope.model_validate(payload)
 
     return json.loads(payload_encryptor.decrypt(envelope))
+
+
+def validate_payload(
+    validator: TypeAdapter[TPayload],
+    payload: Any,  # noqa: ANN401
+    hide_input_values_in_errors: bool,
+) -> TPayload:
+    try:
+        return validator.validate_python(payload, context=HATCHET_PYDANTIC_SENTINEL)
+    except ValidationError as e:
+        if hide_input_values_in_errors:
+            ## `str(e)` contains `input_value=<the decrypted payload>`, and the worker sends the message
+            ## and traceback of a task's error to the engine in plain text. This raises the same error
+            ## without the input values, and `from None` keeps `e` out of the traceback.
+            raise ValidationError.from_exception_data(
+                e.title,
+                cast("list[InitErrorDetails]", e.errors()),
+                hide_input=True,
+            ) from None
+
+        raise
