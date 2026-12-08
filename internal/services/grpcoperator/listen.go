@@ -34,6 +34,10 @@ func (s *OperatorServiceImpl) Listen(ctx context.Context, stream *connect.BidiSt
 		return err
 	}
 
+	if s.isV2(ctx, tenant) {
+		return s.listenV2(ctx, tenant, stream)
+	}
+
 	return s.listen(ctx, stream, tenant, op)
 }
 

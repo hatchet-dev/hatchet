@@ -17,6 +17,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 // Service is the durable streams gRPC service. CancelStreamSessions lets the
@@ -37,6 +38,7 @@ type ServiceOpts struct {
 	l         *zerolog.Logger
 	usage     *o11yusage.Aggregator
 	analytics analytics.Analytics
+	repov2    repov2.Repository
 }
 
 func WithPubSub(pubsub msgqueue.PubSub) ServiceOptFunc {
@@ -48,6 +50,13 @@ func WithPubSub(pubsub msgqueue.PubSub) ServiceOptFunc {
 func WithRepositoryV1(r v1.Repository) ServiceOptFunc {
 	return func(opts *ServiceOpts) {
 		opts.repov1 = r
+	}
+}
+
+// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
+func WithRepositoryV2(r repov2.Repository) ServiceOptFunc {
+	return func(opts *ServiceOpts) {
+		opts.repov2 = r
 	}
 }
 
@@ -91,6 +100,9 @@ type ServiceImpl struct {
 	publisher      *publishBatcher
 	streamSessions *streams.Registry
 	topicPollers   *topicPollerRegistry
+
+	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
+	repov2 repov2.Repository
 }
 
 func NewService(fs ...ServiceOptFunc) (Service, error) {
@@ -109,6 +121,7 @@ func NewService(fs ...ServiceOptFunc) (Service, error) {
 		publisher:      newPublishBatcher(opts.repov1.Streams(), opts.pubsub, opts.l, publishBatchWorkers),
 		streamSessions: streams.NewRegistry(),
 		topicPollers:   newTopicPollerRegistry(opts.repov1.Streams(), opts.pubsub, opts.l, subscribeTailPollInterval, subscribeIdleHangupTimeout),
+		repov2:         opts.repov2,
 	}, nil
 }
 
