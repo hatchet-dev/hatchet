@@ -3,6 +3,7 @@ import os
 import threading
 import time
 from abc import ABC, abstractmethod
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from collections import OrderedDict
 from datetime import timedelta
 from typing import Any, Literal
@@ -21,18 +22,16 @@ class DataKey(BaseModel):
 
 
 class EncryptedPayload(BaseModel):
-    model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
-
     v: Literal[1] = 1
     alg: Literal["AES-256-GCM"] = "AES-256-GCM"
     kid: str
-    wrapped_dek: bytes
-    nonce: bytes
-    ct: bytes
+    wrapped_dek: str
+    nonce: str
+    ct: str
 
 
 class EncryptedPayloadEnvelope(BaseModel):
-    model_config = ConfigDict(validate_by_name=True, serialize_by_alias=True)
+    model_config = ConfigDict(populate_by_name=True)
 
     encrypted_payload: EncryptedPayload = Field(
         validation_alias="__hatchet_encrypted_payload",
@@ -108,9 +107,11 @@ class PayloadEncryptor:
         return EncryptedPayloadEnvelope(
             encrypted_payload=EncryptedPayload(
                 kid=data_key.key_id,
-                wrapped_dek=data_key.wrapped,
-                nonce=nonce,
-                ct=AESGCM(data_key.plaintext).encrypt(nonce, serialized_payload, None),
+                wrapped_dek=urlsafe_b64encode(data_key.wrapped).decode("ascii"),
+                nonce=urlsafe_b64encode(nonce).decode("ascii"),
+                ct=urlsafe_b64encode(
+                    AESGCM(data_key.plaintext).encrypt(nonce, serialized_payload, None)
+                ).decode("ascii"),
             )
         )
 
@@ -119,11 +120,13 @@ class PayloadEncryptor:
 
         encrypted_payload = envelope.encrypted_payload
         data_key_plaintext = self._unwrap_data_key(
-            encrypted_payload.kid, encrypted_payload.wrapped_dek
+            encrypted_payload.kid, urlsafe_b64decode(encrypted_payload.wrapped_dek)
         )
 
         return AESGCM(data_key_plaintext).decrypt(
-            encrypted_payload.nonce, encrypted_payload.ct, None
+            urlsafe_b64decode(encrypted_payload.nonce),
+            urlsafe_b64decode(encrypted_payload.ct),
+            None,
         )
 
     def _get_current_data_key(self) -> DataKey:

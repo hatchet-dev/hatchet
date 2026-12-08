@@ -963,9 +963,14 @@ class Runner:
                 """))
 
         if task._workflow._config.encrypt_payloads and self.config.payload_encryptor:
-            return self.config.payload_encryptor.encrypt(
-                serialized_output.encode("utf-8")
-            ).model_dump_json()
+            try:
+                return self.config.payload_encryptor.encrypt(
+                    serialized_output.encode("utf-8")
+                ).model_dump_json(by_alias=True)
+            except Exception as e:
+                raise IllegalTaskOutputError(
+                    f"Failed to encrypt task output: {e}"
+                ) from e
 
         return serialized_output
 

@@ -440,9 +440,9 @@ class BaseWorkflow(Generic[TWorkflowInput]):
             )
 
             if target == "bytes":
-                return encrypted_input.model_dump_json()
+                return encrypted_input.model_dump_json(by_alias=True)
 
-            return encrypted_input.model_dump(mode="json")
+            return encrypted_input.model_dump(mode="json", by_alias=True)
 
         if target == "bytes":
             return self._config.input_validator.dump_json(

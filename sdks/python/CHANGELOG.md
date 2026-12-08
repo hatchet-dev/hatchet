@@ -5,6 +5,13 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-08
+
+### Added
+
+- Optional end-to-end payload encryption. Set `payload_encryptor=PayloadEncryptor(key_provider)` on `ClientConfig` and declare a workflow or standalone task with `encrypt_payloads=True` to encrypt its inputs and task outputs with AES-256-GCM before they are sent to Hatchet, so the engine only stores ciphertext. Data keys are generated and unwrapped by a `KeyProvider` you implement, e.g. with your KMS. Requires the new `encryption` extra (`pip install "hatchet-sdk[encryption]"`).
+- `PayloadDecryptionError`, raised when a client without a `payload_encryptor` receives an encrypted payload.
+
 ## [2.0.3] - 2026-12-08
 
 ### Changed
