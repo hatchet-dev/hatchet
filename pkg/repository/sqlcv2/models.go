@@ -2513,13 +2513,15 @@ type V2TaskVersionEventTrigger struct {
 }
 
 type V2TaskVersionRateLimit struct {
-	TaskVersionID   uuid.UUID   `json:"task_version_id"`
-	Key             string      `json:"key"`
-	KeyExpression   pgtype.Text `json:"key_expression"`
-	Units           int32       `json:"units"`
-	UnitsExpression pgtype.Text `json:"units_expression"`
-	LimitValue      pgtype.Int4 `json:"limit_value"`
-	Duration        pgtype.Text `json:"duration"`
+	TaskVersionID      uuid.UUID   `json:"task_version_id"`
+	Key                string      `json:"key"`
+	KeyExpression      pgtype.Text `json:"key_expression"`
+	Units              int32       `json:"units"`
+	UnitsExpression    pgtype.Text `json:"units_expression"`
+	LimitValue         pgtype.Int4 `json:"limit_value"`
+	LimitExpression    pgtype.Text `json:"limit_expression"`
+	Duration           pgtype.Text `json:"duration"`
+	DurationExpression pgtype.Text `json:"duration_expression"`
 }
 
 type V2TaskVersionSlotRequest struct {
