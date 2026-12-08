@@ -14,6 +14,8 @@ type Repository interface {
 	Configs() ConfigRepository
 	Scheduler() SchedulerRepository
 	Partitions() *PartitionCache
+	Views() ViewController
+	Outbox() *Outbox
 }
 
 type sharedRepository struct {
@@ -27,18 +29,23 @@ type repositoryImpl struct {
 	configs    ConfigRepository
 	scheduler  SchedulerRepository
 	partitions *PartitionCache
+	views      ViewController
+	outbox     *Outbox
 }
 
-func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger) Repository {
+func NewRepository(pool *pgxpool.Pool, outbox *Outbox, l *zerolog.Logger) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
 
 	tenants := newTenantRepository(shared)
+	partitions := newPartitionCache(shared, tenants)
 
 	return &repositoryImpl{
 		tenants:    tenants,
 		configs:    newConfigRepository(shared),
 		scheduler:  newSchedulerRepository(shared),
-		partitions: newPartitionCache(shared, tenants),
+		partitions: partitions,
+		views:      newViewController(shared, newEventLog(shared), partitions, outbox),
+		outbox:     outbox,
 	}
 }
 
@@ -46,3 +53,5 @@ func (r *repositoryImpl) Tenants() TenantRepository      { return r.tenants }
 func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
 func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
+func (r *repositoryImpl) Views() ViewController          { return r.views }
+func (r *repositoryImpl) Outbox() *Outbox                { return r.outbox }

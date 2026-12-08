@@ -30,6 +30,11 @@ const (
 
 	// TopicKindWorkflowVersionCreated fans new workflow versions out to every engine.
 	TopicKindWorkflowVersionCreated TopicKind = "workflow-version-created"
+
+	// TopicKindV2Outbox carries the v2 engine's outbox wake-ups: each message of a v2 outbox topic
+	// (v2_outbox_message), sent after the row commits so that the topic's one consumer can act
+	// without reading the table. The row is the source of truth; a lost wake-up costs a re-read.
+	TopicKindV2Outbox TopicKind = "v2-outbox"
 )
 
 // Fanout reports whether every subscriber of a topic of this kind gets its own
@@ -40,7 +45,7 @@ func (k TopicKind) Fanout() bool {
 	switch k {
 	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated:
 		return true
-	case TopicKindSchedulerPartition:
+	case TopicKindSchedulerPartition, TopicKindV2Outbox:
 		return false
 	}
 
@@ -106,6 +111,14 @@ func WorkflowVersionCreatedTopic() Topic {
 	return Topic{
 		name: "workflow_version_created_v1",
 		kind: TopicKindWorkflowVersionCreated,
+	}
+}
+
+// V2OutboxTopic is the pub/sub topic of a v2 outbox topic.
+func V2OutboxTopic(outboxTopic string) Topic {
+	return Topic{
+		name: "v2_outbox." + outboxTopic,
+		kind: TopicKindV2Outbox,
 	}
 }
 

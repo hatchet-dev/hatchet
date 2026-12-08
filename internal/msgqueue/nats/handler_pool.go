@@ -20,6 +20,9 @@ import (
 var maxConcurrentHandlers = map[msgqueue.TopicKind]int{
 	msgqueue.TopicKindSchedulerPartition: 128,
 	msgqueue.TopicKindTenantStream:       32,
+	// one at a time: the handler only appends to the consumer's buffer, and the consumer applies
+	// a topic's messages in the order they arrive
+	msgqueue.TopicKindV2Outbox: 1,
 }
 
 const defaultMaxConcurrentHandlers = 32

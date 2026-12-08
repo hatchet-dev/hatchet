@@ -953,6 +953,15 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		return nil, nil, fmt.Errorf("could not create outbox: %w", err)
 	}
 
+	// the v2 engine's outbox: its producers pipeline their inserts with the log writes and its
+	// consumers rely on v2 ownership instead of topic leases; its wake-ups go over the engine's
+	// pub/sub when there is one
+	v2Outbox := repov2.NewOutboxWithoutWakeUps(dc.Pool, &l)
+
+	if pubsubv1 != nil {
+		v2Outbox = repov2.NewOutbox(dc.Pool, pubsubv1, &l)
+	}
+
 	schedulingPoolV1, cleanupSchedulingPoolV1, err := v1.NewSchedulingPool(
 		dc.V1.Scheduler(),
 		dc.V1.Tasks(),
@@ -1077,7 +1086,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		EnableDataRetention:    cf.EnableDataRetention,
 		EnableWorkerRetention:  cf.EnableWorkerRetention,
 		SchedulingPoolV1:       schedulingPoolV1,
-		V2:                     repov2.NewRepository(dc.Pool, &l),
+		V2:                     repov2.NewRepository(dc.Pool, v2Outbox, &l),
 		AuditLogOutbox:         repov1.NewAuditLogOutbox(outbox, dc.Pool),
 		Version:                version,
 		Sampling:               cf.Sampling,
