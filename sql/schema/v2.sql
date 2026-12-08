@@ -16,7 +16,7 @@
 --   7. Triggers and tenant resources: crons, schedules, event filters, rate limits, idempotency keys.
 --   8. Tenants, users and auth.  9. Tenant settings, alerting, integrations.  10. Workers.
 --   11. Operators (contract, serverless, sandbox).  12. Entitlements and resource counts.  13. Misc.
---   14. The outbox: v2_outbox_message and the consume / guard functions.
+--   Then the guards: the functions a write batch runs first.
 --
 -- Status
 --
@@ -49,8 +49,8 @@
 --     There are deliberately no triggers that project events onto views: the view controllers live in
 --     Go, where they can be batched and reasoned about.
 --   * The OLAP database is unchanged and out of scope for this file.
---   * Timestamps: inserted_at appears only on the append-only log tables (v2_stream_event,
---     v2_outbox_message), where it means "appended to the log"; every other table says created_at.
+--   * Timestamps: inserted_at appears only on v2_stream_event, the append-only log, where it means
+--     "appended to the log"; every other table says created_at.
 --
 -- Capacity targets used in the justifications below: one hot partition sustains 1k tasks/s, which is
 -- about 5k events/s, with events averaging 1 KiB.
@@ -75,9 +75,10 @@
 --
 --   v2 reuses no v0 or v1 table. Everything the engine needs, including tenants, users, API tokens,
 --   workers, operators and entitlements, has a v2_ table in this file (sections 8 and on), copied from
---   v0/v1 with v2 conventions and kept in sync by the application during the transition. It has no
---   external dependency: the hand-off between the ingestion layer and the schedulers is the private
---   outbox in section 14, whose scheduler topics are named by v2_scheduler_topic().
+--   v0/v1 with v2 conventions and kept in sync by the application during the transition. Its one
+--   dependency outside this file is pgoutbox (outbox.messages, run as an unlogged table; a pgoutbox
+--   PR adds that option), which carries the hand-off between the ingestion layer and the schedulers;
+--   the scheduler topics are named by v2_scheduler_topic().
 -- =====================================================================================================
 
 
@@ -579,7 +580,7 @@ END;
 $$;
 
 -- v2_assert_partition_owner is the fencing check of the ownership model. A scheduler consumes its
--- namespaces' outbox topics without a per-topic lease (owning the partition IS the lease), so every
+-- namespaces' pgoutbox topics without a per-topic lease (owning the partition IS the lease), so every
 -- batch in which it consumes messages and writes its decisions carries this call: if the partition
 -- was taken over since the scheduler last looked, the statement raises and the whole batch rolls
 -- back. The row is locked FOR SHARE until the batch commits, so a claim (which updates the row)
@@ -1926,7 +1927,7 @@ CREATE TYPE v2_worker_sdks AS ENUM ('GO', 'PYTHON', 'TYPESCRIPT', 'RUBY');
 -- webhookId (webhook workers are gone), type (the "WorkerType" enum is gone), isPaused (unused),
 -- lastHeartbeatAt (a worker's liveness is its owning process; the scheduler holds a namespace's
 -- workers in memory, scans the connected ones on startup and periodically, and learns of changes
--- through the worker_up / worker_down outbox messages, so nothing reads a per-worker heartbeat).
+-- through the worker_up / worker_down pgoutbox messages, so nothing reads a per-worker heartbeat).
 CREATE TABLE v2_worker (
     id uuid NOT NULL,
     tenant_id uuid NOT NULL,
@@ -2398,56 +2399,6 @@ CREATE TABLE v2_operation_interval_settings (
     CONSTRAINT v2_operation_interval_settings_pkey PRIMARY KEY (tenant_id, namespace, operation_id)
 );
 
--- -----------------------------------------------------------------------------------------------------
--- 14. Outbox
--- -----------------------------------------------------------------------------------------------------
-
--- v2_outbox_message is the v2 engine's private outbox: the pgoutbox messages table without the
--- parts v2 does not use, on the hottest write path next to the log itself.
---
---   * No topics table and no insert trigger. pgoutbox tracks every topic in outbox.topics through a
---     statement-level trigger so that it can expire old messages per topic; measured in the
---     prototype that trigger was ~0.17 ms of every message insert (7 per parent+child run). v2
---     messages are never expired: a message is deleted by its consumer or stays.
---   * No per-topic lease. A scheduler topic is consumed by the owner of the namespace's partition
---     (v2_assert_partition_owner fences the consuming batch) and a dispatch topic by the one
---     process it is named after.
---   * The wake-up carries the message. The writer publishes {topic, id, payload} on the engine's
---     pub/sub (NATS in production) once the insert has committed, so a live consumer acts on the
---     wake-up and never reads this table on the hot path; the row is what survives a lost wake-up,
---     a restart or a takeover, and the consumer deletes it in the batch that writes its result.
---     Nothing here uses LISTEN/NOTIFY: a notifying commit holds a database-wide lock across its
---     WAL flush, which keeps commits from sharing a flush.
---
--- Topics: v2_scheduler_topic(tenant, namespace), written by the ingestion layer and consumed by
--- the namespace's scheduler; 'v2_dispatch.<process_id>', written by schedulers and consumed by that
--- gRPC process.
--- UNLOGGED: every message is a notice of state that is durable elsewhere (a QUEUED row, a row that
--- left the active view, a worker row, an ASSIGNED row), so the table writes no WAL. Postgres empties
--- an unlogged table in crash recovery, and it does not exist on a standby, so after a restart or a
--- failover the table is either intact or empty, never stale. Consumers compare
--- pg_postmaster_start_time() and rebuild from the views when it changes; an assignment whose
--- delivery was lost is requeued by the scheduler's ack timeout. Unlogged only skips the WAL: the heap
--- is ordinary MVCC, dead tuples accumulate and autovacuum runs as usual, which is why the table has
--- its own autovacuum settings below.
-CREATE UNLOGGED TABLE v2_outbox_message (
-    id           bigint       GENERATED ALWAYS AS IDENTITY,
-    topic        text         NOT NULL,
-    inserted_at  timestamptz  NOT NULL DEFAULT now(),
-    payload      jsonb        NOT NULL,
-    CONSTRAINT v2_outbox_message_pkey PRIMARY KEY (topic, id)
-);
-
--- rows live for milliseconds; vacuum often so the head of each topic stays cheap to find
-ALTER TABLE v2_outbox_message SET (
-    autovacuum_vacuum_scale_factor = '0.05',
-    autovacuum_vacuum_threshold = '50',
-    autovacuum_analyze_scale_factor = '0.05',
-    autovacuum_analyze_threshold = '50',
-    autovacuum_vacuum_cost_delay = '2',
-    autovacuum_vacuum_cost_limit = '2000'
-);
-
 
 -- -----------------------------------------------------------------------------------------------------
 -- Guards
@@ -2464,7 +2415,6 @@ ALTER TABLE v2_outbox_message SET (
 --   V2T03  the task is active but on another attempt than the caller's
 --   V2D01  the durable task's current invocation is not the caller's
 --   V2D02  the durable task's log has moved past the node the caller extends
---   V2O01  an outbox message of the batch was already consumed
 --   V2P01  the process does not own the partition
 
 -- v2_lock_task locks a task's active row for the batch and checks its status. Locking BEFORE the
@@ -2524,30 +2474,6 @@ BEGIN
 
     IF v_node <> p_latest_node_id THEN
         RAISE EXCEPTION 'durable task % log is at node %, not %', p_task_id, v_node, p_latest_node_id USING ERRCODE = 'V2D02';
-    END IF;
-END;
-$$;
-
--- v2_consume_outbox deletes the messages a consumer batch acts on and raises unless every one of
--- them was still there. A consumer acts on a notification without reading the table, so this is
--- what makes a message's effects happen at most once: the effects commit only together with the
--- delete of a row that existed.
-CREATE OR REPLACE FUNCTION v2_consume_outbox(p_topic text, p_ids bigint[]) RETURNS void
-    LANGUAGE plpgsql
-    -- the plan cache keeps choosing a custom plan for the id array and plans the DELETE on every
-    -- call; the generic plan is the primary key lookup either way
-    SET plan_cache_mode = force_generic_plan AS
-$$
-DECLARE
-    v_deleted integer;
-BEGIN
-    DELETE FROM v2_outbox_message WHERE topic = p_topic AND id = ANY (p_ids);
-
-    GET DIAGNOSTICS v_deleted = ROW_COUNT;
-
-    IF v_deleted <> cardinality(p_ids) THEN
-        RAISE EXCEPTION 'topic %: % of % messages were already consumed', p_topic, cardinality(p_ids) - v_deleted, cardinality(p_ids)
-            USING ERRCODE = 'V2O01';
     END IF;
 END;
 $$;
