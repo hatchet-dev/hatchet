@@ -1,0 +1,33 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    # The v2 engine's queries. Intentionally empty for now: this package exists so that the v2
+    # schema (sql/schema/v2.sql) is type-checked by sqlc and its row types are generated, and so
+    # that the query files land in a directory that is already wired into `task generate-sqlc`.
+    queries:
+      - queries.sql
+    schema:
+      - ../../../sql/schema/v2.sql
+    strict_order_by: false
+    gen:
+      go:
+        package: "sqlcv2"
+        sql_package: "pgx/v5"
+        out: "."
+        emit_exact_table_names: true
+        emit_methods_with_db_argument: true
+        emit_result_struct_pointers: true
+        emit_json_tags: true
+        emit_enum_valid_method: true
+        emit_all_enum_values: true
+        overrides:
+          - db_type: "uuid"
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+          - db_type: "uuid"
+            nullable: true
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+              pointer: true
