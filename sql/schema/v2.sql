@@ -49,6 +49,8 @@
 --     There are deliberately no triggers that project events onto views: the view controllers live in
 --     Go, where they can be batched and reasoned about.
 --   * The OLAP database is unchanged and out of scope for this file.
+--   * Timestamps: inserted_at appears only on the append-only log tables (v2_stream_event,
+--     v2_outbox_message), where it means "appended to the log"; every other table says created_at.
 --
 -- Capacity targets used in the justifications below: one hot partition sustains 1k tasks/s, which is
 -- about 5k events/s, with events averaging 1 KiB.
@@ -612,29 +614,25 @@ END;
 $$;
 
 -- v2_heartbeat_process is the one steady-state write of the ownership model: one row per live
--- process, refreshed every few seconds. Dead rows are swept by v2_sweep_processes.
+-- process, refreshed every few seconds. Expired rows are deleted by v2_delete_expired_processes.
 CREATE OR REPLACE FUNCTION v2_heartbeat_process(
     p_process_id uuid,
     p_kind v2_process_kind,
     p_ttl interval,
     p_hostname text DEFAULT NULL,
-    p_version text DEFAULT NULL,
-    -- the address other processes dial to reach this one (a scheduler's link server in
-    -- scheduler-write mode); NULL for processes nobody dials
-    p_address text DEFAULT NULL
+    p_version text DEFAULT NULL
 ) RETURNS void
     LANGUAGE plpgsql AS
 $$
 BEGIN
-    INSERT INTO v2_process (process_id, kind, expires_at, hostname, version, address)
-    VALUES (p_process_id, p_kind, now() + p_ttl, p_hostname, p_version, p_address)
+    INSERT INTO v2_process (process_id, kind, expires_at, hostname, version)
+    VALUES (p_process_id, p_kind, now() + p_ttl, p_hostname, p_version)
     ON CONFLICT (process_id) DO UPDATE
-    SET expires_at = EXCLUDED.expires_at,
-        address = COALESCE(EXCLUDED.address, v2_process.address);
+    SET expires_at = EXCLUDED.expires_at;
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION v2_sweep_processes(p_expired_before timestamptz) RETURNS integer
+CREATE OR REPLACE FUNCTION v2_delete_expired_processes(p_expired_before timestamptz) RETURNS integer
     LANGUAGE plpgsql AS
 $$
 DECLARE
@@ -661,9 +659,6 @@ CREATE TABLE v2_process (
     expires_at  timestamptz     NOT NULL,
     hostname    text,
     version     text,
-    -- scheduler-write mode: the link address other processes dial to reach this process. It is
-    -- the routing table's last hop: (tenant, namespace) -> partition -> owner process -> address.
-    address     text,
     started_at  timestamptz     NOT NULL DEFAULT now(),
     CONSTRAINT v2_process_pkey PRIMARY KEY (process_id)
 );
@@ -808,21 +803,8 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 --   * A separate PRIMARY KEY (id) would be a second btree maintained on every insert for a lookup
 --     nothing performs: views reference events by id but never fetch them by id alone.
 -- Row shape: ~70 bytes of fixed columns plus the payload. kind is a smallint (not an enum) so the
--- file format carries it as two bytes and new kinds never need a type change; the canonical list
--- lives in Go, and the comment below is the reference copy.
---
--- Event kinds (smallint):
---   task lifecycle   1 TASK_CREATED, 2 TASK_QUEUED, 3 TASK_ASSIGNED, 4 TASK_STARTED, 5 TASK_COMPLETED,
---                    6 TASK_FAILED, 7 TASK_CANCELLED, 8 TASK_SKIPPED, 9 TASK_RETRY_SCHEDULED,
---                    10 TASK_REQUEUED, 11 TASK_TIMED_OUT, 12 TASK_SCHEDULE_TIMED_OUT, 13 TASK_RATE_LIMITED,
---                    14 TASK_CONCURRENCY_HELD, 15 TASK_CONCURRENCY_RELEASED, 16 TASK_PAUSED, 17 TASK_RESUMED
---   waits            20 WAIT_REGISTERED, 21 WAIT_SATISFIED, 22 WAIT_CANCELLED, 23 SLEEP_REGISTERED, 24 SLEEP_ELAPSED
---   durable log      30 DURABLE_ENTRY_CREATED, 31 DURABLE_ENTRY_SATISFIED, 32 DURABLE_BRANCH_POINT,
---                    33 DURABLE_SNAPSHOT, 34 DURABLE_INVOCATION_STARTED
---   DAG operator     40 DAG_STEP_SPAWNED, 41 DAG_STEP_RESULT, 42 DAG_SHAPE_RESOLVED
---   user events      50 USER_EVENT_RECEIVED (topic = the event's own UUIDv7), 51 USER_EVENT_MATCHED
---   telemetry        60 LOG_LINE (replaces v1_log_line), 61 STREAM_MESSAGE (durable streams, see v2_stream_view)
---   bodies           70 PAYLOAD (a body stored as its own event, referenced by a lifecycle event)
+-- file format carries it as two bytes and new kinds never need a type change; the kinds and their
+-- numbers are owned by Go.
 --
 -- Payload: bytea holding the serialized body (JSON today; the column does not care). There is no
 -- separate payload table: task inputs, outputs, user event bodies and stream messages of any size are
@@ -881,10 +863,25 @@ CREATE TABLE v2_stream_event (
 CREATE TYPE v2_task_version_kind AS ENUM ('TASK', 'DURABLE_TASK', 'DAG');
 CREATE TYPE v2_sticky_strategy AS ENUM ('NONE', 'SOFT', 'HARD');
 CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
+-- from v0 idempotency_method
+CREATE TYPE v2_idempotency_method AS ENUM ('TTL', 'STATUS');
+CREATE TYPE v2_concurrency_limit_strategy AS ENUM (
+    'GROUP_ROUND_ROBIN', 'CANCEL_IN_PROGRESS', 'CANCEL_NEWEST', 'CANCEL_QUEUED_EXCEPT_NEWEST', 'CANCEL_QUEUED_EXCEPT_OLDEST'
+);
+-- from v0 "WorkerLabelComparator"
+CREATE TYPE v2_worker_label_comparator AS ENUM (
+    'EQUAL', 'NOT_EQUAL', 'GREATER_THAN', 'GREATER_THAN_OR_EQUAL', 'LESS_THAN', 'LESS_THAN_OR_EQUAL'
+);
+-- from v1_step_match_condition_kind; v2_wait_kind (section 5) is the kinds of an OPEN wait, which a
+-- registered PARENT_OVERRIDE never becomes
+CREATE TYPE v2_task_version_wait_kind AS ENUM ('SLEEP', 'USER_EVENT', 'PARENT_OVERRIDE');
+-- what a satisfied wait does to the task: shared by v2_task_version_wait_condition and v2_wait_condition
+CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 
--- v2_task_version is the whole of Workflow + WorkflowVersion + Job + Step + StepDesiredWorkerLabel +
--- StepExpression + StepRateLimit + StepBatchConfig + StepSlotRequest + StepMatchCondition +
--- WorkflowConcurrency + v1_workflow_concurrency + v1_step_concurrency + WorkflowTriggerEventRef.
+-- v2_task_version and its child tables are the whole of Workflow + WorkflowVersion + Job + Step +
+-- StepDesiredWorkerLabel + StepExpression + StepRateLimit + StepBatchConfig + StepSlotRequest +
+-- StepMatchCondition + WorkflowConcurrency + v1_workflow_concurrency + v1_step_concurrency +
+-- WorkflowTriggerEventRef.
 --
 -- One row per task definition. Roots are identified by (tenant_id, namespace, name); DAG steps are
 -- child rows identified by (parent_task_version_id, step_readable_id). A DAG is a version row of kind
@@ -905,78 +902,86 @@ CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
 -- reference them. Pause is set on every version row of the definition. Deletion is a tombstone
 -- (deleted_at); the unique indexes exclude tombstones so the name can be registered again.
 --
--- Policies that were satellite tables are jsonb columns. They are read once per task at insert time
--- (expressions) or once per revision by the scheduler (limits), never filtered on in SQL; a jsonb
--- array is cheaper to read than a join and cheaper to write than N rows. The shape of each column is
--- documented inline; the Go types are the source of truth.
+-- Policies that were satellite tables (DAG edges, concurrency, rate limits, desired worker labels,
+-- slot requests, wait conditions) are child tables keyed by task_version_id, one per v0/v1 table they
+-- replace, defined after this table. A registration that changes the checksum replaces a version's
+-- child rows wholesale in the registration transaction (delete, then insert); they are read once per
+-- task at insert time (expressions) or once per revision by the scheduler (limits), never filtered on
+-- in SQL. The child tables carry no foreign keys, so registration is a plain batch of inserts, and
+-- nothing cascades: a version row is never deleted, only tombstoned, and its children stay with it.
+-- The single-valued policies (batching, idempotency) are typed columns on the row itself.
 CREATE TABLE v2_task_version (
-    id                       uuid                      NOT NULL,            -- UUIDv7, assigned at first registration
-    tenant_id                uuid                      NOT NULL,
-    namespace                text                      NOT NULL,
+    -- UUIDv4, not v7: the table is not partitioned by id, and the v0 workflow ids are copied over
+    -- at cutover
+    id                         uuid                      NOT NULL DEFAULT gen_random_uuid(),
+    tenant_id                  uuid                      NOT NULL,
+    namespace                  text                      NOT NULL,
     -- roots: the user-facing task or DAG name. steps: "<dag name>/<step_readable_id>"
-    name                     text                      NOT NULL,
-    kind                     v2_task_version_kind       NOT NULL,
-    parent_task_version_id         uuid,                                          -- steps only: the DAG row
-    step_readable_id         text,                                          -- steps only
+    name                       text                      NOT NULL,
+    kind                       v2_task_version_kind      NOT NULL,
+    parent_task_version_id     uuid,                                          -- steps only: the DAG row
+    step_readable_id           text,                                          -- steps only
     -- semver as the API sent it, normalized to a leading v; v0 when the API sent none
-    version                  text                      NOT NULL DEFAULT 'v0',
+    version                    text                      NOT NULL DEFAULT 'v0',
     -- the version runs resolve to: the most recently registered one, exactly one per root name
-    is_latest                boolean                   NOT NULL DEFAULT true,
+    is_latest                  boolean                   NOT NULL DEFAULT true,
     -- bumped on every registration that changes the row; cache key for the scheduler
-    revision                 bigint                    NOT NULL DEFAULT 1,
-    checksum                 text                      NOT NULL,            -- of the registration request; an unchanged checksum skips the write
+    revision                   bigint                    NOT NULL DEFAULT 1,
+    checksum                   text                      NOT NULL,            -- of the registration request; an unchanged checksum skips the write
 
     -- execution
-    action_id                text,                                          -- NULL for DAG: the orchestrator runs in the engine
-    queue                    text,                                          -- NULL means action_id
-    schedule_timeout         interval                  NOT NULL DEFAULT INTERVAL '5 minutes',
-    execution_timeout        interval                  NOT NULL DEFAULT INTERVAL '60 seconds',
-    retries                  integer                   NOT NULL DEFAULT 0,
-    retry_backoff_factor     double precision,
-    retry_max_backoff        interval,
-    default_priority         integer                   NOT NULL DEFAULT 1,
-    sticky                   v2_sticky_strategy        NOT NULL DEFAULT 'NONE',
+    action_id                  text,                                          -- NULL for DAG: the orchestrator runs in the engine
+    queue                      text,                                          -- NULL means action_id
+    schedule_timeout           interval                  NOT NULL DEFAULT INTERVAL '5 minutes',
+    execution_timeout          interval                  NOT NULL DEFAULT INTERVAL '60 seconds',
+    retries                    integer                   NOT NULL DEFAULT 0,
+    retry_backoff_factor       double precision,
+    retry_max_backoff          interval,
+    default_priority           integer                   NOT NULL DEFAULT 1,
+    sticky                     v2_sticky_strategy        NOT NULL DEFAULT 'NONE',
 
-    -- policies
-    -- [{"strategy":"GROUP_ROUND_ROBIN|CANCEL_IN_PROGRESS|CANCEL_NEWEST|CANCEL_QUEUED_EXCEPT_NEWEST|CANCEL_QUEUED_EXCEPT_OLDEST",
-    --   "expression":"input.group","max_runs":10,"max_runs_expression":null,"shared":"<v2_concurrency_strategy.name>|null"}]
-    -- Order matters: a task holds the strategies in array order, as v1 peels next_strategy_ids.
-    concurrency              jsonb,
-    -- [{"key":"static-key","key_expression":null,"units":1,"units_expression":null,"limit":100,"duration":"MINUTE"}]
-    rate_limits              jsonb,
-    -- [{"key":"gpu","str_value":null,"int_value":1,"required":true,"comparator":"GREATER_THAN_OR_EQUAL","weight":10}]
-    desired_worker_labels    jsonb,
-    -- {"<slot_type>": units}; the default slot is implied
-    slot_requests            jsonb,
-    -- {"max_size":100,"max_interval_ms":500,"group_key":"input.tenant","group_max_runs":4,"broadcast_output":false}
-    batch                    jsonb,
-    -- [{"kind":"SLEEP|USER_EVENT|PARENT_OVERRIDE","readable_data_key":"...","action":"CREATE|QUEUE|CANCEL|SKIP",
-    --   "or_group_id":"...","expression":null,"sleep_duration":"10s","event_key":null,"parent_readable_id":null}]
-    wait_conditions          jsonb,
-    -- DAG only: {"steps":[{"task_version_id":"...","readable_id":"...","parents":["..."]}],"on_failure_task_version_id":"...|null"}
-    dag_shape                jsonb,
+    -- batching (v1_step_batch_config); batch_max_size IS NULL means the task is not batched
+    batch_max_size             integer,
+    batch_max_interval         interval,
+    batch_group_key            text,                                          -- CEL over the input
+    batch_group_max_runs       integer,
+    batch_broadcast_output     boolean                   NOT NULL DEFAULT false,
+
+    -- idempotency (WorkflowVersion.idempotencyKeyExpression and companions)
+    idempotency_key_expression text,                                          -- CEL over the input
+    idempotency_key_ttl        interval,
+    idempotency_method         v2_idempotency_method,
+
+    -- DAG only: the step row the DAG operator runs when a step fails (the v0 on-failure Job)
+    on_failure_task_version_id uuid,
     -- roots only: event keys that trigger a run; mirrored into v2_task_version_event_trigger for the lookup path
-    event_triggers           text[],
-    input_schema             jsonb,
-    -- {"key_expression":"input.id","ttl_ms":3600000,"method":"TTL|STATUS"}
-    idempotency              jsonb,
-    custom_user_data         jsonb,
+    event_triggers             text[],
+    -- opaque user data, never read by the engine
+    input_schema               jsonb,
+    custom_user_data           jsonb,
 
     -- pause state (Workflow.isPaused and companions); paused_at IS NOT NULL means paused
-    paused_at                timestamptz,
-    paused_cron_behavior     v2_paused_queue_behavior,
-    paused_scheduled_behavior v2_paused_queue_behavior,
-    paused_queue_ttl         interval,
+    paused_at                  timestamptz,
+    paused_cron_behavior       v2_paused_queue_behavior,
+    paused_scheduled_behavior  v2_paused_queue_behavior,
+    paused_queue_ttl           interval,
 
-    created_at               timestamptz               NOT NULL DEFAULT now(),
-    updated_at               timestamptz               NOT NULL DEFAULT now(),
-    deleted_at               timestamptz,
+    created_at                 timestamptz               NOT NULL DEFAULT now(),
+    updated_at                 timestamptz               NOT NULL DEFAULT now(),
+    deleted_at                 timestamptz,
 
     CONSTRAINT v2_task_version_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_task_version_id_uuid7_check CHECK (v2_is_uuid7(id)),
-    CONSTRAINT v2_task_version_dag_shape_check CHECK ((kind = 'DAG') = (dag_shape IS NOT NULL)),
     CONSTRAINT v2_task_version_action_check CHECK (kind = 'DAG' OR action_id IS NOT NULL),
+    CONSTRAINT v2_task_version_on_failure_check CHECK (kind = 'DAG' OR on_failure_task_version_id IS NULL),
     CONSTRAINT v2_task_version_step_check CHECK ((parent_task_version_id IS NULL) = (step_readable_id IS NULL)),
+    CONSTRAINT v2_task_version_batch_check CHECK (
+        batch_max_size IS NOT NULL
+        OR (batch_max_interval IS NULL AND batch_group_key IS NULL AND batch_group_max_runs IS NULL AND NOT batch_broadcast_output)
+    ),
+    CONSTRAINT v2_task_version_idempotency_check CHECK (
+        (idempotency_key_expression IS NULL) = (idempotency_method IS NULL)
+        AND (idempotency_key_ttl IS NULL OR idempotency_key_expression IS NOT NULL)
+    ),
     CONSTRAINT v2_task_version_pause_check CHECK (
         (paused_at IS NULL AND paused_cron_behavior IS NULL AND paused_scheduled_behavior IS NULL AND paused_queue_ttl IS NULL)
         OR (paused_at IS NOT NULL AND paused_cron_behavior IS NOT NULL AND paused_scheduled_behavior IS NOT NULL AND paused_queue_ttl IS NOT NULL)
@@ -997,27 +1002,110 @@ CREATE UNIQUE INDEX v2_task_version_step_idx ON v2_task_version (parent_task_ver
 -- Registration rewrites the row in place; fillfactor leaves room for those updates to stay HOT.
 ALTER TABLE v2_task_version SET (fillfactor = 80);
 
+-- The policy child tables. Every primary key starts with task_version_id, so a version's policy is one
+-- index range per table; rows are replaced wholesale by registration and never updated in place.
+
+-- from v0 "_StepOrder" ("A" = parent Step, "B" = child Step): the edges of a DAG, one row per
+-- (step, parent) pair, keyed by the DAG's version row so the whole shape is one range read.
+CREATE TABLE v2_task_version_step_parent (
+    task_version_id              uuid  NOT NULL,                              -- the DAG row
+    step_task_version_id         uuid  NOT NULL,                              -- a step row of that DAG
+    parent_step_task_version_id  uuid  NOT NULL,                              -- another step row of that DAG
+    CONSTRAINT v2_task_version_step_parent_pkey PRIMARY KEY (task_version_id, step_task_version_id, parent_step_task_version_id)
+);
+
+-- from v1_step_concurrency and "WorkflowConcurrency". position is the order a task holds the
+-- strategies in, as v1 peels next_strategy_ids. shared_strategy_name names a v2_concurrency_strategy of
+-- the same namespace, whose limit then applies and whose columns are not copied here.
+CREATE TABLE v2_task_version_concurrency (
+    task_version_id       uuid                           NOT NULL,
+    position              smallint                       NOT NULL,
+    strategy              v2_concurrency_limit_strategy,
+    expression            text,                                                -- CEL over the input: the group key
+    max_runs              integer,
+    max_runs_expression   text,                                                -- CEL over the input; NULL means max_runs applies
+    shared_strategy_name  text,
+    CONSTRAINT v2_task_version_concurrency_pkey PRIMARY KEY (task_version_id, position),
+    CONSTRAINT v2_task_version_concurrency_check CHECK (
+        shared_strategy_name IS NOT NULL
+        OR (strategy IS NOT NULL AND expression IS NOT NULL AND (max_runs IS NOT NULL OR max_runs_expression IS NOT NULL))
+    )
+);
+
+-- from v0 "StepRateLimit" and the DYNAMIC_RATE_LIMIT_* "StepExpression" rows: one row per limit a
+-- task consumes. key is the limit's name as the SDK sent it; key_expression and units_expression,
+-- when set, are CEL over the input and override key and units when the task is inserted.
+CREATE TABLE v2_task_version_rate_limit (
+    task_version_id   uuid     NOT NULL,
+    key               text     NOT NULL,
+    key_expression    text,
+    units             integer  NOT NULL DEFAULT 1,
+    units_expression  text,
+    limit_value       integer,                                                 -- NULL: the v2_rate_limit row's limit applies
+    duration          text,                                                    -- SECOND, MINUTE, HOUR, ...; NULL: the v2_rate_limit row's window applies
+    CONSTRAINT v2_task_version_rate_limit_pkey PRIMARY KEY (task_version_id, key)
+);
+
+-- from v0 "StepDesiredWorkerLabel"
+CREATE TABLE v2_task_version_desired_worker_label (
+    task_version_id  uuid                        NOT NULL,
+    key              text                        NOT NULL,
+    str_value        text,
+    int_value        integer,
+    required         boolean                     NOT NULL,
+    comparator       v2_worker_label_comparator  NOT NULL,
+    weight           integer                     NOT NULL,
+    CONSTRAINT v2_task_version_desired_worker_label_pkey PRIMARY KEY (task_version_id, key),
+    CONSTRAINT v2_task_version_desired_worker_label_value_check CHECK ((str_value IS NULL) <> (int_value IS NULL))
+);
+
+-- from v1_step_slot_request; the default slot is implied and never has a row
+CREATE TABLE v2_task_version_slot_request (
+    task_version_id  uuid     NOT NULL,
+    slot_type        text     NOT NULL,
+    units            integer  NOT NULL,
+    CONSTRAINT v2_task_version_slot_request_pkey PRIMARY KEY (task_version_id, slot_type)
+);
+
+-- from v1_step_match_condition: the conditions a task of this version registers in v2_wait_condition
+-- when it is created (SLEEP, USER_EVENT) or that the DAG operator evaluates against a parent's output
+-- (PARENT_OVERRIDE). position orders them; or_group_id groups the alternatives of one OR.
+CREATE TABLE v2_task_version_wait_condition (
+    task_version_id     uuid                       NOT NULL,
+    position            smallint                   NOT NULL,
+    kind                v2_task_version_wait_kind  NOT NULL,
+    readable_data_key   text                       NOT NULL,
+    action              v2_wait_action             NOT NULL DEFAULT 'CREATE',
+    or_group_id         uuid                       NOT NULL,
+    expression          text,                                                  -- CEL over the condition's data
+    sleep_duration      interval,                                              -- SLEEP
+    event_key           text,                                                  -- USER_EVENT
+    parent_readable_id  text,                                                  -- PARENT_OVERRIDE
+    CONSTRAINT v2_task_version_wait_condition_pkey PRIMARY KEY (task_version_id, position),
+    CONSTRAINT v2_task_version_wait_condition_kind_check CHECK (
+        (kind = 'SLEEP' AND sleep_duration IS NOT NULL)
+        OR (kind = 'USER_EVENT' AND event_key IS NOT NULL)
+        OR (kind = 'PARENT_OVERRIDE' AND parent_readable_id IS NOT NULL)
+    )
+);
+
 -- event key -> task versions to run. Rewritten by the registration transaction, so a lookup never has
 -- to consult the version row's event_triggers. Primary key order is the lookup: a user event on a
 -- namespace resolves its triggers with one index range.
 CREATE TABLE v2_task_version_event_trigger (
-    tenant_id  uuid  NOT NULL,
-    namespace  text  NOT NULL,
-    event_key  text  NOT NULL,
+    tenant_id        uuid  NOT NULL,
+    namespace        text  NOT NULL,
+    event_key        text  NOT NULL,
     task_version_id  uuid  NOT NULL,
     CONSTRAINT v2_task_version_event_trigger_pkey PRIMARY KEY (tenant_id, namespace, event_key, task_version_id)
 );
 
 CREATE INDEX v2_task_version_event_trigger_task_version_idx ON v2_task_version_event_trigger (task_version_id);
 
-CREATE TYPE v2_concurrency_limit_strategy AS ENUM (
-    'GROUP_ROUND_ROBIN', 'CANCEL_IN_PROGRESS', 'CANCEL_NEWEST', 'CANCEL_QUEUED_EXCEPT_NEWEST', 'CANCEL_QUEUED_EXCEPT_OLDEST'
-);
-
 -- Shared (formerly tenant-scoped) concurrency strategies, referenced by name from
--- v2_task_version.concurrency[*].shared. Scoped to the namespace, not the tenant: a limit is enforced
--- by exactly one single-threaded scheduler, and the scheduler is per namespace. Mutable in place; the
--- scheduler reloads it on change.
+-- v2_task_version_concurrency.shared_strategy_name. Scoped to the namespace, not the tenant: a limit is
+-- enforced by exactly one single-threaded scheduler, and the scheduler is per namespace. Mutable in
+-- place; the scheduler reloads it on change.
 CREATE TABLE v2_concurrency_strategy (
     tenant_id            uuid                           NOT NULL,
     namespace            text                           NOT NULL,
@@ -1105,10 +1193,10 @@ CREATE TABLE v2_active_runs (
     sticky                 v2_sticky_strategy   NOT NULL DEFAULT 'NONE',
     desired_worker_id      uuid,
     desired_worker_labels  jsonb,
-    concurrency_keys       text[],                                   -- parallel to config.concurrency
-    concurrency_max_runs   integer[],                                -- NULL element: static max_runs applies
-    rate_limit_keys        text[],                                   -- parallel to config.rate_limits
-    rate_limit_units       integer[],
+    concurrency_keys       text[],                                   -- evaluated v2_task_version_concurrency rows, in position order
+    concurrency_max_runs   integer[],                                -- parallel; NULL element: the row's static max_runs applies
+    rate_limit_keys        text[],                                   -- evaluated v2_task_version_rate_limit rows
+    rate_limit_units       integer[],                                -- parallel to rate_limit_keys
     batch_key              text,
     schedule_timeout_at    timestamptz          NOT NULL,
     idempotency_key        text,
@@ -1174,9 +1262,10 @@ CREATE TABLE v2_finalized_runs (
     started_at           timestamptz,
     finalized_at         timestamptz            NOT NULL,
     error_message        text,
+    -- additional_metadata is not copied here (hundreds of GB on some shards): it is read from the
+    -- TASK_CREATED event through created_event_id, which is on the log's offload path
     created_event_id     bigint                 NOT NULL,          -- the TASK_CREATED event, in the first chunk
     finalized_event_id   bigint                 NOT NULL,          -- the final lifecycle event; holds or references the output
-    additional_metadata  jsonb,
     last_event_id        bigint                 NOT NULL,
     chunk_ranges         int8range[]            NOT NULL,
     CONSTRAINT v2_finalized_runs_pkey PRIMARY KEY (id),
@@ -1217,7 +1306,6 @@ ALTER TABLE v2_durable_log_view SET (
 );
 
 CREATE TYPE v2_wait_kind AS ENUM ('USER_EVENT', 'SLEEP', 'TASK_COMPLETION');
-CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 
 -- Open wait conditions: what a task is waiting for. Replaces v1_match, v1_match_condition and
 -- v1_durable_sleep. Insert on register, delete on satisfy or cancel, never update: the data a
@@ -1334,7 +1422,7 @@ ALTER TABLE v2_stream_view SET (
 
 -- One row per (stream, producer) holding the producer's last stored seq. v1 bucketed these by day so
 -- idle producers aged out with a partition drop; here the row is updated in place (it is written in
--- the same transaction that already locks the stream row) and idle rows are swept by updated_at.
+-- the same transaction that already locks the stream row) and idle rows are deleted by updated_at.
 CREATE TABLE v2_stream_producer_cursor (
     topic_id     uuid         NOT NULL,
     producer_id  text         NOT NULL,
@@ -1357,7 +1445,8 @@ CREATE TYPE v2_trigger_method AS ENUM ('DEFAULT', 'API');
 -- Crons. Owned by the namespace scheduler, which fires every row with next_fire_at <= now() on its
 -- tick and advances next_fire_at in the same transaction as the TASK_CREATED append. No Ticker, no
 -- per-cron lease: the partition claim is the lease. Bound to a task name so a cron always fires the
--- latest version.
+-- latest version. next_fire_at is rewritten on every fire: one update per fire per cron, which is
+-- accepted; the fillfactor below leaves the page room for it to stay HOT.
 CREATE TABLE v2_cron_trigger (
     id                   uuid               NOT NULL,                -- UUIDv7
     tenant_id            uuid               NOT NULL,
@@ -1443,15 +1532,15 @@ CREATE TABLE v2_rate_limit (
 
 ALTER TABLE v2_rate_limit SET (fillfactor = 70);
 
--- Idempotency keys for task creation. Claimed in the TASK_CREATED transaction; expired rows are swept
--- by the expires_at index.
+-- Idempotency keys for task creation. Claimed in the TASK_CREATED transaction; expired rows are
+-- deleted through the expires_at index.
 CREATE TABLE v2_idempotency_key (
     tenant_id           uuid         NOT NULL,
     namespace           text         NOT NULL,
     key                 text         NOT NULL,
     expires_at          timestamptz  NOT NULL,
     claimed_by_task_id  uuid,
-    inserted_at         timestamptz  NOT NULL DEFAULT now(),
+    created_at          timestamptz  NOT NULL DEFAULT now(),
     CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_id, namespace, key)
 );
 
@@ -1466,39 +1555,26 @@ CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id,
 -- 8. Tenants, users and auth
 -- -----------------------------------------------------------------------------------------------------
 
--- from v0 "TenantMajorEngineVersion"; 'V2' added for v2 tenants
-CREATE TYPE v2_tenant_major_engine_version AS ENUM ('V0', 'V1', 'V2');
-
--- from v0 "TenantMajorUIVersion"
-CREATE TYPE v2_tenant_major_ui_version AS ENUM ('V0', 'V1');
-
--- from v0 "TenantEnvironment"
--- IMPORTANT: keep values in sync with api-contracts/openapi/components/schemas/tenant.yaml#TenantEnvironment
-CREATE TYPE v2_tenant_environment AS ENUM ('local', 'development', 'production');
-
 -- from v0 "TenantMemberRole"
 CREATE TYPE v2_tenant_member_role AS ENUM ('OWNER', 'ADMIN', 'MEMBER', 'VIEWER');
 
 -- from v0 "InviteLinkStatus"
 CREATE TYPE v2_invite_link_status AS ENUM ('PENDING', 'ACCEPTED', 'REJECTED');
 
--- from v0 "Tenant". Dropped: controllerPartitionId, workerPartitionId,
--- schedulerPartitionId (partition assignment is v2_tenant_partition + v2_process)
--- and canUpgradeV1 (v0 -> v1 upgrade flag).
+-- from v0 "Tenant". Dropped: controllerPartitionId, workerPartitionId, schedulerPartitionId
+-- (partition assignment is v2_tenant_partition + v2_process); canUpgradeV1 (v0 -> v1 upgrade flag);
+-- version and uiVersion (the major engine version stays on the v0 "Tenant" row during the cutover,
+-- and having a row here is what opts a tenant into v2); environment and onboardingData (unused);
+-- dataRetentionPeriod (until tenant-level retention exists in v2).
 CREATE TABLE v2_tenant (
     id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at timestamptz,
-    version v2_tenant_major_engine_version NOT NULL DEFAULT 'V2',
-    ui_version v2_tenant_major_ui_version NOT NULL DEFAULT 'V1',
     name text NOT NULL,
     slug text NOT NULL,
     analytics_opt_out boolean NOT NULL DEFAULT false,
     alert_member_emails boolean NOT NULL DEFAULT true,
-    data_retention_period text NOT NULL DEFAULT '720h',
-    onboarding_data jsonb,
-    environment v2_tenant_environment,
 
     CONSTRAINT v2_tenant_pkey PRIMARY KEY (id)
 );
@@ -1787,7 +1863,7 @@ CREATE TABLE v2_incoming_webhook (
     auth__hmac__signature_header_name text,
     auth__hmac__webhook_signing_secret bytea,
 
-    inserted_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT v2_incoming_webhook_pkey PRIMARY KEY (tenant_id, namespace, name),
@@ -1824,32 +1900,6 @@ CREATE TABLE v2_incoming_webhook (
     CONSTRAINT v2_incoming_webhook_name_check CHECK (LENGTH(name) > 0)
 );
 
--- from v0 "WorkflowTag". Tags stay tenant-wide (not per namespace); the join below is
--- what scopes a tag to a namespaced task config.
-CREATE TABLE v2_task_tag (
-    id uuid NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    tenant_id uuid NOT NULL,
-    name text NOT NULL,
-    color text NOT NULL DEFAULT '#93C5FD',
-
-    CONSTRAINT v2_task_tag_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_task_tag_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES v2_tenant (id) ON DELETE CASCADE ON UPDATE CASCADE
-);
-
--- from v0 "_WorkflowToWorkflowTag" ("A" = Workflow id, "B" = WorkflowTag id). v2 task configs
--- are identified by (tenant_id, namespace, name), so the join is keyed by task name.
-CREATE TABLE v2_task_version_tag (
-    tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
-    task_name text NOT NULL,
-    tag_id uuid NOT NULL,
-
-    CONSTRAINT v2_task_version_tag_pkey PRIMARY KEY (tenant_id, namespace, task_name, tag_id),
-    CONSTRAINT v2_task_version_tag_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES v2_task_tag (id) ON DELETE CASCADE ON UPDATE CASCADE
-);
-
 CREATE UNIQUE INDEX v2_tenant_alerting_settings_tenant_id_key ON v2_tenant_alerting_settings (tenant_id);
 
 CREATE INDEX v2_tenant_alert_email_group_tenant_id_idx ON v2_tenant_alert_email_group (tenant_id);
@@ -1862,26 +1912,21 @@ CREATE UNIQUE INDEX v2_slack_app_webhook_tenant_id_team_id_channel_id_key ON v2_
 
 CREATE UNIQUE INDEX v2_sns_integration_tenant_id_topic_arn_key ON v2_sns_integration (tenant_id, topic_arn);
 
-CREATE UNIQUE INDEX v2_task_tag_tenant_id_name_key ON v2_task_tag (tenant_id, name);
-
--- tags of a task config are read by the pk; this serves "configs carrying tag X"
-CREATE INDEX v2_task_version_tag_tag_id_idx ON v2_task_version_tag (tag_id);
-
 
 -- -----------------------------------------------------------------------------------------------------
 -- 10. Workers
 -- -----------------------------------------------------------------------------------------------------
 
--- from v0 "WorkerType"; 'WEBHOOK' dropped with the v0 webhook workers
-CREATE TYPE v2_worker_type AS ENUM ('MANAGED', 'SELFHOSTED');
-
--- from v0 "WorkerSDKS"
-CREATE TYPE v2_worker_sdks AS ENUM ('UNKNOWN', 'GO', 'PYTHON', 'TYPESCRIPT', 'RUBY');
+-- from v0 "WorkerSDKS" without UNKNOWN: v2_worker.language is NULL when the SDK is unknown
+CREATE TYPE v2_worker_sdks AS ENUM ('GO', 'PYTHON', 'TYPESCRIPT', 'RUBY');
 
 -- from v0 "Worker". Workers register per namespace. Dropped: dispatcherId (-> process_id),
 -- lastListenerEstablished and lastListenerSessionId (listener-session bookkeeping of the v0
 -- dispatcher model; the owning dispatcher is process_id and its liveness is v2_process),
--- webhookId (webhook workers are gone).
+-- webhookId (webhook workers are gone), type (the "WorkerType" enum is gone), isPaused (unused),
+-- lastHeartbeatAt (a worker's liveness is its owning process; the scheduler holds a namespace's
+-- workers in memory, scans the connected ones on startup and periodically, and learns of changes
+-- through the worker_up / worker_down outbox messages, so nothing reads a per-worker heartbeat).
 CREATE TABLE v2_worker (
     id uuid NOT NULL,
     tenant_id uuid NOT NULL,
@@ -1892,19 +1937,14 @@ CREATE TABLE v2_worker (
     name text NOT NULL,
     -- the DISPATCHER process that owns the worker's connection; liveness via v2_process
     process_id uuid,
-    -- the DISPATCHER process that owns the worker's durable task stream, when it is a
-    -- different one; liveness via v2_process
+    -- the DISPATCHER process that owns the worker's durable task stream; always written, and
+    -- the same value as process_id when both streams are on one process; liveness via v2_process
     durable_process_id uuid,
     -- FIXME: maxRuns was deprecated in v0 in favour of v2_worker_slot_config; carried as is
     max_runs integer NOT NULL DEFAULT 100,
     is_active boolean NOT NULL DEFAULT false,
-    -- refreshed at most once per minute; a worker's real liveness is its owning process
-    -- (process_id -> v2_process.expires_at), not this column
-    last_heartbeat_at timestamptz,
-    is_paused boolean NOT NULL DEFAULT false,
-    type v2_worker_type NOT NULL DEFAULT 'SELFHOSTED',
     operator_id uuid,
-    language v2_worker_sdks,
+    language v2_worker_sdks,                                        -- NULL: unknown
     language_version text,
     os text,
     runtime_extra text,
@@ -1948,7 +1988,8 @@ CREATE TABLE v2_worker_label (
     int_value integer,
 
     CONSTRAINT v2_worker_label_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_worker_label_worker_id_fkey FOREIGN KEY (worker_id) REFERENCES v2_worker (id) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT v2_worker_label_worker_id_fkey FOREIGN KEY (worker_id) REFERENCES v2_worker (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT v2_worker_label_value_check CHECK ((str_value IS NULL) <> (int_value IS NULL))
 );
 
 -- from v1_worker_slot_config: per-worker config for arbitrary slot types.
@@ -1964,8 +2005,6 @@ CREATE TABLE v2_worker_slot_config (
     CONSTRAINT v2_worker_slot_config_pkey PRIMARY KEY (tenant_id, namespace, worker_id, slot_type),
     CONSTRAINT v2_worker_slot_config_worker_id_fkey FOREIGN KEY (worker_id) REFERENCES v2_worker (id) ON DELETE CASCADE ON UPDATE CASCADE
 );
-
-CREATE INDEX v2_worker_tenant_id_namespace_last_heartbeat_at_idx ON v2_worker (tenant_id, namespace, last_heartbeat_at);
 
 CREATE INDEX v2_worker_tenant_id_namespace_action_hash_idx ON v2_worker (tenant_id, namespace, action_hash);
 
@@ -2388,7 +2427,9 @@ CREATE TABLE v2_operation_interval_settings (
 -- an unlogged table in crash recovery, and it does not exist on a standby, so after a restart or a
 -- failover the table is either intact or empty, never stale. Consumers compare
 -- pg_postmaster_start_time() and rebuild from the views when it changes; an assignment whose
--- delivery was lost is requeued by the scheduler's ack timeout.
+-- delivery was lost is requeued by the scheduler's ack timeout. Unlogged only skips the WAL: the heap
+-- is ordinary MVCC, dead tuples accumulate and autovacuum runs as usual, which is why the table has
+-- its own autovacuum settings below.
 CREATE UNLOGGED TABLE v2_outbox_message (
     id           bigint       GENERATED ALWAYS AS IDENTITY,
     topic        text         NOT NULL,
@@ -2520,18 +2561,20 @@ $$;
 -- v0 "ControllerPartition", "SchedulerPartition", "TenantWorkerPartition": replaced by
 --     v2_tenant_partition + v2_process; the matching Tenant.*PartitionId columns are gone too.
 -- v0 "WebhookWorker", "WebhookWorkerRequest", "WebhookWorkerWorkflow" and enum
---     "WebhookWorkerRequestMethod": deprecated v0 webhook workers (Worker.webhookId and the
---     WEBHOOK worker type dropped with them).
+--     "WebhookWorkerRequestMethod": deprecated v0 webhook workers (Worker.webhookId dropped with them).
+-- v0 "WorkerType" and "Worker".type: nothing in the engine branches on it.
 -- v0 "WorkerAssignEvent": v0 assignment debugging log, superseded by task events.
 -- v0 "Service", "_ServiceToWorker": v0 worker service grouping, unused since v1.
 -- v0 "Action", "_ActionToWorker": folded into v2_worker_action.
--- v0 "_WorkflowToWorkflowTag": folded into v2_task_version_tag (keyed by task name).
+-- v0 "WorkflowTag", "_WorkflowToWorkflowTag": UI-only tags, unused.
 -- v0 "TenantVcsProvider" and enum "VcsProvider": dead GitHub VCS integration.
 -- v0 "Tenant".canUpgradeV1: v0 -> v1 upgrade flag.
+-- v0 "Tenant".version / uiVersion / environment / dataRetentionPeriod / onboardingData: see v2_tenant.
 -- v0 "TenantAlertingSettings".tickerId: ticker pinning, see Ticker.
 -- v0 "Worker".lastListenerEstablished / lastListenerSessionId / dispatcherId /
 --     durableTaskDispatcherId: v0 listener-session model; the owning dispatcher is
 --     process_id / durable_process_id with liveness via v2_process.
+-- v0 "Worker".lastHeartbeatAt / isPaused: see v2_worker.
 -- v1_serverless_process, v1_sandbox_process: per-operator heartbeat tables, replaced by v2_process.
 -- tenant_entitlement.dag_operator: always on in v2.
 -- trigger tenant_allocated_resource_count_schedule_fire on "WorkflowRunTriggeredBy": the v0
