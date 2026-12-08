@@ -258,7 +258,11 @@ INSERT INTO v2_task_config (
     dag_shape,
     event_triggers,
     input_schema,
-    idempotency
+    idempotency,
+    paused_at,
+    paused_cron_behavior,
+    paused_scheduled_behavior,
+    paused_queue_ttl
 ) VALUES (
     $1::uuid,
     $2::uuid,
@@ -284,36 +288,44 @@ INSERT INTO v2_task_config (
     $22::jsonb,
     $23::text[],
     $24::jsonb,
-    $25::jsonb
+    $25::jsonb,
+    $26::timestamptz,
+    $27::v2_paused_queue_behavior,
+    $28::v2_paused_queue_behavior,
+    $29::interval
 ) RETURNING id, tenant_id, namespace, name, kind, parent_config_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, concurrency, rate_limits, desired_worker_labels, slot_requests, batch, wait_conditions, dag_shape, event_triggers, input_schema, idempotency, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
 `
 
 type InsertTaskConfigParams struct {
-	ID                  uuid.UUID        `json:"id"`
-	TenantID            uuid.UUID        `json:"tenant_id"`
-	Namespace           string           `json:"namespace"`
-	Name                string           `json:"name"`
-	Kind                V2TaskConfigKind `json:"kind"`
-	Version             string           `json:"version"`
-	Checksum            string           `json:"checksum"`
-	ActionID            pgtype.Text      `json:"action_id"`
-	ScheduleTimeout     pgtype.Interval  `json:"schedule_timeout"`
-	ExecutionTimeout    pgtype.Interval  `json:"execution_timeout"`
-	Retries             int32            `json:"retries"`
-	RetryBackoffFactor  pgtype.Float8    `json:"retry_backoff_factor"`
-	RetryMaxBackoff     pgtype.Interval  `json:"retry_max_backoff"`
-	DefaultPriority     int32            `json:"default_priority"`
-	Sticky              V2StickyStrategy `json:"sticky"`
-	Concurrency         []byte           `json:"concurrency"`
-	RateLimits          []byte           `json:"rate_limits"`
-	DesiredWorkerLabels []byte           `json:"desired_worker_labels"`
-	SlotRequests        []byte           `json:"slot_requests"`
-	Batch               []byte           `json:"batch"`
-	WaitConditions      []byte           `json:"wait_conditions"`
-	DagShape            []byte           `json:"dag_shape"`
-	EventTriggers       []string         `json:"event_triggers"`
-	InputSchema         []byte           `json:"input_schema"`
-	Idempotency         []byte           `json:"idempotency"`
+	ID                      uuid.UUID                 `json:"id"`
+	TenantID                uuid.UUID                 `json:"tenant_id"`
+	Namespace               string                    `json:"namespace"`
+	Name                    string                    `json:"name"`
+	Kind                    V2TaskConfigKind          `json:"kind"`
+	Version                 string                    `json:"version"`
+	Checksum                string                    `json:"checksum"`
+	ActionID                pgtype.Text               `json:"action_id"`
+	ScheduleTimeout         pgtype.Interval           `json:"schedule_timeout"`
+	ExecutionTimeout        pgtype.Interval           `json:"execution_timeout"`
+	Retries                 int32                     `json:"retries"`
+	RetryBackoffFactor      pgtype.Float8             `json:"retry_backoff_factor"`
+	RetryMaxBackoff         pgtype.Interval           `json:"retry_max_backoff"`
+	DefaultPriority         int32                     `json:"default_priority"`
+	Sticky                  V2StickyStrategy          `json:"sticky"`
+	Concurrency             []byte                    `json:"concurrency"`
+	RateLimits              []byte                    `json:"rate_limits"`
+	DesiredWorkerLabels     []byte                    `json:"desired_worker_labels"`
+	SlotRequests            []byte                    `json:"slot_requests"`
+	Batch                   []byte                    `json:"batch"`
+	WaitConditions          []byte                    `json:"wait_conditions"`
+	DagShape                []byte                    `json:"dag_shape"`
+	EventTriggers           []string                  `json:"event_triggers"`
+	InputSchema             []byte                    `json:"input_schema"`
+	Idempotency             []byte                    `json:"idempotency"`
+	PausedAt                pgtype.Timestamptz        `json:"paused_at"`
+	PausedCronBehavior      NullV2PausedQueueBehavior `json:"paused_cron_behavior"`
+	PausedScheduledBehavior NullV2PausedQueueBehavior `json:"paused_scheduled_behavior"`
+	PausedQueueTtl          pgtype.Interval           `json:"paused_queue_ttl"`
 }
 
 func (q *Queries) InsertTaskConfig(ctx context.Context, db DBTX, arg InsertTaskConfigParams) (*V2TaskConfig, error) {
@@ -343,6 +355,10 @@ func (q *Queries) InsertTaskConfig(ctx context.Context, db DBTX, arg InsertTaskC
 		arg.EventTriggers,
 		arg.InputSchema,
 		arg.Idempotency,
+		arg.PausedAt,
+		arg.PausedCronBehavior,
+		arg.PausedScheduledBehavior,
+		arg.PausedQueueTtl,
 	)
 	var i V2TaskConfig
 	err := row.Scan(
@@ -518,7 +534,8 @@ type PauseTaskConfigParams struct {
 	Name                    string                `json:"name"`
 }
 
-// Pause is state of the definition: every version row of the name and their step rows.
+// Pause is state of the definition: every version row of the name and their step rows. Run under
+// LockTaskConfigName in the same transaction, so a registration cannot add rows it misses.
 func (q *Queries) PauseTaskConfig(ctx context.Context, db DBTX, arg PauseTaskConfigParams) error {
 	_, err := db.Exec(ctx, pauseTaskConfig,
 		arg.PausedCronBehavior,
@@ -633,6 +650,7 @@ type UnpauseTaskConfigParams struct {
 	Name      string    `json:"name"`
 }
 
+// Run under LockTaskConfigName in the same transaction, as PauseTaskConfig.
 func (q *Queries) UnpauseTaskConfig(ctx context.Context, db DBTX, arg UnpauseTaskConfigParams) error {
 	_, err := db.Exec(ctx, unpauseTaskConfig, arg.TenantID, arg.Namespace, arg.Name)
 	return err
@@ -779,12 +797,17 @@ INSERT INTO v2_task_config (
     retry_backoff_factor,
     retry_max_backoff,
     default_priority,
+    sticky,
     concurrency,
     rate_limits,
     desired_worker_labels,
     slot_requests,
     batch,
-    wait_conditions
+    wait_conditions,
+    paused_at,
+    paused_cron_behavior,
+    paused_scheduled_behavior,
+    paused_queue_ttl
 ) VALUES (
     $1::uuid,
     $2::uuid,
@@ -802,13 +825,20 @@ INSERT INTO v2_task_config (
     $14::double precision,
     $15::interval,
     $16::integer,
-    $17::jsonb,
+    $17::v2_sticky_strategy,
     $18::jsonb,
     $19::jsonb,
     $20::jsonb,
     $21::jsonb,
-    $22::jsonb
-) ON CONFLICT (parent_config_id, step_readable_id) WHERE parent_config_id IS NOT NULL AND deleted_at IS NULL DO UPDATE SET
+    $22::jsonb,
+    $23::jsonb,
+    $24::timestamptz,
+    $25::v2_paused_queue_behavior,
+    $26::v2_paused_queue_behavior,
+    $27::interval
+)
+ON CONFLICT (parent_config_id, step_readable_id) WHERE parent_config_id IS NOT NULL AND deleted_at IS NULL
+DO UPDATE SET
     kind = EXCLUDED.kind,
     checksum = EXCLUDED.checksum,
     action_id = EXCLUDED.action_id,
@@ -818,6 +848,7 @@ INSERT INTO v2_task_config (
     retry_backoff_factor = EXCLUDED.retry_backoff_factor,
     retry_max_backoff = EXCLUDED.retry_max_backoff,
     default_priority = EXCLUDED.default_priority,
+    sticky = EXCLUDED.sticky,
     concurrency = EXCLUDED.concurrency,
     rate_limits = EXCLUDED.rate_limits,
     desired_worker_labels = EXCLUDED.desired_worker_labels,
@@ -830,30 +861,37 @@ RETURNING id
 `
 
 type UpsertStepConfigParams struct {
-	ID                  uuid.UUID        `json:"id"`
-	TenantID            uuid.UUID        `json:"tenant_id"`
-	Namespace           string           `json:"namespace"`
-	Name                string           `json:"name"`
-	Kind                V2TaskConfigKind `json:"kind"`
-	ParentConfigID      uuid.UUID        `json:"parent_config_id"`
-	StepReadableID      string           `json:"step_readable_id"`
-	Version             string           `json:"version"`
-	Checksum            string           `json:"checksum"`
-	ActionID            string           `json:"action_id"`
-	ScheduleTimeout     pgtype.Interval  `json:"schedule_timeout"`
-	ExecutionTimeout    pgtype.Interval  `json:"execution_timeout"`
-	Retries             int32            `json:"retries"`
-	RetryBackoffFactor  pgtype.Float8    `json:"retry_backoff_factor"`
-	RetryMaxBackoff     pgtype.Interval  `json:"retry_max_backoff"`
-	DefaultPriority     int32            `json:"default_priority"`
-	Concurrency         []byte           `json:"concurrency"`
-	RateLimits          []byte           `json:"rate_limits"`
-	DesiredWorkerLabels []byte           `json:"desired_worker_labels"`
-	SlotRequests        []byte           `json:"slot_requests"`
-	Batch               []byte           `json:"batch"`
-	WaitConditions      []byte           `json:"wait_conditions"`
+	ID                      uuid.UUID                 `json:"id"`
+	TenantID                uuid.UUID                 `json:"tenant_id"`
+	Namespace               string                    `json:"namespace"`
+	Name                    string                    `json:"name"`
+	Kind                    V2TaskConfigKind          `json:"kind"`
+	ParentConfigID          uuid.UUID                 `json:"parent_config_id"`
+	StepReadableID          string                    `json:"step_readable_id"`
+	Version                 string                    `json:"version"`
+	Checksum                string                    `json:"checksum"`
+	ActionID                string                    `json:"action_id"`
+	ScheduleTimeout         pgtype.Interval           `json:"schedule_timeout"`
+	ExecutionTimeout        pgtype.Interval           `json:"execution_timeout"`
+	Retries                 int32                     `json:"retries"`
+	RetryBackoffFactor      pgtype.Float8             `json:"retry_backoff_factor"`
+	RetryMaxBackoff         pgtype.Interval           `json:"retry_max_backoff"`
+	DefaultPriority         int32                     `json:"default_priority"`
+	Sticky                  V2StickyStrategy          `json:"sticky"`
+	Concurrency             []byte                    `json:"concurrency"`
+	RateLimits              []byte                    `json:"rate_limits"`
+	DesiredWorkerLabels     []byte                    `json:"desired_worker_labels"`
+	SlotRequests            []byte                    `json:"slot_requests"`
+	Batch                   []byte                    `json:"batch"`
+	WaitConditions          []byte                    `json:"wait_conditions"`
+	PausedAt                pgtype.Timestamptz        `json:"paused_at"`
+	PausedCronBehavior      NullV2PausedQueueBehavior `json:"paused_cron_behavior"`
+	PausedScheduledBehavior NullV2PausedQueueBehavior `json:"paused_scheduled_behavior"`
+	PausedQueueTtl          pgtype.Interval           `json:"paused_queue_ttl"`
 }
 
+// A new step takes the pause state passed in, the definition's; an existing step keeps its own,
+// which PauseTaskConfig set together with every other row of the definition.
 func (q *Queries) UpsertStepConfig(ctx context.Context, db DBTX, arg UpsertStepConfigParams) (uuid.UUID, error) {
 	row := db.QueryRow(ctx, upsertStepConfig,
 		arg.ID,
@@ -872,12 +910,17 @@ func (q *Queries) UpsertStepConfig(ctx context.Context, db DBTX, arg UpsertStepC
 		arg.RetryBackoffFactor,
 		arg.RetryMaxBackoff,
 		arg.DefaultPriority,
+		arg.Sticky,
 		arg.Concurrency,
 		arg.RateLimits,
 		arg.DesiredWorkerLabels,
 		arg.SlotRequests,
 		arg.Batch,
 		arg.WaitConditions,
+		arg.PausedAt,
+		arg.PausedCronBehavior,
+		arg.PausedScheduledBehavior,
+		arg.PausedQueueTtl,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

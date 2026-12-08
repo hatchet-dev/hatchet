@@ -891,8 +891,8 @@ CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
 -- one primary-key lookup. In v1 the same question is a six-table join per task.
 --
 -- A definition (tenant_id, namespace, name) has one row per version string it was registered with,
--- each MUTABLE in place; this replaces v0's immutable WorkflowVersion chain. Registration without
--- a version overwrites the latest row (v0 when there is none); registration with a version
+-- each MUTABLE in place. Registration without a version overwrites the latest row (v0 when there
+-- is none); registration with a version
 -- overwrites that version's row, inserting it and making it the latest when it is new. Latest means
 -- most recently registered, not highest; runs resolve the is_latest row, tasks reference their
 -- version row by id for life. An overwrite bumps revision (the scheduler's cache key) and is skipped
