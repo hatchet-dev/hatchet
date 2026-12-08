@@ -18,57 +18,37 @@ var (
 	ErrBatchAlreadyClosed = errors.New("batch already closed")
 )
 
-const insertDAGStep = `-- name: InsertDAGStep :batchexec
-INSERT INTO v2_dag_step (
-    dag_task_version_id,
-    readable_id,
-    task_version_id,
-    position,
-    parent_readable_ids,
-    is_on_failure
-) VALUES (
-    $1::uuid,
-    $2::text,
-    $3::uuid,
-    $4::smallint,
-    $5::text[],
-    $6::boolean
-)
+const assertPartitionOwner = `-- name: AssertPartitionOwner :batchexec
+SELECT
+    v2_assert_partition_owner($1::smallint, $2::uuid)
 `
 
-type InsertDAGStepBatchResults struct {
+type AssertPartitionOwnerBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type InsertDAGStepParams struct {
-	DagTaskVersionID  uuid.UUID `json:"dag_task_version_id"`
-	ReadableID        string    `json:"readable_id"`
-	TaskVersionID     uuid.UUID `json:"task_version_id"`
-	Position          int16     `json:"position"`
-	ParentReadableIds []string  `json:"parent_readable_ids"`
-	IsOnFailure       bool      `json:"is_on_failure"`
+type AssertPartitionOwnerParams struct {
+	PartitionID int16     `json:"partition_id"`
+	ProcessID   uuid.UUID `json:"process_id"`
 }
 
-func (q *Queries) InsertDAGStep(ctx context.Context, db DBTX, arg []InsertDAGStepParams) *InsertDAGStepBatchResults {
+// Fencing: aborts the batch it rides in when the process no longer owns the partition.
+func (q *Queries) AssertPartitionOwner(ctx context.Context, db DBTX, arg []AssertPartitionOwnerParams) *AssertPartitionOwnerBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.DagTaskVersionID,
-			a.ReadableID,
-			a.TaskVersionID,
-			a.Position,
-			a.ParentReadableIds,
-			a.IsOnFailure,
+			a.PartitionID,
+			a.ProcessID,
 		}
-		batch.Queue(insertDAGStep, vals...)
+		batch.Queue(assertPartitionOwner, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &InsertDAGStepBatchResults{br, len(arg), false}
+	return &AssertPartitionOwnerBatchResults{br, len(arg), false}
 }
 
-func (b *InsertDAGStepBatchResults) Exec(f func(int, error)) {
+func (b *AssertPartitionOwnerBatchResults) Exec(f func(int, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
 		if b.closed {
@@ -84,7 +64,7 @@ func (b *InsertDAGStepBatchResults) Exec(f func(int, error)) {
 	}
 }
 
-func (b *InsertDAGStepBatchResults) Close() error {
+func (b *AssertPartitionOwnerBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -377,6 +357,65 @@ func (b *InsertTaskVersionSlotRequestBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *InsertTaskVersionSlotRequestBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertTaskVersionStepParent = `-- name: InsertTaskVersionStepParent :batchexec
+INSERT INTO v2_task_version_step_parent (
+    task_version_id,
+    step_task_version_id,
+    parent_step_task_version_id
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::uuid
+)
+`
+
+type InsertTaskVersionStepParentBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertTaskVersionStepParentParams struct {
+	TaskVersionID           uuid.UUID `json:"task_version_id"`
+	StepTaskVersionID       uuid.UUID `json:"step_task_version_id"`
+	ParentStepTaskVersionID uuid.UUID `json:"parent_step_task_version_id"`
+}
+
+func (q *Queries) InsertTaskVersionStepParent(ctx context.Context, db DBTX, arg []InsertTaskVersionStepParentParams) *InsertTaskVersionStepParentBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TaskVersionID,
+			a.StepTaskVersionID,
+			a.ParentStepTaskVersionID,
+		}
+		batch.Queue(insertTaskVersionStepParent, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertTaskVersionStepParentBatchResults{br, len(arg), false}
+}
+
+func (b *InsertTaskVersionStepParentBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertTaskVersionStepParentBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
