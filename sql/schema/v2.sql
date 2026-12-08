@@ -30,7 +30,9 @@
 --   `DATABASE_URL=... task v2-schema-apply`, then `go run ./cmd/hatchet-admin quickstart` (a tenant and a
 --   user), `go run ./cmd/hatchet-admin token create --tenant-id <id>` (a token), then
 --   `go run ./cmd/hatchet-admin tenant opt-in-v2 --tenant-id <id>`. Confirm with `SELECT id FROM
---   v2_tenant`; within seconds the engine routes the tenant's gRPC calls to the v2 path.
+--   v2_tenant`; within seconds the engine routes the tenant's gRPC calls to the v2 path (within a
+--   minute if the engine was started before the schema was applied: a missing schema is probed once
+--   a minute).
 --
 -- Design assumptions (from the 2027 engine doc and the chunked-log research spec)
 --
