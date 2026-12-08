@@ -17,6 +17,12 @@
       "severity": "medium",
       "scope": ["cmd/hatchet-migrate/migrate/migrations/*.sql", "sql/schema/*.sql"],
       "rule": "New timestamp columns must use TIMESTAMPTZ, not TIMESTAMP or TIMESTAMP(n) without a time zone. A TIMESTAMP column stores a wall-clock reading converted with the session's TimeZone, so comparisons with NOW() or clock_timestamp() depend on every session using the same zone. Existing TIMESTAMP(3) columns in the v0 tables are not a reason to add another one."
+    },
+    {
+      "id": "analytics-on-new-features",
+      "severity": "medium",
+      "scope": ["api/v1/server/handlers/**/*.go", "internal/services/**/*.go", "pkg/sandboxoperator/**/*.go", "pkg/serverlessoperator/**/*.go", "pkg/operator/**/*.go"],
+      "rule": "A new user-facing feature must report usage through pkg/analytics in the same pull request. This covers a new API handler that creates or deletes a resource, a new gRPC method, and a new operator or background service that does work on behalf of a tenant. API handlers call config.Analytics.Enqueue after the write succeeds, as in api/v1/server/handlers/v1/webhooks/create.go. Engine and operator code calls Analytics.Count or CountN, as in internal/services/operatorsvc/register.go, and builds a context with analytics.TenantIDKey when there is no request context, as in pkg/sandboxoperator/turn.go. Add a Resource or Action constant to pkg/analytics/analytics.go when none fits. Properties on Count must be low-cardinality enums or booleans, because each distinct property set is its own aggregation bucket, so never pass ids, names, or user input there. Read-only handlers, internal plumbing, and changes to a path that already reports analytics do not need a new event."
     }
   ]
 }
