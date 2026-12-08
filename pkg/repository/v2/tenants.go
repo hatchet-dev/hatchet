@@ -2,11 +2,14 @@ package v2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -14,20 +17,18 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// tenantRefreshInterval bounds how often the set of v2 tenant ids is read again from the database
-// when a tenant is not in it.
+// tenantRefreshInterval bounds how often the set of v2 tenant ids is read again from the database.
 const tenantRefreshInterval = 5 * time.Second
 
 // TenantRepository answers which tenants the v2 engine serves. A tenant is on v2 when it has a
 // v2_tenant row; the row is created by OptIn and by nothing else.
 type TenantRepository interface {
 	// OptIn copies the tenant from the v0 tables into the v2 tables, once: Tenant, its
-	// TenantMembers, their Users and its APITokens (the ones the API lists: not revoked, not
-	// internal). It is idempotent.
+	// TenantMembers, their Users and its APITokens. It is idempotent.
 	OptIn(ctx context.Context, tenantID uuid.UUID) error
 
 	// IsV2 reports whether the tenant has a v2_tenant row. It reads a cached set of ids that is
-	// refreshed when a tenant is not in it, at most once per tenantRefreshInterval.
+	// re-read from the database once it is older than tenantRefreshInterval.
 	IsV2(ctx context.Context, tenantID uuid.UUID) bool
 }
 
@@ -127,7 +128,7 @@ func (r *tenantRepository) OptIn(ctx context.Context, tenantID uuid.UUID) error 
 		}
 	}
 
-	tokens, err := r.queriesV1.ListAPITokensByTenant(ctx, tx, tenantID)
+	tokens, err := r.queriesV1.ListAllAPITokensByTenant(ctx, tx, tenantID)
 
 	if err != nil {
 		return fmt.Errorf("could not read api tokens: %w", err)
@@ -156,45 +157,55 @@ func (r *tenantRepository) OptIn(ctx context.Context, tenantID uuid.UUID) error 
 }
 
 func (r *tenantRepository) IsV2(ctx context.Context, tenantID uuid.UUID) bool {
-	if r.has(tenantID) {
-		return true
-	}
-
-	// a tenant this process has not seen on v2: look again, at most once per interval. A tenant
-	// never leaves v2, so a hit is never stale and only misses look again.
-	r.mu.RLock()
-	stale := time.Since(r.lastRefresh) > tenantRefreshInterval
-	r.mu.RUnlock()
+	found, stale := r.lookup(tenantID)
 
 	if !stale {
-		return false
+		return found
 	}
 
+	// a tenant opted in on another process shows up within one interval; a transient error keeps
+	// the cached answer
 	if err := r.refresh(ctx); err != nil {
 		r.l.Error().Err(err).Msg("v2: could not refresh the set of v2 tenants")
-		return false
+		return found
 	}
 
-	return r.has(tenantID)
+	found, _ = r.lookup(tenantID)
+
+	return found
 }
 
-func (r *tenantRepository) has(tenantID uuid.UUID) bool {
+// lookup reports whether the tenant is in the cached set and whether the set is due a refresh,
+// read together so that a refresh between the two cannot make a cached tenant look absent.
+func (r *tenantRepository) lookup(tenantID uuid.UUID) (found bool, stale bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	_, ok := r.ids[tenantID]
+	_, found = r.ids[tenantID]
 
-	return ok
+	return found, time.Since(r.lastRefresh) > tenantRefreshInterval
 }
 
 func (r *tenantRepository) refresh(ctx context.Context) error {
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
 
+	r.mu.RLock()
+	stale := time.Since(r.lastRefresh) > tenantRefreshInterval
+	r.mu.RUnlock()
+
+	// another caller refreshed while this one waited for the lock
+	if !stale {
+		return nil
+	}
+
 	tenantIDs, err := r.queries.ListTenantIDs(ctx, r.pool)
 
-	if err != nil {
-		return fmt.Errorf("could not list v2 tenants: %w", err)
+	// a database without the v2 schema has no v2 tenants
+	var pgErr *pgconn.PgError
+
+	if errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UndefinedTable {
+		tenantIDs, err = nil, nil
 	}
 
 	ids := make(map[uuid.UUID]struct{}, len(tenantIDs))
@@ -203,10 +214,17 @@ func (r *tenantRepository) refresh(ctx context.Context) error {
 		ids[id] = struct{}{}
 	}
 
+	// a failed read keeps the cached set and is retried once per interval, like a successful one
 	r.mu.Lock()
-	r.ids = ids
+	if err == nil {
+		r.ids = ids
+	}
 	r.lastRefresh = time.Now()
 	r.mu.Unlock()
+
+	if err != nil {
+		return fmt.Errorf("could not list v2 tenants: %w", err)
+	}
 
 	return nil
 }

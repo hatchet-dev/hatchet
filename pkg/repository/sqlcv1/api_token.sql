@@ -77,3 +77,11 @@ DELETE FROM
 WHERE
     "tenantId" = @tenantId::uuid
     AND "id" = @id::uuid;
+
+-- name: ListAllAPITokensByTenant :many
+SELECT
+    *
+FROM
+    "APIToken"
+WHERE
+    "tenantId" = @tenantId::uuid;
