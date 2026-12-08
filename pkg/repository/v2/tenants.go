@@ -36,8 +36,8 @@ type TenantRepository interface {
 	IsV2(ctx context.Context, tenantID uuid.UUID) bool
 
 	// Any reports whether any tenant is on v2, from the same cached set. The v2 process loops
-	// (heartbeat, ownership, roller, partition cache) do nothing while it is false, so a
-	// deployment without v2 tenants, or without the v2 schema, never touches the v2 tables.
+	// (heartbeat, ownership, roller, partition cache) do nothing while it is false: a deployment
+	// without v2 tenants, or without the v2 schema, reads nothing but this set and writes no v2 row.
 	Any(ctx context.Context) bool
 }
 
