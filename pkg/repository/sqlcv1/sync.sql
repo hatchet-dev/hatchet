@@ -165,6 +165,137 @@ SET
 WHERE "id" = @id::uuid
 RETURNING *;
 
+-- name: LockShardIdentity :exec
+UPDATE shard_identity_write_lock
+SET locked = true
+WHERE id = true;
+
+-- name: UnlockShardIdentity :exec
+UPDATE shard_identity_write_lock
+SET locked = false
+WHERE id = true;
+
+-- name: ShardIdentityWritesLocked :one
+SELECT locked
+FROM shard_identity_write_lock
+WHERE id = true;
+
+-- name: ListShardIdentityUsers :many
+SELECT
+    "id",
+    "email",
+    "name",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+FROM
+    "User"
+ORDER BY "id";
+
+-- name: ListShardIdentityTenants :many
+SELECT
+    "id",
+    "name",
+    "slug",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+FROM
+    "Tenant"
+WHERE
+    slug <> 'internal'
+ORDER BY "id";
+
+-- name: ListShardIdentityMembers :many
+SELECT
+    m."id",
+    m."tenantId",
+    m."userId",
+    m."role",
+    m."canViewPayloads",
+    m."createdAt",
+    m."updatedAt"
+FROM
+    "TenantMember" m
+JOIN
+    "Tenant" t ON t."id" = m."tenantId"
+WHERE
+    t.slug <> 'internal'
+ORDER BY m."id";
+
+-- emailVerified is false on insert and left unchanged on conflict. A shard must
+-- not adopt or publish that flag through this sync.
+-- name: UpsertShardIdentityUser :exec
+INSERT INTO "User" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "email",
+    "emailVerified",
+    "name"
+) VALUES (
+    @id::uuid,
+    @createdAt::timestamp,
+    @updatedAt::timestamp,
+    sqlc.narg('deletedAt')::timestamp,
+    @email::text,
+    false,
+    sqlc.narg('name')::text
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "deletedAt" = EXCLUDED."deletedAt",
+    "email" = EXCLUDED."email",
+    "name" = EXCLUDED."name";
+
+-- name: UpsertShardIdentityTenant :exec
+INSERT INTO "Tenant" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "name",
+    "slug"
+) VALUES (
+    @id::uuid,
+    @createdAt::timestamp,
+    @updatedAt::timestamp,
+    sqlc.narg('deletedAt')::timestamp,
+    @name::text,
+    @slug::text
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "deletedAt" = EXCLUDED."deletedAt",
+    "name" = EXCLUDED."name",
+    "slug" = EXCLUDED."slug";
+
+-- tenantId and userId stay as inserted. A member id that moves to another
+-- tenant or user is a conflict and never an update.
+-- name: UpsertShardIdentityMember :exec
+INSERT INTO "TenantMember" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "tenantId",
+    "userId",
+    "role",
+    "canViewPayloads"
+) VALUES (
+    @id::uuid,
+    @createdAt::timestamp,
+    @updatedAt::timestamp,
+    @tenantId::uuid,
+    @userId::uuid,
+    @role::"TenantMemberRole",
+    @canViewPayloads::boolean
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "role" = EXCLUDED."role",
+    "canViewPayloads" = EXCLUDED."canViewPayloads";
+
 -- name: SyncUpsertTenantAlertingSettings :one
 INSERT INTO "TenantAlertingSettings" ("id", "tenantId")
 VALUES (@id::uuid, @tenantId::uuid)
