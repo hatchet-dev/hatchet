@@ -68,6 +68,11 @@ type SyncRepository interface {
 	UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error
 	UpsertShardIdentityTenant(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityTenantParams) error
 	UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error
+
+	// SetShardStreamCredential stores the credential the API uses to dial the control plane.
+	SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error
+	// GetShardStreamCredential returns false when this shard has not stored a credential.
+	GetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX) (token, streamURL string, ok bool, err error)
 }
 
 type syncRepository struct {
@@ -269,4 +274,25 @@ func (r *syncRepository) UpsertShardIdentityMember(ctx context.Context, db sqlcv
 		return ErrShardIdentityMemberRetarget
 	}
 	return nil
+}
+
+func (r *syncRepository) SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error {
+	return r.queries.SetShardStreamCredential(ctx, db, sqlcv1.SetShardStreamCredentialParams{
+		Token:     token,
+		Streamurl: streamURL,
+	})
+}
+
+func (r *syncRepository) GetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX) (string, string, bool, error) {
+	row, err := r.queries.GetShardStreamCredential(ctx, db)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if row == nil || row.Token == "" || row.StreamUrl == "" {
+		return "", "", false, nil
+	}
+	return row.Token, row.StreamUrl, true, nil
 }

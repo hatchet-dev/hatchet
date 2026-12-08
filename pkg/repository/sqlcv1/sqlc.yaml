@@ -38,6 +38,7 @@ sql:
       - pg_health.sql
       - users.sql
       - sync.sql
+      - shard_stream.sql
       - workflow_schedules.sql
       - allocated_resources.sql
       - durable_event_log.sql
@@ -52,6 +53,7 @@ sql:
       - ../../../sql/schema/v1-olap.sql
       - ../../../sql/schema/pg-stubs.sql
       - ./concurrency-additional-tables.sql
+      - ./shard-stream-credential.sql
     strict_order_by: false
     gen:
       go:

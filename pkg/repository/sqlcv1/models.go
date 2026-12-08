@@ -2867,6 +2867,12 @@ type ShardIdentityWriteLock struct {
 	EnrollmentProof pgtype.Text `json:"enrollment_proof"`
 }
 
+type ShardStreamCredential struct {
+	ID        bool   `json:"id"`
+	Token     string `json:"token"`
+	StreamUrl string `json:"stream_url"`
+}
+
 type SlackAppWebhook struct {
 	ID          uuid.UUID        `json:"id"`
 	CreatedAt   pgtype.Timestamp `json:"createdAt"`
