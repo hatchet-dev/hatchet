@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
@@ -46,6 +48,16 @@ type SyncRepository interface {
 	SyncDeleteTenantMember(ctx context.Context, db sqlcv1.DBTX, id uuid.UUID) error
 
 	SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error)
+
+	LockShardIdentity(ctx context.Context, db sqlcv1.DBTX) error
+	UnlockShardIdentity(ctx context.Context, db sqlcv1.DBTX) error
+	ShardIdentityWritesLocked(ctx context.Context, db sqlcv1.DBTX) (bool, error)
+	ListShardIdentityUsers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityUsersRow, error)
+	ListShardIdentityTenants(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityTenantsRow, error)
+	ListShardIdentityMembers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityMembersRow, error)
+	UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error
+	UpsertShardIdentityTenant(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityTenantParams) error
+	UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error
 }
 
 type syncRepository struct {
@@ -112,4 +124,44 @@ func (r *syncRepository) SyncDeleteTenantMember(ctx context.Context, db sqlcv1.D
 
 func (r *syncRepository) SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error) {
 	return r.queries.SyncUpsertTenantAlertingSettings(ctx, db, arg)
+}
+
+func (r *syncRepository) LockShardIdentity(ctx context.Context, db sqlcv1.DBTX) error {
+	return r.queries.LockShardIdentity(ctx, db)
+}
+
+func (r *syncRepository) UnlockShardIdentity(ctx context.Context, db sqlcv1.DBTX) error {
+	return r.queries.UnlockShardIdentity(ctx, db)
+}
+
+func (r *syncRepository) ShardIdentityWritesLocked(ctx context.Context, db sqlcv1.DBTX) (bool, error) {
+	locked, err := r.queries.ShardIdentityWritesLocked(ctx, db)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return locked, err
+}
+
+func (r *syncRepository) ListShardIdentityUsers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityUsersRow, error) {
+	return r.queries.ListShardIdentityUsers(ctx, db)
+}
+
+func (r *syncRepository) ListShardIdentityTenants(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityTenantsRow, error) {
+	return r.queries.ListShardIdentityTenants(ctx, db)
+}
+
+func (r *syncRepository) ListShardIdentityMembers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityMembersRow, error) {
+	return r.queries.ListShardIdentityMembers(ctx, db)
+}
+
+func (r *syncRepository) UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error {
+	return r.queries.UpsertShardIdentityUser(ctx, db, arg)
+}
+
+func (r *syncRepository) UpsertShardIdentityTenant(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityTenantParams) error {
+	return r.queries.UpsertShardIdentityTenant(ctx, db, arg)
+}
+
+func (r *syncRepository) UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error {
+	return r.queries.UpsertShardIdentityMember(ctx, db, arg)
 }
