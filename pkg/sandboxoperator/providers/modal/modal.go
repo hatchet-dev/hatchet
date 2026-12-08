@@ -120,7 +120,7 @@ func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) 
 	if template == "" {
 		template = d.cfg.Template
 	}
-	params := &modal.SandboxCreateParams{Timeout: maxLifetime, IdleTimeout: opts.IdleTTL, Workdir: d.cfg.Workdir, Tags: map[string]string{managedTag: "true"}}
+	params := &modal.SandboxCreateParams{Timeout: maxLifetime, IdleTimeout: opts.IdleTTL, Workdir: d.cfg.Workdir, Tags: map[string]string{managedTag: "true"}, Env: opts.Env}
 	maps.Copy(params.Tags, opts.Metadata)
 	if r := opts.Resources; r != nil {
 		if r.DiskMib > 0 {

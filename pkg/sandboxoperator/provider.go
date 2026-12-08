@@ -27,6 +27,7 @@ type CreateOpts struct {
 	Metadata     map[string]string
 	Resources    *Resources
 	Egress       *Egress
+	Env          map[string]string
 }
 
 type CommandOutput struct {

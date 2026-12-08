@@ -55,6 +55,8 @@ type TriggerTaskData struct {
 	// (optional) the workflow run metadata
 	AdditionalMetadata []byte `json:"additional_metadata"`
 
+	AuthContext []byte `json:"auth_context,omitempty"`
+
 	// (optional) the desired worker id
 	DesiredWorkerId *uuid.UUID `json:"desired_worker_id"`
 
@@ -750,6 +752,7 @@ type triggerTuple struct {
 	workflowId                uuid.UUID
 	isPaused                  bool
 	additionalMetadata        []byte
+	authContext               []byte
 	filterPayload             []byte
 	input                     []byte
 	desiredWorkerLabels       []*sqlcv1.GetDesiredLabelsRow
@@ -1215,6 +1218,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				StepId:                    orchestratorStep.ID,
 				Input:                     orchestratorInput,
 				AdditionalMetadata:        tuple.additionalMetadata,
+				AuthContext:               tuple.authContext,
 				InitialState:              sqlcv1.V1TaskInitialStateQUEUED,
 				InitialStateReason:        tuple.failureReason,
 				DesiredWorkerId:           tuple.desiredWorkerId,
@@ -1502,6 +1506,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 						Input:                     r.newTaskInput(tuple.input, nil, tuple.filterPayload, tuple.dagParentTaskRunIds),
 						PayloadReferenceId:        r.sharedRunInputPayloadReferenceId(tuple.runInputPayloadReferenceId()),
 						AdditionalMetadata:        tuple.additionalMetadata,
+						AuthContext:               tuple.authContext,
 						InitialState:              initialState,
 						InitialStateReason:        tuple.failureReason,
 						DesiredWorkerId:           tuple.desiredWorkerId,
@@ -3092,6 +3097,7 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 				externalId:                opt.ExternalId,
 				input:                     opt.Data,
 				additionalMetadata:        opt.AdditionalMetadata,
+				authContext:               opt.AuthContext,
 				desiredWorkerId:           opt.DesiredWorkerId,
 				parentExternalId:          opt.ParentExternalId,
 				parentTaskId:              opt.ParentTaskId,
@@ -3140,6 +3146,10 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 		}
 
 		for _, opt := range opts {
+			if opt.AuthContext != nil && opt.ParentExternalId == nil && !workflowVersion.RequiresAuth {
+				return nil, fmt.Errorf("workflow %s is not registered with requires_auth, so a sandbox cannot trigger it", workflowVersion.WorkflowName)
+			}
+
 			var idempotency *IdempotencyConfig
 			if workflowVersion.IdempotencyKeyExpression.Valid && workflowVersion.IdempotencyKeyTtlMs.Valid {
 				idempotency = &IdempotencyConfig{
@@ -3156,6 +3166,7 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 				externalId:                opt.ExternalId,
 				input:                     opt.Data,
 				additionalMetadata:        opt.AdditionalMetadata,
+				authContext:               opt.AuthContext,
 				desiredWorkerId:           opt.DesiredWorkerId,
 				parentExternalId:          opt.ParentExternalId,
 				parentTaskId:              opt.ParentTaskId,
@@ -3291,6 +3302,8 @@ func (r *sharedRepository) NewTriggerTaskData(
 			parentTask.WorkflowRunID,
 			parentTask.ExternalID,
 		)
+
+		t.AuthContext = parentTask.AuthContext
 	}
 
 	return t, nil
