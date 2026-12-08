@@ -717,9 +717,9 @@ describe('DurableListenerClient reconnection', () => {
       await listener.start('w1');
     });
 
-    it('sends children in requests of at most 100 and merges the acks in order', async () => {
+    const runChildrenAcking = async (count: number) => {
       const l = listener as any;
-      const triggerOpts = Array.from({ length: 250 }, (_, i) => ({ name: `child-${i}` }));
+      const triggerOpts = Array.from({ length: count }, (_, i) => ({ name: `child-${i}` }));
 
       const ackPromise = listener.sendEvent('task', 1, {
         kind: 'runChildren',
@@ -727,11 +727,13 @@ describe('DurableListenerClient reconnection', () => {
       });
 
       const requestSizes: number[] = [];
+      const spawnIds: string[] = [];
       let nextNodeId = 0;
-      for (let requestIndex = 0; requestIndex < 3; requestIndex++) {
+      for (let requestIndex = 0; requestIndex < Math.ceil(count / 100); requestIndex++) {
         const request = l._requestQueue.find((r: any) => r.triggerRuns);
         l._requestQueue.length = 0;
         requestSizes.push(request.triggerRuns.triggerOpts.length);
+        spawnIds.push(request.triggerRuns.spawnId);
 
         l._handleResponse({
           triggerRunsAck: {
@@ -747,13 +749,29 @@ describe('DurableListenerClient reconnection', () => {
         await settle(0);
       }
 
-      const ack = await ackPromise;
+      return { triggerOpts, requestSizes, spawnIds, ack: await ackPromise };
+    };
+
+    it('sends children in requests of at most 100 and merges the acks in order', async () => {
+      const { triggerOpts, requestSizes, ack } = await runChildrenAcking(250);
 
       expect(requestSizes).toEqual([100, 100, 50]);
       expect(ack.runEntries.map((e) => e.nodeId)).toEqual(triggerOpts.map((_, i) => i));
       expect(ack.runEntries.map((e) => e.workflowRunExternalId)).toEqual(
         triggerOpts.map((opt) => opt.name)
       );
+    });
+
+    it('tags every request of one call with the same spawn id, and a new call with another', async () => {
+      const first = await runChildrenAcking(250);
+      const second = await runChildrenAcking(50);
+
+      expect(first.spawnIds[0]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+      );
+      expect(new Set(first.spawnIds)).toEqual(new Set([first.spawnIds[0]]));
+      expect(second.spawnIds).toHaveLength(1);
+      expect(second.spawnIds[0]).not.toEqual(first.spawnIds[0]);
     });
   });
 
