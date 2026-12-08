@@ -2195,13 +2195,6 @@ type V2Operator struct {
 	UpdatedAt      pgtype.Timestamptz       `json:"updated_at"`
 }
 
-type V2OutboxMessage struct {
-	ID         int64              `json:"id"`
-	Topic      string             `json:"topic"`
-	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
-	Payload    []byte             `json:"payload"`
-}
-
 type V2Partition struct {
 	ID             int16              `json:"id"`
 	ActiveChunkID  int64              `json:"active_chunk_id"`
