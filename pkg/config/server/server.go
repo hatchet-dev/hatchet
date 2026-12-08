@@ -29,6 +29,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/scheduling"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
@@ -970,6 +971,10 @@ type ServerConfig struct {
 	AdditionalOAuthConfigs map[string]*oauth2.Config
 
 	SchedulingPoolV1 scheduling.Pool
+
+	// V2 is the v2 engine's repository. It serves tenants with a v2_tenant row and is always
+	// constructed; without such tenants it does nothing.
+	V2 repov2.Repository
 
 	AuditLogOutbox *v1.AuditLogOutbox
 
