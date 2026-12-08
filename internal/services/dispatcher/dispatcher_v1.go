@@ -6,6 +6,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
+	dispatcherv2 "github.com/hatchet-dev/hatchet/internal/services/dispatcher/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1/v1connect"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/streams"
 	"github.com/hatchet-dev/hatchet/internal/syncx"
@@ -38,6 +39,8 @@ type DispatcherServiceImpl struct {
 	durableInvocations syncx.Map[durableInvocationsKey, *durableTaskInvocation]
 	workerInvocations  syncx.Map[uuid.UUID, *durableTaskInvocation]
 	dispatcherId       uuid.UUID
+	// v2 serves the durable task streams of tenants with a v2_tenant row
+	v2 *dispatcherv2.Dispatcher
 }
 
 // CancelStreamSessions hangs up all registered long-lived streams (durable event

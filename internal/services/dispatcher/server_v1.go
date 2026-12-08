@@ -687,6 +687,10 @@ func (d *DispatcherServiceImpl) durableTask(
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if d.v2 != nil && d.v2.IsV2(ctx, tenantId) {
+		return d.v2.DurableTask(ctx, tenantId, receive, sender.Send)
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
