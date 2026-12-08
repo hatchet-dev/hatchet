@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -69,18 +68,14 @@ func (r *tenantRepository) OptIn(ctx context.Context, tenantID uuid.UUID) error 
 	}
 
 	err = r.queries.UpsertTenant(ctx, tx, sqlcv2.UpsertTenantParams{
-		ID:                  tenant.ID,
-		CreatedAt:           timestamptz(tenant.CreatedAt),
-		UpdatedAt:           timestamptz(tenant.UpdatedAt),
-		DeletedAt:           timestamptz(tenant.DeletedAt),
-		UiVersion:           sqlcv2.V2TenantMajorUiVersion(tenant.UiVersion),
-		Name:                tenant.Name,
-		Slug:                tenant.Slug,
-		AnalyticsOptOut:     tenant.AnalyticsOptOut,
-		AlertMemberEmails:   tenant.AlertMemberEmails,
-		DataRetentionPeriod: tenant.DataRetentionPeriod,
-		OnboardingData:      tenant.OnboardingData,
-		Environment:         environment(tenant.Environment),
+		ID:                tenant.ID,
+		CreatedAt:         timestamptz(tenant.CreatedAt),
+		UpdatedAt:         timestamptz(tenant.UpdatedAt),
+		DeletedAt:         timestamptz(tenant.DeletedAt),
+		Name:              tenant.Name,
+		Slug:              tenant.Slug,
+		AnalyticsOptOut:   tenant.AnalyticsOptOut,
+		AlertMemberEmails: tenant.AlertMemberEmails,
 	})
 
 	if err != nil {
@@ -232,12 +227,4 @@ func (r *tenantRepository) refresh(ctx context.Context) error {
 // timestamptz converts a v0 timestamp (without time zone, stored as UTC) to a v2 timestamptz.
 func timestamptz(t pgtype.Timestamp) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: t.Time, Valid: t.Valid}
-}
-
-func environment(e *enums.TenantEnvironment) sqlcv2.NullV2TenantEnvironment {
-	if e == nil {
-		return sqlcv2.NullV2TenantEnvironment{}
-	}
-
-	return sqlcv2.NullV2TenantEnvironment{V2TenantEnvironment: sqlcv2.V2TenantEnvironment(*e), Valid: true}
 }

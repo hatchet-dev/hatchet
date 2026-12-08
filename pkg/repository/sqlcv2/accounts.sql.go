@@ -41,7 +41,7 @@ func (q *Queries) GetAPIToken(ctx context.Context, db DBTX, id uuid.UUID) (*V2Ap
 
 const getTenant = `-- name: GetTenant :one
 SELECT
-    id, created_at, updated_at, deleted_at, version, ui_version, name, slug, analytics_opt_out, alert_member_emails, data_retention_period, onboarding_data, environment
+    id, created_at, updated_at, deleted_at, name, slug, analytics_opt_out, alert_member_emails
 FROM
     v2_tenant
 WHERE
@@ -57,15 +57,10 @@ func (q *Queries) GetTenant(ctx context.Context, db DBTX, id uuid.UUID) (*V2Tena
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
-		&i.Version,
-		&i.UiVersion,
 		&i.Name,
 		&i.Slug,
 		&i.AnalyticsOptOut,
 		&i.AlertMemberEmails,
-		&i.DataRetentionPeriod,
-		&i.OnboardingData,
-		&i.Environment,
 	)
 	return &i, err
 }
@@ -165,53 +160,37 @@ INSERT INTO v2_tenant (
     created_at,
     updated_at,
     deleted_at,
-    ui_version,
     name,
     slug,
     analytics_opt_out,
-    alert_member_emails,
-    data_retention_period,
-    onboarding_data,
-    environment
+    alert_member_emails
 ) VALUES (
     $1::uuid,
     $2::timestamptz,
     $3::timestamptz,
     $4::timestamptz,
-    $5::v2_tenant_major_ui_version,
+    $5::text,
     $6::text,
-    $7::text,
-    $8::boolean,
-    $9::boolean,
-    $10::text,
-    $11::jsonb,
-    $12::v2_tenant_environment
+    $7::boolean,
+    $8::boolean
 ) ON CONFLICT (id) DO UPDATE SET
     updated_at = EXCLUDED.updated_at,
     deleted_at = EXCLUDED.deleted_at,
-    ui_version = EXCLUDED.ui_version,
     name = EXCLUDED.name,
     slug = EXCLUDED.slug,
     analytics_opt_out = EXCLUDED.analytics_opt_out,
-    alert_member_emails = EXCLUDED.alert_member_emails,
-    data_retention_period = EXCLUDED.data_retention_period,
-    onboarding_data = EXCLUDED.onboarding_data,
-    environment = EXCLUDED.environment
+    alert_member_emails = EXCLUDED.alert_member_emails
 `
 
 type UpsertTenantParams struct {
-	ID                  uuid.UUID               `json:"id"`
-	CreatedAt           pgtype.Timestamptz      `json:"created_at"`
-	UpdatedAt           pgtype.Timestamptz      `json:"updated_at"`
-	DeletedAt           pgtype.Timestamptz      `json:"deleted_at"`
-	UiVersion           V2TenantMajorUiVersion  `json:"ui_version"`
-	Name                string                  `json:"name"`
-	Slug                string                  `json:"slug"`
-	AnalyticsOptOut     bool                    `json:"analytics_opt_out"`
-	AlertMemberEmails   bool                    `json:"alert_member_emails"`
-	DataRetentionPeriod string                  `json:"data_retention_period"`
-	OnboardingData      []byte                  `json:"onboarding_data"`
-	Environment         NullV2TenantEnvironment `json:"environment"`
+	ID                uuid.UUID          `json:"id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	Name              string             `json:"name"`
+	Slug              string             `json:"slug"`
+	AnalyticsOptOut   bool               `json:"analytics_opt_out"`
+	AlertMemberEmails bool               `json:"alert_member_emails"`
 }
 
 func (q *Queries) UpsertTenant(ctx context.Context, db DBTX, arg UpsertTenantParams) error {
@@ -220,14 +199,10 @@ func (q *Queries) UpsertTenant(ctx context.Context, db DBTX, arg UpsertTenantPar
 		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.DeletedAt,
-		arg.UiVersion,
 		arg.Name,
 		arg.Slug,
 		arg.AnalyticsOptOut,
 		arg.AlertMemberEmails,
-		arg.DataRetentionPeriod,
-		arg.OnboardingData,
-		arg.Environment,
 	)
 	return err
 }

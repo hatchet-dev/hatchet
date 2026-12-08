@@ -4,38 +4,26 @@ INSERT INTO v2_tenant (
     created_at,
     updated_at,
     deleted_at,
-    ui_version,
     name,
     slug,
     analytics_opt_out,
-    alert_member_emails,
-    data_retention_period,
-    onboarding_data,
-    environment
+    alert_member_emails
 ) VALUES (
     @id::uuid,
     @created_at::timestamptz,
     @updated_at::timestamptz,
     sqlc.narg('deleted_at')::timestamptz,
-    @ui_version::v2_tenant_major_ui_version,
     @name::text,
     @slug::text,
     @analytics_opt_out::boolean,
-    @alert_member_emails::boolean,
-    @data_retention_period::text,
-    sqlc.narg('onboarding_data')::jsonb,
-    sqlc.narg('environment')::v2_tenant_environment
+    @alert_member_emails::boolean
 ) ON CONFLICT (id) DO UPDATE SET
     updated_at = EXCLUDED.updated_at,
     deleted_at = EXCLUDED.deleted_at,
-    ui_version = EXCLUDED.ui_version,
     name = EXCLUDED.name,
     slug = EXCLUDED.slug,
     analytics_opt_out = EXCLUDED.analytics_opt_out,
-    alert_member_emails = EXCLUDED.alert_member_emails,
-    data_retention_period = EXCLUDED.data_retention_period,
-    onboarding_data = EXCLUDED.onboarding_data,
-    environment = EXCLUDED.environment;
+    alert_member_emails = EXCLUDED.alert_member_emails;
 
 -- name: GetTenant :one
 SELECT
