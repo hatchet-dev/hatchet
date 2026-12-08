@@ -16,7 +16,6 @@ const migrationPending = {
   'typescript/no-unsafe-member-access': 'off',
   'typescript/no-unsafe-return': 'off',
   'typescript/no-unsafe-type-assertion': 'off',
-  'typescript/only-throw-error': 'off',
 } as const;
 
 export default defineConfig({
@@ -83,6 +82,20 @@ export default defineConfig({
     ...migrationPending,
   },
   overrides: [
+    {
+      // Route loaders throw TanStack redirects and `Response`s for the error
+      // page. The preset sets this rule in its own TypeScript override, which
+      // would drop options given in the top-level rules.
+      files: ['**/*.{ts,tsx}'],
+      rules: {
+        'typescript/only-throw-error': [
+          'error',
+          {
+            allow: [{ from: 'lib', name: 'Response' }],
+          },
+        ],
+      },
+    },
     // eslint-plugin-storybook's recommended rules and file scopes.
     {
       files: ['**/*.stories.{ts,tsx}'],

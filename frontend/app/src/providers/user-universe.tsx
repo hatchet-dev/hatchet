@@ -153,7 +153,7 @@ export function UserUniverseProvider({
             };
           }
 
-          throw result.error;
+          throw result.error ?? new Error('Refetch returned no data');
         }),
     [tenantMembershipAndOrganizationsQuery],
   );
