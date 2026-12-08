@@ -1,5 +1,3 @@
-import json
-
 from hatchet_sdk.encryption import (
     DataKey,
     KeyProvider,
@@ -34,20 +32,14 @@ class XorKeyProvider(KeyProvider):
 def test_payload_encrypted_before_wrapping_key_rotation_decrypts_after_it() -> None:
     wrapping_keys_by_id = {"old": 0x11, "new": 0x22}
 
-    stored_before_rotation = json.loads(
-        PayloadEncryptor(XorKeyProvider(wrapping_keys_by_id, current_key_id="old"))
-        .encrypt(b'{"summary": "before"}')
-        .model_dump_json(by_alias=True)
-    )
+    stored_before_rotation = PayloadEncryptor(
+        XorKeyProvider(wrapping_keys_by_id, current_key_id="old")
+    ).encrypt(b'{"summary": "before"}')
 
     encryptor_after_rotation = PayloadEncryptor(
         XorKeyProvider(wrapping_keys_by_id, current_key_id="new")
     )
-    stored_after_rotation = json.loads(
-        encryptor_after_rotation.encrypt(b'{"summary": "after"}').model_dump_json(
-            by_alias=True
-        )
-    )
+    stored_after_rotation = encryptor_after_rotation.encrypt(b'{"summary": "after"}')
 
     assert stored_after_rotation["__hatchet_encrypted_payload"]["kid"] == "new"
     assert decrypt_payload_if_encrypted(

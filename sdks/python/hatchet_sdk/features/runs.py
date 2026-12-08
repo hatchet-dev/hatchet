@@ -30,6 +30,7 @@ from hatchet_sdk.clients.v1.api_client import (
     BaseRestClient,
     maybe_additional_metadata_to_kv,
 )
+from hatchet_sdk.encryption import decrypt_payload_if_encrypted
 from hatchet_sdk.types.priority import priority_to_int
 from hatchet_sdk.types.run_status import RunStatus
 from hatchet_sdk.utils.aio import gather_max_concurrency
@@ -853,7 +854,20 @@ class RunsClient(BaseRestClient):
         """
         details = self.get(workflow_run_id)
 
-        return details.run.output
+        return self._decrypt_run_output(details.run.output)
+
+    def _decrypt_run_output(
+        self, output: JSONSerializableMapping
+    ) -> JSONSerializableMapping:
+        payload_encryptor = self.client_config.payload_encryptor
+
+        ## A task run's output is the task's output, and a DAG run's output is keyed by task name.
+        decrypted_output = decrypt_payload_if_encrypted(output, payload_encryptor)
+
+        return {
+            key: decrypt_payload_if_encrypted(value, payload_encryptor)
+            for key, value in decrypted_output.items()
+        }
 
     async def aio_get_result(self, workflow_run_id: str) -> JSONSerializableMapping:
         """
@@ -862,9 +876,7 @@ class RunsClient(BaseRestClient):
         :param workflow_run_id: The external ID of the workflow run to retrieve the result for.
         :return: The result of the workflow run.
         """
-        details = await asyncio.to_thread(self.get, workflow_run_id)
-
-        return details.run.output
+        return await asyncio.to_thread(self.get_result, workflow_run_id)
 
     def get_run_ref(self, workflow_run_id: str) -> WorkflowRunRef:
         """

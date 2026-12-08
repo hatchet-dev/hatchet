@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Optional end-to-end payload encryption. Set `payload_encryptor=PayloadEncryptor(key_provider)` on `ClientConfig` and declare a workflow or standalone task with `encrypt_payloads=True` to encrypt its inputs and task outputs with AES-256-GCM before they are sent to Hatchet, so the engine only stores ciphertext. Validation errors for the inputs and outputs of these workflows omit the value that failed validation, because error messages are stored in plain text. Data keys are generated and unwrapped by a `KeyProvider` you implement, e.g. with your KMS. Requires the new `encryption` extra (`pip install "hatchet-sdk[encryption]"`).
+- Optional end-to-end payload encryption. Set `payload_encryptor=PayloadEncryptor(key_provider)` on `ClientConfig` and declare a workflow or standalone task with `encrypt_payloads=True` to encrypt its inputs and task outputs with AES-256-GCM before they are sent to Hatchet, so the engine only stores ciphertext. Validation errors for the inputs and outputs of these workflows are raised as a `ValueError` that only lists the error types, because error messages are stored in plain text. These workflows cannot set `cron_input`; pass the input to `create_cron` instead. Data keys are generated and unwrapped by a `KeyProvider` you implement, e.g. with your KMS. Requires the new `encryption` extra (`pip install "hatchet-sdk[encryption]"`).
 - `PayloadDecryptionError`, raised when a client without a `payload_encryptor` receives an encrypted payload.
 
 ## [2.0.3] - 2026-12-08

@@ -30,7 +30,11 @@ from hatchet_sdk.conditions import (
     raise_for_duplicate_readable_data_keys,
 )
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
-from hatchet_sdk.encryption import decrypt_payload_if_encrypted, validate_payload
+from hatchet_sdk.encryption import (
+    PayloadEncryptor,
+    decrypt_payload_if_encrypted,
+    validate_payload,
+)
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
@@ -189,6 +193,7 @@ class Context:
         task_name: str,
         workflow_name: str,
         worker_labels: list[WorkerLabel],
+        payload_encryptor: PayloadEncryptor | None,
     ) -> None:
 
         self._data = action.action_payload
@@ -214,6 +219,7 @@ class Context:
         self._workflow_name = workflow_name
         self._task_name = task_name
         self._worker_labels = worker_labels
+        self._payload_encryptor = payload_encryptor
         self._on_slot_released: Callable[[], object] = lambda: None
 
     @property
@@ -273,7 +279,7 @@ class Context:
             validate_payload(
                 task._validators.task_output,
                 decrypt_payload_if_encrypted(
-                    parent_task_output, self._admin_client.config.payload_encryptor
+                    parent_task_output, self._payload_encryptor
                 ),
                 hide_input_values_in_errors=task._workflow._config.encrypt_payloads,
             ),
@@ -647,6 +653,7 @@ class DurableContext(Context):
         task_name: str,
         workflow_name: str,
         worker_labels: list[WorkerLabel],
+        payload_encryptor: PayloadEncryptor | None,
         durable_eviction_manager: DurableEvictionManager | None = None,
     ) -> None:
         super().__init__(
@@ -662,6 +669,7 @@ class DurableContext(Context):
             task_name,
             workflow_name,
             worker_labels,
+            payload_encryptor,
         )
 
         self._wait_index = 0
@@ -916,11 +924,16 @@ class DurableContext(Context):
         if result.is_failure:
             raise TaskRunError._deserialize(result.error_message or "child task failed")
 
+        ## The engine returns the output of a standalone child directly, and the outputs of a DAG child keyed by task name.
+        child_result = decrypt_payload_if_encrypted(
+            result.payload or {}, self._payload_encryptor
+        )
+
         return {
             task_name: decrypt_payload_if_encrypted(
-                task_output, self._admin_client.config.payload_encryptor
+                task_output, self._payload_encryptor
             )
-            for task_name, task_output in (result.payload or {}).items()
+            for task_name, task_output in child_result.items()
         }
 
     async def _ensure_stream_started(self) -> None:

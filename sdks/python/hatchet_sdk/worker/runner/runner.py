@@ -1,5 +1,6 @@
 import asyncio
 import ctypes
+import json
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -784,6 +785,7 @@ class Runner:
                 workflow_name=task._workflow.name,
                 durable_eviction_manager=self.durable_eviction_manager,
                 worker_labels=self.worker_labels,
+                payload_encryptor=self.config.payload_encryptor,
             )
             if is_durable
             else Context(
@@ -799,6 +801,7 @@ class Runner:
                 task_name=task.name,
                 workflow_name=task._workflow.name,
                 worker_labels=self.worker_labels,
+                payload_encryptor=self.config.payload_encryptor,
             )
         )
 
@@ -965,9 +968,11 @@ class Runner:
 
         if task._workflow._config.encrypt_payloads and self.config.payload_encryptor:
             try:
-                return self.config.payload_encryptor.encrypt(
-                    serialized_output.encode("utf-8")
-                ).model_dump_json(by_alias=True)
+                return json.dumps(
+                    self.config.payload_encryptor.encrypt(
+                        serialized_output.encode("utf-8")
+                    )
+                )
             except Exception:
                 ## The key provider's error can name KMS resources, and the worker sends the message and
                 ## traceback of this error to the engine, so the original is only logged on the worker.

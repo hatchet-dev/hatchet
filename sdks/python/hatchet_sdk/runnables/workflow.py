@@ -37,7 +37,7 @@ from hatchet_sdk.contracts.v1.workflows_pb2 import (
 )
 from hatchet_sdk.contracts.v1.workflows_pb2 import StickyStrategy as StickyStrategyProto
 from hatchet_sdk.encryption import decrypt_payload_if_encrypted, validate_payload
-from hatchet_sdk.exceptions import TaskRunError
+from hatchet_sdk.exceptions import NonRetryableError, TaskRunError
 from hatchet_sdk.runnables.contextvars import (
     ctx_durable_context,
 )
@@ -447,9 +447,9 @@ class BaseWorkflow(Generic[TWorkflowInput]):
             )
 
             if target == "bytes":
-                return encrypted_input.model_dump_json(by_alias=True)
+                return json.dumps(encrypted_input)
 
-            return encrypted_input.model_dump(mode="json", by_alias=True)
+            return encrypted_input
 
         if target == "bytes":
             return self._config.input_validator.dump_json(
@@ -1092,6 +1092,8 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
 
         durable_ctx = ctx_durable_context.get()
         if durable_ctx is not None:
+            self._raise_if_payloads_are_encrypted_for_durable_spawn()
+
             config = WorkflowRunTriggerConfig(
                 workflow_name=self._config.name,
                 input=self._serialize_input(input, target="bytes"),
@@ -1126,6 +1128,15 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
             return ref
 
         return await ref.aio_result()
+
+    def _raise_if_payloads_are_encrypted_for_durable_spawn(self) -> None:
+        ## The engine hashes a durably spawned child's input to detect non-determinism on replay,
+        ## and the same input encrypts to different bytes every time.
+        if self._config.encrypt_payloads:
+            raise NonRetryableError(
+                f"`{self.name}` sets `encrypt_payloads=True`, so a durable task cannot spawn it yet: "
+                "replaying the durable task would fail with a non-determinism error."
+            )
 
     def _get_result(
         self, ref: WorkflowRunRef, return_exceptions: bool
@@ -1239,6 +1250,8 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
 
         durable_ctx = ctx_durable_context.get()
         if durable_ctx is not None:
+            self._raise_if_payloads_are_encrypted_for_durable_spawn()
+
             durable_spawn_results = await durable_ctx._spawn_children_no_wait(workflows)
 
             if not wait_for_result:

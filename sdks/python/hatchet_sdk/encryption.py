@@ -3,14 +3,13 @@ import os
 import threading
 import time
 from abc import ABC, abstractmethod
-from base64 import urlsafe_b64decode, urlsafe_b64encode
+from base64 import b64decode, b64encode
 from collections import OrderedDict
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar
 
 from pydantic import (
     BaseModel,
-    ConfigDict,
     Field,
     JsonValue,
     TypeAdapter,
@@ -18,10 +17,8 @@ from pydantic import (
 )
 
 from hatchet_sdk.exceptions import PayloadDecryptionError
+from hatchet_sdk.logger import logger
 from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
-
-if TYPE_CHECKING:
-    from pydantic_core import InitErrorDetails
 
 TPayload = TypeVar("TPayload")
 
@@ -30,11 +27,16 @@ AES_GCM_NONCE_LENGTH_BYTES = 12
 
 class DataKey(BaseModel):
     key_id: str
-    plaintext: bytes
+    plaintext: bytes = Field(repr=False)
     wrapped: bytes
 
 
+ENCRYPTED_PAYLOAD_KEY = "__hatchet_encrypted_payload"
+
+
 class EncryptedPayload(BaseModel):
+    ## `wrapped_dek`, `nonce`, and `ct` are standard base64, which is how the proto JSON mapping writes bytes,
+    ## so that this can become a proto message without changing payloads that are already stored.
     v: Literal[1] = 1
     alg: Literal["AES-256-GCM"] = "AES-256-GCM"
     kid: str
@@ -43,19 +45,11 @@ class EncryptedPayload(BaseModel):
     ct: str
 
 
-class EncryptedPayloadEnvelope(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    encrypted_payload: EncryptedPayload = Field(
-        validation_alias="__hatchet_encrypted_payload",
-        serialization_alias="__hatchet_encrypted_payload",
-    )
-
-
 class KeyProvider(ABC):
     """
     Wraps and unwraps data keys with a key the customer controls (e.g. a KMS key).
     Implementations must be picklable, because the client config is copied into the worker's action listener process.
+    Both methods are called synchronously, including on the worker's event loop, so give the KMS client a short timeout.
 
     Rotating the wrapping key: every encrypted payload stores the `key_id` of the wrapping key its data key was wrapped with,
     and Hatchet never re-encrypts a stored payload. To rotate, return the new wrapping key's id from `generate_data_key`
@@ -94,7 +88,14 @@ class PayloadEncryptor:
     Encrypts task inputs and outputs with AES-256-GCM before they leave the process, so the Hatchet engine only stores ciphertext.
 
     Each process generates one data key from the `KeyProvider` and reuses it for encryption. The first encryption
-    after the key is `data_key_refresh_interval` old generates a new one, and raises if the key provider fails.
+    after the key is `data_key_refresh_interval` old generates a new one. If the key provider fails then, the process
+    logs the error and keeps the key it has for another `data_key_refresh_interval`. It only raises when it has no key yet.
+
+    Only the inputs and task outputs of runs triggered through this SDK are encrypted. Logs, streams, additional metadata,
+    event and filter payloads, and the messages and tracebacks of errors raised by your tasks are sent in plain text.
+
+    Set `payload_encryptor` on every worker and client that reads payloads before any workflow sets `encrypt_payloads=True`,
+    because a process without one fails every encrypted payload it receives.
 
     Decrypting costs one key provider call per data key the process has not seen before
     (i.e. roughly one per producing process per `data_key_refresh_interval`).
@@ -135,34 +136,33 @@ class PayloadEncryptor:
             ),
         )
 
-    def encrypt(self, serialized_payload: bytes) -> EncryptedPayloadEnvelope:
+    def encrypt(self, serialized_payload: bytes) -> dict[str, Any]:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         data_key = self._get_current_data_key()
         nonce = os.urandom(AES_GCM_NONCE_LENGTH_BYTES)
 
-        return EncryptedPayloadEnvelope(
-            encrypted_payload=EncryptedPayload(
+        return {
+            ENCRYPTED_PAYLOAD_KEY: EncryptedPayload(
                 kid=data_key.key_id,
-                wrapped_dek=urlsafe_b64encode(data_key.wrapped).decode("ascii"),
-                nonce=urlsafe_b64encode(nonce).decode("ascii"),
-                ct=urlsafe_b64encode(
+                wrapped_dek=b64encode(data_key.wrapped).decode("ascii"),
+                nonce=b64encode(nonce).decode("ascii"),
+                ct=b64encode(
                     AESGCM(data_key.plaintext).encrypt(nonce, serialized_payload, None)
                 ).decode("ascii"),
-            )
-        )
+            ).model_dump()
+        }
 
-    def decrypt(self, envelope: EncryptedPayloadEnvelope) -> bytes:
+    def decrypt(self, encrypted_payload: EncryptedPayload) -> bytes:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-        encrypted_payload = envelope.encrypted_payload
         data_key_plaintext = self._unwrap_data_key(
-            encrypted_payload.kid, urlsafe_b64decode(encrypted_payload.wrapped_dek)
+            encrypted_payload.kid, b64decode(encrypted_payload.wrapped_dek)
         )
 
         return AESGCM(data_key_plaintext).decrypt(
-            urlsafe_b64decode(encrypted_payload.nonce),
-            urlsafe_b64decode(encrypted_payload.ct),
+            b64decode(encrypted_payload.nonce),
+            b64decode(encrypted_payload.ct),
             None,
         )
 
@@ -173,11 +173,22 @@ class PayloadEncryptor:
                 or time.monotonic() - self._current_data_key_created_at_monotonic
                 >= self._data_key_refresh_interval.total_seconds()
             ):
-                self._current_data_key = self._key_provider.generate_data_key()
+                try:
+                    data_key = self._key_provider.generate_data_key()
+                except Exception:
+                    if self._current_data_key is None:
+                        raise
+
+                    logger.exception(
+                        "failed to generate a new data key, so the current one stays in use for another refresh interval"
+                    )
+                    self._current_data_key_created_at_monotonic = time.monotonic()
+
+                    return self._current_data_key
+
+                self._current_data_key = data_key
                 self._current_data_key_created_at_monotonic = time.monotonic()
-                self._cache_unwrapped_data_key(
-                    self._current_data_key.wrapped, self._current_data_key.plaintext
-                )
+                self._cache_unwrapped_data_key(data_key.wrapped, data_key.plaintext)
 
             return self._current_data_key
 
@@ -210,7 +221,7 @@ def decrypt_payload_if_encrypted(
     payload: JsonValue,
     payload_encryptor: PayloadEncryptor | None,
 ) -> Any:  # noqa: ANN401
-    if not isinstance(payload, dict) or "__hatchet_encrypted_payload" not in payload:
+    if not isinstance(payload, dict) or ENCRYPTED_PAYLOAD_KEY not in payload:
         return payload
 
     if payload_encryptor is None:
@@ -218,9 +229,9 @@ def decrypt_payload_if_encrypted(
             "Received an encrypted payload, but no `payload_encryptor` is set on the client config."
         )
 
-    envelope = EncryptedPayloadEnvelope.model_validate(payload)
+    encrypted_payload = EncryptedPayload.model_validate(payload[ENCRYPTED_PAYLOAD_KEY])
 
-    return json.loads(payload_encryptor.decrypt(envelope))
+    return json.loads(payload_encryptor.decrypt(encrypted_payload))
 
 
 def validate_payload(
@@ -232,13 +243,20 @@ def validate_payload(
         return validator.validate_python(payload, context=HATCHET_PYDANTIC_SENTINEL)
     except ValidationError as e:
         if hide_input_values_in_errors:
-            ## `str(e)` contains `input_value=<the decrypted payload>`, and the worker sends the message
-            ## and traceback of a task's error to the engine in plain text. This raises the same error
-            ## without the input values, and `from None` keeps `e` out of the traceback.
-            raise ValidationError.from_exception_data(
-                e.title,
-                cast("list[InitErrorDetails]", e.errors()),
-                hide_input=True,
+            ## The worker sends the message and traceback of a task's error to the engine in plain text, and
+            ## a pydantic error carries the decrypted payload in its input values, its messages (discriminator
+            ## tags, custom validators) and its locations (dict keys). Only the error types are reported,
+            ## and `from None` keeps `e` out of the traceback.
+            error_types = ", ".join(
+                error["type"]
+                for error in e.errors(
+                    include_url=False, include_context=False, include_input=False
+                )
+            )
+
+            raise ValueError(
+                f"{e.error_count()} validation error(s) for {e.title}: {error_types}. "
+                "Locations, messages, and values are omitted because the payload is encrypted."
             ) from None
 
         raise
