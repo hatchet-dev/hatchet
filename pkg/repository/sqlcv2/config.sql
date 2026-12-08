@@ -1,47 +1,47 @@
--- name: LockTaskConfigName :exec
+-- name: LockTaskVersionName :exec
 -- Serializes registrations of one definition so that two first registrations of a version cannot
 -- both insert it, and so the latest flag moves under one writer at a time.
 SELECT pg_advisory_xact_lock(hashtext(@tenant_id::text || '/' || @namespace::text || '/' || @name::text)::bigint);
 
--- name: GetLatestTaskConfig :one
+-- name: GetLatestTaskVersion :one
 SELECT
     *
 FROM
-    v2_task_config
+    v2_task_version
 WHERE
     tenant_id = @tenant_id::uuid
     AND namespace = @namespace::text
     AND name = @name::text
     AND is_latest
-    AND parent_config_id IS NULL
+    AND parent_task_version_id IS NULL
     AND deleted_at IS NULL;
 
--- name: GetTaskConfigVersion :one
+-- name: GetTaskVersion :one
 SELECT
     *
 FROM
-    v2_task_config
+    v2_task_version
 WHERE
     tenant_id = @tenant_id::uuid
     AND namespace = @namespace::text
     AND name = @name::text
     AND version = @version::text
-    AND parent_config_id IS NULL
+    AND parent_task_version_id IS NULL
     AND deleted_at IS NULL;
 
--- name: GetTaskConfig :one
+-- name: GetTaskVersionByID :one
 SELECT
     *
 FROM
-    v2_task_config
+    v2_task_version
 WHERE
     id = @id::uuid;
 
--- name: ClearTaskConfigLatest :exec
+-- name: ClearTaskVersionLatest :exec
 -- Run before a new version is inserted: the latest index is checked per row, so the old latest
 -- has to be cleared in an earlier statement than the one that sets the new.
 UPDATE
-    v2_task_config
+    v2_task_version
 SET
     is_latest = false
 WHERE
@@ -49,11 +49,11 @@ WHERE
     AND namespace = @namespace::text
     AND name = @name::text
     AND is_latest
-    AND parent_config_id IS NULL
+    AND parent_task_version_id IS NULL
     AND deleted_at IS NULL;
 
--- name: InsertTaskConfig :one
-INSERT INTO v2_task_config (
+-- name: InsertTaskVersion :one
+INSERT INTO v2_task_version (
     id,
     tenant_id,
     namespace,
@@ -69,16 +69,17 @@ INSERT INTO v2_task_config (
     retry_max_backoff,
     default_priority,
     sticky,
-    concurrency,
-    rate_limits,
-    desired_worker_labels,
-    slot_requests,
-    batch,
-    wait_conditions,
-    dag_shape,
+    batch_max_size,
+    batch_max_interval,
+    batch_group_key,
+    batch_group_max_runs,
+    batch_broadcast_output,
+    idempotency_key_expression,
+    idempotency_key_ttl,
+    idempotency_method,
+    on_failure_task_version_id,
     event_triggers,
     input_schema,
-    idempotency,
     paused_at,
     paused_cron_behavior,
     paused_scheduled_behavior,
@@ -88,7 +89,7 @@ INSERT INTO v2_task_config (
     @tenant_id::uuid,
     @namespace::text,
     @name::text,
-    @kind::v2_task_config_kind,
+    @kind::v2_task_version_kind,
     @version::text,
     @checksum::text,
     sqlc.narg('action_id')::text,
@@ -99,27 +100,28 @@ INSERT INTO v2_task_config (
     sqlc.narg('retry_max_backoff')::interval,
     @default_priority::integer,
     @sticky::v2_sticky_strategy,
-    sqlc.narg('concurrency')::jsonb,
-    sqlc.narg('rate_limits')::jsonb,
-    sqlc.narg('desired_worker_labels')::jsonb,
-    sqlc.narg('slot_requests')::jsonb,
-    sqlc.narg('batch')::jsonb,
-    sqlc.narg('wait_conditions')::jsonb,
-    sqlc.narg('dag_shape')::jsonb,
+    sqlc.narg('batch_max_size')::integer,
+    sqlc.narg('batch_max_interval')::interval,
+    sqlc.narg('batch_group_key')::text,
+    sqlc.narg('batch_group_max_runs')::integer,
+    @batch_broadcast_output::boolean,
+    sqlc.narg('idempotency_key_expression')::text,
+    sqlc.narg('idempotency_key_ttl')::interval,
+    sqlc.narg('idempotency_method')::v2_idempotency_method,
+    sqlc.narg('on_failure_task_version_id')::uuid,
     @event_triggers::text[],
     sqlc.narg('input_schema')::jsonb,
-    sqlc.narg('idempotency')::jsonb,
     sqlc.narg('paused_at')::timestamptz,
     sqlc.narg('paused_cron_behavior')::v2_paused_queue_behavior,
     sqlc.narg('paused_scheduled_behavior')::v2_paused_queue_behavior,
     sqlc.narg('paused_queue_ttl')::interval
 ) RETURNING *;
 
--- name: UpdateTaskConfig :one
+-- name: UpdateTaskVersion :one
 UPDATE
-    v2_task_config
+    v2_task_version
 SET
-    kind = @kind::v2_task_config_kind,
+    kind = @kind::v2_task_version_kind,
     checksum = @checksum::text,
     action_id = sqlc.narg('action_id')::text,
     schedule_timeout = @schedule_timeout::interval,
@@ -129,32 +131,33 @@ SET
     retry_max_backoff = sqlc.narg('retry_max_backoff')::interval,
     default_priority = @default_priority::integer,
     sticky = @sticky::v2_sticky_strategy,
-    concurrency = sqlc.narg('concurrency')::jsonb,
-    rate_limits = sqlc.narg('rate_limits')::jsonb,
-    desired_worker_labels = sqlc.narg('desired_worker_labels')::jsonb,
-    slot_requests = sqlc.narg('slot_requests')::jsonb,
-    batch = sqlc.narg('batch')::jsonb,
-    wait_conditions = sqlc.narg('wait_conditions')::jsonb,
-    dag_shape = sqlc.narg('dag_shape')::jsonb,
+    batch_max_size = sqlc.narg('batch_max_size')::integer,
+    batch_max_interval = sqlc.narg('batch_max_interval')::interval,
+    batch_group_key = sqlc.narg('batch_group_key')::text,
+    batch_group_max_runs = sqlc.narg('batch_group_max_runs')::integer,
+    batch_broadcast_output = @batch_broadcast_output::boolean,
+    idempotency_key_expression = sqlc.narg('idempotency_key_expression')::text,
+    idempotency_key_ttl = sqlc.narg('idempotency_key_ttl')::interval,
+    idempotency_method = sqlc.narg('idempotency_method')::v2_idempotency_method,
+    on_failure_task_version_id = sqlc.narg('on_failure_task_version_id')::uuid,
     event_triggers = @event_triggers::text[],
     input_schema = sqlc.narg('input_schema')::jsonb,
-    idempotency = sqlc.narg('idempotency')::jsonb,
     revision = revision + 1,
     updated_at = now()
 WHERE
     id = @id::uuid
 RETURNING *;
 
--- name: UpsertStepConfig :one
+-- name: UpsertStepVersion :one
 -- A new step takes the pause state passed in, the definition's; an existing step keeps its own,
--- which PauseTaskConfig set together with every other row of the definition.
-INSERT INTO v2_task_config (
+-- which PauseTaskVersion set together with every other row of the definition.
+INSERT INTO v2_task_version (
     id,
     tenant_id,
     namespace,
     name,
     kind,
-    parent_config_id,
+    parent_task_version_id,
     step_readable_id,
     version,
     checksum,
@@ -166,12 +169,11 @@ INSERT INTO v2_task_config (
     retry_max_backoff,
     default_priority,
     sticky,
-    concurrency,
-    rate_limits,
-    desired_worker_labels,
-    slot_requests,
-    batch,
-    wait_conditions,
+    batch_max_size,
+    batch_max_interval,
+    batch_group_key,
+    batch_group_max_runs,
+    batch_broadcast_output,
     paused_at,
     paused_cron_behavior,
     paused_scheduled_behavior,
@@ -181,8 +183,8 @@ INSERT INTO v2_task_config (
     @tenant_id::uuid,
     @namespace::text,
     @name::text,
-    @kind::v2_task_config_kind,
-    @parent_config_id::uuid,
+    @kind::v2_task_version_kind,
+    @parent_task_version_id::uuid,
     @step_readable_id::text,
     @version::text,
     @checksum::text,
@@ -194,18 +196,17 @@ INSERT INTO v2_task_config (
     sqlc.narg('retry_max_backoff')::interval,
     @default_priority::integer,
     @sticky::v2_sticky_strategy,
-    sqlc.narg('concurrency')::jsonb,
-    sqlc.narg('rate_limits')::jsonb,
-    sqlc.narg('desired_worker_labels')::jsonb,
-    sqlc.narg('slot_requests')::jsonb,
-    sqlc.narg('batch')::jsonb,
-    sqlc.narg('wait_conditions')::jsonb,
+    sqlc.narg('batch_max_size')::integer,
+    sqlc.narg('batch_max_interval')::interval,
+    sqlc.narg('batch_group_key')::text,
+    sqlc.narg('batch_group_max_runs')::integer,
+    @batch_broadcast_output::boolean,
     sqlc.narg('paused_at')::timestamptz,
     sqlc.narg('paused_cron_behavior')::v2_paused_queue_behavior,
     sqlc.narg('paused_scheduled_behavior')::v2_paused_queue_behavior,
     sqlc.narg('paused_queue_ttl')::interval
 )
-ON CONFLICT (parent_config_id, step_readable_id) WHERE parent_config_id IS NOT NULL AND deleted_at IS NULL
+ON CONFLICT (parent_task_version_id, step_readable_id) WHERE parent_task_version_id IS NOT NULL AND deleted_at IS NULL
 DO UPDATE SET
     kind = EXCLUDED.kind,
     checksum = EXCLUDED.checksum,
@@ -217,33 +218,176 @@ DO UPDATE SET
     retry_max_backoff = EXCLUDED.retry_max_backoff,
     default_priority = EXCLUDED.default_priority,
     sticky = EXCLUDED.sticky,
-    concurrency = EXCLUDED.concurrency,
-    rate_limits = EXCLUDED.rate_limits,
-    desired_worker_labels = EXCLUDED.desired_worker_labels,
-    slot_requests = EXCLUDED.slot_requests,
-    batch = EXCLUDED.batch,
-    wait_conditions = EXCLUDED.wait_conditions,
-    revision = v2_task_config.revision + 1,
+    batch_max_size = EXCLUDED.batch_max_size,
+    batch_max_interval = EXCLUDED.batch_max_interval,
+    batch_group_key = EXCLUDED.batch_group_key,
+    batch_group_max_runs = EXCLUDED.batch_group_max_runs,
+    batch_broadcast_output = EXCLUDED.batch_broadcast_output,
+    revision = v2_task_version.revision + 1,
     updated_at = now()
 RETURNING id;
 
 -- name: TombstoneMissingSteps :exec
 UPDATE
-    v2_task_config
+    v2_task_version
 SET
     deleted_at = now()
 WHERE
-    parent_config_id = @parent_config_id::uuid
+    parent_task_version_id = @parent_task_version_id::uuid
     AND deleted_at IS NULL
     AND NOT (step_readable_id = ANY(@step_readable_ids::text[]));
 
--- name: ListTaskConfigsForEventKey :many
+-- name: DeleteTaskVersionStepParents :exec
+DELETE FROM
+    v2_task_version_step_parent
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionStepParent :batchexec
+INSERT INTO v2_task_version_step_parent (
+    task_version_id,
+    step_task_version_id,
+    parent_step_task_version_id
+) VALUES (
+    @task_version_id::uuid,
+    @step_task_version_id::uuid,
+    @parent_step_task_version_id::uuid
+);
+
+-- name: DeleteTaskVersionConcurrency :exec
+DELETE FROM
+    v2_task_version_concurrency
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionConcurrency :batchexec
+INSERT INTO v2_task_version_concurrency (
+    task_version_id,
+    position,
+    strategy,
+    expression,
+    max_runs,
+    max_runs_expression,
+    shared_strategy_name
+) VALUES (
+    @task_version_id::uuid,
+    @position::smallint,
+    sqlc.narg('strategy')::v2_concurrency_limit_strategy,
+    sqlc.narg('expression')::text,
+    sqlc.narg('max_runs')::integer,
+    sqlc.narg('max_runs_expression')::text,
+    sqlc.narg('shared_strategy_name')::text
+);
+
+-- name: DeleteTaskVersionRateLimits :exec
+DELETE FROM
+    v2_task_version_rate_limit
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionRateLimit :batchexec
+INSERT INTO v2_task_version_rate_limit (
+    task_version_id,
+    key,
+    key_expression,
+    units,
+    units_expression,
+    limit_value,
+    limit_expression,
+    duration,
+    duration_expression
+) VALUES (
+    @task_version_id::uuid,
+    @key::text,
+    sqlc.narg('key_expression')::text,
+    @units::integer,
+    sqlc.narg('units_expression')::text,
+    sqlc.narg('limit_value')::integer,
+    sqlc.narg('limit_expression')::text,
+    sqlc.narg('duration')::text,
+    sqlc.narg('duration_expression')::text
+);
+
+-- name: DeleteTaskVersionDesiredWorkerLabels :exec
+DELETE FROM
+    v2_task_version_desired_worker_label
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionDesiredWorkerLabel :batchexec
+INSERT INTO v2_task_version_desired_worker_label (
+    task_version_id,
+    key,
+    str_value,
+    int_value,
+    required,
+    comparator,
+    weight
+) VALUES (
+    @task_version_id::uuid,
+    @key::text,
+    sqlc.narg('str_value')::text,
+    sqlc.narg('int_value')::integer,
+    @required::boolean,
+    @comparator::v2_worker_label_comparator,
+    @weight::integer
+);
+
+-- name: DeleteTaskVersionSlotRequests :exec
+DELETE FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionSlotRequest :batchexec
+INSERT INTO v2_task_version_slot_request (
+    task_version_id,
+    slot_type,
+    units
+) VALUES (
+    @task_version_id::uuid,
+    @slot_type::text,
+    @units::integer
+);
+
+-- name: DeleteTaskVersionWaitConditions :exec
+DELETE FROM
+    v2_task_version_wait_condition
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: InsertTaskVersionWaitCondition :batchexec
+INSERT INTO v2_task_version_wait_condition (
+    task_version_id,
+    position,
+    kind,
+    readable_data_key,
+    action,
+    or_group_id,
+    expression,
+    sleep_duration,
+    event_key,
+    parent_readable_id
+) VALUES (
+    @task_version_id::uuid,
+    @position::smallint,
+    @kind::v2_task_version_wait_kind,
+    @readable_data_key::text,
+    @action::v2_wait_action,
+    @or_group_id::uuid,
+    sqlc.narg('expression')::text,
+    sqlc.narg('sleep_duration')::interval,
+    sqlc.narg('event_key')::text,
+    sqlc.narg('parent_readable_id')::text
+);
+
+-- name: ListTaskVersionsForEventKey :many
 SELECT
     c.*
 FROM
-    v2_task_config_event_trigger t
+    v2_task_version_event_trigger t
 JOIN
-    v2_task_config c ON c.id = t.config_id
+    v2_task_version c ON c.id = t.task_version_id
 WHERE
     t.tenant_id = @tenant_id::uuid
     AND t.namespace = @namespace::text
@@ -251,52 +395,52 @@ WHERE
     AND c.deleted_at IS NULL;
 
 -- name: ReplaceEventTriggers :exec
--- Makes the definition's trigger rows exactly (event_keys x config_id): rows of other versions and
--- dropped keys go, kept keys stay, new keys are added. Kept rows are not deleted and re-inserted
+-- Makes the definition's trigger rows exactly (event_keys x task_version_id): rows of other versions
+-- and dropped keys go, kept keys stay, new keys are added. Kept rows are not deleted and re-inserted
 -- because the primary key is checked against rows deleted in the same statement.
 WITH deleted AS (
     DELETE FROM
-        v2_task_config_event_trigger t
+        v2_task_version_event_trigger t
     USING
-        v2_task_config c
+        v2_task_version c
     WHERE
-        t.config_id = c.id
+        t.task_version_id = c.id
         AND c.tenant_id = @tenant_id::uuid
         AND c.namespace = @namespace::text
         AND c.name = @name::text
-        AND c.parent_config_id IS NULL
-        AND NOT (t.config_id = @config_id::uuid AND t.event_key = ANY(@event_keys::text[]))
+        AND c.parent_task_version_id IS NULL
+        AND NOT (t.task_version_id = @task_version_id::uuid AND t.event_key = ANY(@event_keys::text[]))
 )
-INSERT INTO v2_task_config_event_trigger (
+INSERT INTO v2_task_version_event_trigger (
     tenant_id,
     namespace,
     event_key,
-    config_id
+    task_version_id
 )
 SELECT
     @tenant_id::uuid,
     @namespace::text,
     unnest(@event_keys::text[]),
-    @config_id::uuid
+    @task_version_id::uuid
 ON CONFLICT DO NOTHING;
 
--- name: PauseTaskConfig :exec
+-- name: PauseTaskVersion :exec
 -- Pause is state of the definition: every version row of the name and their step rows. Run under
--- LockTaskConfigName in the same transaction, so a registration cannot add rows it misses.
+-- LockTaskVersionName in the same transaction, so a registration cannot add rows it misses.
 WITH roots AS (
     SELECT
         id
     FROM
-        v2_task_config
+        v2_task_version
     WHERE
         tenant_id = @tenant_id::uuid
         AND namespace = @namespace::text
         AND name = @name::text
-        AND parent_config_id IS NULL
+        AND parent_task_version_id IS NULL
         AND deleted_at IS NULL
 )
 UPDATE
-    v2_task_config
+    v2_task_version
 SET
     paused_at = now(),
     paused_cron_behavior = @paused_cron_behavior::v2_paused_queue_behavior,
@@ -304,24 +448,24 @@ SET
     paused_queue_ttl = @paused_queue_ttl::interval
 WHERE
     id IN (SELECT id FROM roots)
-    OR parent_config_id IN (SELECT id FROM roots);
+    OR parent_task_version_id IN (SELECT id FROM roots);
 
--- name: UnpauseTaskConfig :exec
--- Run under LockTaskConfigName in the same transaction, as PauseTaskConfig.
+-- name: UnpauseTaskVersion :exec
+-- Run under LockTaskVersionName in the same transaction, as PauseTaskVersion.
 WITH roots AS (
     SELECT
         id
     FROM
-        v2_task_config
+        v2_task_version
     WHERE
         tenant_id = @tenant_id::uuid
         AND namespace = @namespace::text
         AND name = @name::text
-        AND parent_config_id IS NULL
+        AND parent_task_version_id IS NULL
         AND deleted_at IS NULL
 )
 UPDATE
-    v2_task_config
+    v2_task_version
 SET
     paused_at = NULL,
     paused_cron_behavior = NULL,
@@ -329,4 +473,30 @@ SET
     paused_queue_ttl = NULL
 WHERE
     id IN (SELECT id FROM roots)
-    OR parent_config_id IN (SELECT id FROM roots);
+    OR parent_task_version_id IN (SELECT id FROM roots);
+
+-- name: UpsertConcurrencyStrategy :exec
+-- A shared strategy is declared by the registrations that reference it; the latest declaration wins,
+-- as v1_tenant_concurrency did.
+INSERT INTO v2_concurrency_strategy (
+    tenant_id,
+    namespace,
+    name,
+    strategy,
+    expression,
+    max_runs,
+    max_runs_expression
+) VALUES (
+    @tenant_id::uuid,
+    @namespace::text,
+    @name::text,
+    @strategy::v2_concurrency_limit_strategy,
+    @expression::text,
+    @max_runs::integer,
+    sqlc.narg('max_runs_expression')::text
+) ON CONFLICT (tenant_id, namespace, name) DO UPDATE SET
+    strategy = EXCLUDED.strategy,
+    expression = EXCLUDED.expression,
+    max_runs = EXCLUDED.max_runs,
+    max_runs_expression = EXCLUDED.max_runs_expression,
+    updated_at = now();

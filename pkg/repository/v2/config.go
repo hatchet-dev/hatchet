@@ -2,7 +2,6 @@ package v2
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -25,11 +24,11 @@ const (
 	SlotTypeDurable = "durable"
 )
 
-// TaskConfig is the part of a v2_task_config row the hot path uses.
+// TaskConfig is the part of a v2_task_version row the hot path uses.
 type TaskConfig struct {
 	ID              uuid.UUID
 	Name            string
-	Kind            sqlcv2.V2TaskConfigKind
+	Kind            sqlcv2.V2TaskVersionKind
 	Version         string
 	ActionID        string
 	Priority        int32
@@ -38,7 +37,7 @@ type TaskConfig struct {
 }
 
 func (c *TaskConfig) IsDurable() bool {
-	return c.Kind == sqlcv2.V2TaskConfigKindDURABLETASK
+	return c.Kind == sqlcv2.V2TaskVersionKindDURABLETASK
 }
 
 func (c *TaskConfig) SlotType() string {
@@ -49,8 +48,79 @@ func (c *TaskConfig) SlotType() string {
 	return SlotTypeDefault
 }
 
-// TaskConfigOpts are the execution columns of one row: a single task's, a DAG step's, or the
-// defaults a DAG root carries. The jsonb columns are stored as the SDK sent them.
+// ConcurrencyOpts is one v2_task_version_concurrency row. SharedStrategyName names a
+// v2_concurrency_strategy of the namespace instead of the limit fields.
+type ConcurrencyOpts struct {
+	Strategy           *sqlcv2.V2ConcurrencyLimitStrategy
+	Expression         string
+	MaxRuns            *int32
+	MaxRunsExpression  *string
+	SharedStrategyName *string
+}
+
+// SharedConcurrencyStrategyOpts is a v2_concurrency_strategy row, written by the registration that
+// declares it.
+type SharedConcurrencyStrategyOpts struct {
+	Name              string
+	Strategy          sqlcv2.V2ConcurrencyLimitStrategy
+	Expression        string
+	MaxRuns           int32
+	MaxRunsExpression *string
+}
+
+// RateLimitOpts is one v2_task_version_rate_limit row; the *Expression fields are CEL over the input.
+type RateLimitOpts struct {
+	Key                string
+	KeyExpression      *string
+	Units              int32
+	UnitsExpression    *string
+	LimitValue         *int32
+	LimitExpression    *string
+	Duration           *string
+	DurationExpression *string
+}
+
+// DesiredWorkerLabelOpts is one v2_task_version_desired_worker_label row; exactly one of StrValue and
+// IntValue is set.
+type DesiredWorkerLabelOpts struct {
+	Key        string
+	StrValue   *string
+	IntValue   *int32
+	Required   bool
+	Comparator sqlcv2.V2WorkerLabelComparator
+	Weight     int32
+}
+
+// BatchOpts are the batch_* columns of a row; nil means the task is not batched.
+type BatchOpts struct {
+	MaxSize         int32
+	MaxInterval     *time.Duration
+	GroupKey        *string
+	GroupMaxRuns    *int32
+	BroadcastOutput bool
+}
+
+// WaitConditionOpts is one v2_task_version_wait_condition row.
+type WaitConditionOpts struct {
+	Kind             sqlcv2.V2TaskVersionWaitKind
+	ReadableDataKey  string
+	Action           sqlcv2.V2WaitAction
+	OrGroupID        uuid.UUID
+	Expression       *string
+	SleepDuration    *time.Duration
+	EventKey         *string
+	ParentReadableID *string
+}
+
+// IdempotencyOpts are the idempotency_* columns of a root row.
+type IdempotencyOpts struct {
+	KeyExpression string
+	KeyTTL        *time.Duration
+	Method        sqlcv2.V2IdempotencyMethod
+}
+
+// TaskConfigOpts are the execution columns of one row and its policy child rows: a single task's, a
+// DAG step's, or the defaults a DAG root carries. Concurrency and WaitConditions are in position order.
 type TaskConfigOpts struct {
 	ActionID            string // empty for a DAG root
 	ScheduleTimeout     time.Duration
@@ -58,25 +128,25 @@ type TaskConfigOpts struct {
 	Retries             int32
 	RetryBackoffFactor  *float64
 	RetryMaxBackoff     *time.Duration
-	Concurrency         []byte
-	RateLimits          []byte
-	DesiredWorkerLabels []byte
-	SlotRequests        []byte
-	Batch               []byte
-	WaitConditions      []byte
+	Batch               *BatchOpts
+	Concurrency         []ConcurrencyOpts
+	RateLimits          []RateLimitOpts
+	DesiredWorkerLabels []DesiredWorkerLabelOpts
+	SlotRequests        map[string]int32 // slot_type -> units
+	WaitConditions      []WaitConditionOpts
 }
 
 // StepOpts is one step of a DAG; Parents are the readable ids of the steps it waits for.
 type StepOpts struct {
 	ReadableID string
-	Kind       sqlcv2.V2TaskConfigKind
+	Kind       sqlcv2.V2TaskVersionKind
 	Parents    []string
 	TaskConfigOpts
 }
 
 type PutTaskConfigOpts struct {
 	Name string
-	Kind sqlcv2.V2TaskConfigKind
+	Kind sqlcv2.V2TaskVersionKind
 	// Version, normalized by NormalizeVersion, names the row to write; nil overwrites the latest.
 	Version         *string
 	Checksum        string
@@ -84,30 +154,21 @@ type PutTaskConfigOpts struct {
 	Sticky          sqlcv2.V2StickyStrategy
 	EventTriggers   []string
 	InputSchema     []byte
-	Idempotency     []byte
+	Idempotency     *IdempotencyOpts
+	// SharedStrategies are the shared concurrency strategies the registration declares.
+	SharedStrategies []SharedConcurrencyStrategyOpts
 	TaskConfigOpts
 	// Steps and OnFailure are the child rows of a DAG; empty for a single task.
 	Steps     []StepOpts
 	OnFailure *StepOpts
 }
 
-// DAGShape is the dag_shape column: the DAG's step rows and how they depend on each other.
-type DAGShape struct {
-	Steps             []DAGStep  `json:"steps"`
-	OnFailureConfigID *uuid.UUID `json:"on_failure_config_id"`
-}
-
-type DAGStep struct {
-	ConfigID   uuid.UUID   `json:"config_id"`
-	ReadableID string      `json:"readable_id"`
-	Parents    []uuid.UUID `json:"parents"`
-}
-
 type ConfigRepository interface {
 	// PutTaskConfig registers a version of a definition: the row of the named version, or of the
 	// latest one when no version is named, is overwritten in place; a version that does not exist
 	// yet is inserted and becomes the latest. Steps are upserted by readable id and tombstoned
-	// when gone. Nothing is written when the checksum is the row's current one.
+	// when gone; the policy rows of every row written are replaced. Nothing is written when the
+	// checksum is the row's current one.
 	PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error)
 	GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error)
 	Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error)
@@ -158,15 +219,96 @@ func nullFloat8(f *float64) pgtype.Float8 {
 	return pgtype.Float8{Float64: *f, Valid: true}
 }
 
+func nullInt4(i *int32) pgtype.Int4 {
+	if i == nil {
+		return pgtype.Int4{}
+	}
+
+	return pgtype.Int4{Int32: *i, Valid: true}
+}
+
 func nullText(s string) pgtype.Text {
 	return pgtype.Text{String: s, Valid: s != ""}
+}
+
+func nullTextPtr(s *string) pgtype.Text {
+	if s == nil {
+		return pgtype.Text{}
+	}
+
+	return pgtype.Text{String: *s, Valid: true}
 }
 
 func fromInterval(i pgtype.Interval) time.Duration {
 	return time.Duration(i.Microseconds)*time.Microsecond + time.Duration(i.Days)*24*time.Hour
 }
 
-func fromRow(row *sqlcv2.V2TaskConfig) *TaskConfig {
+// batchColumns are the batch_* columns of a row as the queries take them.
+type batchColumns struct {
+	MaxSize         pgtype.Int4
+	MaxInterval     pgtype.Interval
+	GroupKey        pgtype.Text
+	GroupMaxRuns    pgtype.Int4
+	BroadcastOutput bool
+}
+
+func batchOf(b *BatchOpts) batchColumns {
+	if b == nil {
+		return batchColumns{}
+	}
+
+	return batchColumns{
+		MaxSize:         pgtype.Int4{Int32: b.MaxSize, Valid: true},
+		MaxInterval:     nullInterval(b.MaxInterval),
+		GroupKey:        nullTextPtr(b.GroupKey),
+		GroupMaxRuns:    nullInt4(b.GroupMaxRuns),
+		BroadcastOutput: b.BroadcastOutput,
+	}
+}
+
+// idempotencyColumns are the idempotency_* columns of a root row as the queries take them.
+type idempotencyColumns struct {
+	KeyExpression pgtype.Text
+	KeyTTL        pgtype.Interval
+	Method        sqlcv2.NullV2IdempotencyMethod
+}
+
+func idempotencyOf(i *IdempotencyOpts) idempotencyColumns {
+	if i == nil {
+		return idempotencyColumns{}
+	}
+
+	return idempotencyColumns{
+		KeyExpression: nullText(i.KeyExpression),
+		KeyTTL:        nullInterval(i.KeyTTL),
+		Method:        sqlcv2.NullV2IdempotencyMethod{V2IdempotencyMethod: i.Method, Valid: true},
+	}
+}
+
+// batchResults is what every :batchexec query returns.
+type batchResults interface {
+	Exec(func(int, error))
+	Close() error
+}
+
+// execBatch runs a pipelined batch to the end and returns its first failure.
+func execBatch(br batchResults) error {
+	var err error
+
+	br.Exec(func(_ int, execErr error) {
+		if err == nil {
+			err = execErr
+		}
+	})
+
+	if closeErr := br.Close(); err == nil {
+		err = closeErr
+	}
+
+	return err
+}
+
+func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	return &TaskConfig{
 		ID: row.ID, Name: row.Name, Kind: row.Kind, Version: row.Version, ActionID: row.ActionID.String,
 		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), Revision: row.Revision,
@@ -182,7 +324,7 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 
 	defer tx.Rollback(context.Background()) // nolint: errcheck
 
-	err = r.queries.LockTaskConfigName(ctx, tx, sqlcv2.LockTaskConfigNameParams{TenantID: tenantID.String(), Namespace: namespace, Name: opts.Name})
+	err = r.queries.LockTaskVersionName(ctx, tx, sqlcv2.LockTaskVersionNameParams{TenantID: tenantID.String(), Namespace: namespace, Name: opts.Name})
 
 	if err != nil {
 		return nil, err
@@ -193,7 +335,7 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 		opts.EventTriggers = []string{}
 	}
 
-	latest, err := r.queries.GetLatestTaskConfig(ctx, tx, sqlcv2.GetLatestTaskConfigParams{TenantID: tenantID, Namespace: namespace, Name: opts.Name})
+	latest, err := r.queries.GetLatestTaskVersion(ctx, tx, sqlcv2.GetLatestTaskVersionParams{TenantID: tenantID, Namespace: namespace, Name: opts.Name})
 
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -206,7 +348,7 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 	existing := latest
 
 	if opts.Version != nil {
-		existing, err = r.queries.GetTaskConfigVersion(ctx, tx, sqlcv2.GetTaskConfigVersionParams{TenantID: tenantID, Namespace: namespace, Name: opts.Name, Version: *opts.Version})
+		existing, err = r.queries.GetTaskVersion(ctx, tx, sqlcv2.GetTaskVersionParams{TenantID: tenantID, Namespace: namespace, Name: opts.Name, Version: *opts.Version})
 
 		if err != nil {
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -221,12 +363,23 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 		return fromRow(existing), nil
 	}
 
-	var id uuid.UUID
+	for _, strategy := range opts.SharedStrategies {
+		err = r.queries.UpsertConcurrencyStrategy(ctx, tx, sqlcv2.UpsertConcurrencyStrategyParams{
+			TenantID: tenantID, Namespace: namespace, Name: strategy.Name, Strategy: strategy.Strategy, Expression: strategy.Expression,
+			MaxRuns: strategy.MaxRuns, MaxRunsExpression: nullTextPtr(strategy.MaxRunsExpression),
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("could not write concurrency strategy %s: %w", strategy.Name, err)
+		}
+	}
+
+	id := uuid.New()
 
 	version := defaultVersion
 
 	// paused is the definition's pause state, copied onto the rows this registration creates
-	paused := &sqlcv2.V2TaskConfig{}
+	paused := &sqlcv2.V2TaskVersion{}
 
 	if latest != nil {
 		paused = latest
@@ -234,97 +387,106 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 
 	if existing != nil {
 		id, version, paused = existing.ID, existing.Version, existing
-	} else {
-		if id, err = uuid.NewV7(); err != nil {
-			return nil, err
-		}
-
-		if opts.Version != nil {
-			version = *opts.Version
-		}
+	} else if opts.Version != nil {
+		version = *opts.Version
 	}
 
-	// steps go first: the root row's dag_shape names their ids
-	dagShape, err := r.putSteps(ctx, tx, tenantID, namespace, id, version, paused, opts)
+	// steps go first: the root row's on_failure_task_version_id is a step row's id
+	ids, err := r.putSteps(ctx, tx, tenantID, namespace, id, version, paused, opts)
 
 	if err != nil {
 		return nil, err
 	}
 
-	var row *sqlcv2.V2TaskConfig
+	var onFailureID *uuid.UUID
+
+	if opts.OnFailure != nil {
+		onFailure := ids[opts.OnFailure.ReadableID]
+		onFailureID = &onFailure
+	}
+
+	batch, idempotency := batchOf(opts.Batch), idempotencyOf(opts.Idempotency)
+
+	var row *sqlcv2.V2TaskVersion
 
 	if existing == nil {
-		err = r.queries.ClearTaskConfigLatest(ctx, tx, sqlcv2.ClearTaskConfigLatestParams{TenantID: tenantID, Namespace: namespace, Name: opts.Name})
+		err = r.queries.ClearTaskVersionLatest(ctx, tx, sqlcv2.ClearTaskVersionLatestParams{TenantID: tenantID, Namespace: namespace, Name: opts.Name})
 
 		if err != nil {
 			return nil, err
 		}
 
-		row, err = r.queries.InsertTaskConfig(ctx, tx, sqlcv2.InsertTaskConfigParams{
-			ID:                      id,
-			TenantID:                tenantID,
-			Namespace:               namespace,
-			Name:                    opts.Name,
-			Kind:                    opts.Kind,
-			Version:                 version,
-			Checksum:                opts.Checksum,
-			ActionID:                nullText(opts.ActionID),
-			ScheduleTimeout:         interval(opts.ScheduleTimeout),
-			ExecutionTimeout:        interval(opts.ExecutionTimeout),
-			Retries:                 opts.Retries,
-			RetryBackoffFactor:      nullFloat8(opts.RetryBackoffFactor),
-			RetryMaxBackoff:         nullInterval(opts.RetryMaxBackoff),
-			DefaultPriority:         opts.DefaultPriority,
-			Sticky:                  opts.Sticky,
-			Concurrency:             opts.Concurrency,
-			RateLimits:              opts.RateLimits,
-			DesiredWorkerLabels:     opts.DesiredWorkerLabels,
-			SlotRequests:            opts.SlotRequests,
-			Batch:                   opts.Batch,
-			WaitConditions:          opts.WaitConditions,
-			DagShape:                dagShape,
-			EventTriggers:           opts.EventTriggers,
-			InputSchema:             opts.InputSchema,
-			Idempotency:             opts.Idempotency,
-			PausedAt:                paused.PausedAt,
-			PausedCronBehavior:      paused.PausedCronBehavior,
-			PausedScheduledBehavior: paused.PausedScheduledBehavior,
-			PausedQueueTtl:          paused.PausedQueueTtl,
+		row, err = r.queries.InsertTaskVersion(ctx, tx, sqlcv2.InsertTaskVersionParams{
+			ID:                       id,
+			TenantID:                 tenantID,
+			Namespace:                namespace,
+			Name:                     opts.Name,
+			Kind:                     opts.Kind,
+			Version:                  version,
+			Checksum:                 opts.Checksum,
+			ActionID:                 nullText(opts.ActionID),
+			ScheduleTimeout:          interval(opts.ScheduleTimeout),
+			ExecutionTimeout:         interval(opts.ExecutionTimeout),
+			Retries:                  opts.Retries,
+			RetryBackoffFactor:       nullFloat8(opts.RetryBackoffFactor),
+			RetryMaxBackoff:          nullInterval(opts.RetryMaxBackoff),
+			DefaultPriority:          opts.DefaultPriority,
+			Sticky:                   opts.Sticky,
+			BatchMaxSize:             batch.MaxSize,
+			BatchMaxInterval:         batch.MaxInterval,
+			BatchGroupKey:            batch.GroupKey,
+			BatchGroupMaxRuns:        batch.GroupMaxRuns,
+			BatchBroadcastOutput:     batch.BroadcastOutput,
+			IdempotencyKeyExpression: idempotency.KeyExpression,
+			IdempotencyKeyTtl:        idempotency.KeyTTL,
+			IdempotencyMethod:        idempotency.Method,
+			OnFailureTaskVersionID:   onFailureID,
+			EventTriggers:            opts.EventTriggers,
+			InputSchema:              opts.InputSchema,
+			PausedAt:                 paused.PausedAt,
+			PausedCronBehavior:       paused.PausedCronBehavior,
+			PausedScheduledBehavior:  paused.PausedScheduledBehavior,
+			PausedQueueTtl:           paused.PausedQueueTtl,
 		})
 	} else {
-		row, err = r.queries.UpdateTaskConfig(ctx, tx, sqlcv2.UpdateTaskConfigParams{
-			ID:                  id,
-			Kind:                opts.Kind,
-			Checksum:            opts.Checksum,
-			ActionID:            nullText(opts.ActionID),
-			ScheduleTimeout:     interval(opts.ScheduleTimeout),
-			ExecutionTimeout:    interval(opts.ExecutionTimeout),
-			Retries:             opts.Retries,
-			RetryBackoffFactor:  nullFloat8(opts.RetryBackoffFactor),
-			RetryMaxBackoff:     nullInterval(opts.RetryMaxBackoff),
-			DefaultPriority:     opts.DefaultPriority,
-			Sticky:              opts.Sticky,
-			Concurrency:         opts.Concurrency,
-			RateLimits:          opts.RateLimits,
-			DesiredWorkerLabels: opts.DesiredWorkerLabels,
-			SlotRequests:        opts.SlotRequests,
-			Batch:               opts.Batch,
-			WaitConditions:      opts.WaitConditions,
-			DagShape:            dagShape,
-			EventTriggers:       opts.EventTriggers,
-			InputSchema:         opts.InputSchema,
-			Idempotency:         opts.Idempotency,
+		row, err = r.queries.UpdateTaskVersion(ctx, tx, sqlcv2.UpdateTaskVersionParams{
+			ID:                       id,
+			Kind:                     opts.Kind,
+			Checksum:                 opts.Checksum,
+			ActionID:                 nullText(opts.ActionID),
+			ScheduleTimeout:          interval(opts.ScheduleTimeout),
+			ExecutionTimeout:         interval(opts.ExecutionTimeout),
+			Retries:                  opts.Retries,
+			RetryBackoffFactor:       nullFloat8(opts.RetryBackoffFactor),
+			RetryMaxBackoff:          nullInterval(opts.RetryMaxBackoff),
+			DefaultPriority:          opts.DefaultPriority,
+			Sticky:                   opts.Sticky,
+			BatchMaxSize:             batch.MaxSize,
+			BatchMaxInterval:         batch.MaxInterval,
+			BatchGroupKey:            batch.GroupKey,
+			BatchGroupMaxRuns:        batch.GroupMaxRuns,
+			BatchBroadcastOutput:     batch.BroadcastOutput,
+			IdempotencyKeyExpression: idempotency.KeyExpression,
+			IdempotencyKeyTtl:        idempotency.KeyTTL,
+			IdempotencyMethod:        idempotency.Method,
+			OnFailureTaskVersionID:   onFailureID,
+			EventTriggers:            opts.EventTriggers,
+			InputSchema:              opts.InputSchema,
 		})
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("could not write task config %s: %w", opts.Name, err)
+		return nil, fmt.Errorf("could not write task version %s: %w", opts.Name, err)
+	}
+
+	if err := r.putPolicies(ctx, tx, row.ID, opts.TaskConfigOpts); err != nil {
+		return nil, fmt.Errorf("could not write the policies of task version %s: %w", opts.Name, err)
 	}
 
 	// event triggers follow the latest version
 	if row.IsLatest {
 		err = r.queries.ReplaceEventTriggers(ctx, tx, sqlcv2.ReplaceEventTriggersParams{
-			TenantID: tenantID, Namespace: namespace, Name: opts.Name, ConfigID: row.ID, EventKeys: opts.EventTriggers,
+			TenantID: tenantID, Namespace: namespace, Name: opts.Name, TaskVersionID: row.ID, EventKeys: opts.EventTriggers,
 		})
 
 		if err != nil {
@@ -339,9 +501,10 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 	return fromRow(row), nil
 }
 
-// putSteps upserts the version row's step rows by readable id, tombstones the ones no longer in the
-// DAG and returns the dag_shape column, nil for a single task.
-func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, rootID uuid.UUID, version string, paused *sqlcv2.V2TaskConfig, opts PutTaskConfigOpts) ([]byte, error) {
+// putSteps upserts the version row's step rows by readable id with their policies, tombstones the
+// ones no longer in the DAG, replaces the DAG's step-parent rows and returns the step ids by readable
+// id.
+func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, rootID uuid.UUID, version string, paused *sqlcv2.V2TaskVersion, opts PutTaskConfigOpts) (map[string]uuid.UUID, error) {
 	steps := opts.Steps
 
 	if opts.OnFailure != nil {
@@ -352,19 +515,15 @@ func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uui
 	readableIDs := make([]string, 0, len(steps))
 
 	for _, step := range steps {
-		id, err := uuid.NewV7()
+		batch := batchOf(step.Batch)
 
-		if err != nil {
-			return nil, err
-		}
-
-		row, err := r.queries.UpsertStepConfig(ctx, tx, sqlcv2.UpsertStepConfigParams{
-			ID:                      id,
+		row, err := r.queries.UpsertStepVersion(ctx, tx, sqlcv2.UpsertStepVersionParams{
+			ID:                      uuid.New(),
 			TenantID:                tenantID,
 			Namespace:               namespace,
 			Name:                    opts.Name + "/" + step.ReadableID,
 			Kind:                    step.Kind,
-			ParentConfigID:          rootID,
+			ParentTaskVersionID:     rootID,
 			StepReadableID:          step.ReadableID,
 			Version:                 version,
 			Checksum:                opts.Checksum,
@@ -376,12 +535,11 @@ func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uui
 			RetryMaxBackoff:         nullInterval(step.RetryMaxBackoff),
 			DefaultPriority:         opts.DefaultPriority,
 			Sticky:                  opts.Sticky,
-			Concurrency:             step.Concurrency,
-			RateLimits:              step.RateLimits,
-			DesiredWorkerLabels:     step.DesiredWorkerLabels,
-			SlotRequests:            step.SlotRequests,
-			Batch:                   step.Batch,
-			WaitConditions:          step.WaitConditions,
+			BatchMaxSize:            batch.MaxSize,
+			BatchMaxInterval:        batch.MaxInterval,
+			BatchGroupKey:           batch.GroupKey,
+			BatchGroupMaxRuns:       batch.GroupMaxRuns,
+			BatchBroadcastOutput:    batch.BroadcastOutput,
 			PausedAt:                paused.PausedAt,
 			PausedCronBehavior:      paused.PausedCronBehavior,
 			PausedScheduledBehavior: paused.PausedScheduledBehavior,
@@ -389,51 +547,160 @@ func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uui
 		})
 
 		if err != nil {
-			return nil, fmt.Errorf("could not write step config %s: %w", step.ReadableID, err)
+			return nil, fmt.Errorf("could not write step version %s: %w", step.ReadableID, err)
+		}
+
+		if err := r.putPolicies(ctx, tx, row, step.TaskConfigOpts); err != nil {
+			return nil, fmt.Errorf("could not write the policies of step version %s: %w", step.ReadableID, err)
 		}
 
 		ids[step.ReadableID] = row
 		readableIDs = append(readableIDs, step.ReadableID)
 	}
 
-	err := r.queries.TombstoneMissingSteps(ctx, tx, sqlcv2.TombstoneMissingStepsParams{ParentConfigID: rootID, StepReadableIds: readableIDs})
+	err := r.queries.TombstoneMissingSteps(ctx, tx, sqlcv2.TombstoneMissingStepsParams{ParentTaskVersionID: rootID, StepReadableIds: readableIDs})
 
 	if err != nil {
 		return nil, err
 	}
 
-	if opts.Kind != sqlcv2.V2TaskConfigKindDAG {
-		return nil, nil
+	if opts.Kind != sqlcv2.V2TaskVersionKindDAG {
+		return ids, nil
 	}
 
-	shape := DAGShape{Steps: make([]DAGStep, len(opts.Steps))}
+	if err := r.queries.DeleteTaskVersionStepParents(ctx, tx, rootID); err != nil {
+		return nil, err
+	}
 
-	for i, step := range opts.Steps {
-		parents := make([]uuid.UUID, len(step.Parents))
+	parents := make([]sqlcv2.InsertTaskVersionStepParentParams, 0, len(opts.Steps))
 
-		for j, parent := range step.Parents {
+	for _, step := range opts.Steps {
+		for _, parent := range step.Parents {
 			parentID, ok := ids[parent]
 
 			if !ok {
 				return nil, fmt.Errorf("step %s has unknown parent %s", step.ReadableID, parent)
 			}
 
-			parents[j] = parentID
+			parents = append(parents, sqlcv2.InsertTaskVersionStepParentParams{TaskVersionID: rootID, StepTaskVersionID: ids[step.ReadableID], ParentStepTaskVersionID: parentID})
+		}
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionStepParent(ctx, tx, parents)); err != nil {
+		return nil, fmt.Errorf("could not write the step parents of %s: %w", opts.Name, err)
+	}
+
+	return ids, nil
+}
+
+// putPolicies replaces the policy rows of one version row (concurrency, rate limits, desired worker
+// labels, slot requests, wait conditions) with the ones in opts: delete, then insert.
+func (r *configRepository) putPolicies(ctx context.Context, tx pgx.Tx, id uuid.UUID, opts TaskConfigOpts) error {
+	deletes := []func(context.Context, sqlcv2.DBTX, uuid.UUID) error{
+		r.queries.DeleteTaskVersionConcurrency,
+		r.queries.DeleteTaskVersionRateLimits,
+		r.queries.DeleteTaskVersionDesiredWorkerLabels,
+		r.queries.DeleteTaskVersionSlotRequests,
+		r.queries.DeleteTaskVersionWaitConditions,
+	}
+
+	for _, del := range deletes {
+		if err := del(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+
+	concurrency := make([]sqlcv2.InsertTaskVersionConcurrencyParams, len(opts.Concurrency))
+
+	for i, c := range opts.Concurrency {
+		concurrency[i] = sqlcv2.InsertTaskVersionConcurrencyParams{
+			TaskVersionID:      id,
+			Position:           int16(i), // nolint: gosec
+			Expression:         nullText(c.Expression),
+			MaxRuns:            nullInt4(c.MaxRuns),
+			MaxRunsExpression:  nullTextPtr(c.MaxRunsExpression),
+			SharedStrategyName: nullTextPtr(c.SharedStrategyName),
 		}
 
-		shape.Steps[i] = DAGStep{ConfigID: ids[step.ReadableID], ReadableID: step.ReadableID, Parents: parents}
+		if c.Strategy != nil {
+			concurrency[i].Strategy = sqlcv2.NullV2ConcurrencyLimitStrategy{V2ConcurrencyLimitStrategy: *c.Strategy, Valid: true}
+		}
 	}
 
-	if opts.OnFailure != nil {
-		onFailureID := ids[opts.OnFailure.ReadableID]
-		shape.OnFailureConfigID = &onFailureID
+	if err := execBatch(r.queries.InsertTaskVersionConcurrency(ctx, tx, concurrency)); err != nil {
+		return err
 	}
 
-	return json.Marshal(shape)
+	rateLimits := make([]sqlcv2.InsertTaskVersionRateLimitParams, len(opts.RateLimits))
+
+	for i, l := range opts.RateLimits {
+		rateLimits[i] = sqlcv2.InsertTaskVersionRateLimitParams{
+			TaskVersionID:      id,
+			Key:                l.Key,
+			KeyExpression:      nullTextPtr(l.KeyExpression),
+			Units:              l.Units,
+			UnitsExpression:    nullTextPtr(l.UnitsExpression),
+			LimitValue:         nullInt4(l.LimitValue),
+			LimitExpression:    nullTextPtr(l.LimitExpression),
+			Duration:           nullTextPtr(l.Duration),
+			DurationExpression: nullTextPtr(l.DurationExpression),
+		}
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionRateLimit(ctx, tx, rateLimits)); err != nil {
+		return err
+	}
+
+	labels := make([]sqlcv2.InsertTaskVersionDesiredWorkerLabelParams, len(opts.DesiredWorkerLabels))
+
+	for i, l := range opts.DesiredWorkerLabels {
+		labels[i] = sqlcv2.InsertTaskVersionDesiredWorkerLabelParams{
+			TaskVersionID: id,
+			Key:           l.Key,
+			StrValue:      nullTextPtr(l.StrValue),
+			IntValue:      nullInt4(l.IntValue),
+			Required:      l.Required,
+			Comparator:    l.Comparator,
+			Weight:        l.Weight,
+		}
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionDesiredWorkerLabel(ctx, tx, labels)); err != nil {
+		return err
+	}
+
+	slots := make([]sqlcv2.InsertTaskVersionSlotRequestParams, 0, len(opts.SlotRequests))
+
+	for slotType, units := range opts.SlotRequests {
+		slots = append(slots, sqlcv2.InsertTaskVersionSlotRequestParams{TaskVersionID: id, SlotType: slotType, Units: units})
+	}
+
+	if err := execBatch(r.queries.InsertTaskVersionSlotRequest(ctx, tx, slots)); err != nil {
+		return err
+	}
+
+	conditions := make([]sqlcv2.InsertTaskVersionWaitConditionParams, len(opts.WaitConditions))
+
+	for i, c := range opts.WaitConditions {
+		conditions[i] = sqlcv2.InsertTaskVersionWaitConditionParams{
+			TaskVersionID:    id,
+			Position:         int16(i), // nolint: gosec
+			Kind:             c.Kind,
+			ReadableDataKey:  c.ReadableDataKey,
+			Action:           c.Action,
+			OrGroupID:        c.OrGroupID,
+			Expression:       nullTextPtr(c.Expression),
+			SleepDuration:    nullInterval(c.SleepDuration),
+			EventKey:         nullTextPtr(c.EventKey),
+			ParentReadableID: nullTextPtr(c.ParentReadableID),
+		}
+	}
+
+	return execBatch(r.queries.InsertTaskVersionWaitCondition(ctx, tx, conditions))
 }
 
 func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error) {
-	row, err := r.queries.GetLatestTaskConfig(ctx, r.pool, sqlcv2.GetLatestTaskConfigParams{TenantID: tenantID, Namespace: namespace, Name: name})
+	row, err := r.queries.GetLatestTaskVersion(ctx, r.pool, sqlcv2.GetLatestTaskVersionParams{TenantID: tenantID, Namespace: namespace, Name: name})
 
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -447,7 +714,7 @@ func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, na
 }
 
 func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error) {
-	row, err := r.queries.GetTaskConfig(ctx, r.pool, id)
+	row, err := r.queries.GetTaskVersionByID(ctx, r.pool, id)
 
 	if err != nil {
 		return nil, err
@@ -457,7 +724,7 @@ func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, 
 }
 
 func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error) {
-	rows, err := r.queries.ListTaskConfigsForEventKey(ctx, r.pool, sqlcv2.ListTaskConfigsForEventKeyParams{TenantID: tenantID, Namespace: namespace, EventKey: eventKey})
+	rows, err := r.queries.ListTaskVersionsForEventKey(ctx, r.pool, sqlcv2.ListTaskVersionsForEventKeyParams{TenantID: tenantID, Namespace: namespace, EventKey: eventKey})
 
 	if err != nil {
 		return nil, err

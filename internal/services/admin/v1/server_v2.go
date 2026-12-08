@@ -2,14 +2,13 @@ package v1
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 	"github.com/opencontainers/go-digest"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
@@ -46,7 +45,7 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 }
 
 // putWorkflowV2 registers a definition for a tenant on the v2 engine: a single task is one
-// v2_task_config row, a DAG is a root row with one child row per step. The row written is the one
+// v2_task_version row, a DAG is a root row with one child row per step. The row written is the one
 // of req.Version, or the latest when the request names none.
 func (a *AdminServiceImpl) putWorkflowV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
 	opts, err := putTaskConfigOpts(req)
@@ -81,7 +80,7 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 
 	opts := &repov2.PutTaskConfigOpts{
 		Name:            req.Name,
-		Kind:            sqlcv2.V2TaskConfigKindDAG,
+		Kind:            sqlcv2.V2TaskVersionKindDAG,
 		Checksum:        digest.SHA512.FromBytes(requestBytes).String(),
 		DefaultPriority: 1,
 		Sticky:          sqlcv2.V2StickyStrategyNONE,
@@ -108,6 +107,13 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 		opts.Sticky = sqlcv2.V2StickyStrategy(req.Sticky.String())
 	}
 
+	if req.Idempotency != nil {
+		if opts.Idempotency, err = idempotencyOpts(req.Idempotency); err != nil {
+			return nil, err
+		}
+	}
+
+	// the workflow's strategies come first, in position order
 	concurrency := req.ConcurrencyArr
 
 	if req.Concurrency != nil {
@@ -120,32 +126,31 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 		return nil, err
 	}
 
-	var errs []error
-
-	jsonb := func(b []byte, err error) []byte {
-		errs = append(errs, err)
-		return b
-	}
-
-	opts.Idempotency = jsonb(messageJSON(req.Idempotency))
-
 	// a single task is its own root row; anything else is a DAG with step rows
 	if len(req.Tasks) == 1 && req.OnFailureTask == nil {
 		task := req.Tasks[0]
 
 		opts.Kind = taskKind(task)
-		opts.TaskConfigOpts = taskConfigOpts(task, &errs)
-		opts.Concurrency = jsonb(messageListJSON(append(concurrency, task.Concurrency...)))
 
-		return opts, errors.Join(errs...)
+		if opts.TaskConfigOpts, err = taskConfigOpts(task, append(concurrency, task.Concurrency...), opts); err != nil {
+			return nil, err
+		}
+
+		return opts, nil
 	}
 
-	opts.Concurrency = jsonb(messageListJSON(concurrency))
+	if opts.Concurrency, err = concurrencyOpts(concurrency, opts); err != nil {
+		return nil, err
+	}
 
 	for _, task := range req.Tasks {
-		opts.Steps = append(opts.Steps, repov2.StepOpts{
-			ReadableID: task.ReadableId, Kind: taskKind(task), Parents: task.Parents, TaskConfigOpts: taskConfigOpts(task, &errs),
-		})
+		taskOpts, err := taskConfigOpts(task, task.Concurrency, opts)
+
+		if err != nil {
+			return nil, err
+		}
+
+		opts.Steps = append(opts.Steps, repov2.StepOpts{ReadableID: task.ReadableId, Kind: taskKind(task), Parents: task.Parents, TaskConfigOpts: taskOpts})
 	}
 
 	if req.OnFailureTask != nil {
@@ -153,12 +158,16 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 			return nil, errors.New("the on-failure task needs a readable id of its own")
 		}
 
-		opts.OnFailure = &repov2.StepOpts{
-			ReadableID: req.OnFailureTask.ReadableId, Kind: taskKind(req.OnFailureTask), TaskConfigOpts: taskConfigOpts(req.OnFailureTask, &errs),
+		taskOpts, err := taskConfigOpts(req.OnFailureTask, req.OnFailureTask.Concurrency, opts)
+
+		if err != nil {
+			return nil, err
 		}
+
+		opts.OnFailure = &repov2.StepOpts{ReadableID: req.OnFailureTask.ReadableId, Kind: taskKind(req.OnFailureTask), TaskConfigOpts: taskOpts}
 	}
 
-	return opts, errors.Join(errs...)
+	return opts, nil
 }
 
 // validateTasks checks that every task has its own readable id, that parents name tasks of the
@@ -218,47 +227,37 @@ func validateTasks(tasks []*contracts.CreateTaskOpts) (map[string]bool, error) {
 	return readableIDs, nil
 }
 
-func taskKind(task *contracts.CreateTaskOpts) sqlcv2.V2TaskConfigKind {
+func taskKind(task *contracts.CreateTaskOpts) sqlcv2.V2TaskVersionKind {
 	if task.IsDurable {
-		return sqlcv2.V2TaskConfigKindDURABLETASK
+		return sqlcv2.V2TaskVersionKindDURABLETASK
 	}
 
-	return sqlcv2.V2TaskConfigKindTASK
+	return sqlcv2.V2TaskVersionKindTASK
 }
 
-// taskConfigOpts maps one task of the request to its row's execution columns, appending any
-// malformed-field error to errs.
-func taskConfigOpts(task *contracts.CreateTaskOpts, errs *[]error) repov2.TaskConfigOpts {
+// taskConfigOpts maps one task of the request to its row's execution columns and policy rows;
+// concurrency is the task's strategies in position order.
+func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Concurrency, put *repov2.PutTaskConfigOpts) (repov2.TaskConfigOpts, error) {
 	opts := repov2.TaskConfigOpts{
 		ActionID:         task.Action,
 		ScheduleTimeout:  5 * time.Minute,
 		ExecutionTimeout: 60 * time.Second,
 		Retries:          task.Retries,
+		SlotRequests:     task.SlotRequests,
 	}
 
-	jsonb := func(b []byte, err error) []byte {
-		*errs = append(*errs, err)
-		return b
-	}
+	var err error
 
 	if task.Timeout != "" {
-		d, err := time.ParseDuration(task.Timeout)
-
-		if err != nil {
-			*errs = append(*errs, fmt.Errorf("invalid timeout %q: %w", task.Timeout, err))
+		if opts.ExecutionTimeout, err = time.ParseDuration(task.Timeout); err != nil {
+			return opts, fmt.Errorf("invalid timeout %q: %w", task.Timeout, err)
 		}
-
-		opts.ExecutionTimeout = d
 	}
 
 	if task.ScheduleTimeout != nil && *task.ScheduleTimeout != "" {
-		d, err := time.ParseDuration(*task.ScheduleTimeout)
-
-		if err != nil {
-			*errs = append(*errs, fmt.Errorf("invalid schedule timeout %q: %w", *task.ScheduleTimeout, err))
+		if opts.ScheduleTimeout, err = time.ParseDuration(*task.ScheduleTimeout); err != nil {
+			return opts, fmt.Errorf("invalid schedule timeout %q: %w", *task.ScheduleTimeout, err)
 		}
-
-		opts.ScheduleTimeout = d
 	}
 
 	if task.BackoffFactor != nil {
@@ -271,65 +270,221 @@ func taskConfigOpts(task *contracts.CreateTaskOpts, errs *[]error) repov2.TaskCo
 		opts.RetryMaxBackoff = &maxBackoff
 	}
 
-	opts.Concurrency = jsonb(messageListJSON(task.Concurrency))
-	opts.RateLimits = jsonb(messageListJSON(task.RateLimits))
-	opts.DesiredWorkerLabels = jsonb(messageMapJSON(task.WorkerLabels))
-	opts.Batch = jsonb(messageJSON(task.Batch))
-	opts.WaitConditions = jsonb(messageJSON(task.Conditions))
+	if task.Batch != nil {
+		opts.Batch = &repov2.BatchOpts{MaxSize: task.Batch.BatchMaxSize, GroupKey: task.Batch.BatchGroupKey, GroupMaxRuns: task.Batch.BatchGroupMaxRuns}
 
-	if len(task.SlotRequests) > 0 {
-		opts.SlotRequests = jsonb(json.Marshal(task.SlotRequests))
+		if task.Batch.BatchMaxIntervalMs != nil {
+			maxInterval := time.Duration(*task.Batch.BatchMaxIntervalMs) * time.Millisecond
+			opts.Batch.MaxInterval = &maxInterval
+		}
+
+		if task.Batch.BroadcastOutput != nil {
+			opts.Batch.BroadcastOutput = *task.Batch.BroadcastOutput
+		}
 	}
 
-	return opts
+	if opts.Concurrency, err = concurrencyOpts(concurrency, put); err != nil {
+		return opts, err
+	}
+
+	for _, limit := range task.RateLimits {
+		if limit.Key == "" {
+			return opts, fmt.Errorf("a rate limit of task %q has no key", task.ReadableId)
+		}
+
+		rateLimit := repov2.RateLimitOpts{Key: limit.Key, KeyExpression: limit.KeyExpr, Units: 1, UnitsExpression: limit.UnitsExpr, LimitExpression: limit.LimitValuesExpr}
+
+		if limit.Units != nil {
+			rateLimit.Units = *limit.Units
+		}
+
+		if limit.Duration != nil {
+			duration := limit.Duration.String()
+			rateLimit.Duration = &duration
+		}
+
+		opts.RateLimits = append(opts.RateLimits, rateLimit)
+	}
+
+	for key, label := range task.WorkerLabels {
+		if label == nil || (label.StrValue == nil) == (label.IntValue == nil) {
+			return opts, fmt.Errorf("worker label %q of task %q needs exactly one of a string and an integer value", key, task.ReadableId)
+		}
+
+		desired := repov2.DesiredWorkerLabelOpts{Key: key, StrValue: label.StrValue, IntValue: label.IntValue, Comparator: sqlcv2.V2WorkerLabelComparatorEQUAL, Weight: 100}
+
+		if label.Required != nil {
+			desired.Required = *label.Required
+		}
+
+		if label.Weight != nil {
+			desired.Weight = *label.Weight
+		}
+
+		if label.Comparator != nil {
+			desired.Comparator = sqlcv2.V2WorkerLabelComparator(label.Comparator.String())
+
+			if !desired.Comparator.Valid() {
+				return opts, fmt.Errorf("worker label %q of task %q has an unknown comparator %s", key, task.ReadableId, label.Comparator)
+			}
+		}
+
+		opts.DesiredWorkerLabels = append(opts.DesiredWorkerLabels, desired)
+	}
+
+	if opts.WaitConditions, err = waitConditionOpts(task); err != nil {
+		return opts, err
+	}
+
+	return opts, nil
 }
 
-// messageJSON, messageListJSON and messageMapJSON render request messages for the jsonb policy
-// columns, nil when there is nothing to store.
-func messageJSON(m proto.Message) ([]byte, error) {
-	if m == nil || !m.ProtoReflect().IsValid() {
+// concurrencyOpts maps strategies, in position order, to concurrency rows; a tenant-scoped strategy
+// is written to put.SharedStrategies and referenced by name.
+func concurrencyOpts(concurrency []*contracts.Concurrency, put *repov2.PutTaskConfigOpts) ([]repov2.ConcurrencyOpts, error) {
+	opts := make([]repov2.ConcurrencyOpts, 0, len(concurrency))
+
+	for _, c := range concurrency {
+		if c.Expression == "" {
+			return nil, errors.New("CEL expression is required for concurrency")
+		}
+
+		strategy := sqlcv2.V2ConcurrencyLimitStrategyCANCELINPROGRESS
+
+		if c.LimitStrategy != nil {
+			strategy = sqlcv2.V2ConcurrencyLimitStrategy(c.LimitStrategy.String())
+
+			if !strategy.Valid() {
+				return nil, fmt.Errorf("concurrency limit strategy %s is not supported", c.LimitStrategy)
+			}
+		}
+
+		// the limit defaults to 1 unless an expression computes it per group
+		maxRuns := c.MaxRuns
+
+		if maxRuns == nil && c.MaxRunsExpression == nil {
+			maxRuns = proto.Int32(1)
+		}
+
+		if c.IsTenantScoped != nil && *c.IsTenantScoped {
+			if c.Name == nil || *c.Name == "" {
+				return nil, errors.New("a name is required for tenant-scoped concurrency")
+			}
+
+			shared := repov2.SharedConcurrencyStrategyOpts{Name: *c.Name, Strategy: strategy, Expression: c.Expression, MaxRuns: 1, MaxRunsExpression: c.MaxRunsExpression}
+
+			if maxRuns != nil {
+				shared.MaxRuns = *maxRuns
+			}
+
+			put.SharedStrategies = append(put.SharedStrategies, shared)
+			opts = append(opts, repov2.ConcurrencyOpts{SharedStrategyName: c.Name})
+
+			continue
+		}
+
+		opts = append(opts, repov2.ConcurrencyOpts{Strategy: &strategy, Expression: c.Expression, MaxRuns: maxRuns, MaxRunsExpression: c.MaxRunsExpression})
+	}
+
+	return opts, nil
+}
+
+// waitConditionOpts maps the task's conditions to wait condition rows: user events, then sleeps,
+// then parent overrides, as the v1 handler orders them.
+func waitConditionOpts(task *contracts.CreateTaskOpts) ([]repov2.WaitConditionOpts, error) {
+	if task.Conditions == nil {
 		return nil, nil
 	}
 
-	return protojson.Marshal(m)
-}
+	var opts []repov2.WaitConditionOpts
 
-func messageListJSON[M proto.Message](msgs []M) ([]byte, error) {
-	if len(msgs) == 0 {
-		return nil, nil
+	base := func(kind sqlcv2.V2TaskVersionWaitKind, b *contracts.BaseMatchCondition) (repov2.WaitConditionOpts, error) {
+		if b == nil {
+			return repov2.WaitConditionOpts{}, fmt.Errorf("a %s condition of task %q has no base", kind, task.ReadableId)
+		}
+
+		cond := repov2.WaitConditionOpts{Kind: kind, ReadableDataKey: b.ReadableDataKey, Action: sqlcv2.V2WaitAction(b.Action.String()), OrGroupID: uuid.New()}
+
+		if !cond.Action.Valid() {
+			return cond, fmt.Errorf("a %s condition of task %q has an unknown action %s", kind, task.ReadableId, b.Action)
+		}
+
+		if b.OrGroupId != "" && b.OrGroupId != uuid.Nil.String() {
+			var err error
+
+			if cond.OrGroupID, err = uuid.Parse(b.OrGroupId); err != nil {
+				return cond, fmt.Errorf("a %s condition of task %q has an invalid or group id: %w", kind, task.ReadableId, err)
+			}
+		}
+
+		if b.Expression != "" {
+			cond.Expression = &b.Expression
+		}
+
+		return cond, nil
 	}
 
-	items := make([]json.RawMessage, len(msgs))
-
-	for i, m := range msgs {
-		b, err := protojson.Marshal(m)
+	for _, c := range task.Conditions.UserEventConditions {
+		cond, err := base(sqlcv2.V2TaskVersionWaitKindUSEREVENT, c.Base)
 
 		if err != nil {
 			return nil, err
 		}
 
-		items[i] = b
+		cond.EventKey = &c.UserEventKey
+		opts = append(opts, cond)
 	}
 
-	return json.Marshal(items)
-}
-
-func messageMapJSON[M proto.Message](msgs map[string]M) ([]byte, error) {
-	if len(msgs) == 0 {
-		return nil, nil
-	}
-
-	items := make(map[string]json.RawMessage, len(msgs))
-
-	for key, m := range msgs {
-		b, err := protojson.Marshal(m)
+	for _, c := range task.Conditions.SleepConditions {
+		cond, err := base(sqlcv2.V2TaskVersionWaitKindSLEEP, c.Base)
 
 		if err != nil {
 			return nil, err
 		}
 
-		items[key] = b
+		sleepFor, err := time.ParseDuration(c.SleepFor)
+
+		if err != nil {
+			return nil, fmt.Errorf("a sleep condition of task %q has an invalid duration %q: %w", task.ReadableId, c.SleepFor, err)
+		}
+
+		cond.SleepDuration, cond.Expression = &sleepFor, nil
+		opts = append(opts, cond)
 	}
 
-	return json.Marshal(items)
+	for _, c := range task.Conditions.ParentOverrideConditions {
+		cond, err := base(sqlcv2.V2TaskVersionWaitKindPARENTOVERRIDE, c.Base)
+
+		if err != nil {
+			return nil, err
+		}
+
+		cond.ReadableDataKey, cond.ParentReadableID = c.ParentReadableId, &c.ParentReadableId
+		opts = append(opts, cond)
+	}
+
+	return opts, nil
+}
+
+func idempotencyOpts(i *contracts.IdempotencyConfig) (*repov2.IdempotencyOpts, error) {
+	if i.Expression == "" {
+		return nil, errors.New("a CEL expression is required for idempotency")
+	}
+
+	opts := &repov2.IdempotencyOpts{KeyExpression: i.Expression, Method: sqlcv2.V2IdempotencyMethodTTL}
+
+	if i.TtlMs > 0 {
+		ttl := time.Duration(i.TtlMs) * time.Millisecond
+		opts.KeyTTL = &ttl
+	}
+
+	if i.Method != nil {
+		opts.Method = sqlcv2.V2IdempotencyMethod(i.Method.String())
+
+		if !opts.Method.Valid() {
+			return nil, fmt.Errorf("idempotency method %s is not supported", i.Method)
+		}
+	}
+
+	return opts, nil
 }
