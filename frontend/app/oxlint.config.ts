@@ -32,6 +32,7 @@ export default defineConfig({
   jsPlugins: [
     { name: 'import-js', specifier: 'eslint-plugin-import' },
     'eslint-plugin-storybook',
+    '@tanstack/eslint-plugin-router',
   ],
   rules: {
     // Apostrophes and quotes render fine in JSX text, and tsc already rejects
@@ -63,6 +64,9 @@ export default defineConfig({
     // https://github.com/oxc-project/tsgolint/issues/1212,
     // https://github.com/oxc-project/tsgolint/issues/1361
     'typescript/no-unnecessary-type-assertion': 'off',
+    '@tanstack/router/create-route-property-order': 'error',
+    '@tanstack/router/route-param-names': 'error',
+    '@tanstack/router/no-unselected-router-state': 'error',
     'import-js/no-extraneous-dependencies': [
       'error',
       {
