@@ -5,7 +5,6 @@ import { defineConfig } from 'oxlint';
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
   'quality/no-known-value-widening': 'off',
-  'quality/no-unsafe-dictionary-type': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',
   'typescript/no-misused-promises': 'off',
@@ -52,6 +51,9 @@ export default defineConfig({
     // Narrowing `Response`, `URLSearchParams`, WebAuthn responses and our own
     // error classes has no better check.
     '@nkzw/no-instanceof': 'off',
+    // Log metadata, analytics properties and JSON schemas hold arbitrary JSON,
+    // so `Record<string, unknown>` is already their honest type.
+    'quality/no-unsafe-dictionary-type': 'off',
     // A filter then a map reads better than the single pass it asks for.
     'quality/no-array-filter-map': 'off',
     // Both only report code React Compiler would skip, and the app doesn't use
