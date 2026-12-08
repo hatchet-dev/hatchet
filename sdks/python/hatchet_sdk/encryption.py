@@ -56,13 +56,37 @@ class KeyProvider(ABC):
     """
     Wraps and unwraps data keys with a key the customer controls (e.g. a KMS key).
     Implementations must be picklable, because the client config is copied into the worker's action listener process.
+
+    Rotating the wrapping key: every encrypted payload stores the `key_id` of the wrapping key its data key was wrapped with,
+    and Hatchet never re-encrypts a stored payload. To rotate, return the new wrapping key's id from `generate_data_key`
+    and keep unwrapping with whichever key `unwrap_data_key` is asked for.
+
+    - Deploy the ability to unwrap with the new key to every process that reads payloads (workers and clients that
+      fetch runs or results) before any process starts wrapping with it.
+    - Keep an old wrapping key usable for as long as Hatchet retains payloads encrypted under it.
+      A payload whose wrapping key is deleted can never be decrypted.
+    - A process keeps the data keys it has already unwrapped in memory, so disabling a wrapping key
+      only stops a running process from decrypting data keys it has not seen yet.
     """
 
     @abstractmethod
-    def generate_data_key(self) -> DataKey: ...
+    def generate_data_key(self) -> DataKey:
+        """
+        Generate a new data key and wrap it with the current wrapping key.
+
+        :return: The data key, with the id of the wrapping key as its `key_id`.
+        """
 
     @abstractmethod
-    def unwrap_data_key(self, key_id: str, wrapped: bytes) -> bytes: ...
+    def unwrap_data_key(self, key_id: str, wrapped: bytes) -> bytes:
+        """
+        Unwrap a data key with the wrapping key it was wrapped with, which is not necessarily the current one.
+
+        :param key_id: The `key_id` that `generate_data_key` returned when this data key was generated.
+        :param wrapped: The wrapped data key.
+
+        :return: The plaintext data key.
+        """
 
 
 class PayloadEncryptor:

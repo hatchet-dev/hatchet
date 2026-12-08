@@ -7,11 +7,21 @@ from pydantic import BaseModel
 from hatchet_sdk import ClientConfig, Context, Hatchet
 from hatchet_sdk.encryption import DataKey, KeyProvider, PayloadEncryptor
 
-## Hard-coded for the example only. In production, keep this key in a KMS
+## Hard-coded for the example only. In production, keep these keys in a KMS
 ## and call it from `generate_data_key` and `unwrap_data_key`.
-HARD_CODED_KEY_ENCRYPTION_KEY = bytes.fromhex(
-    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-)
+##
+## To rotate, add a key here and deploy that everywhere payloads are read, then
+## change `CURRENT_KEY_ENCRYPTION_KEY_ID`. The old key stays in the mapping,
+## because payloads encrypted before the rotation still need it.
+HARD_CODED_KEY_ENCRYPTION_KEYS_BY_ID = {
+    "2026-06": bytes.fromhex(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    ),
+    "2026-12": bytes.fromhex(
+        "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+    ),
+}
+CURRENT_KEY_ENCRYPTION_KEY_ID = "2026-12"
 NONCE_LENGTH_BYTES = 12
 
 
@@ -19,11 +29,14 @@ class HardCodedKeyProvider(KeyProvider):
     def generate_data_key(self) -> DataKey:
         plaintext = AESGCM.generate_key(bit_length=256)
         nonce = os.urandom(NONCE_LENGTH_BYTES)
-        wrapped = nonce + AESGCM(HARD_CODED_KEY_ENCRYPTION_KEY).encrypt(
-            nonce, plaintext, None
-        )
+        key_encryption_key = HARD_CODED_KEY_ENCRYPTION_KEYS_BY_ID[
+            CURRENT_KEY_ENCRYPTION_KEY_ID
+        ]
+        wrapped = nonce + AESGCM(key_encryption_key).encrypt(nonce, plaintext, None)
 
-        return DataKey(key_id="hard-coded", plaintext=plaintext, wrapped=wrapped)
+        return DataKey(
+            key_id=CURRENT_KEY_ENCRYPTION_KEY_ID, plaintext=plaintext, wrapped=wrapped
+        )
 
     def unwrap_data_key(self, key_id: str, wrapped: bytes) -> bytes:
         nonce, ciphertext = (
@@ -31,7 +44,9 @@ class HardCodedKeyProvider(KeyProvider):
             wrapped[NONCE_LENGTH_BYTES:],
         )
 
-        return AESGCM(HARD_CODED_KEY_ENCRYPTION_KEY).decrypt(nonce, ciphertext, None)
+        return AESGCM(HARD_CODED_KEY_ENCRYPTION_KEYS_BY_ID[key_id]).decrypt(
+            nonce, ciphertext, None
+        )
 
 
 # !!
