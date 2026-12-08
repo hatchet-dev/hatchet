@@ -83,7 +83,7 @@ export default defineConfig({
   },
   overrides: [
     {
-      // TanStack Router's `redirect()` and `notFound()` are meant to be thrown.
+      // https://tanstack.com/router/latest/docs/eslint/eslint-plugin-router
       // The preset sets this rule in its own TypeScript override, which would
       // drop options given in the top-level rules.
       files: ['**/*.{ts,tsx}'],
