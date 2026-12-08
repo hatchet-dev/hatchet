@@ -65,6 +65,10 @@ func New(fs ...SchedulerOpt) (*Scheduler, error) {
 		return nil, fmt.Errorf("repository is required. use WithRepository")
 	}
 
+	if opts.pool.OwnershipInterval <= 0 || opts.pool.RollInterval <= 0 {
+		return nil, fmt.Errorf("v2 ownership and roll intervals must be positive")
+	}
+
 	return &Scheduler{
 		pool: schedulingv2.NewSchedulingPool(opts.repo, opts.l, opts.pool),
 		l:    opts.l,

@@ -32,11 +32,13 @@ type repositoryImpl struct {
 func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
 
+	tenants := newTenantRepository(shared)
+
 	return &repositoryImpl{
-		tenants:    newTenantRepository(shared),
+		tenants:    tenants,
 		configs:    newConfigRepository(shared),
 		scheduler:  newSchedulerRepository(shared),
-		partitions: newPartitionCache(shared),
+		partitions: newPartitionCache(shared, tenants),
 	}
 }
 
