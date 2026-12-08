@@ -25,6 +25,13 @@
 --   `task v2-schema-apply` loads it into a fresh database (DATABASE_URL) for local work. Migrations are
 --   added once the schema is agreed on.
 --
+--   A tenant is served by the v2 engine when it has a v2_tenant row, which only `hatchet-admin tenant
+--   opt-in-v2` creates. To flip a local tenant: `go run ./cmd/hatchet-migrate` (v0/v1 schema), then
+--   `DATABASE_URL=... task v2-schema-apply`, then `go run ./cmd/hatchet-admin quickstart` (a tenant and a
+--   user), `go run ./cmd/hatchet-admin token create --tenant-id <id>` (a token), then
+--   `go run ./cmd/hatchet-admin tenant opt-in-v2 --tenant-id <id>`. Confirm with `SELECT id FROM
+--   v2_tenant`; within seconds the engine routes the tenant's gRPC calls to the v2 path.
+--
 -- Design assumptions (from the 2027 engine doc and the chunked-log research spec)
 --
 --   * Namespaces are first class. Every task carries (tenant_id, namespace) and the unit of partition
