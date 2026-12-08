@@ -1,11 +1,8 @@
 version: "2"
 sql:
   - engine: "postgresql"
-    # The v2 engine's queries. Intentionally empty for now: this package exists so that the v2
-    # schema (sql/schema/v2.sql) is type-checked by sqlc and its row types are generated, and so
-    # that the query files land in a directory that is already wired into `task generate-sqlc`.
     queries:
-      - queries.sql
+      - accounts.sql
     schema:
       - ../../../sql/schema/v2.sql
     strict_order_by: false
