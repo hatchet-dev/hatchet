@@ -63,31 +63,14 @@ func (d *Dispatcher) Listen(ctx context.Context, tenantID uuid.UUID, request *co
 		return err
 	}
 
-	sw := &subscribedWorker{
-		workerID:  workerID,
-		sessionID: uuid.New(),
-		tenantID:  tenantID,
-		namespace: worker.Namespace,
-		sendFn:    send,
-	}
+	sw := &subscribedWorker{tenantID: tenantID, sendFn: send}
 
 	// the stream is in place before the scheduler hears of the worker
 	d.workers.Store(workerID, sw)
 
-	defer func() {
-		// a session that was replaced by a newer listener of the same worker has nothing to
-		// record: the worker is still connected, through the newer stream
-		if !d.workers.CompareAndDelete(workerID, sw) {
-			return
-		}
-
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		if err := d.repo.Views().ListenerDisconnected(cleanupCtx, tenantID, worker.Namespace, workerID, d.processID); err != nil {
-			d.l.Error().Err(err).Str("worker_id", workerID.String()).Msg("v2 dispatcher: could not record worker disconnect")
-		}
-	}()
+	// a session that was replaced by a newer listener of the same worker, or removed by
+	// Unsubscribe, has nothing to record
+	defer d.disconnect(tenantID, worker.Namespace, workerID, sw)
 
 	if err := d.repo.Views().ListenerConnected(ctx, tenantID, worker.Namespace, workerID, d.processID); err != nil {
 		return fmt.Errorf("could not record worker listener: %w", err)
@@ -116,8 +99,22 @@ func (d *Dispatcher) Heartbeat(ctx context.Context, tenantID uuid.UUID, req *con
 	return &contracts.HeartbeatResponse{}, nil
 }
 
-// Unsubscribe confirms the worker is the tenant's. The disconnect itself is recorded when the
-// worker's stream closes (see Listen).
+// disconnect takes the worker's stream out of the process and records that, if sw is still the
+// stream in place.
+func (d *Dispatcher) disconnect(tenantID uuid.UUID, namespace string, workerID uuid.UUID, sw *subscribedWorker) {
+	if !d.workers.CompareAndDelete(workerID, sw) {
+		return
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := d.repo.Views().ListenerDisconnected(cleanupCtx, tenantID, namespace, workerID, d.processID); err != nil {
+		d.l.Error().Err(err).Str("worker_id", workerID.String()).Msg("v2 dispatcher: could not record worker disconnect")
+	}
+}
+
+// Unsubscribe takes the worker's stream out of the process ahead of its close.
 func (d *Dispatcher) Unsubscribe(ctx context.Context, tenantID uuid.UUID, request *contracts.WorkerUnsubscribeRequest) (*contracts.WorkerUnsubscribeResponse, error) {
 	workerID, err := uuid.Parse(request.WorkerId)
 
@@ -125,12 +122,18 @@ func (d *Dispatcher) Unsubscribe(ctx context.Context, tenantID uuid.UUID, reques
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid worker ID format: %s", request.WorkerId))
 	}
 
-	if _, err := d.repo.Views().GetWorker(ctx, tenantID, workerID); err != nil {
+	worker, err := d.repo.Views().GetWorker(ctx, tenantID, workerID)
+
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("worker not found: %s", request.WorkerId))
 		}
 
 		return nil, err
+	}
+
+	if sw, ok := d.workers.Load(workerID); ok && sw.tenantID == tenantID {
+		d.disconnect(tenantID, worker.Namespace, workerID, sw)
 	}
 
 	return &contracts.WorkerUnsubscribeResponse{

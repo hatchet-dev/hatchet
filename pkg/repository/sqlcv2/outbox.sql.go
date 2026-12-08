@@ -71,13 +71,15 @@ FROM
     v2_outbox_message
 WHERE
     topic = $1::text
+    AND id > $2::bigint
 ORDER BY
     id
-LIMIT $2::integer
+LIMIT $3::integer
 `
 
 type ReadOutboxMessagesParams struct {
 	Topic     string `json:"topic"`
+	AfterID   int64  `json:"after_id"`
 	BatchSize int32  `json:"batch_size"`
 }
 
@@ -86,10 +88,12 @@ type ReadOutboxMessagesRow struct {
 	Payload []byte `json:"payload"`
 }
 
-// The slow path of a consumer: start-up, takeover, or after a lost notification. Always read from
-// the head: ids are allocated before commit, so a cursor could skip a late committer.
+// The slow path of a consumer: start-up, takeover, or after a lost notification. A sweep starts
+// from the head (after_id 0) and pages with the last id it saw; the next sweep starts from the head
+// again, because ids are allocated before commit and a cursor kept across sweeps could skip a late
+// committer.
 func (q *Queries) ReadOutboxMessages(ctx context.Context, db DBTX, arg ReadOutboxMessagesParams) ([]*ReadOutboxMessagesRow, error) {
-	rows, err := db.Query(ctx, readOutboxMessages, arg.Topic, arg.BatchSize)
+	rows, err := db.Query(ctx, readOutboxMessages, arg.Topic, arg.AfterID, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}

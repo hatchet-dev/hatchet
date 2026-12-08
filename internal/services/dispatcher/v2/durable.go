@@ -47,16 +47,9 @@ func (d *Dispatcher) DurableTask(
 ) error {
 	session := &durableSession{sendFn: send}
 
-	var (
-		workerID   uuid.UUID
-		registered []uuid.UUID
-	)
+	var registered []uuid.UUID
 
 	defer func() {
-		if workerID != uuid.Nil {
-			d.durableByWorker.CompareAndDelete(workerID, session)
-		}
-
 		for _, taskID := range registered {
 			d.durableByTask.CompareAndDelete(taskID, session)
 		}
@@ -87,10 +80,7 @@ func (d *Dispatcher) DurableTask(
 				return fmt.Errorf("could not get worker %s: %w", id, err)
 			}
 
-			workerID = id
-			d.durableByWorker.Store(workerID, session)
-
-			if err := d.repo.Views().DurableListenerConnected(ctx, tenantID, worker.Namespace, workerID, d.processID); err != nil {
+			if err := d.repo.Views().DurableListenerConnected(ctx, tenantID, worker.Namespace, id, d.processID); err != nil {
 				return fmt.Errorf("could not record durable listener: %w", err)
 			}
 
@@ -185,6 +175,11 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		return false, errors.New("durable replay is not built in the v2 prototype")
 	}
 
+	// nothing to spawn writes nothing, so it cannot carry the start report either
+	if len(req.TriggerOpts) == 0 {
+		return false, errors.New("trigger_runs request names no runs")
+	}
+
 	// validated: completions of this task's entries go to this stream from here on
 	d.durableByTask.Store(taskID, session)
 
@@ -254,8 +249,6 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		// once per batch, with the first child
 		if len(tasks) == 0 && parentStarted != nil {
 			create.Spawn.ParentStartedAt, create.Spawn.ParentAttempt = parentStarted, parentAttempt
-			create.Spawn.ParentDelivered = parent.takeDelivered()
-			parentDelivered = create.Spawn.ParentDelivered
 		}
 
 		if opt.AdditionalMetadata != nil {
@@ -268,6 +261,13 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 			BranchId:              durableBranchID,
 			WorkflowRunExternalId: childID.String(),
 		})
+	}
+
+	// the assignment message goes with the first child's start report, now that the batch is sure
+	// to run; a failure above would otherwise lose the handle that deletes it
+	if parentStarted != nil {
+		parentDelivered = parent.takeDelivered()
+		tasks[0].Spawn.ParentDelivered = parentDelivered
 	}
 
 	err = d.repo.Views().CreateTasks(ctx, tenantID, parent.namespace, nil, tasks)

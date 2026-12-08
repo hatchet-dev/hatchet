@@ -137,9 +137,8 @@ type Dispatcher struct {
 	workers syncx.Map[uuid.UUID, *subscribedWorker]
 	tasks   syncx.Map[uuid.UUID, *inflightTask]
 
-	// durable task streams, by the worker that registered on them and by the tasks seen on them
-	durableByWorker syncx.Map[uuid.UUID, *durableSession]
-	durableByTask   syncx.Map[uuid.UUID, *durableSession]
+	// durable task streams, by the tasks seen on them
+	durableByTask syncx.Map[uuid.UUID, *durableSession]
 }
 
 func New(repo repov2.Repository, l *zerolog.Logger) *Dispatcher {

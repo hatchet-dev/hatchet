@@ -6,10 +6,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// ViewController projects what users and workers do onto the views: every method is one
+// ViewController projects what users and workers do onto the views. Every task write is one
 // pipelined batch that appends the events through the EventLog, writes the view rows and hands the
-// namespace's scheduler its message, then publishes the wake-up once the batch has committed. The
-// gRPC services depend on this interface only.
+// namespace's scheduler its message, then publishes the wake-up once the batch has committed; the
+// worker writes are one transaction each. The gRPC services depend on this interface only.
 type ViewController interface {
 	// CreateTasks appends TASK_CREATED for each task (and USER_EVENT_RECEIVED for the event that
 	// triggered them, and DURABLE_ENTRY_CREATED on the parent for durable spawns), projects the

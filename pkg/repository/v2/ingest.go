@@ -108,9 +108,9 @@ type TaskInfo struct {
 
 // finalEventKinds is the lifecycle event that carries each final status.
 var finalEventKinds = map[TaskFinalStatus]EventKind{
-	sqlcv2.V2TaskFinalStatusCOMPLETED: EventKindTaskCompleted,
-	sqlcv2.V2TaskFinalStatusFAILED:    EventKindTaskFailed,
-	sqlcv2.V2TaskFinalStatusCANCELLED: EventKindTaskCancelled,
+	TaskFinalStatusCompleted: EventKindTaskCompleted,
+	TaskFinalStatusFailed:    EventKindTaskFailed,
+	TaskFinalStatusCancelled: EventKindTaskCancelled,
 }
 
 type durableEntryPayload struct {
@@ -466,7 +466,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 	r.queries.FinalizeTask(ctx, p.DB(), []sqlcv2.FinalizeTaskParams{{
 		ID:            opts.TaskID,
-		Status:        opts.Status,
+		Status:        sqlcv2.V2TaskFinalStatus(opts.Status),
 		StartedAt:     nullTimestamptz(opts.StartedAt),
 		ErrorMessage:  nullTextPtr(opts.ErrorMessage),
 		EventSequence: place.EventSequence,

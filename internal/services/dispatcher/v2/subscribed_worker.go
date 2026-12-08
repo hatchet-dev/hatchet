@@ -12,10 +12,7 @@ import (
 
 // subscribedWorker is a worker's action stream on this process.
 type subscribedWorker struct {
-	workerID  uuid.UUID
-	sessionID uuid.UUID
-	tenantID  uuid.UUID
-	namespace string
+	tenantID uuid.UUID
 
 	mu     sync.Mutex
 	sendFn func(*contracts.AssignedAction) error

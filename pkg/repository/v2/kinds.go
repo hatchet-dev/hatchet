@@ -23,12 +23,16 @@ const (
 	EventKindUserEventReceived EventKind = 50
 )
 
-// The generated enum values the services name, so that they depend on this package only.
-type TaskFinalStatus = sqlcv2.V2TaskFinalStatus
+// TaskFinalStatus is the status a worker's final report gives a task, as v2_task_final_status
+// spells it.
+type TaskFinalStatus string
 
 const (
-	TaskFinalStatusCompleted = sqlcv2.V2TaskFinalStatusCOMPLETED
-	TaskFinalStatusFailed    = sqlcv2.V2TaskFinalStatusFAILED
-
-	ProcessKindDispatcher = sqlcv2.V2ProcessKindDISPATCHER
+	TaskFinalStatusCompleted TaskFinalStatus = "COMPLETED"
+	TaskFinalStatusFailed    TaskFinalStatus = "FAILED"
+	TaskFinalStatusCancelled TaskFinalStatus = "CANCELLED"
 )
+
+// ProcessKindDispatcher is the process kind the gRPC layer heartbeats as (the ownership
+// repository takes the generated type).
+const ProcessKindDispatcher = sqlcv2.V2ProcessKindDISPATCHER

@@ -23,8 +23,10 @@ INSERT INTO v2_outbox_message (
 RETURNING id, topic, payload;
 
 -- name: ReadOutboxMessages :many
--- The slow path of a consumer: start-up, takeover, or after a lost notification. Always read from
--- the head: ids are allocated before commit, so a cursor could skip a late committer.
+-- The slow path of a consumer: start-up, takeover, or after a lost notification. A sweep starts
+-- from the head (after_id 0) and pages with the last id it saw; the next sweep starts from the head
+-- again, because ids are allocated before commit and a cursor kept across sweeps could skip a late
+-- committer.
 SELECT
     id,
     payload
@@ -32,6 +34,7 @@ FROM
     v2_outbox_message
 WHERE
     topic = @topic::text
+    AND id > @after_id::bigint
 ORDER BY
     id
 LIMIT @batch_size::integer;

@@ -415,6 +415,11 @@ func (o *Outbox) Consume(ctx context.Context, topic string, opts ConsumeOpts, ha
 
 	var epoch time.Time
 
+	// pageAfter is where the current table sweep continues; zero starts a sweep from the head
+	var pageAfter int64
+
+	// the poll timer is never pushed back by traffic: a topic that is busy for longer than the
+	// interval still re-reads the table, which is what finds a message whose wake-up was lost
 	poll := time.NewTimer(opts.PollInterval)
 	defer poll.Stop()
 
@@ -451,6 +456,13 @@ func (o *Outbox) Consume(ctx context.Context, topic string, opts ConsumeOpts, ha
 	}
 
 	for ctx.Err() == nil {
+		select {
+		case <-poll.C:
+			poll.Reset(opts.PollInterval)
+			sub.markResync()
+		default:
+		}
+
 		msgs, resync := sub.take(int(opts.BatchSize))
 
 		if resync {
@@ -478,7 +490,7 @@ func (o *Outbox) Consume(ctx context.Context, topic string, opts ConsumeOpts, ha
 			var rows []*sqlcv2.ReadOutboxMessagesRow
 
 			if err == nil {
-				rows, err = o.queries.ReadOutboxMessages(ctx, o.pool, sqlcv2.ReadOutboxMessagesParams{Topic: topic, BatchSize: opts.BatchSize})
+				rows, err = o.queries.ReadOutboxMessages(ctx, o.pool, sqlcv2.ReadOutboxMessagesParams{Topic: topic, AfterID: pageAfter, BatchSize: opts.BatchSize})
 			}
 
 			if err != nil {
@@ -513,9 +525,13 @@ func (o *Outbox) Consume(ctx context.Context, topic string, opts ConsumeOpts, ha
 				}
 			}
 
-			// a full page means there is more behind it
+			// a full page means there is more behind it: the sweep goes on past this page, so a
+			// head full of messages this process holds or has handled cannot hide what follows
 			if len(rows) == int(opts.BatchSize) {
+				pageAfter = rows[len(rows)-1].ID
 				sub.markResync()
+			} else {
+				pageAfter = 0
 			}
 		}
 
@@ -536,8 +552,6 @@ func (o *Outbox) Consume(ctx context.Context, topic string, opts ConsumeOpts, ha
 				continue
 			}
 
-			poll.Reset(opts.PollInterval)
-
 			select {
 			case <-ctx.Done():
 			case <-sub.wake:
@@ -546,6 +560,7 @@ func (o *Outbox) Consume(ctx context.Context, topic string, opts ConsumeOpts, ha
 					return ctx.Err()
 				}
 			case <-poll.C:
+				poll.Reset(opts.PollInterval)
 				sub.markResync()
 			}
 
@@ -582,9 +597,17 @@ func (o *Outbox) deleteDelivered(ctx context.Context, topic string, acks <-chan 
 			}
 		}
 
-		if err := o.queries.DeleteOutboxMessages(ctx, o.pool, sqlcv2.DeleteOutboxMessagesParams{Topic: topic, Ids: ids}); err != nil && ctx.Err() == nil {
-			// they stay in the table and are skipped (already handled) until the next attempt
-			o.l.Error().Err(err).Str("topic", topic).Msg("v2 outbox: could not delete delivered messages")
+		// until deleted they stay in the table, skipped as already handled; nothing else deletes
+		// them, so the attempt is repeated
+		for ctx.Err() == nil {
+			err := o.queries.DeleteOutboxMessages(ctx, o.pool, sqlcv2.DeleteOutboxMessagesParams{Topic: topic, Ids: ids})
+
+			if err == nil {
+				break
+			}
+
+			o.l.Error().Err(err).Str("topic", topic).Msg("v2 outbox: could not delete delivered messages; retrying")
+			sleepCtx(ctx, time.Second)
 		}
 	}
 }
