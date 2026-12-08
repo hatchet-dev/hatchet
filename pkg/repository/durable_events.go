@@ -3383,6 +3383,8 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 	return satisfiedEntries, nil
 }
 
+// ListDurableEventLogStagesOpts selects a durable task's log, the branch to read (nil means the
+// latest one), and a page of stages counted from the start of that branch.
 type ListDurableEventLogStagesOpts struct {
 	TenantId       uuid.UUID
 	TaskId         int64
@@ -3392,6 +3394,8 @@ type ListDurableEventLogStagesOpts struct {
 	StageLimit     int64
 }
 
+// DurableEventLogStages is one page of a branch's stages. Nodes come one row per node, ordered by
+// stage; TotalStages counts the whole branch so callers can page.
 type DurableEventLogStages struct {
 	LatestBranchId int64
 	BranchId       int64
