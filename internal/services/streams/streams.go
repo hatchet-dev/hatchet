@@ -53,7 +53,6 @@ func WithRepositoryV1(r v1.Repository) ServiceOptFunc {
 	}
 }
 
-// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
 func WithRepositoryV2(r repov2.Repository) ServiceOptFunc {
 	return func(opts *ServiceOpts) {
 		opts.repov2 = r
@@ -101,7 +100,6 @@ type ServiceImpl struct {
 	streamSessions *streams.Registry
 	topicPollers   *topicPollerRegistry
 
-	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
 	repov2 repov2.Repository
 }
 

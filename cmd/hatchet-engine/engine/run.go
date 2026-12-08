@@ -544,6 +544,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		if sc.Observability.Enabled {
 			oc, err := otelcol.NewOTelCollector(
 				otelcol.WithRepository(sc.V1),
+				otelcol.WithRepositoryV2(sc.V2),
 				otelcol.WithLogger(sc.Logger),
 				otelcol.WithMaxBatchSize(sc.Observability.MaxBatchSize),
 				otelcol.WithAnalytics(sc.Analytics),
@@ -1105,6 +1106,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		if sc.Observability.Enabled {
 			oc, err := otelcol.NewOTelCollector(
 				otelcol.WithRepository(sc.V1),
+				otelcol.WithRepositoryV2(sc.V2),
 				otelcol.WithLogger(sc.Logger),
 				otelcol.WithMaxBatchSize(sc.Observability.MaxBatchSize),
 				otelcol.WithAnalytics(sc.Analytics),
