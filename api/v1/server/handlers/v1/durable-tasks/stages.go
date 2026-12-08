@@ -22,6 +22,8 @@ const (
 	maxDurableTaskStagesPerRequest     = int64(1000)
 )
 
+// V1DurableTaskStagesList returns a page of a durable task's event log grouped into stages, for the
+// requested branch or the latest one.
 func (t *DurableTasksService) V1DurableTaskStagesList(ctx echo.Context, request gen.V1DurableTaskStagesListRequestObject) (gen.V1DurableTaskStagesListResponseObject, error) {
 	task := ctx.Get("durable-task").(*sqlcv1.V1TasksOlap)
 
