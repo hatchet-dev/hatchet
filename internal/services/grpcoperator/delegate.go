@@ -22,6 +22,10 @@ func (s *OperatorServiceImpl) SendStepActionEvent(ctx context.Context, req *cont
 		return nil, err
 	}
 
+	if s.isV2(ctx, tenant) {
+		return s.sendStepActionEventV2(ctx, tenant, req)
+	}
+
 	return s.svc.SendStepActionEvent(ctx, tenant, op, req)
 }
 
@@ -36,6 +40,10 @@ func (s *OperatorServiceImpl) DurableTask(ctx context.Context, stream *connect.B
 
 	if err != nil {
 		return err
+	}
+
+	if s.isV2(ctx, tenant) {
+		return s.durableTaskV2(ctx, tenant, stream)
 	}
 
 	return s.durableTask(ctx, stream, tenant, op)

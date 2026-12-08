@@ -483,6 +483,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
+			admin.WithRepositoryV2(sc.V2),
 			admin.WithMessageQueueV1(sc.MessageQueueV1),
 			admin.WithPubSub(sc.PubSubV1),
 			admin.WithLocalScheduler(localScheduler),
@@ -566,6 +567,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			operatorSvc, err = grpcoperator.New(
 				grpcoperator.WithDispatcher(d),
 				grpcoperator.WithRepository(sc.V1),
+				grpcoperator.WithRepositoryV2(sc.V2),
 				grpcoperator.WithLogger(sc.Logger),
 				grpcoperator.WithAnalytics(sc.Analytics),
 				grpcoperator.WithValidator(sc.Validator),
@@ -1027,6 +1029,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
+			admin.WithRepositoryV2(sc.V2),
 			admin.WithMessageQueueV1(sc.MessageQueueV1),
 			admin.WithPubSub(sc.PubSubV1),
 			admin.WithLocalScheduler(localScheduler),
@@ -1064,6 +1067,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		streamsSvc, err := streamssvc.NewService(
 			streamssvc.WithPubSub(sc.PubSubV1),
 			streamssvc.WithRepositoryV1(sc.V1),
+			streamssvc.WithRepositoryV2(sc.V2),
 			streamssvc.WithLogger(sc.Logger),
 			streamssvc.WithUsage(o11yUsage),
 			streamssvc.WithAnalytics(sc.Analytics),
@@ -1124,6 +1128,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			operatorSvc, err = grpcoperator.New(
 				grpcoperator.WithDispatcher(d),
 				grpcoperator.WithRepository(sc.V1),
+				grpcoperator.WithRepositoryV2(sc.V2),
 				grpcoperator.WithLogger(sc.Logger),
 				grpcoperator.WithAnalytics(sc.Analytics),
 				grpcoperator.WithValidator(sc.Validator),
