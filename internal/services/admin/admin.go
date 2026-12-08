@@ -15,6 +15,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
 
@@ -39,6 +40,9 @@ type AdminServiceImpl struct {
 	tw                  *trigger.TriggerWriter
 	pubBuffer           *msgqueue.MQPubBuffer
 	grpcTriggersEnabled bool
+
+	// repov2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
+	repov2 repov2.Repository
 }
 
 type AdminServiceOpt func(*AdminServiceOpts)
@@ -56,6 +60,7 @@ type AdminServiceOpts struct {
 	optimisticSchedulingEnabled bool
 	grpcTriggersEnabled         bool
 	promGate                    *prometheus.Gate
+	repov2                      repov2.Repository
 }
 
 func defaultAdminServiceOpts() *AdminServiceOpts {
@@ -72,6 +77,13 @@ func defaultAdminServiceOpts() *AdminServiceOpts {
 func WithRepositoryV1(r v1.Repository) AdminServiceOpt {
 	return func(opts *AdminServiceOpts) {
 		opts.repov1 = r
+	}
+}
+
+// WithRepositoryV2 sets the v2 engine's repository, which serves tenants with a v2_tenant row.
+func WithRepositoryV2(r repov2.Repository) AdminServiceOpt {
+	return func(opts *AdminServiceOpts) {
+		opts.repov2 = r
 	}
 }
 
@@ -186,6 +198,7 @@ func NewAdminService(fs ...AdminServiceOpt) (AdminService, error) {
 		tw:                  tw,
 		pubBuffer:           pubBuffer,
 		grpcTriggersEnabled: opts.grpcTriggersEnabled,
+		repov2:              opts.repov2,
 	}, nil
 }
 
