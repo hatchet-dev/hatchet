@@ -10,6 +10,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 // OTelCollector is the standard OTLP TraceService, which the engine serves for OTel SDK
@@ -26,11 +27,18 @@ type OTelCollectorOpts struct {
 	maxBatchSize int
 	a            analytics.Analytics
 	o11yUsage    *o11yusage.Aggregator
+	repov2       repov2.Repository
 }
 
 func WithRepository(r repository.Repository) OTelCollectorOpt {
 	return func(opts *OTelCollectorOpts) {
 		opts.repo = r
+	}
+}
+
+func WithRepositoryV2(r repov2.Repository) OTelCollectorOpt {
+	return func(opts *OTelCollectorOpts) {
+		opts.repov2 = r
 	}
 }
 
@@ -85,5 +93,6 @@ func NewOTelCollector(fs ...OTelCollectorOpt) (OTelCollector, error) {
 		maxBatchSize: opts.maxBatchSize,
 		a:            opts.a,
 		o11yUsage:    opts.o11yUsage,
+		repov2:       opts.repov2,
 	}, nil
 }

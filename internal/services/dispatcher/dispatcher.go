@@ -77,8 +77,7 @@ type DispatcherImpl struct {
 	dispatcherId                        uuid.UUID
 	refreshTimeoutGroup                 singleflight.Group
 	refreshTimeoutBuf                   *refreshTimeoutBuffer
-	// v2 serves tenants with a v2_tenant row; nil when the v2 engine is not wired in
-	v2 *dispatcherv2.Dispatcher
+	v2                                  *dispatcherv2.Dispatcher
 }
 
 // isV2 reports whether the tenant's calls are served by the v2 engine.
@@ -291,7 +290,6 @@ func WithAnalytics(a analytics.Analytics) DispatcherOpt {
 	}
 }
 
-// WithDispatcherV2 sets the v2 engine's dispatcher, which serves tenants with a v2_tenant row.
 func WithDispatcherV2(d *dispatcherv2.Dispatcher) DispatcherOpt {
 	return func(opts *DispatcherOpts) {
 		opts.v2 = d
