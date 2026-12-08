@@ -23,6 +23,10 @@ func (s *OperatorServiceImpl) Register(ctx context.Context, req *v1contracts.Ope
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("tenant not found in request context"))
 	}
 
+	if s.isV2(ctx, tenant) {
+		return s.registerV2(ctx, tenant, req)
+	}
+
 	resumeWorkerId, err := parseResumeWorkerId(req.WorkerId)
 
 	if err != nil {
