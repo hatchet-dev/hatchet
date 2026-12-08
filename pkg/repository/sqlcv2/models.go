@@ -2512,7 +2512,8 @@ type V2TaskConfig struct {
 	Kind                    V2TaskConfigKind          `json:"kind"`
 	ParentConfigID          *uuid.UUID                `json:"parent_config_id"`
 	StepReadableID          pgtype.Text               `json:"step_readable_id"`
-	Version                 pgtype.Text               `json:"version"`
+	Version                 string                    `json:"version"`
+	IsLatest                bool                      `json:"is_latest"`
 	Revision                int64                     `json:"revision"`
 	Checksum                string                    `json:"checksum"`
 	ActionID                pgtype.Text               `json:"action_id"`
