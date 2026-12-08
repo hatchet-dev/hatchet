@@ -4,7 +4,7 @@ import os
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel
 
-from hatchet_sdk import ClientConfig, Context, Hatchet
+from hatchet_sdk import ClientConfig, Context, DurableContext, Hatchet
 from hatchet_sdk.encryption import DataKey, KeyProvider, PayloadEncryptor
 
 ## Hard-coded for the example only. In production, keep these keys in a KMS
@@ -88,8 +88,29 @@ def shout(input: EncryptedInput, ctx: Context) -> Summary:
 # !!
 
 
+@hatchet.task(encrypt_payloads=True)
+def encrypted_child(input: None, ctx: Context) -> Summary:
+    return Summary(summary="anna karenina: child")
+
+
+@hatchet.durable_task(encrypt_payloads=True)
+async def durable_parent_of_encrypted_child(
+    input: None, ctx: DurableContext
+) -> Summary:
+    child_output = await encrypted_child.aio_run()
+
+    return Summary(summary=child_output.summary.upper())
+
+
 def main() -> None:
-    worker = hatchet.worker("encryption-worker", workflows=[encrypted_workflow])
+    worker = hatchet.worker(
+        "encryption-worker",
+        workflows=[
+            encrypted_workflow,
+            encrypted_child,
+            durable_parent_of_encrypted_child,
+        ],
+    )
     worker.start()
 
 

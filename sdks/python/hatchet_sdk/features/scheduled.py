@@ -197,7 +197,7 @@ class ScheduledClient(BaseRestClient):
                 ),
             )
 
-        return ScheduledRun.from_rest_model(rest_scheduled)
+        return self._scheduled_run_with_decrypted_input(rest_scheduled)
 
     async def aio_create(
         self,
@@ -274,7 +274,7 @@ class ScheduledClient(BaseRestClient):
                 ),
             )
 
-        return ScheduledRun.from_rest_model(rest_scheduled)
+        return self._scheduled_run_with_decrypted_input(rest_scheduled)
 
     async def aio_update(
         self,
@@ -533,8 +533,16 @@ class ScheduledClient(BaseRestClient):
             )
 
             return [
-                ScheduledRun.from_rest_model(scheduled) for scheduled in wsl.rows or []
+                self._scheduled_run_with_decrypted_input(scheduled)
+                for scheduled in wsl.rows or []
             ]
+
+    def _scheduled_run_with_decrypted_input(
+        self, rest_scheduled: ScheduledWorkflows
+    ) -> ScheduledRun:
+        rest_scheduled.input = self._decrypt_or_omit_payload(rest_scheduled.input)
+
+        return ScheduledRun.from_rest_model(rest_scheduled)
 
     def get(self, scheduled_id: str) -> ScheduledRun:
         """
@@ -548,7 +556,7 @@ class ScheduledClient(BaseRestClient):
             workflow_scheduled_get = tenacity_retry(
                 self._wa(client).workflow_scheduled_get, self.client_config.tenacity
             )
-            return ScheduledRun.from_rest_model(
+            return self._scheduled_run_with_decrypted_input(
                 workflow_scheduled_get(
                     tenant=self.client_config.tenant_id,
                     scheduled_workflow_run=scheduled_id,

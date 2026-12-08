@@ -34,6 +34,7 @@ class DataKey(BaseModel):
 
 
 ENCRYPTED_PAYLOAD_KEY = "__hatchet_encrypted_payload"
+SERIALIZED_ENCRYPTED_PAYLOAD_PREFIX = f'{{"{ENCRYPTED_PAYLOAD_KEY}":'
 
 
 class EncryptedPayload(BaseModel):
@@ -92,8 +93,8 @@ class PayloadEncryptor:
     after the key is `data_key_refresh_interval` old generates a new one. If the key provider fails then, the process
     logs the error and keeps the key it has for another `data_key_refresh_interval`. It only raises when it has no key yet.
 
-    Only the inputs of runs triggered through a workflow or task object declared with `encrypt_payloads=True`, their task outputs,
-    and the results their durable tasks memoize are encrypted. Inputs sent any other way (`runs.create`, `crons.create`,
+    Only the inputs of runs triggered through a workflow or task object declared with `encrypt_payloads=True` and their task outputs
+    are encrypted. Inputs sent any other way (`runs.create`, `crons.create`,
     `scheduled.create`, events, the dashboard) are sent in plain text, and the worker runs them with a warning.
     Logs, streams, additional metadata, event and filter payloads, and the messages and tracebacks of errors raised
     by your tasks are also sent in plain text.

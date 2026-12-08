@@ -800,7 +800,6 @@ class Runner:
                 durable_eviction_manager=self.durable_eviction_manager,
                 worker_labels=self.worker_labels,
                 payload_encryptor=self.config.payload_encryptor,
-                encryptor_for_memo_results=task._workflow._encryptor_for_outgoing_payloads,
             )
             if is_durable
             else Context(

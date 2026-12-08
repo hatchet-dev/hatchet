@@ -31,13 +31,13 @@ from hatchet_sdk.conditions import (
 )
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
 from hatchet_sdk.encryption import (
+    SERIALIZED_ENCRYPTED_PAYLOAD_PREFIX,
     PayloadEncryptor,
     decrypt_payload_if_encrypted,
     decrypt_run_output,
-    is_encrypted_payload,
     validate_payload,
 )
-from hatchet_sdk.exceptions import TaskRunError
+from hatchet_sdk.exceptions import NonRetryableError, TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
 from hatchet_sdk.runnables.types import (
@@ -657,7 +657,6 @@ class DurableContext(Context):
         worker_labels: list[WorkerLabel],
         payload_encryptor: PayloadEncryptor | None,
         durable_eviction_manager: DurableEvictionManager | None = None,
-        encryptor_for_memo_results: PayloadEncryptor | None = None,
     ) -> None:
         super().__init__(
             action,
@@ -676,7 +675,6 @@ class DurableContext(Context):
         )
 
         self._wait_index = 0
-        self._encryptor_for_memo_results = encryptor_for_memo_results
         self._durable_eviction_manager = durable_eviction_manager
         self._send_event_lock = asyncio.Lock()
 
@@ -871,6 +869,17 @@ class DurableContext(Context):
         self,
         configs: list[WorkflowRunTriggerConfig],
     ) -> list[DurableSpawnResult]:
+        for config in configs:
+            ## The engine hashes a durably spawned child's input to detect non-determinism on replay,
+            ## and the same input encrypts to different bytes every time.
+            if config.input and config.input.startswith(
+                SERIALIZED_ENCRYPTED_PAYLOAD_PREFIX
+            ):
+                raise NonRetryableError(
+                    f"`{config.workflow_name}` sets `encrypt_payloads=True`, so a durable task cannot spawn it yet: "
+                    "replaying the durable task would fail with a non-determinism error."
+                )
+
         listener = self._durable_listener
 
         await self._ensure_stream_started()
@@ -991,30 +1000,15 @@ class DurableContext(Context):
             )
 
         if ack.memo_already_existed and ack.memo_result_payload:
-            stored_result = json.loads(ack.memo_result_payload)
-
-            if is_encrypted_payload(stored_result):
-                result = validate_payload(
-                    adapter,
-                    decrypt_payload_if_encrypted(
-                        stored_result, self._payload_encryptor
-                    ),
-                    hide_input_values_in_errors=True,
-                )
-            else:
-                result = adapter.validate_json(
-                    ack.memo_result_payload, context=HATCHET_PYDANTIC_SENTINEL
-                )
+            serialized_result = ack.memo_result_payload
+            result = adapter.validate_json(
+                serialized_result, context=HATCHET_PYDANTIC_SENTINEL
+            )
         else:
             result = await fn(*args, **kwargs)
             serialized_result = adapter.dump_json(
                 result, context=HATCHET_PYDANTIC_SENTINEL
             )
-
-            if self._encryptor_for_memo_results is not None:
-                serialized_result = json.dumps(
-                    self._encryptor_for_memo_results.encrypt(serialized_result)
-                ).encode("utf-8")
 
             await self._ensure_stream_started()
 

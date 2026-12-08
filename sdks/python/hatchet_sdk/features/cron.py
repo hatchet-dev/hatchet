@@ -186,7 +186,7 @@ class CronClient(BaseRestClient):
                 ),
             )
 
-        return CronTrigger.from_rest_model(rest_cron)
+        return self._cron_trigger_with_decrypted_input(rest_cron)
 
     async def aio_create(
         self,
@@ -338,7 +338,16 @@ class CronClient(BaseRestClient):
                 cron_name=cron_name,
             )
 
-            return [CronTrigger.from_rest_model(cron) for cron in cwl.rows or []]
+            return [
+                self._cron_trigger_with_decrypted_input(cron) for cron in cwl.rows or []
+            ]
+
+    def _cron_trigger_with_decrypted_input(
+        self, rest_cron: CronWorkflows
+    ) -> CronTrigger:
+        rest_cron.input = self._decrypt_or_omit_payload(rest_cron.input)
+
+        return CronTrigger.from_rest_model(rest_cron)
 
     def get(self, cron_id: str) -> CronTrigger:
         """
@@ -351,7 +360,7 @@ class CronClient(BaseRestClient):
             workflow_cron_get = tenacity_retry(
                 self._wa(client).workflow_cron_get, self.client_config.tenacity
             )
-            return CronTrigger.from_rest_model(
+            return self._cron_trigger_with_decrypted_input(
                 workflow_cron_get(
                     tenant=self.client_config.tenant_id, cron_workflow=str(cron_id)
                 )

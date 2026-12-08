@@ -279,20 +279,18 @@ class RunsClient(BaseRestClient):
     def _task_run_summary_with_decrypted_payloads(
         self, task: V1TaskSummary
     ) -> TaskRunSummary:
-        task.input = self._decrypt_or_omit_payload(task.input)
-        task.output = self._decrypt_or_omit_payload(task.output)
+        self._decrypt_or_omit_payloads_of_task_and_its_children(task)
 
         return TaskRunSummary.from_rest_model(task)
 
-    def _decrypt_or_omit_payload(
-        self, payload: JSONSerializableMapping
-    ) -> JSONSerializableMapping:
-        return (
-            decrypt_nested_payloads_or_omit_without_encryptor(
-                payload, self.client_config.payload_encryptor
-            )
-            or {}
-        )
+    def _decrypt_or_omit_payloads_of_task_and_its_children(
+        self, task: V1TaskSummary
+    ) -> None:
+        task.input = self._decrypt_or_omit_payload(task.input)
+        task.output = self._decrypt_or_omit_payload(task.output)
+
+        for child in task.children or []:
+            self._decrypt_or_omit_payloads_of_task_and_its_children(child)
 
     async def aio_get_task_run(self, task_run_id: str) -> TaskRunSummary:
         """
@@ -316,8 +314,7 @@ class RunsClient(BaseRestClient):
         details.run.output = self._decrypt_or_omit_payload(details.run.output)
 
         for task in details.tasks:
-            task.input = self._decrypt_or_omit_payload(task.input)
-            task.output = self._decrypt_or_omit_payload(task.output)
+            self._decrypt_or_omit_payloads_of_task_and_its_children(task)
 
         return details
 
