@@ -13,6 +13,186 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const listShardIdentityMembers = `-- name: ListShardIdentityMembers :many
+SELECT
+    m."id",
+    m."tenantId",
+    m."userId",
+    m."role",
+    m."canViewPayloads",
+    m."createdAt",
+    m."updatedAt"
+FROM
+    "TenantMember" m
+JOIN
+    "Tenant" t ON t."id" = m."tenantId"
+WHERE
+    t.slug <> 'internal'
+ORDER BY m."id"
+`
+
+type ListShardIdentityMembersRow struct {
+	ID              uuid.UUID              `json:"id"`
+	TenantId        uuid.UUID              `json:"tenantId"`
+	UserId          uuid.UUID              `json:"userId"`
+	Role            enums.TenantMemberRole `json:"role"`
+	CanViewPayloads bool                   `json:"canViewPayloads"`
+	CreatedAt       pgtype.Timestamp       `json:"createdAt"`
+	UpdatedAt       pgtype.Timestamp       `json:"updatedAt"`
+}
+
+func (q *Queries) ListShardIdentityMembers(ctx context.Context, db DBTX) ([]*ListShardIdentityMembersRow, error) {
+	rows, err := db.Query(ctx, listShardIdentityMembers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListShardIdentityMembersRow
+	for rows.Next() {
+		var i ListShardIdentityMembersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantId,
+			&i.UserId,
+			&i.Role,
+			&i.CanViewPayloads,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShardIdentityTenants = `-- name: ListShardIdentityTenants :many
+SELECT
+    "id",
+    "name",
+    "slug",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+FROM
+    "Tenant"
+WHERE
+    slug <> 'internal'
+ORDER BY "id"
+`
+
+type ListShardIdentityTenantsRow struct {
+	ID        uuid.UUID        `json:"id"`
+	Name      string           `json:"name"`
+	Slug      string           `json:"slug"`
+	CreatedAt pgtype.Timestamp `json:"createdAt"`
+	UpdatedAt pgtype.Timestamp `json:"updatedAt"`
+	DeletedAt pgtype.Timestamp `json:"deletedAt"`
+}
+
+func (q *Queries) ListShardIdentityTenants(ctx context.Context, db DBTX) ([]*ListShardIdentityTenantsRow, error) {
+	rows, err := db.Query(ctx, listShardIdentityTenants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListShardIdentityTenantsRow
+	for rows.Next() {
+		var i ListShardIdentityTenantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShardIdentityUsers = `-- name: ListShardIdentityUsers :many
+SELECT
+    "id",
+    "email",
+    "name",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+FROM
+    "User"
+ORDER BY "id"
+`
+
+type ListShardIdentityUsersRow struct {
+	ID        uuid.UUID        `json:"id"`
+	Email     string           `json:"email"`
+	Name      pgtype.Text      `json:"name"`
+	CreatedAt pgtype.Timestamp `json:"createdAt"`
+	UpdatedAt pgtype.Timestamp `json:"updatedAt"`
+	DeletedAt pgtype.Timestamp `json:"deletedAt"`
+}
+
+func (q *Queries) ListShardIdentityUsers(ctx context.Context, db DBTX) ([]*ListShardIdentityUsersRow, error) {
+	rows, err := db.Query(ctx, listShardIdentityUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListShardIdentityUsersRow
+	for rows.Next() {
+		var i ListShardIdentityUsersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockShardIdentity = `-- name: LockShardIdentity :exec
+UPDATE shard_identity_write_lock
+SET locked = true
+WHERE id = true
+`
+
+func (q *Queries) LockShardIdentity(ctx context.Context, db DBTX) error {
+	_, err := db.Exec(ctx, lockShardIdentity)
+	return err
+}
+
+const shardIdentityWritesLocked = `-- name: ShardIdentityWritesLocked :one
+SELECT locked
+FROM shard_identity_write_lock
+WHERE id = true
+`
+
+func (q *Queries) ShardIdentityWritesLocked(ctx context.Context, db DBTX) (bool, error) {
+	row := db.QueryRow(ctx, shardIdentityWritesLocked)
+	var locked bool
+	err := row.Scan(&locked)
+	return locked, err
+}
+
 const syncListUsers = `-- name: SyncListUsers :many
 SELECT
     "id",
@@ -517,4 +697,156 @@ func (q *Queries) SyncUpsertUser(ctx context.Context, db DBTX, arg SyncUpsertUse
 		&i.Name,
 	)
 	return &i, err
+}
+
+const unlockShardIdentity = `-- name: UnlockShardIdentity :exec
+UPDATE shard_identity_write_lock
+SET locked = false
+WHERE id = true
+`
+
+func (q *Queries) UnlockShardIdentity(ctx context.Context, db DBTX) error {
+	_, err := db.Exec(ctx, unlockShardIdentity)
+	return err
+}
+
+const upsertShardIdentityMember = `-- name: UpsertShardIdentityMember :exec
+INSERT INTO "TenantMember" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "tenantId",
+    "userId",
+    "role",
+    "canViewPayloads"
+) VALUES (
+    $1::uuid,
+    $2::timestamp,
+    $3::timestamp,
+    $4::uuid,
+    $5::uuid,
+    $6::"TenantMemberRole",
+    $7::boolean
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "role" = EXCLUDED."role",
+    "canViewPayloads" = EXCLUDED."canViewPayloads"
+`
+
+type UpsertShardIdentityMemberParams struct {
+	ID              uuid.UUID              `json:"id"`
+	Createdat       pgtype.Timestamp       `json:"createdat"`
+	Updatedat       pgtype.Timestamp       `json:"updatedat"`
+	Tenantid        uuid.UUID              `json:"tenantid"`
+	Userid          uuid.UUID              `json:"userid"`
+	Role            enums.TenantMemberRole `json:"role"`
+	Canviewpayloads bool                   `json:"canviewpayloads"`
+}
+
+// tenantId and userId stay as inserted. A member id that moves to another
+// tenant or user is a conflict and never an update.
+func (q *Queries) UpsertShardIdentityMember(ctx context.Context, db DBTX, arg UpsertShardIdentityMemberParams) error {
+	_, err := db.Exec(ctx, upsertShardIdentityMember,
+		arg.ID,
+		arg.Createdat,
+		arg.Updatedat,
+		arg.Tenantid,
+		arg.Userid,
+		arg.Role,
+		arg.Canviewpayloads,
+	)
+	return err
+}
+
+const upsertShardIdentityTenant = `-- name: UpsertShardIdentityTenant :exec
+INSERT INTO "Tenant" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "name",
+    "slug"
+) VALUES (
+    $1::uuid,
+    $2::timestamp,
+    $3::timestamp,
+    $4::timestamp,
+    $5::text,
+    $6::text
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "deletedAt" = EXCLUDED."deletedAt",
+    "name" = EXCLUDED."name",
+    "slug" = EXCLUDED."slug"
+`
+
+type UpsertShardIdentityTenantParams struct {
+	ID        uuid.UUID        `json:"id"`
+	Createdat pgtype.Timestamp `json:"createdat"`
+	Updatedat pgtype.Timestamp `json:"updatedat"`
+	DeletedAt pgtype.Timestamp `json:"deletedAt"`
+	Name      string           `json:"name"`
+	Slug      string           `json:"slug"`
+}
+
+func (q *Queries) UpsertShardIdentityTenant(ctx context.Context, db DBTX, arg UpsertShardIdentityTenantParams) error {
+	_, err := db.Exec(ctx, upsertShardIdentityTenant,
+		arg.ID,
+		arg.Createdat,
+		arg.Updatedat,
+		arg.DeletedAt,
+		arg.Name,
+		arg.Slug,
+	)
+	return err
+}
+
+const upsertShardIdentityUser = `-- name: UpsertShardIdentityUser :exec
+INSERT INTO "User" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "email",
+    "emailVerified",
+    "name"
+) VALUES (
+    $1::uuid,
+    $2::timestamp,
+    $3::timestamp,
+    $4::timestamp,
+    $5::text,
+    false,
+    $6::text
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "deletedAt" = EXCLUDED."deletedAt",
+    "email" = EXCLUDED."email",
+    "name" = EXCLUDED."name"
+`
+
+type UpsertShardIdentityUserParams struct {
+	ID        uuid.UUID        `json:"id"`
+	Createdat pgtype.Timestamp `json:"createdat"`
+	Updatedat pgtype.Timestamp `json:"updatedat"`
+	DeletedAt pgtype.Timestamp `json:"deletedAt"`
+	Email     string           `json:"email"`
+	Name      pgtype.Text      `json:"name"`
+}
+
+// emailVerified is false on insert and left unchanged on conflict. A shard must
+// not adopt or publish that flag through this sync.
+func (q *Queries) UpsertShardIdentityUser(ctx context.Context, db DBTX, arg UpsertShardIdentityUserParams) error {
+	_, err := db.Exec(ctx, upsertShardIdentityUser,
+		arg.ID,
+		arg.Createdat,
+		arg.Updatedat,
+		arg.DeletedAt,
+		arg.Email,
+		arg.Name,
+	)
+	return err
 }
