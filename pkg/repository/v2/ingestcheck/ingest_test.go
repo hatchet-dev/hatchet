@@ -1,0 +1,874 @@
+//go:build !e2e && !load && !rampup && !integration
+
+// Package ingestcheck checks the v2 ingestion layer against the rule that the event log is the
+// source of truth: every view row is derivable from the events alone. It drives the layer through
+// Driver and reads the log and the views straight from Postgres.
+//
+// Run (needs Docker; starts one Postgres container for the package):
+//
+//	go test ./pkg/repository/v2/ingestcheck/ -count=1 -v
+//
+// The concurrency check logs its seed; INGEST_CHECK_SEED reruns one, INGEST_CHECK_PARENTS and
+// INGEST_CHECK_PARALLEL size the run.
+package ingestcheck
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	v2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+)
+
+var pool *pgxpool.Pool
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	ctx := context.Background()
+
+	container, err := postgres.Run(ctx,
+		"postgres:15.6",
+		postgres.WithDatabase("hatchet"),
+		postgres.WithUsername("hatchet"),
+		postgres.WithPassword("hatchet"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(60*time.Second),
+		),
+	)
+
+	if err != nil {
+		log.Printf("could not start Postgres: %v", err)
+		return 1
+	}
+
+	defer container.Terminate(ctx) // nolint: errcheck
+
+	url, err := container.ConnectionString(ctx, "sslmode=disable")
+
+	if err != nil {
+		log.Printf("could not read the connection string: %v", err)
+		return 1
+	}
+
+	if err := loadSchema(ctx, url); err != nil {
+		log.Printf("could not load the v2 schema: %v", err)
+		return 1
+	}
+
+	config, err := pgxpool.ParseConfig(url)
+
+	if err != nil {
+		log.Print(err)
+		return 1
+	}
+
+	config.MaxConns = 64
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET TIME ZONE 'UTC'")
+		return err
+	}
+
+	if pool, err = pgxpool.NewWithConfig(ctx, config); err != nil {
+		log.Print(err)
+		return 1
+	}
+
+	defer pool.Close()
+
+	return m.Run()
+}
+
+// loadSchema does what `go run ./hack/v2-schema` does on an empty database: load sql/schema/v2.sql,
+// create the 64 log partitions and the finalized view's daily partitions around today.
+func loadSchema(ctx context.Context, url string) error {
+	_, file, _, _ := runtime.Caller(0)
+
+	schema, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "sql", "schema", "v2.sql"))
+
+	if err != nil {
+		return err
+	}
+
+	conn, err := pgx.Connect(ctx, url)
+
+	if err != nil {
+		return err
+	}
+
+	defer conn.Close(ctx)
+
+	if _, err := conn.Exec(ctx, string(schema)); err != nil {
+		return err
+	}
+
+	if _, err := conn.Exec(ctx, `SELECT v2_create_partition(p::smallint) FROM generate_series(0, 63) p`); err != nil {
+		return err
+	}
+
+	for d := -1; d <= 2; d++ {
+		day := time.Now().UTC().AddDate(0, 0, d).Format("2006-01-02")
+
+		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_finalized_tasks_view', $1::date)`, day); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// newTenant is a fresh tenant: nothing in the log or the views belongs to it yet.
+func newTenant(ctx context.Context, t *testing.T) (uuid.UUID, Driver) {
+	t.Helper()
+
+	tenantID := uuid.Must(uuid.NewV7())
+	d, err := newViewControllerDriver(ctx, pool, tenantID)
+
+	if err != nil {
+		t.Fatalf("could not set up the driver: %v", err)
+	}
+
+	return tenantID, d
+}
+
+func noErr(t *testing.T, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+}
+
+func topicKinds(ctx context.Context, t *testing.T, tenantID, topic uuid.UUID) []string {
+	t.Helper()
+
+	var kinds []string
+
+	events, err := readEvents(ctx, pool, tenantID)
+	noErr(t, err)
+
+	for _, e := range events {
+		if e.TopicID == topic {
+			kinds = append(kinds, kindName(e.Kind))
+		}
+	}
+
+	return kinds
+}
+
+func assertKinds(ctx context.Context, t *testing.T, tenantID, topic uuid.UUID, what string, want ...string) {
+	t.Helper()
+
+	got := topicKinds(ctx, t, tenantID, topic)
+
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("flow: events of %s topic %s are %v, want %v", what, topic, got, want)
+	}
+}
+
+// viewState is a task's place in the views: "active <status>", "finalized <status>" or "absent".
+func viewState(ctx context.Context, t *testing.T, task uuid.UUID) string {
+	t.Helper()
+
+	var status string
+
+	err := pool.QueryRow(ctx, `SELECT 'active ' || status FROM v2_active_tasks_view WHERE id = $1
+		UNION ALL SELECT 'finalized ' || status FROM v2_finalized_tasks_view WHERE id = $1`, task).Scan(&status)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "absent"
+	}
+
+	if err != nil {
+		t.Fatalf("could not read the views of %s: %v", task, err)
+	}
+
+	return status
+}
+
+func assertState(ctx context.Context, t *testing.T, task uuid.UUID, what, want string) {
+	t.Helper()
+
+	if got := viewState(ctx, t, task); got != want {
+		t.Errorf("flow: %s %s is %q in the views, want %q", what, task, got, want)
+	}
+}
+
+func scalar(ctx context.Context, t *testing.T, query string, args ...any) string {
+	t.Helper()
+
+	var s *string
+
+	if err := pool.QueryRow(ctx, query, args...).Scan(&s); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("%s: %v", query, err)
+	}
+
+	if s == nil {
+		return "NULL"
+	}
+
+	return *s
+}
+
+func TestFlows(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	t.Run("push_creates_task_from_trigger", func(t *testing.T) {
+		tenantID, d := newTenant(ctx, t)
+
+		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", Priority: 3, EventKey: "order.created"}))
+		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "untriggered", Priority: 1}))
+
+		pushed, err := d.PushEvent(ctx, "order.created", []byte(`{"order":1}`), []byte(`{"source":"flow"}`))
+		noErr(t, err)
+
+		if len(pushed.Tasks) != 1 {
+			t.Fatalf("flow: the push created %d tasks, want 1", len(pushed.Tasks))
+		}
+
+		task := pushed.Tasks[0]
+
+		assertKinds(ctx, t, tenantID, pushed.EventID, "user event", "USER_EVENT_RECEIVED")
+		assertKinds(ctx, t, tenantID, task, "task", "TASK_CREATED")
+		assertState(ctx, t, task, "task", "active QUEUED")
+
+		if got := scalar(ctx, t, `SELECT triggering_event_id::text FROM v2_active_tasks_view WHERE id = $1`, task); got != pushed.EventID.String() {
+			t.Errorf("flow: task %s triggering_event_id is %s, want the pushed event %s", task, got, pushed.EventID)
+		}
+
+		if got := scalar(ctx, t, `SELECT priority::text FROM v2_active_tasks_view WHERE id = $1`, task); got != "3" {
+			t.Errorf("flow: task %s priority is %s, want the definition's 3", task, got)
+		}
+
+		t.Run("replay", func(t *testing.T) { checkReplay(ctx, t, pool, tenantID) })
+	})
+
+	t.Run("start_then_complete", func(t *testing.T) {
+		tenantID, d := newTenant(ctx, t)
+
+		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", EventKey: "k"}))
+		pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
+		noErr(t, err)
+		task := pushed.Tasks[0]
+
+		noErr(t, d.Start(ctx, task))
+		assertState(ctx, t, task, "task", "active RUNNING")
+
+		s, err := d.Complete(ctx, task, []byte(`{"ok":true}`))
+		noErr(t, err)
+
+		if s != nil {
+			t.Errorf("flow: completing task %s satisfied %+v; it has no waiter", task, s)
+		}
+
+		assertKinds(ctx, t, tenantID, task, "task", "TASK_CREATED", "TASK_STARTED", "TASK_COMPLETED")
+		assertState(ctx, t, task, "task", "finalized COMPLETED")
+
+		if got := scalar(ctx, t, `SELECT (started_at IS NOT NULL)::text || ' ' || coalesce(error_message, 'NULL') FROM v2_finalized_tasks_view WHERE id = $1`, task); got != "true NULL" {
+			t.Errorf("flow: finalized task %s has started_at set / error_message = %q, want \"true NULL\"", task, got)
+		}
+
+		t.Run("replay", func(t *testing.T) { checkReplay(ctx, t, pool, tenantID) })
+	})
+
+	t.Run("start_then_fail", func(t *testing.T) {
+		tenantID, d := newTenant(ctx, t)
+
+		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "plain", EventKey: "k"}))
+		pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
+		noErr(t, err)
+		task := pushed.Tasks[0]
+
+		noErr(t, d.Start(ctx, task))
+		_, err = d.Fail(ctx, task, "boom")
+		noErr(t, err)
+
+		assertKinds(ctx, t, tenantID, task, "task", "TASK_CREATED", "TASK_STARTED", "TASK_FAILED")
+		assertState(ctx, t, task, "task", "finalized FAILED")
+
+		if got := scalar(ctx, t, `SELECT error_message FROM v2_finalized_tasks_view WHERE id = $1`, task); got != "boom" {
+			t.Errorf("flow: failed task %s error_message is %q, want \"boom\"", task, got)
+		}
+
+		t.Run("replay", func(t *testing.T) { checkReplay(ctx, t, pool, tenantID) })
+	})
+
+	t.Run("durable_spawn_child_satisfies_parent", func(t *testing.T) {
+		tenantID, d := newTenant(ctx, t)
+
+		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
+		noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
+
+		pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
+		noErr(t, err)
+		parent := pushed.Tasks[0]
+		noErr(t, d.Start(ctx, parent))
+
+		spawned, err := d.Spawn(ctx, parent, "child", []byte(`{"n":1}`))
+		noErr(t, err)
+		child := spawned.TaskID
+
+		assertState(ctx, t, child, "child", "active QUEUED")
+
+		if got := scalar(ctx, t, `SELECT count(*)::text FROM v2_wait_condition WHERE task_id = $1 AND wait_for_task_id = $2`, parent, child); got != "1" {
+			t.Errorf("flow: parent %s has %s wait conditions on child %s, want 1", parent, got, child)
+		}
+
+		t.Run("replay_after_spawn", func(t *testing.T) { checkReplay(ctx, t, pool, tenantID) })
+
+		noErr(t, d.Start(ctx, child))
+		satisfied, err := d.Complete(ctx, child, []byte(`{"child":"done"}`))
+		noErr(t, err)
+
+		want := Satisfied{ParentID: parent, NodeID: spawned.NodeID, Order: 1}
+
+		if satisfied == nil || *satisfied != want {
+			t.Errorf("flow: completing child %s returned satisfied entry %+v, want %+v", child, satisfied, want)
+		}
+
+		assertKinds(ctx, t, tenantID, child, "child", "TASK_CREATED", "TASK_STARTED", "TASK_COMPLETED")
+		assertKinds(ctx, t, tenantID, parent, "parent", "TASK_CREATED", "TASK_STARTED", "DURABLE_ENTRY_CREATED", "DURABLE_ENTRY_SATISFIED")
+		assertState(ctx, t, child, "child", "finalized COMPLETED")
+		assertState(ctx, t, parent, "parent", "active RUNNING")
+
+		if got := scalar(ctx, t, `SELECT latest_node_id || ' ' || latest_satisfied_order FROM v2_durable_log_view WHERE task_id = $1`, parent); got != "1 1" {
+			t.Errorf("flow: parent %s durable log row has latest_node_id, latest_satisfied_order = %q, want \"1 1\"", parent, got)
+		}
+
+		if got := scalar(ctx, t, `SELECT count(*)::text FROM v2_wait_condition WHERE task_id = $1`, parent); got != "0" {
+			t.Errorf("flow: parent %s still has %s wait conditions after its child finished", parent, got)
+		}
+
+		t.Run("replay_after_child", func(t *testing.T) { checkReplay(ctx, t, pool, tenantID) })
+
+		_, err = d.Complete(ctx, parent, []byte(`{}`))
+		noErr(t, err)
+
+		assertKinds(ctx, t, tenantID, parent, "parent", "TASK_CREATED", "TASK_STARTED", "DURABLE_ENTRY_CREATED", "DURABLE_ENTRY_SATISFIED", "TASK_COMPLETED")
+		assertState(ctx, t, parent, "parent", "finalized COMPLETED")
+
+		if got := scalar(ctx, t, `SELECT count(*)::text FROM v2_durable_log_view WHERE task_id = $1`, parent); got != "0" {
+			t.Errorf("flow: finalized parent %s still has a durable log row", parent)
+		}
+
+		t.Run("replay", func(t *testing.T) { checkReplay(ctx, t, pool, tenantID) })
+	})
+}
+
+func envInt(t *testing.T, name string, def int64) int64 {
+	s := os.Getenv(name)
+
+	if s == "" {
+		return def
+	}
+
+	v, err := strconv.ParseInt(s, 10, 64)
+
+	if err != nil {
+		t.Fatalf("%s=%q is not an integer", name, s)
+	}
+
+	return v
+}
+
+// record is what the commands of the concurrency run answered.
+type record struct {
+	mu sync.Mutex
+	// spawns: parent -> node -> child
+	spawns map[uuid.UUID]map[int64]uuid.UUID
+	// orders: parent -> node -> the satisfied order the child's finish returned
+	orders map[uuid.UUID]map[int64]int64
+	// finalized: tasks for which a Complete or Fail returned success
+	finalized map[uuid.UUID]bool
+	// twice: satisfied entries returned by more than one finish
+	twice []string
+}
+
+func (r *record) spawned(parent uuid.UUID, s Spawned) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.spawns[parent] == nil {
+		r.spawns[parent] = map[int64]uuid.UUID{}
+	}
+
+	r.spawns[parent][s.NodeID] = s.TaskID
+}
+
+func (r *record) finished(task uuid.UUID, s *Satisfied) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.finalized[task] = true
+
+	if s == nil {
+		return
+	}
+
+	if r.orders[s.ParentID] == nil {
+		r.orders[s.ParentID] = map[int64]int64{}
+	}
+
+	if prev, ok := r.orders[s.ParentID][s.NodeID]; ok {
+		r.twice = append(r.twice, fmt.Sprintf("parent %s node %d returned order %d and then %d", s.ParentID, s.NodeID, prev, s.Order))
+	}
+
+	r.orders[s.ParentID][s.NodeID] = s.Order
+}
+
+// TestConcurrency races commands over many durable parents: siblings finalizing together,
+// duplicate starts, double finalizes, and (on half of the parents) a spawn and the children's
+// finishes racing the parent's own finalize. Some parents are left running with a child that never
+// finishes, so the durable log rows and wait conditions are still there to compare. Once every
+// command has returned it checks the log and the views.
+func TestConcurrency(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	seed := envInt(t, "INGEST_CHECK_SEED", time.Now().UnixNano())
+	parents := int(envInt(t, "INGEST_CHECK_PARENTS", 120))
+	parallel := int(envInt(t, "INGEST_CHECK_PARALLEL", 24))
+
+	t.Logf("seed %d (rerun with INGEST_CHECK_SEED=%d), %d parents, %d at a time", seed, seed, parents, parallel)
+
+	tenantID, d := newTenant(ctx, t)
+
+	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "parent"}))
+	noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
+
+	rec := &record{
+		spawns:    map[uuid.UUID]map[int64]uuid.UUID{},
+		orders:    map[uuid.UUID]map[int64]int64{},
+		finalized: map[uuid.UUID]bool{},
+	}
+
+	sem := make(chan struct{}, parallel)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < parents; i++ {
+		wg.Add(1)
+		sem <- struct{}{}
+
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			if err := runParent(ctx, d, rand.New(rand.NewSource(seed+int64(i))), i, rec); err != nil {
+				t.Errorf("parent run %d: %v", i, err)
+			}
+		}(i)
+	}
+
+	wg.Wait()
+
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	events, err := readEvents(ctx, pool, tenantID)
+	noErr(t, err)
+	topics := byTopic(events)
+
+	t.Logf("%d events on %d topics", len(events), len(topics))
+
+	t.Run("replay", func(t *testing.T) { checkReplay(ctx, t, pool, tenantID) })
+	t.Run("final_event_is_last", func(t *testing.T) { checkFinalIsLast(t, topics) })
+	t.Run("satisfied_order", func(t *testing.T) { checkSatisfiedOrder(t, topics, rec) })
+	t.Run("finalize_result", func(t *testing.T) { checkFinalizeResult(ctx, t, tenantID, rec) })
+	t.Run("scheduler_outbox", func(t *testing.T) { checkSchedulerOutbox(ctx, t, tenantID, events) })
+}
+
+// runParent creates a durable parent, spawns and starts its children, then fires the racing
+// commands together.
+func runParent(ctx context.Context, d Driver, rng *rand.Rand, i int, rec *record) error {
+	pushed, err := d.PushEvent(ctx, "parent", []byte(fmt.Sprintf(`{"run":%d}`, i)), nil)
+
+	if err != nil {
+		return err
+	}
+
+	parent := pushed.Tasks[0]
+
+	if err := d.Start(ctx, parent); err != nil {
+		return err
+	}
+
+	var children []uuid.UUID
+
+	for n := 2 + rng.Intn(7); len(children) < n; {
+		s, err := d.Spawn(ctx, parent, "child", []byte(fmt.Sprintf(`{"child":%d}`, len(children))))
+
+		if err != nil {
+			return fmt.Errorf("spawn on parent %s: %w", parent, err)
+		}
+
+		rec.spawned(parent, s)
+		children = append(children, s.TaskID)
+
+		if rng.Intn(5) > 0 {
+			if err := d.Start(ctx, s.TaskID); err != nil {
+				return err
+			}
+		}
+	}
+
+	var (
+		ops    []func() error
+		mu     sync.Mutex
+		late   []uuid.UUID
+		racing = rng.Intn(2) == 0
+		// left running: the parent and its first child never finish
+		running = !racing && rng.Intn(3) == 0
+	)
+
+	finish := func(task uuid.UUID, fail bool) func() error {
+		return func() error {
+			var (
+				s   *Satisfied
+				err error
+			)
+
+			if fail {
+				s, err = d.Fail(ctx, task, "failed")
+			} else {
+				s, err = d.Complete(ctx, task, []byte(`{"out":1}`))
+			}
+
+			if errors.Is(err, ErrNotActive) {
+				return nil
+			}
+
+			if err != nil {
+				return fmt.Errorf("finalize %s: %w", task, err)
+			}
+
+			rec.finished(task, s)
+
+			return nil
+		}
+	}
+
+	for j, child := range children {
+		if running && j == 0 {
+			continue
+		}
+
+		fail := rng.Intn(4) == 0
+		ops = append(ops, finish(child, fail))
+
+		if rng.Intn(3) == 0 {
+			ops = append(ops, finish(child, !fail))
+		}
+
+		if rng.Intn(3) == 0 {
+			child := child
+			ops = append(ops, func() error { return d.Start(ctx, child) })
+		}
+	}
+
+	if racing {
+		ops = append(ops, finish(parent, false))
+		ops = append(ops, func() error {
+			s, err := d.Spawn(ctx, parent, "child", []byte(`{"late":true}`))
+
+			if errors.Is(err, ErrNotActive) {
+				return nil
+			}
+
+			if err != nil {
+				return fmt.Errorf("spawn racing the finalize of parent %s: %w", parent, err)
+			}
+
+			rec.spawned(parent, s)
+
+			mu.Lock()
+			late = append(late, s.TaskID)
+			mu.Unlock()
+
+			return nil
+		})
+	}
+
+	rng.Shuffle(len(ops), func(a, b int) { ops[a], ops[b] = ops[b], ops[a] })
+
+	start := make(chan struct{})
+	errorsC := make(chan error, len(ops))
+
+	var wg sync.WaitGroup
+
+	for _, op := range ops {
+		wg.Add(1)
+
+		go func(op func() error) {
+			defer wg.Done()
+			<-start
+
+			if err := op(); err != nil {
+				errorsC <- err
+			}
+		}(op)
+	}
+
+	close(start)
+	wg.Wait()
+	close(errorsC)
+
+	if err, ok := <-errorsC; ok {
+		return err
+	}
+
+	if !racing && !running {
+		if err := finish(parent, false)(); err != nil {
+			return err
+		}
+	}
+
+	// a child spawned in the race finishes afterwards, whether or not its parent is final by then
+	for _, child := range late {
+		if err := d.Start(ctx, child); err != nil {
+			return err
+		}
+
+		if err := finish(child, false)(); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkFinalIsLast: a task's final lifecycle event is the last event of its topic, and there is
+// one of them.
+func checkFinalIsLast(t *testing.T, topics map[uuid.UUID][]event) {
+	r := newReport(t, "final_event_is_last")
+
+	for topic, evs := range topics {
+		var finals []event
+
+		for _, e := range evs {
+			if isFinal(e.Kind) {
+				finals = append(finals, e)
+			}
+		}
+
+		if len(finals) == 0 {
+			continue
+		}
+
+		if len(finals) > 1 {
+			r.fail("topic %s has %d final lifecycle events %s; topic events %s", topic, len(finals), describe(finals), describe(evs))
+		}
+
+		var after []event
+
+		for _, e := range evs {
+			if e.ID > finals[0].ID {
+				after = append(after, e)
+			}
+		}
+
+		if len(after) > 0 {
+			r.fail("topic %s has events %s after its final event %s; topic events %s", topic, describe(after), finals[0], describe(evs))
+		}
+	}
+
+	r.done()
+}
+
+// checkSatisfiedOrder: on each parent's topic, the DURABLE_ENTRY_SATISFIED events that were given
+// a satisfied order, in id order, are given 1..n. The order is the payload's when it carries one,
+// else the one the child's finish returned for the event's node.
+func checkSatisfiedOrder(t *testing.T, topics map[uuid.UUID][]event, rec *record) {
+	r := newReport(t, "satisfied_order")
+
+	for _, s := range rec.twice {
+		r.fail("a satisfied entry was returned twice: %s", s)
+	}
+
+	for parent := range rec.spawns {
+		evs := topics[parent]
+
+		finalID := int64(-1)
+
+		for _, e := range evs {
+			if isFinal(e.Kind) {
+				finalID = e.ID
+				break
+			}
+		}
+
+		var (
+			got    []int64
+			detail []string
+		)
+
+		for _, e := range evs {
+			if e.Kind != v2.EventKindDurableEntrySatisfied {
+				continue
+			}
+
+			// read without validation: only the node id is needed to find the returned order
+			var p v2.DurableEntrySatisfiedPayload
+
+			if err := json.Unmarshal(e.Payload, &p); err != nil || p.NodeID == 0 {
+				r.fail("parent %s event %s has no node_id: %s", parent, e, truncate(e.Payload))
+				continue
+			}
+
+			returned := rec.orders[parent][p.NodeID]
+			order := p.SatisfiedOrder
+
+			if order != 0 && returned != 0 && order != returned {
+				r.fail("parent %s event %s carries satisfied_order %d, the child's finish returned %d", parent, e, order, returned)
+			}
+
+			if order == 0 {
+				order = returned
+			}
+
+			if order == 0 {
+				if finalID < 0 || e.ID < finalID {
+					r.fail("parent %s event %s (node %d, child %s) comes before the parent's final event, but the child's finish returned no satisfied entry and the payload carries no order; topic events %s",
+						parent, e, p.NodeID, rec.spawns[parent][p.NodeID], describe(evs))
+				}
+
+				// after the parent's final event: reported by final_event_is_last
+				continue
+			}
+
+			got = append(got, order)
+			detail = append(detail, fmt.Sprintf("event %d node %d child %s order %d", e.ID, p.NodeID, rec.spawns[parent][p.NodeID], order))
+		}
+
+		for i, o := range got {
+			if o != int64(i+1) {
+				want := make([]int64, len(got))
+
+				for j := range want {
+					want[j] = int64(j + 1)
+				}
+
+				r.fail("parent %s: DURABLE_ENTRY_SATISFIED events in id order have satisfied orders %v, want %v: %v; topic events %s",
+					parent, got, want, detail, describe(evs))
+
+				break
+			}
+		}
+	}
+
+	r.done()
+}
+
+// checkFinalizeResult: a finalize that returned success left the task in the finalized view and
+// out of the active view.
+func checkFinalizeResult(ctx context.Context, t *testing.T, tenantID uuid.UUID, rec *record) {
+	r := newReport(t, "finalize_result")
+
+	ids := make([]uuid.UUID, 0, len(rec.finalized))
+
+	for id := range rec.finalized {
+		ids = append(ids, id)
+	}
+
+	rows, err := pool.Query(ctx, `
+		SELECT id,
+			EXISTS (SELECT 1 FROM v2_finalized_tasks_view f WHERE f.id = t.id AND f.tenant_id = $1),
+			EXISTS (SELECT 1 FROM v2_active_tasks_view a WHERE a.id = t.id AND a.tenant_id = $1)
+		FROM unnest($2::uuid[]) AS t(id)`, tenantID, ids)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			id                uuid.UUID
+			finalized, active bool
+		)
+
+		if err := rows.Scan(&id, &finalized, &active); err != nil {
+			t.Fatal(err)
+		}
+
+		if !finalized || active {
+			r.fail("task %s was finalized successfully but is in the finalized view: %v, in the active view: %v", id, finalized, active)
+		}
+	}
+
+	r.done()
+}
+
+// checkSchedulerOutbox: every TASK_CREATED and every final lifecycle event has exactly one message
+// on the namespace's scheduler topic naming it by event_id. Nothing consumes the topic here.
+func checkSchedulerOutbox(ctx context.Context, t *testing.T, tenantID uuid.UUID, events []event) {
+	r := newReport(t, "scheduler_outbox")
+
+	rows, err := pool.Query(ctx, `
+		SELECT (payload->>'event_id')::bigint, count(*)
+		FROM v2_outbox_message
+		WHERE topic = v2_scheduler_topic($1, $2) AND payload ? 'event_id'
+		GROUP BY 1`, tenantID, namespace)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	counts := map[int64]int{}
+
+	for rows.Next() {
+		var (
+			id int64
+			n  int
+		)
+
+		if err := rows.Scan(&id, &n); err != nil {
+			t.Fatal(err)
+		}
+
+		counts[id] = n
+	}
+
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	sort.Slice(events, func(i, j int) bool { return events[i].ID < events[j].ID })
+
+	for _, e := range events {
+		if e.Kind != v2.EventKindTaskCreated && !isFinal(e.Kind) {
+			continue
+		}
+
+		if n := counts[e.ID]; n != 1 {
+			r.fail("topic %s event %s has %d scheduler messages, want 1", e.TopicID, e, n)
+		}
+	}
+
+	r.done()
+}
