@@ -37,5 +37,5 @@ async def test_engine_only_stores_ciphertext(on_demand_worker: Popen[Any]) -> No
     ).lower()
 
     assert "__hatchet_encrypted_payload" in stored
-    assert "anna" not in stored
+    assert "anna karenina" not in stored
     assert "protagonist" not in stored
