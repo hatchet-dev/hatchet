@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,7 +30,9 @@ type namespaceKey struct {
 // roller's sealing grace period, since a writer may keep inserting into the previous chunk for up
 // to one refresh after a roll.
 type PartitionCache struct {
-	shared *sharedRepository
+	shared  *sharedRepository
+	tenants TenantRepository
+	running atomic.Bool
 
 	mu         sync.RWMutex
 	namespaces map[namespaceKey]int16
@@ -39,11 +42,40 @@ type PartitionCache struct {
 	lastRefresh time.Time
 }
 
-func newPartitionCache(shared *sharedRepository) *PartitionCache {
+func newPartitionCache(shared *sharedRepository, tenants TenantRepository) *PartitionCache {
 	return &PartitionCache{
 		shared:     shared,
+		tenants:    tenants,
 		namespaces: make(map[namespaceKey]int16),
 		active:     make(map[int16]int64),
+	}
+}
+
+// Run refreshes the cache every interval until ctx ends. While no tenant is on v2 there is
+// nothing to read and the tick does nothing. One loop per process: the scheduler and the
+// dispatcher of one engine share the cache, and a second Run returns at once.
+func (c *PartitionCache) Run(ctx context.Context, interval time.Duration) {
+	if !c.running.CompareAndSwap(false, true) {
+		return
+	}
+
+	defer c.running.Store(false)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		if c.tenants.Any(ctx) {
+			if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
+				c.shared.l.Error().Err(err).Msg("v2: could not refresh partition cache")
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
