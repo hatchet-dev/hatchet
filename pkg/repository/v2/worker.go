@@ -151,17 +151,7 @@ func (r *viewController) send(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID
 		return nil, err
 	}
 
-	if err := p.Send(ctx, tx); err != nil {
-		return nil, err
-	}
-
-	readErr := pubs.Read()
-
-	if err := p.Close(); err != nil {
-		return nil, err
-	}
-
-	return pubs, readErr
+	return pubs, flush(ctx, tx, p, pubs)
 }
 
 // inTx runs f in a transaction and publishes the wake-ups it returns once that has committed.

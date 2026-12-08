@@ -6,10 +6,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// ViewController projects what users and workers do onto the views. Every task write is one
-// pipelined batch that appends the events through the EventLog, writes the view rows and hands the
-// namespace's scheduler its message, then publishes the wake-up once the batch has committed; the
-// worker writes are one transaction each. The gRPC services depend on this interface only.
+// ViewController projects what users and workers do onto the views. Every write is one
+// transaction; a task write appends its events to the log, projects them onto the views from their
+// payloads and hands the namespace's scheduler its messages (see ingest.go), and the wake-ups are
+// published once the transaction has committed. The gRPC services depend on this interface only.
 type ViewController interface {
 	// CreateTasks appends TASK_CREATED for each task (and USER_EVENT_RECEIVED for the event that
 	// triggered them, and DURABLE_ENTRY_CREATED on the parent for durable spawns), projects the
@@ -17,13 +17,13 @@ type ViewController interface {
 	CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, event *UserEvent, tasks []CreateTaskOpts) error
 
 	// StartTask appends TASK_STARTED. attempt, when the worker named one, must be the task's
-	// current attempt. delivered, if set, is deleted in the same batch.
+	// current attempt. delivered, if set, is deleted in the same transaction.
 	StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32, delivered *DeliveredMessage) error
 
 	// FinalizeTask appends the final lifecycle event, moves the task to the finalized view,
-	// satisfies the durable log entry waiting on it (DURABLE_ENTRY_SATISFIED on the waiter's
-	// topic, in the same batch) and tells the scheduler. It returns the satisfied entry when
-	// there is one for the caller to deliver.
+	// satisfies the durable log entry waiting on it while the waiting task is active
+	// (DURABLE_ENTRY_SATISFIED on the waiter's topic, in the same transaction) and tells the
+	// scheduler. It returns the satisfied entry when there is one for the caller to deliver.
 	FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error)
 
 	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver.
@@ -52,11 +52,10 @@ type ViewController interface {
 // worker (worker.go) repositories behind one interface.
 type viewController struct {
 	*sharedRepository
-	log        EventLog
 	partitions *PartitionCache
 	outbox     *Outbox
 }
 
-func newViewController(shared *sharedRepository, log EventLog, partitions *PartitionCache, outbox *Outbox) ViewController {
-	return &viewController{sharedRepository: shared, log: log, partitions: partitions, outbox: outbox}
+func newViewController(shared *sharedRepository, partitions *PartitionCache, outbox *Outbox) ViewController {
+	return &viewController{sharedRepository: shared, partitions: partitions, outbox: outbox}
 }

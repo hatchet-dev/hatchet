@@ -105,9 +105,8 @@ type TaskFailedPayload struct {
 
 func (*TaskFailedPayload) EventKind() EventKind { return EventKindTaskFailed }
 
-func (p *TaskFailedPayload) missing() []string {
-	return need(nil, p.ErrorMessage != "", "error_message")
-}
+// A failure may come without a message.
+func (*TaskFailedPayload) missing() []string { return nil }
 
 // DurableEntryCreatedPayload is DURABLE_ENTRY_CREATED, on the durable task's topic: an entry of its
 // log that waits on a spawned task, and the wait condition it registers.

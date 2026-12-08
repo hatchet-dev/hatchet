@@ -1,11 +1,18 @@
--- name: LockDurableTask :batchexec
--- First statement of a batch that extends a durable task's log: locks its log row and fails the
--- batch unless the caller is the current invocation and extends the log at its end.
+-- name: LockDurableLog :batchone
+-- Locks a durable task's log row, right after its active row, before an entry of its log is
+-- created or satisfied.
 SELECT
-    v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, @latest_node_id::bigint);
+    invocation_count,
+    latest_node_id,
+    latest_satisfied_order
+FROM
+    v2_durable_log_view
+WHERE
+    task_id = @task_id::uuid
+FOR UPDATE;
 
 -- name: InsertDurableLogView :batchexec
--- Created with the durable task, right after its TASK_CREATED event.
+-- Projection of a durable task's TASK_CREATED.
 INSERT INTO v2_durable_log_view (
     task_id,
     tenant_id,
@@ -16,32 +23,32 @@ INSERT INTO v2_durable_log_view (
     @task_id::uuid,
     @tenant_id::uuid,
     @namespace::text,
-    currval((@event_sequence::text)::regclass),
+    @event_id::bigint,
     ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
 );
 
 -- name: UpdateDurableLogViewEntryCreated :batchexec
--- Projection of DURABLE_ENTRY_CREATED. LockDurableTask has checked the invocation and the node.
+-- Projection of DURABLE_ENTRY_CREATED.
 UPDATE
     v2_durable_log_view
 SET
     latest_node_id = @node_id::bigint,
-    last_event_id = GREATEST(last_event_id, currval((@event_sequence::text)::regclass)),
+    invocation_count = @invocation_count::integer,
+    last_event_id = @event_id::bigint,
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     task_id = @task_id::uuid;
 
--- name: UpdateDurableLogViewEntrySatisfied :batchone
--- Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
+-- name: UpdateDurableLogViewEntrySatisfied :batchexec
+-- Projection of DURABLE_ENTRY_SATISFIED.
 UPDATE
     v2_durable_log_view
 SET
-    latest_satisfied_order = latest_satisfied_order + 1,
-    last_event_id = GREATEST(last_event_id, currval((@event_sequence::text)::regclass)),
+    latest_satisfied_order = @satisfied_order::bigint,
+    last_event_id = @event_id::bigint,
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
-    task_id = @task_id::uuid
-RETURNING latest_satisfied_order, invocation_count;
+    task_id = @task_id::uuid;
 
 -- name: DeleteDurableLogView :batchexec
 DELETE FROM

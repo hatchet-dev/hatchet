@@ -37,6 +37,11 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
 	}
 
+	// the event's and its tasks' log events carry the payload, which the log requires to be JSON
+	if len(payload) == 0 {
+		payload = []byte("{}")
+	}
+
 	var additionalMeta []byte
 
 	if req.AdditionalMetadata != nil {
@@ -86,7 +91,7 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
 	)
 
-	event := &repov2.UserEvent{ID: eventID, Key: req.Key, Payload: payload}
+	event := &repov2.UserEvent{ID: eventID, Key: req.Key, Payload: payload, AdditionalMetadata: additionalMeta}
 
 	if err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, event, tasks); err != nil {
 		if errors.Is(err, repov2.ErrNamespaceNotPlaced) {

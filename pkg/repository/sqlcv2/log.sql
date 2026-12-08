@@ -2,9 +2,9 @@
 -- DBTX (Pipeline.Chunk, ChunkDB) rewrites the table name to the chunk's own table
 -- (v2_stream_event_c{chunk_id}) before the statement is sent.
 
--- name: InsertEvent :batchexec
--- The one write to the log. id comes from the chunk table's default (the partition sequence), so the
--- statements that follow it in the same batch read it back with currval.
+-- name: InsertEvent :batchone
+-- The one write to the log. id comes from the chunk table's default (the partition sequence); the
+-- writer holds the lock of the topic's view row by now, so a topic's ids follow its commit order.
 INSERT INTO v2_stream_event (
     tenant_id,
     topic_id,
@@ -15,7 +15,8 @@ INSERT INTO v2_stream_event (
     @topic_id::uuid,
     @kind::smallint,
     @payload::bytea
-);
+)
+RETURNING id;
 
 -- name: GetEvent :one
 SELECT

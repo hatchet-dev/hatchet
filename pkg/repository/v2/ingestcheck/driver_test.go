@@ -72,8 +72,6 @@ type viewControllerDriver struct {
 	repo     v2.Repository
 
 	mu sync.Mutex
-	// durable records each task's definition kind, as the dispatcher learns it from the assignment
-	durable map[uuid.UUID]bool
 	// waiter is the parent entry each spawned child satisfies, as the scheduler's assignment
 	// message carries it to the dispatcher (DispatchMessage.Waiter)
 	waiter map[uuid.UUID]*v2.Waiter
@@ -103,7 +101,6 @@ func newViewControllerDriver(ctx context.Context, pool *pgxpool.Pool, tenantID u
 	return &viewControllerDriver{
 		tenantID: tenantID,
 		repo:     repo,
-		durable:  make(map[uuid.UUID]bool),
 		waiter:   make(map[uuid.UUID]*v2.Waiter),
 		parents:  make(map[uuid.UUID]*parentLog),
 	}, nil
@@ -175,8 +172,6 @@ func (d *viewControllerDriver) PushEvent(ctx context.Context, key string, payloa
 
 	d.mu.Lock()
 	for i, cfg := range configs {
-		d.durable[res.Tasks[i]] = cfg.IsDurable()
-
 		if cfg.IsDurable() {
 			d.parents[res.Tasks[i]] = &parentLog{}
 		}
@@ -205,7 +200,7 @@ func (d *viewControllerDriver) Fail(ctx context.Context, task uuid.UUID, message
 // durable stream, so FinalizeTask returns the satisfied entry instead of routing it.
 func (d *viewControllerDriver) finalize(ctx context.Context, task uuid.UUID, status v2.TaskFinalStatus, payload []byte, msg *string) (*Satisfied, error) {
 	d.mu.Lock()
-	isDurable, waiter := d.durable[task], d.waiter[task]
+	waiter := d.waiter[task]
 	d.mu.Unlock()
 
 	entry, err := d.repo.Views().FinalizeTask(ctx, d.tenantID, namespace, v2.FinalizeTaskOpts{
@@ -213,7 +208,6 @@ func (d *viewControllerDriver) finalize(ctx context.Context, task uuid.UUID, sta
 		Status:          status,
 		Payload:         payload,
 		ErrorMessage:    msg,
-		IsDurable:       isDurable,
 		Waiter:          waiter,
 		DeliversLocally: func(uuid.UUID) bool { return true },
 	})
@@ -274,7 +268,6 @@ func (d *viewControllerDriver) Spawn(ctx context.Context, parent uuid.UUID, chil
 	log.lastNode = nodeID
 
 	d.mu.Lock()
-	d.durable[childID] = cfg.IsDurable()
 	d.waiter[childID] = &v2.Waiter{TaskID: parent, NodeID: nodeID}
 
 	if cfg.IsDurable() {

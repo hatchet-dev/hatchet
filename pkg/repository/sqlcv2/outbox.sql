@@ -1,18 +1,6 @@
 -- name: InsertOutboxMessage :batchone
--- One message, bound to the event inserted just before it in the batch: event_id is that event's
--- id. The row is returned so that the writer can publish it as the consumer's wake-up once the
--- batch has committed.
-INSERT INTO v2_outbox_message (
-    topic,
-    payload
-) VALUES (
-    @topic::text,
-    @payload::jsonb || jsonb_build_object('event_id', currval((@event_sequence::text)::regclass))
-)
-RETURNING id, topic, payload;
-
--- name: InsertOutboxMessagePlain :batchone
--- One message that refers to no event of the batch.
+-- The row is returned so that the writer can publish it as the consumer's wake-up once the batch has
+-- committed.
 INSERT INTO v2_outbox_message (
     topic,
     payload

@@ -1,11 +1,17 @@
--- name: LockTask :batchexec
--- First statement of a batch that writes a lifecycle event of an existing task: locks the task's
--- active row and fails the batch when the task is not active or not in one of the statuses.
+-- name: LockActiveTask :batchone
+-- Locks a task's active row before an event is written on its topic, and returns its attempt. No
+-- row: the task is not active (finalized, or never existed for this tenant).
 SELECT
-    v2_lock_task(@tenant_id::uuid, @task_id::uuid, (sqlc.narg('statuses')::text[])::v2_task_status[], sqlc.narg('attempt')::integer);
+    (retry_count + internal_retry_count)::integer AS attempt
+FROM
+    v2_active_tasks_view
+WHERE
+    id = @task_id::uuid
+    AND tenant_id = @tenant_id::uuid
+FOR UPDATE;
 
 -- name: InsertActiveTask :batchexec
--- Projection of TASK_CREATED. Runs right after the InsertEvent for the same topic in the same batch.
+-- Projection of TASK_CREATED.
 INSERT INTO v2_active_tasks_view (
     id,
     tenant_id,
@@ -43,8 +49,8 @@ INSERT INTO v2_active_tasks_view (
     @schedule_timeout_at::timestamptz,
     sqlc.narg('triggering_event_id')::uuid,
     sqlc.narg('additional_metadata')::jsonb,
-    currval((@event_sequence::text)::regclass),
-    currval((@event_sequence::text)::regclass),
+    @event_id::bigint,
+    @event_id::bigint,
     ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
 );
 
@@ -54,8 +60,8 @@ UPDATE
     v2_active_tasks_view
 SET
     status = 'RUNNING',
-    started_at = now(),
-    last_event_id = GREATEST(last_event_id, currval((@event_sequence::text)::regclass)),
+    started_at = @started_at::timestamptz,
+    last_event_id = @event_id::bigint,
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid;
@@ -104,13 +110,13 @@ SELECT
     a.display_name,
     a.retry_count,
     a.worker_id,
-    COALESCE(a.started_at, sqlc.narg('started_at')::timestamptz),
+    a.started_at,
     now(),
     sqlc.narg('error_message')::text,
     a.created_event_id,
-    currval((@event_sequence::text)::regclass),
+    @event_id::bigint,
     a.additional_metadata,
-    currval((@event_sequence::text)::regclass),
+    @event_id::bigint,
     v2_append_chunk(a.chunk_ranges, @chunk_id::bigint)
 FROM
     active a;

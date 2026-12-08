@@ -44,7 +44,7 @@ func NewRepository(pool *pgxpool.Pool, outbox *Outbox, l *zerolog.Logger) Reposi
 		configs:    newConfigRepository(shared),
 		scheduler:  newSchedulerRepository(shared),
 		partitions: partitions,
-		views:      newViewController(shared, newEventLog(shared), partitions, outbox),
+		views:      newViewController(shared, partitions, outbox),
 		outbox:     outbox,
 	}
 }

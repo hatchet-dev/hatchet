@@ -231,10 +231,17 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 
 		nodeID++
 
+		// TASK_CREATED carries the input, which the log requires to be JSON
+		input := []byte(opt.Input)
+
+		if len(input) == 0 {
+			input = []byte("{}")
+		}
+
 		create := repov2.CreateTaskOpts{
 			ID:           childID,
 			Config:       cfg,
-			Input:        []byte(opt.Input),
+			Input:        input,
 			RootTaskID:   childID,
 			ParentTaskID: &taskID,
 			ChildIndex:   opt.ChildIndex,

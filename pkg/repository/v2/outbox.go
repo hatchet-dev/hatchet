@@ -28,9 +28,9 @@ const recentIDs = 16384
 // Outbox is the v2 engine's private outbox (v2_outbox_message, see sql/schema/v2.sql): a fork of
 // the pgoutbox pattern tuned for the hot path.
 //
-//   - Producers queue their message inserts onto the same pipeline as the event and view writes,
-//     so a write to the log and its hand-off cost one round trip. Once the batch has committed
-//     they publish the inserted rows on the engine's pub/sub (NATS in production).
+//   - Producers queue their message inserts onto the same pipeline as their view writes, in the
+//     transaction that writes the log, so the hand-off costs no round trip of its own. Once that
+//     has committed they publish the inserted rows on the engine's pub/sub (NATS in production).
 //   - That wake-up carries the message, so a live consumer acts without reading the table.
 //   - Consumers take no per-topic lease and open no explicit transaction. Exclusivity comes from
 //     v2 ownership (a namespace's scheduler owns the partition; a dispatch topic belongs to one
@@ -72,11 +72,11 @@ type notification struct {
 // Publications are the messages one pipeline inserts. Usage, around the pipeline's own life:
 //
 //	pubs := outbox.NewPublications()
-//	pubs.AddForEvent(ctx, p, topic, msg, sequence)   // queue inserts, in pipeline order
+//	pubs.Add(ctx, p, topic, msg)                     // queue inserts, in pipeline order
 //	p.Send(...)
 //	pubs.Read()                                      // in queue order with the pipeline's other reads
-//	p.Close()                                        // the commit
-//	pubs.Publish(ctx)                                // only after a successful Close
+//	p.Close()
+//	pubs.Publish(ctx)                                // only once the writes have committed
 type Publications struct {
 	o     *Outbox
 	reads []func() error
@@ -97,34 +97,7 @@ func (pubs *Publications) collect(id int64, topic string, payload []byte, err er
 	return nil
 }
 
-// AddForEvent queues a message directly behind the event insert it belongs to: its event_id is
-// filled in SQL from the sequence's current value, which is that event's id.
-func (pubs *Publications) AddForEvent(ctx context.Context, p *Pipeline, topic string, msg any, eventSequence string) error {
-	payload, err := json.Marshal(msg)
-
-	if err != nil {
-		return fmt.Errorf("could not marshal outbox message for topic %s: %w", topic, err)
-	}
-
-	res := pubs.o.queries.InsertOutboxMessage(ctx, p.DB(), []sqlcv2.InsertOutboxMessageParams{{Topic: topic, Payload: payload, EventSequence: eventSequence}})
-
-	pubs.reads = append(pubs.reads, func() (err error) {
-		res.QueryRow(func(_ int, row *sqlcv2.InsertOutboxMessageRow, rowErr error) {
-			if rowErr != nil {
-				err = rowErr
-				return
-			}
-
-			err = pubs.collect(row.ID, row.Topic, row.Payload, nil)
-		})
-
-		return err
-	})
-
-	return nil
-}
-
-// Add queues a message that refers to no event of the pipeline.
+// Add queues the insert of a message onto p.
 func (pubs *Publications) Add(ctx context.Context, p *Pipeline, topic string, msg any) error {
 	payload, err := json.Marshal(msg)
 
@@ -132,10 +105,10 @@ func (pubs *Publications) Add(ctx context.Context, p *Pipeline, topic string, ms
 		return fmt.Errorf("could not marshal outbox message for topic %s: %w", topic, err)
 	}
 
-	res := pubs.o.queries.InsertOutboxMessagePlain(ctx, p.DB(), []sqlcv2.InsertOutboxMessagePlainParams{{Topic: topic, Payload: payload}})
+	res := pubs.o.queries.InsertOutboxMessage(ctx, p.DB(), []sqlcv2.InsertOutboxMessageParams{{Topic: topic, Payload: payload}})
 
 	pubs.reads = append(pubs.reads, func() (err error) {
-		res.QueryRow(func(_ int, row *sqlcv2.InsertOutboxMessagePlainRow, rowErr error) {
+		res.QueryRow(func(_ int, row *sqlcv2.InsertOutboxMessageRow, rowErr error) {
 			if rowErr != nil {
 				err = rowErr
 				return

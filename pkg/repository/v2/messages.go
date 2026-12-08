@@ -43,7 +43,7 @@ type SchedulerMessage struct {
 	// across the processes it passes through.
 	Trace map[string]string `json:"trace,omitempty"`
 
-	// EventID is the log event this message was written with (filled in SQL from the sequence).
+	// EventID is the log event this message was written with.
 	EventID int64 `json:"event_id,omitempty"`
 	// ChunkID is the chunk that event is in.
 	ChunkID int64 `json:"chunk_id,omitempty"`
