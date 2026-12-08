@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,6 +48,9 @@ type SchedulingPool struct {
 	mu       sync.Mutex
 	owned    []int16
 	onChange func(owned []int16)
+
+	// registered is set once the process row exists; only then is there anything to clean up
+	registered atomic.Bool
 
 	// finalizedDay is the UTC day the finalized view's partitions were last ensured for
 	finalizedDay time.Time
@@ -91,7 +95,7 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 	go func() {
 		defer wg.Done()
-		p.loop(ctx, time.Second, p.refresh)
+		p.repo.Partitions().Run(ctx, time.Second)
 	}()
 
 	go func() {
@@ -111,8 +115,8 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer releaseCancel()
 
-		// a process that never took part (no v2 tenant) has nothing to release
-		if !p.repo.Tenants().Any(releaseCtx) {
+		// a process that never registered (no v2 tenant) has nothing to release
+		if !p.registered.Load() {
 			return nil
 		}
 
@@ -127,7 +131,7 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 }
 
 // loop runs f now and then every interval until ctx ends. While no tenant is on v2 the ticks do
-// nothing, so a v1-only deployment, with or without the v2 schema, never touches the v2 tables.
+// nothing: a v1-only deployment, with or without the v2 schema, writes no v2 row.
 func (p *SchedulingPool) loop(ctx context.Context, interval time.Duration, f func(context.Context)) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -145,13 +149,6 @@ func (p *SchedulingPool) loop(ctx context.Context, interval time.Duration, f fun
 	}
 }
 
-// refresh keeps this process's copy of placement and active chunks current.
-func (p *SchedulingPool) refresh(ctx context.Context) {
-	if err := p.repo.Partitions().Refresh(ctx); err != nil && ctx.Err() == nil {
-		p.l.Error().Err(err).Msg("v2 scheduler: could not refresh partition cache")
-	}
-}
-
 // reconcile is the ownership tick: stay alive, place new tenants, claim a fair share of
 // partitions and record what this process owns.
 func (p *SchedulingPool) reconcile(ctx context.Context) {
@@ -164,6 +161,8 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 		p.l.Error().Err(err).Msg("v2 scheduler: heartbeat failed")
 		return
 	}
+
+	p.registered.Store(true)
 
 	if err := sched.PlaceTenants(ctx); err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: could not place tenants")
@@ -210,9 +209,11 @@ func (p *SchedulingPool) releaseExcess(ctx context.Context, owned []int16) []int
 	// whatever follows ownership lets go of the excess before it changes hands
 	p.setOwned(keep)
 
+	// on a failed release the database decides: the next tick lists what this process still owns,
+	// and until then it acts only for the partitions it meant to keep
 	if err := p.repo.Scheduler().ReleaseSomePartitions(ctx, p.processID, release); err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: could not release excess partitions")
-		return owned
+		return keep
 	}
 
 	p.l.Info().Int("released", len(release)).Int("kept", len(keep)).Msg("v2 scheduler: released partitions above fair share")
@@ -231,7 +232,7 @@ func (p *SchedulingPool) roll(ctx context.Context) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-scheduler-roll-chunks")
 	defer span.End()
 
-	rolled, err := p.repo.Scheduler().RollChunks(ctx, owned, p.opts.Roll)
+	rolled, err := p.repo.Scheduler().RollChunks(ctx, p.processID, owned, p.opts.Roll)
 
 	if err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: roller failed")
