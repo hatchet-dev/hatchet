@@ -25,6 +25,15 @@
 --   `task v2-schema-apply` loads it into a fresh database (DATABASE_URL) for local work. Migrations are
 --   added once the schema is agreed on.
 --
+--   A tenant is served by the v2 engine when it has a v2_tenant row, which only `hatchet-admin tenant
+--   opt-in-v2` creates. To flip a local tenant: `go run ./cmd/hatchet-migrate` (v0/v1 schema), then
+--   `DATABASE_URL=... task v2-schema-apply`, then `go run ./cmd/hatchet-admin quickstart` (a tenant and a
+--   user), `go run ./cmd/hatchet-admin token create --tenant-id <id>` (a token), then
+--   `go run ./cmd/hatchet-admin tenant opt-in-v2 --tenant-id <id>`. Confirm with `SELECT id FROM
+--   v2_tenant`; within seconds the engine routes the tenant's gRPC calls to the v2 path (within a
+--   minute if the engine was started before the schema was applied: a missing schema is probed once
+--   a minute).
+--
 -- Design assumptions (from the 2027 engine doc and the chunked-log research spec)
 --
 --   * Namespaces are first class. Every task carries (tenant_id, namespace) and the unit of partition
@@ -883,20 +892,17 @@ CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
 -- step row. A task references exactly one config row, so "what is the configuration of this task" is
 -- one primary-key lookup. In v1 the same question is a six-table join per task.
 --
--- Rows are MUTABLE. Registering a definition upserts its row in place and bumps revision; this
--- replaces v0's immutable WorkflowVersion chain. Consequences and how they are handled:
---   * config_id is stable for the life of the name, so a task row references it without a version id.
---     version is a label the API may send and the UI shows, never a key.
---   * The scheduler caches configs by (id, revision). The registration transaction publishes a
---     config message on the namespace's scheduler topic (v2_scheduler_topic), so caches refresh on
---     change rather than by polling updated_at.
---   * A change applies to tasks created after it. The two fields the in-memory scheduler cannot let
---     move under a queued task, queue and action_id, are snapshotted onto the task row at insert;
---     everything else (timeouts, retries, labels, limits) is read live and so changes take effect on
---     the next decision the scheduler makes for the task.
---   * Pause is a column, not a side table, because the row is mutable and keyed by name already.
---   * Deletion is a tombstone (deleted_at) so in-flight tasks keep resolving their config; the unique
---     name index excludes tombstones so the name can be registered again.
+-- A definition (tenant_id, namespace, name) has one row per version string it was registered with,
+-- each MUTABLE in place. Registration without a version overwrites the latest row (v0 when there
+-- is none); registration with a version
+-- overwrites that version's row, inserting it and making it the latest when it is new. Latest means
+-- most recently registered, not highest; runs resolve the is_latest row, tasks reference their
+-- version row by id for life. An overwrite bumps revision (the scheduler's cache key) and is skipped
+-- when the checksum is unchanged; queue and action_id are snapshotted onto the task row so an
+-- overwrite never moves a queued task. Steps are child rows of their version row, upserted by
+-- step_readable_id and tombstoned when they disappear from the DAG, never deleted: active tasks
+-- reference them. Pause is set on every version row of the definition. Deletion is a tombstone
+-- (deleted_at); the unique indexes exclude tombstones so the name can be registered again.
 --
 -- Policies that were satellite tables are jsonb columns. They are read once per task at insert time
 -- (expressions) or once per revision by the scheduler (limits), never filtered on in SQL; a jsonb
@@ -911,8 +917,10 @@ CREATE TABLE v2_task_config (
     kind                     v2_task_config_kind       NOT NULL,
     parent_config_id         uuid,                                          -- steps only: the DAG row
     step_readable_id         text,                                          -- steps only
-    -- optional label from the API; informational
-    version                  text,
+    -- semver as the API sent it, normalized to a leading v; v0 when the API sent none
+    version                  text                      NOT NULL DEFAULT 'v0',
+    -- the version runs resolve to: the most recently registered one, exactly one per root name
+    is_latest                boolean                   NOT NULL DEFAULT true,
     -- bumped on every registration that changes the row; cache key for the scheduler
     revision                 bigint                    NOT NULL DEFAULT 1,
     checksum                 text                      NOT NULL,            -- of the registration request; an unchanged checksum skips the write
@@ -975,8 +983,11 @@ CREATE TABLE v2_task_config (
     CONSTRAINT v2_task_config_namespace_check CHECK (length(namespace) > 0)
 );
 
--- resolve a root name to its live definition (trigger, cron, schedule, API run, registration upsert)
-CREATE UNIQUE INDEX v2_task_config_name_idx ON v2_task_config (tenant_id, namespace, name)
+-- resolve a root name to the version runs use (trigger, cron, schedule, API run)
+CREATE UNIQUE INDEX v2_task_config_latest_idx ON v2_task_config (tenant_id, namespace, name)
+    WHERE is_latest AND parent_config_id IS NULL AND deleted_at IS NULL;
+-- resolve a root name and version to its row (registration)
+CREATE UNIQUE INDEX v2_task_config_version_idx ON v2_task_config (tenant_id, namespace, name, version)
     WHERE parent_config_id IS NULL AND deleted_at IS NULL;
 -- resolve a step within its DAG (registration upsert, orchestrator spawn)
 CREATE UNIQUE INDEX v2_task_config_step_idx ON v2_task_config (parent_config_id, step_readable_id)
