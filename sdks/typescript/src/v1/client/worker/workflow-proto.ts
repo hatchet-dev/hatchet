@@ -33,6 +33,8 @@ export const ON_SUCCESS_TASK_NAME = 'on-success-task';
 export interface WorkflowProtoOptions {
   /** The namespace prefixed onto the workflow name and its event triggers. */
   namespace?: string;
+  /** Registers the workflow so that only runs carrying an engine-attached auth context may trigger it. */
+  requiresAuth?: boolean;
   /**
    * When true the on-success task is left out, matching how a durable-only registration
    * behaves on the worker. Defaults to false.
@@ -234,6 +236,15 @@ export function workflowToProto(
 
   const durableTaskSet = new Set(workflow._durableTasks);
 
+  if (opts.requiresAuth) {
+    const batched = workflow._tasks.find((task) => batchOf(task));
+    if (batched) {
+      throw new Error(
+        `task ${batched.name} is a batch task, a client created with withAuth cannot register it because the auth handler runs once per task run`
+      );
+    }
+  }
+
   return {
     name: workflow.name,
     description: workflow.description || '',
@@ -244,6 +255,7 @@ export function workflowToProto(
     concurrencyArr: mapConcurrencyPb(concurrencyArr),
     onFailureTask: onFailureTaskOf(workflow),
     defaultPriority: workflow.defaultPriority,
+    requiresAuth: opts.requiresAuth ?? false,
     inputJsonSchema,
     tasks: [...workflow._tasks, ...workflow._durableTasks].map<CreateTaskOpts>((task) => ({
       readableId: task.name,

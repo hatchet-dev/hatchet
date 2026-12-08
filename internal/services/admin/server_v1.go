@@ -17,6 +17,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/admin/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/constants"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -49,6 +50,12 @@ func (a *AdminServiceImpl) triggerWorkflowV1(ctx context.Context, req *v1contrac
 		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("tenant has reached %d%% of its task runs limit", trLimit))
 	}
 
+	authContext, err := runtoken.Authorize(ctx, a.repov1, tenantId, req.Name, req.ParentId != nil || req.ParentTaskRunExternalId != nil)
+
+	if err != nil {
+		return nil, err
+	}
+
 	opt, err := a.newTriggerOpt(ctx, tenantId, req)
 
 	if err != nil {
@@ -57,6 +64,10 @@ func (a *AdminServiceImpl) triggerWorkflowV1(ctx context.Context, req *v1contrac
 		}
 
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
+	}
+
+	if authContext != nil {
+		opt.AuthContext = authContext
 	}
 
 	if err := v1.ValidateJSONB(opt.Data, "payload"); err != nil {

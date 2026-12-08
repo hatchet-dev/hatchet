@@ -367,8 +367,9 @@ type durableTaskInvocation struct {
 
 	isRunningOnOperator bool
 
-	releasesMu sync.Mutex
-	releases   map[orderedReleaseKey]*orderedRelease
+	releasesMu  sync.Mutex
+	releases    map[orderedReleaseKey]*orderedRelease
+	lastPurgeAt time.Time // guarded by releasesMu
 }
 
 type orderedReleaseKey struct {
@@ -422,7 +423,8 @@ func (d *DispatcherServiceImpl) processDurableTaskMessage(
 	ctx context.Context,
 	invocation *durableTaskInvocation,
 	req *contracts.DurableTaskRequest,
-	registerTask func(string),
+	storeThisStreamInDurableInvocationsForTask func(taskExternalId string),
+	storeThisStreamInDurableInvocationsForWaitingTask func(taskExternalId string),
 ) {
 	if msg, isRegisterWorker := req.GetMessage().(*contracts.DurableTaskRequest_RegisterWorker); isRegisterWorker {
 		if err := d.handleRegisterWorker(ctx, invocation, msg.RegisterWorker); err != nil {
@@ -433,16 +435,16 @@ func (d *DispatcherServiceImpl) processDurableTaskMessage(
 
 	switch msg := req.GetMessage().(type) {
 	case *contracts.DurableTaskRequest_Memo:
-		registerTask(msg.Memo.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.Memo.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_TriggerRuns:
-		registerTask(msg.TriggerRuns.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.TriggerRuns.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_WaitFor:
-		registerTask(msg.WaitFor.DurableTaskExternalId)
+		storeThisStreamInDurableInvocationsForTask(msg.WaitFor.DurableTaskExternalId)
 	case *contracts.DurableTaskRequest_WorkerStatus:
 		// a worker that reconnects mid-wait only sends status heartbeats, so this is
 		// the only chance to route pushed satisfied entries back to its new session
 		for _, entry := range msg.WorkerStatus.WaitingEntries {
-			registerTask(entry.DurableTaskExternalId)
+			storeThisStreamInDurableInvocationsForWaitingTask(entry.DurableTaskExternalId)
 		}
 	}
 
@@ -719,7 +721,20 @@ func (d *DispatcherServiceImpl) durableTask(
 
 	defer reqWg.Wait()
 
-	registerTask := func(externalIdStr string) {
+	// A request for a task means this stream runs the task's current invocation, so it overwrites
+	// the entry even if another stream stored itself for a later invocation since this stream
+	// last saw the task.
+	storeThisStreamInDurableInvocationsForTask := func(externalIdStr string) {
+		taskExtId, err := uuid.Parse(externalIdStr)
+		if err != nil {
+			return
+		}
+
+		d.durableInvocations.Store(durableInvocationsKey{tenantId: tenantId, taskId: taskExtId}, invocation)
+		registeredTasks[taskExtId] = struct{}{}
+	}
+
+	storeThisStreamInDurableInvocationsForWaitingTask := func(externalIdStr string) {
 		taskExtId, err := uuid.Parse(externalIdStr)
 		if err != nil {
 			return
@@ -790,16 +805,16 @@ func (d *DispatcherServiceImpl) durableTask(
 
 			switch msg := r.req.GetMessage().(type) {
 			case *contracts.DurableTaskRequest_Memo:
-				registerTask(msg.Memo.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.Memo.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_TriggerRuns:
-				registerTask(msg.TriggerRuns.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.TriggerRuns.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_WaitFor:
-				registerTask(msg.WaitFor.DurableTaskExternalId)
+				storeThisStreamInDurableInvocationsForTask(msg.WaitFor.DurableTaskExternalId)
 			case *contracts.DurableTaskRequest_WorkerStatus:
 				// a worker that reconnects mid-wait only sends status heartbeats, so this is
 				// the only chance to route pushed satisfied entries back to its new session
 				for _, entry := range msg.WorkerStatus.WaitingEntries {
-					registerTask(entry.DurableTaskExternalId)
+					storeThisStreamInDurableInvocationsForWaitingTask(entry.DurableTaskExternalId)
 				}
 			}
 
@@ -901,7 +916,17 @@ func (d *DispatcherServiceImpl) RegisterDurableTask(ctx context.Context, externa
 
 	registeredTasks := make(map[uuid.UUID]struct{})
 
-	registerTask := func(externalIdStr string) {
+	storeThisStreamInDurableInvocationsForTask := func(externalIdStr string) {
+		taskExtId, err := uuid.Parse(externalIdStr)
+		if err != nil {
+			return
+		}
+
+		d.durableInvocations.Store(durableInvocationsKey{tenantId: invocation.tenantId, taskId: taskExtId}, invocation)
+		registeredTasks[taskExtId] = struct{}{}
+	}
+
+	storeThisStreamInDurableInvocationsForWaitingTask := func(externalIdStr string) {
 		taskExtId, err := uuid.Parse(externalIdStr)
 		if err != nil {
 			return
@@ -946,7 +971,7 @@ func (d *DispatcherServiceImpl) RegisterDurableTask(ctx context.Context, externa
 					return
 				}
 
-				d.processDurableTaskMessage(ctx, invocation, req, registerTask)
+				d.processDurableTaskMessage(ctx, invocation, req, storeThisStreamInDurableInvocationsForTask, storeThisStreamInDurableInvocationsForWaitingTask)
 			}
 		}
 	}()
@@ -1106,6 +1131,8 @@ func (d *DispatcherServiceImpl) sendNonDeterminismError(invocation *durableTaskI
 }
 
 func (d *DispatcherServiceImpl) sendStaleInvocationEviction(invocation *durableTaskInvocation, sie *v1.StaleInvocationError) error {
+	d.durableInvocations.CompareAndDelete(durableInvocationsKey{tenantId: invocation.tenantId, taskId: sie.TaskExternalId}, invocation)
+
 	return invocation.send(&contracts.DurableTaskResponse{
 		Message: &contracts.DurableTaskResponse_ServerEvict{
 			ServerEvict: &contracts.DurableTaskServerEvictNotice{
@@ -1817,8 +1844,10 @@ func (d *DispatcherServiceImpl) handleWorkerStatus(
 		d.evictIdleOperatorTasks(ctx, invocation, uniqueExternalIds, staleExternalIds, callbacks)
 	}
 
-	d.evictTimedOutOrderedReleases(ctx, invocation)
-	invocation.pruneIdleReleases(durableReleaseIdleTTL)
+	if invocation.releasePurgeDue() {
+		d.evictTimedOutOrderedReleases(ctx, invocation)
+		invocation.pruneIdleReleases(durableReleaseIdleTTL)
+	}
 
 	return nil
 }
@@ -1872,7 +1901,30 @@ func (d *DispatcherServiceImpl) evictIdleOperatorTasks(
 // durableOrderedReleaseGapTimeout bounds how long a held EntryCompleted may wait for a
 // missing lower satisfied_order before the invocation is evicted to restart cleanly.
 const durableOrderedReleaseGapTimeout = 60 * time.Second
-const durableReleaseIdleTTL = 24 * time.Hour
+
+// durableReleaseIdleTTL bounds how long a release with nothing held is kept after its last
+// delivery. Task completion is reported on the worker's action stream, which this session never
+// sees, so every finished invocation leaves a release behind until it ages out and a long TTL
+// grows the map with every task ever completed on the session. A pruned release is rebuilt from
+// the highest satisfied_order the worker reports for invocations with a pending callback.
+const durableReleaseIdleTTL = 5 * time.Minute
+
+// durableReleasePurgeInterval bounds how often the gap-timeout and idle purges walk the whole
+// release map. Workers send worker_status on every callback registration, not just on a timer,
+// so purging on each one would cost O(registration rate x live releases).
+const durableReleasePurgeInterval = 5 * time.Second
+
+func (s *durableTaskInvocation) releasePurgeDue() bool {
+	s.releasesMu.Lock()
+	defer s.releasesMu.Unlock()
+
+	if time.Since(s.lastPurgeAt) < durableReleasePurgeInterval {
+		return false
+	}
+
+	s.lastPurgeAt = time.Now()
+	return true
+}
 
 func (d *DispatcherServiceImpl) evictTimedOutOrderedReleases(ctx context.Context, invocation *durableTaskInvocation) {
 	for _, timedOut := range invocation.timedOutOrderedReleases(durableOrderedReleaseGapTimeout) {
@@ -2074,6 +2126,7 @@ func (d *DispatcherServiceImpl) TriggerDAGSteps(ctx context.Context, tenantId uu
 				UserMessage:               &stepLabel,
 				Data:                      []byte(req.Input),
 				AdditionalMetadata:        req.AdditionalMetadata,
+				AuthContext:               task.AuthContext,
 				ParentExternalId:          &task.ExternalID,
 				ParentTaskId:              &task.ID,
 				ParentTaskInsertedAt:      &task.InsertedAt.Time,
