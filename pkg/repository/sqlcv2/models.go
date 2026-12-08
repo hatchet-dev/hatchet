@@ -152,6 +152,64 @@ func AllV2ConcurrencyLimitStrategyValues() []V2ConcurrencyLimitStrategy {
 	}
 }
 
+type V2IdempotencyMethod string
+
+const (
+	V2IdempotencyMethodTTL    V2IdempotencyMethod = "TTL"
+	V2IdempotencyMethodSTATUS V2IdempotencyMethod = "STATUS"
+)
+
+func (e *V2IdempotencyMethod) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2IdempotencyMethod(s)
+	case string:
+		*e = V2IdempotencyMethod(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2IdempotencyMethod: %T", src)
+	}
+	return nil
+}
+
+type NullV2IdempotencyMethod struct {
+	V2IdempotencyMethod V2IdempotencyMethod `json:"v2_idempotency_method"`
+	Valid               bool                `json:"valid"` // Valid is true if V2IdempotencyMethod is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2IdempotencyMethod) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2IdempotencyMethod, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2IdempotencyMethod.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2IdempotencyMethod) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2IdempotencyMethod), nil
+}
+
+func (e V2IdempotencyMethod) Valid() bool {
+	switch e {
+	case V2IdempotencyMethodTTL,
+		V2IdempotencyMethodSTATUS:
+		return true
+	}
+	return false
+}
+
+func AllV2IdempotencyMethodValues() []V2IdempotencyMethod {
+	return []V2IdempotencyMethod{
+		V2IdempotencyMethodTTL,
+		V2IdempotencyMethodSTATUS,
+	}
+}
+
 type V2IncomingWebhookAuthType string
 
 const (
@@ -856,6 +914,146 @@ func AllV2ProcessKindValues() []V2ProcessKind {
 	}
 }
 
+type V2RunFinalStatus string
+
+const (
+	V2RunFinalStatusCOMPLETED V2RunFinalStatus = "COMPLETED"
+	V2RunFinalStatusFAILED    V2RunFinalStatus = "FAILED"
+	V2RunFinalStatusCANCELLED V2RunFinalStatus = "CANCELLED"
+	V2RunFinalStatusSKIPPED   V2RunFinalStatus = "SKIPPED"
+)
+
+func (e *V2RunFinalStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2RunFinalStatus(s)
+	case string:
+		*e = V2RunFinalStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2RunFinalStatus: %T", src)
+	}
+	return nil
+}
+
+type NullV2RunFinalStatus struct {
+	V2RunFinalStatus V2RunFinalStatus `json:"v2_run_final_status"`
+	Valid            bool             `json:"valid"` // Valid is true if V2RunFinalStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2RunFinalStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2RunFinalStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2RunFinalStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2RunFinalStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2RunFinalStatus), nil
+}
+
+func (e V2RunFinalStatus) Valid() bool {
+	switch e {
+	case V2RunFinalStatusCOMPLETED,
+		V2RunFinalStatusFAILED,
+		V2RunFinalStatusCANCELLED,
+		V2RunFinalStatusSKIPPED:
+		return true
+	}
+	return false
+}
+
+func AllV2RunFinalStatusValues() []V2RunFinalStatus {
+	return []V2RunFinalStatus{
+		V2RunFinalStatusCOMPLETED,
+		V2RunFinalStatusFAILED,
+		V2RunFinalStatusCANCELLED,
+		V2RunFinalStatusSKIPPED,
+	}
+}
+
+type V2RunStatus string
+
+const (
+	V2RunStatusQUEUED               V2RunStatus = "QUEUED"
+	V2RunStatusBLOCKEDBYCONCURRENCY V2RunStatus = "BLOCKED_BY_CONCURRENCY"
+	V2RunStatusBLOCKEDBYRATELIMIT   V2RunStatus = "BLOCKED_BY_RATE_LIMIT"
+	V2RunStatusWAITINGFORRETRY      V2RunStatus = "WAITING_FOR_RETRY"
+	V2RunStatusWAITINGFORCONDITIONS V2RunStatus = "WAITING_FOR_CONDITIONS"
+	V2RunStatusPAUSED               V2RunStatus = "PAUSED"
+	V2RunStatusASSIGNED             V2RunStatus = "ASSIGNED"
+	V2RunStatusRUNNING              V2RunStatus = "RUNNING"
+)
+
+func (e *V2RunStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2RunStatus(s)
+	case string:
+		*e = V2RunStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2RunStatus: %T", src)
+	}
+	return nil
+}
+
+type NullV2RunStatus struct {
+	V2RunStatus V2RunStatus `json:"v2_run_status"`
+	Valid       bool        `json:"valid"` // Valid is true if V2RunStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2RunStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2RunStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2RunStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2RunStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2RunStatus), nil
+}
+
+func (e V2RunStatus) Valid() bool {
+	switch e {
+	case V2RunStatusQUEUED,
+		V2RunStatusBLOCKEDBYCONCURRENCY,
+		V2RunStatusBLOCKEDBYRATELIMIT,
+		V2RunStatusWAITINGFORRETRY,
+		V2RunStatusWAITINGFORCONDITIONS,
+		V2RunStatusPAUSED,
+		V2RunStatusASSIGNED,
+		V2RunStatusRUNNING:
+		return true
+	}
+	return false
+}
+
+func AllV2RunStatusValues() []V2RunStatus {
+	return []V2RunStatus{
+		V2RunStatusQUEUED,
+		V2RunStatusBLOCKEDBYCONCURRENCY,
+		V2RunStatusBLOCKEDBYRATELIMIT,
+		V2RunStatusWAITINGFORRETRY,
+		V2RunStatusWAITINGFORCONDITIONS,
+		V2RunStatusPAUSED,
+		V2RunStatusASSIGNED,
+		V2RunStatusRUNNING,
+	}
+}
+
 type V2SandboxEventKind string
 
 const (
@@ -1252,384 +1450,125 @@ func AllV2StickyStrategyValues() []V2StickyStrategy {
 	}
 }
 
-type V2TaskConfigKind string
+type V2TaskVersionKind string
 
 const (
-	V2TaskConfigKindTASK        V2TaskConfigKind = "TASK"
-	V2TaskConfigKindDURABLETASK V2TaskConfigKind = "DURABLE_TASK"
-	V2TaskConfigKindDAG         V2TaskConfigKind = "DAG"
+	V2TaskVersionKindTASK        V2TaskVersionKind = "TASK"
+	V2TaskVersionKindDURABLETASK V2TaskVersionKind = "DURABLE_TASK"
+	V2TaskVersionKindDAG         V2TaskVersionKind = "DAG"
 )
 
-func (e *V2TaskConfigKind) Scan(src interface{}) error {
+func (e *V2TaskVersionKind) Scan(src interface{}) error {
 	switch s := src.(type) {
 	case []byte:
-		*e = V2TaskConfigKind(s)
+		*e = V2TaskVersionKind(s)
 	case string:
-		*e = V2TaskConfigKind(s)
+		*e = V2TaskVersionKind(s)
 	default:
-		return fmt.Errorf("unsupported scan type for V2TaskConfigKind: %T", src)
+		return fmt.Errorf("unsupported scan type for V2TaskVersionKind: %T", src)
 	}
 	return nil
 }
 
-type NullV2TaskConfigKind struct {
-	V2TaskConfigKind V2TaskConfigKind `json:"v2_task_config_kind"`
-	Valid            bool             `json:"valid"` // Valid is true if V2TaskConfigKind is not NULL
+type NullV2TaskVersionKind struct {
+	V2TaskVersionKind V2TaskVersionKind `json:"v2_task_version_kind"`
+	Valid             bool              `json:"valid"` // Valid is true if V2TaskVersionKind is not NULL
 }
 
 // Scan implements the Scanner interface.
-func (ns *NullV2TaskConfigKind) Scan(value interface{}) error {
+func (ns *NullV2TaskVersionKind) Scan(value interface{}) error {
 	if value == nil {
-		ns.V2TaskConfigKind, ns.Valid = "", false
+		ns.V2TaskVersionKind, ns.Valid = "", false
 		return nil
 	}
 	ns.Valid = true
-	return ns.V2TaskConfigKind.Scan(value)
+	return ns.V2TaskVersionKind.Scan(value)
 }
 
 // Value implements the driver Valuer interface.
-func (ns NullV2TaskConfigKind) Value() (driver.Value, error) {
+func (ns NullV2TaskVersionKind) Value() (driver.Value, error) {
 	if !ns.Valid {
 		return nil, nil
 	}
-	return string(ns.V2TaskConfigKind), nil
+	return string(ns.V2TaskVersionKind), nil
 }
 
-func (e V2TaskConfigKind) Valid() bool {
+func (e V2TaskVersionKind) Valid() bool {
 	switch e {
-	case V2TaskConfigKindTASK,
-		V2TaskConfigKindDURABLETASK,
-		V2TaskConfigKindDAG:
+	case V2TaskVersionKindTASK,
+		V2TaskVersionKindDURABLETASK,
+		V2TaskVersionKindDAG:
 		return true
 	}
 	return false
 }
 
-func AllV2TaskConfigKindValues() []V2TaskConfigKind {
-	return []V2TaskConfigKind{
-		V2TaskConfigKindTASK,
-		V2TaskConfigKindDURABLETASK,
-		V2TaskConfigKindDAG,
+func AllV2TaskVersionKindValues() []V2TaskVersionKind {
+	return []V2TaskVersionKind{
+		V2TaskVersionKindTASK,
+		V2TaskVersionKindDURABLETASK,
+		V2TaskVersionKindDAG,
 	}
 }
 
-type V2TaskFinalStatus string
+type V2TaskVersionWaitKind string
 
 const (
-	V2TaskFinalStatusCOMPLETED V2TaskFinalStatus = "COMPLETED"
-	V2TaskFinalStatusFAILED    V2TaskFinalStatus = "FAILED"
-	V2TaskFinalStatusCANCELLED V2TaskFinalStatus = "CANCELLED"
-	V2TaskFinalStatusSKIPPED   V2TaskFinalStatus = "SKIPPED"
+	V2TaskVersionWaitKindSLEEP          V2TaskVersionWaitKind = "SLEEP"
+	V2TaskVersionWaitKindUSEREVENT      V2TaskVersionWaitKind = "USER_EVENT"
+	V2TaskVersionWaitKindPARENTOVERRIDE V2TaskVersionWaitKind = "PARENT_OVERRIDE"
 )
 
-func (e *V2TaskFinalStatus) Scan(src interface{}) error {
+func (e *V2TaskVersionWaitKind) Scan(src interface{}) error {
 	switch s := src.(type) {
 	case []byte:
-		*e = V2TaskFinalStatus(s)
+		*e = V2TaskVersionWaitKind(s)
 	case string:
-		*e = V2TaskFinalStatus(s)
+		*e = V2TaskVersionWaitKind(s)
 	default:
-		return fmt.Errorf("unsupported scan type for V2TaskFinalStatus: %T", src)
+		return fmt.Errorf("unsupported scan type for V2TaskVersionWaitKind: %T", src)
 	}
 	return nil
 }
 
-type NullV2TaskFinalStatus struct {
-	V2TaskFinalStatus V2TaskFinalStatus `json:"v2_task_final_status"`
-	Valid             bool              `json:"valid"` // Valid is true if V2TaskFinalStatus is not NULL
+type NullV2TaskVersionWaitKind struct {
+	V2TaskVersionWaitKind V2TaskVersionWaitKind `json:"v2_task_version_wait_kind"`
+	Valid                 bool                  `json:"valid"` // Valid is true if V2TaskVersionWaitKind is not NULL
 }
 
 // Scan implements the Scanner interface.
-func (ns *NullV2TaskFinalStatus) Scan(value interface{}) error {
+func (ns *NullV2TaskVersionWaitKind) Scan(value interface{}) error {
 	if value == nil {
-		ns.V2TaskFinalStatus, ns.Valid = "", false
+		ns.V2TaskVersionWaitKind, ns.Valid = "", false
 		return nil
 	}
 	ns.Valid = true
-	return ns.V2TaskFinalStatus.Scan(value)
+	return ns.V2TaskVersionWaitKind.Scan(value)
 }
 
 // Value implements the driver Valuer interface.
-func (ns NullV2TaskFinalStatus) Value() (driver.Value, error) {
+func (ns NullV2TaskVersionWaitKind) Value() (driver.Value, error) {
 	if !ns.Valid {
 		return nil, nil
 	}
-	return string(ns.V2TaskFinalStatus), nil
+	return string(ns.V2TaskVersionWaitKind), nil
 }
 
-func (e V2TaskFinalStatus) Valid() bool {
+func (e V2TaskVersionWaitKind) Valid() bool {
 	switch e {
-	case V2TaskFinalStatusCOMPLETED,
-		V2TaskFinalStatusFAILED,
-		V2TaskFinalStatusCANCELLED,
-		V2TaskFinalStatusSKIPPED:
+	case V2TaskVersionWaitKindSLEEP,
+		V2TaskVersionWaitKindUSEREVENT,
+		V2TaskVersionWaitKindPARENTOVERRIDE:
 		return true
 	}
 	return false
 }
 
-func AllV2TaskFinalStatusValues() []V2TaskFinalStatus {
-	return []V2TaskFinalStatus{
-		V2TaskFinalStatusCOMPLETED,
-		V2TaskFinalStatusFAILED,
-		V2TaskFinalStatusCANCELLED,
-		V2TaskFinalStatusSKIPPED,
-	}
-}
-
-type V2TaskStatus string
-
-const (
-	V2TaskStatusQUEUED      V2TaskStatus = "QUEUED"
-	V2TaskStatusHELD        V2TaskStatus = "HELD"
-	V2TaskStatusRATELIMITED V2TaskStatus = "RATE_LIMITED"
-	V2TaskStatusBACKINGOFF  V2TaskStatus = "BACKING_OFF"
-	V2TaskStatusWAITING     V2TaskStatus = "WAITING"
-	V2TaskStatusPAUSED      V2TaskStatus = "PAUSED"
-	V2TaskStatusASSIGNED    V2TaskStatus = "ASSIGNED"
-	V2TaskStatusRUNNING     V2TaskStatus = "RUNNING"
-)
-
-func (e *V2TaskStatus) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2TaskStatus(s)
-	case string:
-		*e = V2TaskStatus(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2TaskStatus: %T", src)
-	}
-	return nil
-}
-
-type NullV2TaskStatus struct {
-	V2TaskStatus V2TaskStatus `json:"v2_task_status"`
-	Valid        bool         `json:"valid"` // Valid is true if V2TaskStatus is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2TaskStatus) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2TaskStatus, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2TaskStatus.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2TaskStatus) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2TaskStatus), nil
-}
-
-func (e V2TaskStatus) Valid() bool {
-	switch e {
-	case V2TaskStatusQUEUED,
-		V2TaskStatusHELD,
-		V2TaskStatusRATELIMITED,
-		V2TaskStatusBACKINGOFF,
-		V2TaskStatusWAITING,
-		V2TaskStatusPAUSED,
-		V2TaskStatusASSIGNED,
-		V2TaskStatusRUNNING:
-		return true
-	}
-	return false
-}
-
-func AllV2TaskStatusValues() []V2TaskStatus {
-	return []V2TaskStatus{
-		V2TaskStatusQUEUED,
-		V2TaskStatusHELD,
-		V2TaskStatusRATELIMITED,
-		V2TaskStatusBACKINGOFF,
-		V2TaskStatusWAITING,
-		V2TaskStatusPAUSED,
-		V2TaskStatusASSIGNED,
-		V2TaskStatusRUNNING,
-	}
-}
-
-type V2TenantEnvironment string
-
-const (
-	V2TenantEnvironmentLocal       V2TenantEnvironment = "local"
-	V2TenantEnvironmentDevelopment V2TenantEnvironment = "development"
-	V2TenantEnvironmentProduction  V2TenantEnvironment = "production"
-)
-
-func (e *V2TenantEnvironment) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2TenantEnvironment(s)
-	case string:
-		*e = V2TenantEnvironment(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2TenantEnvironment: %T", src)
-	}
-	return nil
-}
-
-type NullV2TenantEnvironment struct {
-	V2TenantEnvironment V2TenantEnvironment `json:"v2_tenant_environment"`
-	Valid               bool                `json:"valid"` // Valid is true if V2TenantEnvironment is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2TenantEnvironment) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2TenantEnvironment, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2TenantEnvironment.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2TenantEnvironment) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2TenantEnvironment), nil
-}
-
-func (e V2TenantEnvironment) Valid() bool {
-	switch e {
-	case V2TenantEnvironmentLocal,
-		V2TenantEnvironmentDevelopment,
-		V2TenantEnvironmentProduction:
-		return true
-	}
-	return false
-}
-
-func AllV2TenantEnvironmentValues() []V2TenantEnvironment {
-	return []V2TenantEnvironment{
-		V2TenantEnvironmentLocal,
-		V2TenantEnvironmentDevelopment,
-		V2TenantEnvironmentProduction,
-	}
-}
-
-type V2TenantMajorEngineVersion string
-
-const (
-	V2TenantMajorEngineVersionV0 V2TenantMajorEngineVersion = "V0"
-	V2TenantMajorEngineVersionV1 V2TenantMajorEngineVersion = "V1"
-	V2TenantMajorEngineVersionV2 V2TenantMajorEngineVersion = "V2"
-)
-
-func (e *V2TenantMajorEngineVersion) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2TenantMajorEngineVersion(s)
-	case string:
-		*e = V2TenantMajorEngineVersion(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2TenantMajorEngineVersion: %T", src)
-	}
-	return nil
-}
-
-type NullV2TenantMajorEngineVersion struct {
-	V2TenantMajorEngineVersion V2TenantMajorEngineVersion `json:"v2_tenant_major_engine_version"`
-	Valid                      bool                       `json:"valid"` // Valid is true if V2TenantMajorEngineVersion is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2TenantMajorEngineVersion) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2TenantMajorEngineVersion, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2TenantMajorEngineVersion.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2TenantMajorEngineVersion) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2TenantMajorEngineVersion), nil
-}
-
-func (e V2TenantMajorEngineVersion) Valid() bool {
-	switch e {
-	case V2TenantMajorEngineVersionV0,
-		V2TenantMajorEngineVersionV1,
-		V2TenantMajorEngineVersionV2:
-		return true
-	}
-	return false
-}
-
-func AllV2TenantMajorEngineVersionValues() []V2TenantMajorEngineVersion {
-	return []V2TenantMajorEngineVersion{
-		V2TenantMajorEngineVersionV0,
-		V2TenantMajorEngineVersionV1,
-		V2TenantMajorEngineVersionV2,
-	}
-}
-
-type V2TenantMajorUiVersion string
-
-const (
-	V2TenantMajorUiVersionV0 V2TenantMajorUiVersion = "V0"
-	V2TenantMajorUiVersionV1 V2TenantMajorUiVersion = "V1"
-)
-
-func (e *V2TenantMajorUiVersion) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2TenantMajorUiVersion(s)
-	case string:
-		*e = V2TenantMajorUiVersion(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2TenantMajorUiVersion: %T", src)
-	}
-	return nil
-}
-
-type NullV2TenantMajorUiVersion struct {
-	V2TenantMajorUiVersion V2TenantMajorUiVersion `json:"v2_tenant_major_ui_version"`
-	Valid                  bool                   `json:"valid"` // Valid is true if V2TenantMajorUiVersion is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2TenantMajorUiVersion) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2TenantMajorUiVersion, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2TenantMajorUiVersion.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2TenantMajorUiVersion) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2TenantMajorUiVersion), nil
-}
-
-func (e V2TenantMajorUiVersion) Valid() bool {
-	switch e {
-	case V2TenantMajorUiVersionV0,
-		V2TenantMajorUiVersionV1:
-		return true
-	}
-	return false
-}
-
-func AllV2TenantMajorUiVersionValues() []V2TenantMajorUiVersion {
-	return []V2TenantMajorUiVersion{
-		V2TenantMajorUiVersionV0,
-		V2TenantMajorUiVersionV1,
+func AllV2TaskVersionWaitKindValues() []V2TaskVersionWaitKind {
+	return []V2TaskVersionWaitKind{
+		V2TaskVersionWaitKindSLEEP,
+		V2TaskVersionWaitKindUSEREVENT,
+		V2TaskVersionWaitKindPARENTOVERRIDE,
 	}
 }
 
@@ -1938,10 +1877,79 @@ func AllV2WaitKindValues() []V2WaitKind {
 	}
 }
 
+type V2WorkerLabelComparator string
+
+const (
+	V2WorkerLabelComparatorEQUAL              V2WorkerLabelComparator = "EQUAL"
+	V2WorkerLabelComparatorNOTEQUAL           V2WorkerLabelComparator = "NOT_EQUAL"
+	V2WorkerLabelComparatorGREATERTHAN        V2WorkerLabelComparator = "GREATER_THAN"
+	V2WorkerLabelComparatorGREATERTHANOREQUAL V2WorkerLabelComparator = "GREATER_THAN_OR_EQUAL"
+	V2WorkerLabelComparatorLESSTHAN           V2WorkerLabelComparator = "LESS_THAN"
+	V2WorkerLabelComparatorLESSTHANOREQUAL    V2WorkerLabelComparator = "LESS_THAN_OR_EQUAL"
+)
+
+func (e *V2WorkerLabelComparator) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2WorkerLabelComparator(s)
+	case string:
+		*e = V2WorkerLabelComparator(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2WorkerLabelComparator: %T", src)
+	}
+	return nil
+}
+
+type NullV2WorkerLabelComparator struct {
+	V2WorkerLabelComparator V2WorkerLabelComparator `json:"v2_worker_label_comparator"`
+	Valid                   bool                    `json:"valid"` // Valid is true if V2WorkerLabelComparator is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2WorkerLabelComparator) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2WorkerLabelComparator, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2WorkerLabelComparator.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2WorkerLabelComparator) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2WorkerLabelComparator), nil
+}
+
+func (e V2WorkerLabelComparator) Valid() bool {
+	switch e {
+	case V2WorkerLabelComparatorEQUAL,
+		V2WorkerLabelComparatorNOTEQUAL,
+		V2WorkerLabelComparatorGREATERTHAN,
+		V2WorkerLabelComparatorGREATERTHANOREQUAL,
+		V2WorkerLabelComparatorLESSTHAN,
+		V2WorkerLabelComparatorLESSTHANOREQUAL:
+		return true
+	}
+	return false
+}
+
+func AllV2WorkerLabelComparatorValues() []V2WorkerLabelComparator {
+	return []V2WorkerLabelComparator{
+		V2WorkerLabelComparatorEQUAL,
+		V2WorkerLabelComparatorNOTEQUAL,
+		V2WorkerLabelComparatorGREATERTHAN,
+		V2WorkerLabelComparatorGREATERTHANOREQUAL,
+		V2WorkerLabelComparatorLESSTHAN,
+		V2WorkerLabelComparatorLESSTHANOREQUAL,
+	}
+}
+
 type V2WorkerSdks string
 
 const (
-	V2WorkerSdksUNKNOWN    V2WorkerSdks = "UNKNOWN"
 	V2WorkerSdksGO         V2WorkerSdks = "GO"
 	V2WorkerSdksPYTHON     V2WorkerSdks = "PYTHON"
 	V2WorkerSdksTYPESCRIPT V2WorkerSdks = "TYPESCRIPT"
@@ -1985,8 +1993,7 @@ func (ns NullV2WorkerSdks) Value() (driver.Value, error) {
 
 func (e V2WorkerSdks) Valid() bool {
 	switch e {
-	case V2WorkerSdksUNKNOWN,
-		V2WorkerSdksGO,
+	case V2WorkerSdksGO,
 		V2WorkerSdksPYTHON,
 		V2WorkerSdksTYPESCRIPT,
 		V2WorkerSdksRUBY:
@@ -1997,7 +2004,6 @@ func (e V2WorkerSdks) Valid() bool {
 
 func AllV2WorkerSdksValues() []V2WorkerSdks {
 	return []V2WorkerSdks{
-		V2WorkerSdksUNKNOWN,
 		V2WorkerSdksGO,
 		V2WorkerSdksPYTHON,
 		V2WorkerSdksTYPESCRIPT,
@@ -2005,70 +2011,12 @@ func AllV2WorkerSdksValues() []V2WorkerSdks {
 	}
 }
 
-type V2WorkerType string
-
-const (
-	V2WorkerTypeMANAGED    V2WorkerType = "MANAGED"
-	V2WorkerTypeSELFHOSTED V2WorkerType = "SELFHOSTED"
-)
-
-func (e *V2WorkerType) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2WorkerType(s)
-	case string:
-		*e = V2WorkerType(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2WorkerType: %T", src)
-	}
-	return nil
-}
-
-type NullV2WorkerType struct {
-	V2WorkerType V2WorkerType `json:"v2_worker_type"`
-	Valid        bool         `json:"valid"` // Valid is true if V2WorkerType is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2WorkerType) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2WorkerType, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2WorkerType.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2WorkerType) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2WorkerType), nil
-}
-
-func (e V2WorkerType) Valid() bool {
-	switch e {
-	case V2WorkerTypeMANAGED,
-		V2WorkerTypeSELFHOSTED:
-		return true
-	}
-	return false
-}
-
-func AllV2WorkerTypeValues() []V2WorkerType {
-	return []V2WorkerType{
-		V2WorkerTypeMANAGED,
-		V2WorkerTypeSELFHOSTED,
-	}
-}
-
-type V2ActiveTasksView struct {
+type V2ActiveRuns struct {
 	ID                  uuid.UUID                   `json:"id"`
 	TenantID            uuid.UUID                   `json:"tenant_id"`
 	Namespace           string                      `json:"namespace"`
-	ConfigID            uuid.UUID                   `json:"config_id"`
-	Status              V2TaskStatus                `json:"status"`
+	TaskVersionID       uuid.UUID                   `json:"task_version_id"`
+	Status              V2RunStatus                 `json:"status"`
 	RootTaskID          uuid.UUID                   `json:"root_task_id"`
 	ParentTaskID        *uuid.UUID                  `json:"parent_task_id"`
 	ChildIndex          pgtype.Int4                 `json:"child_index"`
@@ -2174,27 +2122,26 @@ type V2EventFilter struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
-type V2FinalizedTasksView struct {
-	ID                 uuid.UUID                   `json:"id"`
-	TenantID           uuid.UUID                   `json:"tenant_id"`
-	Namespace          string                      `json:"namespace"`
-	ConfigID           uuid.UUID                   `json:"config_id"`
-	Status             V2TaskFinalStatus           `json:"status"`
-	RootTaskID         uuid.UUID                   `json:"root_task_id"`
-	ParentTaskID       *uuid.UUID                  `json:"parent_task_id"`
-	ChildIndex         pgtype.Int4                 `json:"child_index"`
-	ChildKey           pgtype.Text                 `json:"child_key"`
-	DisplayName        string                      `json:"display_name"`
-	RetryCount         int32                       `json:"retry_count"`
-	WorkerID           *uuid.UUID                  `json:"worker_id"`
-	StartedAt          pgtype.Timestamptz          `json:"started_at"`
-	FinalizedAt        pgtype.Timestamptz          `json:"finalized_at"`
-	ErrorMessage       pgtype.Text                 `json:"error_message"`
-	CreatedEventID     int64                       `json:"created_event_id"`
-	FinalizedEventID   int64                       `json:"finalized_event_id"`
-	AdditionalMetadata []byte                      `json:"additional_metadata"`
-	LastEventID        int64                       `json:"last_event_id"`
-	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+type V2FinalizedRuns struct {
+	ID               uuid.UUID                   `json:"id"`
+	TenantID         uuid.UUID                   `json:"tenant_id"`
+	Namespace        string                      `json:"namespace"`
+	TaskVersionID    uuid.UUID                   `json:"task_version_id"`
+	Status           V2RunFinalStatus            `json:"status"`
+	RootTaskID       uuid.UUID                   `json:"root_task_id"`
+	ParentTaskID     *uuid.UUID                  `json:"parent_task_id"`
+	ChildIndex       pgtype.Int4                 `json:"child_index"`
+	ChildKey         pgtype.Text                 `json:"child_key"`
+	DisplayName      string                      `json:"display_name"`
+	RetryCount       int32                       `json:"retry_count"`
+	WorkerID         *uuid.UUID                  `json:"worker_id"`
+	StartedAt        pgtype.Timestamptz          `json:"started_at"`
+	FinalizedAt      pgtype.Timestamptz          `json:"finalized_at"`
+	ErrorMessage     pgtype.Text                 `json:"error_message"`
+	CreatedEventID   int64                       `json:"created_event_id"`
+	FinalizedEventID int64                       `json:"finalized_event_id"`
+	LastEventID      int64                       `json:"last_event_id"`
+	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 type V2IdempotencyKey struct {
@@ -2203,7 +2150,7 @@ type V2IdempotencyKey struct {
 	Key             string             `json:"key"`
 	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
 	ClaimedByTaskID *uuid.UUID         `json:"claimed_by_task_id"`
-	InsertedAt      pgtype.Timestamptz `json:"inserted_at"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
 type V2IncomingWebhook struct {
@@ -2224,7 +2171,7 @@ type V2IncomingWebhook struct {
 	AuthHmacEncoding             NullV2IncomingWebhookHmacEncoding  `json:"auth__hmac__encoding"`
 	AuthHmacSignatureHeaderName  pgtype.Text                        `json:"auth__hmac__signature_header_name"`
 	AuthHmacWebhookSigningSecret []byte                             `json:"auth__hmac__webhook_signing_secret"`
-	InsertedAt                   pgtype.Timestamptz                 `json:"inserted_at"`
+	CreatedAt                    pgtype.Timestamptz                 `json:"created_at"`
 	UpdatedAt                    pgtype.Timestamptz                 `json:"updated_at"`
 }
 
@@ -2268,7 +2215,6 @@ type V2Process struct {
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 	Hostname  pgtype.Text        `json:"hostname"`
 	Version   pgtype.Text        `json:"version"`
-	Address   pgtype.Text        `json:"address"`
 	StartedAt pgtype.Timestamptz `json:"started_at"`
 }
 
@@ -2504,83 +2450,119 @@ type V2StreamView struct {
 	ChunkRanges     []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
-type V2TaskConfig struct {
-	ID                      uuid.UUID                 `json:"id"`
-	TenantID                uuid.UUID                 `json:"tenant_id"`
-	Namespace               string                    `json:"namespace"`
-	Name                    string                    `json:"name"`
-	Kind                    V2TaskConfigKind          `json:"kind"`
-	ParentConfigID          *uuid.UUID                `json:"parent_config_id"`
-	StepReadableID          pgtype.Text               `json:"step_readable_id"`
-	Version                 pgtype.Text               `json:"version"`
-	Revision                int64                     `json:"revision"`
-	Checksum                string                    `json:"checksum"`
-	ActionID                pgtype.Text               `json:"action_id"`
-	Queue                   pgtype.Text               `json:"queue"`
-	ScheduleTimeout         pgtype.Interval           `json:"schedule_timeout"`
-	ExecutionTimeout        pgtype.Interval           `json:"execution_timeout"`
-	Retries                 int32                     `json:"retries"`
-	RetryBackoffFactor      pgtype.Float8             `json:"retry_backoff_factor"`
-	RetryMaxBackoff         pgtype.Interval           `json:"retry_max_backoff"`
-	DefaultPriority         int32                     `json:"default_priority"`
-	Sticky                  V2StickyStrategy          `json:"sticky"`
-	Concurrency             []byte                    `json:"concurrency"`
-	RateLimits              []byte                    `json:"rate_limits"`
-	DesiredWorkerLabels     []byte                    `json:"desired_worker_labels"`
-	SlotRequests            []byte                    `json:"slot_requests"`
-	Batch                   []byte                    `json:"batch"`
-	WaitConditions          []byte                    `json:"wait_conditions"`
-	DagShape                []byte                    `json:"dag_shape"`
-	EventTriggers           []string                  `json:"event_triggers"`
-	InputSchema             []byte                    `json:"input_schema"`
-	Idempotency             []byte                    `json:"idempotency"`
-	CustomUserData          []byte                    `json:"custom_user_data"`
-	PausedAt                pgtype.Timestamptz        `json:"paused_at"`
-	PausedCronBehavior      NullV2PausedQueueBehavior `json:"paused_cron_behavior"`
-	PausedScheduledBehavior NullV2PausedQueueBehavior `json:"paused_scheduled_behavior"`
-	PausedQueueTtl          pgtype.Interval           `json:"paused_queue_ttl"`
-	CreatedAt               pgtype.Timestamptz        `json:"created_at"`
-	UpdatedAt               pgtype.Timestamptz        `json:"updated_at"`
-	DeletedAt               pgtype.Timestamptz        `json:"deleted_at"`
+type V2TaskVersion struct {
+	ID                       uuid.UUID                 `json:"id"`
+	TenantID                 uuid.UUID                 `json:"tenant_id"`
+	Namespace                string                    `json:"namespace"`
+	Name                     string                    `json:"name"`
+	Kind                     V2TaskVersionKind         `json:"kind"`
+	ParentTaskVersionID      *uuid.UUID                `json:"parent_task_version_id"`
+	StepReadableID           pgtype.Text               `json:"step_readable_id"`
+	Version                  string                    `json:"version"`
+	IsLatest                 bool                      `json:"is_latest"`
+	Revision                 int64                     `json:"revision"`
+	Checksum                 string                    `json:"checksum"`
+	ActionID                 pgtype.Text               `json:"action_id"`
+	Queue                    pgtype.Text               `json:"queue"`
+	ScheduleTimeout          pgtype.Interval           `json:"schedule_timeout"`
+	ExecutionTimeout         pgtype.Interval           `json:"execution_timeout"`
+	Retries                  int32                     `json:"retries"`
+	RetryBackoffFactor       pgtype.Float8             `json:"retry_backoff_factor"`
+	RetryMaxBackoff          pgtype.Interval           `json:"retry_max_backoff"`
+	DefaultPriority          int32                     `json:"default_priority"`
+	Sticky                   V2StickyStrategy          `json:"sticky"`
+	BatchMaxSize             pgtype.Int4               `json:"batch_max_size"`
+	BatchMaxInterval         pgtype.Interval           `json:"batch_max_interval"`
+	BatchGroupKey            pgtype.Text               `json:"batch_group_key"`
+	BatchGroupMaxRuns        pgtype.Int4               `json:"batch_group_max_runs"`
+	BatchBroadcastOutput     bool                      `json:"batch_broadcast_output"`
+	IdempotencyKeyExpression pgtype.Text               `json:"idempotency_key_expression"`
+	IdempotencyKeyTtl        pgtype.Interval           `json:"idempotency_key_ttl"`
+	IdempotencyMethod        NullV2IdempotencyMethod   `json:"idempotency_method"`
+	OnFailureTaskVersionID   *uuid.UUID                `json:"on_failure_task_version_id"`
+	EventTriggers            []string                  `json:"event_triggers"`
+	InputSchema              []byte                    `json:"input_schema"`
+	CustomUserData           []byte                    `json:"custom_user_data"`
+	PausedAt                 pgtype.Timestamptz        `json:"paused_at"`
+	PausedCronBehavior       NullV2PausedQueueBehavior `json:"paused_cron_behavior"`
+	PausedScheduledBehavior  NullV2PausedQueueBehavior `json:"paused_scheduled_behavior"`
+	PausedQueueTtl           pgtype.Interval           `json:"paused_queue_ttl"`
+	CreatedAt                pgtype.Timestamptz        `json:"created_at"`
+	UpdatedAt                pgtype.Timestamptz        `json:"updated_at"`
+	DeletedAt                pgtype.Timestamptz        `json:"deleted_at"`
 }
 
-type V2TaskConfigEventTrigger struct {
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Namespace string    `json:"namespace"`
-	EventKey  string    `json:"event_key"`
-	ConfigID  uuid.UUID `json:"config_id"`
+type V2TaskVersionConcurrency struct {
+	TaskVersionID      uuid.UUID                      `json:"task_version_id"`
+	Position           int16                          `json:"position"`
+	Strategy           NullV2ConcurrencyLimitStrategy `json:"strategy"`
+	Expression         pgtype.Text                    `json:"expression"`
+	MaxRuns            pgtype.Int4                    `json:"max_runs"`
+	MaxRunsExpression  pgtype.Text                    `json:"max_runs_expression"`
+	SharedStrategyName pgtype.Text                    `json:"shared_strategy_name"`
 }
 
-type V2TaskConfigTag struct {
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Namespace string    `json:"namespace"`
-	TaskName  string    `json:"task_name"`
-	TagID     uuid.UUID `json:"tag_id"`
+type V2TaskVersionDesiredWorkerLabel struct {
+	TaskVersionID uuid.UUID               `json:"task_version_id"`
+	Key           string                  `json:"key"`
+	StrValue      pgtype.Text             `json:"str_value"`
+	IntValue      pgtype.Int4             `json:"int_value"`
+	Required      bool                    `json:"required"`
+	Comparator    V2WorkerLabelComparator `json:"comparator"`
+	Weight        int32                   `json:"weight"`
 }
 
-type V2TaskTag struct {
-	ID        uuid.UUID          `json:"id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	TenantID  uuid.UUID          `json:"tenant_id"`
-	Name      string             `json:"name"`
-	Color     string             `json:"color"`
+type V2TaskVersionEventTrigger struct {
+	TenantID      uuid.UUID `json:"tenant_id"`
+	Namespace     string    `json:"namespace"`
+	EventKey      string    `json:"event_key"`
+	TaskVersionID uuid.UUID `json:"task_version_id"`
+}
+
+type V2TaskVersionRateLimit struct {
+	TaskVersionID   uuid.UUID   `json:"task_version_id"`
+	Key             string      `json:"key"`
+	KeyExpression   pgtype.Text `json:"key_expression"`
+	Units           int32       `json:"units"`
+	UnitsExpression pgtype.Text `json:"units_expression"`
+	LimitValue      pgtype.Int4 `json:"limit_value"`
+	Duration        pgtype.Text `json:"duration"`
+}
+
+type V2TaskVersionSlotRequest struct {
+	TaskVersionID uuid.UUID `json:"task_version_id"`
+	SlotType      string    `json:"slot_type"`
+	Units         int32     `json:"units"`
+}
+
+type V2TaskVersionStepParent struct {
+	TaskVersionID           uuid.UUID `json:"task_version_id"`
+	StepTaskVersionID       uuid.UUID `json:"step_task_version_id"`
+	ParentStepTaskVersionID uuid.UUID `json:"parent_step_task_version_id"`
+}
+
+type V2TaskVersionWaitCondition struct {
+	TaskVersionID    uuid.UUID             `json:"task_version_id"`
+	Position         int16                 `json:"position"`
+	Kind             V2TaskVersionWaitKind `json:"kind"`
+	ReadableDataKey  string                `json:"readable_data_key"`
+	Action           V2WaitAction          `json:"action"`
+	OrGroupID        uuid.UUID             `json:"or_group_id"`
+	Expression       pgtype.Text           `json:"expression"`
+	SleepDuration    pgtype.Interval       `json:"sleep_duration"`
+	EventKey         pgtype.Text           `json:"event_key"`
+	ParentReadableID pgtype.Text           `json:"parent_readable_id"`
 }
 
 type V2Tenant struct {
-	ID                  uuid.UUID                  `json:"id"`
-	CreatedAt           pgtype.Timestamptz         `json:"created_at"`
-	UpdatedAt           pgtype.Timestamptz         `json:"updated_at"`
-	DeletedAt           pgtype.Timestamptz         `json:"deleted_at"`
-	Version             V2TenantMajorEngineVersion `json:"version"`
-	UiVersion           V2TenantMajorUiVersion     `json:"ui_version"`
-	Name                string                     `json:"name"`
-	Slug                string                     `json:"slug"`
-	AnalyticsOptOut     bool                       `json:"analytics_opt_out"`
-	AlertMemberEmails   bool                       `json:"alert_member_emails"`
-	DataRetentionPeriod string                     `json:"data_retention_period"`
-	OnboardingData      []byte                     `json:"onboarding_data"`
-	Environment         NullV2TenantEnvironment    `json:"environment"`
+	ID                uuid.UUID          `json:"id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	Name              string             `json:"name"`
+	Slug              string             `json:"slug"`
+	AnalyticsOptOut   bool               `json:"analytics_opt_out"`
+	AlertMemberEmails bool               `json:"alert_member_emails"`
 }
 
 type V2TenantAlertEmailGroup struct {
@@ -2757,9 +2739,6 @@ type V2Worker struct {
 	DurableProcessID    *uuid.UUID         `json:"durable_process_id"`
 	MaxRuns             int32              `json:"max_runs"`
 	IsActive            bool               `json:"is_active"`
-	LastHeartbeatAt     pgtype.Timestamptz `json:"last_heartbeat_at"`
-	IsPaused            bool               `json:"is_paused"`
-	Type                V2WorkerType       `json:"type"`
 	OperatorID          *uuid.UUID         `json:"operator_id"`
 	Language            NullV2WorkerSdks   `json:"language"`
 	LanguageVersion     pgtype.Text        `json:"language_version"`
