@@ -1,10 +1,20 @@
-// Package v2 is the dispatcher of the v2 engine, which serves the workers of tenants with a
-// v2_tenant row. In this branch every handler is a stub that returns Unimplemented; the process
-// itself takes part in v2 ownership (its heartbeat and its copy of placement).
+// Package v2 is the gRPC layer of the v2 engine: worker registration and streams, worker events,
+// durable task sessions, and the consumer of this process's dispatch topic. It serves the workers
+// of tenants with a v2_tenant row; the v1 dispatcher branches to it (see the split statements in
+// internal/services/dispatcher/server.go) and v1 tenants never reach this package.
+//
+// It is the ingestion layer in the v2 split of responsibilities: everything a user or a worker
+// causes is written to the event log from here, directly, through pkg/repository/v2's
+// ViewController. The scheduler's assignments arrive on the process's dispatch topic already
+// written (TASK_ASSIGNED is the scheduler's event) and carrying what the worker needs; this package
+// delivers them, as it delivers to a worker: if the process dies first, the scheduler's
+// acknowledgement timeout requeues the task.
 package v2
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,8 +22,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
+	"github.com/hatchet-dev/hatchet/internal/syncx"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
 const (
@@ -22,6 +34,90 @@ const (
 	partitionRefreshInterval = time.Second
 )
 
+// inflightTask is what this process remembers about a task it sent to a worker, so that the
+// worker's events and durable requests for it need no read.
+type inflightTask struct {
+	// the tenant the task belongs to: an entry is only ever handed to that tenant's requests
+	tenantID   uuid.UUID
+	namespace  string
+	configName string
+	isDurable  bool
+	// trace context of the task, so the worker's events for it join its trace
+	trace map[string]string
+	// the durable log entry waiting on the task, satisfied when the task is finalized
+	waiter *repov2.Waiter
+	// delivered is the assignment message that brought the task here, until the first write for
+	// the task deletes it (guarded by startMu)
+	delivered *repov2.DeliveredMessage
+	// acked is set once something the worker said about this assignment has been written, which
+	// is what the scheduler's acknowledgement timeout looks for
+	acked atomic.Bool
+
+	// durable log position, advanced by the worker's requests on the durable task stream
+	mu              sync.Mutex
+	invocationCount int32
+	nextNodeID      int64
+	// replays: an earlier invocation wrote to the task's log, so this one has to replay it
+	replays bool
+
+	// start is the worker's start report while it is held back (see startLinger)
+	startMu sync.Mutex
+	start   *heldStart
+}
+
+// heldStart is a start report that has not been written yet. Exactly one of its own handler (when
+// the linger runs out) and the task's final report (when it arrives first) claims it and writes
+// TASK_STARTED; the other waits for done.
+type heldStart struct {
+	at      time.Time
+	attempt *int32
+	claimed chan struct{}
+	done    chan struct{}
+	err     error
+}
+
+// takeDelivered hands the task's assignment message to the write that will delete it.
+func (t *inflightTask) takeDelivered() *repov2.DeliveredMessage {
+	t.startMu.Lock()
+	defer t.startMu.Unlock()
+
+	d := t.delivered
+	t.delivered = nil
+
+	return d
+}
+
+// returnDelivered gives the message back after a write that did not go through.
+func (t *inflightTask) returnDelivered(d *repov2.DeliveredMessage) {
+	if d == nil {
+		return
+	}
+
+	t.startMu.Lock()
+	t.delivered = d
+	t.startMu.Unlock()
+}
+
+// claimStart hands the held start report to the caller, if there is one nobody has claimed.
+func (t *inflightTask) claimStart(h *heldStart) *heldStart {
+	t.startMu.Lock()
+	defer t.startMu.Unlock()
+
+	if t.start == nil || (h != nil && t.start != h) {
+		return nil
+	}
+
+	h = t.start
+	t.start = nil
+
+	close(h.claimed)
+
+	return h
+}
+
+// DefaultStartLinger is how long a start report waits for the task's final report.
+const DefaultStartLinger = 2 * time.Millisecond
+
 type Dispatcher struct {
 	repo      repov2.Repository
 	l         *zerolog.Logger
@@ -29,10 +125,30 @@ type Dispatcher struct {
 
 	// registered is set once the process row exists; only then is there anything to clean up
 	registered atomic.Bool
+
+	// startLinger is how long a worker's start report is held back before it is written. A
+	// short task's final report arrives within microseconds of its start report, and the two
+	// write to the same row: written separately, the final report waits for the start report's
+	// row lock and commit. Held back for this long, the start report is written by the final
+	// report's batch instead (one lock, one commit, both events). The start report's RPC stays
+	// open while it is held, so nothing is acknowledged before it is durable. Zero disables it.
+	startLinger time.Duration
+
+	workers syncx.Map[uuid.UUID, *subscribedWorker]
+	tasks   syncx.Map[uuid.UUID, *inflightTask]
+
+	// durable task streams, by the worker that registered on them and by the tasks seen on them
+	durableByWorker syncx.Map[uuid.UUID, *durableSession]
+	durableByTask   syncx.Map[uuid.UUID, *durableSession]
 }
 
 func New(repo repov2.Repository, l *zerolog.Logger) *Dispatcher {
-	return &Dispatcher{repo: repo, l: l, processID: uuid.New()}
+	return &Dispatcher{repo: repo, l: l, processID: uuid.New(), startLinger: DefaultStartLinger}
+}
+
+// SetStartLinger overrides how long start reports are held back; zero writes them at once.
+func (d *Dispatcher) SetStartLinger(linger time.Duration) {
+	d.startLinger = linger
 }
 
 // IsV2 reports whether the tenant's calls are served by the v2 engine.
@@ -40,14 +156,15 @@ func (d *Dispatcher) IsV2(ctx context.Context, tenantID uuid.UUID) bool {
 	return d.repo.Tenants().IsV2(ctx, tenantID)
 }
 
-// Start heartbeats the process row and follows partition placement until ctx ends. While no
-// tenant is on v2 the ticks do nothing: a v1-only deployment writes no v2 row.
+// Start heartbeats the process row, follows partition placement and consumes the dispatch topic
+// until ctx ends. While no tenant is on v2 the ticks do nothing and the topic is not read: a
+// v1-only deployment writes no v2 row and reads no v2 table.
 func (d *Dispatcher) Start(ctx context.Context) (func() error, error) {
 	ctx, cancel := context.WithCancel(ctx)
 
 	var wg sync.WaitGroup
 
-	wg.Add(2)
+	wg.Add(3)
 
 	go func() {
 		defer wg.Done()
@@ -73,6 +190,34 @@ func (d *Dispatcher) Start(ctx context.Context) (func() error, error) {
 		}
 	}()
 
+	go func() {
+		defer wg.Done()
+
+		for !d.repo.Tenants().Any(ctx) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(processHeartbeatInterval):
+			}
+		}
+
+		topic := repov2.DispatchTopic(d.processID)
+
+		for ctx.Err() == nil {
+			err := d.repo.Outbox().Consume(ctx, topic, repov2.ConsumeOpts{
+				SpanName: "v2-dispatch",
+				// delivering writes nothing: a pass makes no round trip and the messages are
+				// deleted afterwards
+				DeferDelete: true,
+			}, d.handleDispatch)
+
+			if ctx.Err() == nil {
+				d.l.Error().Err(err).Msg("v2 dispatcher: dispatch loop stopped, restarting")
+				time.Sleep(time.Second)
+			}
+		}
+	}()
+
 	return func() error {
 		cancel()
 		wg.Wait()
@@ -90,7 +235,7 @@ func (d *Dispatcher) Start(ctx context.Context) (func() error, error) {
 }
 
 func (d *Dispatcher) heartbeat(ctx context.Context) {
-	if err := d.repo.Scheduler().HeartbeatProcess(ctx, d.processID, sqlcv2.V2ProcessKindDISPATCHER, processTTL); err != nil {
+	if err := d.repo.Scheduler().HeartbeatProcess(ctx, d.processID, repov2.ProcessKindDispatcher, processTTL); err != nil {
 		if ctx.Err() == nil {
 			d.l.Error().Err(err).Msg("v2 dispatcher: heartbeat failed")
 		}
@@ -99,4 +244,204 @@ func (d *Dispatcher) heartbeat(ctx context.Context) {
 	}
 
 	d.registered.Store(true)
+}
+
+// handleDispatch is one pass over the dispatch topic. Nothing is written: an assignment is already
+// in the log and its message carries the task, so it goes straight to the worker; a satisfied entry
+// routed here is already in the log too, and the pass reads what to send.
+func (d *Dispatcher) handleDispatch(ctx context.Context, msgs []repov2.OutboxMessage, _ *repov2.Pipeline) (*repov2.ConsumeResult, error) {
+	var (
+		satisfied []*repov2.DispatchMessage
+		keep      []int64
+	)
+
+	assignments := 0
+	topic := repov2.DispatchTopic(d.processID)
+
+	for _, raw := range msgs {
+		msg := &repov2.DispatchMessage{}
+
+		if err := json.Unmarshal(raw.Payload, msg); err != nil {
+			d.l.Error().Err(err).Int64("message_id", raw.ID).Msg("v2 dispatcher: dropping undecodable message")
+			continue
+		}
+
+		switch msg.Kind {
+		case repov2.DispatchMessageAssign:
+			assignments++
+
+			// a delivered assignment's message is deleted by the first write for the task
+			if d.sendAssigned(ctx, msg, &repov2.DeliveredMessage{Topic: topic, ID: raw.ID}) {
+				keep = append(keep, raw.ID)
+			}
+		case repov2.DispatchMessageEntrySatisfied:
+			satisfied = append(satisfied, msg)
+		}
+	}
+
+	if len(satisfied) > 0 {
+		entries, err := d.repo.Views().ReadSatisfiedEntries(ctx, satisfied)
+
+		if err != nil {
+			return nil, err
+		}
+
+		for _, e := range entries {
+			d.sendSatisfied(ctx, e)
+		}
+	}
+
+	telemetry.WithAttributes(spanFrom(ctx),
+		telemetry.AttributeKV{Key: "v2.assignments", Value: assignments},
+		telemetry.AttributeKV{Key: "v2.satisfied_entries", Value: len(satisfied)},
+	)
+
+	return &repov2.ConsumeResult{Keep: keep}, nil
+}
+
+// sendAssigned sends an assigned task to its worker and reports whether it did.
+func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessage, delivered *repov2.DeliveredMessage) bool {
+	ctx, span := telemetry.NewSpanWithCarrier(ctx, "v2-send-to-worker", msg.Trace)
+	defer span.End()
+
+	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "tenant.id", Value: msg.TenantID},
+		telemetry.AttributeKV{Key: "task.id", Value: msg.TaskID},
+		telemetry.AttributeKV{Key: "worker.id", Value: msg.WorkerID},
+		telemetry.AttributeKV{Key: "v2.attempt", Value: msg.Attempt},
+	)
+
+	if msg.Task == nil {
+		// the task's row was gone when the scheduler wrote the message: finalized already
+		return false
+	}
+
+	w, ok := d.workers.Load(msg.WorkerID)
+
+	if !ok || w.tenantID != msg.TenantID {
+		// The worker's stream left this process after the scheduler decided. Nothing reports on
+		// the assignment, so the scheduler's acknowledgement timeout requeues it.
+		d.l.Warn().Str("task_id", msg.TaskID.String()).Str("worker_id", msg.WorkerID.String()).Msg("v2 dispatcher: worker has no stream on this process")
+		return false
+	}
+
+	var input []byte
+
+	if msg.Input != nil {
+		decoded, err := base64.StdEncoding.DecodeString(*msg.Input)
+
+		if err != nil {
+			d.l.Error().Err(err).Str("task_id", msg.TaskID.String()).Msg("v2 dispatcher: undecodable input in assignment")
+			return false
+		}
+
+		input = decoded
+	} else {
+		// too large to ride in the message: one read from the log
+		read, err := d.repo.Views().ReadInput(ctx, msg)
+
+		if err != nil {
+			d.l.Error().Err(err).Str("task_id", msg.TaskID.String()).Msg("v2 dispatcher: could not read task input")
+			return false
+		}
+
+		input = read
+	}
+
+	t := &inflightTask{
+		tenantID:   msg.TenantID,
+		namespace:  msg.Namespace,
+		configName: msg.Task.DisplayName,
+		isDurable:  msg.IsDurable,
+		trace:      msg.Trace,
+		waiter:     msg.Waiter,
+		delivered:  delivered,
+	}
+
+	if msg.InvocationCount != nil {
+		t.invocationCount = *msg.InvocationCount
+	}
+
+	if msg.LatestNodeID != nil {
+		t.nextNodeID = *msg.LatestNodeID
+		t.replays = *msg.LatestNodeID > 0
+	}
+
+	d.tasks.Store(msg.TaskID, t)
+
+	if err := w.send(buildAssignedAction(msg, input)); err != nil {
+		d.l.Error().Err(err).Str("task_id", msg.TaskID.String()).Msg("v2 dispatcher: could not send task to worker")
+		d.tasks.CompareAndDelete(msg.TaskID, t)
+
+		return false
+	}
+
+	return true
+}
+
+// buildAssignedAction needs nothing but the assignment message.
+func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.AssignedAction {
+	row := msg.Task
+	taskID := row.ID.String()
+	configID := row.ConfigID.String()
+
+	if len(input) == 0 {
+		input = []byte("{}")
+	}
+
+	// the envelope SDKs expect around a task's input
+	payload := make([]byte, 0, len(input)+48)
+	payload = append(payload, `{"input":`...)
+	payload = append(payload, input...)
+	payload = append(payload, `,"parents":{},"triggers":{}}`...)
+
+	action := &contracts.AssignedAction{
+		TenantId:          msg.TenantID.String(),
+		WorkflowRunId:     row.RootTaskID.String(),
+		JobId:             configID,
+		JobName:           row.DisplayName,
+		JobRunId:          taskID,
+		TaskId:            configID,
+		TaskRunExternalId: taskID,
+		ActionId:          row.ActionID,
+		ActionType:        contracts.ActionType_START_STEP_RUN,
+		ActionPayload:     string(payload),
+		TaskName:          row.DisplayName,
+		// the attempt: the worker's reports carry it back, and one from an attempt that has since
+		// been requeued is refused
+		RetryCount:        msg.Attempt,
+		Priority:          row.Priority,
+		WorkflowId:        &configID,
+		WorkflowVersionId: &configID,
+	}
+
+	if msg.IsDurable && msg.InvocationCount != nil {
+		count := *msg.InvocationCount
+		action.DurableTaskInvocationCount = &count
+	}
+
+	if len(row.AdditionalMetadata) > 0 {
+		meta := string(row.AdditionalMetadata)
+		action.AdditionalMetadata = &meta
+	}
+
+	if row.ParentTaskID != nil {
+		parent := row.ParentTaskID.String()
+		action.ParentWorkflowRunId = &parent
+	}
+
+	if row.ChildIndex != nil {
+		action.ChildWorkflowIndex = row.ChildIndex
+	}
+
+	if row.ChildKey != nil {
+		action.ChildWorkflowKey = row.ChildKey
+	}
+
+	if row.TriggeringEventID != nil {
+		eventID := row.TriggeringEventID.String()
+		action.TriggeringEventExternalId = &eventID
+	}
+
+	return action
 }

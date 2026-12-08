@@ -435,6 +435,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
 		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2.SetStartLinger(sc.Runtime.V2StartLinger)
 
 		dispatcherV2Cleanup, err := dv2.Start(ctx)
 
@@ -1022,6 +1023,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
 		dv2 := dispatcherv2.New(sc.V2, sc.Logger)
+		dv2.SetStartLinger(sc.Runtime.V2StartLinger)
 
 		dispatcherV2Cleanup, err := dv2.Start(ctx)
 
