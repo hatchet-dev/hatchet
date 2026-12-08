@@ -20,6 +20,8 @@ const (
 	// ReadOnlyCapability is what read-only tokens stored without capabilities resolve to.
 	ReadOnlyCapability = "read-only"
 
+	RunTokenCapability = "run-token"
+
 	bearerScheme = "bearerAuth"
 )
 
@@ -192,7 +194,7 @@ func LoadTokenPermissions(yamlBytes []byte, spec *openapi3.T, services ...protor
 
 func (p *TokenPermissions) Handles(req Request) bool {
 	t, ok := req.Principal.(TokenPrincipal)
-	return ok && t.Kind == TenantAPIToken
+	return ok && (t.Kind == TenantAPIToken || t.Kind == RunToken)
 }
 
 func (p *TokenPermissions) Decide(_ context.Context, req Request) (Decision, error) {

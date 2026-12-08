@@ -16,9 +16,11 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/internal/statusutils"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -513,7 +515,7 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("tenant has reached %d%% of its task runs limit", trLimit))
 	}
 
-	opt, err := a.newTriggerOpt(ctx, tenantId, req)
+	opt, err := a.newTriggerOpt(ctx, tenantId, req, nil)
 
 	if err != nil {
 		if re, ok := err.(*v1.TriggerOptInvalidArgumentError); ok {
@@ -521,6 +523,12 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		}
 
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
+	}
+
+	opt.AuthContext, err = runtoken.Authorize(ctx, a.repo, tenantId, req.WorkflowName, false)
+
+	if err != nil {
+		return nil, err
 	}
 
 	err = a.generateExternalIds(ctx, tenantId, []*v1.WorkflowNameTriggerOpts{opt})
@@ -634,6 +642,10 @@ func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.Get
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("workflow run not found"))
 	}
 
+	if principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal); ok && !principal.MayReadRun(details.AuthContext) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("this run token did not trigger that run"))
+	}
+
 	taskRunDetails := make(map[string]*contracts.TaskRunDetail)
 
 	statuses := make([]statusutils.V1RunStatus, 0)
@@ -694,11 +706,13 @@ func (a *AdminServiceImpl) newTriggerOpt(
 	ctx context.Context,
 	tenantId uuid.UUID,
 	req *contracts.TriggerWorkflowRunRequest,
+	authContext []byte,
 ) (*v1.WorkflowNameTriggerOpts, error) {
 	t := &v1.TriggerTaskData{
 		WorkflowName:       req.WorkflowName,
 		Data:               req.Input,
 		AdditionalMetadata: req.AdditionalMetadata,
+		AuthContext:        authContext,
 	}
 
 	if len(req.DesiredWorkerLabels) > 0 {
@@ -1133,6 +1147,7 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		OnFailure:       onFailureTask,
 		Sticky:          (*string)(sticky),
 		DefaultPriority: req.DefaultPriority,
+		RequiresAuth:    req.RequiresAuth,
 		DefaultFilters:  defaultFilters,
 		InputJsonSchema: req.InputJsonSchema,
 		Idempotency:     idempotency,

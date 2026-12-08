@@ -17,7 +17,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useState,
 } from 'react';
@@ -131,11 +130,13 @@ function useSidePanelData(): SidePanelData {
       ? history[currentIndex]
       : null;
 
-  useEffect(() => {
+  const [prevPathname, setPrevPathname] = useState(location.pathname);
+  if (location.pathname !== prevPathname) {
+    setPrevPathname(location.pathname);
     setIsOpen(false);
     setHistory([]);
     setCurrentIndex(-1);
-  }, [location.pathname]);
+  }
 
   const content = useMemo((): SidePanelContent | null => {
     if (!props) {

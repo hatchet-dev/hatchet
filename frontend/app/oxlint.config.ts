@@ -6,11 +6,6 @@ import { defineConfig } from 'oxlint';
 const migrationPending = {
   'quality/no-known-value-widening': 'off',
   'quality/no-unsafe-dictionary-type': 'off',
-  'react/incompatible-library': 'off',
-  'react/preserve-manual-memoization': 'off',
-  'react/purity': 'off',
-  'react/refs': 'off',
-  'react/set-state-in-effect': 'off',
   'typescript/no-explicit-any': 'off',
   'typescript/no-floating-promises': 'off',
   'typescript/no-misused-promises': 'off',
@@ -61,6 +56,10 @@ export default defineConfig({
     '@nkzw/no-instanceof': 'off',
     // A filter then a map reads better than the single pass it asks for.
     'quality/no-array-filter-map': 'off',
+    // Both only report code React Compiler would skip, and the app doesn't use
+    // the compiler.
+    'react/incompatible-library': 'off',
+    'react/preserve-manual-memoization': 'off',
     // False positives whose safe fix removes casts tsc needs:
     // https://github.com/oxc-project/tsgolint/issues/1212,
     // https://github.com/oxc-project/tsgolint/issues/1361
