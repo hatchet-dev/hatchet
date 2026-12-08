@@ -44,9 +44,9 @@ hatchet = Hatchet(config=ClientConfig(payload_encryptor=payload_encryptor))
 
 
 # > Encrypted workflow
-class PatientInput(BaseModel):
-    patient_name: str
-    diagnosis: str
+class EncryptedInput(BaseModel):
+    name: str
+    role: str
 
 
 class Summary(BaseModel):
@@ -55,18 +55,18 @@ class Summary(BaseModel):
 
 encrypted_workflow = hatchet.workflow(
     name="encrypted-workflow",
-    input_validator=PatientInput,
+    input_validator=EncryptedInput,
     encrypt_payloads=True,
 )
 
 
 @encrypted_workflow.task()
-def summarize(input: PatientInput, ctx: Context) -> Summary:
-    return Summary(summary=f"{input.patient_name}: {input.diagnosis}")
+def summarize(input: EncryptedInput, ctx: Context) -> Summary:
+    return Summary(summary=f"{input.name}: {input.role}")
 
 
 @encrypted_workflow.task(parents=[summarize])
-def shout(input: PatientInput, ctx: Context) -> Summary:
+def shout(input: EncryptedInput, ctx: Context) -> Summary:
     return Summary(summary=ctx.task_output(summarize).summary.upper())
 
 
