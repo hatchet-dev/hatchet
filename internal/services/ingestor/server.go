@@ -21,6 +21,11 @@ import (
 
 func (i *IngestorImpl) Push(ctx context.Context, req *contracts.PushEventRequest) (*contracts.Event, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if i.isV2(ctx, tenant) {
+		return i.pushV2(ctx, tenant, req)
+	}
+
 	i.analytics.Count(ctx, analytics.Event, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"has_scope", req.Scope != nil,
@@ -76,6 +81,11 @@ func (i *IngestorImpl) Push(ctx context.Context, req *contracts.PushEventRequest
 
 func (i *IngestorImpl) BulkPush(ctx context.Context, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if i.isV2(ctx, tenant) {
+		return i.bulkPushV2(ctx, tenant, req)
+	}
+
 	for _, e := range req.Events {
 		i.analytics.Count(ctx, analytics.Event, analytics.Create, analytics.Props(
 			"has_priority", e.Priority != nil,

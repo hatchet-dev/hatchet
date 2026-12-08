@@ -39,6 +39,10 @@ func (s *DispatcherImpl) Register(ctx context.Context, request *contracts.Worker
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if s.isV2(ctx, tenant) {
+		return s.v2.Register(ctx, tenantId, request)
+	}
+
 	s.l.Debug().Ctx(ctx).Msgf("Received register request from ID %s with actions %v", request.WorkerName, request.Actions)
 
 	svcs := request.Services
@@ -196,6 +200,11 @@ func (s *DispatcherImpl) Listen(ctx context.Context, request *contracts.WorkerLi
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Listen(ctx, tenantId, request, stream.Send)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Listen)
 	sessionId := uuid.New()
 	workerId, err := uuid.Parse(request.WorkerId)
@@ -324,6 +333,11 @@ func (s *DispatcherImpl) ListenV2(ctx context.Context, request *contracts.Worker
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Listen(ctx, tenantId, request, stream.Send)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Listen)
 	sessionId := uuid.New()
 	workerId, err := uuid.Parse(request.WorkerId)
@@ -438,6 +452,11 @@ func (s *DispatcherImpl) Heartbeat(ctx context.Context, req *contracts.Heartbeat
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Heartbeat(ctx, tenantId, req)
+	}
+
 	workerId, err := uuid.Parse(req.WorkerId)
 
 	if err != nil {
@@ -673,6 +692,10 @@ func waitFor(wg *sync.WaitGroup, timeout time.Duration, l *zerolog.Logger) {
 }
 
 func (s *DispatcherImpl) SendStepActionEvent(ctx context.Context, request *contracts.StepActionEvent) (*contracts.ActionEventResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.v2.SendStepActionEvent(ctx, tenant.ID, request)
+	}
+
 	return s.sendStepActionEventV1(ctx, request)
 }
 
@@ -691,6 +714,11 @@ func (s *DispatcherImpl) PutOverridesData(ctx context.Context, request *contract
 func (s *DispatcherImpl) Unsubscribe(ctx context.Context, request *contracts.WorkerUnsubscribeRequest) (*contracts.WorkerUnsubscribeResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Unsubscribe(ctx, tenantId, request)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Delete)
 
 	workerId, err := uuid.Parse(request.WorkerId)
