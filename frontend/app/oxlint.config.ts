@@ -66,6 +66,7 @@ export default defineConfig({
     'typescript/no-unnecessary-type-assertion': 'off',
     '@tanstack/router/create-route-property-order': 'error',
     '@tanstack/router/route-param-names': 'error',
+    '@tanstack/router/no-unselected-router-state': 'error',
     'import-js/no-extraneous-dependencies': [
       'error',
       {
