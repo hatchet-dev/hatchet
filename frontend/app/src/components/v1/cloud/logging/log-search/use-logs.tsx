@@ -236,7 +236,7 @@ export function useLogs({
       } finally {
         isPollingRef.current = false;
         // Schedule next poll using setTimeout chaining
-        timeoutIdRef.current = setTimeout(pollForNewLogs, 1000);
+        timeoutIdRef.current = setTimeout(() => void pollForNewLogs(), 1000);
       }
     };
 

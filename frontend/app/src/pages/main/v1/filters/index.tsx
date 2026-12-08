@@ -123,7 +123,7 @@ function Filters() {
       showSelectedRows={false}
       refetchProps={{
         isRefetching,
-        onRefetch: refetch,
+        onRefetch: () => void refetch(),
       }}
     />
   );

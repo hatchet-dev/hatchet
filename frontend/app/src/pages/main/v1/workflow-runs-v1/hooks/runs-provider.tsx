@@ -300,8 +300,8 @@ export const RunsProvider = ({
       actions: {
         setIsActionModalOpen,
         setSelectedActionType,
-        refetchRuns,
-        refetchMetrics,
+        refetchRuns: () => void refetchRuns(),
+        refetchMetrics: () => void refetchMetrics(),
         getRowId,
         setPagination,
         setPageSize,

@@ -174,7 +174,7 @@ function CronsTable() {
         columnKeyToName={CronColumn}
         refetchProps={{
           isRefetching,
-          onRefetch: refetch,
+          onRefetch: () => void refetch(),
         }}
         onResetFilters={resetFilters}
         showSelectedRows={false}

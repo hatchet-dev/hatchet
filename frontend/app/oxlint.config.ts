@@ -5,7 +5,6 @@ import { defineConfig } from 'oxlint';
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
   'typescript/no-explicit-any': 'off',
-  'typescript/no-misused-promises': 'off',
   'typescript/no-unsafe-argument': 'off',
   'typescript/no-unsafe-assignment': 'off',
   'typescript/no-unsafe-call': 'off',
@@ -104,6 +103,11 @@ export default defineConfig({
               },
             ],
           },
+        ],
+        // React ignores what event handlers return.
+        'typescript/no-misused-promises': [
+          'error',
+          { checksVoidReturn: { attributes: false } },
         ],
         // https://tanstack.com/router/latest/docs/eslint/eslint-plugin-router
         'typescript/only-throw-error': [

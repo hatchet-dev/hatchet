@@ -349,7 +349,7 @@ function ScheduledRunsTable({
         columnKeyToName={ScheduledRunColumn}
         refetchProps={{
           isRefetching,
-          onRefetch: refetch,
+          onRefetch: () => void refetch(),
         }}
         onResetFilters={resetFilters}
         rowSelection={rowSelection}
