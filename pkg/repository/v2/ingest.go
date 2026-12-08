@@ -114,6 +114,16 @@ func nullInt4(i *int32) pgtype.Int4 {
 	return pgtype.Int4{Int32: *i, Valid: true}
 }
 
+// nilIfEmpty: an absent JSON value is nil in a payload, so that it is left out of the event and NULL
+// in the view.
+func nilIfEmpty(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+
+	return b
+}
+
 func nullTextPtr(s *string) pgtype.Text {
 	if s == nil {
 		return pgtype.Text{}
@@ -176,7 +186,7 @@ func (r *viewController) lock(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID
 		})
 
 		if req.durable {
-			log := r.queries.LockDurableLog(ctx, p.DB(), []uuid.UUID{req.taskID})
+			log := r.queries.LockDurableLog(ctx, p.DB(), []sqlcv2.LockDurableLogParams{{TaskID: req.taskID, TenantID: tenantID}})
 
 			reads = append(reads, func() (err error) {
 				log.QueryRow(func(_ int, row *sqlcv2.LockDurableLogRow, rowErr error) {
@@ -392,37 +402,36 @@ func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, na
 	now := time.Now()
 
 	err = r.inTx(ctx, func(tx pgx.Tx) (*Publications, error) {
-		// A spawn applies while its parent is active, from the parent's current invocation, at the
-		// end of its log. A parent's first spawn in the batch is the one that extends the log.
-		var firstSpawns []*DurableSpawn
-		parentIndex := map[uuid.UUID]int{}
+		// The spawns of a request come from one durable task. They apply while it is active, from its
+		// current invocation, and each extends its log by one node.
+		var parent lockedTask
+		var spawner *DurableSpawn
 
-		for _, t := range tasks {
-			if s := t.Spawn; s != nil {
-				if _, ok := parentIndex[s.ParentTaskID]; !ok {
-					parentIndex[s.ParentTaskID] = len(firstSpawns)
-					firstSpawns = append(firstSpawns, s)
+		for i := range tasks {
+			s := tasks[i].Spawn
+
+			if s == nil {
+				continue
+			}
+
+			if spawner == nil {
+				spawner = s
+
+				locked, err := r.lock(ctx, tx, tenantID, lockRequest{taskID: s.ParentTaskID, durable: true})
+
+				if err != nil {
+					return nil, err
+				}
+
+				parent = locked[0]
+
+				if err := checkAttempt(s.ParentTaskID, parent, s.ParentAttempt); err != nil {
+					return nil, err
 				}
 			}
-		}
 
-		reqs := make([]lockRequest, len(firstSpawns))
-
-		for i, s := range firstSpawns {
-			reqs[i] = lockRequest{taskID: s.ParentTaskID, durable: true}
-		}
-
-		parents, err := r.lock(ctx, tx, tenantID, reqs...)
-
-		if err != nil {
-			return nil, err
-		}
-
-		for i, s := range firstSpawns {
-			parent := parents[i]
-
-			if err := checkAttempt(s.ParentTaskID, parent, s.ParentAttempt); err != nil {
-				return nil, err
+			if s.ParentTaskID != spawner.ParentTaskID {
+				return nil, fmt.Errorf("one request spawns from durable tasks %s and %s", spawner.ParentTaskID, s.ParentTaskID)
 			}
 
 			if parent.log.InvocationCount != s.InvocationCount {
@@ -432,6 +441,8 @@ func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, na
 			if parent.log.LatestNodeID != s.NodeID-1 {
 				return nil, fmt.Errorf("durable task %s log is at node %d, not %d: %w", s.ParentTaskID, parent.log.LatestNodeID, s.NodeID-1, errStaleInvocation)
 			}
+
+			parent.log.LatestNodeID = s.NodeID
 		}
 
 		var events []*event
@@ -441,7 +452,7 @@ func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, na
 				Namespace:          namespace,
 				Key:                userEvent.Key,
 				Payload:            userEvent.Payload,
-				AdditionalMetadata: userEvent.AdditionalMetadata,
+				AdditionalMetadata: nilIfEmpty(userEvent.AdditionalMetadata),
 			}})
 		}
 
@@ -455,7 +466,7 @@ func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, na
 			if s := t.Spawn; s != nil {
 				if s.ParentStartedAt != nil {
 					events = append(events, &event{topic: s.ParentTaskID, payload: &TaskStartedPayload{
-						Attempt:   parents[parentIndex[s.ParentTaskID]].attempt,
+						Attempt:   parent.attempt,
 						StartedAt: *s.ParentStartedAt,
 					}})
 				}
@@ -486,7 +497,7 @@ func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, na
 				Priority:           t.Config.Priority,
 				ScheduleTimeoutAt:  now.Add(t.Config.ScheduleTimeout),
 				TriggeringEventID:  t.TriggeringEventID,
-				AdditionalMetadata: t.AdditionalMetadata,
+				AdditionalMetadata: nilIfEmpty(t.AdditionalMetadata),
 				Waiter:             waiter,
 				Input:              t.Input,
 			}}
@@ -738,10 +749,16 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 		case TaskFinalStatusCompleted:
 			final = &TaskCompletedPayload{Attempt: attempt, Output: opts.Payload}
 		case TaskFinalStatusFailed:
-			final = &TaskFailedPayload{Attempt: attempt, ErrorMessage: *opts.ErrorMessage}
-		case TaskFinalStatusCancelled:
+			failed := &TaskFailedPayload{Attempt: attempt}
+
+			if opts.ErrorMessage != nil {
+				failed.ErrorMessage = *opts.ErrorMessage
+			}
+
+			final = failed
+		default:
 			// cancelling is the scheduler's write, not a worker's report
-			return nil, fmt.Errorf("a worker cannot finalize a task as %s", opts.Status)
+			return nil, fmt.Errorf("a worker cannot finalize a task as %q", opts.Status)
 		}
 
 		var events []*event

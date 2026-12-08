@@ -1090,6 +1090,7 @@ FROM
     v2_durable_log_view
 WHERE
     task_id = $1::uuid
+    AND tenant_id = $2::uuid
 FOR UPDATE
 `
 
@@ -1097,6 +1098,11 @@ type LockDurableLogBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
+}
+
+type LockDurableLogParams struct {
+	TaskID   uuid.UUID `json:"task_id"`
+	TenantID uuid.UUID `json:"tenant_id"`
 }
 
 type LockDurableLogRow struct {
@@ -1107,16 +1113,17 @@ type LockDurableLogRow struct {
 
 // Locks a durable task's log row, right after its active row, before an entry of its log is
 // created or satisfied.
-func (q *Queries) LockDurableLog(ctx context.Context, db DBTX, taskID []uuid.UUID) *LockDurableLogBatchResults {
+func (q *Queries) LockDurableLog(ctx context.Context, db DBTX, arg []LockDurableLogParams) *LockDurableLogBatchResults {
 	batch := &pgx.Batch{}
-	for _, a := range taskID {
+	for _, a := range arg {
 		vals := []interface{}{
-			a,
+			a.TaskID,
+			a.TenantID,
 		}
 		batch.Queue(lockDurableLog, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &LockDurableLogBatchResults{br, len(taskID), false}
+	return &LockDurableLogBatchResults{br, len(arg), false}
 }
 
 func (b *LockDurableLogBatchResults) QueryRow(f func(int, *LockDurableLogRow, error)) {

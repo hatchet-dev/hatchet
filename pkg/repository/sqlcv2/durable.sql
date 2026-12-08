@@ -9,6 +9,7 @@ FROM
     v2_durable_log_view
 WHERE
     task_id = @task_id::uuid
+    AND tenant_id = @tenant_id::uuid
 FOR UPDATE;
 
 -- name: InsertDurableLogView :batchexec

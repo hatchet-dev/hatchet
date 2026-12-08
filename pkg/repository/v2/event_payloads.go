@@ -63,8 +63,6 @@ func (p *TaskCreatedPayload) missing() []string {
 	m = need(m, p.ConfigID != uuid.Nil, "config_id")
 	m = need(m, p.RootTaskID != uuid.Nil, "root_task_id")
 	m = need(m, p.DisplayName != "", "display_name")
-	m = need(m, p.ActionID != "", "action_id")
-	m = need(m, p.Queue != "", "queue")
 	m = need(m, !p.ScheduleTimeoutAt.IsZero(), "schedule_timeout_at")
 	m = need(m, len(p.Input) > 0, "input")
 
@@ -217,10 +215,8 @@ func DecodePayload(kind EventKind, data []byte) (EventPayload, error) {
 		p = &DurableEntrySatisfiedPayload{}
 	case EventKindUserEventReceived:
 		p = &UserEventReceivedPayload{}
-	case EventKindTaskQueued, EventKindTaskAssigned, EventKindTaskCancelled, EventKindTaskRequeued, EventKindDurableInvocationStarted:
-		// written by the scheduler, or not written yet
-		return nil, fmt.Errorf("event kind %d has no payload type", kind)
 	default:
+		// written by the scheduler, or not written yet
 		return nil, fmt.Errorf("event kind %d has no payload type", kind)
 	}
 
