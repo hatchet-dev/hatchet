@@ -106,20 +106,24 @@ named after the tenant you pick.`,
 		name = profile.Name
 		action := "added"
 
+		var previous *savedLogin
+
 		if existing, err := cli.Profiles.GetProfileMetadata(name); err == nil {
 			// replacing is how an expired login is renewed, but a profile for another tenant is left alone
 			if existing.TenantId != profile.TenantId {
 				cli.Logger.Fatalf("profile '%s' belongs to another tenant. Pass a profile name to save this login under a different name. The new token stays valid until you revoke it from the API Tokens page of the tenant settings", name)
 			}
 
-			// revoked before it is overwritten, so renewing a login does not leave the previous token valid
-			revokeOrWarn(cmd, name)
+			previous = readSavedLogin(name)
 			action = "updated"
 		}
 
 		if err := cli.Profiles.UpsertProfile(name, profile, map[string]any{loginTokenIdField: conf.TokenId}); err != nil {
 			cli.Logger.Fatalf("could not save profile: %v", err)
 		}
+
+		// revoked only once the new token is saved, so a failed save leaves the previous token working
+		revokeOrWarn(cmd, previous)
 
 		fmt.Println(profileActionView(action, name))
 
@@ -159,7 +163,7 @@ A profile whose token was added with 'hatchet profile add' is removed, but its t
 			cli.Logger.Fatalf("could not find profile: %v", err)
 		}
 
-		revokeOrWarn(cmd, name)
+		revokeOrWarn(cmd, readSavedLogin(name))
 
 		if err := cli.Profiles.RemoveProfile(name); err != nil {
 			cli.Logger.Fatalf("could not remove profile: %v", err)
@@ -196,14 +200,31 @@ func profileArg(cmd *cobra.Command, args []string) string {
 	return args[0]
 }
 
-func revokeOrWarn(cmd *cobra.Command, name string) {
+// savedLogin is a profile's token as stored before login overwrites it, so it can still be revoked afterwards.
+type savedLogin struct {
+	name       string
+	profile    *cliconfig.Profile
+	recordedId string
+}
+
+// readSavedLogin returns nil, after warning, when the token cannot be read, since it then cannot be revoked.
+func readSavedLogin(name string) *savedLogin {
 	profile, err := cli.Profiles.GetProfile(name)
 	if err != nil {
 		cli.Logger.Warnf("could not read the token of profile '%s', so it was not revoked: %v", name, err)
+		return nil
+	}
+
+	return &savedLogin{name: name, profile: profile, recordedId: cli.Profiles.ProfileExtra(name, loginTokenIdField)}
+}
+
+func revokeOrWarn(cmd *cobra.Command, saved *savedLogin) {
+	if saved == nil {
 		return
 	}
 
-	revoked, err := revokeLoginToken(cmd, name, profile)
+	name := saved.name
+	revoked, err := revokeLoginToken(cmd, saved)
 
 	switch {
 	case err != nil:
@@ -218,8 +239,9 @@ func revokeOrWarn(cmd *cobra.Command, name string) {
 // revokeLoginToken revokes the profile's token only when 'hatchet login' created it. The recorded
 // id must still match the token, because 'hatchet profile update' can swap the token in and keeps the
 // fields it does not know about.
-func revokeLoginToken(cmd *cobra.Command, name string, profile *cliconfig.Profile) (bool, error) {
-	recorded := cli.Profiles.ProfileExtra(name, loginTokenIdField)
+func revokeLoginToken(cmd *cobra.Command, saved *savedLogin) (bool, error) {
+	profile := saved.profile
+	recorded := saved.recordedId
 	if recorded == "" {
 		return false, nil
 	}
