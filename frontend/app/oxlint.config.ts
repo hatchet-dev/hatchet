@@ -83,15 +83,26 @@ export default defineConfig({
   },
   overrides: [
     {
-      // Route loaders throw TanStack redirects and `Response`s for the error
-      // page. The preset sets this rule in its own TypeScript override, which
-      // would drop options given in the top-level rules.
+      // TanStack Router's `redirect()` and `notFound()` are meant to be thrown.
+      // The preset sets this rule in its own TypeScript override, which would
+      // drop options given in the top-level rules.
       files: ['**/*.{ts,tsx}'],
       rules: {
         'typescript/only-throw-error': [
           'error',
           {
-            allow: [{ from: 'lib', name: 'Response' }],
+            allow: [
+              {
+                from: 'package',
+                package: '@tanstack/router-core',
+                name: 'Redirect',
+              },
+              {
+                from: 'package',
+                package: '@tanstack/router-core',
+                name: 'NotFoundError',
+              },
+            ],
           },
         ],
       },
