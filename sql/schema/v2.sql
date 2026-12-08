@@ -1035,7 +1035,9 @@ CREATE TABLE v2_task_version_concurrency (
 
 -- from v0 "StepRateLimit" and the DYNAMIC_RATE_LIMIT_* "StepExpression" rows: one row per limit a
 -- task consumes. key is the limit's name as the SDK sent it; key_expression and units_expression,
--- when set, are CEL over the input and override key and units when the task is inserted.
+-- when set, are CEL over the input and override key and units when the task is inserted; likewise
+-- limit_expression and duration_expression override limit_value and duration (v1 supports all four
+-- dynamic forms, and the SDK sends them on CreateTaskRateLimit).
 CREATE TABLE v2_task_version_rate_limit (
     task_version_id   uuid     NOT NULL,
     key               text     NOT NULL,
@@ -1043,7 +1045,9 @@ CREATE TABLE v2_task_version_rate_limit (
     units             integer  NOT NULL DEFAULT 1,
     units_expression  text,
     limit_value       integer,                                                 -- NULL: the v2_rate_limit row's limit applies
+    limit_expression  text,                                                    -- CEL over the input; v1 DYNAMIC_RATE_LIMIT_VALUE
     duration          text,                                                    -- SECOND, MINUTE, HOUR, ...; NULL: the v2_rate_limit row's window applies
+    duration_expression text,                                                  -- CEL over the input; v1 DYNAMIC_RATE_LIMIT_WINDOW
     CONSTRAINT v2_task_version_rate_limit_pkey PRIMARY KEY (task_version_id, key)
 );
 
