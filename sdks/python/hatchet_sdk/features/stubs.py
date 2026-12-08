@@ -20,6 +20,7 @@ class StubsClient:
         name: str,
         input_validator: None = None,
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> Workflow[None]: ...
 
     @overload
@@ -29,6 +30,7 @@ class StubsClient:
         name: str,
         input_validator: type[TWorkflowInput],
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> Workflow[TWorkflowInput]: ...
 
     def workflow(
@@ -37,11 +39,13 @@ class StubsClient:
         name: str,
         input_validator: type[TWorkflowInput] | None = None,
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> Workflow[None] | Workflow[TWorkflowInput]:
         return self.client.workflow(
             name=name,
             input_validator=input_validator,
             default_additional_metadata=default_additional_metadata,
+            encrypt_payloads=encrypt_payloads,
         )
 
     @overload
@@ -52,6 +56,7 @@ class StubsClient:
         input_validator: None = None,
         output_validator: None = None,
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> Standalone[None, dict[str, Any]]: ...
 
     @overload
@@ -62,6 +67,7 @@ class StubsClient:
         input_validator: None = None,
         output_validator: type[R],
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> Standalone[None, R]: ...
 
     @overload
@@ -72,6 +78,7 @@ class StubsClient:
         input_validator: type[TWorkflowInput],
         output_validator: None = None,
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> Standalone[TWorkflowInput, dict[str, Any]]: ...
 
     @overload
@@ -82,6 +89,7 @@ class StubsClient:
         input_validator: type[TWorkflowInput],
         output_validator: type[R],
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> Standalone[TWorkflowInput, R]: ...
 
     def task(
@@ -91,6 +99,7 @@ class StubsClient:
         input_validator: type[TWorkflowInput] | None = None,
         output_validator: type[R] | None = None,
         default_additional_metadata: JSONSerializableMapping | None = None,
+        encrypt_payloads: bool = False,
     ) -> (
         Standalone[None, R]
         | Standalone[TWorkflowInput, R]
@@ -112,4 +121,5 @@ class StubsClient:
             name=name,
             input_validator=input_validator,
             default_additional_metadata=default_additional_metadata,
+            encrypt_payloads=encrypt_payloads,
         )(mock_func)

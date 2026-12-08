@@ -948,6 +948,13 @@ class Runner:
                 context=HATCHET_PYDANTIC_SENTINEL,
             ).decode("utf-8")
         except Exception as e:
+            if task._workflow._config.encrypt_payloads:
+                ## A custom serializer's error can quote the value it failed on, and the worker
+                ## sends the message and traceback of this error to the engine in plain text.
+                raise IllegalTaskOutputError(
+                    f"Failed to serialize task output: {type(e).__name__}. The message is omitted because the payload is encrypted."
+                ) from None
+
             raise IllegalTaskOutputError(f"Failed to serialize task output: {e}") from e
 
         if not serialized_output:
@@ -966,23 +973,22 @@ class Runner:
                 Use `hatchet_sdk.{remove_null_unicode_character.__name__}` to sanitize your output if you'd like to remove the character.
                 """))
 
-        if task._workflow._config.encrypt_payloads and self.config.payload_encryptor:
-            try:
-                return json.dumps(
-                    self.config.payload_encryptor.encrypt(
-                        serialized_output.encode("utf-8")
-                    )
-                )
-            except Exception:
-                ## The key provider's error can name KMS resources, and the worker sends the message and
-                ## traceback of this error to the engine, so the original is only logged on the worker.
-                logger.exception("failed to encrypt task output")
+        if not task._workflow._config.encrypt_payloads:
+            return serialized_output
 
-                raise IllegalTaskOutputError(
-                    "Failed to encrypt task output. See the worker logs for the key provider's error."
-                ) from None
+        payload_encryptor = self.config.payload_encryptor
 
-        return serialized_output
+        if payload_encryptor is None:
+            raise IllegalTaskOutputError(
+                f"`{task._workflow.name}` sets `encrypt_payloads=True`, but no `payload_encryptor` is set on the worker's client config."
+            )
+
+        try:
+            return json.dumps(
+                payload_encryptor.encrypt(serialized_output.encode("utf-8"))
+            )
+        except Exception as e:
+            raise IllegalTaskOutputError(f"Failed to encrypt task output: {e}") from e
 
     async def evict_all_waiting_durable_runs(self) -> None:
         """Evict all waiting durable runs so the worker can drain cleanly."""

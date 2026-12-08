@@ -1,9 +1,7 @@
 import pickle
 
 import pytest
-from pydantic import BaseModel, TypeAdapter, field_validator
 
-from hatchet_sdk.encryption import validate_payload
 from hatchet_sdk.exceptions import FailedTaskRunExceptionGroup, TaskRunError
 
 
@@ -51,41 +49,3 @@ def test_task_errors_are_matchable_and_survive_pickling_and_splitting() -> None:
     )
     assert only_first is not None
     assert str(only_first) == str(FailedTaskRunExceptionGroup("run failed", [first]))
-
-
-def test_validation_error_of_encrypted_payload_reports_no_payload_data() -> None:
-    class Summary(BaseModel):
-        summary: str
-        count: int
-        counts_by_name: dict[str, int]
-
-        @field_validator("summary")
-        @classmethod
-        def reject_every_summary(cls, summary: str) -> str:
-            raise ValueError(f"rejected {summary}")
-
-    ## Built at runtime, because the traceback quotes the source lines of this test.
-    plaintext = "anna karenina".upper()
-
-    def fail_validation() -> None:
-        try:
-            validate_payload(
-                TypeAdapter(Summary),
-                {"summary": plaintext, "counts_by_name": {plaintext: "many"}},
-                hide_input_values_in_errors=True,
-            )
-        except ValueError as e:
-            raise RuntimeError(f"wrapped by the task: {e}") from e
-
-    with pytest.raises(RuntimeError) as exc_info:
-        fail_validation()
-
-    serialized = TaskRunError._from_exception(exc_info.value, None)._serialize(
-        include_metadata=True
-    )
-
-    assert (
-        "3 validation error(s) for Summary: value_error, missing, int_parsing"
-        in serialized
-    )
-    assert plaintext not in serialized

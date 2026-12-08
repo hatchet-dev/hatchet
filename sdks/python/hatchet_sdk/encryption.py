@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from base64 import b64decode, b64encode
 from collections import OrderedDict
 from datetime import timedelta
+from importlib.util import find_spec
 from typing import Any, Literal, TypeVar
 
 from pydantic import (
@@ -23,6 +24,7 @@ from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
 TPayload = TypeVar("TPayload")
 
 AES_GCM_NONCE_LENGTH_BYTES = 12
+MAX_CACHED_UNWRAPPED_DATA_KEYS = 1000
 
 
 class DataKey(BaseModel):
@@ -102,18 +104,22 @@ class PayloadEncryptor:
 
     :param key_provider: The provider that generates and unwraps data keys, e.g. with the customer's KMS.
     :param data_key_refresh_interval: How long to use a data key for encryption before generating a new one.
-    :param max_cached_unwrapped_data_keys: How many unwrapped data keys to keep in memory for decryption.
+
+    :raises ImportError: If the `encryption` extra is not installed.
     """
 
     def __init__(
         self,
         key_provider: KeyProvider,
         data_key_refresh_interval: timedelta = timedelta(minutes=5),
-        max_cached_unwrapped_data_keys: int = 1000,
     ) -> None:
+        if find_spec("cryptography") is None:
+            raise ImportError(
+                'Payload encryption requires the `encryption` extra: pip install "hatchet-sdk[encryption]"'
+            )
+
         self._key_provider = key_provider
         self._data_key_refresh_interval = data_key_refresh_interval
-        self._max_cached_unwrapped_data_keys = max_cached_unwrapped_data_keys
 
         self._current_data_key_lock = threading.Lock()
         self._current_data_key: DataKey | None = None
@@ -126,14 +132,10 @@ class PayloadEncryptor:
 
     def __reduce__(
         self,
-    ) -> tuple[type["PayloadEncryptor"], tuple[KeyProvider, timedelta, int]]:
+    ) -> tuple[type["PayloadEncryptor"], tuple[KeyProvider, timedelta]]:
         return (
             PayloadEncryptor,
-            (
-                self._key_provider,
-                self._data_key_refresh_interval,
-                self._max_cached_unwrapped_data_keys,
-            ),
+            (self._key_provider, self._data_key_refresh_interval),
         )
 
     def encrypt(self, serialized_payload: bytes) -> dict[str, Any]:
@@ -212,7 +214,7 @@ class PayloadEncryptor:
 
             while (
                 len(self._unwrapped_data_keys_by_wrapped_key)
-                > self._max_cached_unwrapped_data_keys
+                > MAX_CACHED_UNWRAPPED_DATA_KEYS
             ):
                 self._unwrapped_data_keys_by_wrapped_key.popitem(last=False)
 
