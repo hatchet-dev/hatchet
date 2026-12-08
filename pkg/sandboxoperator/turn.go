@@ -313,7 +313,7 @@ func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input T
 			"from_snapshot", sb.LatestSnapshotID.Valid,
 			"has_resources", input.Resources != nil,
 			"has_egress", len(sb.Egress) > 0,
-			"has_grant", input.Grant != nil,
+			"has_grant", sb.RunTokenID != nil,
 		)
 	}
 
@@ -399,7 +399,7 @@ func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input T
 	} else if err := r.repo.TouchSandbox(ctx, r.tenantId, sandboxID); err != nil {
 		return TurnResult{}, err
 	}
-	r.count(analytics.Turn, provider, "fn", input.Fn)
+	r.count(analytics.Turn, provider, "fn", analyticsFn(input.Fn))
 	log(fmt.Sprintf("turn done: snapshot=%s", orNone(done.SnapshotID)))
 	return done, nil
 }
@@ -639,6 +639,17 @@ func (r *turnRunner) event(ctx context.Context, providerId uuid.UUID, sandboxID 
 func (r *turnRunner) count(action analytics.Action, provider *providerEntry, kvs ...interface{}) {
 	ctx := context.WithValue(context.Background(), analytics.TenantIDKey, r.tenantId)
 	r.analytics.Count(ctx, analytics.Sandbox, action, analytics.Props(append([]interface{}{"provider_kind", string(provider.row.Kind)}, kvs...)...))
+}
+
+func analyticsFn(fn string) string {
+	if !strings.HasPrefix(fn, FsPrefix) {
+		return fn
+	}
+	switch strings.TrimPrefix(fn, FsPrefix) {
+	case "read", "write", "list", "stat", "mkdir", "rename", "copy", "remove", "download", "upload", "presign":
+		return fn
+	}
+	return FsPrefix + "unknown"
 }
 
 func withProviderMetadata(provider *providerEntry, own map[string]string) map[string]string {
