@@ -47,6 +47,10 @@ func admit(ctx context.Context, header http.Header, procedure string, authn *GRP
 		return authenticated, err
 	}
 
+	if err := checkEngineVersion(authenticated, procedure, authn.config.V2); err != nil {
+		return authenticated, err
+	}
+
 	return authenticated, rateLimit(authenticated, limiter, procedure)
 }
 
