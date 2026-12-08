@@ -132,9 +132,13 @@ export function NewTenantSaverForm({
   );
   const [limitReached, setLimitReached] = useState(false);
 
-  useEffect(() => {
+  const [prevDefaultOrgId, setPrevDefaultOrgId] = useState(
+    defaultOrganizationId,
+  );
+  if (defaultOrganizationId !== prevDefaultOrgId) {
+    setPrevDefaultOrgId(defaultOrganizationId);
     setSelectedOrgId(defaultOrganizationId);
-  }, [defaultOrganizationId]);
+  }
 
   const { canCreateTenant } = useOrganizationEntitlements(selectedOrgId);
   const isGated =

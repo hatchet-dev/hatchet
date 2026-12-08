@@ -184,9 +184,11 @@ export function SearchBarWithFilters<
 
   const hasColoredFilters = !!filterChips?.length;
 
-  useEffect(() => {
+  const [prevValue, setPrevValue] = useState(value);
+  if (value !== prevValue) {
+    setPrevValue(value);
     setLocalValue(value);
-  }, [value]);
+  }
 
   // Clear any pending blur timeout when the component unmounts
   useEffect(() => {
