@@ -33,6 +33,7 @@ type TaskConfig struct {
 	ActionID        string
 	Priority        int32
 	ScheduleTimeout time.Duration
+	Sticky          sqlcv2.V2StickyStrategy
 	Revision        int64
 }
 
@@ -311,7 +312,7 @@ func execBatch(br batchResults) error {
 func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	return &TaskConfig{
 		ID: row.ID, Name: row.Name, Kind: row.Kind, Version: row.Version, ActionID: row.ActionID.String,
-		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), Revision: row.Revision,
+		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), Sticky: row.Sticky, Revision: row.Revision,
 	}
 }
 
