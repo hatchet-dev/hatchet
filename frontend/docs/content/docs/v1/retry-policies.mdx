@@ -21,9 +21,14 @@ Hatchet provides a simple and effective way to handle failures in your tasks usi
 When a task fails (i.e. throws an error or returns a non-zero exit code), Hatchet can automatically retry the task based on the `retries` configuration defined in the task object. Here's how it works:
 
 1. If a task fails and `retries` is set to a value greater than 0, Hatchet will catch the error and retry the task.
-2. The task will be retried up to the specified number of times, with each retry being executed after a short delay to avoid overwhelming the system.
+2. The task will be retried up to the specified number of times, so it runs at most `retries + 1` times in total. Without a [backoff](#exponential-backoff), each retry is queued again right away.
 3. If the task succeeds during any of the retries, the task will continue as normal.
 4. If the task continues to fail after exhausting all the specified retries, the task will be marked as failed.
+
+<Callout type="info">
+  `retries` defaults to `0` in every SDK, so a task that does not set it is not
+  retried.
+</Callout>
 
 This simple retry mechanism can help to mitigate transient failures, such as network issues or temporary unavailability of external services, without requiring complex error handling logic in your task code.
 
@@ -76,6 +81,15 @@ You can access the current retry count on the task's context object:
 ## Exponential Backoff
 
 Hatchet also supports exponential backoff for retries, which can be useful for handling failures in a more resilient manner. Exponential backoff increases the delay between retries exponentially, giving the failing service more time to recover before the next retry.
+
+Before retry `n` (starting at 1), Hatchet waits `factor ^ n` seconds, capped at the maximum backoff. A factor of `2` waits 2s, 4s, 8s and so on. If you set a factor but no maximum, the wait is capped at 24 hours.
+
+| SDK        | Factor                       | Maximum backoff                      |
+| ---------- | ---------------------------- | ------------------------------------ |
+| Python     | `backoff_factor`             | `backoff_max` (a `timedelta`)        |
+| TypeScript | `backoff.factor`             | `backoff.maxSeconds`                 |
+| Go         | `WithRetryBackoff(factor, …)` | `WithRetryBackoff(…, maxSeconds)`    |
+| Ruby       | `backoff_factor`             | `backoff_max_seconds`                |
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
@@ -396,4 +410,4 @@ This applies to the following calls. Stream calls and REST calls are not covered
 
 Hatchet's task-level retry feature is a simple and effective way to handle transient failures in your tasks, improving the reliability and resilience of your tasks. By specifying the number of retries for each task, you can ensure that your tasks can recover from temporary issues without requiring complex error handling logic.
 
-Remember to use retries judiciously and only for tasks that are idempotent. For more advanced retry strategies, such as exponential backoff or circuit breaking, stay tuned for future updates to Hatchet's retry capabilities.
+Remember to use retries judiciously and only for tasks that are idempotent. For strategies the built-in options don't cover, such as custom jitter, raise a [`RetryAfterError`](#custom-retry-waits) with the delay you want.
