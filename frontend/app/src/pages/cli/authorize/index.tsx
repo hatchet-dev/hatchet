@@ -9,6 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
+import { useTenantRoles } from '@/hooks/use-tenant-roles';
 import api from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -42,6 +43,14 @@ export default function CliAuthorize() {
     chosenTenantId ??
     tenants.find((t) => t.metadata.id === requestedTenant)?.metadata.id ??
     tenants[0]?.metadata.id;
+  const role = tenantMemberships?.find(
+    (m) => m.tenant?.metadata.id === tenantId,
+  )?.role;
+  const { can, isLoading: rolesLoading } = useTenantRoles({
+    tenantId,
+    membership: role,
+  });
+  const canCreateToken = !rolesLoading && can('ApiTokenCreate');
   const [returning, setReturning] = useState(false);
 
   const tokenName = name ?? DEFAULT_TOKEN_NAME;
@@ -113,7 +122,9 @@ export default function CliAuthorize() {
             </Button>
             <Button
               size="sm"
-              disabled={!tenantId || createTokenMutation.isPending}
+              disabled={
+                !tenantId || !canCreateToken || createTokenMutation.isPending
+              }
               onClick={() => {
                 if (tenantId) {
                   setErrors([]);
@@ -147,9 +158,17 @@ export default function CliAuthorize() {
                 ))}
               </SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">
-              Run <code>hatchet logout</code> to revoke.
-            </p>
+            {tenantId && !rolesLoading && !canCreateToken ? (
+              <p className="text-xs text-destructive">
+                Your role in this tenant cannot create API tokens. Ask a tenant
+                admin to give you a role that can, such as Admin, or pick
+                another tenant.
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Run <code>hatchet logout</code> to revoke.
+              </p>
+            )}
           </div>
         )}
         <InlineError errors={errors} className="mt-4" />

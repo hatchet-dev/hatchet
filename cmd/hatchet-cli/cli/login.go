@@ -35,6 +35,10 @@ const (
 
 	// loginTokenIdField marks a profile whose token 'hatchet login' created, so logout revokes only those.
 	loginTokenIdField = "loginTokenId"
+
+	// loginDashboardURLField is the --host a profile logged in through. The token only carries the API
+	// address, which differs from the dashboard's when the dashboard is served under a base path.
+	loginDashboardURLField = "loginDashboardURL"
 )
 
 var loginCmd = &cobra.Command{
@@ -68,12 +72,20 @@ named after the tenant you pick.`,
 			target = cli.Profiles.GetDefaultProfile()
 		}
 
+		var renewing *cliconfig.Profile
+
 		if target != "" {
 			if existing, err := cli.Profiles.GetProfileMetadata(target); err == nil {
 				name = target
+				renewing = existing
 
 				if !hostSet {
-					host = existing.ApiServerURL
+					host = cli.Profiles.ProfileExtra(target, loginDashboardURLField)
+
+					// profiles added before login saved the dashboard URL, or through 'hatchet profile add'
+					if host == "" {
+						host = existing.ApiServerURL
+					}
 				}
 
 				if tenant == "" {
@@ -93,14 +105,19 @@ named after the tenant you pick.`,
 			cli.Logger.Fatalf("could not log in: %v", err)
 		}
 
-		profile, err := getProfileFromToken(cmd, token, name, tlsStrategy)
-		if err != nil {
-			cli.Logger.Fatalf("could not get profile from token: %v", err)
-		}
-
 		conf, err := loaderutils.GetConfFromJWT(token)
 		if err != nil {
 			cli.Logger.Fatalf("invalid token provided: %v", err)
+		}
+
+		// probing again would ask to confirm a plaintext endpoint, which fails without a terminal
+		if tlsStrategy == "" && renewing != nil && renewing.GrpcHostPort == conf.GrpcBroadcastAddress {
+			tlsStrategy = renewing.TLSStrategy
+		}
+
+		profile, err := getProfileFromToken(cmd, token, name, tlsStrategy)
+		if err != nil {
+			cli.Logger.Fatalf("could not get profile from token: %v", err)
 		}
 
 		name = profile.Name
@@ -118,7 +135,12 @@ named after the tenant you pick.`,
 			action = "updated"
 		}
 
-		if err := cli.Profiles.UpsertProfile(name, profile, map[string]any{loginTokenIdField: conf.TokenId}); err != nil {
+		extra := map[string]any{
+			loginTokenIdField:      conf.TokenId,
+			loginDashboardURLField: strings.TrimRight(strings.TrimSpace(host), "/"),
+		}
+
+		if err := cli.Profiles.UpsertProfile(name, profile, extra); err != nil {
 			cli.Logger.Fatalf("could not save profile: %v", err)
 		}
 
@@ -177,10 +199,10 @@ func init() {
 	rootCmd.AddCommand(loginCmd)
 	rootCmd.AddCommand(logoutCmd)
 
-	loginCmd.Flags().String("host", defaultLoginHost, "URL of the Hatchet dashboard to log in to (defaults to the default profile's server, then Hatchet Cloud)")
+	loginCmd.Flags().String("host", defaultLoginHost, "URL of the Hatchet dashboard to log in to (defaults to the dashboard the profile last logged in through, then Hatchet Cloud)")
 	loginCmd.Flags().StringP("name", "n", "", "Same as the profile argument")
 	loginCmd.Flags().String("tenant", "", "Tenant id to preselect on the approval page")
-	loginCmd.Flags().String("tls-strategy", "", "TLS strategy for the profile: tls or none (detected when not set)")
+	loginCmd.Flags().String("tls-strategy", "", "TLS strategy for the profile: tls or none (when not set, kept from the profile being renewed, otherwise detected)")
 
 	logoutCmd.Flags().StringP("name", "n", "", "Same as the profile argument")
 }
