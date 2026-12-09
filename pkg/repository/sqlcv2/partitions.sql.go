@@ -294,6 +294,7 @@ func (q *Queries) ListPartitions(ctx context.Context, db DBTX) ([]*ListPartition
 
 const listTenantPartitions = `-- name: ListTenantPartitions :many
 SELECT
+    id,
     tenant_id,
     namespace,
     partition_id,
@@ -303,6 +304,7 @@ FROM
 `
 
 type ListTenantPartitionsRow struct {
+	ID          pgtype.Int8      `json:"id"`
 	TenantID    uuid.UUID        `json:"tenant_id"`
 	Namespace   string           `json:"namespace"`
 	PartitionID int16            `json:"partition_id"`
@@ -319,6 +321,7 @@ func (q *Queries) ListTenantPartitions(ctx context.Context, db DBTX) ([]*ListTen
 	for rows.Next() {
 		var i ListTenantPartitionsRow
 		if err := rows.Scan(
+			&i.ID,
 			&i.TenantID,
 			&i.Namespace,
 			&i.PartitionID,
