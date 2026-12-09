@@ -331,7 +331,6 @@ function extractTabContents(
   items: string[],
 ): [string, string][] {
   const result: [string, string][] = [];
-  let tabIdx = 0;
   let pos = 0;
 
   while (pos < inner.length) {
@@ -361,10 +360,8 @@ function extractTabContents(
         if (depth === 0) {
           let content = inner.slice(start, scan + nextClose.index);
           content = dedentTabContent(content);
-          const label =
-            tabIdx < items.length ? items[tabIdx] : `Tab ${tabIdx + 1}`;
-          result.push([label, content]);
-          tabIdx++;
+          const title = openMatch[0].match(/title=["']([^"']*)["']/)?.[1];
+          result.push([title ?? "", content]);
           scan += nextClose.index + nextClose[0].length;
         } else {
           scan += nextClose.index + nextClose[0].length;
@@ -375,7 +372,22 @@ function extractTabContents(
     pos = scan;
   }
 
-  return result;
+  // Same selection as UniversalTabs on the site: a tab whose title names an item wins, else the tab at the item's position.
+  // Tabs no item selects never render on the site, so they are left out here too.
+  if (items.length === 0) {
+    return result.map(([title, content], i) => [title || `Tab ${i + 1}`, content]);
+  }
+  return items.flatMap((item, i): [string, string][] => {
+    const panel =
+      result.find(([title]) => title.toLowerCase() === item.toLowerCase()) ??
+      result[i];
+    return panel ? [[item, panel[1]]] : [];
+  });
+}
+
+// Pages mix quote styles (['Python', "Ruby"]); reading one style alone drops items and mislabels every tab.
+function parseTabItems(itemsStr: string): string[] {
+  return itemsStr.match(/"[^"]*"|'[^']*'/g)?.map((s) => s.slice(1, -1)) ?? [];
 }
 
 function expandUniversalTabs(text: string, languages: string[] | null): string {
@@ -388,10 +400,7 @@ function expandUniversalTabs(text: string, languages: string[] | null): string {
     optionKey: string | undefined,
     inner: string,
   ): string {
-    let items = itemsStr.match(/"([^"]*)"/g)?.map((s) => s.slice(1, -1)) ?? [];
-    if (items.length === 0) {
-      items = itemsStr.match(/'([^']*)'/g)?.map((s) => s.slice(1, -1)) ?? [];
-    }
+    const items = parseTabItems(itemsStr);
 
     const isLanguageTabs = !optionKey || optionKey === "language";
     const tabContents = extractTabContents(inner, items);
@@ -428,10 +437,7 @@ function expandStandaloneTabs(text: string): string {
   const pattern = /<Tabs\s+items=\{(\[[\s\S]*?\])\}\s*>([\s\S]*?)<\/Tabs>/g;
 
   return text.replace(pattern, (_match, itemsStr: string, inner: string) => {
-    let items = itemsStr.match(/"([^"]*)"/g)?.map((s) => s.slice(1, -1)) ?? [];
-    if (items.length === 0) {
-      items = itemsStr.match(/'([^']*)'/g)?.map((s) => s.slice(1, -1)) ?? [];
-    }
+    const items = parseTabItems(itemsStr);
 
     const tabContents = extractTabContents(inner, items);
     const parts: string[] = [];
