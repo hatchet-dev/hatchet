@@ -21,6 +21,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/cmd/hatchet-cli/cli/internal/config/cli"
 	"github.com/hatchet-dev/hatchet/cmd/hatchet-cli/cli/internal/styles"
+	"github.com/hatchet-dev/hatchet/cmd/hatchet-cli/cli/tui"
 	"github.com/hatchet-dev/hatchet/pkg/client" //nolint:staticcheck
 	"github.com/hatchet-dev/hatchet/pkg/client/rest"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -928,20 +929,16 @@ func resolveWorkflowID(ctx context.Context, hatchetClient client.Client, nameOrI
 		return openapi_types.UUID{}, fmt.Errorf("invalid tenant ID: %w", err)
 	}
 
-	resp, err := hatchetClient.API().WorkflowListWithResponse(ctx, tenantUUID, &rest.WorkflowListParams{
-		Name: &nameOrID,
-	})
+	rows, err := tui.ListAllWorkflows(ctx, hatchetClient.API(), tenantUUID, &nameOrID)
 	if err != nil {
 		return openapi_types.UUID{}, fmt.Errorf("failed to fetch workflows: %w", err)
 	}
 
-	if resp.JSON200 != nil && resp.JSON200.Rows != nil {
-		for _, wf := range *resp.JSON200.Rows {
-			if wf.Name == nameOrID {
-				wfUUID, err := uuid.Parse(wf.Metadata.Id)
-				if err == nil {
-					return wfUUID, nil
-				}
+	for _, wf := range rows {
+		if wf.Name == nameOrID {
+			wfUUID, err := uuid.Parse(wf.Metadata.Id)
+			if err == nil {
+				return wfUUID, nil
 			}
 		}
 	}
@@ -975,18 +972,13 @@ func resolveWorkflowName(ctx context.Context, hatchetClient client.Client, nameO
 // Returns the selected workflow name, or "" if no workflows are found or the form is cancelled.
 func promptSelectWorkflow(ctx context.Context, hatchetClient client.Client) string { //nolint:staticcheck
 	tenantUUID := clientTenantUUID(hatchetClient)
-	limit := 200
-	offset := 0
-	resp, err := hatchetClient.API().WorkflowListWithResponse(ctx, tenantUUID, &rest.WorkflowListParams{
-		Limit:  &limit,
-		Offset: &offset,
-	})
-	if err != nil || resp.JSON200 == nil || resp.JSON200.Rows == nil || len(*resp.JSON200.Rows) == 0 {
+	rows, err := tui.ListAllWorkflows(ctx, hatchetClient.API(), tenantUUID, nil)
+	if err != nil || len(rows) == 0 {
 		return ""
 	}
 
 	var options []huh.Option[string]
-	for _, wf := range *resp.JSON200.Rows {
+	for _, wf := range rows {
 		options = append(options, huh.NewOption(wf.Name, wf.Name))
 	}
 
