@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/auth/token"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -34,12 +35,13 @@ type providerSet struct {
 }
 
 type turnRunner struct {
-	tenantId uuid.UUID
-	repo     repository.SandboxRepository
-	tokens   repository.APITokenRepository
-	jwt      token.JWTManager
-	cfg      Config
-	l        *zerolog.Logger
+	tenantId  uuid.UUID
+	repo      repository.SandboxRepository
+	tokens    repository.APITokenRepository
+	jwt       token.JWTManager
+	analytics analytics.Analytics
+	cfg       Config
+	l         *zerolog.Logger
 
 	mu        sync.Mutex
 	locks     map[string]*sync.Mutex
@@ -47,7 +49,7 @@ type turnRunner struct {
 }
 
 func newTurnRunner(tenantId uuid.UUID, deps Deps, l *zerolog.Logger) *turnRunner {
-	return &turnRunner{tenantId: tenantId, repo: deps.Repo, tokens: deps.Tokens, jwt: deps.JWTManager, cfg: deps.Config, l: l, locks: map[string]*sync.Mutex{}, providers: &providerSet{byID: map[uuid.UUID]*providerEntry{}, byName: map[string]*providerEntry{}}}
+	return &turnRunner{tenantId: tenantId, repo: deps.Repo, tokens: deps.Tokens, jwt: deps.JWTManager, analytics: deps.Analytics, cfg: deps.Config, l: l, locks: map[string]*sync.Mutex{}, providers: &providerSet{byID: map[uuid.UUID]*providerEntry{}, byName: map[string]*providerEntry{}}}
 }
 
 func (r *turnRunner) setProviders(ps *providerSet) {
@@ -307,6 +309,12 @@ func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input T
 	}
 	if fresh {
 		r.event(ctx, provider.row.ID, sandboxID, enums.V1SandboxEventKindSANDBOXCREATED, "sandbox instance "+inst.ID+" created")
+		r.count(analytics.Create, provider,
+			"from_snapshot", sb.LatestSnapshotID.Valid,
+			"has_resources", input.Resources != nil,
+			"has_egress", len(sb.Egress) > 0,
+			"has_grant", sb.RunTokenID != nil,
+		)
 	}
 
 	var done TurnResult
@@ -387,9 +395,11 @@ func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input T
 		}
 		r.revokeRunToken(ctx, sb)
 		r.event(ctx, provider.row.ID, sandboxID, enums.V1SandboxEventKindSANDBOXDESTROYED, "sandbox instance "+inst.ID+" destroyed")
+		r.count(analytics.Delete, provider)
 	} else if err := r.repo.TouchSandbox(ctx, r.tenantId, sandboxID); err != nil {
 		return TurnResult{}, err
 	}
+	r.count(analytics.Turn, provider, "fn", analyticsFn(input.Fn))
 	log(fmt.Sprintf("turn done: snapshot=%s", orNone(done.SnapshotID)))
 	return done, nil
 }
@@ -435,6 +445,7 @@ func (r *turnRunner) delete(ctx context.Context, provider *providerEntry, sb *sq
 		return TurnResult{}, fmt.Errorf("delete sandbox %s: %w", sb.ID, err)
 	}
 	r.event(ctx, provider.row.ID, sb.ID, enums.V1SandboxEventKindSANDBOXDESTROYED, fmt.Sprintf("sandbox %s deleted with %d snapshots", sb.ID, len(snaps)))
+	r.count(analytics.Delete, provider)
 	log(fmt.Sprintf("sandbox %s deleted with %d snapshots", sb.ID, len(snaps)))
 	return done, nil
 }
@@ -623,6 +634,22 @@ func (r *turnRunner) event(ctx context.Context, providerId uuid.UUID, sandboxID 
 	if err := r.repo.InsertEvent(context.WithoutCancel(ctx), r.tenantId, providerId, sandboxID, kind, message, nil); err != nil {
 		r.l.Warn().Err(err).Msg("could not record sandbox event")
 	}
+}
+
+func (r *turnRunner) count(action analytics.Action, provider *providerEntry, kvs ...interface{}) {
+	ctx := context.WithValue(context.Background(), analytics.TenantIDKey, r.tenantId)
+	r.analytics.Count(ctx, analytics.Sandbox, action, analytics.Props(append([]interface{}{"provider_kind", string(provider.row.Kind)}, kvs...)...))
+}
+
+func analyticsFn(fn string) string {
+	if !strings.HasPrefix(fn, FsPrefix) {
+		return fn
+	}
+	switch strings.TrimPrefix(fn, FsPrefix) {
+	case "read", "write", "list", "stat", "mkdir", "rename", "copy", "remove", "download", "upload", "presign":
+		return fn
+	}
+	return FsPrefix + "unknown"
 }
 
 func withProviderMetadata(provider *providerEntry, own map[string]string) map[string]string {
