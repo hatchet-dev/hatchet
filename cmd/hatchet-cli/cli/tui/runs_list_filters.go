@@ -403,6 +403,37 @@ type WorkflowOption struct {
 	DisplayName string
 }
 
+// ListAllWorkflows pages through the workflow list endpoint, which returns 50 rows by default.
+func ListAllWorkflows(ctx context.Context, client rest.ClientWithResponsesInterface, tenantUUID uuid.UUID, name *string) ([]rest.Workflow, error) {
+	limit := 200
+	var all []rest.Workflow
+
+	for offset := 0; ; offset += limit {
+		resp, err := client.WorkflowListWithResponse(ctx, tenantUUID, &rest.WorkflowListParams{
+			Limit:  &limit,
+			Offset: &offset,
+			Name:   name,
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.JSON200 == nil {
+			return nil, fmt.Errorf("unexpected response from API (status %d)", resp.StatusCode())
+		}
+
+		if resp.JSON200.Rows == nil {
+			return all, nil
+		}
+
+		all = append(all, *resp.JSON200.Rows...)
+
+		if len(*resp.JSON200.Rows) < limit {
+			return all, nil
+		}
+	}
+}
+
 // FetchWorkflows fetches available workflows for filtering
 func FetchWorkflows(ctx context.Context, client rest.ClientWithResponsesInterface, tenantID string) ([]WorkflowOption, error) {
 	// Parse tenant ID as UUID
@@ -411,17 +442,11 @@ func FetchWorkflows(ctx context.Context, client rest.ClientWithResponsesInterfac
 		return nil, fmt.Errorf("invalid tenant ID: %w", err)
 	}
 
-	// Fetch workflows list
-	resp, err := client.WorkflowListWithResponse(ctx, tenantUUID, &rest.WorkflowListParams{})
+	rows, err := ListAllWorkflows(ctx, client, tenantUUID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch workflows: %w", err)
 	}
 
-	if resp.JSON200 == nil {
-		return nil, fmt.Errorf("unexpected response from API")
-	}
-
-	rows := *resp.JSON200.Rows
 	workflows := make([]WorkflowOption, 0, len(rows))
 	for _, wf := range rows {
 		workflows = append(workflows, WorkflowOption{
