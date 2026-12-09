@@ -48,10 +48,13 @@ var loginCmd = &cobra.Command{
 	Long: `Open the Hatchet dashboard in your browser, where you sign in, pick a tenant, and approve a new API token.
 The token is handed back to the CLI and saved as a profile for that tenant.
 
-Without a profile, login renews the default profile: it logs in to the same server with its tenant preselected,
-and revokes the token it replaces. With no default profile, or with --host and no profile, it creates a profile
-named after the tenant you pick.`,
-	Example: `  # Renew the default profile, or log in to Hatchet Cloud when there is none
+With a profile name, login renews that profile: it logs in through the same dashboard with its tenant
+preselected, and revokes the token it replaces. Without one, it renews the default profile if one is set.
+Otherwise, or with --host, it logs in to --host (Hatchet Cloud by default) and saves a profile named after
+the tenant you pick.
+
+Login never makes a profile the default; run 'hatchet profile set-default' for that.`,
+	Example: `  # Renew the default profile, or log in to Hatchet Cloud when none is set
   hatchet login
 
   # Log in to a self-hosted Hatchet instance and name the profile
@@ -67,20 +70,18 @@ named after the tenant you pick.`,
 		hostSet := cmd.Flags().Changed("host")
 
 		// --host alone means a new server, so only a bare login falls back to the default profile
-		target := name
-		if target == "" && !hostSet {
-			target = cli.Profiles.GetDefaultProfile()
+		if name == "" && !hostSet {
+			name = cli.Profiles.GetDefaultProfile()
 		}
 
 		var renewing *cliconfig.Profile
 
-		if target != "" {
-			if existing, err := cli.Profiles.GetProfileMetadata(target); err == nil {
-				name = target
+		if name != "" {
+			if existing, err := cli.Profiles.GetProfileMetadata(name); err == nil {
 				renewing = existing
 
 				if !hostSet {
-					host = cli.Profiles.ProfileExtra(target, loginDashboardURLField)
+					host = cli.Profiles.ProfileExtra(name, loginDashboardURLField)
 
 					// profiles added before login saved the dashboard URL, or through 'hatchet profile add'
 					if host == "" {
@@ -148,10 +149,6 @@ named after the tenant you pick.`,
 		revokeOrWarn(cmd, previous)
 
 		fmt.Println(profileActionView(action, name))
-
-		if isDefault, err := cli.Profiles.SetDefaultProfileIfUnset(name); err == nil && isDefault {
-			fmt.Println(profileActionView("set-as-default", name))
-		}
 
 		printPlaintextTokenWarning()
 	},

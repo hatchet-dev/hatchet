@@ -20,7 +20,9 @@ hatchet login
 hatchet login production --host https://hatchet.example.com
 ```
 
-The token holds every capability and expires after 7 days. Run `hatchet login` again to renew it. Without a profile name, it renews the default profile: it logs in to the same server with the profile's tenant preselected, updates the profile, and revokes the previous token. Pass a profile name, as in `hatchet login production`, to renew a different profile.
+The token holds every capability and expires after 7 days. To renew it, pass the profile name, as in `hatchet login production`: the CLI logs in through the same dashboard with the profile's tenant preselected, updates the profile, and revokes the previous token. Without a profile name, `hatchet login` renews the default profile if one is set. Otherwise, or when you pass `--host`, it logs in to `--host`, which defaults to Hatchet Cloud.
+
+`hatchet login` never makes a profile the default. To use the new profile without passing `--profile`, set it as the default with `hatchet profile set-default --name [name]`.
 
 The CLI also prints the approval link, so you can open it yourself if the browser does not open. The browser must run on the same machine as the CLI, since the dashboard hands the token back through a local callback.
 
