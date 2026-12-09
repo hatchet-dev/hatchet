@@ -108,59 +108,51 @@ func TestHandleServerEvictionEvictsExactInvocationMatch(t *testing.T) {
 	assert.Nil(t, mgr.cache.Get("run-1/0"))
 }
 
-func TestEvictAllWaitingSnapshotsWaitState(t *testing.T) {
-	var supplied *DurableRunRecord
-	var liveKind, liveResource string
-	mgr := makeTestManager(nil)
-	mgr.requestEvict = func(ctx context.Context, key string, rec *DurableRunRecord) error {
-		mgr.MarkActive(key)
-		if live := mgr.cache.Get(key); live != nil {
-			liveKind = live.WaitKind
-			liveResource = live.WaitResourceID
-		}
-		supplied = rec
-		return nil
+func TestEvictionPathsSnapshotWaitState(t *testing.T) {
+	const (
+		key        = "run-1/0"
+		waitKind   = "sleep"
+		resourceID = "resource-1"
+	)
+
+	tests := []string{"tick", "EvictAllWaiting"}
+
+	for _, path := range tests {
+		t.Run(path, func(t *testing.T) {
+			var supplied *DurableRunRecord
+			var liveKind, liveResource string
+			mgr := makeTestManager(nil)
+			mgr.requestEvict = func(ctx context.Context, runKey string, rec *DurableRunRecord) error {
+				mgr.MarkActive(runKey)
+				if live := mgr.cache.Get(runKey); live != nil {
+					liveKind = live.WaitKind
+					liveResource = live.WaitResourceID
+				}
+				supplied = rec
+				return nil
+			}
+
+			mgr.RegisterRun(key, "ext-1", 1, &EvictionPolicy{TTL: 30 * time.Second})
+			switch path {
+			case "tick":
+				// tick only selects waits whose TTL has already elapsed.
+				mgr.cache.MarkWaiting(key, time.Now().UTC().Add(-time.Minute), waitKind, resourceID)
+				require.NoError(t, mgr.tick(context.Background()))
+			case "EvictAllWaiting":
+				mgr.MarkWaiting(key, waitKind, resourceID)
+				require.Equal(t, 1, mgr.EvictAllWaiting(context.Background()))
+			default:
+				t.Fatalf("unknown eviction path %q", path)
+			}
+
+			require.NotNil(t, supplied)
+			assert.Equal(t, waitKind, supplied.WaitKind)
+			assert.Equal(t, resourceID, supplied.WaitResourceID)
+			assert.Equal(t, "", liveKind)
+			assert.Equal(t, "", liveResource)
+			assert.Nil(t, mgr.cache.Get(key))
+		})
 	}
-
-	key := "run-1/0"
-	mgr.RegisterRun(key, "ext-1", 1, &EvictionPolicy{TTL: 30 * time.Second})
-	mgr.MarkWaiting(key, "sleep", "resource-1")
-
-	n := mgr.EvictAllWaiting(context.Background())
-	require.Equal(t, 1, n)
-	require.NotNil(t, supplied)
-	assert.Equal(t, "sleep", supplied.WaitKind)
-	assert.Equal(t, "resource-1", supplied.WaitResourceID)
-	assert.Equal(t, "", liveKind)
-	assert.Equal(t, "", liveResource)
-	assert.Nil(t, mgr.cache.Get(key))
-}
-
-func TestTickSnapshotsWaitState(t *testing.T) {
-	var supplied *DurableRunRecord
-	var liveKind, liveResource string
-	mgr := makeTestManager(nil)
-	mgr.requestEvict = func(ctx context.Context, key string, rec *DurableRunRecord) error {
-		mgr.MarkActive(key)
-		if live := mgr.cache.Get(key); live != nil {
-			liveKind = live.WaitKind
-			liveResource = live.WaitResourceID
-		}
-		supplied = rec
-		return nil
-	}
-
-	key := "run-1/0"
-	mgr.RegisterRun(key, "ext-1", 1, &EvictionPolicy{TTL: 30 * time.Second})
-	mgr.cache.MarkWaiting(key, time.Now().UTC().Add(-time.Minute), "sleep", "resource-1")
-
-	require.NoError(t, mgr.tick(context.Background()))
-	require.NotNil(t, supplied)
-	assert.Equal(t, "sleep", supplied.WaitKind)
-	assert.Equal(t, "resource-1", supplied.WaitResourceID)
-	assert.Equal(t, "", liveKind)
-	assert.Equal(t, "", liveResource)
-	assert.Nil(t, mgr.cache.Get(key))
 }
 
 func TestEvictAllWaitingConcurrentWaitReturn(t *testing.T) {
