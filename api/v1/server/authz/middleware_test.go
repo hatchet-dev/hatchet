@@ -174,6 +174,55 @@ func TestTenantAPITokens(t *testing.T) {
 	require.Zero(t, hooks.authorizeRuns+hooks.cookieRuns)
 }
 
+func TestTokensRevokeOnlyThemselves(t *testing.T) {
+	auth, _ := newTestAuthZ(t, nil)
+	tenantID, otherTenant := uuid.New(), uuid.New()
+
+	token := func(stored ...string) pkgauthz.TokenPrincipal {
+		return pkgauthz.TokenPrincipal{
+			TokenID:      uuid.New(),
+			Kind:         pkgauthz.TenantAPIToken,
+			TenantID:     &tenantID,
+			Capabilities: pkgauthz.TokenCapabilities(stored, false),
+		}
+	}
+
+	self, worker, readOnly := token(), token("worker"), token(pkgauthz.ReadOnlyCapability)
+
+	cases := []struct {
+		name    string
+		token   pkgauthz.TokenPrincipal
+		route   uuid.UUID
+		target  uuid.UUID
+		op      string
+		allowed bool
+	}{
+		{"revokes itself", self, tenantID, self.TokenID, "ApiTokenUpdateRevoke", true},
+		{"revokes itself without a capability that grants revoking", worker, tenantID, worker.TokenID, "ApiTokenUpdateRevoke", true},
+		{"read-only token revokes itself", readOnly, tenantID, readOnly.TokenID, "ApiTokenUpdateRevoke", true},
+		{"cannot revoke another token", self, tenantID, uuid.New(), "ApiTokenUpdateRevoke", false},
+		{"cannot revoke itself through another tenant", self, otherTenant, self.TokenID, "ApiTokenUpdateRevoke", false},
+		{"other unavailable operations stay closed on itself", self, tenantID, self.TokenID, "ApiTokenCreate", false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestContext(tc.route, "bearer", tc.token)
+			c.Set("api-token", &sqlcv1.APIToken{ID: tc.target, TenantId: &tc.route})
+
+			err := auth.authorizeSecured(c, &middleware.RouteInfo{OperationID: tc.op})
+			if !tc.allowed {
+				var httpErr *echo.HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				require.Equal(t, http.StatusUnauthorized, httpErr.Code)
+				return
+			}
+
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestUsers(t *testing.T) {
 	viewer, member, outsider := uuid.New(), uuid.New(), uuid.New()
 	hooks := &fakeHooks{}

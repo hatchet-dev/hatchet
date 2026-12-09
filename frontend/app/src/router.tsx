@@ -1,4 +1,5 @@
 import { config } from './config';
+import { cliAuthorizeSearchSchema } from './pages/cli/authorize/search';
 import { NotFound } from './pages/error/components/not-found';
 import ErrorBoundary from './pages/error/index.tsx';
 import { concurrencySearchSchema } from './pages/main/v1/concurrency/search';
@@ -412,6 +413,16 @@ const onboardingNoTenantsRoute = createRoute({
     () => import('./pages/onboarding/no-tenants'),
     'default',
   ),
+});
+
+export const cliAuthorizeRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: 'cli/authorize',
+  component: lazyRouteComponent(
+    () => import('./pages/cli/authorize'),
+    'default',
+  ),
+  validateSearch: cliAuthorizeSearchSchema,
 });
 
 const onboardingInvitesRoute = createRoute({
@@ -1190,6 +1201,7 @@ const routeTree = rootRoute.addChildren([
     onboardingCreateOrganizationRoute,
     onboardingNoTenantsRoute,
     onboardingInvitesRoute,
+    cliAuthorizeRoute,
     organizationsRoute.addChildren([
       organizationSettingsLayoutRoute.addChildren([
         organizationsIndexRoute,
@@ -1282,6 +1294,7 @@ export const appRoutes = {
   onboardingCreateOrganizationRoute,
   onboardingNoTenantsRoute,
   onboardingInvitesRoute,
+  cliAuthorizeRoute,
   tenantRoute,
   tenantEventsRoute,
   tenantLogsRoute,
