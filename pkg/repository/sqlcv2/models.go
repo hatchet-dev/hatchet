@@ -152,6 +152,64 @@ func AllV2ConcurrencyLimitStrategyValues() []V2ConcurrencyLimitStrategy {
 	}
 }
 
+type V2ConsumerRole string
+
+const (
+	V2ConsumerRoleOWNER   V2ConsumerRole = "OWNER"
+	V2ConsumerRoleSTANDBY V2ConsumerRole = "STANDBY"
+)
+
+func (e *V2ConsumerRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2ConsumerRole(s)
+	case string:
+		*e = V2ConsumerRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2ConsumerRole: %T", src)
+	}
+	return nil
+}
+
+type NullV2ConsumerRole struct {
+	V2ConsumerRole V2ConsumerRole `json:"v2_consumer_role"`
+	Valid          bool           `json:"valid"` // Valid is true if V2ConsumerRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2ConsumerRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2ConsumerRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2ConsumerRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2ConsumerRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2ConsumerRole), nil
+}
+
+func (e V2ConsumerRole) Valid() bool {
+	switch e {
+	case V2ConsumerRoleOWNER,
+		V2ConsumerRoleSTANDBY:
+		return true
+	}
+	return false
+}
+
+func AllV2ConsumerRoleValues() []V2ConsumerRole {
+	return []V2ConsumerRole{
+		V2ConsumerRoleOWNER,
+		V2ConsumerRoleSTANDBY,
+	}
+}
+
 type V2IdempotencyMethod string
 
 const (
@@ -2012,9 +2070,11 @@ func AllV2WorkerSdksValues() []V2WorkerSdks {
 }
 
 type V2ActiveRuns struct {
-	ID                  uuid.UUID                   `json:"id"`
 	TenantID            uuid.UUID                   `json:"tenant_id"`
 	Namespace           string                      `json:"namespace"`
+	LastEventID         int64                       `json:"last_event_id"`
+	ChunkRanges         []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                  uuid.UUID                   `json:"id"`
 	TaskVersionID       uuid.UUID                   `json:"task_version_id"`
 	Status              V2RunStatus                 `json:"status"`
 	RootTaskID          uuid.UUID                   `json:"root_task_id"`
@@ -2047,8 +2107,6 @@ type V2ActiveRuns struct {
 	AssignedAt          pgtype.Timestamptz          `json:"assigned_at"`
 	StartedAt           pgtype.Timestamptz          `json:"started_at"`
 	TimeoutAt           pgtype.Timestamptz          `json:"timeout_at"`
-	LastEventID         int64                       `json:"last_event_id"`
-	ChunkRanges         []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 type V2ApiToken struct {
@@ -2067,22 +2125,24 @@ type V2ApiToken struct {
 type V2ConcurrencyStrategy struct {
 	TenantID          uuid.UUID                   `json:"tenant_id"`
 	Namespace         string                      `json:"namespace"`
+	LastEventID       int64                       `json:"last_event_id"`
+	ChunkRanges       []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	Name              string                      `json:"name"`
+	TopicID           uuid.UUID                   `json:"topic_id"`
 	Strategy          V2ConcurrencyLimitStrategy  `json:"strategy"`
 	Expression        string                      `json:"expression"`
 	MaxRuns           int32                       `json:"max_runs"`
 	MaxRunsExpression pgtype.Text                 `json:"max_runs_expression"`
-	TopicID           uuid.UUID                   `json:"topic_id"`
-	LastEventID       int64                       `json:"last_event_id"`
-	ChunkRanges       []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	CreatedAt         pgtype.Timestamptz          `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz          `json:"updated_at"`
 }
 
 type V2CronTrigger struct {
-	ID                 uuid.UUID                   `json:"id"`
 	TenantID           uuid.UUID                   `json:"tenant_id"`
 	Namespace          string                      `json:"namespace"`
+	LastEventID        int64                       `json:"last_event_id"`
+	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                 uuid.UUID                   `json:"id"`
 	TaskName           string                      `json:"task_name"`
 	Name               string                      `json:"name"`
 	Cron               string                      `json:"cron"`
@@ -2093,46 +2153,46 @@ type V2CronTrigger struct {
 	AdditionalMetadata []byte                      `json:"additional_metadata"`
 	NextFireAt         pgtype.Timestamptz          `json:"next_fire_at"`
 	LastFiredAt        pgtype.Timestamptz          `json:"last_fired_at"`
-	LastEventID        int64                       `json:"last_event_id"`
-	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	CreatedAt          pgtype.Timestamptz          `json:"created_at"`
 	DeletedAt          pgtype.Timestamptz          `json:"deleted_at"`
 }
 
 type V2DurableLogView struct {
-	TaskID               uuid.UUID                   `json:"task_id"`
 	TenantID             uuid.UUID                   `json:"tenant_id"`
 	Namespace            string                      `json:"namespace"`
+	LastEventID          int64                       `json:"last_event_id"`
+	ChunkRanges          []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	TaskID               uuid.UUID                   `json:"task_id"`
 	InvocationCount      int32                       `json:"invocation_count"`
 	LatestNodeID         int64                       `json:"latest_node_id"`
 	LatestBranchID       int64                       `json:"latest_branch_id"`
 	LatestSatisfiedOrder int64                       `json:"latest_satisfied_order"`
 	Snapshot             []byte                      `json:"snapshot"`
 	SnapshotEventID      pgtype.Int8                 `json:"snapshot_event_id"`
-	LastEventID          int64                       `json:"last_event_id"`
-	ChunkRanges          []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 type V2EventFilter struct {
-	ID            uuid.UUID                   `json:"id"`
 	TenantID      uuid.UUID                   `json:"tenant_id"`
 	Namespace     string                      `json:"namespace"`
+	LastEventID   int64                       `json:"last_event_id"`
+	ChunkRanges   []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID            uuid.UUID                   `json:"id"`
 	TaskName      string                      `json:"task_name"`
 	Scope         string                      `json:"scope"`
 	Expression    string                      `json:"expression"`
 	Payload       []byte                      `json:"payload"`
 	PayloadHash   pgtype.Text                 `json:"payload_hash"`
 	IsDeclarative bool                        `json:"is_declarative"`
-	LastEventID   int64                       `json:"last_event_id"`
-	ChunkRanges   []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	CreatedAt     pgtype.Timestamptz          `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz          `json:"updated_at"`
 }
 
 type V2FinalizedRuns struct {
-	ID               uuid.UUID                   `json:"id"`
 	TenantID         uuid.UUID                   `json:"tenant_id"`
 	Namespace        string                      `json:"namespace"`
+	LastEventID      int64                       `json:"last_event_id"`
+	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID               uuid.UUID                   `json:"id"`
 	TaskVersionID    uuid.UUID                   `json:"task_version_id"`
 	Status           V2RunFinalStatus            `json:"status"`
 	RootTaskID       uuid.UUID                   `json:"root_task_id"`
@@ -2147,18 +2207,17 @@ type V2FinalizedRuns struct {
 	ErrorMessage     pgtype.Text                 `json:"error_message"`
 	CreatedEventID   int64                       `json:"created_event_id"`
 	FinalizedEventID int64                       `json:"finalized_event_id"`
-	LastEventID      int64                       `json:"last_event_id"`
-	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 type V2IdempotencyKey struct {
-	TenantID        uuid.UUID          `json:"tenant_id"`
-	Namespace       string             `json:"namespace"`
-	Key             string             `json:"key"`
-	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
-	ClaimedByTaskID *uuid.UUID         `json:"claimed_by_task_id"`
-	ClaimedEventID  pgtype.Int8        `json:"claimed_event_id"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	TenantID        uuid.UUID                   `json:"tenant_id"`
+	Namespace       string                      `json:"namespace"`
+	LastEventID     int64                       `json:"last_event_id"`
+	ChunkRanges     []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	Key             string                      `json:"key"`
+	ExpiresAt       pgtype.Timestamptz          `json:"expires_at"`
+	ClaimedByTaskID *uuid.UUID                  `json:"claimed_by_task_id"`
+	CreatedAt       pgtype.Timestamptz          `json:"created_at"`
 }
 
 type V2IncomingWebhook struct {
@@ -2183,6 +2242,16 @@ type V2IncomingWebhook struct {
 	UpdatedAt                    pgtype.Timestamptz                 `json:"updated_at"`
 }
 
+type V2NamespaceConsumer struct {
+	TenantID       uuid.UUID          `json:"tenant_id"`
+	Namespace      string             `json:"namespace"`
+	ProcessID      uuid.UUID          `json:"process_id"`
+	Role           V2ConsumerRole     `json:"role"`
+	AppliedEventID pgtype.Int8        `json:"applied_event_id"`
+	AppliedAt      pgtype.Timestamptz `json:"applied_at"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type V2OperationIntervalSettings struct {
 	TenantID            uuid.UUID `json:"tenant_id"`
 	Namespace           string    `json:"namespace"`
@@ -2204,13 +2273,10 @@ type V2Operator struct {
 }
 
 type V2Partition struct {
-	ID               int16              `json:"id"`
-	ActiveChunkID    int64              `json:"active_chunk_id"`
-	OwnerProcessID   *uuid.UUID         `json:"owner_process_id"`
-	ClaimedAt        pgtype.Timestamptz `json:"claimed_at"`
-	AppliedEventID   pgtype.Int8        `json:"applied_event_id"`
-	AppliedAt        pgtype.Timestamptz `json:"applied_at"`
-	StandbyProcessID *uuid.UUID         `json:"standby_process_id"`
+	ID             int16              `json:"id"`
+	ActiveChunkID  int64              `json:"active_chunk_id"`
+	OwnerProcessID *uuid.UUID         `json:"owner_process_id"`
+	ClaimedAt      pgtype.Timestamptz `json:"claimed_at"`
 }
 
 type V2Process struct {
@@ -2225,15 +2291,15 @@ type V2Process struct {
 type V2RateLimit struct {
 	TenantID    uuid.UUID                   `json:"tenant_id"`
 	Namespace   string                      `json:"namespace"`
+	LastEventID int64                       `json:"last_event_id"`
+	ChunkRanges []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	Key         string                      `json:"key"`
+	TopicID     uuid.UUID                   `json:"topic_id"`
 	LimitValue  int32                       `json:"limit_value"`
 	Value       int32                       `json:"value"`
 	WindowSize  pgtype.Interval             `json:"window_size"`
 	WindowStart pgtype.Timestamptz          `json:"window_start"`
 	PausedUntil pgtype.Timestamptz          `json:"paused_until"`
-	TopicID     uuid.UUID                   `json:"topic_id"`
-	LastEventID int64                       `json:"last_event_id"`
-	ChunkRanges []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 type V2Sandbox struct {
@@ -2315,9 +2381,11 @@ type V2SandboxTurn struct {
 }
 
 type V2ScheduledTrigger struct {
-	ID                 uuid.UUID                   `json:"id"`
 	TenantID           uuid.UUID                   `json:"tenant_id"`
 	Namespace          string                      `json:"namespace"`
+	LastEventID        int64                       `json:"last_event_id"`
+	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                 uuid.UUID                   `json:"id"`
 	TaskName           string                      `json:"task_name"`
 	TriggerAt          pgtype.Timestamptz          `json:"trigger_at"`
 	Method             V2TriggerMethod             `json:"method"`
@@ -2327,8 +2395,6 @@ type V2ScheduledTrigger struct {
 	ParentTaskID       *uuid.UUID                  `json:"parent_task_id"`
 	ChildIndex         pgtype.Int4                 `json:"child_index"`
 	ChildKey           pgtype.Text                 `json:"child_key"`
-	LastEventID        int64                       `json:"last_event_id"`
-	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	CreatedAt          pgtype.Timestamptz          `json:"created_at"`
 }
 
@@ -2431,12 +2497,13 @@ type V2StreamChunk struct {
 }
 
 type V2StreamEvent struct {
-	ID         int64              `json:"id"`
-	TenantID   uuid.UUID          `json:"tenant_id"`
-	TopicID    uuid.UUID          `json:"topic_id"`
-	Kind       int16              `json:"kind"`
-	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
-	Payload    []byte             `json:"payload"`
+	ID          int64              `json:"id"`
+	TenantID    uuid.UUID          `json:"tenant_id"`
+	NamespaceID int64              `json:"namespace_id"`
+	TopicID     uuid.UUID          `json:"topic_id"`
+	Kind        int16              `json:"kind"`
+	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
+	Payload     []byte             `json:"payload"`
 }
 
 type V2StreamProducerCursor struct {
@@ -2447,22 +2514,24 @@ type V2StreamProducerCursor struct {
 }
 
 type V2StreamView struct {
-	TopicID         uuid.UUID                   `json:"topic_id"`
 	TenantID        uuid.UUID                   `json:"tenant_id"`
 	Namespace       string                      `json:"namespace"`
+	LastEventID     int64                       `json:"last_event_id"`
+	ChunkRanges     []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	TopicID         uuid.UUID                   `json:"topic_id"`
 	Name            string                      `json:"name"`
 	CreatedAt       pgtype.Timestamptz          `json:"created_at"`
 	LastPublishedAt pgtype.Timestamptz          `json:"last_published_at"`
 	LastOffset      int64                       `json:"last_offset"`
 	StartingOffset  int64                       `json:"starting_offset"`
-	LastEventID     int64                       `json:"last_event_id"`
-	ChunkRanges     []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 type V2TaskVersion struct {
-	ID                       uuid.UUID                   `json:"id"`
 	TenantID                 uuid.UUID                   `json:"tenant_id"`
 	Namespace                string                      `json:"namespace"`
+	LastEventID              pgtype.Int8                 `json:"last_event_id"`
+	ChunkRanges              []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                       uuid.UUID                   `json:"id"`
 	Name                     string                      `json:"name"`
 	Kind                     V2TaskVersionKind           `json:"kind"`
 	ParentTaskVersionID      *uuid.UUID                  `json:"parent_task_version_id"`
@@ -2496,8 +2565,6 @@ type V2TaskVersion struct {
 	PausedCronBehavior       NullV2PausedQueueBehavior   `json:"paused_cron_behavior"`
 	PausedScheduledBehavior  NullV2PausedQueueBehavior   `json:"paused_scheduled_behavior"`
 	PausedQueueTtl           pgtype.Interval             `json:"paused_queue_ttl"`
-	LastEventID              pgtype.Int8                 `json:"last_event_id"`
-	ChunkRanges              []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	CreatedAt                pgtype.Timestamptz          `json:"created_at"`
 	UpdatedAt                pgtype.Timestamptz          `json:"updated_at"`
 	DeletedAt                pgtype.Timestamptz          `json:"deleted_at"`
@@ -2654,6 +2721,8 @@ type V2TenantMember struct {
 type V2TenantPartition struct {
 	TenantID          uuid.UUID          `json:"tenant_id"`
 	Namespace         string             `json:"namespace"`
+	ID                pgtype.Int8        `json:"id"`
+	ControlTopicID    uuid.UUID          `json:"control_topic_id"`
 	PartitionID       int16              `json:"partition_id"`
 	State             V2NamespaceState   `json:"state"`
 	TargetPartitionID pgtype.Int2        `json:"target_partition_id"`
@@ -2724,27 +2793,30 @@ type V2UserSession struct {
 }
 
 type V2WaitCondition struct {
-	ID                int64              `json:"id"`
-	TenantID          uuid.UUID          `json:"tenant_id"`
-	Namespace         string             `json:"namespace"`
-	TaskID            uuid.UUID          `json:"task_id"`
-	DurableNodeID     pgtype.Int8        `json:"durable_node_id"`
-	Kind              V2WaitKind         `json:"kind"`
-	OrGroupID         uuid.UUID          `json:"or_group_id"`
-	Action            V2WaitAction       `json:"action"`
-	ReadableDataKey   string             `json:"readable_data_key"`
-	Expression        pgtype.Text        `json:"expression"`
-	EventKey          pgtype.Text        `json:"event_key"`
-	WaitForTaskID     *uuid.UUID         `json:"wait_for_task_id"`
-	SleepUntil        pgtype.Timestamptz `json:"sleep_until"`
-	RegisteredAt      pgtype.Timestamptz `json:"registered_at"`
-	RegisteredEventID int64              `json:"registered_event_id"`
+	TenantID        uuid.UUID                   `json:"tenant_id"`
+	Namespace       string                      `json:"namespace"`
+	LastEventID     int64                       `json:"last_event_id"`
+	ChunkRanges     []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	TaskID          uuid.UUID                   `json:"task_id"`
+	ID              int64                       `json:"id"`
+	DurableNodeID   pgtype.Int8                 `json:"durable_node_id"`
+	Kind            V2WaitKind                  `json:"kind"`
+	OrGroupID       uuid.UUID                   `json:"or_group_id"`
+	Action          V2WaitAction                `json:"action"`
+	ReadableDataKey string                      `json:"readable_data_key"`
+	Expression      pgtype.Text                 `json:"expression"`
+	EventKey        pgtype.Text                 `json:"event_key"`
+	WaitForTaskID   *uuid.UUID                  `json:"wait_for_task_id"`
+	SleepUntil      pgtype.Timestamptz          `json:"sleep_until"`
+	RegisteredAt    pgtype.Timestamptz          `json:"registered_at"`
 }
 
 type V2Worker struct {
-	ID                  uuid.UUID                   `json:"id"`
 	TenantID            uuid.UUID                   `json:"tenant_id"`
 	Namespace           string                      `json:"namespace"`
+	LastEventID         pgtype.Int8                 `json:"last_event_id"`
+	ChunkRanges         []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                  uuid.UUID                   `json:"id"`
 	CreatedAt           pgtype.Timestamptz          `json:"created_at"`
 	UpdatedAt           pgtype.Timestamptz          `json:"updated_at"`
 	DeletedAt           pgtype.Timestamptz          `json:"deleted_at"`
@@ -2762,8 +2834,6 @@ type V2Worker struct {
 	ActionHash          []byte                      `json:"action_hash"`
 	OperatorActionCount int32                       `json:"operator_action_count"`
 	IsExemptFromLimits  bool                        `json:"is_exempt_from_limits"`
-	LastEventID         pgtype.Int8                 `json:"last_event_id"`
-	ChunkRanges         []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 type V2WorkerAction struct {
@@ -2774,9 +2844,9 @@ type V2WorkerAction struct {
 }
 
 type V2WorkerLabel struct {
-	ID        int64              `json:"id"`
 	TenantID  uuid.UUID          `json:"tenant_id"`
 	Namespace string             `json:"namespace"`
+	ID        int64              `json:"id"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 	WorkerID  uuid.UUID          `json:"worker_id"`
