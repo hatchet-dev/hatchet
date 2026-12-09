@@ -34,6 +34,18 @@ INSERT INTO v2_durable_log_view (
     ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
 );
 
+-- name: StartDurableInvocation :batchexec
+-- Every assignment of a durable task is a new invocation; TASK_ASSIGNED carries the count.
+UPDATE
+    v2_durable_log_view
+SET
+    invocation_count = invocation_count + 1,
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    task_id = @task_id::uuid
+    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+
 -- name: UpdateDurableLogViewEntryCreated :batchexec
 -- Projection of DURABLE_ENTRY_CREATED. LockDurableTask has checked the invocation and the node.
 UPDATE
@@ -105,6 +117,21 @@ DELETE FROM
     v2_wait_condition
 WHERE
     task_id = @task_id::uuid;
+
+-- name: ListWaitConditionsByNamespace :many
+-- The scheduler's snapshot of a namespace: who waits on which task.
+SELECT
+    task_id,
+    durable_node_id,
+    kind,
+    wait_for_task_id
+FROM
+    v2_wait_condition
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+ORDER BY
+    id;
 
 -- name: GetDurableInvocation :batchone
 -- The current invocation of a durable task, for delivering an entry satisfied by another process.

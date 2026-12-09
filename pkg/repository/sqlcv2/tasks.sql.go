@@ -139,7 +139,6 @@ SELECT
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
-    t.action_id,
     d.invocation_count,
     d.latest_node_id
 FROM
@@ -165,7 +164,6 @@ type GetActiveTaskInfoRow struct {
 	Attempt            int32       `json:"attempt"`
 	IsDurable          bool        `json:"is_durable"`
 	VersionName        string      `json:"version_name"`
-	ActionID           pgtype.Text `json:"action_id"`
 	InvocationCount    pgtype.Int4 `json:"invocation_count"`
 	LatestNodeID       pgtype.Int8 `json:"latest_node_id"`
 }
@@ -183,7 +181,6 @@ func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveT
 		&i.Attempt,
 		&i.IsDurable,
 		&i.VersionName,
-		&i.ActionID,
 		&i.InvocationCount,
 		&i.LatestNodeID,
 	)
@@ -272,92 +269,143 @@ func (q *Queries) GetTaskWaiter(ctx context.Context, db DBTX, arg GetTaskWaiterP
 	return &i, err
 }
 
-const listRuns = `-- name: ListRuns :many
+const listActiveRunsByNamespace = `-- name: ListActiveRunsByNamespace :many
 SELECT
     t.id,
-    t.namespace,
-    t.display_name,
+    t.status,
     t.action_id,
-    t.status::text AS status,
-    false AS is_final,
-    NULL::text AS error_message,
+    t.priority,
+    t.worker_id,
     t.created_event_id,
-    NULL::bigint AS finalized_event_id,
-    t.chunk_ranges
+    t.last_event_id,
+    lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
+    (t.retry_count + t.internal_retry_count)::integer AS attempt,
+    (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
+    d.invocation_count
 FROM
     v2_active_runs t
+JOIN
+    v2_task_version v ON v.id = t.task_version_id
+LEFT JOIN
+    v2_durable_log_view d ON d.task_id = t.id
 WHERE
     t.tenant_id = $1::uuid
-    AND t.id = ANY($2::uuid[])
-UNION ALL
-SELECT
-    f.id,
-    f.namespace,
-    f.display_name,
-    NULL::text AS action_id,
-    f.status::text AS status,
-    true AS is_final,
-    f.error_message,
-    f.created_event_id,
-    f.finalized_event_id,
-    f.chunk_ranges
-FROM
-    v2_finalized_runs f
-WHERE
-    f.tenant_id = $1::uuid
-    AND f.id = ANY($2::uuid[])
+    AND t.namespace = $2::text
+ORDER BY
+    t.id
 `
 
-type ListRunsParams struct {
-	TenantID uuid.UUID   `json:"tenant_id"`
-	Ids      []uuid.UUID `json:"ids"`
+type ListActiveRunsByNamespaceParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
 }
 
-type ListRunsRow struct {
-	ID               uuid.UUID                   `json:"id"`
-	Namespace        string                      `json:"namespace"`
-	DisplayName      string                      `json:"display_name"`
-	ActionID         pgtype.Text                 `json:"action_id"`
-	Status           string                      `json:"status"`
-	IsFinal          bool                        `json:"is_final"`
-	ErrorMessage     pgtype.Text                 `json:"error_message"`
-	CreatedEventID   int64                       `json:"created_event_id"`
-	FinalizedEventID pgtype.Int8                 `json:"finalized_event_id"`
-	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+type ListActiveRunsByNamespaceRow struct {
+	ID              uuid.UUID   `json:"id"`
+	Status          V2RunStatus `json:"status"`
+	ActionID        pgtype.Text `json:"action_id"`
+	Priority        int32       `json:"priority"`
+	WorkerID        *uuid.UUID  `json:"worker_id"`
+	CreatedEventID  int64       `json:"created_event_id"`
+	LastEventID     int64       `json:"last_event_id"`
+	CreatedChunkID  int64       `json:"created_chunk_id"`
+	Attempt         int32       `json:"attempt"`
+	IsDurable       bool        `json:"is_durable"`
+	InvocationCount pgtype.Int4 `json:"invocation_count"`
 }
 
-// The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails
-// looks up, live or finalized, by id within the tenant. A live run names the namespace whose
-// partition's wake-ups carry its events; a finalized run is answered from its row. Its events are
-// read by primary key from the chunks of chunk_ranges: TASK_CREATED (created_event_id) is in the
-// first, the final event (finalized_event_id) in the last, or the one before it when its writer
-// still held the previous chunk across a roll. A run is in exactly one of the two views
-// (FinalizeTask moves it in one statement), so one snapshot returns it once. The finalized view is
-// read by id alone, which prunes to one day partition. action_id, which names the task as the SDKs
-// know it (TaskName), is the active row's snapshot; the finalized row does not copy it and the
-// version row is rewritten in place by a registration, so a finalized run's reader takes it from
-// the TASK_CREATED header.
-func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]*ListRunsRow, error) {
-	rows, err := db.Query(ctx, listRuns, arg.TenantID, arg.Ids)
+// The scheduler's snapshot of a namespace: every live run, in creation order.
+func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg ListActiveRunsByNamespaceParams) ([]*ListActiveRunsByNamespaceRow, error) {
+	rows, err := db.Query(ctx, listActiveRunsByNamespace, arg.TenantID, arg.Namespace)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*ListRunsRow
+	var items []*ListActiveRunsByNamespaceRow
 	for rows.Next() {
-		var i ListRunsRow
+		var i ListActiveRunsByNamespaceRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.Namespace,
-			&i.DisplayName,
-			&i.ActionID,
 			&i.Status,
-			&i.IsFinal,
-			&i.ErrorMessage,
+			&i.ActionID,
+			&i.Priority,
+			&i.WorkerID,
 			&i.CreatedEventID,
-			&i.FinalizedEventID,
-			&i.ChunkRanges,
+			&i.LastEventID,
+			&i.CreatedChunkID,
+			&i.Attempt,
+			&i.IsDurable,
+			&i.InvocationCount,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFinalizedRuns = `-- name: ListFinalizedRuns :many
+SELECT
+    id
+FROM
+    v2_finalized_runs
+WHERE
+    id = ANY($1::uuid[])
+`
+
+// Of the given tasks, those that are final: a TASK_CREATED the tail re-reads for one of them is a
+// task the snapshot has already let go of.
+func (q *Queries) ListFinalizedRuns(ctx context.Context, db DBTX, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, listFinalizedRuns, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnackedTasks = `-- name: ListUnackedTasks :many
+SELECT
+    id,
+    (retry_count + internal_retry_count)::integer AS attempt
+FROM
+    v2_active_runs
+WHERE
+    id = ANY($1::uuid[])
+    AND status = 'ASSIGNED'
+`
+
+type ListUnackedTasksRow struct {
+	ID      uuid.UUID `json:"id"`
+	Attempt int32     `json:"attempt"`
+}
+
+// Of the given tasks, those still ASSIGNED, with the attempt they are on: sent towards a worker that
+// has reported nothing yet.
+func (q *Queries) ListUnackedTasks(ctx context.Context, db DBTX, ids []uuid.UUID) ([]*ListUnackedTasksRow, error) {
+	rows, err := db.Query(ctx, listUnackedTasks, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListUnackedTasksRow
+	for rows.Next() {
+		var i ListUnackedTasksRow
+		if err := rows.Scan(&i.ID, &i.Attempt); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
