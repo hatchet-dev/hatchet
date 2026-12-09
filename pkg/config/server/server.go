@@ -366,6 +366,10 @@ type ConfigFileRuntime struct {
 	// process row expires after three intervals.
 	V2OwnershipInterval time.Duration `mapstructure:"v2OwnershipInterval" json:"v2OwnershipInterval,omitempty" default:"2s"`
 
+	// V2StartLinger is how long the v2 engine holds a worker's start report so that the final
+	// report of a short task can write both in one batch. Zero writes start reports at once.
+	V2StartLinger time.Duration `mapstructure:"v2StartLinger" json:"v2StartLinger,omitempty" default:"2ms"`
+
 	// GRPCOperatorsEnabled registers the v1.OperatorService gRPC API for operators running outside the engine
 	// process. Off by default; when disabled the service is not registered and callers receive Unimplemented.
 	GRPCOperatorsEnabled bool `mapstructure:"grpcOperatorsEnabled" json:"grpcOperatorsEnabled,omitempty" default:"false"`
@@ -1102,6 +1106,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2ChunkSealGrace", "SERVER_V2_CHUNK_SEAL_GRACE")
 	_ = v.BindEnv("runtime.v2RollInterval", "SERVER_V2_ROLL_INTERVAL")
 	_ = v.BindEnv("runtime.v2OwnershipInterval", "SERVER_V2_OWNERSHIP_INTERVAL")
+	_ = v.BindEnv("runtime.v2StartLinger", "SERVER_V2_START_LINGER")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")
