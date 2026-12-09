@@ -91,3 +91,150 @@ func (q *Queries) GetTaskWaiter(ctx context.Context, db DBTX, arg GetTaskWaiterP
 	err := row.Scan(&i.TaskID, &i.DurableNodeID)
 	return &i, err
 }
+
+const listActiveRunsByNamespace = `-- name: ListActiveRunsByNamespace :many
+SELECT
+    t.id,
+    t.status,
+    t.action_id,
+    t.priority,
+    t.worker_id,
+    t.created_event_id,
+    t.last_event_id,
+    lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
+    (t.retry_count + t.internal_retry_count)::integer AS attempt,
+    (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
+    d.invocation_count
+FROM
+    v2_active_runs t
+JOIN
+    v2_task_version v ON v.id = t.task_version_id
+LEFT JOIN
+    v2_durable_log_view d ON d.task_id = t.id
+WHERE
+    t.tenant_id = $1::uuid
+    AND t.namespace = $2::text
+ORDER BY
+    t.id
+`
+
+type ListActiveRunsByNamespaceParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+}
+
+type ListActiveRunsByNamespaceRow struct {
+	ID              uuid.UUID   `json:"id"`
+	Status          V2RunStatus `json:"status"`
+	ActionID        pgtype.Text `json:"action_id"`
+	Priority        int32       `json:"priority"`
+	WorkerID        *uuid.UUID  `json:"worker_id"`
+	CreatedEventID  int64       `json:"created_event_id"`
+	LastEventID     int64       `json:"last_event_id"`
+	CreatedChunkID  int64       `json:"created_chunk_id"`
+	Attempt         int32       `json:"attempt"`
+	IsDurable       bool        `json:"is_durable"`
+	InvocationCount pgtype.Int4 `json:"invocation_count"`
+}
+
+// The scheduler's snapshot of a namespace: every live run, in creation order.
+func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg ListActiveRunsByNamespaceParams) ([]*ListActiveRunsByNamespaceRow, error) {
+	rows, err := db.Query(ctx, listActiveRunsByNamespace, arg.TenantID, arg.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListActiveRunsByNamespaceRow
+	for rows.Next() {
+		var i ListActiveRunsByNamespaceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.ActionID,
+			&i.Priority,
+			&i.WorkerID,
+			&i.CreatedEventID,
+			&i.LastEventID,
+			&i.CreatedChunkID,
+			&i.Attempt,
+			&i.IsDurable,
+			&i.InvocationCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFinalizedRuns = `-- name: ListFinalizedRuns :many
+SELECT
+    id
+FROM
+    v2_finalized_runs
+WHERE
+    id = ANY($1::uuid[])
+`
+
+// Of the given tasks, those that are final: a TASK_CREATED the tail re-reads for one of them is a
+// task the snapshot has already let go of.
+func (q *Queries) ListFinalizedRuns(ctx context.Context, db DBTX, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, listFinalizedRuns, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnackedTasks = `-- name: ListUnackedTasks :many
+SELECT
+    id,
+    (retry_count + internal_retry_count)::integer AS attempt
+FROM
+    v2_active_runs
+WHERE
+    id = ANY($1::uuid[])
+    AND status = 'ASSIGNED'
+`
+
+type ListUnackedTasksRow struct {
+	ID      uuid.UUID `json:"id"`
+	Attempt int32     `json:"attempt"`
+}
+
+// Of the given tasks, those still ASSIGNED, with the attempt they are on: sent towards a worker that
+// has reported nothing yet.
+func (q *Queries) ListUnackedTasks(ctx context.Context, db DBTX, ids []uuid.UUID) ([]*ListUnackedTasksRow, error) {
+	rows, err := db.Query(ctx, listUnackedTasks, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListUnackedTasksRow
+	for rows.Next() {
+		var i ListUnackedTasksRow
+		if err := rows.Scan(&i.ID, &i.Attempt); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

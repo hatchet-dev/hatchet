@@ -69,6 +69,255 @@ func (b *AssertPartitionOwnerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const buildDispatchMessage = `-- name: BuildDispatchMessage :batchone
+SELECT
+    jsonb_strip_nulls(to_jsonb(t) - 'chunk_ranges') AS task,
+    e.payload AS input,
+    d.invocation_count,
+    d.latest_node_id
+FROM
+    v2_active_runs t
+LEFT JOIN
+    v2_durable_log_view d ON d.task_id = t.id
+LEFT JOIN
+    v2_stream_event e ON e.namespace_id = $1::bigint
+        AND e.topic_id = t.id
+        AND e.id = t.created_event_id
+        AND octet_length(e.payload) <= $2::integer
+WHERE
+    t.id = $3::uuid
+`
+
+type BuildDispatchMessageBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type BuildDispatchMessageParams struct {
+	NamespaceID    int64     `json:"namespace_id"`
+	MaxInlineInput int32     `json:"max_inline_input"`
+	TaskID         uuid.UUID `json:"task_id"`
+}
+
+type BuildDispatchMessageRow struct {
+	Task            []byte      `json:"task"`
+	Input           []byte      `json:"input"`
+	InvocationCount pgtype.Int4 `json:"invocation_count"`
+	LatestNodeID    pgtype.Int8 `json:"latest_node_id"`
+}
+
+// What the scheduler pushes to the dispatcher for an assignment it has just written (TASK_ASSIGNED
+// is earlier in the same batch): the run row as the batch left it, the task's input when it is small
+// enough to ride along (the TASK_CREATED event, read by its key from the chunk that holds it) and, for
+// a durable task, its invocation and log position. The prototype's InsertAssignment as a read.
+func (q *Queries) BuildDispatchMessage(ctx context.Context, db DBTX, arg []BuildDispatchMessageParams) *BuildDispatchMessageBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.NamespaceID,
+			a.MaxInlineInput,
+			a.TaskID,
+		}
+		batch.Queue(buildDispatchMessage, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &BuildDispatchMessageBatchResults{br, len(arg), false}
+}
+
+func (b *BuildDispatchMessageBatchResults) QueryRow(f func(int, *BuildDispatchMessageRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i BuildDispatchMessageRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(
+			&i.Task,
+			&i.Input,
+			&i.InvocationCount,
+			&i.LatestNodeID,
+		)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *BuildDispatchMessageBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const checkpointNamespace = `-- name: CheckpointNamespace :batchexec
+SELECT
+    v2_checkpoint_namespace($1::uuid, $2::text, $3::uuid, $4::bigint)
+`
+
+type CheckpointNamespaceBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type CheckpointNamespaceParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	ProcessID uuid.UUID `json:"process_id"`
+	EventID   int64     `json:"event_id"`
+}
+
+// The namespace's own applied position, one row per namespace. Fenced by the function: an OWNER row
+// is written only by the owner of the namespace's partition.
+func (q *Queries) CheckpointNamespace(ctx context.Context, db DBTX, arg []CheckpointNamespaceParams) *CheckpointNamespaceBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.ProcessID,
+			a.EventID,
+		}
+		batch.Queue(checkpointNamespace, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &CheckpointNamespaceBatchResults{br, len(arg), false}
+}
+
+func (b *CheckpointNamespaceBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *CheckpointNamespaceBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const deactivateWorkerGuarded = `-- name: DeactivateWorkerGuarded :batchone
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_worker
+    WHERE
+        id = $2::uuid
+        AND tenant_id = $3::uuid
+        AND is_active
+        AND process_id = $4::uuid
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        $5::bigint,
+        locked.id,
+        $6::smallint,
+        $7::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+)
+UPDATE
+    v2_worker w
+SET
+    is_active = false,
+    updated_at = now(),
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(w.chunk_ranges, $1::bigint)
+FROM
+    e
+WHERE
+    w.id = $2::uuid
+RETURNING e.id, e.inserted_at
+`
+
+type DeactivateWorkerGuardedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type DeactivateWorkerGuardedParams struct {
+	ChunkID     int64     `json:"chunk_id"`
+	ID          uuid.UUID `json:"id"`
+	TenantID    uuid.UUID `json:"tenant_id"`
+	ProcessID   uuid.UUID `json:"process_id"`
+	NamespaceID int64     `json:"namespace_id"`
+	Kind        int16     `json:"kind"`
+	Payload     []byte    `json:"payload"`
+}
+
+type DeactivateWorkerGuardedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// The scheduler's WORKER_DOWN verdict (heartbeat_timeout, process_expired) as one statement: the
+// worker's row is locked first (the topic's ids are handed out in commit order), the event is
+// appended and the row projected, all of it only while the worker is still UP on the process the
+// verdict was made for. No row: already down, or re-upped on another process since, and nothing is
+// written (event-sourced scheduler design 2.2.1, 3.1).
+func (q *Queries) DeactivateWorkerGuarded(ctx context.Context, db DBTX, arg []DeactivateWorkerGuardedParams) *DeactivateWorkerGuardedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ChunkID,
+			a.ID,
+			a.TenantID,
+			a.ProcessID,
+			a.NamespaceID,
+			a.Kind,
+			a.Payload,
+		}
+		batch.Queue(deactivateWorkerGuarded, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeactivateWorkerGuardedBatchResults{br, len(arg), false}
+}
+
+func (b *DeactivateWorkerGuardedBatchResults) QueryRow(f func(int, *DeactivateWorkerGuardedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i DeactivateWorkerGuardedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *DeactivateWorkerGuardedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const deleteDurableLogView = `-- name: DeleteDurableLogView :batchexec
 DELETE FROM
     v2_durable_log_view
@@ -1657,6 +1906,74 @@ func (b *InsertWorkerLabelBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const listTailChunks = `-- name: ListTailChunks :batchmany
+SELECT
+    id
+FROM
+    v2_stream_chunk
+WHERE
+    partition_id = $1::smallint
+    AND state IN ('open', 'closing')
+ORDER BY
+    id
+`
+
+type ListTailChunksBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+// The chunks a poll's reads cover: the partition's open chunk and the closing ones, whose ids
+// interleave for the sealing grace. Read last in a poll, for the next poll's reads.
+func (q *Queries) ListTailChunks(ctx context.Context, db DBTX, partitionID []int16) *ListTailChunksBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range partitionID {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(listTailChunks, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ListTailChunksBatchResults{br, len(partitionID), false}
+}
+
+func (b *ListTailChunksBatchResults) Query(f func(int, []int64, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []int64
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				items = append(items, id)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *ListTailChunksBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const lockDurableLogView = `-- name: LockDurableLogView :batchexec
 SELECT
     task_id
@@ -1897,6 +2214,446 @@ func (b *LockWorkerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const markAssignmentLost = `-- name: MarkAssignmentLost :batchexec
+UPDATE
+    v2_active_runs
+SET
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type MarkAssignmentLostBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type MarkAssignmentLostParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of TASK_ASSIGNMENT_LOST: the pointer only, the attempt does not change.
+func (q *Queries) MarkAssignmentLost(ctx context.Context, db DBTX, arg []MarkAssignmentLostParams) *MarkAssignmentLostBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(markAssignmentLost, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &MarkAssignmentLostBatchResults{br, len(arg), false}
+}
+
+func (b *MarkAssignmentLostBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *MarkAssignmentLostBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const projectAdmission = `-- name: ProjectAdmission :batchexec
+UPDATE
+    v2_rate_limit
+SET
+    value = CASE WHEN window_start = $1::timestamptz THEN value + $2::integer ELSE $2::integer END,
+    window_start = $1::timestamptz,
+    last_event_id = currval(($3::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
+WHERE
+    topic_id = $5::uuid
+    AND last_event_id < currval(($3::text)::regclass)
+`
+
+type ProjectAdmissionBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ProjectAdmissionParams struct {
+	WindowStart   pgtype.Timestamptz `json:"window_start"`
+	Units         int32              `json:"units"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	TopicID       uuid.UUID          `json:"topic_id"`
+}
+
+// Co-projection of a rate-limit admission carried by TASK_ASSIGNED (event-sourced scheduler design
+// 2.3): the units consumed in the window the task was admitted into; a later window resets the
+// count. Exercised when rate limits land.
+func (q *Queries) ProjectAdmission(ctx context.Context, db DBTX, arg []ProjectAdmissionParams) *ProjectAdmissionBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.WindowStart,
+			a.Units,
+			a.EventSequence,
+			a.ChunkID,
+			a.TopicID,
+		}
+		batch.Queue(projectAdmission, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ProjectAdmissionBatchResults{br, len(arg), false}
+}
+
+func (b *ProjectAdmissionBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ProjectAdmissionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const readNamespaceEventRange = `-- name: ReadNamespaceEventRange :batchmany
+SELECT
+    id,
+    namespace_id,
+    topic_id,
+    kind,
+    inserted_at,
+    substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
+FROM
+    v2_stream_event
+WHERE
+    namespace_id = $1::bigint
+    AND id > $2::bigint
+    AND id <= $3::bigint
+ORDER BY
+    id
+`
+
+type ReadNamespaceEventRangeBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReadNamespaceEventRangeParams struct {
+	NamespaceID int64 `json:"namespace_id"`
+	AfterID     int64 `json:"after_id"`
+	ThroughID   int64 `json:"through_id"`
+}
+
+type ReadNamespaceEventRangeRow struct {
+	ID          int64              `json:"id"`
+	NamespaceID int64              `json:"namespace_id"`
+	TopicID     uuid.UUID          `json:"topic_id"`
+	Kind        int16              `json:"kind"`
+	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
+	Header      []byte             `json:"header"`
+}
+
+// The namespace's rows in (after_id, through_id]: the re-read of the window between the applied and
+// the read position, where a late committer's rows land. One range, never a list of ids.
+func (q *Queries) ReadNamespaceEventRange(ctx context.Context, db DBTX, arg []ReadNamespaceEventRangeParams) *ReadNamespaceEventRangeBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.NamespaceID,
+			a.AfterID,
+			a.ThroughID,
+		}
+		batch.Queue(readNamespaceEventRange, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReadNamespaceEventRangeBatchResults{br, len(arg), false}
+}
+
+func (b *ReadNamespaceEventRangeBatchResults) Query(f func(int, []*ReadNamespaceEventRangeRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*ReadNamespaceEventRangeRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i ReadNamespaceEventRangeRow
+				if err := rows.Scan(
+					&i.ID,
+					&i.NamespaceID,
+					&i.TopicID,
+					&i.Kind,
+					&i.InsertedAt,
+					&i.Header,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *ReadNamespaceEventRangeBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const readNewNamespaceEvents = `-- name: ReadNewNamespaceEvents :batchmany
+
+SELECT
+    id,
+    namespace_id,
+    topic_id,
+    kind,
+    inserted_at,
+    substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
+FROM
+    v2_stream_event
+WHERE
+    namespace_id = $1::bigint
+    AND id > $2::bigint
+ORDER BY
+    id
+LIMIT $3::integer
+`
+
+type ReadNewNamespaceEventsBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReadNewNamespaceEventsParams struct {
+	NamespaceID int64 `json:"namespace_id"`
+	AfterID     int64 `json:"after_id"`
+	Page        int32 `json:"page"`
+}
+
+type ReadNewNamespaceEventsRow struct {
+	ID          int64              `json:"id"`
+	NamespaceID int64              `json:"namespace_id"`
+	TopicID     uuid.UUID          `json:"topic_id"`
+	Kind        int16              `json:"kind"`
+	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
+	Header      []byte             `json:"header"`
+}
+
+// The scheduler's cursor reads of its namespaces' event logs (event-sourced scheduler design 3.3 and
+// 4.4, rev 6, as validated by the tail POC: hack/v2tail/cmd/nskey, the per-namespace reader batched
+// per partition). Like log.sql, the reads here are written against the v2_stream_event TEMPLATE
+// table and rewritten to a chunk's table by a chunk-bound DBTX; every read names its namespace, goes
+// through v2_stream_event_namespace_idx (namespace_id, id), and projects the header only (the framing
+// length, then that many bytes), never the body. There is no partition-wide read of the log. The two
+// bounds of a poll (pg_current_snapshot() before the reads, pg_current_xact_id() after them) take no
+// parameter and are queued by the repository as plain statements of the same batch.
+// The namespace's rows above its read position, one page at most: the read that moves readPos.
+func (q *Queries) ReadNewNamespaceEvents(ctx context.Context, db DBTX, arg []ReadNewNamespaceEventsParams) *ReadNewNamespaceEventsBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.NamespaceID,
+			a.AfterID,
+			a.Page,
+		}
+		batch.Queue(readNewNamespaceEvents, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReadNewNamespaceEventsBatchResults{br, len(arg), false}
+}
+
+func (b *ReadNewNamespaceEventsBatchResults) Query(f func(int, []*ReadNewNamespaceEventsRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*ReadNewNamespaceEventsRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i ReadNewNamespaceEventsRow
+				if err := rows.Scan(
+					&i.ID,
+					&i.NamespaceID,
+					&i.TopicID,
+					&i.Kind,
+					&i.InsertedAt,
+					&i.Header,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *ReadNewNamespaceEventsBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const requeueTask = `-- name: RequeueTask :batchexec
+UPDATE
+    v2_active_runs
+SET
+    status = 'QUEUED',
+    worker_id = NULL,
+    assigned_at = NULL,
+    internal_retry_count = internal_retry_count + 1,
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type RequeueTaskBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type RequeueTaskParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of TASK_REQUEUED: an assignment given up on. The attempt number moves on, so a late
+// report from the abandoned attempt is refused by LockTask.
+func (q *Queries) RequeueTask(ctx context.Context, db DBTX, arg []RequeueTaskParams) *RequeueTaskBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(requeueTask, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &RequeueTaskBatchResults{br, len(arg), false}
+}
+
+func (b *RequeueTaskBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *RequeueTaskBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const setSynchronousCommit = `-- name: SetSynchronousCommit :batchexec
+SELECT
+    set_config('synchronous_commit', $1::text, true)
+`
+
+type SetSynchronousCommitBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+// First statement of a decision batch that may commit without waiting for its WAL flush
+// (event-sourced scheduler design 3.4).
+func (q *Queries) SetSynchronousCommit(ctx context.Context, db DBTX, value []string) *SetSynchronousCommitBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range value {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(setSynchronousCommit, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &SetSynchronousCommitBatchResults{br, len(value), false}
+}
+
+func (b *SetSynchronousCommitBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *SetSynchronousCommitBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const setWorkerDurableListener = `-- name: SetWorkerDurableListener :batchexec
 UPDATE
     v2_worker
@@ -2087,6 +2844,66 @@ func (b *SetWorkerListenerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const startDurableInvocation = `-- name: StartDurableInvocation :batchexec
+UPDATE
+    v2_durable_log_view
+SET
+    invocation_count = invocation_count + 1,
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    task_id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type StartDurableInvocationBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type StartDurableInvocationParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	TaskID        uuid.UUID `json:"task_id"`
+}
+
+// Every assignment of a durable task is a new invocation; TASK_ASSIGNED carries the count.
+func (q *Queries) StartDurableInvocation(ctx context.Context, db DBTX, arg []StartDurableInvocationParams) *StartDurableInvocationBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.TaskID,
+		}
+		batch.Queue(startDurableInvocation, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &StartDurableInvocationBatchResults{br, len(arg), false}
+}
+
+func (b *StartDurableInvocationBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *StartDurableInvocationBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const touchWorkerLabels = `-- name: TouchWorkerLabels :batchexec
 UPDATE
     v2_worker
@@ -2144,6 +2961,76 @@ func (b *TouchWorkerLabelsBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *TouchWorkerLabelsBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateActiveRunAssigned = `-- name: UpdateActiveRunAssigned :batchexec
+UPDATE
+    v2_active_runs
+SET
+    status = 'ASSIGNED',
+    worker_id = $1::uuid,
+    assigned_at = now(),
+    internal_retry_count = internal_retry_count + $2::integer,
+    last_event_id = currval(($3::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
+WHERE
+    id = $5::uuid
+    AND COALESCE(last_event_id, 0) < currval(($3::text)::regclass)
+`
+
+type UpdateActiveRunAssignedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateActiveRunAssignedParams struct {
+	WorkerID      uuid.UUID `json:"worker_id"`
+	Bump          int32     `json:"bump"`
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of TASK_ASSIGNED. LockTask has checked that the task is QUEUED on the attempt. bump is
+// one for the first assignment of a task a scheduler found QUEUED when it loaded its snapshot: an
+// earlier assignment of it may have committed asynchronously and been lost after its worker received
+// it, and that worker's attempt number must not be handed out again.
+func (q *Queries) UpdateActiveRunAssigned(ctx context.Context, db DBTX, arg []UpdateActiveRunAssignedParams) *UpdateActiveRunAssignedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.WorkerID,
+			a.Bump,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateActiveRunAssigned, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateActiveRunAssignedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateActiveRunAssignedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateActiveRunAssignedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
