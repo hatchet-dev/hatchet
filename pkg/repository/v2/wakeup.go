@@ -22,6 +22,8 @@ type EventRow struct {
 	Kind              EventKind       `json:"kind"`
 	InsertedAt        time.Time       `json:"inserted_at"`
 	Header            json.RawMessage `json:"header"`
+	// ChunkID is the chunk the row is in: not a column, the reader knows the table it read
+	ChunkID int64 `json:"chunk_id"`
 }
 
 // wakeup is the message one write batch publishes once it has committed: the events the batch
