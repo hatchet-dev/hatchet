@@ -252,7 +252,8 @@ func (d *Dispatcher) heartbeat(ctx context.Context) {
 
 // handleDispatch is one push on the dispatch subject. Nothing is written: an assignment is already
 // in the log and its message carries the task, so it goes straight to the worker; a satisfied entry
-// routed here is already in the log too, and the pass reads what to send.
+// routed here is already in the log too, and the pass reads what to send; a worker the scheduler
+// downed has its stream closed.
 func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-dispatch")
 	defer span.End()
@@ -275,6 +276,13 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 			d.sendAssigned(ctx, dm)
 		case repov2.DispatchMessageEntrySatisfied:
 			satisfied = append(satisfied, dm)
+		case repov2.DispatchMessageWorkerDown:
+			// the scheduler downed the worker (no heartbeat): its stream ends, and the SDK
+			// reconnects when it can. A stream that came up after the verdict is not the one it
+			// is about.
+			if w, ok := d.workers.Load(dm.WorkerID); ok && w.tenantID == dm.TenantID && (dm.At == nil || w.since.Before(*dm.At)) {
+				w.cancel()
+			}
 		}
 	}
 

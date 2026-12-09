@@ -103,7 +103,10 @@ func (d *Dispatcher) Listen(ctx context.Context, tenantID uuid.UUID, request *co
 		return err
 	}
 
-	sw := &subscribedWorker{tenantID: tenantID, namespace: worker.Namespace, sendFn: send}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sw := &subscribedWorker{tenantID: tenantID, namespace: worker.Namespace, since: time.Now(), cancel: cancel, sendFn: send}
 
 	// a session that was replaced by a newer listener of the same worker, or removed by
 	// Unsubscribe, has nothing to record
