@@ -69,5 +69,5 @@ func runOptInV2(cf *loader.ConfigLoader, tenantIdStr string) error {
 
 	defer dc.Disconnect() // nolint: errcheck
 
-	return repov2.NewRepository(dc.Pool, dc.GetLogger()).Tenants().OptIn(context.Background(), tenantId)
+	return repov2.NewRepository(dc.Pool, nil, dc.GetLogger()).Tenants().OptIn(context.Background(), tenantId)
 }

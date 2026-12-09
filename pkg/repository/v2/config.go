@@ -37,6 +37,7 @@ type TaskConfig struct {
 	Durable         bool
 	Priority        int32
 	ScheduleTimeout time.Duration
+	Sticky          sqlcv2.V2StickyStrategy
 }
 
 // IsDurable: the task runs on a durable slot and keeps a durable log; a DAG run is one, its log
@@ -323,7 +324,7 @@ func execBatch(br batchResults) error {
 func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	return &TaskConfig{
 		ID: row.ID, Name: row.Name, Version: row.Version, ActionID: row.ActionID, Durable: row.IsDurable,
-		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout),
+		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), Sticky: row.Sticky,
 	}
 }
 
