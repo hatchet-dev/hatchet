@@ -36,7 +36,11 @@ from hatchet_sdk.contracts.v1.workflows_pb2 import (
     CreateWorkflowVersionRequest,
 )
 from hatchet_sdk.contracts.v1.workflows_pb2 import StickyStrategy as StickyStrategyProto
-from hatchet_sdk.encryption import decrypt_payload_if_encrypted, validate_payload
+from hatchet_sdk.encryption import (
+    decrypt_payload_if_encrypted,
+    is_encrypted_payload,
+    validate_payload,
+)
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.runnables.contextvars import (
     ctx_durable_context,
@@ -306,7 +310,8 @@ class BaseWorkflow(Generic[TWorkflowInput]):
                 decrypt_payload_if_encrypted(
                     ctx._workflow_input, self._client.config.payload_encryptor
                 ),
-                hide_input_values_in_errors=self._config.encrypt_payloads,
+                hide_input_values_in_errors=self._config.encrypt_payloads
+                or is_encrypted_payload(ctx._workflow_input),
             ),
         )
 

@@ -489,7 +489,8 @@ class Runner:
         return validate_payload(
             task._workflow.input_validator,
             decrypt_payload_if_encrypted(input, self.config.payload_encryptor),
-            hide_input_values_in_errors=task._workflow._config.encrypt_payloads,
+            hide_input_values_in_errors=task._workflow._config.encrypt_payloads
+            or is_encrypted_payload(input),
         )
 
     def _create_batch_input(
