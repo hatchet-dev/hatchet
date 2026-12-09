@@ -1079,20 +1079,23 @@ CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 -- nothing cascades: a version row is never deleted, only tombstoned, and its children stay with it.
 -- The single-valued policies (batching, idempotency) are typed columns on the row itself.
 --
--- The row and its children are the projection of TASK_VERSION_* events on the version id's topic:
--- the registration appends TASK_VERSION_PUT and publishes the wake-up on the partition's subject, and
--- the scheduler refreshes its cache from the event.
+-- The row and its children are the projection of TASK_VERSION_* events on the version's topic
+-- (topic_id, not id: see below): the registration appends TASK_VERSION_PUT and publishes the wake-up
+-- on the partition's subject, and the scheduler refreshes its cache from the event.
 CREATE TABLE v2_task_version (
     tenant_id                  uuid                      NOT NULL,
     namespace                  text                      NOT NULL,
-    -- log pointer: the row and its children are the projection of TASK_VERSION_* events on the
-    -- version id's topic, written by the registration pipeline in the same batch as the event.
+    -- log pointer: the row and its children are the projection of TASK_VERSION_* events on topic_id,
+    -- written by the registration pipeline in the same batch as the event.
     -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
     last_event_id              bigint,
     chunk_ranges               int8range[],
-    -- the version's topic, so a UUIDv7 like every topic (the event template checks it when the first
-    -- TASK_VERSION_PUT is appended). Not partitioned by id; v0 workflow ids are not carried over
-    id                         uuid                      NOT NULL DEFAULT v2_uuid7(),
+    -- UUIDv4, deliberately: v0 workflow ids are copied into this column at cutover, and tasks
+    -- reference it for life. It is therefore NOT the version's topic.
+    id                         uuid                      NOT NULL DEFAULT gen_random_uuid(),
+    -- the version's topic in the log, a UUIDv7 like every topic, minted by the writer that creates
+    -- the row (the row is the mapping from version id to topic, as v2_rate_limit.topic_id is for keys)
+    topic_id                   uuid                      NOT NULL DEFAULT v2_uuid7(),
     -- roots: the user-facing task or DAG name. steps: "<dag name>/<step_readable_id>"
     name                       text                      NOT NULL,
     kind                       v2_task_version_kind      NOT NULL,
@@ -1163,7 +1166,8 @@ CREATE TABLE v2_task_version (
         (paused_at IS NULL AND paused_cron_behavior IS NULL AND paused_scheduled_behavior IS NULL AND paused_queue_ttl IS NULL)
         OR (paused_at IS NOT NULL AND paused_cron_behavior IS NOT NULL AND paused_scheduled_behavior IS NOT NULL AND paused_queue_ttl IS NOT NULL)
     ),
-    CONSTRAINT v2_task_version_namespace_check CHECK (length(namespace) > 0)
+    CONSTRAINT v2_task_version_namespace_check CHECK (length(namespace) > 0),
+    CONSTRAINT v2_task_version_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
 -- resolve a root name to the version runs use (trigger, cron, schedule, API run)
