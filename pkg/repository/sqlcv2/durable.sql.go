@@ -4,3 +4,63 @@
 // source: durable.sql
 
 package sqlcv2
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+const listWaitConditionsByNamespace = `-- name: ListWaitConditionsByNamespace :many
+SELECT
+    task_id,
+    durable_node_id,
+    kind,
+    wait_for_task_id
+FROM
+    v2_wait_condition
+WHERE
+    tenant_id = $1::uuid
+    AND namespace = $2::text
+ORDER BY
+    id
+`
+
+type ListWaitConditionsByNamespaceParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+}
+
+type ListWaitConditionsByNamespaceRow struct {
+	TaskID        uuid.UUID   `json:"task_id"`
+	DurableNodeID pgtype.Int8 `json:"durable_node_id"`
+	Kind          V2WaitKind  `json:"kind"`
+	WaitForTaskID *uuid.UUID  `json:"wait_for_task_id"`
+}
+
+// The scheduler's snapshot of a namespace: who waits on which task.
+func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, arg ListWaitConditionsByNamespaceParams) ([]*ListWaitConditionsByNamespaceRow, error) {
+	rows, err := db.Query(ctx, listWaitConditionsByNamespace, arg.TenantID, arg.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWaitConditionsByNamespaceRow
+	for rows.Next() {
+		var i ListWaitConditionsByNamespaceRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.DurableNodeID,
+			&i.Kind,
+			&i.WaitForTaskID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -174,6 +174,69 @@ WHERE
     id = @id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
+-- name: ListActiveWorkersByNamespace :many
+-- The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.
+SELECT
+    w.id,
+    w.process_id,
+    w.durable_process_id,
+    w.last_event_id
+FROM
+    v2_worker w
+JOIN
+    v2_process p ON p.process_id = w.process_id
+WHERE
+    w.tenant_id = @tenant_id::uuid
+    AND w.namespace = @namespace::text
+    AND w.is_active
+    AND p.expires_at > now();
+
+-- name: DeactivateWorkerGuarded :batchone
+-- The scheduler's WORKER_DOWN verdict (heartbeat_timeout, process_expired) as one statement: the
+-- worker's row is locked first (the topic's ids are handed out in commit order), the event is
+-- appended and the row projected, all of it only while the worker is still UP on the process the
+-- verdict was made for. No row: already down, or re-upped on another process since, and nothing is
+-- written (event-sourced scheduler design 2.2.1, 3.1).
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_worker
+    WHERE
+        id = @id::uuid
+        AND tenant_id = @tenant_id::uuid
+        AND is_active
+        AND process_id = @process_id::uuid
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        @namespace_id::bigint,
+        locked.id,
+        @kind::smallint,
+        @payload::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+)
+UPDATE
+    v2_worker w
+SET
+    is_active = false,
+    updated_at = now(),
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(w.chunk_ranges, @chunk_id::bigint)
+FROM
+    e
+WHERE
+    w.id = @id::uuid
+RETURNING e.id, e.inserted_at;
+
 -- name: ListWorkerActions :many
 SELECT
     worker_id,

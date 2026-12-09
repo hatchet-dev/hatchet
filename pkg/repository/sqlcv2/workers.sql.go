@@ -58,6 +58,61 @@ func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (
 	return &i, err
 }
 
+const listActiveWorkersByNamespace = `-- name: ListActiveWorkersByNamespace :many
+SELECT
+    w.id,
+    w.process_id,
+    w.durable_process_id,
+    w.last_event_id
+FROM
+    v2_worker w
+JOIN
+    v2_process p ON p.process_id = w.process_id
+WHERE
+    w.tenant_id = $1::uuid
+    AND w.namespace = $2::text
+    AND w.is_active
+    AND p.expires_at > now()
+`
+
+type ListActiveWorkersByNamespaceParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+}
+
+type ListActiveWorkersByNamespaceRow struct {
+	ID               uuid.UUID   `json:"id"`
+	ProcessID        *uuid.UUID  `json:"process_id"`
+	DurableProcessID *uuid.UUID  `json:"durable_process_id"`
+	LastEventID      pgtype.Int8 `json:"last_event_id"`
+}
+
+// The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.
+func (q *Queries) ListActiveWorkersByNamespace(ctx context.Context, db DBTX, arg ListActiveWorkersByNamespaceParams) ([]*ListActiveWorkersByNamespaceRow, error) {
+	rows, err := db.Query(ctx, listActiveWorkersByNamespace, arg.TenantID, arg.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListActiveWorkersByNamespaceRow
+	for rows.Next() {
+		var i ListActiveWorkersByNamespaceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProcessID,
+			&i.DurableProcessID,
+			&i.LastEventID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkerActions = `-- name: ListWorkerActions :many
 SELECT
     worker_id,
