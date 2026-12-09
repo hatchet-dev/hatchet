@@ -19,13 +19,13 @@ export function useTenantHomeRoute(tenantId: string | undefined) {
         const hasWorkflows =
           response.data.rows && response.data.rows.length > 0;
         return { hasWorkflows };
-      } catch (error) {
+      } catch {
         // On error, default to runs page
         return { hasWorkflows: true };
       }
     },
     enabled: !!tenantId,
-    staleTime: 60000, // Cache for 1 minute
+    staleTime: 60_000, // Cache for 1 minute
     retry: false,
   });
 

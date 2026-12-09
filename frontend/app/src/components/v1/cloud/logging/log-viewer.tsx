@@ -1,6 +1,6 @@
 import { AnsiLine } from './ansi-line';
 import { formatLogMetadata, hasLogMetadata } from './log-metadata';
-import {
+import type {
   LogLine,
   V1LogLineLevelIncludingEvictionNotice,
 } from './log-search/use-logs';
@@ -43,21 +43,21 @@ const DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
 const levelToStyle = (
   level: V1LogLineLevelIncludingEvictionNotice,
 ): { bg: string; text: string; dot: string; content: string } => {
-  if (level == 'EVICTION_NOTICE') {
+  if (level === 'EVICTION_NOTICE') {
     return {
       bg: 'bg-indigo-500/20',
       text: 'text-indigo-800 dark:text-indigo-300',
       dot: 'bg-indigo-500',
       content: 'info',
     };
-  } else if (level == 'RESTORE_NOTICE') {
+  } else if (level === 'RESTORE_NOTICE') {
     return {
       bg: 'bg-indigo-500/20',
       text: 'text-indigo-800 dark:text-indigo-300',
       dot: 'bg-indigo-500',
       content: 'info',
     };
-  } else if (level == 'CANCELLATION_NOTICE') {
+  } else if (level === 'CANCELLATION_NOTICE') {
     return {
       bg: 'bg-orange-500/10',
       text: 'text-orange-600 dark:text-orange-400',
@@ -94,9 +94,10 @@ const levelToStyle = (
           dot: 'bg-gray-500',
           content: 'debug',
         };
-      default:
+      default: {
         const exhaustiveCheck: never = level;
         throw new Error(`Unhandled log level: ${exhaustiveCheck}`);
+      }
     }
   }
 };

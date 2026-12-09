@@ -1,12 +1,13 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs';
-import {
+import { isTimestampColumn } from './data-table-timestamp';
+import type {
   FilterSearchConfig,
   FilterOperatorConfig,
   FilterOption,
   TimeRangeConfig,
   ToolbarFilters,
-  ToolbarType,
 } from './data-table-toolbar';
+import { ToolbarType } from './data-table-toolbar';
 import { DateTimePicker } from '@/components/v1/molecules/time-picker/date-time-picker';
 import { TimeRangeSelect } from '@/components/v1/molecules/time-picker/time-range-select';
 import { Badge } from '@/components/v1/ui/badge';
@@ -19,6 +20,8 @@ import {
 } from '@/components/v1/ui/dropdown-menu';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
+import type { SegmentedControlOption } from '@/components/v1/ui/segmented-control';
+import { SegmentedControl } from '@/components/v1/ui/segmented-control';
 import {
   Select,
   SelectContent,
@@ -26,6 +29,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
+import type { TimestampFormat } from '@/hooks/use-timestamp-format';
+import { useTimestampFormat } from '@/hooks/use-timestamp-format';
 import { V1TaskStatus } from '@/lib/api';
 import {
   additionalMetadataOperatorKey,
@@ -40,10 +45,9 @@ import {
 import { TableCellsIcon, XCircleIcon } from '@heroicons/react/24/outline';
 import { Cross2Icon, MixerHorizontalIcon } from '@radix-ui/react-icons';
 import { ChevronDownIcon } from '@radix-ui/react-icons';
-import { ColumnFiltersState, Table } from '@tanstack/react-table';
-import { Column } from '@tanstack/react-table';
-import * as React from 'react';
-import { startTransition } from 'react';
+import type { ColumnFiltersState, Table } from '@tanstack/react-table';
+import type { Column } from '@tanstack/react-table';
+import { Fragment, startTransition, useMemo, useRef, useState } from 'react';
 
 interface FilterControlProps<TData> {
   table: Table<TData>;
@@ -65,20 +69,20 @@ function FilterControl<TData>({
   filter,
 }: FilterControlProps<TData>) {
   const value = column?.getFilterValue();
-  const [searchTerm, setSearchTerm] = React.useState('');
-  const keyInputRef = React.useRef<HTMLInputElement>(null);
-  const valueInputRef = React.useRef<HTMLInputElement>(null);
-  const arrayValueInputRef = React.useRef<HTMLInputElement>(null);
-  const [newKey, setNewKey] = React.useState('');
-  const [newValue, setNewValue] = React.useState('');
-  const [newArrayValue, setNewArrayValue] = React.useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const valueInputRef = useRef<HTMLInputElement>(null);
+  const arrayValueInputRef = useRef<HTMLInputElement>(null);
+  const [newKey, setNewKey] = useState('');
+  const [newValue, setNewValue] = useState('');
+  const [newArrayValue, setNewArrayValue] = useState('');
 
   if (!filter.type) {
     return null;
   }
 
   switch (filter.type) {
-    case ToolbarType.TimeRange:
+    case ToolbarType.TimeRange: {
       const config = filter.timeRangeConfig;
       if (!config) {
         return null;
@@ -151,6 +155,7 @@ function FilterControl<TData>({
           )}
         </div>
       );
+    }
     case ToolbarType.Switch:
       return (
         <div className="flex items-center justify-between rounded-md border bg-muted/10 px-3 py-2 hover:bg-muted/50">
@@ -169,7 +174,7 @@ function FilterControl<TData>({
           />
         </div>
       );
-    case ToolbarType.KeyValue:
+    case ToolbarType.KeyValue: {
       const currentKVPairs = Array.isArray(value)
         ? value
         : value
@@ -293,7 +298,8 @@ function FilterControl<TData>({
           </div>
         </div>
       );
-    case ToolbarType.Array:
+    }
+    case ToolbarType.Array: {
       const currentArrayValues = Array.isArray(value)
         ? value
         : value
@@ -365,8 +371,9 @@ function FilterControl<TData>({
           </div>
         </div>
       );
+    }
     case ToolbarType.Checkbox:
-    case ToolbarType.Radio:
+    case ToolbarType.Radio: {
       if (!filter.options) {
         return null;
       }
@@ -413,7 +420,7 @@ function FilterControl<TData>({
                   option.subOptions?.map((s) => s.value) || [];
 
                 return (
-                  <React.Fragment key={option.value}>
+                  <Fragment key={option.value}>
                     <div className="flex items-center space-x-2 rounded-md px-2 py-1.5 hover:bg-muted/50">
                       <Checkbox
                         id={`${filter.columnId}-${option.value}`}
@@ -493,14 +500,16 @@ function FilterControl<TData>({
                                     }
                                   } else if (subValue === undefined) {
                                     // both checked, uncheck this → keep other
-                                    next.push({
-                                      id: filter.columnId,
-                                      value: selectedValues,
-                                    });
-                                    next.push({
-                                      id: subColumnId,
-                                      value: otherSub,
-                                    });
+                                    next.push(
+                                      {
+                                        id: filter.columnId,
+                                        value: selectedValues,
+                                      },
+                                      {
+                                        id: subColumnId,
+                                        value: otherSub,
+                                      },
+                                    );
                                   } else {
                                     // only this was checked, uncheck → remove Running
                                     const without = selectedValues.filter(
@@ -527,7 +536,7 @@ function FilterControl<TData>({
                           </div>
                         );
                       })}
-                  </React.Fragment>
+                  </Fragment>
                 );
               })
             ) : (
@@ -538,7 +547,8 @@ function FilterControl<TData>({
           </div>
         </div>
       );
-    case ToolbarType.Search:
+    }
+    case ToolbarType.Search: {
       const currentSearchTerm = value ? String(value) || '' : '';
 
       return (
@@ -555,10 +565,11 @@ function FilterControl<TData>({
           className="h-8 w-full text-xs placeholder:text-muted-foreground/50"
         />
       );
-
-    default:
+    }
+    default: {
       const exhaustiveCheck: never = filter.type;
       return exhaustiveCheck;
+    }
   }
 }
 
@@ -587,7 +598,7 @@ export function DataTableOptions<TData>({
   onResetFilters,
 }: DataTableOptionsProps<TData>) {
   const cf: ColumnFiltersState | undefined = table.getState().columnFilters;
-  const activeFiltersCount = React.useMemo(
+  const activeFiltersCount = useMemo(
     () =>
       cf?.filter((f) => {
         if (
@@ -642,13 +653,9 @@ export function DataTableOptions<TData>({
   });
 
   const hasFilters = visibleFilters.length > 0;
-  const hasVisibleColumns =
-    table
-      .getAllColumns()
-      .filter(
-        (column) =>
-          typeof column.accessorFn !== 'undefined' && column.getCanHide(),
-      ).length > 0;
+  const hasVisibleColumns = table
+    .getAllColumns()
+    .some((column) => column.accessorFn !== undefined && column.getCanHide());
 
   if (!hasFilters && !hasVisibleColumns) {
     return null;
@@ -804,19 +811,48 @@ interface ColumnsContentProps<TData> {
   columnKeyToName?: Record<string, string>;
 }
 
+const TIMESTAMP_FORMAT_OPTIONS: SegmentedControlOption<TimestampFormat>[] = [
+  { value: 'relative', label: 'Relative' },
+  { value: 'absolute', label: 'Absolute' },
+];
+
+function TimestampFormatControl() {
+  const [timestampFormat, setTimestampFormat] = useTimestampFormat();
+
+  return (
+    <div className="space-y-1.5 border-b p-3">
+      <span
+        id="data-table-timestamp-format"
+        className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+      >
+        Timestamps
+      </span>
+      <SegmentedControl
+        aria-labelledby="data-table-timestamp-format"
+        options={TIMESTAMP_FORMAT_OPTIONS}
+        value={timestampFormat}
+        onChange={setTimestampFormat}
+      />
+    </div>
+  );
+}
+
 function ColumnsContent<TData>({
   table,
   columnKeyToName,
 }: ColumnsContentProps<TData>) {
+  const hasTimestampColumns = table.getAllColumns().some(isTimestampColumn);
+
   return (
     <div className="space-y-0">
+      {hasTimestampColumns && <TimestampFormatControl />}
       <div className="max-h-80 overflow-y-auto">
         <div className="space-y-1 p-3">
           {table
             .getAllColumns()
             .filter(
               (column) =>
-                typeof column.accessorFn !== 'undefined' && column.getCanHide(),
+                column.accessorFn !== undefined && column.getCanHide(),
             )
             .map((column) => {
               const columnName =
@@ -880,7 +916,7 @@ export function DataTableOptionsContent<TData>({
   onResetFilters,
   activeFiltersCount = 0,
 }: DataTableOptionsContentProps<TData>) {
-  const [selectedTab, setSelectedTab] = React.useState<'filters' | 'columns'>(
+  const [selectedTab, setSelectedTab] = useState<'filters' | 'columns'>(
     'filters',
   );
 
@@ -892,13 +928,9 @@ export function DataTableOptionsContent<TData>({
   });
 
   const hasFilters = visibleFilters.length > 0;
-  const hasVisibleColumns =
-    table
-      .getAllColumns()
-      .filter(
-        (column) =>
-          typeof column.accessorFn !== 'undefined' && column.getCanHide(),
-      ).length > 0;
+  const hasVisibleColumns = table
+    .getAllColumns()
+    .some((column) => column.accessorFn !== undefined && column.getCanHide());
 
   const showBothSections =
     hasFilters && hasVisibleColumns && showColumnVisibility;

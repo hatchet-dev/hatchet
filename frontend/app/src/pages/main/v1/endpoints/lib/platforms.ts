@@ -1,4 +1,4 @@
-import { CopyKey } from './copy-keys';
+import type { CopyKey } from './copy-keys';
 import { V1ServerlessEndpointKind } from '@/lib/api/generated/data-contracts';
 
 export type PlatformInfo = {

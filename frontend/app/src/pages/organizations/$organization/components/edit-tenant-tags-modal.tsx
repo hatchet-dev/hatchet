@@ -20,7 +20,8 @@ import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyboardEvent, useCallback, useEffect, useState } from 'react';
+import type { KeyboardEvent } from 'react';
+import { useCallback, useState } from 'react';
 
 interface EditTenantTagsModalProps {
   open: boolean;
@@ -59,17 +60,19 @@ export function EditTenantTagsModal({
   });
 
   // Reconcile with the authoritative per-tenant tags once they load.
-  useEffect(() => {
-    if (tagsQuery.data) {
-      setTags(tagsQuery.data);
-    }
-  }, [tagsQuery.data]);
+  const [loadedTags, setLoadedTags] = useState<typeof tagsQuery.data>();
+  if (tagsQuery.data && tagsQuery.data !== loadedTags) {
+    setLoadedTags(tagsQuery.data);
+    setTags(tagsQuery.data);
+  }
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (!open) {
       setInputValue('');
     }
-  }, [open]);
+  }
 
   const setTagsMutation = useMutation({
     ...orgApi.tenantTagsSetMutation(organizationId, tenantId),

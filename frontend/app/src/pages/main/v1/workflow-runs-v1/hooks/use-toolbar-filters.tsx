@@ -7,14 +7,14 @@ import {
   statusKey,
   workflowKey,
 } from '../components/v1/task-runs-columns';
-import { FilterActions } from './use-runs-table-filters';
+import type { FilterActions } from './use-runs-table-filters';
 import { useWorkflows } from './use-workflows';
-import {
+import type {
   FilterOption,
   ToolbarFilters,
-  ToolbarType,
   TimeRangeConfig,
 } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import { ToolbarType } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import {
   V1AdditionalMetadataOperator,
   V1RunningFilter,
@@ -158,5 +158,5 @@ export const useToolbarFilters = ({
       title: 'Idempotency Key',
       type: ToolbarType.Array,
     },
-  ].filter((filter) => filterVisibility[filter.columnId] != false);
+  ].filter((filter) => filterVisibility[filter.columnId] !== false);
 };

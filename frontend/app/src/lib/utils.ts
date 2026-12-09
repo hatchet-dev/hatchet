@@ -1,5 +1,6 @@
 import type { APIErrors } from './api/generated/data-contracts';
-import { type ClassValue, clsx } from 'clsx';
+import { clsx } from 'clsx';
+import type { ClassValue } from 'clsx';
 import ms from 'ms';
 import { twMerge } from 'tailwind-merge';
 
@@ -26,13 +27,13 @@ export function getFieldErrors(apiErrors: APIErrors): Record<string, string> {
 export function capitalize(s: string) {
   if (!s) {
     return '';
-  } else if (s.length == 0) {
+  } else if (s.length === 0) {
     return s;
-  } else if (s.length == 1) {
+  } else if (s.length === 1) {
     return s.charAt(0).toUpperCase();
   }
 
-  return s.charAt(0).toUpperCase() + s.substring(1).toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 }
 
 export function relativeDate(date?: string | number) {
@@ -135,14 +136,14 @@ export function formatDuration(ms: number): string {
 
   if (ms < 1000) {
     return `${ms}ms`;
-  } else if (ms < 60000) {
+  } else if (ms < 60_000) {
     return `${(ms / 1000).toFixed(1)}s`;
-  } else if (ms < 3600000) {
-    return `${Math.floor(ms / 60000)}m ${Math.floor((ms % 60000) / 1000)}s`;
+  } else if (ms < 3_600_000) {
+    return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
   } else {
-    const hours = Math.floor(ms / 3600000);
-    const minutes = Math.floor((ms % 3600000) / 60000);
-    const seconds = Math.floor((ms % 60000) / 1000);
+    const hours = Math.floor(ms / 3_600_000);
+    const minutes = Math.floor((ms % 3_600_000) / 60_000);
+    const seconds = Math.floor((ms % 60_000) / 1000);
     return `${hours}h ${minutes}m ${seconds}s`;
   }
 }
@@ -169,10 +170,10 @@ export function formatErrorForDisplay(error: string): {
     return { code: error, language: 'text' };
   }
 
-  const code = JSON.stringify(parsed, null, 2).replace(
+  const code = JSON.stringify(parsed, null, 2).replaceAll(
     /"(?:[^"\\]|\\.)*"/g,
     (literal) =>
-      literal.replace(/\\(.)/g, (escape, char) =>
+      literal.replaceAll(/\\(.)/g, (escape, char) =>
         char === 'n' ? '\n' : escape,
       ),
   );
@@ -194,8 +195,8 @@ export function parseDuration(input: string): number | null {
   }
   let total = 0;
   for (const part of parts) {
-    const result = ms(part.replace(/\s/g, '') as ms.StringValue);
-    if (typeof result !== 'number' || isNaN(result)) {
+    const result = ms(part.replaceAll(/\s/g, '') as ms.StringValue);
+    if (typeof result !== 'number' || Number.isNaN(result)) {
       return null;
     }
     total += result;
@@ -208,12 +209,12 @@ export function msToDurationString(value: number): string {
     return '';
   }
   let rem = value;
-  const d = Math.floor(rem / 86400000);
-  rem -= d * 86400000;
-  const h = Math.floor(rem / 3600000);
-  rem -= h * 3600000;
-  const m = Math.floor(rem / 60000);
-  rem -= m * 60000;
+  const d = Math.floor(rem / 86_400_000);
+  rem -= d * 86_400_000;
+  const h = Math.floor(rem / 3_600_000);
+  rem -= h * 3_600_000;
+  const m = Math.floor(rem / 60_000);
+  rem -= m * 60_000;
   const s = Math.floor(rem / 1000);
   rem -= s * 1000;
   return [

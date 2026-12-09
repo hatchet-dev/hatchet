@@ -204,10 +204,10 @@ WHERE
 
 type CountWorkersParams struct {
 	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   pgtype.Bool      `json:"includeOperators"`
+	IncludeOperators   *bool            `json:"includeOperators"`
 	ActionId           pgtype.Text      `json:"actionId"`
 	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         pgtype.Bool      `json:"assignable"`
+	Assignable         *bool            `json:"assignable"`
 	Statuses           []string         `json:"statuses"`
 	LabelKeys          []string         `json:"labelKeys"`
 	LabelValues        []string         `json:"labelValues"`
@@ -1460,7 +1460,7 @@ func (q *Queries) ListManyWorkerLabels(ctx context.Context, db DBTX, workerids [
 
 const listSemaphoreSlotsWithStateForWorker = `-- name: ListSemaphoreSlotsWithStateForWorker :many
 SELECT
-    task_id, task_inserted_at, runtime.retry_count, worker_id, batch_id, batch_size, batch_index, runtime.batch_key, runtime.tenant_id, timeout_at, evicted_at, assigned_at, acked_at, id, inserted_at, v1_task.tenant_id, queue, action_id, step_id, step_readable_id, workflow_id, workflow_version_id, workflow_run_id, schedule_timeout, step_timeout, priority, sticky, desired_worker_id, external_id, display_name, input, v1_task.retry_count, internal_retry_count, app_retry_count, step_index, additional_metadata, dag_id, dag_inserted_at, parent_task_external_id, parent_task_id, parent_task_inserted_at, child_index, child_key, initial_state, initial_state_reason, concurrency_parent_strategy_ids, concurrency_strategy_ids, concurrency_keys, v1_task.batch_key, retry_backoff_factor, retry_max_backoff, is_durable, desired_worker_label, triggering_event_external_id, triggering_event_key, idempotency_key, is_dag_orchestrator, concurrency_max_runs, payload_reference_id, triggers, dag_parent_task_run_ids, child_task_desired_worker_labels, task_input_payload_version, max_reassignments_allowed
+    task_id, task_inserted_at, runtime.retry_count, worker_id, batch_id, batch_size, batch_index, runtime.batch_key, runtime.tenant_id, timeout_at, evicted_at, assigned_at, acked_at, id, inserted_at, v1_task.tenant_id, queue, action_id, step_id, step_readable_id, workflow_id, workflow_version_id, workflow_run_id, schedule_timeout, step_timeout, priority, sticky, desired_worker_id, external_id, display_name, input, v1_task.retry_count, internal_retry_count, app_retry_count, step_index, additional_metadata, dag_id, dag_inserted_at, parent_task_external_id, parent_task_id, parent_task_inserted_at, child_index, child_key, initial_state, initial_state_reason, concurrency_parent_strategy_ids, concurrency_strategy_ids, concurrency_keys, v1_task.batch_key, retry_backoff_factor, retry_max_backoff, is_durable, desired_worker_label, triggering_event_external_id, triggering_event_key, idempotency_key, is_dag_orchestrator, concurrency_max_runs, payload_reference_id, triggers, dag_parent_task_run_ids, child_task_desired_worker_labels, task_input_payload_version, max_reassignments_allowed, auth_context
 FROM
     v1_task_runtime runtime
 JOIN
@@ -1530,7 +1530,7 @@ type ListSemaphoreSlotsWithStateForWorkerRow struct {
 	BatchKey_2                   pgtype.Text        `json:"batch_key_2"`
 	RetryBackoffFactor           pgtype.Float8      `json:"retry_backoff_factor"`
 	RetryMaxBackoff              pgtype.Int4        `json:"retry_max_backoff"`
-	IsDurable                    pgtype.Bool        `json:"is_durable"`
+	IsDurable                    bool               `json:"is_durable"`
 	DesiredWorkerLabel           []byte             `json:"desired_worker_label"`
 	TriggeringEventExternalID    *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey           pgtype.Text        `json:"triggering_event_key"`
@@ -1543,6 +1543,7 @@ type ListSemaphoreSlotsWithStateForWorkerRow struct {
 	ChildTaskDesiredWorkerLabels []byte             `json:"child_task_desired_worker_labels"`
 	TaskInputPayloadVersion      int16              `json:"task_input_payload_version"`
 	MaxReassignmentsAllowed      pgtype.Int4        `json:"max_reassignments_allowed"`
+	AuthContext                  []byte             `json:"auth_context"`
 }
 
 func (q *Queries) ListSemaphoreSlotsWithStateForWorker(ctx context.Context, db DBTX, arg ListSemaphoreSlotsWithStateForWorkerParams) ([]*ListSemaphoreSlotsWithStateForWorkerRow, error) {
@@ -1619,6 +1620,7 @@ func (q *Queries) ListSemaphoreSlotsWithStateForWorker(ctx context.Context, db D
 			&i.ChildTaskDesiredWorkerLabels,
 			&i.TaskInputPayloadVersion,
 			&i.MaxReassignmentsAllowed,
+			&i.AuthContext,
 		); err != nil {
 			return nil, err
 		}
@@ -1862,10 +1864,10 @@ LIMIT
 
 type ListWorkersParams struct {
 	Tenantid           uuid.UUID        `json:"tenantid"`
-	IncludeOperators   pgtype.Bool      `json:"includeOperators"`
+	IncludeOperators   *bool            `json:"includeOperators"`
 	ActionId           pgtype.Text      `json:"actionId"`
 	LastHeartbeatAfter pgtype.Timestamp `json:"lastHeartbeatAfter"`
-	Assignable         pgtype.Bool      `json:"assignable"`
+	Assignable         *bool            `json:"assignable"`
 	Statuses           []string         `json:"statuses"`
 	LabelKeys          []string         `json:"labelKeys"`
 	LabelValues        []string         `json:"labelValues"`
@@ -2209,7 +2211,7 @@ RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "lastHeartbeatA
 type UpdateWorkerParams struct {
 	DispatcherId      *uuid.UUID       `json:"dispatcherId"`
 	LastHeartbeatAt   pgtype.Timestamp `json:"lastHeartbeatAt"`
-	IsPaused          pgtype.Bool      `json:"isPaused"`
+	IsPaused          *bool            `json:"isPaused"`
 	ID                uuid.UUID        `json:"id"`
 	Tenantid          uuid.UUID        `json:"tenantid"`
 	ListenerSessionId *uuid.UUID       `json:"listenerSessionId"`

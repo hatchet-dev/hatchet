@@ -18,22 +18,25 @@ import {
   PlusIcon,
   TrashIcon,
 } from '@radix-ui/react-icons';
-import {
-  ADDITIONAL_PROPERTY_FLAG,
-  ariaDescribedByIds,
+import type {
   ArrayFieldItemTemplateProps,
-  buttonId,
-  descriptionId,
-  getTemplate,
-  getUiOptions,
   IconButtonProps,
   RegistryWidgetsType,
   TemplatesType,
   WidgetProps,
   WrapIfAdditionalTemplateProps,
 } from '@rjsf/utils';
+import {
+  ADDITIONAL_PROPERTY_FLAG,
+  ariaDescribedByIds,
+  buttonId,
+  descriptionId,
+  getTemplate,
+  getUiOptions,
+} from '@rjsf/utils';
 import { format } from 'date-fns';
-import { ComponentType, useState } from 'react';
+import type { ComponentType } from 'react';
+import { useState } from 'react';
 
 function AddButton({ onClick, disabled, className }: IconButtonProps) {
   return (
@@ -93,6 +96,7 @@ function ArrayFieldItemTemplate({
       <div className="min-w-0 flex-1">{children}</div>
       {hasToolbar && (
         <div className="flex shrink-0">
+          {/* oxlint-disable-next-line react/static-components -- getTemplate returns a stable registry component */}
           <ArrayFieldItemButtonsTemplate {...buttonsProps} />
         </div>
       )}
@@ -319,6 +323,7 @@ function CheckboxWidget({
             {required && <span className="required">*</span>}
           </label>
           {description && (
+            // oxlint-disable-next-line react/static-components -- getTemplate returns a stable registry component
             <DescriptionFieldTemplate
               id={descriptionId(id)}
               description={description}

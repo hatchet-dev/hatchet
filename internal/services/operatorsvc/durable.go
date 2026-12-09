@@ -38,10 +38,10 @@ const (
 	HandshakeHoldLimit = 256
 
 	// RetainedResponseLimit bounds what the receive loop retains for Recv over the life of the
-	// invocation: responses queued for delivery plus entry completions held for an ack or an
+	// invocation: responses queued for delivery plus satisfied entries held for an ack or an
 	// expectation. The handshake bound covers a burst before the operator can read; this one
-	// allows for an operator that reads but is momentarily behind a fan-out of completions, and
-	// for entries the engine completes that the operator never registers. A channel past it
+	// allows for an operator that reads but is momentarily behind a fan-out of satisfied entries, and
+	// for entries the engine satisfies that the operator never registers. A channel past it
 	// fails with ErrChannelClosed rather than buffer without end inside the engine process.
 	RetainedResponseLimit = 4 * HandshakeHoldLimit
 )
@@ -106,7 +106,7 @@ type durableChannel struct {
 	// trigger_runs) that names it. The operator expects the ack first, so an entry is held
 	// until the ack carrying its ref has been queued, or until the operator expects the ref
 	// (ExpectEntry, for entries no request on the channel acknowledges); wanted records refs
-	// whose ack or expectation came before their entry. A completion is delivered once:
+	// whose ack or expectation came before their entry. A satisfied entry is delivered once:
 	// delivered records the refs already queued, and a repeat (the engine resends satisfied
 	// entries the operator reports as awaited) is dropped rather than held.
 	held      map[entryRef][]*v1contracts.DurableTaskResponse
@@ -140,7 +140,7 @@ type entryRef struct {
 // register-worker handshake: the first request names the worker running the invocation, and the
 // engine's ack is consumed here so Recv only ever returns invocation traffic. The engine routes
 // responses to the task as soon as it is registered, before the ack, so invocation traffic that
-// arrives during the handshake (a completion restored for a resumed invocation, for instance) is
+// arrives during the handshake (a satisfied entry restored for a resumed invocation, for instance) is
 // held for the channel, under the same ack-before-entry ordering, up to HandshakeHoldLimit
 // responses. ctx bounds the handshake; the invocation itself is detached from it and ends on
 // Close.
@@ -336,7 +336,7 @@ func (c *durableChannel) retain(n int) {
 }
 
 // expect marks ref as acknowledged: held entries for it are queued behind the ack, a future one
-// is queued as it arrives. A ref whose completion was delivered is left alone. Must be called
+// is queued as it arrives. A ref whose satisfied entry was delivered is left alone. Must be called
 // with mu held.
 func (c *durableChannel) expect(ref entryRef) {
 	if _, ok := c.delivered[ref]; ok {
@@ -354,7 +354,7 @@ func (c *durableChannel) expect(ref entryRef) {
 	c.wanted[ref] = struct{}{}
 }
 
-// ExpectEntry implements the contract: the ref counts as acknowledged, so a completion held for
+// ExpectEntry implements the contract: the ref counts as acknowledged, so a satisfied entry held for
 // it is queued now and one that arrives later is queued as it comes.
 func (c *durableChannel) ExpectEntry(branchId, nodeId int64) error {
 	if c.isClosed() {

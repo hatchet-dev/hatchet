@@ -10,10 +10,10 @@ import RelativeDate from '@/components/v1/molecules/relative-date';
 import { Button } from '@/components/v1/ui/button';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 import { useMemo, useState } from 'react';
 
 export default function SandboxProvidersPage() {
@@ -39,7 +39,7 @@ function SandboxProvidersPageContent() {
   } = useSandboxProviders();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
 
-  const columns = useMemo<ColumnDef<SandboxProvider>[]>(
+  const columns = useMemo<ColumnDef<V1SandboxProvider>[]>(
     () => [
       {
         id: 'name',

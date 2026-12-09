@@ -1,4 +1,4 @@
-import {
+import type {
   V1ConcurrencyScope,
   V1EventList,
   V1TaskSummaryList,
@@ -99,24 +99,6 @@ export const queries = createQueryKeyStore({
     }),
   },
   cloud: {
-    listSandboxProviders: (
-      tenant: string,
-      query: { offset: number; limit: number },
-    ) => ({
-      queryKey: ['sandbox-provider:list', tenant, query],
-      queryFn: async () =>
-        (await cloudApi.sandboxProviderList(tenant, query)).data,
-    }),
-    getSandboxProvider: (provider: string) => ({
-      queryKey: ['sandbox-provider:get', provider],
-      queryFn: async () => (await cloudApi.sandboxProviderGet(provider)).data,
-    }),
-    listSandboxProviderEvents: (provider: string) => ({
-      queryKey: ['sandbox-provider:events', provider],
-      queryFn: async () =>
-        (await cloudApi.sandboxProviderEventsList(provider, { limit: 200 }))
-          .data,
-    }),
     workflowRunMetrics: (tenant: string, query: WorkflowRunEventsMetrics) => ({
       queryKey: ['workflow-run:metrics', tenant, query],
       queryFn: async () =>
@@ -145,6 +127,16 @@ export const queries = createQueryKeyStore({
     list: (tenant: string) => ({
       queryKey: ['api-token:list', tenant],
       queryFn: async () => (await api.apiTokenList(tenant)).data,
+    }),
+    capabilities: (tenant: string) => ({
+      queryKey: ['api-token:capability-list', tenant],
+      queryFn: async () => (await api.apiTokenCapabilityList(tenant)).data,
+    }),
+  },
+  roles: {
+    list: (tenant: string) => ({
+      queryKey: ['tenant:role-list', tenant],
+      queryFn: async () => (await api.tenantRoleList(tenant)).data,
     }),
   },
   emailGroups: {
@@ -183,7 +175,7 @@ export const queries = createQueryKeyStore({
       queryFn: async () =>
         (
           await api.workflowVersionGet(workflow, {
-            version: version,
+            version,
           })
         ).data,
     }),
@@ -241,9 +233,25 @@ export const queries = createQueryKeyStore({
     }),
   },
   v1Webhooks: {
-    list: (tenant: string, params?: ListWebhooksQuery | undefined) => ({
+    list: (tenant: string, params?: ListWebhooksQuery) => ({
       queryKey: ['v1:webhook:list', tenant],
       queryFn: async () => (await api.v1WebhookList(tenant, params)).data,
+    }),
+  },
+  v1SandboxProviders: {
+    list: (tenant: string, query: { offset: number; limit: number }) => ({
+      queryKey: ['v1:sandbox-provider:list', tenant, query],
+      queryFn: async () =>
+        (await api.v1SandboxProviderList(tenant, query)).data,
+    }),
+    get: (provider: string) => ({
+      queryKey: ['v1:sandbox-provider:get', provider],
+      queryFn: async () => (await api.v1SandboxProviderGet(provider)).data,
+    }),
+    events: (provider: string) => ({
+      queryKey: ['v1:sandbox-provider:events', provider],
+      queryFn: async () =>
+        (await api.v1SandboxProviderEventsList(provider, { limit: 200 })).data,
     }),
   },
   v1ServerlessEndpoints: {
@@ -274,12 +282,12 @@ export const queries = createQueryKeyStore({
         try {
           return (await api.v1EventList(tenant, query, { timeout, signal }))
             .data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -304,12 +312,12 @@ export const queries = createQueryKeyStore({
               { timeout, signal },
             )
           ).data;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -326,12 +334,12 @@ export const queries = createQueryKeyStore({
           return (
             await api.v1WorkflowRunCountGet(tenant, query, { timeout, signal })
           ).data.count;
-        } catch (e) {
-          if (e instanceof AxiosError && e.code === 'ECONNABORTED') {
+        } catch (error) {
+          if (error instanceof AxiosError && error.code === 'ECONNABORTED') {
             return 'timeout';
           }
 
-          throw e;
+          throw error;
         }
       },
     }),
@@ -403,8 +411,8 @@ export const queries = createQueryKeyStore({
     list: (
       tenant: string,
       query: ListWorkflowRunsQuery,
-      taskRunId?: string | undefined,
-      workflowRunId?: string | undefined,
+      taskRunId?: string,
+      workflowRunId?: string,
     ) => ({
       queryKey: [
         'v1:workflow-run:list',
@@ -504,6 +512,11 @@ export const queries = createQueryKeyStore({
       queryKey: ['v1:concurrency:strategies', tenant],
       queryFn: async ({ signal }) =>
         (await api.v1ConcurrencyStrategyList(tenant, { signal })).data,
+    }),
+    totals: (tenant: string) => ({
+      queryKey: ['v1:concurrency:totals', tenant],
+      queryFn: async ({ signal }) =>
+        (await api.v1ConcurrencyTotalsGet(tenant, { signal })).data,
     }),
     keys: (
       tenant: string,

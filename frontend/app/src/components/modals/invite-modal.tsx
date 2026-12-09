@@ -16,13 +16,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/v1/ui/table';
-import {
-  AcceptedTenantInfo,
-  useInviteActions,
-} from '@/hooks/use-invite-actions';
+import type { AcceptedTenantInfo } from '@/hooks/use-invite-actions';
+import { useInviteActions } from '@/hooks/use-invite-actions';
 import { usePendingInvites } from '@/hooks/use-pending-invites';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import { Tenant } from '@/lib/api';
+import type { Tenant } from '@/lib/api';
 import { formatMemberRole } from '@/pages/main/v1/tenant-settings/components/member-primitives';
 import { useUserUniverse } from '@/providers/user-universe';
 import { CheckIcon, Cross2Icon } from '@radix-ui/react-icons';
@@ -68,6 +66,7 @@ export function InviteModal({ isOpen, onClose }: InviteModalProps) {
   useEffect(() => {
     if (!isOpen) {
       invalidatePendingInvites();
+      // oxlint-disable-next-line react/set-state-in-effect -- the action hooks must stay mounted so in-flight mutate() callbacks still run after close
       setPhase('invites');
       reset();
     }
@@ -298,7 +297,7 @@ function ConfirmationStep({
   onClose,
 }: {
   acceptedTenantInfos: AcceptedTenantInfo[];
-  acceptedTenants: Array<{ info: AcceptedTenantInfo; tenant: Tenant }>;
+  acceptedTenants: { info: AcceptedTenantInfo; tenant: Tenant }[];
   onSwitch: (tenant: Tenant) => void;
   onClose: () => void;
 }) {

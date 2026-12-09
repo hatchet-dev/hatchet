@@ -1,9 +1,9 @@
 import { DataTablePagination } from './data-table-pagination';
-import {
-  DataTableToolbar,
+import type {
   ShowTableActionsProps,
   ToolbarFilters,
 } from './data-table-toolbar';
+import { DataTableToolbar } from './data-table-toolbar';
 import { Skeleton } from '@/components/v1/ui/skeleton';
 import {
   Table,
@@ -16,7 +16,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ConfirmActionModal } from '@/pages/main/v1/task-runs-v1/actions';
 import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-columns';
-import {
+import type {
   ColumnDef,
   ColumnFiltersState,
   ExpandedState,
@@ -26,6 +26,8 @@ import {
   RowSelectionState,
   SortingState,
   VisibilityState,
+} from '@tanstack/react-table';
+import {
   flexRender,
   getCoreRowModel,
   getFacetedRowModel,
@@ -35,7 +37,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
-import * as React from 'react';
+import { Fragment, useMemo, useState } from 'react';
 
 export interface IDGetter<T> {
   metadata: {
@@ -76,11 +78,7 @@ interface DataTableProps<TData extends IDGetter<TData>, TValue> {
   isPlaceholderData?: boolean;
   enableRowSelection?: boolean;
   getRowId?:
-    | ((
-        originalRow: TData,
-        index: number,
-        parent?: Row<TData> | undefined,
-      ) => string)
+    | ((originalRow: TData, index: number, parent?: Row<TData>) => string)
     | undefined;
   manualSorting?: boolean;
   manualFiltering?: boolean;
@@ -139,16 +137,19 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   tableActions,
   filtersInSidebar,
 }: DataTableProps<TData, TValue> & ExtraDataTableProps) {
-  const [expanded, setExpanded] = React.useState<ExpandedState>({});
+  const [expanded, setExpanded] = useState<ExpandedState>({});
 
   const loadingNoData = isLoading && !data.length;
 
-  const tableData = React.useMemo(
-    () => (loadingNoData ? Array(10).fill({ metadata: {} }) : data),
+  const tableData = useMemo(
+    () =>
+      loadingNoData
+        ? Array.from({ length: 10 }, () => ({ metadata: {} }) as TData)
+        : data,
     [loadingNoData, data],
   );
 
-  const tableColumns = React.useMemo(
+  const tableColumns = useMemo(
     () =>
       loadingNoData
         ? columns.map((column) => ({
@@ -183,7 +184,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
     getSortedRowModel: getSortedRowModel(),
     getFacetedRowModel: getFacetedRowModel(),
     getFacetedUniqueValues: getFacetedUniqueValues(),
-    getSubRows: getSubRows,
+    getSubRows,
     onExpandedChange: setExpanded,
     // TODO: Figure this out
     getRowCanExpand: (row) => row.subRows.length > 0,
@@ -305,11 +306,11 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
             </TableHeader>
             <TableBody className="w-full">
               {table.getRowModel().rows.map((row) => (
-                <React.Fragment key={row.id}>
+                <Fragment key={row.id}>
                   {getTableRow(row)}
                   {row.getIsExpanded() &&
                     row.subRows.map((r) => getTableRow(r))}
-                </React.Fragment>
+                </Fragment>
               ))}
             </TableBody>
           </Table>

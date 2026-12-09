@@ -208,8 +208,8 @@ type CreateStepParams struct {
 	ScheduleTimeout         pgtype.Text      `json:"scheduleTimeout"`
 	RetryBackoffFactor      pgtype.Float8    `json:"retryBackoffFactor"`
 	RetryMaxBackoff         pgtype.Int4      `json:"retryMaxBackoff"`
-	IsDurable               pgtype.Bool      `json:"isDurable"`
-	IsDagOrchestrator       pgtype.Bool      `json:"isDagOrchestrator"`
+	IsDurable               *bool            `json:"isDurable"`
+	IsDagOrchestrator       *bool            `json:"isDagOrchestrator"`
 	MaxReassignmentsAllowed pgtype.Int4      `json:"maxReassignmentsAllowed"`
 }
 
@@ -1011,7 +1011,8 @@ INSERT INTO "WorkflowVersion" (
     "dagShape",
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
-    "idempotencyMethod"
+    "idempotencyMethod",
+    "requiresAuth"
 ) VALUES (
     $1::uuid,
     coalesce($2::timestamp, CURRENT_TIMESTAMP),
@@ -1031,8 +1032,9 @@ INSERT INTO "WorkflowVersion" (
     coalesce($14::jsonb, NULL),
     $15::text,
     $16::bigint,
-    $17::idempotency_method
-) RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape"
+    $17::idempotency_method,
+    $18::boolean
+) RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth"
 `
 
 type CreateWorkflowVersionParams struct {
@@ -1048,11 +1050,12 @@ type CreateWorkflowVersionParams struct {
 	DefaultPriority           pgtype.Int4           `json:"defaultPriority"`
 	CreateWorkflowVersionOpts []byte                `json:"createWorkflowVersionOpts"`
 	InputJsonSchema           []byte                `json:"inputJsonSchema"`
-	IsUsingDagOperator        pgtype.Bool           `json:"isUsingDagOperator"`
+	IsUsingDagOperator        *bool                 `json:"isUsingDagOperator"`
 	DagShape                  []byte                `json:"dagShape"`
 	IdempotencyKeyExpression  pgtype.Text           `json:"idempotencyKeyExpression"`
 	IdempotencyKeyTtlMs       pgtype.Int8           `json:"idempotencyKeyTtlMs"`
 	IdempotencyMethod         NullIdempotencyMethod `json:"idempotencyMethod"`
+	Requiresauth              bool                  `json:"requiresauth"`
 }
 
 func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg CreateWorkflowVersionParams) (*WorkflowVersion, error) {
@@ -1074,6 +1077,7 @@ func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg Create
 		arg.IdempotencyKeyExpression,
 		arg.IdempotencyKeyTtlMs,
 		arg.IdempotencyMethod,
+		arg.Requiresauth,
 	)
 	var i WorkflowVersion
 	err := row.Scan(
@@ -1097,6 +1101,7 @@ func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg Create
 		&i.IdempotencyMethod,
 		&i.IsUsingDagOperator,
 		&i.DagShape,
+		&i.RequiresAuth,
 	)
 	return &i, err
 }
@@ -1359,7 +1364,7 @@ func (q *Queries) GetWorkflowShape(ctx context.Context, db DBTX, workflowversion
 
 const getWorkflowVersionById = `-- name: GetWorkflowVersionById :one
 SELECT
-    wv.id, wv."createdAt", wv."updatedAt", wv."deletedAt", wv.version, wv."order", wv."workflowId", wv.checksum, wv."scheduleTimeout", wv."onFailureJobId", wv.sticky, wv.kind, wv."defaultPriority", wv."createWorkflowVersionOpts", wv."inputJsonSchema", wv."idempotencyKeyExpression", wv."idempotencyKeyTtlMs", wv."idempotencyMethod", wv."isUsingDagOperator", wv."dagShape",
+    wv.id, wv."createdAt", wv."updatedAt", wv."deletedAt", wv.version, wv."order", wv."workflowId", wv.checksum, wv."scheduleTimeout", wv."onFailureJobId", wv.sticky, wv.kind, wv."defaultPriority", wv."createWorkflowVersionOpts", wv."inputJsonSchema", wv."idempotencyKeyExpression", wv."idempotencyKeyTtlMs", wv."idempotencyMethod", wv."isUsingDagOperator", wv."dagShape", wv."requiresAuth",
     w.id, w."createdAt", w."updatedAt", w."deletedAt", w."tenantId", w.name, w.description, w."isPaused", w."pausedWorkflowCronRunQueueBehavior", w."pausedWorkflowScheduledRunQueueBehavior", w."pausedWorkflowQueueTTL"
 FROM
     "WorkflowVersion" as wv
@@ -1405,6 +1410,7 @@ func (q *Queries) GetWorkflowVersionById(ctx context.Context, db DBTX, arg GetWo
 		&i.WorkflowVersion.IdempotencyMethod,
 		&i.WorkflowVersion.IsUsingDagOperator,
 		&i.WorkflowVersion.DagShape,
+		&i.WorkflowVersion.RequiresAuth,
 		&i.Workflow.ID,
 		&i.Workflow.CreatedAt,
 		&i.Workflow.UpdatedAt,
@@ -1496,7 +1502,7 @@ func (q *Queries) GetWorkflowVersionEventTriggerRefs(ctx context.Context, db DBT
 
 const getWorkflowVersionForEngine = `-- name: GetWorkflowVersionForEngine :many
 SELECT
-    workflowversions.id, workflowversions."createdAt", workflowversions."updatedAt", workflowversions."deletedAt", workflowversions.version, workflowversions."order", workflowversions."workflowId", workflowversions.checksum, workflowversions."scheduleTimeout", workflowversions."onFailureJobId", workflowversions.sticky, workflowversions.kind, workflowversions."defaultPriority", workflowversions."createWorkflowVersionOpts", workflowversions."inputJsonSchema", workflowversions."idempotencyKeyExpression", workflowversions."idempotencyKeyTtlMs", workflowversions."idempotencyMethod", workflowversions."isUsingDagOperator", workflowversions."dagShape",
+    workflowversions.id, workflowversions."createdAt", workflowversions."updatedAt", workflowversions."deletedAt", workflowversions.version, workflowversions."order", workflowversions."workflowId", workflowversions.checksum, workflowversions."scheduleTimeout", workflowversions."onFailureJobId", workflowversions.sticky, workflowversions.kind, workflowversions."defaultPriority", workflowversions."createWorkflowVersionOpts", workflowversions."inputJsonSchema", workflowversions."idempotencyKeyExpression", workflowversions."idempotencyKeyTtlMs", workflowversions."idempotencyMethod", workflowversions."isUsingDagOperator", workflowversions."dagShape", workflowversions."requiresAuth",
     w."name" as "workflowName",
     wc."limitStrategy" as "concurrencyLimitStrategy",
     wc."maxRuns" as "concurrencyMaxRuns",
@@ -1559,6 +1565,7 @@ func (q *Queries) GetWorkflowVersionForEngine(ctx context.Context, db DBTX, arg 
 			&i.WorkflowVersion.IdempotencyMethod,
 			&i.WorkflowVersion.IsUsingDagOperator,
 			&i.WorkflowVersion.DagShape,
+			&i.WorkflowVersion.RequiresAuth,
 			&i.WorkflowName,
 			&i.ConcurrencyLimitStrategy,
 			&i.ConcurrencyMaxRuns,
@@ -1625,7 +1632,7 @@ const linkOnFailureJob = `-- name: LinkOnFailureJob :one
 UPDATE "WorkflowVersion"
 SET "onFailureJobId" = $1::uuid
 WHERE "id" = $2::uuid
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape"
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth"
 `
 
 type LinkOnFailureJobParams struct {
@@ -1657,6 +1664,7 @@ func (q *Queries) LinkOnFailureJob(ctx context.Context, db DBTX, arg LinkOnFailu
 		&i.IdempotencyMethod,
 		&i.IsUsingDagOperator,
 		&i.DagShape,
+		&i.RequiresAuth,
 	)
 	return &i, err
 }
@@ -2061,7 +2069,7 @@ func (q *Queries) ListWorkflowNamesByIds(ctx context.Context, db DBTX, ids []uui
 }
 
 const listWorkflowVersionsByIds = `-- name: ListWorkflowVersionsByIds :many
-SELECT id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape"
+SELECT id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth"
 FROM "WorkflowVersion"
 WHERE
     "id" = ANY($1::uuid[])
@@ -2098,6 +2106,7 @@ func (q *Queries) ListWorkflowVersionsByIds(ctx context.Context, db DBTX, ids []
 			&i.IdempotencyMethod,
 			&i.IsUsingDagOperator,
 			&i.DagShape,
+			&i.RequiresAuth,
 		); err != nil {
 			return nil, err
 		}
@@ -2432,8 +2441,8 @@ WHERE "id" = $2::uuid
 `
 
 type UpdateCronTriggerParams struct {
-	Enabled       pgtype.Bool `json:"enabled"`
-	Crontriggerid uuid.UUID   `json:"crontriggerid"`
+	Enabled       *bool     `json:"enabled"`
+	Crontriggerid uuid.UUID `json:"crontriggerid"`
 }
 
 func (q *Queries) UpdateCronTrigger(ctx context.Context, db DBTX, arg UpdateCronTriggerParams) error {
@@ -2540,7 +2549,7 @@ type UpsertDesiredWorkerLabelParams struct {
 	Key        string                    `json:"key"`
 	IntValue   pgtype.Int4               `json:"intValue"`
 	StrValue   pgtype.Text               `json:"strValue"`
-	Required   pgtype.Bool               `json:"required"`
+	Required   *bool                     `json:"required"`
 	Weight     pgtype.Int4               `json:"weight"`
 	Comparator NullWorkerLabelComparator `json:"comparator"`
 }

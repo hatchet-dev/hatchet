@@ -1,16 +1,12 @@
 import { useWorkflowDetails } from '../../hooks/use-workflow-details';
-import stepRunNode, { NodeData } from './step-run-node';
+import type { NodeData } from './step-run-node';
+import stepRunNode from './step-run-node';
 import { useTheme } from '@/components/hooks/use-theme';
 import { V1TaskEventType, V1TaskStatus } from '@/lib/api';
 import dagre from 'dagre';
 import { useMemo } from 'react';
-import ReactFlow, {
-  Position,
-  MarkerType,
-  Node,
-  Edge,
-  BezierEdge,
-} from 'reactflow';
+import type { Node, Edge } from 'reactflow';
+import ReactFlow, { Position, MarkerType, BezierEdge } from 'reactflow';
 import 'reactflow/dist/style.css';
 
 const connectionLineStyleDark = { stroke: '#fff' };
@@ -71,7 +67,7 @@ const WorkflowRunVisualizer = ({
             };
           }),
         ) || []
-      ).filter((x) => Boolean(x)) as Edge[],
+      ).filter(Boolean) as Edge[],
     [shape, theme, taskRuns],
   );
 

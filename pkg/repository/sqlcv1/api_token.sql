@@ -15,7 +15,9 @@ INSERT INTO "APIToken" (
     "name",
     "expiresAt",
     "internal",
-    "readOnly"
+    "readOnly",
+    "capabilities",
+    "runContext"
 ) VALUES (
     coalesce(@id::uuid, gen_random_uuid()),
     CURRENT_TIMESTAMP,
@@ -24,8 +26,29 @@ INSERT INTO "APIToken" (
     sqlc.narg('name')::text,
     @expiresAt::timestamp,
     COALESCE(sqlc.narg('internal')::boolean, FALSE),
-    @readOnly::boolean
+    @readOnly::boolean,
+    sqlc.narg('capabilities')::text[],
+    sqlc.narg('runContext')::jsonb
 ) RETURNING *;
+
+-- name: PruneRunTokens :execrows
+DELETE FROM "APIToken" t
+WHERE
+    t."runContext" IS NOT NULL
+    AND t."createdAt" < @cutoff::timestamp
+    AND (t."revokedAt" IS NULL OR t."revokedAt" < @cutoff::timestamp)
+    AND NOT EXISTS (
+        SELECT 1 FROM v1_sandbox s WHERE s.run_token_id = t."id" AND s.deleted_at IS NULL
+    );
+
+-- name: IncrementAPITokenSpawnCount :one
+UPDATE
+    "APIToken"
+SET
+    "spawnCount" = "spawnCount" + 1
+WHERE
+    "id" = @id::uuid
+RETURNING "spawnCount";
 
 
 -- name: RevokeAPIToken :exec
@@ -33,7 +56,8 @@ UPDATE
     "APIToken"
 SET
     "expiresAt" = CURRENT_TIMESTAMP - INTERVAL '1 second',
-    "revoked" = TRUE
+    "revoked" = TRUE,
+    "revokedAt" = CURRENT_TIMESTAMP
 WHERE
     "id" = @id::uuid;
 

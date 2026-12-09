@@ -2,17 +2,17 @@ import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import useControlPlane from '@/hooks/use-control-plane';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import {
-  queries,
+import type {
   V1AdditionalMetadataOperator,
   V1RunningFilter,
   V1TaskSummary,
   V1TaskStatus,
 } from '@/lib/api';
+import { queries } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { UNKNOWN_PAGE_COUNT } from '@/lib/pagination';
 import { useQuery } from '@tanstack/react-query';
-import { RowSelectionState } from '@tanstack/react-table';
+import type { RowSelectionState } from '@tanstack/react-table';
 import { useCallback, useMemo, useState } from 'react';
 
 type UseRunsProps = {
@@ -71,17 +71,16 @@ export const useRuns = ({
     ],
   });
 
-  const [initialRenderTime] = useState(
-    new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
-  );
+  const [mountedAt] = useState(Date.now);
   const since = useMemo(
     () =>
       // hack - when a parentTaskExternalId is provided, we want to show all child tasks regardless
       // of how long ago they were run
       parentTaskExternalId
-        ? new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString()
-        : createdAfter || initialRenderTime,
-    [createdAfter, initialRenderTime, parentTaskExternalId],
+        ? new Date(mountedAt - 31 * 24 * 60 * 60 * 1000).toISOString()
+        : createdAfter ||
+          new Date(mountedAt - 24 * 60 * 60 * 1000).toISOString(),
+    [createdAfter, mountedAt, parentTaskExternalId],
   );
 
   const filters = {
@@ -167,7 +166,7 @@ export const useRuns = ({
 
         return findRow(tableRows);
       })
-      .filter((row) => row !== undefined) as V1TaskSummary[];
+      .filter((row) => row !== undefined);
   }, [rowSelection, tableRows]);
 
   if (listTasksQuery.data === 'timeout') {

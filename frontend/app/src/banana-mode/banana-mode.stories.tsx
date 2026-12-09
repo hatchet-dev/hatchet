@@ -1,6 +1,7 @@
 import { BananaMode } from './banana-mode';
 import { BananaModeSwitch } from './banana-mode-switch';
-import { AppContext, type AppContextValue } from '@/providers/app-context';
+import { AppContext } from '@/providers/app-context';
+import type { AppContextValue } from '@/providers/app-context';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 

@@ -31,19 +31,20 @@ import {
 import useCanWrite from '@/hooks/use-can-write';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
-import api, {
+import type {
   CreateSNSIntegrationRequest,
   CreateTenantAlertEmailGroupRequest,
   SNSIntegration,
   SlackWebhook,
   TenantAlertEmailGroup,
   UpdateTenantRequest,
-  queries,
 } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { useApiError, useApiMetaIntegrations } from '@/lib/hooks';
 import { Dialog } from '@radix-ui/react-dialog';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { ReactNode, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 
 export default function Integrations() {
   const integrations = useApiMetaIntegrations();
@@ -208,7 +209,7 @@ function EmailGroupsList() {
       {
         columnLabel: 'Created',
         cellRenderer: (group: TenantAlertEmailGroup) =>
-          group.metadata.id != 'default' ? (
+          group.metadata.id !== 'default' ? (
             <RelativeDate date={group.metadata.createdAt} />
           ) : (
             <div />
@@ -312,7 +313,7 @@ function CreateEmailGroup({
   const { tenantId } = useCurrentTenantId();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
+    setFieldErrors,
   });
 
   const createMutation = useMutation({
@@ -355,7 +356,7 @@ function DeleteEmailGroup({
     mutationFn: async () => {
       await api.alertEmailGroupDelete(emailGroup.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 
@@ -477,7 +478,7 @@ function DeleteSlackWebhook({
     mutationFn: async () => {
       await api.slackWebhookDelete(slackWebhook.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 
@@ -602,7 +603,7 @@ function CreateSNSIntegration({
   >();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
+    setFieldErrors,
   });
 
   const createSNSIntegrationMutation = useMutation({
@@ -647,7 +648,7 @@ function DeleteSNSIntegration({
     mutationFn: async () => {
       await api.snsDelete(snsIntegration.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 

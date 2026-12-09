@@ -1060,7 +1060,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         )
 
         durable_ctx = ctx_durable_context.get()
-        if durable_ctx is not None and durable_ctx._supports_durable_eviction:
+        if durable_ctx is not None:
             config = WorkflowRunTriggerConfig(
                 workflow_name=self._config.name,
                 input=self._serialize_input(input, target="bytes"),
@@ -1207,7 +1207,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         """
 
         durable_ctx = ctx_durable_context.get()
-        if durable_ctx is not None and durable_ctx._supports_durable_eviction:
+        if durable_ctx is not None:
             durable_spawn_results = await durable_ctx._spawn_children_no_wait(workflows)
 
             if not wait_for_result:

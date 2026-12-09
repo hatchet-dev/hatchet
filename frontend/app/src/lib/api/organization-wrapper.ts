@@ -1,87 +1,40 @@
-import useControlPlane from '@/hooks/use-control-plane';
-import { cloudApi, controlPlaneApi } from '@/lib/api/api';
-import type { CreateNewTenantForOrganizationRequest as CloudCreateNewTenantForOrganizationRequest } from '@/lib/api/generated/cloud/data-contracts';
+import { controlPlaneApi } from '@/lib/api/api';
 import type {
-  CreateNewTenantForOrganizationRequest as ControlPlaneCreateNewTenantForOrganizationRequest,
-  CreateOrganizationInviteRequest as ControlPlaneCreateOrganizationInviteRequest,
-  CreateOrganizationRequest as ControlPlaneCreateOrganizationRequest,
-  OrganizationMemberRoleType as ControlPlaneOrganizationMemberRoleType,
-  UpdateOrganizationMemberRequest as ControlPlaneUpdateOrganizationMemberRequest,
+  AcceptOrganizationInviteRequest,
+  AddOrgMembersToTenantRequest,
+  CreateManagementTokenRequest,
+  CreateNewTenantForOrganizationRequest,
+  CreateOrganizationInviteRequest,
+  CreateOrganizationRequest,
+  RejectOrganizationInviteRequest,
+  RemoveOrganizationMembersRequest,
+  TenantMemberRoleType,
+  UpdateOrganizationMemberRequest,
+  UpdateOrganizationRequest,
+  UpdateUserGroupRequest,
 } from '@/lib/api/generated/control-plane/data-contracts';
 import { useMemo } from 'react';
 
-// The cloud request plus the control-plane-only onboarding fields.
-// `attribution`/`attributionOther` must only be sent when the control plane is
-// enabled.
-type OrganizationCreateRequest = Parameters<
-  typeof cloudApi.organizationCreate
->[0] &
-  Pick<
-    ControlPlaneCreateOrganizationRequest,
-    'attribution' | 'attributionOther'
-  >;
-type OrganizationUpdateRequest = {
-  name?: string;
-  inactivity_timeout?: string;
-};
-type OrganizationCreateTenantRequest =
-  | CloudCreateNewTenantForOrganizationRequest
-  | ControlPlaneCreateNewTenantForOrganizationRequest;
-type OrganizationMemberDeleteRequest = Parameters<
-  typeof cloudApi.organizationMemberDelete
->[1];
-// Control-plane-only: the legacy cloud management API is deprecated and does
-// not support member role changes. The role is typed as the shared string
-// values so callers holding the cloud client's (nominally distinct) role enum
-// compile against it.
-type OrganizationMemberUpdateRequest = {
-  role: `${ControlPlaneOrganizationMemberRoleType}`;
-};
-type ManagementTokenCreateRequest = Parameters<
-  typeof cloudApi.managementTokenCreate
->[1];
-type OrganizationInviteAcceptRequest = Parameters<
-  typeof cloudApi.organizationInviteAccept
->[0];
-type OrganizationInviteRejectRequest = Parameters<
-  typeof cloudApi.organizationInviteReject
->[0];
-// The cloud request plus the control-plane-only grant fields.
-// `tenants`/`userGroupIds` must only be sent when the control plane is
-// enabled.
-export type OrganizationInviteCreateRequest = Parameters<
-  typeof cloudApi.organizationInviteCreate
->[1] &
-  Pick<ControlPlaneCreateOrganizationInviteRequest, 'tenants' | 'userGroupIds'>;
-type OrganizationTenantMembersAddRequest = Parameters<
-  typeof cloudApi.organizationTenantMembersAdd
->[2] & { canViewPayloads?: boolean };
+export type OrganizationInviteCreateRequest = CreateOrganizationInviteRequest;
 
+// Organizations exist only on the control plane, so nothing here has an OSS
+// fallback. Deployments without a control plane never have an organization id
+// to call these with; their tenant and user calls go through the OSS API in
+// tenant-wrapper.ts and user-wrapper.ts.
 export function useOrganizationApi() {
-  const { isControlPlaneEnabled } = useControlPlane();
-
   return useMemo(
     () => ({
       // ── Queries ────────────────────────────────────────────────────────────
 
       organizationListQuery: () => ({
         queryKey: ['organization:list'] as const,
-        queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationList()
-              : cloudApi.organizationList())
-          ).data,
+        queryFn: async () => (await controlPlaneApi.organizationList()).data,
       }),
 
       organizationGetQuery: (organization: string) => ({
         queryKey: ['organization:get', organization] as const,
         queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationGet(organization)
-              : cloudApi.organizationGet(organization))
-          ).data,
+          (await controlPlaneApi.organizationGet(organization)).data,
       }),
 
       organizationAvailableShardsQuery: (organization: string) => ({
@@ -118,31 +71,19 @@ export function useOrganizationApi() {
       managementTokenListQuery: (organization: string) => ({
         queryKey: ['management-tokens:list', organization] as const,
         queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.managementTokenList(organization)
-              : cloudApi.managementTokenList(organization))
-          ).data,
+          (await controlPlaneApi.managementTokenList(organization)).data,
       }),
 
       userListOrganizationInvitesQuery: () => ({
         queryKey: ['user:list:organization-invites'] as const,
         queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.userListOrganizationInvites()
-              : cloudApi.userListOrganizationInvites())
-          ).data,
+          (await controlPlaneApi.userListOrganizationInvites()).data,
       }),
 
       organizationInviteListQuery: (organization: string) => ({
         queryKey: ['organization-invites:list', organization] as const,
         queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationInviteList(organization)
-              : cloudApi.organizationInviteList(organization))
-          ).data,
+          (await controlPlaneApi.organizationInviteList(organization)).data,
       }),
 
       // ── Mutations ──────────────────────────────────────────────────────────
@@ -161,7 +102,7 @@ export function useOrganizationApi() {
         mutationFn: async (ssoDomain: string) => {
           return (
             await controlPlaneApi.ssoDomainCreate(organization, {
-              ssoDomain: ssoDomain,
+              ssoDomain,
             })
           ).data;
         },
@@ -176,27 +117,14 @@ export function useOrganizationApi() {
 
       organizationCreateMutation: () => ({
         mutationKey: ['organization:create'] as const,
-        mutationFn: async (data: OrganizationCreateRequest) =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationCreate(data)
-              : // The legacy cloud API does not accept the onboarding
-                // fields, so only the name is forwarded.
-                cloudApi.organizationCreate({ name: data.name }))
-          ).data,
+        mutationFn: async (data: CreateOrganizationRequest) =>
+          (await controlPlaneApi.organizationCreate(data)).data,
       }),
 
       organizationUpdateMutation: (organization: string) => ({
         mutationKey: ['organization:update', organization] as const,
-        mutationFn: async (data: OrganizationUpdateRequest) =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationUpdate(organization, data)
-              : cloudApi.organizationUpdate(
-                  organization,
-                  data as { name: string },
-                ))
-          ).data,
+        mutationFn: async (data: UpdateOrganizationRequest) =>
+          (await controlPlaneApi.organizationUpdate(organization, data)).data,
       }),
 
       organizationArchiveMutation: (organization: string) => ({
@@ -207,12 +135,9 @@ export function useOrganizationApi() {
 
       organizationCreateTenantMutation: (organization: string) => ({
         mutationKey: ['organization:create-tenant', organization] as const,
-        mutationFn: async (data: OrganizationCreateTenantRequest) =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationCreateTenant(organization, data)
-              : cloudApi.organizationCreateTenant(organization, data))
-          ).data,
+        mutationFn: async (data: CreateNewTenantForOrganizationRequest) =>
+          (await controlPlaneApi.organizationCreateTenant(organization, data))
+            .data,
       }),
 
       organizationTenantDeleteMutation: (organizationTenant: string) => ({
@@ -221,11 +146,8 @@ export function useOrganizationApi() {
           organizationTenant,
         ] as const,
         mutationFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationTenantDelete(organizationTenant)
-              : cloudApi.organizationTenantDelete(organizationTenant))
-          ).data,
+          (await controlPlaneApi.organizationTenantDelete(organizationTenant))
+            .data,
       }),
 
       organizationMemberDeleteMutation: (organizationMember: string) => ({
@@ -233,81 +155,59 @@ export function useOrganizationApi() {
           'organization-member:delete',
           organizationMember,
         ] as const,
-        mutationFn: async (data: OrganizationMemberDeleteRequest) =>
+        mutationFn: async (data: RemoveOrganizationMembersRequest) =>
           (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationMemberDelete(
-                  organizationMember,
-                  data,
-                )
-              : cloudApi.organizationMemberDelete(organizationMember, data))
+            await controlPlaneApi.organizationMemberDelete(
+              organizationMember,
+              data,
+            )
           ).data,
       }),
 
-      // Control-plane-only: the legacy cloud management API is deprecated and
-      // does not support member role changes.
       organizationMemberUpdateMutation: (organizationMember: string) => ({
         mutationKey: [
           'organization-member:update',
           organizationMember,
         ] as const,
-        mutationFn: async (data: OrganizationMemberUpdateRequest) =>
+        mutationFn: async (data: UpdateOrganizationMemberRequest) =>
           (
             await controlPlaneApi.organizationMemberUpdate(
               organizationMember,
-              data as ControlPlaneUpdateOrganizationMemberRequest,
+              data,
             )
           ).data,
       }),
 
       managementTokenCreateMutation: (organization: string) => ({
         mutationKey: ['management-token:create', organization] as const,
-        mutationFn: async (data: ManagementTokenCreateRequest) =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.managementTokenCreate(organization, data)
-              : cloudApi.managementTokenCreate(organization, data))
-          ).data,
+        mutationFn: async (data: CreateManagementTokenRequest) =>
+          (await controlPlaneApi.managementTokenCreate(organization, data))
+            .data,
       }),
 
       managementTokenDeleteMutation: (managementToken: string) => ({
         mutationKey: ['management-token:delete', managementToken] as const,
         mutationFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.managementTokenDelete(managementToken)
-              : cloudApi.managementTokenDelete(managementToken))
-          ).data,
+          (await controlPlaneApi.managementTokenDelete(managementToken)).data,
       }),
 
       organizationInviteAcceptMutation: () => ({
         mutationKey: ['organization-invite:accept'] as const,
-        mutationFn: async (data: OrganizationInviteAcceptRequest) =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationInviteAccept(data)
-              : cloudApi.organizationInviteAccept(data))
-          ).data,
+        mutationFn: async (data: AcceptOrganizationInviteRequest) =>
+          (await controlPlaneApi.organizationInviteAccept(data)).data,
       }),
 
       organizationInviteRejectMutation: () => ({
         mutationKey: ['organization-invite:reject'] as const,
-        mutationFn: async (data: OrganizationInviteRejectRequest) =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationInviteReject(data)
-              : cloudApi.organizationInviteReject(data))
-          ).data,
+        mutationFn: async (data: RejectOrganizationInviteRequest) =>
+          (await controlPlaneApi.organizationInviteReject(data)).data,
       }),
 
       organizationInviteCreateMutation: (organization: string) => ({
         mutationKey: ['organization-invite:create', organization] as const,
         mutationFn: async (data: OrganizationInviteCreateRequest) =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationInviteCreate(organization, data)
-              : cloudApi.organizationInviteCreate(organization, data))
-          ).data,
+          (await controlPlaneApi.organizationInviteCreate(organization, data))
+            .data,
       }),
 
       organizationInviteDeleteMutation: (organizationInvite: string) => ({
@@ -316,11 +216,8 @@ export function useOrganizationApi() {
           organizationInvite,
         ] as const,
         mutationFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationInviteDelete(organizationInvite)
-              : cloudApi.organizationInviteDelete(organizationInvite))
-          ).data,
+          (await controlPlaneApi.organizationInviteDelete(organizationInvite))
+            .data,
       }),
 
       tenantTagsGetQuery: (organization: string, tenant: string) => ({
@@ -354,10 +251,9 @@ export function useOrganizationApi() {
           ).data,
       }),
 
-      // Control-plane-only: transferring a tenant between organizations has no
-      // legacy-cloud-API equivalent. The caller must be an OWNER of both the
-      // source and destination organizations -- the transfer happens
-      // immediately, there is no separate acceptance step.
+      // The caller must be an OWNER of both the source and destination
+      // organizations -- the transfer happens immediately, there is no
+      // separate acceptance step.
       tenantTransferMutation: (organization: string, tenant: string) => ({
         mutationKey: [
           'organization-tenant:transfer',
@@ -416,7 +312,7 @@ export function useOrganizationApi() {
           (
             await controlPlaneApi.organizationUserGroupsCreate(organization, {
               name: data.name,
-              role: data.role as import('@/lib/api/generated/control-plane/data-contracts').TenantMemberRoleType,
+              role: data.role as TenantMemberRoleType,
               canViewPayloads: data.canViewPayloads,
             })
           ).data,
@@ -452,7 +348,7 @@ export function useOrganizationApi() {
             await controlPlaneApi.organizationUserGroupUpdate(
               organization,
               userGroup,
-              data as import('@/lib/api/generated/control-plane/data-contracts').UpdateUserGroupRequest,
+              data as UpdateUserGroupRequest,
             )
           ).data,
       }),
@@ -556,22 +452,16 @@ export function useOrganizationApi() {
           organization,
           tenant,
         ] as const,
-        mutationFn: async (data: OrganizationTenantMembersAddRequest) =>
+        mutationFn: async (data: AddOrgMembersToTenantRequest) =>
           (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.organizationTenantMembersAdd(
-                  organization,
-                  tenant,
-                  data,
-                )
-              : cloudApi.organizationTenantMembersAdd(
-                  organization,
-                  tenant,
-                  data,
-                ))
+            await controlPlaneApi.organizationTenantMembersAdd(
+              organization,
+              tenant,
+              data,
+            )
           ).data,
       }),
     }),
-    [isControlPlaneEnabled],
+    [],
   );
 }

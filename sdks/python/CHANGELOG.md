@@ -5,7 +5,26 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] - Unreleased
+## [2.0.3] - 2026-12-08
+
+### Changed
+
+- Regenerated protobuf bindings for `requires_auth` on `CreateWorkflowVersionRequest` and `auth_context` on `AssignedAction`, which the engine uses for sandbox run tokens. Nothing in the Python SDK reads them yet.
+
+## [2.0.2] - 2026-12-02
+
+### Changed
+
+- Internal names in the durable event listener now say "satisfied entry" instead of "completion", matching the engine. No behavior change.
+
+## [2.0.1] - 2026-12-01
+
+### Added
+
+- Optional field `capabilities` on the `APIToken` and `CreateAPITokenRequest` REST types, the capabilities that limit which REST operations and gRPC procedures an API token can call. Tokens created without it hold `all`.
+- `api_token_capability_list` and `tenant_role_list` REST methods, which list the capabilities an API token can hold and the roles a tenant member can hold.
+
+## [2.0.0] - 2026-11-30
 
 V2 removes everything that was deprecated in V1 and tightens the types that were previously coerced. See the [V2 migration guide](https://docs.hatchet.run/v1/migration-guide-python-v2) for before and after examples of every breaking change, including a quick reference table suitable for handing to a coding agent.
 
@@ -37,6 +56,7 @@ V2 removes everything that was deprecated in V1 and tightens the types that were
 - The `statuses` parameter on `scheduled.bulk_delete` and `scheduled.aio_bulk_delete`. The API has no status filter for bulk deletes, so it was ignored.
 - The `stream` method on `WorkflowRunRef` and `TaskRunRef`. Use `hatchet.streams`, or the deprecated `hatchet.runs.aio_subscribe_to_stream(ref.workflow_run_id)`.
 - The `create_traceparent`, `parse_carrier_from_metadata`, and `inject_traceparent_into_metadata` functions in `hatchet_sdk.opentelemetry.instrumentor`. `HatchetInstrumentor` has propagated the traceparent automatically since 1.11.0.
+- `EvictionNotSupportedError`, which was never raised.
 - `WorkerStartOptions` and the `options` parameter on `Worker.start`, and `Worker.register_workflow_from_opts`.
 - Internal `Worker`, `Workflow`, `Task`, and condition attributes and methods, including `worker.config`, `worker.slot_config`, `worker.labels`, `worker.action_registry`, `worker.exit_gracefully`, `workflow.config`, `workflow.client`, `workflow.service_name`, `workflow.create_action_name`, `workflow.to_proto`, `task.fn`, `task.slot_requests`, `task.call`, `task.aio_call`, `task.to_proto`, the task settings (`task.type`, `task.retries`, `task.execution_timeout`, `task.schedule_timeout`, `task.parents`, `task.rate_limits`, `task.desired_worker_labels`, `task.backoff_factor`, `task.backoff_max_seconds`, `task.concurrency`, `task.wait_for`, `task.skip_if`, `task.cancel_if`, `task.batch`, and `task.eviction_policy`), `Standalone.is_async_function`, the `base` attribute and `to_proto` method on conditions, the `hatchet_sdk.conditions.Action` enum, and `Depends(...).fn`. `task.name` is still public.
 - `TaskRunError.serialize`, `TaskRunError.deserialize`, and `TaskRunError.from_exception`. Use `str(error)`, or the `exc`, `exc_type`, and `trace` attributes.
@@ -58,6 +78,7 @@ V2 removes everything that was deprecated in V1 and tightens the types that were
 
 - `aio_result` on `WorkflowRunRef` and `TaskRunRef` raises `CancelledRunError` for a cancelled run, like `result` does. Previously it returned the outputs of the tasks that finished, usually `{}`.
 - Python 3.11 or newer is required.
+- Workers require Hatchet engine v0.80.0 or newer, and `Worker.start()` raises a `RuntimeError` when connected to an older engine. V1 fell back to legacy worker registration and to durable tasks without eviction or memoization on those engines.
 - Optional parameters that follow a method's main arguments are keyword-only, so passing them positionally raises a `TypeError`. This covers `run`, `aio_run`, `run_many`, `aio_run_many`, `create_bulk_run_item`, `schedule`, `aio_schedule`, `create_cron`, `aio_create_cron`, `create_filter`, `aio_create_filter`, `list_runs`, `aio_list_runs`, `pause`, `aio_pause`, `mock_run`, and `aio_mock_run` on workflows and tasks; the `task`, `durable_task`, `batch_task`, `on_failure_task`, and `on_success_task` decorators on a workflow (after `name`); `hatchet.worker` and the `Worker` constructor; `poll_interval` on `WorkflowRunRef.result` and `TaskRunRef.result`; `SleepCondition`, `UserEventCondition`, and `ParentCondition`; the `label` parameter on `ctx.aio_sleep_for` and `ctx.aio_sleep_until`; `streams.aio_reset`; every `HatchetInstrumentor` parameter; and, along with their `aio_` variants, `cel.debug`, `crons.create`, `crons.list`, `events.push`, `events.list`, `filters.create`, `filters.list`, `logs.list`, `metrics.get_task_metrics`, `rate_limits.put`, `rate_limits.list`, `runs.list`, `runs.create`, `runs.reset_durable_task`, `scheduled.create`, `scheduled.list`, `streams.topic_metadata`, `webhooks.create`, `webhooks.update`, `webhooks.list`, `workflows.list`, `workflows.get_version`, and `workflows.pause`. Pass these arguments by keyword. `input` and `additional_metadata` on `crons.create` and `scheduled.create` are still required.
 - `hatchet.event` has been renamed to `hatchet.events`, and `hatchet.cron` has been renamed to `hatchet.crons`, consistent with the other (plural) feature clients.
 - `runs.subscribe_to_stream` has been renamed to `runs.aio_subscribe_to_stream`, consistent with the `aio_` prefix on every other async method.

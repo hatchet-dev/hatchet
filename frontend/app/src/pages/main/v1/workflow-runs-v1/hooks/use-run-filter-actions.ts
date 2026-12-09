@@ -3,7 +3,8 @@ import {
   statusKey,
 } from '../components/v1/task-runs-columns';
 import { useRunsContext } from './runs-provider';
-import { V1RunningFilter, V1TaskStatus } from '@/lib/api';
+import type { V1RunningFilter } from '@/lib/api';
+import { V1TaskStatus } from '@/lib/api';
 import { useCallback, useMemo } from 'react';
 
 const ALL_STATUSES = Object.values(V1TaskStatus);

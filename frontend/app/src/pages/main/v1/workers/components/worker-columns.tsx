@@ -1,13 +1,17 @@
 import { AdditionalMetadata } from '../../events/components/additional-metadata';
 import { SdkInfo } from './sdk-info';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
-import RelativeDate from '@/components/v1/molecules/relative-date';
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
-import { Worker } from '@/lib/api';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
+import type { Worker } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 
 export const WorkerColumn = {
   status: 'Status',
@@ -180,10 +184,11 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
-          <RelativeDate date={row.original.metadata.createdAt} />
+          <DataTableTimestamp date={row.original.metadata.createdAt} />
         </div>
       );
     },
@@ -235,11 +240,12 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
           {row.original.lastHeartbeatAt && (
-            <RelativeDate date={row.original.lastHeartbeatAt} />
+            <DataTableTimestamp date={row.original.lastHeartbeatAt} />
           )}
         </div>
       );

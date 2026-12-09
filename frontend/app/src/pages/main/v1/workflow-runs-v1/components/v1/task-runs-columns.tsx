@@ -1,12 +1,13 @@
-import {
-  AdditionalMetadata,
-  AdditionalMetadataClick,
-} from '../../../events/components/additional-metadata';
+import type { AdditionalMetadataClick } from '../../../events/components/additional-metadata';
+import { AdditionalMetadata } from '../../../events/components/additional-metadata';
 import { V1RunStatus } from '../../../workflow-runs/components/run-statuses';
 import { replayAsNewDisabledReason } from '../../hooks/use-replay-as-new';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
-import RelativeDate from '@/components/v1/molecules/relative-date';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import { Duration } from '@/components/v1/shared/duration';
 import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
@@ -16,13 +17,13 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import { V1TaskStatus, V1TaskSummary } from '@/lib/api';
+import type { V1TaskStatus, V1TaskSummary } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline';
 import { CopyIcon } from '@radix-ui/react-icons';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 import { useState } from 'react';
 
 export const TaskRunColumn = {
@@ -93,6 +94,7 @@ function IdempotencyKeyCell({
               {truncated}
             </span>
             <button
+              type="button"
               className="flex-shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
               onClick={handleCopy}
               aria-label="Copy idempotency key"
@@ -300,11 +302,12 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
           {row.original.metadata.createdAt ? (
-            <RelativeDate date={row.original.metadata.createdAt} />
+            <DataTableTimestamp date={row.original.metadata.createdAt} />
           ) : (
             'N/A'
           )}
@@ -323,11 +326,12 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
           {row.original.startedAt ? (
-            <RelativeDate date={row.original.startedAt} />
+            <DataTableTimestamp date={row.original.startedAt} />
           ) : (
             'N/A'
           )}
@@ -346,9 +350,10 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       const finishedAt = row.original.finishedAt ? (
-        <RelativeDate date={row.original.finishedAt} />
+        <DataTableTimestamp date={row.original.finishedAt} />
       ) : (
         'N/A'
       );
@@ -366,7 +371,7 @@ export const columns: (
     cell: ({ row }) => {
       const startedAt = row.original.startedAt;
       const finishedAt = row.original.finishedAt;
-      const status = row.getValue(statusKey) as V1TaskStatus;
+      const status = row.getValue<V1TaskStatus>(statusKey);
 
       return (
         <Duration

@@ -1,4 +1,4 @@
-import { CSSProperties } from 'react';
+import type { CSSProperties } from 'react';
 
 // ---- ANSI parser (adapted from react-logviewer/src/components/Utils/ansiparse.ts) ----
 
@@ -46,7 +46,7 @@ function ansiparse(str: string): AnsiPart[] {
 
   for (let i = 0; i < str.length; i++) {
     if (matchingControl !== null) {
-      if (matchingControl === '\x1b' && str[i] === '[') {
+      if (matchingControl === '\u001b' && str[i] === '[') {
         if (matchingText) {
           result.push({ text: matchingText, ...state });
           state = {};
@@ -100,17 +100,17 @@ function ansiparse(str: string): AnsiPart[] {
       continue;
     }
 
-    if (str[i] === '\x1b') {
+    if (str[i] === '\u001b') {
       matchingControl = str[i];
     } else if (str[i] === '\u0008') {
       // Backspace: erase previous character
       if (matchingText.length) {
         matchingText = matchingText.slice(0, -1);
-      } else if (result.length) {
-        const last = result[result.length - 1];
-        if (last.text.length === 1) {
+      } else {
+        const last = result.at(-1);
+        if (last?.text.length === 1) {
           result.pop();
-        } else {
+        } else if (last) {
           last.text = last.text.slice(0, -1);
         }
       }

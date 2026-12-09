@@ -1,4 +1,4 @@
-import { WebhookFormData } from '../hooks/use-webhooks';
+import type { WebhookFormData } from '../hooks/use-webhooks';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import {
@@ -8,13 +8,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import {
-  V1WebhookAuthType,
-  V1WebhookHMACAlgorithm,
-  V1WebhookHMACEncoding,
-  V1WebhookSourceName,
-} from '@/lib/api';
-import { useForm } from 'react-hook-form';
+import type { V1WebhookHMACAlgorithm, V1WebhookHMACEncoding } from '@/lib/api';
+import { V1WebhookAuthType, V1WebhookSourceName } from '@/lib/api';
+import type { useForm } from 'react-hook-form';
 
 type BaseAuthMethodProps = {
   register: ReturnType<typeof useForm<WebhookFormData>>['register'];
@@ -243,9 +239,10 @@ export const AuthSetup = ({
           return (
             <HMACAuth register={register} watch={watch} setValue={setValue} />
           );
-        default:
+        default: {
           const exhaustiveCheck: never = authMethod;
           throw new Error(`Unhandled auth method: ${exhaustiveCheck}`);
+        }
       }
     case V1WebhookSourceName.GITHUB:
       return <PreconfiguredHMACAuth register={register} />;
@@ -280,8 +277,9 @@ export const AuthSetup = ({
           helpText="You can find your signing secret in the Svix dashboard under the endpoint's settings."
         />
       );
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };

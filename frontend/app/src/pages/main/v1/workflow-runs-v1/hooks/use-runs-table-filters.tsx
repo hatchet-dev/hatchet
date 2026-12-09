@@ -28,9 +28,9 @@ import {
   largestAllowedTimeWindow,
   TIME_WINDOW_HOURS,
   TIME_WINDOW_PRESETS,
-  type TimeWindowPreset,
 } from '@/lib/utils/retention';
-import { ColumnFiltersState } from '@tanstack/react-table';
+import type { TimeWindowPreset } from '@/lib/utils/retention';
+import type { ColumnFiltersState } from '@tanstack/react-table';
 import { useCallback, useEffect, useMemo } from 'react';
 import { z } from 'zod';
 

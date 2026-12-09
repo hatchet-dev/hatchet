@@ -49,6 +49,9 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
   const [syncedTenantId, setSyncedTenantId] = useState<string>();
   const hadUserRef = useRef(false);
 
+  // before_send reads these on every event, so they're set during render: an
+  // effect would let events through until it runs.
+  /* oxlint-disable react/globals */
   tenantAnalyticsOptOut = !!tenant?.analyticsOptOut;
   const isCapturePaused =
     isUserLoading ||
@@ -57,6 +60,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
         (!!tenantId && tenant?.metadata.id !== tenantId) ||
         (!!tenant && tenant.metadata.id !== syncedTenantId)));
   capturePaused = isCapturePaused;
+  /* oxlint-enable react/globals */
 
   const config = useMemo(() => {
     if (import.meta.env.DEV) {
@@ -74,6 +78,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
     }
 
     if (tenant?.analyticsOptOut) {
+      // oxlint-disable-next-line no-console -- tells users their opt-out is honored
       console.info(
         'Skipping Analytics initialization due to opt-out, we respect user privacy.',
       );
@@ -84,6 +89,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
       return;
     }
 
+    // oxlint-disable-next-line no-console -- tells users how to opt out
     console.info('Initializing Analytics, opt out in settings.');
 
     // Consent travels with the visitor from hatchet.run / docs.hatchet.run via
@@ -123,6 +129,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
       posthog.register(utms);
     }
 
+    // oxlint-disable-next-line react/set-state-in-effect -- records that posthog.init() ran
     setInitialized(true);
   }, [config, tenant, initialized]);
 
@@ -136,6 +143,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
         posthog.opt_out_capturing();
       }
       posthog.stopSessionRecording?.();
+      // oxlint-disable-next-line react/set-state-in-effect -- records that PostHog has this tenant's opt-out
       setSyncedTenantId(tenant.metadata.id);
       return;
     }

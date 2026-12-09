@@ -132,7 +132,8 @@ INSERT INTO "WorkflowVersion" (
     "dagShape",
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
-    "idempotencyMethod"
+    "idempotencyMethod",
+    "requiresAuth"
 ) VALUES (
     @id::uuid,
     coalesce(sqlc.narg('createdAt')::timestamp, CURRENT_TIMESTAMP),
@@ -152,7 +153,8 @@ INSERT INTO "WorkflowVersion" (
     coalesce(sqlc.narg('dagShape')::jsonb, NULL),
     sqlc.narg('idempotencyKeyExpression')::text,
     sqlc.narg('idempotencyKeyTtlMs')::bigint,
-    sqlc.narg('idempotencyMethod')::idempotency_method
+    sqlc.narg('idempotencyMethod')::idempotency_method,
+    @requiresAuth::boolean
 ) RETURNING *;
 
 -- name: CreateJob :one

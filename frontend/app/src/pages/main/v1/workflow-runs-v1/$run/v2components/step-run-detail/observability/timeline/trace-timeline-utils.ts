@@ -75,9 +75,9 @@ export type FlatRow = FlatSpanRow | FlatGroupRow | FlatShowMoreRow;
 export function groupSiblings(
   children: OtelSpanTree[],
   parentSpanId?: string,
-): Array<
+): (
   { kind: 'span'; span: OtelSpanTree } | { kind: 'group'; group: SpanGroupInfo }
-> {
+)[] {
   if (children.length <= GROUP_THRESHOLD) {
     return children.map((span) => ({ kind: 'span' as const, span }));
   }
@@ -91,10 +91,10 @@ export function groupSiblings(
     byName.get(name)!.push(child);
   }
 
-  const result: Array<
+  const result: (
     | { kind: 'span'; span: OtelSpanTree }
     | { kind: 'group'; group: SpanGroupInfo }
-  > = [];
+  )[] = [];
   const emittedGroups = new Set<string>();
 
   for (const child of children) {
@@ -278,13 +278,13 @@ export function computeTimeTicks(totalDurationMs: number): {
   }
 
   const niceIntervals = [
-    1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000,
-    60000, 120000, 300000, 600000,
+    1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000,
+    30_000, 60_000, 120_000, 300_000, 600_000,
   ];
   const targetTicks = 5;
   const rawInterval = totalDurationMs / targetTicks;
 
-  let interval = niceIntervals[niceIntervals.length - 1];
+  let interval = niceIntervals.at(-1) ?? rawInterval;
   for (const c of niceIntervals) {
     if (c >= rawInterval) {
       interval = c;
@@ -300,10 +300,10 @@ export function computeTimeTicks(totalDurationMs: number): {
     }
   }
 
-  const lastTick = ticks[ticks.length - 1] || 0;
+  const lastTick = ticks.at(-1) || 0;
   if (totalDurationMs - lastTick > interval * 0.3) {
     ticks.push(totalDurationMs);
   }
 
-  return { ticks, maxTick: ticks[ticks.length - 1] || totalDurationMs };
+  return { ticks, maxTick: ticks.at(-1) || totalDurationMs };
 }

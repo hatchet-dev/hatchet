@@ -1,15 +1,15 @@
-import { LabelRow, labelsToRows } from '../../endpoints/lib/labels';
+import type { LabelRow } from '../../endpoints/lib/labels';
+import { labelsToRows } from '../../endpoints/lib/labels';
 import { KINDS } from '../lib/kinds';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { queries } from '@/lib/api';
-import { cloudApi } from '@/lib/api/api';
-import {
-  CreateSandboxProviderRequest,
-  SandboxProvider,
-  SandboxProviderKind,
-  UpdateSandboxProviderRequest,
-} from '@/lib/api/generated/cloud/data-contracts';
+import api, { queries } from '@/lib/api';
+import type {
+  V1CreateSandboxProviderRequest,
+  V1SandboxProvider,
+  V1UpdateSandboxProviderRequest,
+} from '@/lib/api/generated/data-contracts';
+import { V1SandboxProviderKind } from '@/lib/api/generated/data-contracts';
 import {
   keepPreviousData,
   useMutation,
@@ -26,7 +26,7 @@ export const useSandboxProviders = () => {
     usePagination({ key: 'sandbox-providers' });
 
   const { data, isLoading, isPlaceholderData, error } = useQuery({
-    ...queries.cloud.listSandboxProviders(tenantId, { offset, limit }),
+    ...queries.v1SandboxProviders.list(tenantId, { offset, limit }),
     refetchInterval: SANDBOX_PROVIDERS_REFETCH_INTERVAL_MS,
     placeholderData: keepPreviousData,
   });
@@ -49,22 +49,22 @@ export const useSandboxProviderMutations = () => {
 
   const invalidate = async (providerId?: string) => {
     await queryClient.invalidateQueries({
-      queryKey: queries.cloud.listSandboxProviders._def,
+      queryKey: queries.v1SandboxProviders.list._def,
     });
 
     if (providerId) {
       await queryClient.invalidateQueries({
-        queryKey: queries.cloud.getSandboxProvider(providerId).queryKey,
+        queryKey: queries.v1SandboxProviders.get(providerId).queryKey,
       });
       await queryClient.invalidateQueries({
-        queryKey: queries.cloud.listSandboxProviderEvents(providerId).queryKey,
+        queryKey: queries.v1SandboxProviders.events(providerId).queryKey,
       });
     }
   };
 
   const create = useMutation({
-    mutationFn: async (data: CreateSandboxProviderRequest) =>
-      (await cloudApi.sandboxProviderCreate(tenantId, data)).data,
+    mutationFn: async (data: V1CreateSandboxProviderRequest) =>
+      (await api.v1SandboxProviderCreate(tenantId, data)).data,
     onSuccess: async (provider) => invalidate(provider.metadata.id),
   });
 
@@ -74,18 +74,17 @@ export const useSandboxProviderMutations = () => {
       data,
     }: {
       providerId: string;
-      data: UpdateSandboxProviderRequest;
-    }) => (await cloudApi.sandboxProviderUpdate(providerId, data)).data,
+      data: V1UpdateSandboxProviderRequest;
+    }) => (await api.v1SandboxProviderUpdate(providerId, data)).data,
     onSuccess: async (provider) => invalidate(provider.metadata.id),
   });
 
   const remove = useMutation({
     mutationFn: async (providerId: string) =>
-      (await cloudApi.sandboxProviderDelete(providerId)).data,
+      (await api.v1SandboxProviderDelete(providerId)).data,
     onSuccess: async (provider) => {
       queryClient.removeQueries({
-        queryKey: queries.cloud.getSandboxProvider(provider.metadata.id)
-          .queryKey,
+        queryKey: queries.v1SandboxProviders.get(provider.metadata.id).queryKey,
       });
       await invalidate();
     },
@@ -142,7 +141,7 @@ const config = z
   });
 
 export const configValues = (
-  kind: SandboxProviderKind,
+  kind: V1SandboxProviderKind,
   current: Record<string, unknown> = {},
 ): ConfigValues =>
   Object.fromEntries(
@@ -163,7 +162,7 @@ const rowsToMetadata = (rows: LabelRow[]): Record<string, string> =>
   );
 
 const buildConfig = (
-  kind: SandboxProviderKind,
+  kind: V1SandboxProviderKind,
   values: ConfigValues,
   current: Record<string, unknown> = {},
 ): Record<string, unknown> => {
@@ -199,14 +198,14 @@ const sharedFields = {
     .number({ invalid_type_error: 'Enter a number' })
     .int()
     .min(60, 'At least 60 seconds')
-    .max(604800, 'At most 7 days'),
+    .max(604_800, 'At most 7 days'),
   config,
   labels: labelRows,
   enabled: z.boolean(),
 };
 
 const requireConfig = (
-  kind: SandboxProviderKind,
+  kind: V1SandboxProviderKind,
   values: ConfigValues,
   ctx: z.RefinementCtx,
 ) => {
@@ -224,7 +223,7 @@ const requireConfig = (
 
 export const providerCreateFormSchema = z
   .object({
-    kind: z.nativeEnum(SandboxProviderKind),
+    kind: z.nativeEnum(V1SandboxProviderKind),
     apiKey: z.string().min(1, 'Required'),
     ...sharedFields,
   })
@@ -233,7 +232,7 @@ export const providerCreateFormSchema = z
 export type ProviderCreateFormData = z.infer<typeof providerCreateFormSchema>;
 
 export const defaultCreateValues = (
-  kind: SandboxProviderKind,
+  kind: V1SandboxProviderKind,
 ): ProviderCreateFormData => ({
   kind,
   name: '',
@@ -247,7 +246,7 @@ export const defaultCreateValues = (
 
 export const buildCreateRequest = (
   data: ProviderCreateFormData,
-): CreateSandboxProviderRequest => ({
+): V1CreateSandboxProviderRequest => ({
   name: data.name.trim(),
   kind: data.kind,
   apiKey: data.apiKey,
@@ -258,7 +257,7 @@ export const buildCreateRequest = (
   enabled: data.enabled,
 });
 
-export const providerUpdateFormSchema = (kind: SandboxProviderKind) =>
+export const providerUpdateFormSchema = (kind: V1SandboxProviderKind) =>
   z
     .object({
       apiKey: z.string(),
@@ -271,7 +270,7 @@ export type ProviderUpdateFormData = z.infer<
 >;
 
 export const updateFormValues = (
-  provider: SandboxProvider,
+  provider: V1SandboxProvider,
 ): ProviderUpdateFormData => ({
   name: provider.name,
   apiKey: '',
@@ -284,8 +283,8 @@ export const updateFormValues = (
 
 export const buildUpdateRequest = (
   data: ProviderUpdateFormData,
-  provider: SandboxProvider,
-): UpdateSandboxProviderRequest => ({
+  provider: V1SandboxProvider,
+): V1UpdateSandboxProviderRequest => ({
   name: data.name.trim(),
   apiKey: data.apiKey === '' ? undefined : data.apiKey,
   defaultTemplate: data.defaultTemplate.trim(),

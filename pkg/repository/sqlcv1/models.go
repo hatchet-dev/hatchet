@@ -2502,16 +2502,20 @@ func AllWorkflowRunStatusValues() []WorkflowRunStatus {
 }
 
 type APIToken struct {
-	ID          uuid.UUID        `json:"id"`
-	CreatedAt   pgtype.Timestamp `json:"createdAt"`
-	UpdatedAt   pgtype.Timestamp `json:"updatedAt"`
-	ExpiresAt   pgtype.Timestamp `json:"expiresAt"`
-	Revoked     bool             `json:"revoked"`
-	Name        pgtype.Text      `json:"name"`
-	TenantId    *uuid.UUID       `json:"tenantId"`
-	NextAlertAt pgtype.Timestamp `json:"nextAlertAt"`
-	Internal    bool             `json:"internal"`
-	ReadOnly    bool             `json:"readOnly"`
+	ID           uuid.UUID          `json:"id"`
+	CreatedAt    pgtype.Timestamp   `json:"createdAt"`
+	UpdatedAt    pgtype.Timestamp   `json:"updatedAt"`
+	ExpiresAt    pgtype.Timestamp   `json:"expiresAt"`
+	Revoked      bool               `json:"revoked"`
+	Name         pgtype.Text        `json:"name"`
+	TenantId     *uuid.UUID         `json:"tenantId"`
+	NextAlertAt  pgtype.Timestamp   `json:"nextAlertAt"`
+	Internal     bool               `json:"internal"`
+	ReadOnly     bool               `json:"readOnly"`
+	Capabilities []string           `json:"capabilities"`
+	RevokedAt    pgtype.Timestamptz `json:"revokedAt"`
+	RunContext   []byte             `json:"runContext"`
+	SpawnCount   int32              `json:"spawnCount"`
 }
 
 type Action struct {
@@ -2589,7 +2593,7 @@ type GetGroupKeyRun struct {
 type GooseDbVersion struct {
 	ID        pgtype.Int4      `json:"id"`
 	VersionID pgtype.Int8      `json:"version_id"`
-	IsApplied pgtype.Bool      `json:"is_applied"`
+	IsApplied *bool            `json:"is_applied"`
 	Tstamp    pgtype.Timestamp `json:"tstamp"`
 }
 
@@ -3440,26 +3444,27 @@ type V1DurableEventLogBranchPoint struct {
 }
 
 type V1DurableEventLogEntry struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
 }
 
 type V1DurableEventLogFile struct {
@@ -3852,6 +3857,8 @@ type V1Sandbox struct {
 	CreatedAt        pgtype.Timestamptz    `json:"created_at"`
 	LastUsedAt       pgtype.Timestamptz    `json:"last_used_at"`
 	DeletedAt        pgtype.Timestamptz    `json:"deleted_at"`
+	Egress           []byte                `json:"egress"`
+	RunTokenID       *uuid.UUID            `json:"run_token_id"`
 }
 
 type V1SandboxEvent struct {
@@ -3895,7 +3902,7 @@ type V1SandboxProvider struct {
 	Labels            []byte                      `json:"labels"`
 	Enabled           bool                        `json:"enabled"`
 	ProviderPartition int32                       `json:"provider_partition"`
-	Healthy           pgtype.Bool                 `json:"healthy"`
+	Healthy           *bool                       `json:"healthy"`
 	StatusError       pgtype.Text                 `json:"status_error"`
 	StatusChangedAt   pgtype.Timestamptz          `json:"status_changed_at"`
 	CreatedAt         pgtype.Timestamptz          `json:"created_at"`
@@ -3940,7 +3947,7 @@ type V1ServerlessEndpoint struct {
 	Labels                []byte                         `json:"labels"`
 	Enabled               bool                           `json:"enabled"`
 	EndpointPartition     int32                          `json:"endpoint_partition"`
-	Healthy               pgtype.Bool                    `json:"healthy"`
+	Healthy               *bool                          `json:"healthy"`
 	StatusError           pgtype.Text                    `json:"status_error"`
 	StatusChangedAt       pgtype.Timestamptz             `json:"status_changed_at"`
 	RegisteredActions     []string                       `json:"registered_actions"`
@@ -4119,7 +4126,7 @@ type V1Task struct {
 	BatchKey                     pgtype.Text        `json:"batch_key"`
 	RetryBackoffFactor           pgtype.Float8      `json:"retry_backoff_factor"`
 	RetryMaxBackoff              pgtype.Int4        `json:"retry_max_backoff"`
-	IsDurable                    pgtype.Bool        `json:"is_durable"`
+	IsDurable                    bool               `json:"is_durable"`
 	DesiredWorkerLabel           []byte             `json:"desired_worker_label"`
 	TriggeringEventExternalID    *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey           pgtype.Text        `json:"triggering_event_key"`
@@ -4132,6 +4139,7 @@ type V1Task struct {
 	ChildTaskDesiredWorkerLabels []byte             `json:"child_task_desired_worker_labels"`
 	TaskInputPayloadVersion      int16              `json:"task_input_payload_version"`
 	MaxReassignmentsAllowed      pgtype.Int4        `json:"max_reassignments_allowed"`
+	AuthContext                  []byte             `json:"auth_context"`
 }
 
 type V1TaskEvent struct {
@@ -4387,7 +4395,7 @@ type Workflow struct {
 	TenantId                                uuid.UUID                         `json:"tenantId"`
 	Name                                    string                            `json:"name"`
 	Description                             pgtype.Text                       `json:"description"`
-	IsPaused                                pgtype.Bool                       `json:"isPaused"`
+	IsPaused                                bool                              `json:"isPaused"`
 	PausedWorkflowCronRunQueueBehavior      *enums.WorkflowPauseQueueBehavior `json:"pausedWorkflowCronRunQueueBehavior"`
 	PausedWorkflowScheduledRunQueueBehavior *enums.WorkflowPauseQueueBehavior `json:"pausedWorkflowScheduledRunQueueBehavior"`
 	PausedWorkflowQueueTTL                  pgtype.Interval                   `json:"pausedWorkflowQueueTTL"`
@@ -4545,4 +4553,5 @@ type WorkflowVersion struct {
 	IdempotencyMethod         NullIdempotencyMethod `json:"idempotencyMethod"`
 	IsUsingDagOperator        bool                  `json:"isUsingDagOperator"`
 	DagShape                  []byte                `json:"dagShape"`
+	RequiresAuth              bool                  `json:"requiresAuth"`
 }

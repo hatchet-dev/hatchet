@@ -1,7 +1,7 @@
 import { generateTenantSlug } from './generate-tenant-slug';
 import { NewOrganizationInputForm } from './new-organization-input-form';
+import type { OrganizationOnboardingAnswers } from './organization-onboarding-questions-form';
 import {
-  OrganizationOnboardingAnswers,
   OrganizationOnboardingQuestionsForm,
   shuffledAttributionOptions,
 } from './organization-onboarding-questions-form';
@@ -11,15 +11,15 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { getApiErrorStatus } from '@/lib/api/api';
-import {
+import type {
   Organization,
   OrganizationTenant,
-} from '@/lib/api/generated/cloud/data-contracts';
+} from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useMemo, useState } from 'react';
 import invariant from 'tiny-invariant';
 
@@ -87,7 +87,9 @@ const useSaveOrganization = ({
       await invalidateUserUniverse();
       // Yield a tick so React can flush the universe context update
       // before afterSave navigates away.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       capture('onboarding_tenant_created', {
         tenant_type: 'cloud',
         is_cloud: true,

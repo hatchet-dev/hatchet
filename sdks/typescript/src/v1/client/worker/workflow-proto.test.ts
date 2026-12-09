@@ -118,6 +118,10 @@ describe('workflowToProto', () => {
     expect(request.cronTriggers).toEqual(['0 0 * * *', '*/5 * * * *']);
     expect(request.sticky).toBe(PbStickyStrategy.HARD);
     expect(request.defaultPriority).toBe(2);
+    expect(request.requiresAuth).toBe(false);
+    expect(
+      workflowToProto(fixtureWorkflow(), { namespace: NAMESPACE, requiresAuth: true }).requiresAuth
+    ).toBe(true);
     expect(request.concurrency).toBeUndefined();
     expect(request.concurrencyArr).toEqual([
       {

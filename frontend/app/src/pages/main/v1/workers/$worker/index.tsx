@@ -3,7 +3,8 @@ import { flattenDAGsKey } from '../../workflow-runs-v1/components/v1/task-runs-c
 import { RunsProvider } from '../../workflow-runs-v1/hooks/runs-provider';
 import { DocsButton } from '@/components/v1/docs/docs-button';
 import RelativeDate from '@/components/v1/molecules/relative-date';
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
 import {
   Card,
@@ -28,7 +29,8 @@ import {
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, { queries, UpdateWorkerRequest, Worker } from '@/lib/api';
+import type { UpdateWorkerRequest, Worker } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { shouldRetryQueryError } from '@/lib/error-utils';
 import { docsPages } from '@/lib/generated/docs';
 import { useApiError } from '@/lib/hooks';

@@ -1,5 +1,6 @@
 import { config } from '@/config';
-import { NavigateOptions, useNavigate } from '@tanstack/react-router';
+import type { NavigateOptions } from '@tanstack/react-router';
+import { useNavigate } from '@tanstack/react-router';
 import { useCallback } from 'react';
 
 export const REDIRECT_TARGET_KEY = 'hatchet:redirect_target';

@@ -5,6 +5,32 @@ All notable changes to Hatchet's TypeScript SDK will be documented in this chang
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.50.0] - 2026-12-08
+
+### Added
+
+- `HatchetClient.withAuth(handler)` marks every workflow declared on the returned client as requiring auth and runs `handler` on the worker before each task, ahead of any middleware. The handler receives the `AuthContext` the engine attached to a run triggered from a sandbox, or `undefined` when the run was triggered any other way, and the fields it returns overwrite same-named task input keys. A sandbox can only trigger workflows that were registered this way.
+- A client created with `withAuth` refuses to register a batch task, since the auth handler runs once per task run and a batch execution has no single run to check.
+
+## [1.49.3] - 2026-12-02
+
+### Changed
+
+- Internal names in the durable event listener now say "satisfied entry" instead of "completion", matching the engine. No behavior change.
+
+## [1.49.2] - 2026-11-30
+
+### Added
+
+- Optional field `capabilities` on the `APIToken` and `CreateAPITokenRequest` REST types, the capabilities that limit which REST operations and gRPC procedures an API token can call. Tokens created without it hold `all`.
+- `apiTokenCapabilityList` and `tenantRoleList` REST methods, which list the capabilities an API token can hold and the roles a tenant member can hold.
+
+## [1.49.1] - 2026-11-27
+
+### Fixed
+
+- `runManyNoWait` and `runMany` called from inside a task now give every child a unique `childIndex`. Before, each call started its indices after its own increment, so a later call could reuse indices from an earlier one and receive the existing children instead of creating new ones.
+
 ## [1.49.0] - 2026-11-23
 
 ### Added

@@ -1,8 +1,8 @@
-import {
+import type {
   OrganizationBillingStateSubscription,
   SubscriptionPlan,
-  SubscriptionPlanCode,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
 
 export function resolveSubscriptionPlanCode(
   subscription: OrganizationBillingStateSubscription | undefined,

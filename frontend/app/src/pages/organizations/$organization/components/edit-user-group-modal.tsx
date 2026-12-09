@@ -17,17 +17,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import {
+import type {
   OrganizationMember,
-  TenantMemberRoleType,
   UserGroup,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { TenantMemberRoleType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { payloadsLockedForRole } from '@/pages/main/v1/tenant-settings/components/member-primitives';
 import { TrashIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 
 interface EditUserGroupModalProps {
   open: boolean;
@@ -60,14 +60,18 @@ export function EditUserGroupModal({
   );
   const [tags, setTags] = useState<string[]>(group.tags);
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [prevGroup, setPrevGroup] = useState(group);
+  if (open !== prevOpen || group !== prevGroup) {
+    setPrevOpen(open);
+    setPrevGroup(group);
     if (open) {
       setName(group.name);
       setRole(group.role);
       setCanViewPayloads(group.canViewPayloads ?? true);
       setTags(group.tags);
     }
-  }, [open, group]);
+  }
 
   const membersQuery = useQuery({
     ...orgApi.userGroupMembersListQuery(organizationId, groupId),

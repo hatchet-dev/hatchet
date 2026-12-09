@@ -6,22 +6,23 @@ import { Button } from '@/components/v1/ui/button';
 import { Spinner } from '@/components/v1/ui/loading';
 import { Separator } from '@/components/v1/ui/separator';
 import { Switch } from '@/components/v1/ui/switch';
-import useCanWrite from '@/hooks/use-can-write';
+import { useIsTenantAdmin } from '@/hooks/use-can-write';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
-import api, { UpdateTenantRequest } from '@/lib/api';
-import { TenantStatusType } from '@/lib/api/generated/cloud/data-contracts';
+import type { UpdateTenantRequest } from '@/lib/api';
+import api from '@/lib/api';
+import { TenantStatusType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
+import { useTenantApi } from '@/lib/api/tenant-wrapper';
 import { useApiError } from '@/lib/hooks';
-import { MembershipsContextType } from '@/lib/outlet';
+import type { MembershipsContextType } from '@/lib/outlet';
 import { useOutletContext } from '@/lib/router-helpers';
 import {
   defaultOnboardingState,
   onboardingStorageKey,
 } from '@/pages/main/v1/overview/components/onboarding-state';
-import { type OrganizationTenantWithRegion } from '@/pages/main/v1/tenant-settings/organization';
 import { TagBadge } from '@/pages/main/v1/tenant-settings/organization/components/tag-badge';
 import { DeleteTenantModal } from '@/pages/organizations/$organization/components/delete-tenant-modal';
 import { EditTenantTagsModal } from '@/pages/organizations/$organization/components/edit-tenant-tags-modal';
@@ -153,13 +154,13 @@ const TenantTags: React.FC = () => {
     isControlPlaneEnabled && isOrganizationOwner && !!organizationId;
 
   const organizationQuery = useQuery({
-    ...orgApi.organizationGetQuery(organizationId!),
+    ...orgApi.organizationGetQuery(organizationId ?? ''),
     enabled: canEditTags,
   });
   // Widen the tag picker with tags defined on user groups but not yet applied
   // to any tenant — matches the org-side editor's suggestions.
   const userGroupsQuery = useQuery({
-    ...orgApi.userGroupsListQuery(organizationId!),
+    ...orgApi.userGroupsListQuery(organizationId ?? ''),
     enabled: canEditTags,
   });
 
@@ -167,10 +168,7 @@ const TenantTags: React.FC = () => {
     return null;
   }
 
-  // Cloud's OrganizationTenant type omits `tags`; the control-plane data has
-  // it. Same graft the org-wide Tenants list uses.
-  const tenants: OrganizationTenantWithRegion[] =
-    organizationQuery.data?.tenants ?? [];
+  const tenants = organizationQuery.data?.tenants ?? [];
   const tags = tenants.find((t) => t.id === tenantId)?.tags ?? [];
 
   const tagSet = new Set<string>();
@@ -209,7 +207,7 @@ const TenantTags: React.FC = () => {
         <EditTenantTagsModal
           open={isEditing}
           onOpenChange={(open) => !open && setIsEditing(false)}
-          organizationId={organizationId!}
+          organizationId={organizationId}
           tenantId={tenantId}
           tenantName={tenant?.name || tenantId}
           initialTags={tags}
@@ -325,12 +323,11 @@ const UpdateTenant: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const { tenantId } = useCurrentTenantId();
   const { handleApiError } = useApiError({});
+  const { tenantUpdateMutation } = useTenantApi();
+  const tenantUpdate = tenantUpdateMutation(tenantId);
 
   const updateMutation = useMutation({
-    mutationKey: ['tenant:update'],
-    mutationFn: async (data: UpdateTenantRequest) => {
-      await api.tenantUpdate(tenantId, data);
-    },
+    ...tenantUpdate,
     onMutate: () => setIsLoading(true),
     onSuccess: () => window.location.reload(),
     onError: handleApiError,
@@ -345,7 +342,7 @@ const UpdateTenant: React.FC = () => {
 };
 
 const AnalyticsOptOut: React.FC = () => {
-  const canWrite = useCanWrite();
+  const isTenantAdmin = useIsTenantAdmin();
   const { tenant } = useTenantDetails();
   const { tenantId } = useCurrentTenantId();
   const [changed, setChanged] = useState(false);
@@ -373,9 +370,9 @@ const AnalyticsOptOut: React.FC = () => {
           setChecked((s) => !s);
           setChanged(true);
         }}
-        disabled={!canWrite}
+        disabled={!isTenantAdmin}
       />
-      {canWrite &&
+      {isTenantAdmin &&
         changed &&
         (isLoading ? (
           <Spinner />

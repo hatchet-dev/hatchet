@@ -6,8 +6,8 @@ import {
   SPAN,
   convertOtelSpansToOtelSpanTree,
   findSubtreeByTaskRunId,
-  type TaskSummaryForSynthesis,
 } from '@/components/v1/agent-prism/convert-otel-spans-to-agent-prism-span-tree';
+import type { TaskSummaryForSynthesis } from '@/components/v1/agent-prism/convert-otel-spans-to-agent-prism-span-tree';
 import type {
   OtelSpanTree,
   RelevantOpenTelemetrySpanProperties,
@@ -16,8 +16,8 @@ import {
   filterSpanTrees,
   parseTraceQuery,
   TraceSearchInput,
-  type TraceAutocompleteContext,
 } from '@/components/v1/cloud/observability/trace-search';
+import type { TraceAutocompleteContext } from '@/components/v1/cloud/observability/trace-search';
 import { Loading } from '@/components/v1/ui/loading';
 import { OnboardingCard } from '@/components/v1/ui/onboarding-card';
 import useControlPlane from '@/hooks/use-control-plane';
@@ -163,23 +163,27 @@ export const Observability = (props: ObservabilityProps) => {
   const { queryString, setQueryString } = useRunDetailSearch();
 
   const GRACE_PERIOD_MS = 15_000;
-  const [inGracePeriod, setInGracePeriod] = useState(false);
+  const [graceExpired, setGraceExpired] = useState(false);
+  const [prevIsRunning, setPrevIsRunning] = useState(isRunning);
+  if (isRunning !== prevIsRunning) {
+    setPrevIsRunning(isRunning);
+    setGraceExpired(false);
+  }
   useEffect(() => {
     if (isRunning) {
-      setInGracePeriod(false);
       return;
     }
-    setInGracePeriod(true);
-    const timer = setTimeout(() => setInGracePeriod(false), GRACE_PERIOD_MS);
+    const timer = setTimeout(() => setGraceExpired(true), GRACE_PERIOD_MS);
     return () => clearTimeout(timer);
   }, [isRunning]);
+  const inGracePeriod = !isRunning && !graceExpired;
 
   const tracesQuery = useQuery({
     queryKey: [tenant, runExternalId],
     queryFn: async () => {
       const res = await api.v1ObservabilityGetTrace(tenant, {
         run_external_id: runExternalId,
-        limit: 1_000,
+        limit: 1000,
       });
 
       return res.data?.rows?.map(pickSpan);

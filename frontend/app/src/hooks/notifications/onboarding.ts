@@ -1,4 +1,4 @@
-import { Notification } from './types';
+import type { Notification } from './types';
 import useAuthDisabled from '@/hooks/use-auth-disabled';
 import { queries } from '@/lib/api';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -61,6 +61,7 @@ export const useOnboardingNotifications = () => {
         shortTitle: 'Get started',
         title: 'Get started with Hatchet',
         message: 'Create an API token and run your first workflow',
+        // oxlint-disable-next-line react/purity -- stamped when the notification list is computed
         timestamp: new Date().toISOString(),
         url: appRoutes.tenantOverviewRoute.to.replace('$tenant', tenantId),
       },

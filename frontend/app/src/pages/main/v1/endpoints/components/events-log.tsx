@@ -1,13 +1,10 @@
 import { escapeControls } from '../lib/escape';
 import { t } from './copy';
-import { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
+import type { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
 import { LogViewer } from '@/components/v1/cloud/logging/log-viewer';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import {
-  V1LogLineLevel,
-  V1ServerlessEndpointEvent,
-  V1ServerlessEndpointEventKind,
-} from '@/lib/api';
+import type { V1ServerlessEndpointEvent } from '@/lib/api';
+import { V1LogLineLevel, V1ServerlessEndpointEventKind } from '@/lib/api';
 import { appRoutes } from '@/router';
 import { useMemo } from 'react';
 

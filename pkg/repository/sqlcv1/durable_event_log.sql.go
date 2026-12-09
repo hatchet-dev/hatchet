@@ -25,15 +25,16 @@ WITH inputs AS (
         UNNEST($9::BIGINT[]) AS node_id,
         UNNEST($10::BIGINT[]) AS branch_id,
         UNNEST($11::BYTEA[]) AS idempotency_key,
-        UNNEST($12::BOOLEAN[]) AS is_satisfied,
-        UNNEST($13::BOOLEAN[]) AS is_triggered,
-        UNNEST($14::TEXT[]) AS user_message,
-        UNNEST($15::TEXT[]) AS wait_data
+        UNNEST($12::BYTEA[]) AS idempotency_key_ignoring_input_key_order,
+        UNNEST($13::BOOLEAN[]) AS is_satisfied,
+        UNNEST($14::BOOLEAN[]) AS is_triggered,
+        UNNEST($15::TEXT[]) AS user_message,
+        UNNEST($16::TEXT[]) AS wait_data
 ), ordered_inputs AS (
     -- a RUN entry created already satisfied (a skipped or cancelled DAG step) takes its place in
     -- the satisfaction order here, since nothing will satisfy it later
     SELECT
-        i.tenant_id, i.external_id, i.child_task_external_id, i.durable_task_id, i.durable_task_inserted_at, i.kind, i.node_id, i.branch_id, i.idempotency_key, i.is_satisfied, i.is_triggered, i.user_message, i.wait_data,
+        i.tenant_id, i.external_id, i.child_task_external_id, i.durable_task_id, i.durable_task_inserted_at, i.kind, i.node_id, i.branch_id, i.idempotency_key, i.idempotency_key_ignoring_input_key_order, i.is_satisfied, i.is_triggered, i.user_message, i.wait_data,
         CASE WHEN i.is_satisfied AND i.kind = 'RUN' THEN
             lf.latest_satisfied_order + ROW_NUMBER() OVER (
                 PARTITION BY i.durable_task_id, i.durable_task_inserted_at, (i.is_satisfied AND i.kind = 'RUN')
@@ -56,6 +57,7 @@ WITH inputs AS (
         node_id,
         branch_id,
         idempotency_key,
+        idempotency_key_ignoring_input_key_order,
         is_satisfied,
         satisfied_at,
         satisfied_order,
@@ -77,6 +79,7 @@ WITH inputs AS (
         i.node_id,
         i.branch_id,
         i.idempotency_key,
+        i.idempotency_key_ignoring_input_key_order,
         i.is_satisfied,
         CASE WHEN i.satisfied_order IS NOT NULL THEN NOW() END,
         i.satisfied_order,
@@ -85,7 +88,7 @@ WITH inputs AS (
         CASE WHEN i.is_triggered THEN NOW() END
     FROM ordered_inputs i
     ON CONFLICT (durable_task_id, durable_task_inserted_at, branch_id, node_id) DO NOTHING
-    RETURNING tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at
+    RETURNING tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at, idempotency_key_ignoring_input_key_order
 ), log_file_updates AS (
     UPDATE v1_durable_event_log_file lf
     SET latest_satisfied_order = GREATEST(lf.latest_satisfied_order, so.satisfied_order)
@@ -100,7 +103,7 @@ WITH inputs AS (
       AND lf.durable_task_inserted_at <= $2::TIMESTAMPTZ
 )
 
-SELECT i.tenant_id, i.external_id, i.result_payload_external_id, i.child_task_external_id, i.child_task_is_failure, i.child_task_error_message, i.inserted_at, i.id, i.durable_task_id, i.durable_task_inserted_at, i.kind, i.node_id, i.branch_id, i.idempotency_key, i.is_satisfied, i.satisfied_at, i.satisfied_order, i.user_message, i.wait_data, i.triggered_at, lf.latest_invocation_count AS invocation_count
+SELECT i.tenant_id, i.external_id, i.result_payload_external_id, i.child_task_external_id, i.child_task_is_failure, i.child_task_error_message, i.inserted_at, i.id, i.durable_task_id, i.durable_task_inserted_at, i.kind, i.node_id, i.branch_id, i.idempotency_key, i.is_satisfied, i.satisfied_at, i.satisfied_order, i.user_message, i.wait_data, i.triggered_at, i.idempotency_key_ignoring_input_key_order, lf.latest_invocation_count AS invocation_count
 FROM inserts i
 JOIN v1_durable_event_log_file lf ON (lf.durable_task_id, lf.durable_task_inserted_at) = (i.durable_task_id, i.durable_task_inserted_at)
 WHERE lf.durable_task_inserted_at >= $1::TIMESTAMPTZ
@@ -108,45 +111,47 @@ WHERE lf.durable_task_inserted_at >= $1::TIMESTAMPTZ
 `
 
 type BulkCreateDurableEventLogEntriesParams struct {
-	Mindurabletaskinsertedat pgtype.Timestamptz   `json:"mindurabletaskinsertedat"`
-	Maxdurabletaskinsertedat pgtype.Timestamptz   `json:"maxdurabletaskinsertedat"`
-	Tenantids                []uuid.UUID          `json:"tenantids"`
-	Externalids              []uuid.UUID          `json:"externalids"`
-	Childtaskexternalids     []uuid.UUID          `json:"childtaskexternalids"`
-	Durabletaskids           []int64              `json:"durabletaskids"`
-	Durabletaskinsertedats   []pgtype.Timestamptz `json:"durabletaskinsertedats"`
-	Kinds                    []string             `json:"kinds"`
-	Nodeids                  []int64              `json:"nodeids"`
-	Branchids                []int64              `json:"branchids"`
-	Idempotencykeys          [][]byte             `json:"idempotencykeys"`
-	Issatisfieds             []bool               `json:"issatisfieds"`
-	Istriggereds             []bool               `json:"istriggereds"`
-	Usermessages             []string             `json:"usermessages"`
-	Waitdatas                []string             `json:"waitdatas"`
+	Mindurabletaskinsertedat             pgtype.Timestamptz   `json:"mindurabletaskinsertedat"`
+	Maxdurabletaskinsertedat             pgtype.Timestamptz   `json:"maxdurabletaskinsertedat"`
+	Tenantids                            []uuid.UUID          `json:"tenantids"`
+	Externalids                          []uuid.UUID          `json:"externalids"`
+	Childtaskexternalids                 []uuid.UUID          `json:"childtaskexternalids"`
+	Durabletaskids                       []int64              `json:"durabletaskids"`
+	Durabletaskinsertedats               []pgtype.Timestamptz `json:"durabletaskinsertedats"`
+	Kinds                                []string             `json:"kinds"`
+	Nodeids                              []int64              `json:"nodeids"`
+	Branchids                            []int64              `json:"branchids"`
+	Idempotencykeys                      [][]byte             `json:"idempotencykeys"`
+	Idempotencykeysignoringinputkeyorder [][]byte             `json:"idempotencykeysignoringinputkeyorder"`
+	Issatisfieds                         []bool               `json:"issatisfieds"`
+	Istriggereds                         []bool               `json:"istriggereds"`
+	Usermessages                         []string             `json:"usermessages"`
+	Waitdatas                            []string             `json:"waitdatas"`
 }
 
 type BulkCreateDurableEventLogEntriesRow struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
-	InvocationCount         int32                       `json:"invocation_count"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
+	InvocationCount                     int32                       `json:"invocation_count"`
 }
 
 func (q *Queries) BulkCreateDurableEventLogEntries(ctx context.Context, db DBTX, arg BulkCreateDurableEventLogEntriesParams) ([]*BulkCreateDurableEventLogEntriesRow, error) {
@@ -162,6 +167,7 @@ func (q *Queries) BulkCreateDurableEventLogEntries(ctx context.Context, db DBTX,
 		arg.Nodeids,
 		arg.Branchids,
 		arg.Idempotencykeys,
+		arg.Idempotencykeysignoringinputkeyorder,
 		arg.Issatisfieds,
 		arg.Istriggereds,
 		arg.Usermessages,
@@ -195,6 +201,7 @@ func (q *Queries) BulkCreateDurableEventLogEntries(ctx context.Context, db DBTX,
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.InvocationCount,
 		); err != nil {
 			return nil, err
@@ -215,7 +222,7 @@ WITH inputs AS (
         UNNEST($5::BIGINT[]) AS branch_id,
         UNNEST($6::BIGINT[]) AS node_id
 )
-SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, lf.latest_invocation_count AS invocation_count
+SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order, lf.latest_invocation_count AS invocation_count
 FROM v1_durable_event_log_entry e
 JOIN inputs i
     ON (e.durable_task_id, e.durable_task_inserted_at, e.branch_id, e.node_id) = (i.durable_task_id, i.durable_task_inserted_at, i.branch_id, i.node_id)
@@ -236,27 +243,28 @@ type BulkGetDurableEventLogEntriesParams struct {
 }
 
 type BulkGetDurableEventLogEntriesRow struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
-	InvocationCount         int32                       `json:"invocation_count"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
+	InvocationCount                     int32                       `json:"invocation_count"`
 }
 
 func (q *Queries) BulkGetDurableEventLogEntries(ctx context.Context, db DBTX, arg BulkGetDurableEventLogEntriesParams) ([]*BulkGetDurableEventLogEntriesRow, error) {
@@ -296,6 +304,7 @@ func (q *Queries) BulkGetDurableEventLogEntries(ctx context.Context, db DBTX, ar
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.InvocationCount,
 		); err != nil {
 			return nil, err
@@ -347,7 +356,7 @@ WITH inputs AS (
         AND bp.durable_task_inserted_at >= $1::TIMESTAMPTZ
         AND bp.durable_task_inserted_at <= $2::TIMESTAMPTZ
 )
-SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, b.latest_invocation_count AS invocation_count
+SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order, b.latest_invocation_count AS invocation_count
 FROM branches b
 JOIN v1_durable_event_log_entry e
     ON (e.durable_task_id, e.durable_task_inserted_at, e.branch_id) = (b.durable_task_id, b.durable_task_inserted_at, b.branch_id)
@@ -366,27 +375,28 @@ type BulkGetDurableEventLogEntriesAfterLatestNodeParams struct {
 }
 
 type BulkGetDurableEventLogEntriesAfterLatestNodeRow struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
-	InvocationCount         int32                       `json:"invocation_count"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
+	InvocationCount                     int32                       `json:"invocation_count"`
 }
 
 // IMPORTANT: must run after the log file rows are locked in the same transaction.
@@ -426,6 +436,7 @@ func (q *Queries) BulkGetDurableEventLogEntriesAfterLatestNode(ctx context.Conte
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.InvocationCount,
 		); err != nil {
 			return nil, err
@@ -535,6 +546,42 @@ WITH inputs AS (
         UNNEST((SELECT $4::BIGINT[])) AS branch_id,
         UNNEST((SELECT $5::BIGINT[])) AS durable_task_id,
         UNNEST((SELECT $6::TIMESTAMPTZ[])) AS durable_task_inserted_at
+), cancelled_durable_tasks AS MATERIALIZED (
+    -- a durable task whose current retry is cancelled must not spawn new work. Earlier retries'
+    -- events don't count, so a replayed task triggers its entries again.
+    -- MATERIALIZED runs the lookup once per task rather than once per entry.
+    SELECT
+        t.id,
+        t.inserted_at
+    FROM
+        v1_task t
+    WHERE
+        (t.id, t.inserted_at) IN (
+            SELECT durable_task_id, durable_task_inserted_at
+            FROM inputs
+        )
+        AND t.inserted_at >= $1::TIMESTAMPTZ
+        AND t.inserted_at <= $2::TIMESTAMPTZ
+        -- a cancellation deletes the v1_task_runtime, so a task which still has one for its current
+        -- retry, running or evicted, is not cancelled. The v1_task_event lookup reads every event of
+        -- the task, one or more per child it spawned, so it only runs for tasks without a runtime.
+        AND NOT EXISTS (
+            SELECT 1
+            FROM v1_task_runtime tr
+            WHERE tr.task_id = t.id
+                AND tr.task_inserted_at = t.inserted_at
+                AND tr.retry_count = t.retry_count
+        )
+        AND EXISTS (
+            SELECT 1
+            FROM v1_task_event te
+            WHERE te.task_id = t.id
+                AND te.task_inserted_at = t.inserted_at
+                AND te.task_inserted_at >= $1::TIMESTAMPTZ
+                AND te.task_inserted_at <= $2::TIMESTAMPTZ
+                AND te.retry_count = t.retry_count
+                AND te.event_type = 'CANCELLED'
+        )
 ), to_claim AS (
     SELECT
         e.durable_task_id,
@@ -550,6 +597,12 @@ WITH inputs AS (
             AND e.branch_id = i.branch_id
     WHERE
         e.triggered_at IS NULL
+        AND NOT EXISTS (
+            SELECT 1
+            FROM cancelled_durable_tasks c
+            WHERE c.id = e.durable_task_id
+                AND c.inserted_at = e.durable_task_inserted_at
+        )
         AND e.durable_task_inserted_at >= $1::TIMESTAMPTZ
         AND e.durable_task_inserted_at <= $2::TIMESTAMPTZ
     ORDER BY e.durable_task_id, e.durable_task_inserted_at, e.branch_id, e.node_id
@@ -565,7 +618,7 @@ WHERE e.durable_task_id = c.durable_task_id
   AND e.node_id = c.node_id
   AND e.durable_task_inserted_at >= $1::TIMESTAMPTZ
   AND e.durable_task_inserted_at <= $2::TIMESTAMPTZ
-RETURNING e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at
+RETURNING e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order
 `
 
 type ClaimDurableEventLogEntriesForTriggerParams struct {
@@ -614,6 +667,7 @@ func (q *Queries) ClaimDurableEventLogEntriesForTrigger(ctx context.Context, db 
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 		); err != nil {
 			return nil, err
 		}
@@ -759,7 +813,7 @@ func (q *Queries) GetAndLockLogFilesWithBranchPoints(ctx context.Context, db DBT
 }
 
 const getDurableEventLogEntriesByChildTaskExternalIds = `-- name: GetDurableEventLogEntriesByChildTaskExternalIds :many
-SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, lf.latest_invocation_count AS invocation_count
+SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order, lf.latest_invocation_count AS invocation_count
 FROM v1_durable_event_log_entry e
 JOIN v1_durable_event_log_file lf ON (lf.durable_task_id, lf.durable_task_inserted_at) = (e.durable_task_id, e.durable_task_inserted_at)
 WHERE
@@ -776,27 +830,28 @@ type GetDurableEventLogEntriesByChildTaskExternalIdsParams struct {
 }
 
 type GetDurableEventLogEntriesByChildTaskExternalIdsRow struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
-	InvocationCount         int32                       `json:"invocation_count"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
+	InvocationCount                     int32                       `json:"invocation_count"`
 }
 
 func (q *Queries) GetDurableEventLogEntriesByChildTaskExternalIds(ctx context.Context, db DBTX, arg GetDurableEventLogEntriesByChildTaskExternalIdsParams) ([]*GetDurableEventLogEntriesByChildTaskExternalIdsRow, error) {
@@ -829,6 +884,7 @@ func (q *Queries) GetDurableEventLogEntriesByChildTaskExternalIds(ctx context.Co
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.InvocationCount,
 		); err != nil {
 			return nil, err
@@ -842,7 +898,7 @@ func (q *Queries) GetDurableEventLogEntriesByChildTaskExternalIds(ctx context.Co
 }
 
 const getDurableEventLogEntry = `-- name: GetDurableEventLogEntry :one
-SELECT tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at
+SELECT tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at, idempotency_key_ignoring_input_key_order
 FROM v1_durable_event_log_entry
 WHERE durable_task_id = $1::BIGINT
   AND durable_task_inserted_at = $2::TIMESTAMPTZ
@@ -886,6 +942,7 @@ func (q *Queries) GetDurableEventLogEntry(ctx context.Context, db DBTX, arg GetD
 		&i.UserMessage,
 		&i.WaitData,
 		&i.TriggeredAt,
+		&i.IdempotencyKeyIgnoringInputKeyOrder,
 	)
 	return &i, err
 }
@@ -1022,7 +1079,7 @@ func (q *Queries) IncrementLogFileInvocationCounts(ctx context.Context, db DBTX,
 }
 
 const listDurableEventLogEntriesBeforeNode = `-- name: ListDurableEventLogEntriesBeforeNode :many
-SELECT tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at
+SELECT tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at, idempotency_key_ignoring_input_key_order
 FROM v1_durable_event_log_entry
 WHERE durable_task_id = $1::BIGINT
   AND durable_task_inserted_at = $2::TIMESTAMPTZ
@@ -1073,6 +1130,7 @@ func (q *Queries) ListDurableEventLogEntriesBeforeNode(ctx context.Context, db D
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 		); err != nil {
 			return nil, err
 		}
@@ -1085,7 +1143,7 @@ func (q *Queries) ListDurableEventLogEntriesBeforeNode(ctx context.Context, db D
 }
 
 const listDurableEventLogForTask = `-- name: ListDurableEventLogForTask :many
-SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, t.external_id AS durable_task_external_id, t.display_name AS durable_task_display_name
+SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order, t.external_id AS durable_task_external_id, t.display_name AS durable_task_display_name
 FROM v1_durable_event_log_entry e
 JOIN v1_task t ON (t.id, t.inserted_at) = (e.durable_task_id, e.durable_task_inserted_at)
 WHERE e.durable_task_id = $1::BIGINT
@@ -1105,28 +1163,29 @@ type ListDurableEventLogForTaskParams struct {
 }
 
 type ListDurableEventLogForTaskRow struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
-	DurableTaskExternalID   uuid.UUID                   `json:"durable_task_external_id"`
-	DurableTaskDisplayName  string                      `json:"durable_task_display_name"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
+	DurableTaskExternalID               uuid.UUID                   `json:"durable_task_external_id"`
+	DurableTaskDisplayName              string                      `json:"durable_task_display_name"`
 }
 
 func (q *Queries) ListDurableEventLogForTask(ctx context.Context, db DBTX, arg ListDurableEventLogForTaskParams) ([]*ListDurableEventLogForTaskRow, error) {
@@ -1165,6 +1224,7 @@ func (q *Queries) ListDurableEventLogForTask(ctx context.Context, db DBTX, arg L
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.DurableTaskExternalID,
 			&i.DurableTaskDisplayName,
 		); err != nil {
@@ -1199,7 +1259,7 @@ WITH inputs AS MATERIALIZED (
         AND lt.inserted_at <= $2::TIMESTAMPTZ
 ), satisfied_entries AS MATERIALIZED (
     SELECT
-        e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at,
+        e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order,
         t.external_id::UUID AS task_external_id
     FROM tasks t
     JOIN v1_durable_event_log_entry e
@@ -1214,7 +1274,7 @@ WITH inputs AS MATERIALIZED (
 )
 
 SELECT
-    s.tenant_id, s.external_id, s.result_payload_external_id, s.child_task_external_id, s.child_task_is_failure, s.child_task_error_message, s.inserted_at, s.id, s.durable_task_id, s.durable_task_inserted_at, s.kind, s.node_id, s.branch_id, s.idempotency_key, s.is_satisfied, s.satisfied_at, s.satisfied_order, s.user_message, s.wait_data, s.triggered_at, s.task_external_id,
+    s.tenant_id, s.external_id, s.result_payload_external_id, s.child_task_external_id, s.child_task_is_failure, s.child_task_error_message, s.inserted_at, s.id, s.durable_task_id, s.durable_task_inserted_at, s.kind, s.node_id, s.branch_id, s.idempotency_key, s.is_satisfied, s.satisfied_at, s.satisfied_order, s.user_message, s.wait_data, s.triggered_at, s.idempotency_key_ignoring_input_key_order, s.task_external_id,
     lf.latest_invocation_count AS invocation_count
 FROM satisfied_entries s
 JOIN v1_durable_event_log_file lf ON (lf.durable_task_id, lf.durable_task_inserted_at) = (s.durable_task_id, s.durable_task_inserted_at)
@@ -1233,28 +1293,29 @@ type ListSatisfiedEntriesParams struct {
 }
 
 type ListSatisfiedEntriesRow struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
-	TaskExternalID          uuid.UUID                   `json:"task_external_id"`
-	InvocationCount         int32                       `json:"invocation_count"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
+	TaskExternalID                      uuid.UUID                   `json:"task_external_id"`
+	InvocationCount                     int32                       `json:"invocation_count"`
 }
 
 func (q *Queries) ListSatisfiedEntries(ctx context.Context, db DBTX, arg ListSatisfiedEntriesParams) ([]*ListSatisfiedEntriesRow, error) {
@@ -1294,6 +1355,7 @@ func (q *Queries) ListSatisfiedEntries(ctx context.Context, db DBTX, arg ListSat
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.TaskExternalID,
 			&i.InvocationCount,
 		); err != nil {
@@ -1390,7 +1452,7 @@ WHERE durable_task_id = $1::BIGINT
   AND durable_task_inserted_at = $2::TIMESTAMPTZ
   AND branch_id = $3::BIGINT
   AND node_id = $4::BIGINT
-RETURNING tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at
+RETURNING tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at, idempotency_key_ignoring_input_key_order
 `
 
 type MarkDurableEventLogEntrySatisfiedParams struct {
@@ -1429,6 +1491,7 @@ func (q *Queries) MarkDurableEventLogEntrySatisfied(ctx context.Context, db DBTX
 		&i.UserMessage,
 		&i.WaitData,
 		&i.TriggeredAt,
+		&i.IdempotencyKeyIgnoringInputKeyOrder,
 	)
 	return &i, err
 }
@@ -1548,7 +1611,7 @@ WITH inputs AS (
       AND e.branch_id = inputs.branch_id
       AND e.durable_task_inserted_at >= $1::TIMESTAMPTZ
       AND e.durable_task_inserted_at <= $2::TIMESTAMPTZ
-    RETURNING e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at
+    RETURNING e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order
 ), max_satisfied_orders_to_apply AS (
     SELECT durable_task_id, durable_task_inserted_at, MAX(satisfied_order) AS satisfied_order
     FROM satisfied_orders_to_apply
@@ -1562,7 +1625,7 @@ WITH inputs AS (
       AND lf.durable_task_inserted_at <= $2::TIMESTAMPTZ
 )
 
-SELECT updated.tenant_id, updated.external_id, updated.result_payload_external_id, updated.child_task_external_id, updated.child_task_is_failure, updated.child_task_error_message, updated.inserted_at, updated.id, updated.durable_task_id, updated.durable_task_inserted_at, updated.kind, updated.node_id, updated.branch_id, updated.idempotency_key, updated.is_satisfied, updated.satisfied_at, updated.satisfied_order, updated.user_message, updated.wait_data, updated.triggered_at, llf.latest_invocation_count AS invocation_count
+SELECT updated.tenant_id, updated.external_id, updated.result_payload_external_id, updated.child_task_external_id, updated.child_task_is_failure, updated.child_task_error_message, updated.inserted_at, updated.id, updated.durable_task_id, updated.durable_task_inserted_at, updated.kind, updated.node_id, updated.branch_id, updated.idempotency_key, updated.is_satisfied, updated.satisfied_at, updated.satisfied_order, updated.user_message, updated.wait_data, updated.triggered_at, updated.idempotency_key_ignoring_input_key_order, llf.latest_invocation_count AS invocation_count
 FROM updated
 JOIN v1_durable_event_log_file llf ON (llf.durable_task_id, llf.durable_task_inserted_at) = (updated.durable_task_id, updated.durable_task_inserted_at)
 WHERE llf.durable_task_inserted_at >= $1::TIMESTAMPTZ
@@ -1581,27 +1644,28 @@ type UpdateDurableEventLogEntriesSatisfiedParams struct {
 }
 
 type UpdateDurableEventLogEntriesSatisfiedRow struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
-	InvocationCount         int32                       `json:"invocation_count"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
+	InvocationCount                     int32                       `json:"invocation_count"`
 }
 
 func (q *Queries) UpdateDurableEventLogEntriesSatisfied(ctx context.Context, db DBTX, arg UpdateDurableEventLogEntriesSatisfiedParams) ([]*UpdateDurableEventLogEntriesSatisfiedRow, error) {
@@ -1643,6 +1707,7 @@ func (q *Queries) UpdateDurableEventLogEntriesSatisfied(ctx context.Context, db 
 			&i.UserMessage,
 			&i.WaitData,
 			&i.TriggeredAt,
+			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.InvocationCount,
 		); err != nil {
 			return nil, err

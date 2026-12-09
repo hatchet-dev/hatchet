@@ -19,7 +19,8 @@ import {
   usePendingInvites,
 } from '@/hooks/use-pending-invites.ts';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import api, { User, queries } from '@/lib/api';
+import type { User } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import {
   CONTROL_PLANE_TENANT_STORAGE_KEY,
   fetchControlPlaneStatus,
@@ -37,9 +38,9 @@ import { cn } from '@/lib/utils';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import { useInactivityDetection } from '@/pages/auth/hooks/use-inactivity-detection';
 import { OnboardingModal } from '@/pages/main/v1/overview/components/onboarding-modal';
-import {
-  type SetupPath,
-  type StepKey,
+import type {
+  SetupPath,
+  StepKey,
 } from '@/pages/main/v1/overview/components/onboarding-steps';
 import { useUserUniverse } from '@/providers/user-universe';
 import queryClient from '@/query-client';
@@ -52,7 +53,7 @@ import {
   useMatchRoute,
   useNavigate,
 } from '@tanstack/react-router';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useAtom } from 'jotai';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
@@ -194,7 +195,7 @@ function AuthenticatedInner() {
     o.tenants?.some((t) => t.id === tenant?.metadata?.id),
   )?.metadata?.id;
   const orgQuery = useQuery({
-    ...orgApi.organizationGetQuery(orgIdForTenant!),
+    ...orgApi.organizationGetQuery(orgIdForTenant ?? ''),
     enabled: !!orgIdForTenant && isControlPlaneEnabled,
   });
   const inactivityTimeoutMs = isControlPlaneEnabled
@@ -492,6 +493,7 @@ function AuthenticatedInner() {
     }
 
     localStorage.setItem(noticeKey, new Date().toISOString());
+    // oxlint-disable-next-line react/set-state-in-effect -- shown once, alongside the localStorage flag and capture event
     setShowWelcome(true);
     capture('welcome_modal_shown', {
       tenant_id: tenant?.metadata.id,
@@ -514,23 +516,20 @@ function AuthenticatedInner() {
   // Requires settled data (!isFetching): while a post-accept refetch is in
   // flight the cached inviteCount is stale, and opening on it would resurface
   // an already-processed invite.
-  useEffect(() => {
-    if (
-      !isOnboardingInvitesPage &&
-      pendingInvitesQuery.isSuccess &&
-      !pendingInvitesQuery.isFetching &&
-      (pendingInvitesQuery.data?.inviteCount ?? 0) > 0 &&
-      (tenantMemberships?.length ?? 0) > 0
-    ) {
+  const shouldAutoOpenInvites =
+    !isOnboardingInvitesPage &&
+    pendingInvitesQuery.isSuccess &&
+    !pendingInvitesQuery.isFetching &&
+    (pendingInvitesQuery.data?.inviteCount ?? 0) > 0 &&
+    (tenantMemberships?.length ?? 0) > 0;
+  const [prevShouldAutoOpenInvites, setPrevShouldAutoOpenInvites] =
+    useState(false);
+  if (shouldAutoOpenInvites !== prevShouldAutoOpenInvites) {
+    setPrevShouldAutoOpenInvites(shouldAutoOpenInvites);
+    if (shouldAutoOpenInvites) {
       setInviteModalOpen(true);
     }
-  }, [
-    pendingInvitesQuery.isSuccess,
-    pendingInvitesQuery.isFetching,
-    pendingInvitesQuery.data?.inviteCount,
-    isOnboardingInvitesPage,
-    tenantMemberships?.length,
-  ]);
+  }
 
   if (!currentUser) {
     return <Loading />;

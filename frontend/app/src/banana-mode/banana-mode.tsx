@@ -1,6 +1,7 @@
 import styles from './banana-mode.module.css';
 import { useBananaMode, useBananaRain } from './use-banana-mode';
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
 type Raindrop = {

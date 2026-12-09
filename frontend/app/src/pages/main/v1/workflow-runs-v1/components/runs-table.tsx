@@ -2,7 +2,7 @@ import { TabOption } from '../$run/v2components/step-run-detail/step-run-detail'
 import { TriggerWorkflowForm } from '../../workflows/$workflow/components/trigger-workflow-form';
 import { useRunsContext } from '../hooks/runs-provider';
 import { useReplayAsNew } from '../hooks/use-replay-as-new';
-import { AdditionalMetadataProp } from '../hooks/use-runs-table-filters';
+import type { AdditionalMetadataProp } from '../hooks/use-runs-table-filters';
 import { RunsEmptyGraphic } from './runs-empty-graphic';
 import { RunsFilterSidebar } from './runs-filter-sidebar';
 import { RequestTimeoutCloudCTAEmptyState } from './runs-timeout-empty-state';
@@ -11,10 +11,8 @@ import {
   V1WorkflowRunsMetricsView,
 } from './task-runs-metrics';
 import { columns, TaskRunColumn } from './v1/task-runs-columns';
-import {
-  DataPoint,
-  ZoomableChart,
-} from '@/components/v1/molecules/charts/zoomable';
+import type { DataPoint } from '@/components/v1/molecules/charts/zoomable';
+import { ZoomableChart } from '@/components/v1/molecules/charts/zoomable';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table.tsx';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { RetentionUpgradeDialog } from '@/components/v1/retention-upgrade-dialog';

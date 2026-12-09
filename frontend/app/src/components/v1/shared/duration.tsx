@@ -4,13 +4,14 @@ import {
   TooltipContent,
   TooltipProvider,
 } from '@/components/v1/ui/tooltip';
-import { V1TaskStatus } from '@/lib/api';
+import type { V1TaskStatus } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { cva, type VariantProps } from 'class-variance-authority';
+import { cva } from 'class-variance-authority';
+import type { VariantProps } from 'class-variance-authority';
 import { intervalToDuration } from 'date-fns';
-import { Duration as DateFnsDuration } from 'date-fns';
+import type { Duration as DateFnsDuration } from 'date-fns';
 import { Clock } from 'lucide-react';
-import * as React from 'react';
+import type { HTMLAttributes } from 'react';
 
 function formatDuration(duration: DateFnsDuration, rawTimeMs: number): string {
   const parts = [];
@@ -27,7 +28,7 @@ function formatDuration(duration: DateFnsDuration, rawTimeMs: number): string {
     parts.push(`${duration.minutes}m`);
   }
 
-  if (rawTimeMs < 10000 && duration.seconds) {
+  if (rawTimeMs < 10_000 && duration.seconds) {
     const ms = Math.floor((rawTimeMs % 1000) / 10);
     parts.push(`${duration.seconds}.${ms.toString().padStart(2, '0')}s`);
     return parts.join(' ');
@@ -60,7 +61,7 @@ const isValidTimestamp = (
   }
 
   // Check if the date is valid and not too far in the past
-  return !isNaN(date.getTime()) && date.getFullYear() > 1970;
+  return !Number.isNaN(date.getTime()) && date.getFullYear() > 1970;
 };
 
 const durationVariants = cva('text-sm', {
@@ -77,7 +78,7 @@ const durationVariants = cva('text-sm', {
 
 interface DurationProps
   extends
-    React.HTMLAttributes<HTMLDivElement>,
+    HTMLAttributes<HTMLDivElement>,
     VariantProps<typeof durationVariants> {
   start?: string | Date | null;
   end?: string | Date | null;
@@ -108,6 +109,7 @@ export function Duration({
   }
 
   const startDate = typeof start === 'string' ? new Date(start) : start;
+  // oxlint-disable-next-line react/purity -- a running duration counts up to the time of each re-render
   const endDate = isValidTimestamp(end) ? new Date(end) : new Date();
   const duration = intervalToDuration({ start: startDate, end: endDate });
   const rawDuration = endDate.getTime() - startDate.getTime();

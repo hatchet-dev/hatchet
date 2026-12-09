@@ -1,7 +1,7 @@
 import { useWorkflowDetails } from '../../hooks/use-workflow-details';
 import { Button } from '@/components/v1/ui/button';
 import { preferredWorkflowRunViewAtom } from '@/lib/atoms';
-import { type ViewOptions } from '@/lib/atoms';
+import type { ViewOptions } from '@/lib/atoms';
 import { useAtom } from 'jotai';
 import { FaSitemap } from 'react-icons/fa6';
 import { PiTextColumnsBold } from 'react-icons/pi';
@@ -14,9 +14,10 @@ const ToggleIcon = ({ view }: { view: ViewOptions | undefined }) => {
       return <FaSitemap />;
     case undefined:
       return null;
-    default:
+    default: {
       const exhaustiveCheck: never = view;
       throw new Error(`Unhandled case: ${exhaustiveCheck}`);
+    }
   }
 };
 

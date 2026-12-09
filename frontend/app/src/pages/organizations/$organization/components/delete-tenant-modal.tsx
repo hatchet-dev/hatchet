@@ -8,8 +8,8 @@ import {
 import { Input } from '@/components/v1/ui/input';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useOrganizations } from '@/hooks/use-organizations';
-import { OrganizationTenant } from '@/lib/api/generated/cloud/data-contracts';
-import { useState, useEffect } from 'react';
+import type { OrganizationTenant } from '@/lib/api/generated/control-plane/data-contracts';
+import { useState } from 'react';
 
 interface DeleteTenantModalProps {
   open: boolean;
@@ -31,12 +31,13 @@ export function DeleteTenantModal({
   const { handleDeleteTenant, deleteTenantLoading } = useOrganizations();
   const [typedName, setTypedName] = useState('');
 
-  // Reset typed name when modal opens/closes
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (!open) {
       setTypedName('');
     }
-  }, [open]);
+  }
 
   if (!tenant) {
     return null;
