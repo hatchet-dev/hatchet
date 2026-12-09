@@ -1405,11 +1405,13 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 
 		if stepOpts.CopyConfigFromStepId != nil {
 			err = r.queries.CopyStepConfig(ctx, tx, sqlcv1.CopyStepConfigParams{
-				Sourcestepid: *stepOpts.CopyConfigFromStepId,
-				Tenantid:     tenantId,
-				Stepid:       stepId,
-				Readableid:   stepOpts.ReadableId,
-				Jobid:        jobId,
+				Sourcestepid:      *stepOpts.CopyConfigFromStepId,
+				Tenantid:          tenantId,
+				Stepid:            stepId,
+				Readableid:        stepOpts.ReadableId,
+				Jobid:             jobId,
+				Workflowid:        workflowId,
+				Workflowversionid: workflowVersionId,
 			})
 		} else {
 			err = r.createStepConfigTx(ctx, tx, tenantId, workflowId, workflowVersionId, jobId, stepId, stepOpts)

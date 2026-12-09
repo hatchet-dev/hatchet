@@ -935,6 +935,7 @@ func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tena
 	}
 
 	tasks := make([]*contracts.CreateTaskOpts, 0, len(steps))
+	var onFailureTask *contracts.CreateTaskOpts
 
 	for _, step := range steps {
 		if step.IsDagOrchestrator {
@@ -947,18 +948,25 @@ func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tena
 			parents[i] = stepIdToReadableId[parentId]
 		}
 
-		tasks = append(tasks, &contracts.CreateTaskOpts{
+		task := &contracts.CreateTaskOpts{
 			ReadableId: step.ReadableId.String,
 			Action:     step.ActionId,
 			Parents:    parents,
 			Conditions: stepIdToConditions[step.ID],
-		})
+		}
+
+		if step.JobKind == sqlcv1.JobKindONFAILURE {
+			onFailureTask = task
+		} else {
+			tasks = append(tasks, task)
+		}
 	}
 
 	return &contracts.CreateDynamicDagResponse{
 		Dag: &contracts.CreateWorkflowVersionRequest{
 			Name:            workflowVersion.WorkflowName,
 			Tasks:           tasks,
+			OnFailureTask:   onFailureTask,
 			InputJsonSchema: workflowVersion.WorkflowVersion.InputJsonSchema,
 		},
 		WorkflowId:        workflowVersion.WorkflowVersion.WorkflowId.String(),
