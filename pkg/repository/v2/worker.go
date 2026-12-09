@@ -52,6 +52,9 @@ type WorkerDownReason string
 const (
 	WorkerDownStreamClosed WorkerDownReason = "stream_closed"
 	WorkerDownUnsubscribed WorkerDownReason = "unsubscribed"
+	// the scheduler's verdicts (scheduler.go)
+	WorkerDownHeartbeatTimeout WorkerDownReason = "heartbeat_timeout"
+	WorkerDownProcessExpired   WorkerDownReason = "process_expired"
 )
 
 // workerHeader is the header of every WORKER_* event this file appends (event-sourced scheduler

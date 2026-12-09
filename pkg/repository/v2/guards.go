@@ -13,6 +13,7 @@ const (
 	codeTaskOtherAttempt = "V2T03"
 	codeStaleInvocation  = "V2D01"
 	codeDurableLogMoved  = "V2D02"
+	codeNotConsumer      = "V2P02"
 )
 
 func guardCode(err error) string {
@@ -31,6 +32,12 @@ func guardCode(err error) string {
 func IsTaskNotActive(err error) bool {
 	code := guardCode(err)
 	return code == codeTaskNotActive || code == codeTaskOtherAttempt
+}
+
+// IsTaskFinal: a scheduler decision cannot apply because the task has no active row any more.
+// Nothing in the log will say so to a scheduler that holds the task: it drops it.
+func IsTaskFinal(err error) bool {
+	return guardCode(err) == codeTaskNotActive
 }
 
 // IsStaleInvocation: a durable task request came from an invocation that has been superseded, or

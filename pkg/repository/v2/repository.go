@@ -35,19 +35,21 @@ type repositoryImpl struct {
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
-// write batch publishes its events once committed; nil publishes nothing (tools).
+// write batch publishes its events once committed and the scheduler pushes to the dispatchers;
+// nil publishes nothing (tools).
 func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
 
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)
+	log := newEventLog(shared)
 
 	return &repositoryImpl{
 		tenants:    tenants,
 		configs:    newConfigRepository(shared),
-		scheduler:  newSchedulerRepository(shared),
+		scheduler:  newSchedulerRepository(shared, log, wakeups),
 		partitions: partitions,
-		views:      newViewController(shared, newEventLog(shared), partitions, wakeups),
+		views:      newViewController(shared, log, partitions, wakeups),
 	}
 }
 
