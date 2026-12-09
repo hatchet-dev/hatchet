@@ -4,7 +4,7 @@
     "setup",
     "providers",
     "using-sandboxes",
-    "granting-access"
+    "sandbox-identity"
   ],
   "title": "Sandboxes",
   "defaultOpen": false
