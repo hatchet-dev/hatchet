@@ -34,6 +34,10 @@ from hatchet_sdk.contracts.events_pb2 import (
 from hatchet_sdk.contracts.events_pb2 import Event as EventProto
 from hatchet_sdk.contracts.events_pb2 import Events as EventsProto
 from hatchet_sdk.contracts.events_pb2_grpc import EventsServiceStub
+from hatchet_sdk.encryption import (
+    PayloadEncryptor,
+    decrypt_nested_payloads_or_omit_without_encryptor,
+)
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.contextvars import (
     ctx_task_run_external_id,
@@ -91,12 +95,17 @@ class Event(BaseModel):
     )
 
     @classmethod
-    def from_proto(cls, proto: EventProto) -> "Event":
+    def from_proto(
+        cls, proto: EventProto, payload_encryptor: PayloadEncryptor | None
+    ) -> "Event":
         return cls(
             id=proto.event_id,
             tenant_id=proto.tenant_id,
             key=proto.key,
-            payload=json.loads(proto.payload) if proto.payload else {},
+            payload=decrypt_nested_payloads_or_omit_without_encryptor(
+                json.loads(proto.payload or "{}"), payload_encryptor
+            )
+            or {},
             additional_metadata=(
                 json.loads(proto.additional_metadata)
                 if proto.HasField("additional_metadata") and proto.additional_metadata
@@ -107,12 +116,17 @@ class Event(BaseModel):
         )
 
     @classmethod
-    def from_rest_model(cls, rest_event: V1Event) -> "Event":
+    def from_rest_model(
+        cls, rest_event: V1Event, payload_encryptor: PayloadEncryptor | None
+    ) -> "Event":
         return cls(
             id=rest_event.metadata.id,
             tenant_id=rest_event.tenant_id,
             key=rest_event.key,
-            payload=rest_event.payload or {},
+            payload=decrypt_nested_payloads_or_omit_without_encryptor(
+                rest_event.payload, payload_encryptor
+            )
+            or {},
             additional_metadata=rest_event.additional_metadata or {},
             scope=rest_event.scope,
             seen_at=rest_event.seen_at or rest_event.metadata.created_at,
@@ -175,6 +189,7 @@ class EventClient(BaseRestClient):
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         scope: str | None = None,
+        encrypt_payload: bool = False,
     ) -> PushEventRequest:
         namespace = self._namespace
         namespaced_key = self.client_config.apply_namespace(key, namespace)
@@ -189,6 +204,18 @@ class EventClient(BaseRestClient):
             payload_str = json.dumps(payload)
         except (TypeError, ValueError) as e:
             raise ValueError("Error encoding payload") from e
+
+        if encrypt_payload:
+            if self.client_config.payload_encryptor is None:
+                raise ValueError(
+                    f"The `{key}` event sets `encrypt_payload=True`, but no `payload_encryptor` is set on the client config."
+                )
+
+            payload_str = json.dumps(
+                self.client_config.payload_encryptor.encrypt(
+                    payload_str.encode("utf-8")
+                )
+            )
 
         return PushEventRequest(
             key=namespaced_key,
@@ -207,6 +234,7 @@ class EventClient(BaseRestClient):
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         scope: str | None = None,
+        encrypt_payload: bool = False,
     ) -> Event:
         """
         Push an event to Hatchet, triggering any workflows that listen for its key.
@@ -216,6 +244,7 @@ class EventClient(BaseRestClient):
         :param additional_metadata: Additional metadata to attach to the event and to the runs it triggers.
         :param priority: The priority to give the runs triggered by the event.
         :param scope: The scope of the event, used to match it against event filters.
+        :param encrypt_payload: Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event.
         :return: The event that was pushed.
         """
         request = self._prepare_push_event_request(
@@ -224,13 +253,14 @@ class EventClient(BaseRestClient):
             additional_metadata=additional_metadata,
             priority=priority,
             scope=scope,
+            encrypt_payload=encrypt_payload,
         )
 
         response = await self._retrying_aio_push_event(
             request, create_authorization_header(self._token)
         )
 
-        return Event.from_proto(response)
+        return Event.from_proto(response, self.client_config.payload_encryptor)
 
     async def _push_event(
         self,
@@ -248,6 +278,7 @@ class EventClient(BaseRestClient):
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         scope: str | None = None,
+        encrypt_payload: bool = False,
     ) -> Event:
         """
         Push an event to Hatchet, triggering any workflows that listen for its key.
@@ -257,6 +288,7 @@ class EventClient(BaseRestClient):
         :param additional_metadata: Additional metadata to attach to the event and to the runs it triggers.
         :param priority: The priority to give the runs triggered by the event.
         :param scope: The scope of the event, used to match it against event filters.
+        :param encrypt_payload: Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event.
         :return: The event that was pushed.
         """
 
@@ -269,13 +301,14 @@ class EventClient(BaseRestClient):
             additional_metadata=additional_metadata,
             priority=priority,
             scope=scope,
+            encrypt_payload=encrypt_payload,
         )
 
         response = push_event(
             request, metadata=create_authorization_header(self._token)
         )
 
-        return Event.from_proto(response)
+        return Event.from_proto(response, self.client_config.payload_encryptor)
 
     async def aio_bulk_push(
         self,
@@ -295,6 +328,7 @@ class EventClient(BaseRestClient):
                     additional_metadata=event.additional_metadata,
                     priority=event.priority,
                     scope=event.scope,
+                    encrypt_payload=event.encrypt_payload,
                 )
                 for event in events
             ]
@@ -304,7 +338,10 @@ class EventClient(BaseRestClient):
             bulk_request, create_authorization_header(self._token)
         )
 
-        return [Event.from_proto(event) for event in response.events]
+        return [
+            Event.from_proto(event, self.client_config.payload_encryptor)
+            for event in response.events
+        ]
 
     async def _bulk_push_event(
         self,
@@ -332,6 +369,7 @@ class EventClient(BaseRestClient):
                     additional_metadata=event.additional_metadata,
                     priority=event.priority,
                     scope=event.scope,
+                    encrypt_payload=event.encrypt_payload,
                 )
                 for event in events
             ]
@@ -345,7 +383,10 @@ class EventClient(BaseRestClient):
             bulk_request, metadata=create_authorization_header(self._token)
         )
 
-        return [Event.from_proto(event) for event in response.events]
+        return [
+            Event.from_proto(event, self.client_config.payload_encryptor)
+            for event in response.events
+        ]
 
     def _log(
         self,
@@ -509,7 +550,10 @@ class EventClient(BaseRestClient):
                 scopes=scopes,
             )
 
-            return [Event.from_rest_model(rest_event) for rest_event in el.rows or []]
+            return [
+                Event.from_rest_model(rest_event, self.client_config.payload_encryptor)
+                for rest_event in el.rows or []
+            ]
 
     def get(
         self,
@@ -526,7 +570,8 @@ class EventClient(BaseRestClient):
                 self._ea(client).v1_event_get(
                     tenant=self.client_config.tenant_id,
                     v1_event=event_id,
-                )
+                ),
+                self.client_config.payload_encryptor,
             )
 
     async def aio_get(

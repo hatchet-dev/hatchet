@@ -39,6 +39,7 @@ def test_each_or_group_yields_one_or_group_result_even_with_a_single_condition()
             }
         },
         meta,
+        None,
     )
 
     assert results == [

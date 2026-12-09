@@ -133,18 +133,24 @@ def _build_condition_meta(
 
 
 def _parse_single_result(
-    key: str, condition: Condition, match_data: dict[str, Any]
+    key: str,
+    condition: Condition,
+    match_data: dict[str, Any],
+    payload_encryptor: PayloadEncryptor | None,
 ) -> SleepResult | EventWaitResult[Any]:
     if isinstance(condition, SleepCondition):
         return SleepResult(
             duration=expr_to_timedelta(match_data.get("sleep_duration", ""))
         )
-    return EventWaitResult(key=key, payload=match_data)
+    return EventWaitResult(
+        key=key, payload=decrypt_payload_if_encrypted(match_data, payload_encryptor)
+    )
 
 
 def _parse_wait_for_payload(
     payload: dict[str, Any],
     meta: _ConditionMeta,
+    payload_encryptor: PayloadEncryptor | None,
 ) -> list[SleepResult | EventWaitResult[Any] | OrGroupResult]:
     results: list[SleepResult | EventWaitResult[Any] | OrGroupResult] = []
     seen_or_groups: set[str] = set()
@@ -155,7 +161,7 @@ def _parse_wait_for_payload(
             continue
 
         for match_data in matches:
-            inner = _parse_single_result(key, condition, match_data)
+            inner = _parse_single_result(key, condition, match_data, payload_encryptor)
             group_id = condition._base.or_group_id
 
             if group_id in meta.or_group_ids:
@@ -753,7 +759,9 @@ class DurableContext(Context):
                 invocation_count=self.invocation_count,
             )
 
-        return _parse_wait_for_payload(callback_result.payload or {}, meta)
+        return _parse_wait_for_payload(
+            callback_result.payload or {}, meta, self._payload_encryptor
+        )
 
     async def aio_sleep_for(
         self, duration: timedelta, *, label: str | None = None
@@ -855,9 +863,10 @@ class DurableContext(Context):
             raise ValueError(f"No matching event result found for key '{key}'")
 
         if payload_validator is not None:
-            adapter = TypeAdapter(payload_validator)
-            validated = adapter.validate_python(
-                event_result.payload, context=HATCHET_PYDANTIC_SENTINEL
+            validated = validate_payload(
+                TypeAdapter(payload_validator),
+                event_result.payload,
+                hide_input_values_in_errors=self._payload_encryptor is not None,
             )
             return EventWaitResult(key=event_result.key, payload=validated)
 

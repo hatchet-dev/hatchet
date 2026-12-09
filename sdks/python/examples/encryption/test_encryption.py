@@ -8,11 +8,14 @@ from uuid import uuid4
 import pytest
 
 from examples.encryption.worker import (
+    ENCRYPTED_EVENT_KEY,
+    EncryptedEventWaiterInput,
     EncryptedInput,
     durable_parent_of_encrypted_child,
     encrypted_workflow,
     hatchet,
     shout,
+    wait_for_encrypted_event,
 )
 from hatchet_sdk import Hatchet
 from hatchet_sdk.exceptions import PayloadDecryptionError
@@ -26,6 +29,7 @@ async def payloads_by_client_read_site(
     test_run_id: str,
     cron_id: str,
     scheduled_run_id: str,
+    event_id: str,
 ) -> dict[str, str]:
     run = await client.runs.aio_get(workflow_run_id)
     task_run = await client.runs.aio_get_task_run(run.tasks[0].task_external_id)
@@ -35,6 +39,8 @@ async def payloads_by_client_read_site(
     details = await client.runs.aio_get_details(workflow_run_id)
     cron = await client.crons.aio_get(cron_id)
     scheduled_run = await client.scheduled.aio_get(scheduled_run_id)
+    event = await client.events.aio_get(event_id)
+    listed_events = await client.events.aio_list(event_ids=[event_id])
 
     payloads_by_read_site: dict[str, Any] = {
         "runs.get run": [run.run.input, run.run.output],
@@ -52,6 +58,8 @@ async def payloads_by_client_read_site(
         ],
         "crons.get": cron.input,
         "scheduled.get": scheduled_run.input,
+        "events.get": event.payload,
+        "events.list": [listed.payload for listed in listed_events],
     }
 
     return {
@@ -97,6 +105,21 @@ async def test_every_read_site_decrypts_and_engine_only_stores_ciphertext(
 
     assert durable_parent_output.summary == "ANNA KARENINA: CHILD"
 
+    ## The durable task decrypts the payload of the event it waited for.
+    event = await hatchet.events.aio_push(
+        ENCRYPTED_EVENT_KEY,
+        workflow_input.model_dump(),
+        scope=test_run_id,
+        encrypt_payload=True,
+    )
+
+    assert event.payload == workflow_input.model_dump()
+    assert (
+        await wait_for_encrypted_event.aio_run(
+            EncryptedEventWaiterInput(scope=test_run_id)
+        )
+    ).summary == "Anna Karenina: protagonist"
+
     cron = await encrypted_workflow.aio_create_cron(
         f"encryption-{test_run_id}", "0 0 1 1 *", workflow_input
     )
@@ -106,7 +129,12 @@ async def test_every_read_site_decrypts_and_engine_only_stores_ciphertext(
 
     try:
         with_key = await payloads_by_client_read_site(
-            hatchet, ref.workflow_run_id, test_run_id, cron.id, scheduled_run.id
+            hatchet,
+            ref.workflow_run_id,
+            test_run_id,
+            cron.id,
+            scheduled_run.id,
+            event.id,
         )
         without_key = await payloads_by_client_read_site(
             client_without_key,
@@ -114,6 +142,7 @@ async def test_every_read_site_decrypts_and_engine_only_stores_ciphertext(
             test_run_id,
             cron.id,
             scheduled_run.id,
+            event.id,
         )
     finally:
         await hatchet.crons.aio_delete(cron.id)

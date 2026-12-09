@@ -1,5 +1,6 @@
 # > Key provider
 import os
+from datetime import timedelta
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel
@@ -102,6 +103,27 @@ async def durable_parent_of_encrypted_child(
     return Summary(summary=child_output.summary.upper())
 
 
+ENCRYPTED_EVENT_KEY = "encryption:summarize"
+
+
+class EncryptedEventWaiterInput(BaseModel):
+    scope: str
+
+
+@hatchet.durable_task(input_validator=EncryptedEventWaiterInput, encrypt_payloads=True)
+async def wait_for_encrypted_event(
+    input: EncryptedEventWaiterInput, ctx: DurableContext
+) -> Summary:
+    event = await ctx.aio_wait_for_event(
+        ENCRYPTED_EVENT_KEY,
+        payload_validator=EncryptedInput,
+        scope=input.scope,
+        lookback_window=timedelta(minutes=1),
+    )
+
+    return Summary(summary=f"{event.payload.name}: {event.payload.role}")
+
+
 def main() -> None:
     worker = hatchet.worker(
         "encryption-worker",
@@ -109,6 +131,7 @@ def main() -> None:
             encrypted_workflow,
             encrypted_child,
             durable_parent_of_encrypted_child,
+            wait_for_encrypted_event,
         ],
     )
     worker.start()
