@@ -2,6 +2,7 @@ package v2
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -36,6 +37,9 @@ const (
 	// DispatchMessageEntrySatisfied: a durable log entry of a task whose durable stream is on this
 	// process is satisfied. The event is already in the log; this is the delivery.
 	DispatchMessageEntrySatisfied DispatchMessageKind = "entry_satisfied"
+	// DispatchMessageWorkerDown: the scheduler's liveness verdict on a worker whose stream is on
+	// this process (WORKER_DOWN is in the log); close the stream.
+	DispatchMessageWorkerDown DispatchMessageKind = "worker_down"
 )
 
 // DispatchMessage is one payload of a push on a process's dispatch subject
@@ -53,11 +57,12 @@ type DispatchMessage struct {
 	TenantNamespaceID int64     `json:"tenant_namespace_id"`
 	TaskID            uuid.UUID `json:"task_id"`
 
-	// assign
-	WorkerID       uuid.UUID `json:"worker_id,omitempty"`
-	IsDurable      bool      `json:"is_durable,omitempty"`
-	CreatedChunkID int64     `json:"created_chunk_id,omitempty"`
-	CreatedEventID int64     `json:"created_event_id,omitempty"`
+	// assign, worker_down; At is the instant of a worker_down verdict
+	WorkerID       uuid.UUID  `json:"worker_id,omitempty"`
+	At             *time.Time `json:"at,omitempty"`
+	IsDurable      bool       `json:"is_durable,omitempty"`
+	CreatedChunkID int64      `json:"created_chunk_id,omitempty"`
+	CreatedEventID int64      `json:"created_event_id,omitempty"`
 	// Attempt is which assignment of the task this is; the worker's reports name it.
 	Attempt int32 `json:"attempt"`
 	// The task's row as it is after the assignment, its input when small enough to ride along
