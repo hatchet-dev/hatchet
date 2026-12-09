@@ -2532,6 +2532,7 @@ type V2TaskVersion struct {
 	LastEventID              pgtype.Int8                 `json:"last_event_id"`
 	ChunkRanges              []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	ID                       uuid.UUID                   `json:"id"`
+	TopicID                  uuid.UUID                   `json:"topic_id"`
 	Name                     string                      `json:"name"`
 	Kind                     V2TaskVersionKind           `json:"kind"`
 	ParentTaskVersionID      *uuid.UUID                  `json:"parent_task_version_id"`
