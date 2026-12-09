@@ -67,13 +67,14 @@ type message struct {
 
 // Caller is the control-plane end of one shard connection.
 type Caller struct {
-	w       io.Writer
-	flush   func()
-	mu      sync.Mutex
-	pending map[string]chan message
-	closed  chan struct{}
-	errOnce sync.Once
-	err     error
+	w              io.Writer
+	flush          func()
+	mu             sync.Mutex
+	pending        map[string]chan message
+	closed         chan struct{}
+	closeTransport func()
+	errOnce        sync.Once
+	err            error
 }
 
 // Accept reads the shard's response stream and returns a caller. The handler returns
@@ -81,7 +82,8 @@ type Caller struct {
 func Accept(w http.ResponseWriter, r *http.Request) (*Caller, error) {
 	// The shard writes results on the request body while this response carries calls.
 	// Without full duplex the server drains the body before the first write and both sides wait.
-	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+	controller := http.NewResponseController(w)
+	if err := controller.EnableFullDuplex(); err != nil {
 		return nil, err
 	}
 	flusher, ok := w.(http.Flusher)
@@ -93,6 +95,13 @@ func Accept(w http.ResponseWriter, r *http.Request) (*Caller, error) {
 	flusher.Flush()
 
 	caller := newCaller(w, flusher.Flush)
+	caller.closeTransport = func() {
+		// Interrupt blocked reads and writes before closing the body or taking caller.mu.
+		now := time.Now()
+		_ = controller.SetReadDeadline(now)
+		_ = controller.SetWriteDeadline(now)
+		_ = r.Body.Close()
+	}
 	go caller.read(r.Body)
 	go caller.keepalive()
 	return caller, nil
@@ -104,10 +113,21 @@ func Dial(ctx context.Context, url, token string, handler Handler, client *http.
 		client = http.DefaultClient
 	}
 	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reader)
 	if err != nil {
 		return err
 	}
+	// The pipe must unblock even when cancellation happens inside client.Do.
+	stop := context.AfterFunc(ctx, func() {
+		_ = reader.CloseWithError(ctx.Err())
+		_ = writer.CloseWithError(ctx.Err())
+	})
+	defer stop()
+	// This connection belongs to one stream. Closing it after a rejection also
+	// lets the server reply without draining an otherwise unbounded request body.
+	req.Close = true
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/x-ndjson")
 
@@ -193,6 +213,11 @@ func (c *Caller) Call(ctx context.Context, function string, payload json.RawMess
 		}
 		return msg.Payload, nil
 	}
+}
+
+// Close disconnects the stream and releases pending calls. It is safe to call more than once.
+func (c *Caller) Close() {
+	c.fail(errors.New("shard stream closed"))
 }
 
 // Done is closed when the shard connection ends.
@@ -298,6 +323,9 @@ func (c *Caller) drop(id string) {
 
 func (c *Caller) fail(err error) {
 	c.errOnce.Do(func() {
+		if c.closeTransport != nil {
+			c.closeTransport()
+		}
 		c.mu.Lock()
 		c.err = err
 		c.pending = nil
