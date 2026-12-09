@@ -6,10 +6,7 @@ import type { AdditionalMetadataProp } from '../hooks/use-runs-table-filters';
 import { RunsEmptyGraphic } from './runs-empty-graphic';
 import { RunsFilterSidebar } from './runs-filter-sidebar';
 import { RequestTimeoutCloudCTAEmptyState } from './runs-timeout-empty-state';
-import {
-  QueueMetricsButton,
-  V1WorkflowRunsMetricsView,
-} from './task-runs-metrics';
+import { RunsMoreMenu, V1WorkflowRunsMetricsView } from './task-runs-metrics';
 import { columns, TaskRunColumn } from './v1/task-runs-columns';
 import type { DataPoint } from '@/components/v1/molecules/charts/zoomable';
 import { ZoomableChart } from '@/components/v1/molecules/charts/zoomable';
@@ -240,9 +237,7 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
   const windowLabel = timeWindowLabel(filters.timeWindow);
 
   const endActions =
-    sidebarLayout && !hideCounts && !hideMetrics
-      ? [<QueueMetricsButton key="queue-metrics" />]
-      : [];
+    !hideCounts && !hideMetrics ? [<RunsMoreMenu key="more" />] : [];
 
   const leftActions = [
     ...(!sidebarLayout && !hideCounts
@@ -379,6 +374,7 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
           }}
           onResetFilters={filters.resetFilters}
           filtersInSidebar={sidebarLayout}
+          compact
         />
       </div>
     </>
