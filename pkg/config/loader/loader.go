@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -953,6 +954,31 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		return nil, nil, fmt.Errorf("could not create outbox: %w", err)
 	}
 
+	// the v2 engine's pool: direct, never through pgbouncer, since its writes are pipelined
+	// batches; its statement and idle-in-transaction timeouts are the v2 settings, because a long
+	// transaction anywhere stalls the v2 scheduler's applied position
+	if cf.Runtime.V2StatementTimeout <= 0 || cf.Runtime.V2IdleInTransactionTimeout <= 0 || cf.Runtime.V2StatementTimeout >= cf.Runtime.V2ChunkSealGrace {
+		return nil, nil, fmt.Errorf("v2StatementTimeout (%s) and v2IdleInTransactionTimeout (%s) must be positive, and v2StatementTimeout below v2ChunkSealGrace (%s)", cf.Runtime.V2StatementTimeout, cf.Runtime.V2IdleInTransactionTimeout, cf.Runtime.V2ChunkSealGrace)
+	}
+
+	v2PoolConfig, err := pgxpool.ParseConfig(dc.DirectDatabaseURL)
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not parse direct database url for v2: %w", err)
+	}
+
+	setPgxApplicationName(v2PoolConfig, cf.OpenTelemetry.ServiceName+":v2")
+	boundPgxConnect(v2PoolConfig.ConnConfig, dc.DialTimeout, dc.ConnectTimeout)
+	v2PoolConfig.ConnConfig.Tracer = newOTelPgxTracer()
+	v2PoolConfig.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(cf.Runtime.V2StatementTimeout.Milliseconds(), 10)
+	v2PoolConfig.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(cf.Runtime.V2IdleInTransactionTimeout.Milliseconds(), 10)
+
+	v2Pool, err := pgxpool.NewWithConfig(context.Background(), v2PoolConfig)
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not create v2 pool: %w", err)
+	}
+
 	schedulingPoolV1, cleanupSchedulingPoolV1, err := v1.NewSchedulingPool(
 		dc.V1.Scheduler(),
 		dc.V1.Tasks(),
@@ -995,6 +1021,8 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		if err := cleanupPubSub(); err != nil {
 			return fmt.Errorf("error cleaning up pubsub: %w", err)
 		}
+
+		v2Pool.Close()
 
 		if closeErr := analyticsEmitter.Close(); closeErr != nil {
 			l.Error().Err(closeErr).Msg("error closing analytics emitter")
@@ -1077,7 +1105,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		EnableDataRetention:    cf.EnableDataRetention,
 		EnableWorkerRetention:  cf.EnableWorkerRetention,
 		SchedulingPoolV1:       schedulingPoolV1,
-		V2:                     repov2.NewRepository(dc.Pool, pubsubv1, &l),
+		V2:                     repov2.NewRepository(v2Pool, pubsubv1, &l),
 		AuditLogOutbox:         repov1.NewAuditLogOutbox(outbox, dc.Pool),
 		Version:                version,
 		Sampling:               cf.Sampling,
