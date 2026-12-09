@@ -8,7 +8,7 @@ before:
 
 builds:
   - id: hatchet
-    main: ./main.go
+    main: .
     binary: hatchet
     env:
       - CGO_ENABLED=0
