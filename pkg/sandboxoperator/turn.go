@@ -15,6 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
+	"github.com/hatchet-dev/hatchet/pkg/auth/token"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -32,18 +35,21 @@ type providerSet struct {
 }
 
 type turnRunner struct {
-	tenantId uuid.UUID
-	repo     repository.SandboxRepository
-	cfg      Config
-	l        *zerolog.Logger
+	tenantId  uuid.UUID
+	repo      repository.SandboxRepository
+	tokens    repository.APITokenRepository
+	jwt       token.JWTManager
+	analytics analytics.Analytics
+	cfg       Config
+	l         *zerolog.Logger
 
 	mu        sync.Mutex
 	locks     map[string]*sync.Mutex
 	providers *providerSet
 }
 
-func newTurnRunner(tenantId uuid.UUID, repo repository.SandboxRepository, cfg Config, l *zerolog.Logger) *turnRunner {
-	return &turnRunner{tenantId: tenantId, repo: repo, cfg: cfg, l: l, locks: map[string]*sync.Mutex{}, providers: &providerSet{byID: map[uuid.UUID]*providerEntry{}, byName: map[string]*providerEntry{}}}
+func newTurnRunner(tenantId uuid.UUID, deps Deps, l *zerolog.Logger) *turnRunner {
+	return &turnRunner{tenantId: tenantId, repo: deps.Repo, tokens: deps.Tokens, jwt: deps.JWTManager, analytics: deps.Analytics, cfg: deps.Config, l: l, locks: map[string]*sync.Mutex{}, providers: &providerSet{byID: map[uuid.UUID]*providerEntry{}, byName: map[string]*providerEntry{}}}
 }
 
 func (r *turnRunner) setProviders(ps *providerSet) {
@@ -109,7 +115,7 @@ func mutates(fn string) bool {
 	return false
 }
 
-func (r *turnRunner) run(ctx context.Context, runID string, input TurnInput, log func(string)) (TurnResult, error) {
+func (r *turnRunner) run(ctx context.Context, runID, parentRunID string, input TurnInput, log func(string)) (TurnResult, error) {
 	if input.Fn == ListFn {
 		return r.list(ctx, input)
 	}
@@ -151,7 +157,19 @@ func (r *turnRunner) run(ctx context.Context, runID string, input TurnInput, log
 		sb       *sqlcv1.V1Sandbox
 		provider *providerEntry
 		err      error
+		runToken string
 	)
+	if input.Grant != nil {
+		if input.Fn != CreateFn {
+			return TurnResult{}, errors.New("grant can only be set on create")
+		}
+		if err := input.Grant.validate(); err != nil {
+			return TurnResult{}, err
+		}
+		if _, err := uuid.Parse(parentRunID); err != nil {
+			return TurnResult{}, errNoOwningRun
+		}
+	}
 	switch input.Fn {
 	case CreateFn:
 		existing, err := r.repo.GetSandbox(ctx, r.tenantId, sandboxID)
@@ -224,8 +242,15 @@ func (r *turnRunner) run(ctx context.Context, runID string, input TurnInput, log
 				}
 				sb.Egress = egress
 			}
-		} else if sb, err = r.repo.CreateSandbox(ctx, r.tenantId, repository.CreateSandboxOpts{ID: sandboxID, ProviderID: provider.row.ID, Template: input.Image, Metadata: withProviderMetadata(provider, metadata), IdleTTL: ttl, FromSnapshot: input.SnapshotID, Egress: egress}); err != nil {
+		} else if sb, err = r.repo.CreateSandbox(ctx, r.tenantId, repository.CreateSandboxOpts{ID: sandboxID, ProviderID: provider.row.ID, Template: input.Image, Metadata: withProviderMetadata(provider, metadata), IdleTTL: ttl, FromSnapshot: input.SnapshotID, Egress: egress, MaxActive: r.cfg.MaxLiveSandboxesPerTenant}); errors.Is(err, repository.ErrSandboxLimit) {
+			return TurnResult{}, err
+		} else if err != nil {
 			return TurnResult{}, fmt.Errorf("record sandbox %s: %w", sandboxID, err)
+		}
+		if input.Grant != nil {
+			if runToken, err = r.issueRunToken(ctx, sb, parentRunID, input.Grant.runContext()); err != nil {
+				return TurnResult{}, err
+			}
 		}
 	default:
 		if input.Fn == DeleteFn || input.Fn == DestroyFn {
@@ -269,6 +294,7 @@ func (r *turnRunner) run(ctx context.Context, runID string, input TurnInput, log
 			if err := r.repo.SetSandboxInstance(ctx, r.tenantId, sandboxID, "", enums.V1SandboxStatusDESTROYED, ""); err != nil {
 				return TurnResult{}, err
 			}
+			r.revokeRunToken(ctx, sb)
 		}
 		log("turn already ran: returning its stored result")
 		return *stored, nil
@@ -276,13 +302,19 @@ func (r *turnRunner) run(ctx context.Context, runID string, input TurnInput, log
 
 	log(fmt.Sprintf("turn start: fn=%s provider=%s sandbox=%s snapshot=%s", input.Fn, provider.row.Name, sandboxID, orNone(prev)))
 	started := time.Now()
-	inst, fresh, err := r.ensureInstance(ctx, provider, sb, input, log)
+	inst, fresh, err := r.ensureInstance(ctx, provider, sb, input, parentRunID, runToken, log)
 	if err != nil {
 		r.event(ctx, provider.row.ID, sandboxID, enums.V1SandboxEventKindSANDBOXCREATEFAILED, userMessage(err))
 		return TurnResult{}, err
 	}
 	if fresh {
 		r.event(ctx, provider.row.ID, sandboxID, enums.V1SandboxEventKindSANDBOXCREATED, "sandbox instance "+inst.ID+" created")
+		r.count(analytics.Create, provider,
+			"from_snapshot", sb.LatestSnapshotID.Valid,
+			"has_resources", input.Resources != nil,
+			"has_egress", len(sb.Egress) > 0,
+			"has_grant", sb.RunTokenID != nil,
+		)
 	}
 
 	var done TurnResult
@@ -361,10 +393,13 @@ func (r *turnRunner) run(ctx context.Context, runID string, input TurnInput, log
 		if err := r.repo.SetSandboxInstance(ctx, r.tenantId, sandboxID, "", enums.V1SandboxStatusDESTROYED, ""); err != nil {
 			return TurnResult{}, err
 		}
+		r.revokeRunToken(ctx, sb)
 		r.event(ctx, provider.row.ID, sandboxID, enums.V1SandboxEventKindSANDBOXDESTROYED, "sandbox instance "+inst.ID+" destroyed")
+		r.count(analytics.Delete, provider)
 	} else if err := r.repo.TouchSandbox(ctx, r.tenantId, sandboxID); err != nil {
 		return TurnResult{}, err
 	}
+	r.count(analytics.Turn, provider, "fn", analyticsFn(input.Fn))
 	log(fmt.Sprintf("turn done: snapshot=%s", orNone(done.SnapshotID)))
 	return done, nil
 }
@@ -405,10 +440,12 @@ func (r *turnRunner) delete(ctx context.Context, provider *providerEntry, sb *sq
 	if err != nil {
 		return TurnResult{}, err
 	}
+	r.revokeRunToken(ctx, sb)
 	if err := r.repo.DeleteSandbox(ctx, r.tenantId, sb.ID, runID, sb.LatestSnapshotID.String, result); err != nil {
 		return TurnResult{}, fmt.Errorf("delete sandbox %s: %w", sb.ID, err)
 	}
 	r.event(ctx, provider.row.ID, sb.ID, enums.V1SandboxEventKindSANDBOXDESTROYED, fmt.Sprintf("sandbox %s deleted with %d snapshots", sb.ID, len(snaps)))
+	r.count(analytics.Delete, provider)
 	log(fmt.Sprintf("sandbox %s deleted with %d snapshots", sb.ID, len(snaps)))
 	return done, nil
 }
@@ -419,6 +456,7 @@ func (r *turnRunner) deleteOrphan(ctx context.Context, sb *sqlcv1.V1Sandbox, run
 	if err != nil {
 		return TurnResult{}, err
 	}
+	r.revokeRunToken(ctx, sb)
 	if err := r.repo.DeleteSandbox(ctx, r.tenantId, sb.ID, runID, sb.LatestSnapshotID.String, result); err != nil {
 		return TurnResult{}, fmt.Errorf("delete sandbox %s: %w", sb.ID, err)
 	}
@@ -427,7 +465,7 @@ func (r *turnRunner) deleteOrphan(ctx context.Context, sb *sqlcv1.V1Sandbox, run
 	return done, nil
 }
 
-func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry, sb *sqlcv1.V1Sandbox, input TurnInput, log func(string)) (Instance, bool, error) {
+func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry, sb *sqlcv1.V1Sandbox, input TurnInput, parentRunID, runToken string, log func(string)) (Instance, bool, error) {
 	d := provider.provider
 	ttl := time.Duration(sb.IdleTtlMs) * time.Millisecond
 	if ttl == 0 {
@@ -466,6 +504,23 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 	if opts.Template == "" {
 		opts.Template = provider.row.DefaultTemplate.String
 	}
+	if runToken == "" && sb.RunTokenID != nil {
+		previous, err := r.tokens.GetAPITokenById(ctx, *sb.RunTokenID)
+		if err != nil {
+			return Instance{}, false, fmt.Errorf("read run token of sandbox %s: %w", sb.ID, err)
+		}
+		var rc authz.RunContext
+		if err := json.Unmarshal(previous.RunContext, &rc); err != nil {
+			return Instance{}, false, fmt.Errorf("decode run token of sandbox %s: %w", sb.ID, err)
+		}
+		if runToken, err = r.issueRunToken(ctx, sb, parentRunID, rc); err != nil {
+			return Instance{}, false, err
+		}
+		log("run token re-issued for the new instance")
+	}
+	if runToken != "" {
+		opts.Env = map[string]string{"HATCHET_CLIENT_TOKEN": runToken}
+	}
 	if sb.LatestSnapshotID.Valid {
 		snap, err := r.repo.GetSnapshot(ctx, r.tenantId, sb.LatestSnapshotID.String)
 		if err != nil {
@@ -474,9 +529,14 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 		opts.FromSnapshot = snap.ExternalID
 		log(fmt.Sprintf("restoring from snapshot %s (%s)", snap.ID, snap.ExternalID))
 	}
+	if sb.Status != enums.V1SandboxStatusCREATING {
+		if err := r.repo.ReserveSandboxInstance(ctx, r.tenantId, sb.ID, r.cfg.MaxLiveSandboxesPerTenant); err != nil {
+			return Instance{}, false, err
+		}
+	}
 	inst, err := d.Create(ctx, opts)
 	if err != nil {
-		_ = r.repo.SetSandboxInstance(ctx, r.tenantId, sb.ID, "", enums.V1SandboxStatusFAILED, userMessage(err))
+		_ = r.repo.SetSandboxInstance(context.WithoutCancel(ctx), r.tenantId, sb.ID, "", enums.V1SandboxStatusFAILED, userMessage(err))
 		return Instance{}, false, fmt.Errorf("create sandbox instance: %w", err)
 	}
 	if err := r.repo.SetSandboxInstance(ctx, r.tenantId, sb.ID, inst.ID, enums.V1SandboxStatusRUNNING, ""); err != nil {
@@ -488,6 +548,43 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 		return Instance{}, false, fmt.Errorf("record instance %s of sandbox %s: %w", inst.ID, sb.ID, err)
 	}
 	return inst, true, nil
+}
+
+const runTokenExpiry = 10 * 365 * 24 * time.Hour
+
+var errNoOwningRun = errors.New("grant needs sandbox.create to be called from inside a task run, the sandbox's access ends with that run")
+
+func (r *turnRunner) issueRunToken(ctx context.Context, sb *sqlcv1.V1Sandbox, parentRunID string, rc authz.RunContext) (string, error) {
+	if r.jwt == nil || r.tokens == nil {
+		return "", errors.New("this sandbox operator cannot mint run tokens")
+	}
+	ownerID, err := uuid.Parse(parentRunID)
+	if err != nil {
+		return "", errNoOwningRun
+	}
+	rc.RunID = ownerID
+	rc.SandboxID = sb.ID
+	expires := time.Now().Add(runTokenExpiry)
+	minted, err := r.jwt.GenerateTenantToken(ctx, r.tenantId, "sandbox "+sb.ID, true, false, &expires, token.WithRunContext(rc))
+	if err != nil {
+		return "", fmt.Errorf("mint run token for sandbox %s: %w", sb.ID, err)
+	}
+	if err := r.repo.SetSandboxRunToken(ctx, r.tenantId, sb.ID, minted.TokenId); err != nil {
+		_ = r.tokens.RevokeAPIToken(ctx, r.tenantId, minted.TokenId)
+		return "", fmt.Errorf("record run token of sandbox %s: %w", sb.ID, err)
+	}
+	r.revokeRunToken(ctx, sb)
+	sb.RunTokenID = &minted.TokenId
+	return minted.Token, nil
+}
+
+func (r *turnRunner) revokeRunToken(ctx context.Context, sb *sqlcv1.V1Sandbox) {
+	if sb.RunTokenID == nil || r.tokens == nil {
+		return
+	}
+	if err := r.tokens.RevokeAPIToken(ctx, r.tenantId, *sb.RunTokenID); err != nil {
+		r.l.Warn().Err(err).Str("sandbox", sb.ID).Msg("run token was not revoked")
+	}
 }
 
 func (r *turnRunner) list(ctx context.Context, input TurnInput) (TurnResult, error) {
@@ -537,6 +634,22 @@ func (r *turnRunner) event(ctx context.Context, providerId uuid.UUID, sandboxID 
 	if err := r.repo.InsertEvent(context.WithoutCancel(ctx), r.tenantId, providerId, sandboxID, kind, message, nil); err != nil {
 		r.l.Warn().Err(err).Msg("could not record sandbox event")
 	}
+}
+
+func (r *turnRunner) count(action analytics.Action, provider *providerEntry, kvs ...interface{}) {
+	ctx := context.WithValue(context.Background(), analytics.TenantIDKey, r.tenantId)
+	r.analytics.Count(ctx, analytics.Sandbox, action, analytics.Props(append([]interface{}{"provider_kind", string(provider.row.Kind)}, kvs...)...))
+}
+
+func analyticsFn(fn string) string {
+	if !strings.HasPrefix(fn, FsPrefix) {
+		return fn
+	}
+	switch strings.TrimPrefix(fn, FsPrefix) {
+	case "read", "write", "list", "stat", "mkdir", "rename", "copy", "remove", "download", "upload", "presign":
+		return fn
+	}
+	return FsPrefix + "unknown"
 }
 
 func withProviderMetadata(provider *providerEntry, own map[string]string) map[string]string {

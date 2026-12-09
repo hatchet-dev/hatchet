@@ -1082,6 +1082,7 @@ INSERT INTO "WorkflowVersion" (
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
     "idempotencyMethod",
+    "requiresAuth",
     "isDynamicDag"
 ) VALUES (
     $1::uuid,
@@ -1103,8 +1104,9 @@ INSERT INTO "WorkflowVersion" (
     $15::text,
     $16::bigint,
     $17::idempotency_method,
-    $18::boolean
-) RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "isDynamicDag"
+    $18::boolean,
+    $19::boolean
+) RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth", "isDynamicDag"
 `
 
 type CreateWorkflowVersionParams struct {
@@ -1125,6 +1127,7 @@ type CreateWorkflowVersionParams struct {
 	IdempotencyKeyExpression  pgtype.Text           `json:"idempotencyKeyExpression"`
 	IdempotencyKeyTtlMs       pgtype.Int8           `json:"idempotencyKeyTtlMs"`
 	IdempotencyMethod         NullIdempotencyMethod `json:"idempotencyMethod"`
+	Requiresauth              bool                  `json:"requiresauth"`
 	Isdynamicdag              bool                  `json:"isdynamicdag"`
 }
 
@@ -1147,6 +1150,7 @@ func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg Create
 		arg.IdempotencyKeyExpression,
 		arg.IdempotencyKeyTtlMs,
 		arg.IdempotencyMethod,
+		arg.Requiresauth,
 		arg.Isdynamicdag,
 	)
 	var i WorkflowVersion
@@ -1171,6 +1175,7 @@ func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg Create
 		&i.IdempotencyMethod,
 		&i.IsUsingDagOperator,
 		&i.DagShape,
+		&i.RequiresAuth,
 		&i.IsDynamicDag,
 	)
 	return &i, err
@@ -1434,7 +1439,7 @@ func (q *Queries) GetWorkflowShape(ctx context.Context, db DBTX, workflowversion
 
 const getWorkflowVersionById = `-- name: GetWorkflowVersionById :one
 SELECT
-    wv.id, wv."createdAt", wv."updatedAt", wv."deletedAt", wv.version, wv."order", wv."workflowId", wv.checksum, wv."scheduleTimeout", wv."onFailureJobId", wv.sticky, wv.kind, wv."defaultPriority", wv."createWorkflowVersionOpts", wv."inputJsonSchema", wv."idempotencyKeyExpression", wv."idempotencyKeyTtlMs", wv."idempotencyMethod", wv."isUsingDagOperator", wv."dagShape", wv."isDynamicDag",
+    wv.id, wv."createdAt", wv."updatedAt", wv."deletedAt", wv.version, wv."order", wv."workflowId", wv.checksum, wv."scheduleTimeout", wv."onFailureJobId", wv.sticky, wv.kind, wv."defaultPriority", wv."createWorkflowVersionOpts", wv."inputJsonSchema", wv."idempotencyKeyExpression", wv."idempotencyKeyTtlMs", wv."idempotencyMethod", wv."isUsingDagOperator", wv."dagShape", wv."requiresAuth", wv."isDynamicDag",
     w.id, w."createdAt", w."updatedAt", w."deletedAt", w."tenantId", w.name, w.description, w."isPaused", w."pausedWorkflowCronRunQueueBehavior", w."pausedWorkflowScheduledRunQueueBehavior", w."pausedWorkflowQueueTTL"
 FROM
     "WorkflowVersion" as wv
@@ -1480,6 +1485,7 @@ func (q *Queries) GetWorkflowVersionById(ctx context.Context, db DBTX, arg GetWo
 		&i.WorkflowVersion.IdempotencyMethod,
 		&i.WorkflowVersion.IsUsingDagOperator,
 		&i.WorkflowVersion.DagShape,
+		&i.WorkflowVersion.RequiresAuth,
 		&i.WorkflowVersion.IsDynamicDag,
 		&i.Workflow.ID,
 		&i.Workflow.CreatedAt,
@@ -1572,7 +1578,7 @@ func (q *Queries) GetWorkflowVersionEventTriggerRefs(ctx context.Context, db DBT
 
 const getWorkflowVersionForEngine = `-- name: GetWorkflowVersionForEngine :many
 SELECT
-    workflowversions.id, workflowversions."createdAt", workflowversions."updatedAt", workflowversions."deletedAt", workflowversions.version, workflowversions."order", workflowversions."workflowId", workflowversions.checksum, workflowversions."scheduleTimeout", workflowversions."onFailureJobId", workflowversions.sticky, workflowversions.kind, workflowversions."defaultPriority", workflowversions."createWorkflowVersionOpts", workflowversions."inputJsonSchema", workflowversions."idempotencyKeyExpression", workflowversions."idempotencyKeyTtlMs", workflowversions."idempotencyMethod", workflowversions."isUsingDagOperator", workflowversions."dagShape", workflowversions."isDynamicDag",
+    workflowversions.id, workflowversions."createdAt", workflowversions."updatedAt", workflowversions."deletedAt", workflowversions.version, workflowversions."order", workflowversions."workflowId", workflowversions.checksum, workflowversions."scheduleTimeout", workflowversions."onFailureJobId", workflowversions.sticky, workflowversions.kind, workflowversions."defaultPriority", workflowversions."createWorkflowVersionOpts", workflowversions."inputJsonSchema", workflowversions."idempotencyKeyExpression", workflowversions."idempotencyKeyTtlMs", workflowversions."idempotencyMethod", workflowversions."isUsingDagOperator", workflowversions."dagShape", workflowversions."requiresAuth", workflowversions."isDynamicDag",
     w."name" as "workflowName",
     wc."limitStrategy" as "concurrencyLimitStrategy",
     wc."maxRuns" as "concurrencyMaxRuns",
@@ -1635,6 +1641,7 @@ func (q *Queries) GetWorkflowVersionForEngine(ctx context.Context, db DBTX, arg 
 			&i.WorkflowVersion.IdempotencyMethod,
 			&i.WorkflowVersion.IsUsingDagOperator,
 			&i.WorkflowVersion.DagShape,
+			&i.WorkflowVersion.RequiresAuth,
 			&i.WorkflowVersion.IsDynamicDag,
 			&i.WorkflowName,
 			&i.ConcurrencyLimitStrategy,
@@ -1702,7 +1709,7 @@ const linkOnFailureJob = `-- name: LinkOnFailureJob :one
 UPDATE "WorkflowVersion"
 SET "onFailureJobId" = $1::uuid
 WHERE "id" = $2::uuid
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "isDynamicDag"
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth", "isDynamicDag"
 `
 
 type LinkOnFailureJobParams struct {
@@ -1734,6 +1741,7 @@ func (q *Queries) LinkOnFailureJob(ctx context.Context, db DBTX, arg LinkOnFailu
 		&i.IdempotencyMethod,
 		&i.IsUsingDagOperator,
 		&i.DagShape,
+		&i.RequiresAuth,
 		&i.IsDynamicDag,
 	)
 	return &i, err
@@ -2199,7 +2207,7 @@ func (q *Queries) ListWorkflowNamesByIds(ctx context.Context, db DBTX, ids []uui
 }
 
 const listWorkflowVersionsByIds = `-- name: ListWorkflowVersionsByIds :many
-SELECT id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "isDynamicDag"
+SELECT id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth", "isDynamicDag"
 FROM "WorkflowVersion"
 WHERE
     "id" = ANY($1::uuid[])
@@ -2236,6 +2244,7 @@ func (q *Queries) ListWorkflowVersionsByIds(ctx context.Context, db DBTX, ids []
 			&i.IdempotencyMethod,
 			&i.IsUsingDagOperator,
 			&i.DagShape,
+			&i.RequiresAuth,
 			&i.IsDynamicDag,
 		); err != nil {
 			return nil, err

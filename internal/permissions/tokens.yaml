@@ -16,6 +16,11 @@ unavailable:
     - TenantInviteReject
     - MetadataListIntegrations
 
+# unavailable operations a token may still call on its own row, so the CLI can revoke its token on logout
+self:
+  rest:
+    - ApiTokenUpdateRevoke
+
 capabilities:
   all:
     bundle: true
@@ -80,6 +85,15 @@ capabilities:
       - /Dispatcher/SubscribeToWorkflowEvents
       - /v1.V1Dispatcher/ListenForDurableEvent
       - /v1.V1Streams/Subscribe
+
+  run-token:
+    group: "Processes"
+    description: "Run a sandbox harness: trigger allowed tool runs and read their results"
+    grpc:
+      - /WorkflowService/TriggerWorkflow
+      - /v1.AdminService/TriggerWorkflowRun
+      - /v1.AdminService/GetRunDetails
+      - /Dispatcher/SubscribeToWorkflowRuns
 
   runs:read:
     group: "Runs"

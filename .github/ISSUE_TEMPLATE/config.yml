@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question
+    url: https://github.com/hatchet-dev/hatchet/discussions
+    about: Questions and general discussion belong in Discussions, not issues.

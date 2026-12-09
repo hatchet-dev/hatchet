@@ -133,6 +133,7 @@ INSERT INTO "WorkflowVersion" (
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
     "idempotencyMethod",
+    "requiresAuth",
     "isDynamicDag"
 ) VALUES (
     @id::uuid,
@@ -154,6 +155,7 @@ INSERT INTO "WorkflowVersion" (
     sqlc.narg('idempotencyKeyExpression')::text,
     sqlc.narg('idempotencyKeyTtlMs')::bigint,
     sqlc.narg('idempotencyMethod')::idempotency_method,
+    @requiresAuth::boolean,
     @isDynamicDag::boolean
 ) RETURNING *;
 

@@ -2386,6 +2386,8 @@ type APIToken struct {
 	ReadOnly     bool               `json:"readOnly"`
 	Capabilities []string           `json:"capabilities"`
 	RevokedAt    pgtype.Timestamptz `json:"revokedAt"`
+	RunContext   []byte             `json:"runContext"`
+	SpawnCount   int32              `json:"spawnCount"`
 }
 
 type Action struct {
@@ -3728,6 +3730,7 @@ type V1Sandbox struct {
 	LastUsedAt       pgtype.Timestamptz    `json:"last_used_at"`
 	DeletedAt        pgtype.Timestamptz    `json:"deleted_at"`
 	Egress           []byte                `json:"egress"`
+	RunTokenID       *uuid.UUID            `json:"run_token_id"`
 }
 
 type V1SandboxEvent struct {
@@ -4008,6 +4011,7 @@ type V1Task struct {
 	ChildTaskDesiredWorkerLabels []byte             `json:"child_task_desired_worker_labels"`
 	TaskInputPayloadVersion      int16              `json:"task_input_payload_version"`
 	MaxReassignmentsAllowed      pgtype.Int4        `json:"max_reassignments_allowed"`
+	AuthContext                  []byte             `json:"auth_context"`
 }
 
 type V1TaskEvent struct {
@@ -4421,5 +4425,6 @@ type WorkflowVersion struct {
 	IdempotencyMethod         NullIdempotencyMethod `json:"idempotencyMethod"`
 	IsUsingDagOperator        bool                  `json:"isUsingDagOperator"`
 	DagShape                  []byte                `json:"dagShape"`
+	RequiresAuth              bool                  `json:"requiresAuth"`
 	IsDynamicDag              bool                  `json:"isDynamicDag"`
 }

@@ -12,9 +12,14 @@ const BUILT_IN_ROLES: TenantRole[] = [
 ];
 
 // Roles only change when the server is redeployed, so they are fetched once per tenant. The tenant is
-// optional because role pickers also render outside tenant routes.
-export function useTenantRoles() {
-  const { tenantId, membership } = useAppContext();
+// optional because role pickers also render outside tenant routes. Pages outside a tenant route, such
+// as the CLI login approval, pass the tenant and role they act on instead of the current ones.
+export function useTenantRoles(target?: {
+  tenantId: string | undefined;
+  membership: string | undefined;
+}) {
+  const appContext = useAppContext();
+  const { tenantId, membership } = target ?? appContext;
 
   const query = useQuery({
     ...queries.roles.list(tenantId ?? ''),

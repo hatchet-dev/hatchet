@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 )
 
 const TaskName = "hatchet-sandbox"
@@ -33,6 +35,39 @@ type TurnInput struct {
 	InheritMetadata bool              `json:"inheritMetadata,omitempty"`
 	Resources       *Resources        `json:"resources,omitempty"`
 	Egress          *Egress           `json:"egress,omitempty"`
+	Grant           *Grant            `json:"grant,omitempty"`
+}
+
+type Grant struct {
+	Session   GrantSession `json:"session"`
+	Workflows []string     `json:"workflows"`
+	MaxRuns   int32        `json:"maxRuns,omitempty"`
+}
+
+type GrantSession struct {
+	ID       string            `json:"id"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+func (o *Grant) validate() error {
+	if o.Session.ID == "" {
+		return errors.New("grant.session.id is required")
+	}
+	if len(o.Workflows) == 0 {
+		return errors.New("grant.workflows needs at least one workflow name")
+	}
+	if o.MaxRuns < 0 {
+		return errors.New("grant.maxRuns cannot be negative")
+	}
+	return nil
+}
+
+func (o *Grant) runContext() authz.RunContext {
+	return authz.RunContext{SessionID: o.Session.ID, SessionMetadata: o.Session.Metadata, Workflows: o.Workflows, MaxRuns: o.MaxRuns}
+}
+
+func EnvError(provider string, err error) error {
+	return fmt.Errorf("could not set environment variables on %s: %w", provider, err)
 }
 
 // Egress is the outbound network policy of a sandbox. Exactly one list is

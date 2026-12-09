@@ -2427,9 +2427,16 @@ func (r *OLAPRepositoryImpl) writeTaskBatch(ctx context.Context, tenantId uuid.U
 	inputCopiesToStore := make([]StoreOLAPPayloadOpts, 0)
 
 	var initiallyWrittenAsTerminalRows []UpdateTaskStatusRow
+	cutoff := r.oldestRetainedPartitionStart()
+	skipped := 0
 
 	for _, task := range tasks {
 		if _, notAcquired := workflowRunIdsOfLocksNotAcquired[task.WorkflowRunID]; notAcquired {
+			continue
+		}
+
+		if task.InsertedAt.Time.Before(cutoff) || (task.DagID.Valid && task.DagInsertedAt.Time.Before(cutoff)) {
+			skipped++
 			continue
 		}
 
@@ -2485,6 +2492,10 @@ func (r *OLAPRepositoryImpl) writeTaskBatch(ctx context.Context, tenantId uuid.U
 				DagInsertedAt:  task.DagInsertedAt,
 			})
 		}
+	}
+
+	if skipped > 0 {
+		r.l.Warn().Ctx(ctx).Str("tenant_id", tenantId.String()).Int("skipped", skipped).Msg("skipping olap tasks whose partitions are no longer retained")
 	}
 
 	if len(params.Ids) == 0 {
@@ -2593,9 +2604,16 @@ func (r *OLAPRepositoryImpl) writeDAGBatch(ctx context.Context, tenantId uuid.UU
 	params := sqlcv1.CreateDAGsOLAPOverwriteParams{}
 	inputCopiesToStore := make([]StoreOLAPPayloadOpts, 0)
 	selfMappingParams := sqlcv1.CreateDagToTaskOLAPSelfMappingsParams{}
+	cutoff := r.oldestRetainedPartitionStart()
+	skipped := 0
 
 	for _, dag := range dags {
 		if _, notAcquired := workflowRunIdsOfLocksNotAcquired[dag.ExternalID]; notAcquired {
+			continue
+		}
+
+		if dag.InsertedAt.Time.Before(cutoff) {
+			skipped++
 			continue
 		}
 
@@ -2625,6 +2643,10 @@ func (r *OLAPRepositoryImpl) writeDAGBatch(ctx context.Context, tenantId uuid.UU
 		params.IdempotencyKeys = append(params.IdempotencyKeys, dag.IdempotencyKey)
 		params.IsDagOperators = append(params.IsDagOperators, dag.IsOperatorRun)
 		params.PayloadReferenceIds = append(params.PayloadReferenceIds, dag.PayloadReferenceID)
+	}
+
+	if skipped > 0 {
+		r.l.Warn().Ctx(ctx).Str("tenant_id", tenantId.String()).Int("skipped", skipped).Msg("skipping olap dags whose partitions are no longer retained")
 	}
 
 	if len(params.Ids) == 0 {
