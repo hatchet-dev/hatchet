@@ -8,7 +8,7 @@
 --      tables, per-day view partitions) is created and retired through a function defined here, so the
 --      shape of a dynamic table is written exactly once in this file: either as a template table the
 --      function copies with CREATE TABLE ... LIKE, or as the parent of a partitioned table.
---   2. Partitions and ownership: v2_process, v2_partition, v2_tenant_partition.
+--   2. Partitions and ownership: v2_process, v2_partition, v2_tenant_partition, v2_namespace_consumer.
 --   3. The log: v2_stream_chunk and the v2_stream_event template.
 --   4. Configuration: v2_task_version, its policy child tables and its side indexes.
 --   5. Views: v2_active_runs, v2_finalized_runs, v2_durable_log_view, v2_wait_condition.
@@ -24,6 +24,15 @@
 --   in the engine reads it yet: pkg/repository/sqlcv2 type-checks it and generates its row types, and
 --   `task v2-schema-apply` loads it into a fresh database (DATABASE_URL) for local work. Migrations are
 --   added once the schema is agreed on.
+--
+--   Changelog. 2026-12-09, Alexander's review of the event-tail DDL: topics are UUIDv7 only (checked on
+--   the event template; v2_derived_topic is gone, keyed resources carry a topic_id minted at insert);
+--   checkpoints are per namespace and per consumer (v2_namespace_consumer, v2_checkpoint_namespace
+--   replace v2_partition.applied_event_id / applied_at / standby_process_id and
+--   v2_checkpoint_partition); events carry namespace_id with a (namespace_id, id) index for the
+--   per-namespace tail; every table that projects a topic begins with tenant_id, namespace,
+--   last_event_id, chunk_ranges (v2_wait_condition.registered_event_id and
+--   v2_idempotency_key.claimed_event_id are now last_event_id, each with chunk_ranges beside it).
 --
 --   A tenant is served by the v2 engine when it has a v2_tenant row, which only `hatchet-admin tenant
 --   opt-in-v2` creates. To flip a local tenant: `go run ./cmd/hatchet-migrate` (v0/v1 schema), then
@@ -45,15 +54,24 @@
 --   * The scheduler is one single-threaded loop per (tenant_id, namespace) that keeps queue, slot,
 --     concurrency and timer state in memory and learns about changes from its partition's event log:
 --     the writer of an event publishes a pub/sub wake-up carrying the event row after commit, and the
---     partition owner tails the log from v2_partition.applied_event_id as the backstop and at startup
---     (event-sourced scheduler design, rev 4). The tables here are the durable truth it rebuilds from
---     on takeover, not the data structure it polls.
+--     partition owner tails the log by id as the backstop and at startup, from the position its
+--     predecessor checkpointed per namespace (v2_namespace_consumer, v2_checkpoint_namespace). A
+--     standby tails one namespace by (namespace_id, id) and decides nothing; a namespace may have n
+--     of them (event-sourced scheduler design, rev 5). The tables here are the durable truth a
+--     consumer rebuilds from on takeover, not the data structure it polls.
 --   * There is no outbox in v2, private or pgoutbox: the log is the only hand-off to a scheduler, and
 --     the scheduler's hand-off to a dispatcher is a pub/sub push with the ack timeout as its backstop.
---   * Every table that is the projection of a log topic carries last_event_id (and chunk_ranges):
---     the pointer the tail reader skips by. On v2_task_version and v2_worker the pointer is nullable
---     and NULL until the writer appends its event (phase 1 writes it from branch 3 on); on the run
---     views it has always been written with the event.
+--   * Every log topic is a UUIDv7, checked on the event template: a task, user event, stream, cron,
+--     schedule, filter, worker or task version id. A resource with no uuid of its own (a rate limit
+--     key, a shared concurrency strategy, a namespace's control topic) carries a topic_id minted at
+--     insert on its row, and the keyed row IS the mapping from key to topic. There are no derived
+--     (hashed) topics.
+--   * Every table that is the projection of a log topic carries last_event_id and chunk_ranges, the
+--     pointer the tail reader skips by, and begins with exactly tenant_id, namespace, last_event_id,
+--     chunk_ranges, then its primary key column(s); child tables keep tenant_id, namespace first and
+--     carry no pointer (the parent's governs them). On v2_task_version and v2_worker the pointer is
+--     nullable and NULL until the writer appends its event (phase 1 writes it from branch 3 on); on
+--     every other projection it has always been written with the event.
 --   * View updates are performed by the application in the same transaction as the event append.
 --     There are deliberately no triggers that project events onto views: the view controllers live in
 --     Go, where they can be batched and reasoned about.
@@ -113,6 +131,17 @@ CREATE OR REPLACE FUNCTION v2_is_uuid7(id uuid) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
     SELECT get_byte(uuid_send(id), 6) >> 4 = 7;
+$$;
+
+-- v2_uuid7 mints a UUIDv7 in SQL (uuidv7() is Postgres 18 only): the millisecond timestamp, the
+-- version nibble, then 74 random bits taken from gen_random_uuid(), whose variant bits are already
+-- set. Used where a row mints its own topic as it is inserted (v2_assign_namespace mints the
+-- namespace's control topic); the application mints the same shape in Go everywhere else.
+CREATE OR REPLACE FUNCTION v2_uuid7() RETURNS uuid
+    LANGUAGE sql VOLATILE PARALLEL SAFE AS
+$$
+    SELECT (lpad(to_hex((extract(epoch FROM clock_timestamp()) * 1000)::bigint), 12, '0') || '7' || substr(r, 14, 3) || substr(r, 17, 16))::uuid
+    FROM (SELECT replace(gen_random_uuid()::text, '-', '') AS r) AS s;
 $$;
 
 -- v2_uuid7_timestamp reads the millisecond timestamp out of a UUIDv7 (uuid_extract_timestamp is
@@ -253,22 +282,6 @@ CREATE OR REPLACE FUNCTION v2_scheduler_topic(p_tenant_id uuid, p_namespace text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
     SELECT format('v2_sched.%s.%s', p_tenant_id, p_namespace);
-$$;
-
--- v2_derived_topic names a log topic for a resource that has no uuid of its own (a rate limit key,
--- a shared concurrency strategy, the namespace itself): UUIDv3 over tenant/namespace/kind/key, so
--- SQL and Go (md5 of the same '/'-joined string, then the same two nibbles) derive the same id with
--- no lookup. md5 is built in; uuid5 would need
--- pgcrypto. Derived topics are low volume, so losing UUIDv7 insert locality costs nothing.
-CREATE OR REPLACE FUNCTION v2_derived_topic(p_tenant_id uuid, p_namespace text, p_kind text, p_key text) RETURNS uuid
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
-$$
-    -- md5 hex with the version nibble forced to 3 and the variant nibble to 8 (10xx); two hash bits
-    -- are spent on the variant, which is what RFC 4122 does too
-    SELECT overlay(
-        overlay(md5(p_tenant_id::text || '/' || p_namespace || '/' || p_kind || '/' || p_key) PLACING '3' FROM 13 FOR 1)
-        PLACING '8' FROM 17 FOR 1
-    )::uuid;
 $$;
 
 -- v2_precreate_chunk allocates the next chunk of a partition and creates its event table, in state
@@ -521,7 +534,10 @@ $$;
 
 -- v2_assign_namespace registers a (tenant_id, namespace) and places it on a partition. Placement is
 -- by hash so the table never needs a read to pick a partition; a hot namespace is moved by the
--- migration procedure described on v2_tenant_partition, not by placement. Returns the partition id.
+-- migration procedure described on v2_tenant_partition, not by placement. The row mints the
+-- namespace's control topic (control_topic_id, a UUIDv7) as it is created; its surrogate id (the
+-- namespace_id every event of the namespace carries) comes from the identity column. Returns the
+-- partition id.
 CREATE OR REPLACE FUNCTION v2_assign_namespace(p_tenant_id uuid, p_namespace text) RETURNS smallint
     LANGUAGE plpgsql AS
 $$
@@ -533,8 +549,8 @@ BEGIN
 
     v_partition := (abs(hashtext(p_tenant_id::text || '/' || p_namespace)) % v_count)::smallint;
 
-    INSERT INTO v2_tenant_partition (tenant_id, namespace, partition_id)
-    VALUES (p_tenant_id, p_namespace, v_partition)
+    INSERT INTO v2_tenant_partition (tenant_id, namespace, partition_id, control_topic_id)
+    VALUES (p_tenant_id, p_namespace, v_partition, v2_uuid7())
     ON CONFLICT (tenant_id, namespace) DO NOTHING;
 
     SELECT partition_id INTO v_partition FROM v2_tenant_partition WHERE tenant_id = p_tenant_id AND namespace = p_namespace;
@@ -623,20 +639,38 @@ BEGIN
 END;
 $$;
 
--- v2_checkpoint_partition records the safe horizon the owner has applied (event-sourced scheduler
--- design, 3.3): every committed event of the partition with id <= p_event_id is reflected in the
--- owner's memory. Written on the ownership tick, fenced; a takeover starts its tail read here
--- instead of at the oldest view row.
-CREATE OR REPLACE FUNCTION v2_checkpoint_partition(p_partition_id smallint, p_process_id uuid, p_event_id bigint) RETURNS void
+-- v2_checkpoint_namespace records the safe position a consumer of a namespace has applied
+-- (event-sourced scheduler design, 3.3): every committed event of the namespace with id <= p_event_id
+-- is reflected in that consumer's memory. The consumer's v2_namespace_consumer row must exist (the
+-- consumer inserts it with its role when it starts tailing); the position only moves forward. Fenced
+-- by the row's role: an OWNER row is written only by the current owner of the namespace's partition
+-- (so a stale owner's late checkpoint is refused, as its decisions are by v2_assert_partition_owner);
+-- a STANDBY row only by a live v2_process. Written on the consumer's tick; a takeover starts its tail
+-- read at the predecessor's position instead of at the oldest view row.
+CREATE OR REPLACE FUNCTION v2_checkpoint_namespace(p_tenant_id uuid, p_namespace text, p_process_id uuid, p_event_id bigint) RETURNS void
     LANGUAGE plpgsql AS
 $$
 BEGIN
-    UPDATE v2_partition
-    SET applied_event_id = GREATEST(COALESCE(applied_event_id, 0), p_event_id), applied_at = now()
-    WHERE id = p_partition_id AND owner_process_id = p_process_id;
+    UPDATE v2_namespace_consumer c
+    SET applied_event_id = GREATEST(COALESCE(c.applied_event_id, 0), p_event_id), applied_at = now()
+    WHERE c.tenant_id = p_tenant_id
+      AND c.namespace = p_namespace
+      AND c.process_id = p_process_id
+      AND CASE c.role
+            WHEN 'OWNER' THEN EXISTS (
+                SELECT 1
+                FROM v2_tenant_partition tp
+                JOIN v2_partition p ON p.id = tp.partition_id
+                WHERE tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace AND p.owner_process_id = p_process_id
+            )
+            WHEN 'STANDBY' THEN EXISTS (
+                SELECT 1 FROM v2_process pr WHERE pr.process_id = p_process_id AND pr.expires_at > now()
+            )
+          END;
 
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'process % does not own partition %', p_process_id, p_partition_id USING ERRCODE = 'V2P01';
+        RAISE EXCEPTION 'process % is not a live consumer of namespace %/%', p_process_id, p_tenant_id, p_namespace
+            USING ERRCODE = 'V2P02';
     END IF;
 END;
 $$;
@@ -738,18 +772,12 @@ CREATE TABLE v2_partition (
     id                smallint    NOT NULL,
     -- The only hot column: writers cache it and refresh on NOTIFY. No FK (circular with v2_stream_chunk).
     active_chunk_id   bigint      NOT NULL,
-    -- ownership; liveness is resolved through v2_process, never by a column here
+    -- ownership; liveness is resolved through v2_process, never by a column here. What the owner
+    -- has applied is not recorded here: positions are per namespace and per consumer
+    -- (v2_namespace_consumer), so a standby of one namespace and the owner of the whole partition
+    -- checkpoint the same way
     owner_process_id  uuid,
     claimed_at        timestamptz,
-    -- the safe horizon the owner has applied (v2_checkpoint_partition): a takeover tails the log
-    -- from here. NULL until the first owner checkpoints; a takeover then starts 2^17 ids below the
-    -- sequence's last_value, which covers every id an in-flight batch can hold
-    applied_event_id  bigint,
-    applied_at        timestamptz,
-    -- the scheduler that applies this partition's log without deciding; it is the preferred next
-    -- owner. Liveness through v2_process like the owner. Phase 1 has the column only; the claim
-    -- function and the pool policy come with the standby
-    standby_process_id uuid,
     CONSTRAINT v2_partition_pkey PRIMARY KEY (id)
 );
 
@@ -766,6 +794,13 @@ CREATE TYPE v2_namespace_state AS ENUM ('ACTIVE', 'MIGRATING', 'PAUSED');
 CREATE TABLE v2_tenant_partition (
     tenant_id            uuid                NOT NULL,
     namespace            text                NOT NULL,
+    -- the namespace's surrogate: every event of the namespace carries it as namespace_id (8 bytes
+    -- instead of a uuid and a text), and the per-namespace tail index is keyed by it
+    id                   bigint              GENERATED ALWAYS AS IDENTITY,
+    -- the namespace's control topic (NAMESPACE_* events, the cutover marker of a move): a UUIDv7
+    -- minted when the row is created (v2_assign_namespace). This row is the mapping from the
+    -- namespace to its topic; nothing derives it
+    control_topic_id     uuid                NOT NULL,
     partition_id         smallint            NOT NULL REFERENCES v2_partition (id),
     state                v2_namespace_state  NOT NULL DEFAULT 'ACTIVE',
     target_partition_id  smallint            REFERENCES v2_partition (id),
@@ -774,13 +809,48 @@ CREATE TABLE v2_tenant_partition (
     last_active_at       timestamptz         NOT NULL DEFAULT now(),
     created_at           timestamptz         NOT NULL DEFAULT now(),
     CONSTRAINT v2_tenant_partition_pkey PRIMARY KEY (tenant_id, namespace),
-    CONSTRAINT v2_tenant_partition_namespace_check CHECK (length(namespace) > 0)
+    CONSTRAINT v2_tenant_partition_id_key UNIQUE (id),
+    CONSTRAINT v2_tenant_partition_namespace_check CHECK (length(namespace) > 0),
+    CONSTRAINT v2_tenant_partition_control_topic_uuid7_check CHECK (v2_is_uuid7(control_topic_id))
 );
 
 -- The owner's startup scan: every namespace on my partitions, most recently active first.
 CREATE INDEX v2_tenant_partition_partition_active_idx ON v2_tenant_partition (partition_id, last_active_at DESC);
 
 ALTER TABLE v2_tenant_partition SET (fillfactor = 80);
+
+-- OWNER    the process that owns the namespace's partition and schedules it
+-- STANDBY  a process that applies the namespace's events and decides nothing
+CREATE TYPE v2_consumer_role AS ENUM ('OWNER', 'STANDBY');
+
+-- One row per (namespace, process) that tails the namespace's events: the consumer's role and the
+-- position it has applied (v2_checkpoint_namespace). The partition owner writes an OWNER row for each
+-- namespace it schedules (one position per namespace, though it tails the whole partition by id and
+-- applies every namespace at once); each standby writes a STANDBY row for the namespace it follows by
+-- (namespace_id, id). A namespace may have any number of standbys. Liveness is v2_process, as
+-- everywhere: a row whose process has expired is dead, and the owner deletes such rows on its tick,
+-- after a takeover has read its predecessor's position from them. The position is where a successor
+-- starts tailing (startup, takeover, promotion of a standby); the view rows' pointers make the
+-- re-read a no-op, the position bounds how much is re-read. No row: the consumer starts a bounded
+-- distance below the partition sequence's last_value (event-sourced scheduler design, 4.4).
+CREATE TABLE v2_namespace_consumer (
+    tenant_id         uuid              NOT NULL,
+    namespace         text              NOT NULL,
+    process_id        uuid              NOT NULL,
+    role              v2_consumer_role  NOT NULL,
+    -- every committed event of the namespace with id <= applied_event_id is in this consumer's
+    -- memory; NULL until its first checkpoint
+    applied_event_id  bigint,
+    applied_at        timestamptz,
+    created_at        timestamptz       NOT NULL DEFAULT now(),
+    CONSTRAINT v2_namespace_consumer_pkey PRIMARY KEY (tenant_id, namespace, process_id)
+);
+
+-- the rows of one process: cleanup when it is gone, and what a process follows
+CREATE INDEX v2_namespace_consumer_process_idx ON v2_namespace_consumer (process_id);
+
+-- The checkpoint rewrites the same rows every tick; fillfactor leaves room for HOT updates.
+ALTER TABLE v2_namespace_consumer SET (fillfactor = 50);
 
 
 -- -----------------------------------------------------------------------------------------------------
@@ -847,15 +917,20 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- sequence. Keeping the template as a real table gives sqlc a row type and keeps the one definition
 -- of an event in this file.
 --
--- Primary key choice: (tenant_id, topic_id, id) is the ONLY index on a chunk table.
+-- Primary key choice: (tenant_id, topic_id, id); the two position indexes below are the only others.
 --   * It is unique because id is unique within a partition, and a chunk belongs to one partition.
 --   * It is the exact order the exporter writes the file in, so export is an index scan, not a sort.
 --   * It is the exact access path of a hot replay: one range per topic.
 --   * UUIDv7 topic ids plus an increasing id make inserts land near the right edge of each tenant's
 --     key range, so the index behaves close to append-only despite the random-looking leading key.
---   * A separate PRIMARY KEY (id) would be a second btree maintained on every insert for a lookup
---     nothing performs: views reference events by id but never fetch them by id alone.
--- Row shape: ~70 bytes of fixed columns plus the payload. kind is a smallint (not an enum) so the
+--     Every topic is a UUIDv7 (checked below): a resource with no uuid of its own carries a minted
+--     topic_id on its row (v2_rate_limit, v2_concurrency_strategy, v2_tenant_partition).
+--   * A PRIMARY KEY (id) with a secondary (tenant_id, topic_id, id) is the same two btrees with the
+--     same numbers (tail POC B, variant 4); views reference events by id but never fetch them by id
+--     alone, and the present key is the exporter's order. Keep it.
+-- namespace_id is v2_tenant_partition.id, the surrogate of the (tenant_id, namespace) the event
+-- belongs to, set by the writer from its placement; it exists for the per-namespace tail index.
+-- Row shape: ~78 bytes of fixed columns plus the payload. kind is a smallint (not an enum) so the
 -- file format carries it as two bytes and new kinds never need a type change; the kinds and their
 -- numbers are owned by Go (pkg/repository/v2/kinds.go). WORKER_HEARTBEAT (87) exists: one event
 -- per worker heartbeat, never coalesced, because the scheduler's liveness verdict is computed from
@@ -864,9 +939,8 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- Payload: bytea, framed as uint32 BE header length | JSON header | body. The header is the small
 -- part the scheduler's state machine reads (and the part a tail read projects); the body is the
 -- serialized task input, output, user event body or stream message, opaque to the engine. The
--- header of a topic-opening event (TASK_CREATED, WORKER_REGISTERED, ...) carries the namespace, which
--- is how a per-partition reader demultiplexes events to namespace loops without a namespace column
--- here. Below, "payload" means the whole framed value. There is no
+-- header of a topic-opening event (TASK_CREATED, WORKER_REGISTERED, ...) carries the namespace name;
+-- the row carries namespace_id. Below, "payload" means the whole framed value. There is no
 -- separate payload table: task inputs, outputs, user event bodies and stream messages of any size are
 -- events. The application inlines bodies up to a cap (64 KiB) in the lifecycle event and writes larger
 -- ones as a PAYLOAD event that the lifecycle event points to, so the common case stays one row and
@@ -902,25 +976,48 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- nothing but psql readability (use convert_from(payload, 'UTF8')::jsonb when debugging) and buys the
 -- numbers above on the hottest insert and the whole export path.
 CREATE TABLE v2_stream_event (
-    id           bigint       NOT NULL,                 -- DEFAULT nextval('v2_event_id_s{partition}') on each copy
-    tenant_id    uuid         NOT NULL,
-    topic_id     uuid         NOT NULL,                 -- UUIDv7: a task id, a user event id, a stream id
-    kind         smallint     NOT NULL,
-    inserted_at  timestamptz  NOT NULL DEFAULT now(),
-    payload      bytea        NOT NULL,
-    CONSTRAINT v2_stream_event_pkey PRIMARY KEY (tenant_id, topic_id, id)
+    id            bigint       NOT NULL,                -- DEFAULT nextval('v2_event_id_s{partition}') on each copy
+    tenant_id     uuid         NOT NULL,
+    namespace_id  bigint       NOT NULL,                -- v2_tenant_partition.id of the event's namespace
+    topic_id      uuid         NOT NULL,                -- UUIDv7: the resource's id, or the topic_id its row minted
+    kind          smallint     NOT NULL,
+    inserted_at   timestamptz  NOT NULL DEFAULT now(),
+    payload       bytea        NOT NULL,
+    CONSTRAINT v2_stream_event_pkey PRIMARY KEY (tenant_id, topic_id, id),
+    CONSTRAINT v2_stream_event_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
--- The one secondary index on a chunk table: the log's position index. It serves the scheduler's tail
--- read (WHERE id > $pos ORDER BY id LIMIT n) at startup, on catch-up, as the backstop of the pub/sub
--- wake-ups and on a standby, which the primary key cannot serve because the tail must find topics the
--- reader does not know yet. A btree, not BRIN, measured on a 20M-row chunk (tail POC, 2026-12-09):
--- 0.6 to 0.9 ms per 1000-row page against 2.8 ms (BRIN, 128 pages per range) and 10 ms (16); it
--- serves the ordered LIMIT, the bounded range and the hole probe (id = ANY) as plain index scans
--- where BRIN cannot return rows in order; it needs no ANALYZE and no summarization on a table with
--- autovacuum off. Cost: +80 bytes of WAL per event (+6.7 %), ~21 MB per 1M rows, dropped with the chunk.
--- Copied onto every chunk table by v2_precreate_chunk (LIKE ... INCLUDING ALL).
+-- Three access paths, three indexes, each copied onto every chunk table by v2_precreate_chunk
+-- (LIKE ... INCLUDING INDEXES) and dropped with it:
+--   1. Topic replay: the primary key, one range per (tenant_id, topic_id). 14 buffers, 0.2 to 0.6 ms
+--      warm per topic (tail POC B); unchanged by the two indexes below.
+--   2. Partition tail, the owner's read: WHERE id > $pos ORDER BY id LIMIT n over every namespace of
+--      the partition, at startup, on catch-up, as the backstop of the pub/sub wake-ups. The primary
+--      key cannot serve it because the tail must find topics the reader does not know yet. A btree,
+--      not BRIN, measured on a 20M-row chunk (tail POC B, 2026-12-09): 0.6 to 0.9 ms per 1000-row
+--      page against 2.8 ms (BRIN, 128 pages per range) and 10 ms (16); it serves the ordered LIMIT,
+--      the bounded range and the hole probe (id = ANY) as plain index scans where BRIN cannot return
+--      rows in order; it needs no ANALYZE and no summarization on a table with autovacuum off. Cost:
+--      +80 bytes of WAL per event (+6.7 %), ~21 MB per 1M rows.
+--   3. Namespace tail, a standby's read: WHERE namespace_id = $ns AND id > $pos ORDER BY id LIMIT n,
+--      one namespace out of the partition's. Without its own index this is a filter over the
+--      position scan: 4 to 10 ms p50 for a cold namespace and 260 ms p50 (2.4 to 3 s max) for a hot
+--      one on 5M rows, 9.7 ms and 23 s on 20M (tail POC B). With btree (namespace_id, id) it is a
+--      position read again. Measured against variants 3 (btree id) and 5a (text namespace index) on
+--      a 5M-row chunk (tail POC B addendum, 2026-12-09): 1.0 to 1.2 ms per 1000-row page for a cold
+--      namespace (~1000 buffers) and 453 buffers for a hot one, the same reads as the text
+--      (tenant_id, namespace, id) index of 5a, with an index of 30 MB per 1M rows packed and 39 MB
+--      grown under inserts, against 82 MB for the text key (the key is 16 bytes, not ~46). Cost over
+--      btree (id) alone: +60 to +130 bytes of WAL per event (1,335 to 1,408 B per row against 1,266
+--      to 1,278; the primary key alone is 1,166 to 1,175), no measurable insert throughput
+--      difference (59k to 71k rows/s for every variant on a loaded host). The partition tail (0.7 to
+--      1.1 ms, 149 to 695 buffers) and replay (14 buffers) are unchanged. Planner note: on an
+--      analyzed table with the default random_page_cost the planner filters the id index instead
+--      for a namespace that is 30 % of the partition (5,624 buffers, 10 to 20 ms per page); a
+--      never-analyzed chunk table (the production state) or random_page_cost = 1.1 (the SSD setting)
+--      uses this index, so if the roller analyzes chunks the engine's role sets random_page_cost.
 CREATE INDEX v2_stream_event_id_idx ON v2_stream_event (id);
+CREATE INDEX v2_stream_event_namespace_idx ON v2_stream_event (namespace_id, id);
 
 -- v2_stream_event_c{chunk_id}: see v2_precreate_chunk. Never partitioned, never updated, dropped by
 -- v2_drop_chunk_table. Writers INSERT ... RETURNING id in batches of 100 to 1000 rows and apply the
@@ -986,11 +1083,16 @@ CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 -- the registration appends TASK_VERSION_PUT and publishes the wake-up on the partition's subject, and
 -- the scheduler refreshes its cache from the event.
 CREATE TABLE v2_task_version (
-    -- UUIDv4, not v7: the table is not partitioned by id, and the v0 workflow ids are copied over
-    -- at cutover
-    id                         uuid                      NOT NULL DEFAULT gen_random_uuid(),
     tenant_id                  uuid                      NOT NULL,
     namespace                  text                      NOT NULL,
+    -- log pointer: the row and its children are the projection of TASK_VERSION_* events on the
+    -- version id's topic, written by the registration pipeline in the same batch as the event.
+    -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
+    last_event_id              bigint,
+    chunk_ranges               int8range[],
+    -- the version's topic, so a UUIDv7 like every topic (the event template checks it when the first
+    -- TASK_VERSION_PUT is appended). Not partitioned by id; v0 workflow ids are not carried over
+    id                         uuid                      NOT NULL DEFAULT v2_uuid7(),
     -- roots: the user-facing task or DAG name. steps: "<dag name>/<step_readable_id>"
     name                       text                      NOT NULL,
     kind                       v2_task_version_kind      NOT NULL,
@@ -1040,12 +1142,6 @@ CREATE TABLE v2_task_version (
     paused_cron_behavior       v2_paused_queue_behavior,
     paused_scheduled_behavior  v2_paused_queue_behavior,
     paused_queue_ttl           interval,
-
-    -- log pointer: the row and its children are the projection of TASK_VERSION_* events on the
-    -- version id's topic, written by the registration pipeline in the same batch as the event.
-    -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
-    last_event_id              bigint,
-    chunk_ranges               int8range[],
 
     created_at                 timestamptz               NOT NULL DEFAULT now(),
     updated_at                 timestamptz               NOT NULL DEFAULT now(),
@@ -1194,19 +1290,21 @@ CREATE INDEX v2_task_version_event_trigger_task_version_idx ON v2_task_version_e
 CREATE TABLE v2_concurrency_strategy (
     tenant_id            uuid                           NOT NULL,
     namespace            text                           NOT NULL,
+    last_event_id        bigint                         NOT NULL,
+    chunk_ranges         int8range[]                    NOT NULL,
     name                 text                           NOT NULL,
+    -- the topic CONCURRENCY_STRATEGY_* events are on, a UUIDv7 minted by the writer that creates the
+    -- row (the same batch appends the first event on it); this row is the mapping from the name to
+    -- the topic, and the row is the topic's projection
+    topic_id             uuid                           NOT NULL,
     strategy             v2_concurrency_limit_strategy  NOT NULL,
     expression           text                           NOT NULL,
     max_runs             integer                        NOT NULL,
     max_runs_expression  text,
-    -- v2_derived_topic(tenant_id, namespace, 'concurrency', name): the topic CONCURRENCY_STRATEGY_*
-    -- events are on; the row is their projection
-    topic_id             uuid                           NOT NULL,
-    last_event_id        bigint                         NOT NULL,
-    chunk_ranges         int8range[]                    NOT NULL,
     created_at           timestamptz                    NOT NULL DEFAULT now(),
     updated_at           timestamptz                    NOT NULL DEFAULT now(),
-    CONSTRAINT v2_concurrency_strategy_pkey PRIMARY KEY (tenant_id, namespace, name)
+    CONSTRAINT v2_concurrency_strategy_pkey PRIMARY KEY (tenant_id, namespace, name),
+    CONSTRAINT v2_concurrency_strategy_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
 
@@ -1228,10 +1326,10 @@ CREATE TABLE v2_concurrency_strategy (
 -- projected state can skip the view entirely and enumerate their partition's chunks through
 -- v2_stream_chunk (partition_id, id) instead.
 -- The same two columns sit on every other table that projects a topic (v2_worker, v2_task_version,
--- the triggers, rate limits and strategies of section 7): the scheduler's tail reader skips an event
--- at or before the row's pointer, which is what makes re-reading the log after a snapshot a no-op.
--- Claim and index rows that belong to another topic's projection (v2_wait_condition,
--- v2_idempotency_key) carry the single id of the event that created them instead.
+-- the triggers, rate limits and strategies of section 7, and the rows that belong to another topic's
+-- projection: v2_wait_condition, v2_idempotency_key): the scheduler's tail reader skips an event at or
+-- before the row's pointer, which is what makes re-reading the log after a snapshot a no-op. Every such
+-- table begins with tenant_id, namespace, last_event_id, chunk_ranges, then its primary key (header).
 
 CREATE TYPE v2_run_status AS ENUM (
     'QUEUED',                  -- eligible for assignment
@@ -1266,10 +1364,13 @@ CREATE TYPE v2_run_final_status AS ENUM ('COMPLETED', 'FAILED', 'CANCELLED', 'SK
 -- the task's own configuration beyond the two snapshotted fields (one lookup through task_version_id),
 -- its creation time (v2_uuid7_timestamp(id)).
 CREATE TABLE v2_active_runs (
-    id                     uuid                 NOT NULL,            -- UUIDv7; also the topic id
     tenant_id              uuid                 NOT NULL,
     namespace              text                 NOT NULL,
-    task_version_id              uuid                 NOT NULL,
+    -- log pointer
+    last_event_id          bigint               NOT NULL,
+    chunk_ranges           int8range[]          NOT NULL,
+    id                     uuid                 NOT NULL,            -- UUIDv7; also the topic id
+    task_version_id        uuid                 NOT NULL,
     status                 v2_run_status       NOT NULL DEFAULT 'QUEUED',
 
     -- place in the spawn tree. root_task_id is what the API calls the run; for a single task it is
@@ -1310,10 +1411,6 @@ CREATE TABLE v2_active_runs (
     started_at             timestamptz,
     timeout_at             timestamptz,
 
-    -- log pointer
-    last_event_id          bigint               NOT NULL,
-    chunk_ranges           int8range[]          NOT NULL,
-
     CONSTRAINT v2_active_runs_pkey PRIMARY KEY (id),
     CONSTRAINT v2_active_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 );
@@ -1342,11 +1439,13 @@ ALTER TABLE v2_active_runs SET (
 -- parents and durable replays, and the chunk list for the task detail page. last_event_id is kept
 -- separately from finalized_event_id because a late event (a log line after completion) moves it.
 CREATE TABLE v2_finalized_runs (
-    id                   uuid                   NOT NULL,
     tenant_id            uuid                   NOT NULL,
     namespace            text                   NOT NULL,
-    task_version_id            uuid                   NOT NULL,
-    status               v2_run_final_status   NOT NULL,
+    last_event_id        bigint                 NOT NULL,
+    chunk_ranges         int8range[]            NOT NULL,
+    id                   uuid                   NOT NULL,
+    task_version_id      uuid                   NOT NULL,
+    status               v2_run_final_status    NOT NULL,
     root_task_id         uuid                   NOT NULL,
     parent_task_id       uuid,
     child_index          integer,
@@ -1361,8 +1460,6 @@ CREATE TABLE v2_finalized_runs (
     -- TASK_CREATED event through created_event_id, which is on the log's offload path
     created_event_id     bigint                 NOT NULL,          -- the TASK_CREATED event, in the first chunk
     finalized_event_id   bigint                 NOT NULL,          -- the final lifecycle event; holds or references the output
-    last_event_id        bigint                 NOT NULL,
-    chunk_ranges         int8range[]            NOT NULL,
     CONSTRAINT v2_finalized_runs_pkey PRIMARY KEY (id),
     CONSTRAINT v2_finalized_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
@@ -1373,9 +1470,11 @@ CREATE TABLE v2_finalized_runs (
 -- a resume reads only chunk ids at or after snapshot_event_id. Rows leave on finalize; the finalized
 -- view's chunk_ranges still locate the full history.
 CREATE TABLE v2_durable_log_view (
-    task_id                 uuid         NOT NULL,
     tenant_id               uuid         NOT NULL,
     namespace               text         NOT NULL,
+    last_event_id           bigint       NOT NULL,
+    chunk_ranges            int8range[]  NOT NULL,
+    task_id                 uuid         NOT NULL,
     -- publisher epoch: bumped on every invocation, carried by every DURABLE_* event the invocation
     -- writes, so an event from a superseded invocation is rejected on apply
     invocation_count        integer      NOT NULL DEFAULT 0,
@@ -1384,8 +1483,6 @@ CREATE TABLE v2_durable_log_view (
     latest_satisfied_order  bigint       NOT NULL DEFAULT 0,
     snapshot                jsonb,
     snapshot_event_id       bigint,
-    last_event_id           bigint       NOT NULL,
-    chunk_ranges            int8range[]  NOT NULL,
     CONSTRAINT v2_durable_log_view_pkey PRIMARY KEY (task_id),
     CONSTRAINT v2_durable_log_view_id_uuid7_check CHECK (v2_is_uuid7(task_id))
 );
@@ -1413,10 +1510,15 @@ CREATE TYPE v2_wait_kind AS ENUM ('USER_EVENT', 'SLEEP', 'TASK_COMPLETION');
 -- FOR UPDATE across tenants, no cross-partition locking. A consequence worth stating: events match
 -- only within a namespace.
 CREATE TABLE v2_wait_condition (
-    id                 bigint          GENERATED ALWAYS AS IDENTITY,
     tenant_id          uuid            NOT NULL,
     namespace          text            NOT NULL,
+    -- log pointer: the event on the waiting task's topic that created this row (WAIT_REGISTERED once
+    -- it exists; until then the event of the batch that registered the wait). The row is never
+    -- updated, so this is also the id a replay of that event is a no-op at
+    last_event_id      bigint          NOT NULL,
+    chunk_ranges       int8range[]     NOT NULL,
     task_id            uuid            NOT NULL,          -- the waiting task
+    id                 bigint          GENERATED ALWAYS AS IDENTITY,
     durable_node_id    bigint,                            -- the durable log entry this resolves, if any
     kind               v2_wait_kind    NOT NULL,
     or_group_id        uuid            NOT NULL,
@@ -1427,9 +1529,6 @@ CREATE TABLE v2_wait_condition (
     wait_for_task_id   uuid,                              -- TASK_COMPLETION
     sleep_until        timestamptz,                       -- SLEEP
     registered_at      timestamptz     NOT NULL DEFAULT now(),
-    -- the WAIT_REGISTERED event on the waiting task's topic that created this row; the scheduler
-    -- skips a registration at or before it
-    registered_event_id bigint         NOT NULL,
     CONSTRAINT v2_wait_condition_pkey PRIMARY KEY (task_id, id),
     CONSTRAINT v2_wait_condition_kind_check CHECK (
         (kind = 'USER_EVENT' AND event_key IS NOT NULL)
@@ -1491,9 +1590,11 @@ ALTER TABLE v2_wait_condition SET (
 -- Every publish updates this row (last_offset, last_published_at, last_event_id, maybe chunk_ranges), so
 -- it is sized for HOT updates and vacuumed aggressively like v1_stream_topic was.
 CREATE TABLE v2_stream_view (
-    topic_id           uuid         NOT NULL,                      -- UUIDv7; the topic in the log
     tenant_id          uuid         NOT NULL,
     namespace          text         NOT NULL,
+    last_event_id      bigint       NOT NULL DEFAULT 0,
+    chunk_ranges       int8range[]  NOT NULL DEFAULT '{}',
+    topic_id           uuid         NOT NULL,                      -- UUIDv7; the topic in the log
     name               text         NOT NULL,                      -- the user-facing stream name
     created_at         timestamptz  NOT NULL DEFAULT now(),
     last_published_at  timestamptz  NOT NULL DEFAULT now(),
@@ -1501,8 +1602,6 @@ CREATE TABLE v2_stream_view (
     last_offset        bigint       NOT NULL DEFAULT 0,
     -- subscribers without a cursor start after this offset
     starting_offset    bigint       NOT NULL DEFAULT 0,
-    last_event_id      bigint       NOT NULL DEFAULT 0,
-    chunk_ranges       int8range[]  NOT NULL DEFAULT '{}',
     CONSTRAINT v2_stream_view_pkey PRIMARY KEY (topic_id),
     CONSTRAINT v2_stream_view_name_key UNIQUE (tenant_id, namespace, name),
     CONSTRAINT v2_stream_view_id_uuid7_check CHECK (v2_is_uuid7(topic_id))
@@ -1546,9 +1645,12 @@ CREATE TYPE v2_trigger_method AS ENUM ('DEFAULT', 'API');
 -- latest version. next_fire_at is rewritten on every fire: one update per fire per cron, which is
 -- accepted; the fillfactor below leaves the page room for it to stay HOT.
 CREATE TABLE v2_cron_trigger (
-    id                   uuid               NOT NULL,                -- UUIDv7
     tenant_id            uuid               NOT NULL,
     namespace            text               NOT NULL,
+    -- log pointer: this row is the projection of the cron id's topic (CRON_PUT, CRON_FIRED, ...)
+    last_event_id        bigint             NOT NULL,
+    chunk_ranges         int8range[]        NOT NULL,
+    id                   uuid               NOT NULL,                -- UUIDv7
     task_name            text               NOT NULL,
     name                 text               NOT NULL,                -- user-visible cron name
     cron                 text               NOT NULL,
@@ -1559,9 +1661,6 @@ CREATE TABLE v2_cron_trigger (
     additional_metadata  jsonb,
     next_fire_at         timestamptz        NOT NULL,
     last_fired_at        timestamptz,
-    -- log pointer: this row is the projection of the cron id's topic (CRON_PUT, CRON_FIRED, ...)
-    last_event_id        bigint             NOT NULL,
-    chunk_ranges         int8range[]        NOT NULL,
     created_at           timestamptz        NOT NULL DEFAULT now(),
     deleted_at           timestamptz,
     CONSTRAINT v2_cron_trigger_pkey PRIMARY KEY (id),
@@ -1577,9 +1676,12 @@ ALTER TABLE v2_cron_trigger SET (fillfactor = 80);
 -- One-off schedules. Same ownership as crons; the row is deleted when it fires (the task's
 -- TASK_CREATED event records the schedule id), so the table holds only the future.
 CREATE TABLE v2_scheduled_trigger (
-    id                   uuid               NOT NULL,                -- UUIDv7
     tenant_id            uuid               NOT NULL,
     namespace            text               NOT NULL,
+    -- log pointer: this row is the projection of the schedule id's topic (SCHEDULE_PUT, ...)
+    last_event_id        bigint             NOT NULL,
+    chunk_ranges         int8range[]        NOT NULL,
+    id                   uuid               NOT NULL,                -- UUIDv7
     task_name            text               NOT NULL,
     trigger_at           timestamptz        NOT NULL,
     method               v2_trigger_method  NOT NULL DEFAULT 'DEFAULT',
@@ -1589,9 +1691,6 @@ CREATE TABLE v2_scheduled_trigger (
     parent_task_id       uuid,
     child_index          integer,
     child_key            text,
-    -- log pointer: this row is the projection of the schedule id's topic (SCHEDULE_PUT, ...)
-    last_event_id        bigint             NOT NULL,
-    chunk_ranges         int8range[]        NOT NULL,
     created_at           timestamptz        NOT NULL DEFAULT now(),
     CONSTRAINT v2_scheduled_trigger_pkey PRIMARY KEY (id),
     CONSTRAINT v2_scheduled_trigger_id_uuid7_check CHECK (v2_is_uuid7(id))
@@ -1601,18 +1700,18 @@ CREATE INDEX v2_scheduled_trigger_due_idx ON v2_scheduled_trigger (tenant_id, na
 
 -- Declarative event filters (v1_filter), keyed by task name so they survive re-registration.
 CREATE TABLE v2_event_filter (
-    id              uuid         NOT NULL,                           -- UUIDv7
     tenant_id       uuid         NOT NULL,
     namespace       text         NOT NULL,
+    -- log pointer: this row is the projection of the filter id's topic (FILTER_PUT, FILTER_DELETED)
+    last_event_id   bigint       NOT NULL,
+    chunk_ranges    int8range[]  NOT NULL,
+    id              uuid         NOT NULL,                           -- UUIDv7
     task_name       text         NOT NULL,
     scope           text         NOT NULL,
     expression      text         NOT NULL,
     payload         jsonb        NOT NULL DEFAULT '{}'::jsonb,
     payload_hash    text         GENERATED ALWAYS AS (md5(payload::text)) STORED,
     is_declarative  boolean      NOT NULL DEFAULT false,
-    -- log pointer: this row is the projection of the filter id's topic (FILTER_PUT, FILTER_DELETED)
-    last_event_id   bigint       NOT NULL,
-    chunk_ranges    int8range[]  NOT NULL,
     created_at      timestamptz  NOT NULL DEFAULT now(),
     updated_at      timestamptz  NOT NULL DEFAULT now(),
     CONSTRAINT v2_event_filter_pkey PRIMARY KEY (id)
@@ -1623,7 +1722,7 @@ CREATE UNIQUE INDEX v2_event_filter_unique_idx ON v2_event_filter (tenant_id, na
 CREATE INDEX v2_event_filter_scope_idx ON v2_event_filter (tenant_id, namespace, task_name, scope);
 
 -- Rate limit windows. The definition (limit_value, window_size, paused_until) is the projection of
--- RATE_LIMIT_* events on the key's derived topic. Admissions are not events of their own: a
+-- RATE_LIMIT_* events on the key's topic (topic_id below). Admissions are not events of their own: a
 -- TASK_ASSIGNED carries, per rate-limit key of the task, the units and the window it was admitted
 -- into, and the assignment batch projects it here (value, window_start, last_event_id), so value is
 -- a checkpoint of the admission events up to last_event_id, not a hot counter: a rebuild loads the
@@ -1633,18 +1732,20 @@ CREATE INDEX v2_event_filter_scope_idx ON v2_event_filter (tenant_id, namespace,
 CREATE TABLE v2_rate_limit (
     tenant_id     uuid         NOT NULL,
     namespace     text         NOT NULL,
+    last_event_id bigint       NOT NULL,
+    chunk_ranges  int8range[]  NOT NULL,
     key           text         NOT NULL,
+    -- the topic RATE_LIMIT_* events are on, a UUIDv7 minted by the writer that creates the row (the
+    -- same batch appends the first event on it); this row is the mapping from the key to the topic
+    topic_id      uuid         NOT NULL,
     limit_value   integer      NOT NULL,
     value         integer      NOT NULL,
     window_size   interval     NOT NULL,
     -- the start of the window value counts; an admission into a later window resets value
     window_start  timestamptz  NOT NULL DEFAULT now(),
     paused_until  timestamptz,
-    -- v2_derived_topic(tenant_id, namespace, 'rate_limit', key): the topic RATE_LIMIT_* events are on
-    topic_id      uuid         NOT NULL,
-    last_event_id bigint       NOT NULL,
-    chunk_ranges  int8range[]  NOT NULL,
-    CONSTRAINT v2_rate_limit_pkey PRIMARY KEY (tenant_id, namespace, key)
+    CONSTRAINT v2_rate_limit_pkey PRIMARY KEY (tenant_id, namespace, key),
+    CONSTRAINT v2_rate_limit_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
 ALTER TABLE v2_rate_limit SET (fillfactor = 70);
@@ -1654,11 +1755,13 @@ ALTER TABLE v2_rate_limit SET (fillfactor = 70);
 CREATE TABLE v2_idempotency_key (
     tenant_id           uuid         NOT NULL,
     namespace           text         NOT NULL,
+    -- log pointer: the TASK_CREATED event (on the claiming task's topic) that claimed the key; a
+    -- replay of that event is a no-op here
+    last_event_id       bigint       NOT NULL,
+    chunk_ranges        int8range[]  NOT NULL,
     key                 text         NOT NULL,
     expires_at          timestamptz  NOT NULL,
     claimed_by_task_id  uuid,
-    -- the TASK_CREATED event that claimed the key; a replay of that event is a no-op here
-    claimed_event_id    bigint,
     created_at          timestamptz  NOT NULL DEFAULT now(),
     CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_id, namespace, key)
 );
@@ -2053,9 +2156,15 @@ CREATE TYPE v2_worker_sdks AS ENUM ('GO', 'PYTHON', 'TYPESCRIPT', 'RUBY');
 -- process_id are the projection of WORKER_UP / WORKER_DOWN. The children are rewritten wholesale by
 -- the event that changes them and carry no pointer of their own.
 CREATE TABLE v2_worker (
-    id uuid NOT NULL,
     tenant_id uuid NOT NULL,
     namespace text NOT NULL,
+    -- log pointer: every WORKER_* event on the worker's topic advances it in the same batch, a
+    -- WORKER_HEARTBEAT advances it and nothing else (one HOT update per heartbeat; see the fillfactor).
+    -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
+    last_event_id bigint,
+    chunk_ranges int8range[],
+    -- the worker's topic, so a UUIDv7 like every topic (the event template checks it)
+    id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at timestamptz,
@@ -2083,11 +2192,6 @@ CREATE TABLE v2_worker (
     operator_action_count integer NOT NULL DEFAULT 0,
     -- Set at creation by the host: in-process operator workers are exempt, wire-registered ones are metered.
     is_exempt_from_limits boolean NOT NULL DEFAULT false,
-    -- log pointer: every WORKER_* event on the worker's topic advances it in the same batch, a
-    -- WORKER_HEARTBEAT advances it and nothing else (one HOT update per heartbeat; see the fillfactor).
-    -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
-    last_event_id bigint,
-    chunk_ranges int8range[],
 
     CONSTRAINT v2_worker_pkey PRIMARY KEY (id),
     CONSTRAINT v2_worker_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES v2_tenant (id) ON DELETE CASCADE ON UPDATE CASCADE
@@ -2111,9 +2215,9 @@ CREATE TABLE v2_worker_action (
 
 -- from v0 "WorkerLabel"
 CREATE TABLE v2_worker_label (
-    id bigint GENERATED ALWAYS AS IDENTITY,
     tenant_id uuid NOT NULL,
     namespace text NOT NULL,
+    id bigint GENERATED ALWAYS AS IDENTITY,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     worker_id uuid NOT NULL,
@@ -2549,6 +2653,7 @@ CREATE TABLE v2_operation_interval_settings (
 --   V2D01  the durable task's current invocation is not the caller's
 --   V2D02  the durable task's log has moved past the node the caller extends
 --   V2P01  the process does not own the partition
+--   V2P02  the process is not a live consumer of the namespace (v2_checkpoint_namespace)
 
 -- v2_lock_task locks a task's active row for the batch and checks its status. Locking BEFORE the
 -- batch takes event ids from the partition sequence is also what gives a topic ids in commit order:
