@@ -82,7 +82,7 @@ You can access the current retry count on the task's context object:
 
 Hatchet also supports exponential backoff for retries, which can be useful for handling failures in a more resilient manner. Exponential backoff increases the delay between retries exponentially, giving the failing service more time to recover before the next retry.
 
-Before retry `n` (starting at 1), Hatchet waits `factor ^ n` seconds, capped at the maximum backoff. A factor of `2` waits 2s, 4s, 8s and so on. If you set a factor but no maximum, the wait is capped at 24 hours.
+Before retry `n` (starting at 1), Hatchet waits `factor ^ n` seconds, capped at the maximum backoff (default maximum is 24 hours). A factor of `2` waits 2s, 4s, 8s and so on.
 
 | SDK        | Factor                        | Maximum backoff                   |
 | ---------- | ----------------------------- | --------------------------------- |

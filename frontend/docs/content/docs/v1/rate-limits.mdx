@@ -27,8 +27,8 @@ These rules apply to both dynamic and static rate limits:
 <Callout type="warning">
   A task waiting on a rate limit is still waiting to be scheduled, so the wait
   counts toward its [scheduling timeout](/v1/timeouts), which defaults to 5
-  minutes. Set the scheduling timeout to at least the total
-  units queued divided by the limit, times the window.
+  minutes. Set the scheduling timeout to at least the total units queued divided
+  by the limit, times the window.
 </Callout>
 
 ## Dynamic vs Static Rate Limits
