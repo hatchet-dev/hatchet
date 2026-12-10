@@ -15,13 +15,13 @@ import (
 type V2ChunkState string
 
 const (
-	V2ChunkStatePending  V2ChunkState = "pending"
-	V2ChunkStateOpen     V2ChunkState = "open"
-	V2ChunkStateClosing  V2ChunkState = "closing"
-	V2ChunkStateSealed   V2ChunkState = "sealed"
-	V2ChunkStateUploaded V2ChunkState = "uploaded"
-	V2ChunkStateDropped  V2ChunkState = "dropped"
-	V2ChunkStateExpired  V2ChunkState = "expired"
+	V2ChunkStatePENDING  V2ChunkState = "PENDING"
+	V2ChunkStateOPEN     V2ChunkState = "OPEN"
+	V2ChunkStateCLOSING  V2ChunkState = "CLOSING"
+	V2ChunkStateSEALED   V2ChunkState = "SEALED"
+	V2ChunkStateUPLOADED V2ChunkState = "UPLOADED"
+	V2ChunkStateDROPPED  V2ChunkState = "DROPPED"
+	V2ChunkStateEXPIRED  V2ChunkState = "EXPIRED"
 )
 
 func (e *V2ChunkState) Scan(src interface{}) error {
@@ -61,13 +61,13 @@ func (ns NullV2ChunkState) Value() (driver.Value, error) {
 
 func (e V2ChunkState) Valid() bool {
 	switch e {
-	case V2ChunkStatePending,
-		V2ChunkStateOpen,
-		V2ChunkStateClosing,
-		V2ChunkStateSealed,
-		V2ChunkStateUploaded,
-		V2ChunkStateDropped,
-		V2ChunkStateExpired:
+	case V2ChunkStatePENDING,
+		V2ChunkStateOPEN,
+		V2ChunkStateCLOSING,
+		V2ChunkStateSEALED,
+		V2ChunkStateUPLOADED,
+		V2ChunkStateDROPPED,
+		V2ChunkStateEXPIRED:
 		return true
 	}
 	return false
@@ -75,13 +75,13 @@ func (e V2ChunkState) Valid() bool {
 
 func AllV2ChunkStateValues() []V2ChunkState {
 	return []V2ChunkState{
-		V2ChunkStatePending,
-		V2ChunkStateOpen,
-		V2ChunkStateClosing,
-		V2ChunkStateSealed,
-		V2ChunkStateUploaded,
-		V2ChunkStateDropped,
-		V2ChunkStateExpired,
+		V2ChunkStatePENDING,
+		V2ChunkStateOPEN,
+		V2ChunkStateCLOSING,
+		V2ChunkStateSEALED,
+		V2ChunkStateUPLOADED,
+		V2ChunkStateDROPPED,
+		V2ChunkStateEXPIRED,
 	}
 }
 
@@ -2497,12 +2497,12 @@ type V2StreamChunk struct {
 }
 
 type V2StreamEvent struct {
-	NamespaceID int64              `json:"namespace_id"`
-	TopicID     uuid.UUID          `json:"topic_id"`
-	ID          int64              `json:"id"`
-	Kind        int16              `json:"kind"`
-	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
-	Payload     []byte             `json:"payload"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID          `json:"topic_id"`
+	ID                int64              `json:"id"`
+	Kind              int16              `json:"kind"`
+	InsertedAt        pgtype.Timestamptz `json:"inserted_at"`
+	Payload           []byte             `json:"payload"`
 }
 
 type V2StreamProducerCursor struct {
@@ -2718,7 +2718,7 @@ type V2TenantMember struct {
 	CanViewPayloads bool               `json:"can_view_payloads"`
 }
 
-type V2TenantPartition struct {
+type V2TenantNamespace struct {
 	TenantID          uuid.UUID          `json:"tenant_id"`
 	Namespace         string             `json:"namespace"`
 	ID                pgtype.Int8        `json:"id"`
