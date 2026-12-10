@@ -115,7 +115,7 @@ V1CreateDynamicDagRequest:
   properties:
     name:
       type: string
-      description: The name of the DAG. Creating a DAG with a name that already exists returns the existing DAG unchanged.
+      description: The name of the DAG. Creating a DAG with a name that is already taken by any workflow fails.
     tasks:
       type: array
       items:

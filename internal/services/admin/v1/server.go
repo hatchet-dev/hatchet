@@ -859,6 +859,10 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 }
 
 func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
+	}
+
 	workflowVersion, err := a.putWorkflow(ctx, req, true)
 
 	if err != nil {
@@ -868,6 +872,36 @@ func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
 	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
+}
+
+func unsupportedDynamicDagFields(req *contracts.CreateWorkflowVersionRequest) []string {
+	var fields []string
+
+	if len(req.EventTriggers) > 0 {
+		fields = append(fields, "event_triggers")
+	}
+
+	if len(req.CronTriggers) > 0 || req.CronInput != nil {
+		fields = append(fields, "cron_triggers")
+	}
+
+	if req.Sticky != nil {
+		fields = append(fields, "sticky")
+	}
+
+	if req.Idempotency != nil {
+		fields = append(fields, "idempotency")
+	}
+
+	if len(req.DefaultFilters) > 0 {
+		fields = append(fields, "default_filters")
+	}
+
+	if req.RequiresAuth {
+		fields = append(fields, "requires_auth")
+	}
+
+	return fields
 }
 
 func (a *AdminServiceImpl) GetDynamicDag(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
