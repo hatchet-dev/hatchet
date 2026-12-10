@@ -751,6 +751,10 @@ func (r *workflowRepository) setCopyConfigFromStepIdsByAction(ctx context.Contex
 			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is not a standalone task", task.ReadableId, task.Action)}
 		}
 
+		if len(task.Concurrency) > 0 || sourceSteps[0].HasConcurrency {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) has concurrency, which is not supported in dynamic dags", task.ReadableId, task.Action)}
+		}
+
 		tasks[i].CopyConfigFromStepId = &sourceSteps[0].ID
 	}
 
@@ -1405,13 +1409,11 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 
 		if stepOpts.CopyConfigFromStepId != nil {
 			err = r.queries.CopyStepConfig(ctx, tx, sqlcv1.CopyStepConfigParams{
-				Sourcestepid:      *stepOpts.CopyConfigFromStepId,
-				Tenantid:          tenantId,
-				Stepid:            stepId,
-				Readableid:        stepOpts.ReadableId,
-				Jobid:             jobId,
-				Workflowid:        workflowId,
-				Workflowversionid: workflowVersionId,
+				Sourcestepid: *stepOpts.CopyConfigFromStepId,
+				Tenantid:     tenantId,
+				Stepid:       stepId,
+				Readableid:   stepOpts.ReadableId,
+				Jobid:        jobId,
 			})
 		} else {
 			err = r.createStepConfigTx(ctx, tx, tenantId, workflowId, workflowVersionId, jobId, stepId, stepOpts)
@@ -2084,6 +2086,10 @@ func (r *workflowRepository) GetLatestWorkflowVersion(ctx context.Context, tenan
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch workflow version: %w", err)
+	}
+
+	if len(versions) == 0 {
+		return nil, pgx.ErrNoRows
 	}
 
 	if len(versions) != 1 {

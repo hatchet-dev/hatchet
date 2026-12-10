@@ -203,6 +203,9 @@ capabilities:
       - V1ConcurrencyStrategyList
       - V1ConcurrencyKeyList
       - V1ConcurrencyTotalsGet
+      - V1DynamicDagGet
+    grpc:
+      - /v1.AdminService/GetDynamicDag
 
   workflows:write:
     group: "Workflows"
@@ -210,9 +213,11 @@ capabilities:
     rest:
       - WorkflowUpdate
       - WorkflowDelete
+      - V1DynamicDagCreate
     grpc:
       - /WorkflowService/PutWorkflow
       - /v1.AdminService/PutWorkflow
+      - /v1.AdminService/CreateDynamicDag
 
   events:read:
     group: "Events"

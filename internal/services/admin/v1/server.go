@@ -10,6 +10,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
@@ -857,7 +858,7 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 	}, nil
 }
 
-func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateDynamicDagResponse, error) {
+func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
 	workflowVersion, err := a.putWorkflow(ctx, req, true)
 
 	if err != nil {
@@ -866,10 +867,36 @@ func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
-	return a.getCreateDynamicDagResponse(ctx, tenant.ID, workflowVersion)
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
 }
 
-func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tenantId uuid.UUID, workflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*contracts.CreateDynamicDagResponse, error) {
+func (a *AdminServiceImpl) GetDynamicDag(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	workflowId, err := uuid.Parse(req.WorkflowId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+	}
+
+	workflowVersion, err := a.repo.Workflows().GetLatestWorkflowVersion(ctx, tenant.ID, workflowId)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	if !workflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
+}
+
+func (a *AdminServiceImpl) buildDynamicDag(ctx context.Context, tenantId uuid.UUID, workflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*contracts.DynamicDag, error) {
 	steps, err := a.repo.Workflows().ListStepsByWorkflowVersionId(ctx, tenantId, workflowVersion.WorkflowVersion.ID)
 
 	if err != nil {
@@ -962,7 +989,7 @@ func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tena
 		}
 	}
 
-	return &contracts.CreateDynamicDagResponse{
+	return &contracts.DynamicDag{
 		Dag: &contracts.CreateWorkflowVersionRequest{
 			Name:            workflowVersion.WorkflowName,
 			Tasks:           tasks,

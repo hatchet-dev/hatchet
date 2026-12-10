@@ -377,7 +377,8 @@ ON CONFLICT (tenant_id, step_id, slot_type) DO UPDATE
 -- name: ListLatestStepsByActionIds :many
 WITH latest_workflow_versions AS (
     SELECT DISTINCT ON (wv."workflowId")
-        wv."id"
+        wv."id",
+        wv."workflowId"
     FROM "Workflow" w
     JOIN "WorkflowVersion" wv ON wv."workflowId" = w."id"
     WHERE
@@ -396,7 +397,15 @@ SELECT
         FROM "Job" version_job
         JOIN "Step" version_step ON version_step."jobId" = version_job."id"
         WHERE version_job."workflowVersionId" = lwv."id"
-    ) AS "versionStepCount"
+    ) AS "versionStepCount",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_concurrency sc
+        WHERE
+            sc.workflow_id = lwv."workflowId"
+            AND sc.workflow_version_id = lwv."id"
+            AND sc.step_id = s."id"
+    ) AS "hasConcurrency"
 FROM latest_workflow_versions lwv
 JOIN "Job" j ON j."workflowVersionId" = lwv."id"
 JOIN "Step" s ON s."jobId" = j."id"
@@ -461,35 +470,6 @@ WITH source_step AS (
     SELECT sr.tenant_id, copied_step."id", sr.slot_type, sr.units
     FROM v1_step_slot_request sr, copied_step
     WHERE sr.tenant_id = @tenantId::uuid AND sr.step_id = @sourceStepId::uuid
-), copied_concurrency AS (
-    INSERT INTO v1_step_concurrency (
-        workflow_id,
-        workflow_version_id,
-        step_id,
-        strategy,
-        expression,
-        tenant_id,
-        max_concurrency,
-        tenant_strategy_id,
-        max_runs_expression
-    )
-    SELECT
-        @workflowId::uuid,
-        @workflowVersionId::uuid,
-        copied_step."id",
-        sc.strategy,
-        sc.expression,
-        sc.tenant_id,
-        sc.max_concurrency,
-        sc.tenant_strategy_id,
-        sc.max_runs_expression
-    FROM v1_step_concurrency sc, copied_step
-    WHERE
-        sc.step_id = @sourceStepId::uuid
-        -- workflow-level strategies belong to the source workflow; the dynamic dag's own
-        -- workflow-level concurrency is attached to its steps by trg_create_v1_step_concurrency
-        AND sc.parent_strategy_id IS NULL
-    ORDER BY sc.id
 )
 INSERT INTO v1_step_batch_config (step_id, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, broadcast_output)
 SELECT copied_step."id", bc.batch_max_size, bc.batch_max_interval, bc.batch_group_key, bc.batch_group_max_runs, bc.broadcast_output

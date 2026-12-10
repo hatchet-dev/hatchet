@@ -53,6 +53,7 @@ var memberOnlyOps = []string{
 	"SnsUpdate",
 	"EventUpdateReplay",
 	"V1DurableTaskBranch",
+	"V1DynamicDagCreate",
 	"V1WebhookCreate",
 	"V1FilterCreate",
 	"WorkflowScheduledBulkDelete",
