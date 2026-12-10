@@ -2862,8 +2862,9 @@ type ServiceToWorker struct {
 }
 
 type ShardIdentityWriteLock struct {
-	ID     bool `json:"id"`
-	Locked bool `json:"locked"`
+	ID              bool        `json:"id"`
+	State           string      `json:"state"`
+	EnrollmentProof pgtype.Text `json:"enrollment_proof"`
 }
 
 type SlackAppWebhook struct {

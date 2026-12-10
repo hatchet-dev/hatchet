@@ -52,7 +52,6 @@ sql:
       - ../../../sql/schema/v1-olap.sql
       - ../../../sql/schema/pg-stubs.sql
       - ./concurrency-additional-tables.sql
-      - ./shard-identity-write-lock.sql
     strict_order_by: false
     gen:
       go:

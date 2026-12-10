@@ -1,12 +1,18 @@
 -- +goose Up
 -- +goose StatementBegin
+-- standalone accepts identity writes. importing holds enrollment_proof and rejects
+-- them. bound keeps writes closed after the import commits. A proof is present
+-- only while importing.
 CREATE TABLE shard_identity_write_lock (
     id boolean PRIMARY KEY DEFAULT true,
-    locked boolean NOT NULL DEFAULT false,
-    CONSTRAINT shard_identity_write_lock_singleton CHECK (id)
+    state text NOT NULL DEFAULT 'standalone',
+    enrollment_proof text,
+    CONSTRAINT shard_identity_write_lock_singleton CHECK (id),
+    CONSTRAINT shard_identity_write_lock_state CHECK (state IN ('standalone', 'importing', 'bound')),
+    CONSTRAINT shard_identity_write_lock_proof CHECK ((state = 'importing') = (enrollment_proof IS NOT NULL))
 );
 
-INSERT INTO shard_identity_write_lock (id, locked) VALUES (true, false);
+INSERT INTO shard_identity_write_lock (id, state) VALUES (true, 'standalone');
 -- +goose StatementEnd
 
 -- +goose Down
