@@ -54,10 +54,7 @@ type pubSubDelivery struct {
 	// left to ReassignUnackedTasks rather than risk a duplicate.
 	startedAt time.Time
 
-	// activated closes on the first message that arrives over pub/sub. Until then every sender uses the
-	// durable queue, so the pull, which would only cost a query every interval, doesn't run.
-	activated chan struct{}
-	activate  sync.Once
+	activate sync.Once
 
 	mu       sync.Mutex
 	received *expirable.LRU[assignmentKey, time.Time]
@@ -75,7 +72,6 @@ func newPubSubDelivery(opts PubSubDeliveryOpts) *pubSubDelivery {
 	return &pubSubDelivery{
 		opts:      opts,
 		startedAt: time.Now(),
-		activated: make(chan struct{}),
 		received:  expirable.NewLRU[assignmentKey, time.Time](1_000_000, nil, receivedTTL),
 	}
 }
@@ -84,7 +80,6 @@ func newPubSubDelivery(opts PubSubDeliveryOpts) *pubSubDelivery {
 // pub/sub message.
 func (b *pubSubDelivery) markActive() (first bool) {
 	b.activate.Do(func() {
-		close(b.activated)
 		first = true
 	})
 
@@ -171,13 +166,9 @@ func (d *DispatcherImpl) startPubSubDelivery(ctx context.Context, dispatcherId u
 	return cleanup, nil
 }
 
+// runPull starts with the dispatcher rather than with its first pub/sub message: if that first message is
+// the one lost, nothing else would start it.
 func (d *DispatcherImpl) runPull(ctx context.Context) {
-	select {
-	case <-ctx.Done():
-		return
-	case <-d.pubSubDelivery.activated:
-	}
-
 	ticker := time.NewTicker(d.pubSubDelivery.opts.PullInterval)
 	defer ticker.Stop()
 

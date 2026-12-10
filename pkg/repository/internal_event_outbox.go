@@ -110,10 +110,13 @@ type internalEventOutboxMessage struct {
 	Events   []InternalTaskEvent `json:"events"`
 
 	// set when the events failed and moved to the retry topic: RetryAt holds them back until their next
-	// attempt, and FirstAt keeps the original write time, since every move gets a new insert time
+	// attempt, and FirstAt keeps the original write time, since every move gets a new insert time.
+	// FailedAt is when the message first failed when run on its own, which is what parking counts from:
+	// a message only ever retried alongside failing ones of its tenant hasn't shown it is the one failing.
 	Attempts int       `json:"attempts,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitzero"`
 	FirstAt  time.Time `json:"first_at,omitzero"`
+	FailedAt time.Time `json:"failed_at,omitzero"`
 }
 
 // InternalEventOutboxBackend is what an outbox built by NewLazyInternalEventOutbox runs on. Pool is the
@@ -809,6 +812,8 @@ func (f *internalEventFlusher) Flush(ctx pgoutbox.FlushContext, msgs []*outboxsq
 		individualFailures := 0
 
 		for _, p := range pending {
+			failedAlone := len(pending) == 1
+
 			// a single message is the unit of retry, so one bad event doesn't hold back the tenant's others.
 			// After a few individual failures the cause is likely the tenant rather than one message, so
 			// the rest go straight to retries instead of holding the topic lock for one call each.
@@ -825,6 +830,7 @@ func (f *internalEventFlusher) Flush(ctx pgoutbox.FlushContext, msgs []*outboxsq
 				}
 
 				individualFailures++
+				failedAlone = true
 			}
 
 			m := p.decoded
@@ -835,14 +841,18 @@ func (f *internalEventFlusher) Flush(ctx pgoutbox.FlushContext, msgs []*outboxsq
 				m.FirstAt = p.msg.InsertedAt.Time
 			}
 
+			if failedAlone && m.FailedAt.IsZero() {
+				m.FailedAt = now
+			}
+
 			payload, marshalErr := json.Marshal(m)
 
 			if marshalErr != nil {
 				return fmt.Errorf("could not encode internal events to retry: %w", marshalErr)
 			}
 
-			if now.Sub(m.FirstAt) >= f.o.parkAfter {
-				f.o.l.Error().Err(err).Str("tenant_id", tenantId.String()).Time("first_failed_at", m.FirstAt).Int("attempts", m.Attempts).Msgf("internal events kept failing, parking them in %s", f.parkedTopic)
+			if failedAlone && now.Sub(m.FailedAt) >= f.o.parkAfter {
+				f.o.l.Error().Err(err).Str("tenant_id", tenantId.String()).Time("first_failed_at", m.FailedAt).Int("attempts", m.Attempts).Msgf("internal events kept failing, parking them in %s", f.parkedTopic)
 				toPark = append(toPark, pgoutbox.MessageOpts{Payload: payload})
 				prometheus.InternalEventOutboxRequeued.WithLabelValues("parked").Inc()
 

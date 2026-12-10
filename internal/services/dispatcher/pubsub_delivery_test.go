@@ -99,27 +99,6 @@ func TestPubSubDeliveryClaimAlwaysSendsWithoutAssignedAt(t *testing.T) {
 	assert.True(t, unwired.claim(assignmentKey{taskId: 7}, time.Now()))
 }
 
-// Until something sends over pub/sub every assignment comes over the durable queue, so the pull, which
-// only recovers lost pub/sub messages, doesn't run.
-func TestPubSubDeliveryPullWaitsForTheFirstPubSubMessage(t *testing.T) {
-	b := newPubSubDelivery(PubSubDeliveryOpts{Pull: true})
-
-	select {
-	case <-b.activated:
-		t.Fatal("pull released before any pub/sub message")
-	default:
-	}
-
-	b.markActive()
-	b.markActive()
-
-	select {
-	case <-b.activated:
-	default:
-		t.Fatal("pull not released by the first pub/sub message")
-	}
-}
-
 // The pull resends only what pub/sub didn't already deliver for the same assignment; a newer
 // assignment of the same retry (a restored durable task) is resent even though its key was seen.
 func TestPubSubDeliveryPullResendsOnlyUnsentAssignments(t *testing.T) {
