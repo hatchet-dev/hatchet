@@ -111,7 +111,7 @@ export function ZoomableChart<T extends string>({
     }, {});
   }, [data, colors]);
 
-  const handleMouseDown = (e: any) => {
+  const handleMouseDown = (e: { activeLabel?: string }) => {
     if (e.activeLabel) {
       setRefAreaLeft(e.activeLabel);
       setActualRefAreaLeft(getPrevActiveLabel(e.activeLabel, data));
@@ -119,7 +119,7 @@ export function ZoomableChart<T extends string>({
     }
   };
 
-  const handleMouseMove = (e: any) => {
+  const handleMouseMove = (e: { activeLabel?: string }) => {
     if (isSelecting && e.activeLabel) {
       setRefAreaRight(e.activeLabel);
       setActualRefAreaRight(getNextActiveLabel(e.activeLabel, data));
@@ -210,8 +210,8 @@ type ChildChartProps<T extends string> = {
   data: DataPoint<T>[];
   showYAxis?: boolean;
   formatXAxis: (tickItem: string) => string;
-  handleMouseDown: (e: any) => void;
-  handleMouseMove: (e: any) => void;
+  handleMouseDown: (e: { activeLabel?: string }) => void;
+  handleMouseMove: (e: { activeLabel?: string }) => void;
   handleMouseUp: () => void;
   refAreaLeft: string | null;
   refAreaRight: string | null;

@@ -24,12 +24,7 @@ type UserUniverse = {
   canCreateOrganization: boolean;
   tenantMemberships: TenantMember[] | null;
   invalidate: () => Promise<void>;
-  logoutMutation: UseMutationResult<
-    void,
-    AxiosError<unknown, any>,
-    void,
-    unknown
-  >;
+  logoutMutation: UseMutationResult<void, AxiosError, void, unknown>;
   get: () => Promise<{
     organizations: OrganizationForUserList['rows'] | null;
     tenantMemberships: TenantMember[];

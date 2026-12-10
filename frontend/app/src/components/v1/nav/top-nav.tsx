@@ -50,6 +50,7 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import React from 'react';
+import type { CSSProperties } from 'react';
 
 interface TopNavProps {
   user?: User;
@@ -262,9 +263,9 @@ export default function TopNav({
         className="hidden h-16 md:grid md:grid-cols-[var(--v1-sidebar-width)_minmax(0,1fr)_auto] md:items-center"
         style={
           headerSidebarWidth
-            ? {
-                ['--v1-sidebar-width' as any]: `${headerSidebarWidth}px`,
-              }
+            ? ({
+                '--v1-sidebar-width': `${headerSidebarWidth}px`,
+              } as CSSProperties)
             : undefined
         }
       >

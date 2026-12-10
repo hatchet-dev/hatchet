@@ -51,7 +51,7 @@ import { Fragment, startTransition, useMemo, useRef, useState } from 'react';
 
 interface FilterControlProps<TData> {
   table: Table<TData>;
-  column?: Column<TData, any>;
+  column?: Column<TData, unknown>;
   filter: {
     columnId: string;
     title: string;
