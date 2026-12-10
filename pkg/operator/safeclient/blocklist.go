@@ -6,9 +6,8 @@ import (
 	"strings"
 )
 
-// DefaultBlockedCIDRs is the always-applied denylist of internal/reserved IP space. It is
-// declared explicitly (rather than relying on safeurl's library defaults) so the SSRF
-// policy is auditable in one place and cannot drift with library internals.
+// DefaultBlockedCIDRs is the always-applied denylist of internal/reserved IP space, declared
+// explicitly so the SSRF policy is auditable in one place.
 //
 // NOTE: this list intentionally contains ONLY well-known reserved/private/documentation
 // ranges. Real infrastructure CIDRs (VPC, EKS pod/service ranges, internal load
@@ -35,22 +34,29 @@ var DefaultBlockedCIDRs = []string{
 	"::/128",             // unspecified
 	"::1/128",            // loopback
 	"64:ff9b::/96",       // NAT64
+	"64:ff9b:1::/48",     // local-use NAT64 (RFC 8215)
+	"100::/64",           // discard-only (RFC 6666)
+	"100:0:0:1::/64",     // dummy IPv6 prefix (RFC 9780)
+	"2001::/23",          // IETF protocol assignments (incl. Teredo 2001::/32, benchmarking, ORCHID)
+	"2002::/16",          // 6to4
+	"3fff::/20",          // documentation (RFC 9637)
+	"5f00::/16",          // SRv6 SIDs (RFC 9602)
 	"fc00::/7",           // unique local
 	"fe80::/10",          // link-local
 	"ff00::/8",           // multicast
 
+	// NOTE: 2001:db8::/32 (RFC 3849 documentation) is omitted so unit tests can use it as
+	// a synthetic InfraBlockedCIDRs range without embedding real infrastructure CIDRs.
+	//
 	// NOTE: IPv4-mapped IPv6 (::ffff:0:0/96) is deliberately NOT listed as a CIDR. Go's
 	// net.IPNet.Contains normalizes that prefix to 0.0.0.0/0, which would block ALL IPv4
 	// traffic (every IPv4 maps to ::ffff:x.y.z.w). Mapped addresses such as
 	// ::ffff:127.0.0.1 are still blocked, because net.ParseIP normalizes them to their
-	// IPv4 form and they then match the IPv4 ranges above. safeurl's own default denylist
-	// omits this prefix for the same reason.
+	// IPv4 form and they then match the IPv4 ranges above.
 }
 
-// blocklist holds the parsed denylist used for our own synchronous pre-checks. It mirrors
-// the ranges handed to safeurl, which performs the authoritative dial-time check against
-// the resolved IP. We keep a local copy so IP-literal endpoints (and obfuscated literals)
-// can be rejected before any network I/O, and so the decision logic is unit-testable.
+// blocklist holds the parsed denylist enforced on every IP: the literal host before any I/O,
+// and each resolved address at dial time.
 type blocklist struct {
 	nets []*net.IPNet
 }
@@ -97,7 +103,7 @@ func (b *blocklist) isBlockedIP(ip net.IP) bool {
 // obfuscated forms that are a classic SSRF bypass: decimal (2130706433), hex (0x7f000001),
 // and octal (017700000001) encodings of an IPv4 address. It returns (ip, true) if host is
 // any kind of IP literal, or (nil, false) if host should be treated as a DNS name (and
-// thus left to safeurl's dial-time resolution + check).
+// thus left to the dial-time resolution and check).
 func parseHostLiteralIP(host string) (net.IP, bool) {
 	host = strings.TrimSpace(host)
 

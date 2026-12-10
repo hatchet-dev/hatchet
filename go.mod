@@ -19,7 +19,6 @@ require (
 	github.com/creasty/defaults v1.11.0
 	github.com/daytonaio/daytona/libs/sdk-go v0.190.0
 	github.com/docker/go-sdk/context v0.1.0-alpha013
-	github.com/doyensec/safeurl v0.2.5
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6
 	github.com/emersion/go-smtp v0.26.0
 	github.com/fatih/color v1.19.0

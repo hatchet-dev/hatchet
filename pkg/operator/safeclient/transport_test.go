@@ -88,10 +88,9 @@ func TestDeliver_NegotiatesHTTP1AgainstHTTP2Origin(t *testing.T) {
 
 	s, err := New(Config{
 		AllowEmptyInfraCIDRs: true,
-		allowedPortsOverride: []int{port},                  // test-only
-		testDisableBlocklist: true,                         // test-only
-		testAllowedIPs:       []string{"127.0.0.1", "::1"}, // test-only
-		testInsecureTLS:      true,                         // test-only
+		allowedPortsOverride: []int{port}, // test-only
+		testDisableBlocklist: true,        // test-only
+		testInsecureTLS:      true,        // test-only
 	}, &l)
 	require.NoError(t, err)
 
@@ -106,10 +105,9 @@ func TestDeliver_NegotiatesHTTP1AgainstHTTP2Origin(t *testing.T) {
 
 // Polling many distinct origins retains at most MaxIdleConns connections, whether or not the
 // origins offer HTTP/2, and CloseIdleConnections drops them all. Every origin is dialed to
-// the one test server: the test replaces the dialer safeurl installed on the effective
-// transport, which bypasses safeurl's dial-time address check for this test alone (the
-// blocklist is disabled here anyway); the connection accounting under test is the
-// transport's, above the dialer.
+// the one test server: the test replaces the transport's dialer, which bypasses the
+// dial-time address check for this test alone (the blocklist is disabled here anyway); the
+// connection accounting under test is the transport's, above the dialer.
 func TestDeliver_IdlePoolBoundsRetainedConnectionsAcrossOrigins(t *testing.T) {
 	const (
 		origins     = 500
@@ -128,10 +126,9 @@ func TestDeliver_IdlePoolBoundsRetainedConnectionsAcrossOrigins(t *testing.T) {
 				AllowEmptyInfraCIDRs: true,
 				MaxIdleConns:         maxIdle,
 				MaxIdleConnsPerHost:  maxIdleHost,
-				allowedPortsOverride: []int{port},                  // test-only
-				testDisableBlocklist: true,                         // test-only
-				testAllowedIPs:       []string{"127.0.0.1", "::1"}, // test-only
-				testInsecureTLS:      true,                         // test-only
+				allowedPortsOverride: []int{port}, // test-only
+				testDisableBlocklist: true,        // test-only
+				testInsecureTLS:      true,        // test-only
 			}, &l)
 			require.NoError(t, err)
 

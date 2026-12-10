@@ -17,7 +17,7 @@ func TestDefaultBlocklistParses(t *testing.T) {
 }
 
 // TestIsBlockedIP_DefaultRanges asserts a representative address inside every default
-// blocked range is rejected. safeurl applies exactly this decision to the resolved IP at
+// blocked range is rejected. DialContext applies exactly this decision to the resolved IP at
 // dial time on every attempt, so a hostname that resolves to one of these (incl. a DNS
 // rebind on a later attempt) is blocked too.
 func TestIsBlockedIP_DefaultRanges(t *testing.T) {
@@ -45,6 +45,15 @@ func TestIsBlockedIP_DefaultRanges(t *testing.T) {
 		"::1",              // loopback
 		"::ffff:127.0.0.1", // IPv4-mapped IPv6
 		"64:ff9b::1",       // NAT64
+		"64:ff9b:1::a00:1", // local-use NAT64 form of 10.0.0.1
+		"100::1",           // discard-only
+		"100:0:0:1::1",     // dummy IPv6 prefix
+		"2001:0:a00:1::1",  // Teredo (under 2001::/23)
+		"2001:2::1",        // benchmarking (under 2001::/23)
+		"2001:20::1",       // ORCHIDv2 (under 2001::/23)
+		"2002:7f00:1::1",   // 6to4 form of 127.0.0.1
+		"3fff::1",          // documentation (RFC 9637)
+		"5f00::1",          // SRv6 SIDs
 		"fc00::1",          // unique local
 		"fe80::1",          // link-local
 		"ff00::1",          // multicast

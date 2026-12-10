@@ -9,8 +9,9 @@ import (
 )
 
 // Dialer is the network seam a Sender exposes for protocols that are not plain HTTP, such
-// as the serverless operator's durable websocket. It has the shape of net.Dialer.DialContext
-// so it drops into websocket and other libraries' NetDialContext hooks.
+// as the serverless operator's durable websocket, and for HTTP clients other than Deliver's,
+// such as the sandbox providers'. It has the shape of net.Dialer.DialContext so it drops
+// into websocket and other libraries' NetDialContext hooks.
 type Dialer interface {
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
 }
@@ -22,12 +23,12 @@ func (s *Sender) InsecureDestinations() bool {
 	return s.insecure
 }
 
-// DialContext opens a TCP connection to addr (host:port) under the same SSRF policy the
-// HTTP path enforces: the port must be allowed, the host is resolved fresh on every call,
-// every resolved address is checked against the blocklist, IPv6 is skipped unless enabled,
-// and the connection is made to the validated IP, never to the name, so a DNS answer cannot
-// change between the check and the connect. Under InsecureDestinations the policy is off and
-// a plain dial is made.
+// DialContext opens a TCP connection to addr (host:port) under the SSRF policy. Deliver's
+// transport dials through it as well, so this is the one dial-time check: the port must be
+// allowed, the host is resolved fresh on every call, every resolved address is checked
+// against the policy, IPv6 is skipped unless enabled, and the connection is made to the
+// validated IP, never to the name, so a DNS answer cannot change between the check and the
+// connect. Under InsecureDestinations the policy is off and a plain dial is made.
 //
 // TLS is not negotiated here; the caller layers it on top with the original host name so
 // certificate verification is unaffected by dialing the IP.
@@ -51,8 +52,10 @@ func (s *Sender) DialContext(ctx context.Context, network, addr string) (net.Con
 	port, err := strconv.Atoi(portStr)
 
 	if err != nil || !slices.Contains(s.allowedPorts, port) {
-		s.recordBlocked(host, reasonPort, ErrBadPort)
-		return nil, fmt.Errorf("%w: got %q", ErrBadPort, portStr)
+		err := fmt.Errorf("%w: got %q", ErrBadPort, portStr)
+		s.recordBlocked(host, err)
+
+		return nil, err
 	}
 
 	ips, err := s.resolveAllowed(ctx, host)
@@ -109,7 +112,7 @@ func (s *Sender) resolveAllowed(ctx context.Context, host string) ([]net.IP, err
 		}
 
 		if s.blocklist.isBlockedIP(ip) {
-			s.recordBlocked(host, reasonDestination, fmt.Errorf("%w: %s resolves to %s", ErrBlockedDestination, host, ip))
+			s.recordBlocked(host, fmt.Errorf("%w: %s resolves to %s", ErrBlockedDestination, host, ip))
 
 			return nil, fmt.Errorf("%w: %s resolves to a blocked address", ErrBlockedDestination, host)
 		}
@@ -119,7 +122,7 @@ func (s *Sender) resolveAllowed(ctx context.Context, host string) ([]net.IP, err
 
 	if len(allowed) == 0 {
 		err := fmt.Errorf("%w: %s has no allowed address", ErrBlockedDestination, host)
-		s.recordBlocked(host, reasonDestination, err)
+		s.recordBlocked(host, err)
 
 		return nil, err
 	}
