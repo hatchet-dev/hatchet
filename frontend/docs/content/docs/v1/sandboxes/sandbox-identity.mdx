@@ -1,12 +1,13 @@
 ---
 title: "Sandbox identity"
-description: Let code inside a sandbox run a chosen set of Hatchet tasks as a session, and check that session on the worker with the auth context.
+description: Let code inside a sandbox run a chosen set of Hatchet tasks, and tell each task which session and sandbox is calling.
 ---
 
 import { snippets } from "@/lib/generated/snippets";
 import { Snippet } from "@/components/code";
 import { Callout, Tabs } from "@/components/nextra-compat";
 import UniversalTabs from "@/components/UniversalTabs";
+import { SandboxIdentity } from "@/components/flow-animations/SandboxIdentity";
 
 # Sandbox Identity
 
@@ -16,44 +17,27 @@ import UniversalTabs from "@/components/UniversalTabs";
   and turn on <strong>Sandboxes</strong>.
 </Callout>
 
-Code inside a sandbox is untrusted, so it should never hold an API token for your tenant.
+Sandboxes run untrusted code so they should never hold an API token for a Hatchet tenant. An agent harness running in a sandbox still needs to call tools that live outside it, and those tools are often Hatchet tasks living inside your trusted workers.
 
-A `grant` on `create` gives the sandbox a narrow token. The sandbox can only run the workflows from the allow-list. An example usage is a harness tool-calling Hatchet tasks from inside the sandbox.
+To aid this, you can pass a `grant` that names a session and the workflows the sandbox may run. Hatchet puts a specialized kind of API token called a "run token" in the sandbox for such outward calls. On the worker, an auth handler tells each task which session and sandbox the call came from.
 
-Whereas `grant` on the sandbox says what the sandbox may run, the TS SDK's `withAuth` carries an auth context so that the worker can help the tasks identify the sandbox.
+<SandboxIdentity />
 
 ## The run token
 
-A sandbox created with a `grant` receives a run token. It is a Hatchet token bound to one sandbox, one session and the task run that created the sandbox.
+The run token is issued by Hatchet for each sandbox that has an attached `grant` and it is owned by the task run that created the sandbox. A run token has the following capabilities:
 
-### Lifetime
+- Run a workflow that matches the grant's `workflows` and was declared with an auth handler.
+- Wait for the result of a run it started.
+- Read the details of a run it started.
 
-The run token has no time-based expiry. It is valid for as long as the run that created the sandbox is still running, and it stops working at the first of these events.
+A run token works for as long as the task run that created the sandbox is running, with a maximum lifetime of 24 hours. Additionally, it has the following lifetime attributes:
 
-| Event                                           | Effect on the token                                                                                                   |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| The owning run completes, fails or is cancelled | Refused from then on. The refusal can lag the end of the run by up to five seconds by default.                        |
-| `kill` or `delete` is called on the sandbox     | Revoked.                                                                                                              |
-| The sandbox is started again from a snapshot    | Revoked and replaced. The new token is bound to the run that resumed the sandbox and its `maxRuns` count starts over. |
+- When the parent task run completes, fails or is cancelled, the sandbox's run token stops working.
+- Calling `kill` and `delete` on a sandbox revokes the token.
+- When a stopped sandbox is started again with `connect`, it gets a new token. The new token lasts as long as the run that called `connect`, and its `maxRuns` count starts from zero.
 
-The token's `exp` claim is set ten years out and does not decide any of this.
-
-### Permissions
-
-The run token can call four gRPC procedures and nothing else. The REST API refuses it.
-
-| Procedure                             | What it allows                                                                          |
-| ------------------------------------- | --------------------------------------------------------------------------------------- |
-| `/v1.AdminService/TriggerWorkflowRun` | Trigger a workflow that is in the grant's `workflows` and was declared with `withAuth`. |
-| `/WorkflowService/TriggerWorkflow`    | The same, for SDK calls that use the older trigger procedure.                           |
-| `/v1.AdminService/GetRunDetails`      | Read a run this token triggered.                                                        |
-| `/Dispatcher/SubscribeToWorkflowRuns` | Wait for the result of a run this token triggered.                                      |
-
-- A trigger counts against `maxRuns`. Once the count is used up, triggers are refused.
-- A trigger that names a parent run is refused, so the sandbox cannot attach runs to another run.
-- The token only works on the tenant that issued it.
-
-## Granting a sandbox access
+## Creating a sandbox with a grant
 
 Pass `grant` to `create` from inside a task.
 
@@ -65,53 +49,17 @@ Pass `grant` to `create` from inside a task.
 </Tabs.Tab>
 </UniversalTabs>
 
-- `session.id` names who the sandbox acts for. `session.metadata` is optional string key-value data that travels with it.
+- `session.id` is the session the sandbox acts for, such as a conversation or a user. `session.metadata` is optional string key-value data that is passed along with it.
 - `workflows` lists the workflow names the sandbox may run. A name is exact, or ends in `*` to match a prefix.
-- `maxRuns` caps how many runs the sandbox may trigger.
-- The sandbox receives the token as `HATCHET_CLIENT_TOKEN`, so a Hatchet client inside it needs no other setup.
+- `maxRuns` limits how many runs the sandbox may start. Leave it out for no limit.
 
 <Callout type="warning">
   <code>create</code> with a <code>grant</code> fails outside a task, because
-  the access belongs to the run that created the sandbox.
+  the run token belongs to the run that created the sandbox. The same goes for a{" "}
+  <code>connect</code> that starts a stopped sandbox again.
 </Callout>
 
-## Network access
-
-A sandbox with a restrictive [`egress` policy](/v1/sandboxes/using-sandboxes#restricting-network-access) must still be able to reach Hatchet. The Hatchet token is a JWT with the following useful claims:
-
-| Claim                    | Endpoint | Needed by the sandbox                                 |
-| ------------------------ | -------- | ----------------------------------------------------- |
-| `grpc_broadcast_address` | gRPC     | Yes. Triggering runs and reading results use it.      |
-| `server_url`             | REST API | No. The sandbox's token is refused there in any case. |
-
-Decode the payload of any `HATCHET_CLIENT_TOKEN` to read them.
-
-```bash
-node -e 'console.log(JSON.parse(Buffer.from(process.env.HATCHET_CLIENT_TOKEN.split(".")[1], "base64url")))'
-```
-
-The policy is set at `create`, before the sandbox has its token, so read the claim from the worker's own token and allow that host.
-
-```typescript
-const claims = JSON.parse(
-  Buffer.from(
-    process.env.HATCHET_CLIENT_TOKEN!.split(".")[1],
-    "base64url",
-  ).toString(),
-);
-const grpcHost = claims.grpc_broadcast_address.split(":")[0];
-
-const sandbox = await hatchet.sandbox.create({
-  egress: { allow: [grpcHost, "registry.npmjs.org"] },
-  grant: { session: { id: "conv-1" }, workflows: ["tool-*"] },
-});
-```
-
-- An `egress` entry is a host with no port, so drop the port from `grpc_broadcast_address`.
-- On some providers a domain entry only matches ports 80 and 443. If your gRPC address uses another port, allow its IP or CIDR instead. See [Providers](/v1/sandboxes/providers) for each provider's limits.
-- A worker that sets `HATCHET_CLIENT_HOST_PORT` overrides the claim for itself only. The sandbox still dials the address in its token.
-
-## Checking the session on the worker
+## Identifying the caller on the worker
 
 A sandbox can only run workflows declared on a client made with `withAuth`. The handler you pass runs on the worker before each task, ahead of any middleware.
 
@@ -123,54 +71,58 @@ A sandbox can only run workflows declared on a client made with `withAuth`. The 
 </Tabs.Tab>
 </UniversalTabs>
 
-- The handler receives `sessionId`, `sessionMetadata`, `sandboxId` and `tokenId`. Hatchet attaches them to the run, so the sandbox cannot forge them.
-- The fields the handler returns overwrite task input keys of the same name. A `principal` sent by the sandbox never reaches the task.
-- Throw a `NonRetryableError` to deny the run.
-- Child runs spawned by a task carry the same session.
-- Batch tasks cannot be declared on a `withAuth` client.
+The handler receives the auth context, which has `sessionId`, `sessionMetadata`, `sandboxId` and `tokenId`.
 
-<Callout type="warning">
-  A run triggered any other way, such as from the dashboard or with an API
-  token, still reaches these tasks. The handler receives <code>undefined</code>{" "}
-  for it. Throw there if the tasks should only run for sandboxes.
+Note that child runs started by the task get the same auth context and batch tasks cannot be declared on a `withAuth` client.
+
+<Callout type="info">
+  These tasks can still be run from the dashboard or with a normal API token.
+  The handler receives <code>undefined</code> for such a run. You may want to
+  throw and exception there if the tasks should only run for sandboxes.
 </Callout>
 
-## What the sandbox can do
+## Calling Hatchet from inside the sandbox
 
-Code inside the sandbox uses the Hatchet SDK as usual. `HatchetClient.init()` picks up the injected `HATCHET_CLIENT_TOKEN`. The sandbox can run a granted workflow, wait for its result, and read the runs it triggered.
+Code in the sandbox uses the Hatchet SDK as usual.
 
-```typescript
-import { HatchetClient } from "@hatchet-dev/typescript-sdk/v1";
+<UniversalTabs items={["Typescript"]}>
+<Tabs.Tab title="Typescript">
 
-const hatchet = HatchetClient.init();
+<Snippet
+  src={
+    snippets.typescript_sandbox.sandbox.grant_harness
+      .call_hatchet_from_inside_the_sandbox
+  }
+/>
 
-// Run a granted workflow and wait for its result.
-const result = await hatchet.run("tool-refund-order", {
-  orderId: "o_1",
-  amountCents: 500,
-});
+</Tabs.Tab>
+</UniversalTabs>
 
-// Or start it and read the run later.
-const ref = await hatchet.runNoWait("tool-refund-order", {
-  orderId: "o_2",
-  amountCents: 500,
-});
-const details = await hatchet.runs.getDetails(await ref.getWorkflowRunId());
-```
+## Network access
 
-Everything else is refused, and the call throws.
+A sandbox with a restrictive [`egress` policy](/v1/sandboxes/using-sandboxes#restricting-network-access) must still be able to reach Hatchet. It only needs the gRPC address of your Hatchet instance, which every Hatchet token carries in its `grpc_broadcast_address` claim.
 
-| Call from the sandbox                                               | Result                                          |
-| ------------------------------------------------------------------- | ----------------------------------------------- |
-| Run a workflow that is not in `workflows`                           | Refused                                         |
-| Run a workflow that was not declared with `withAuth`                | Refused, even if its name matches `workflows`   |
-| Run a workflow after `maxRuns` runs                                 | Refused                                         |
-| Trigger a run as a child of another run                             | Refused                                         |
-| Read a run the sandbox did not trigger                              | Refused                                         |
-| Call the REST API, such as `hatchet.runs.get` or `workflows.list()` | Refused. Use `hatchet.runs.getDetails` instead. |
+The policy is set at `create`, before the sandbox has its token. One way to obtain from the worker's own set API token is as follows:
+
+<UniversalTabs items={["Typescript"]}>
+<Tabs.Tab title="Typescript">
+
+<Snippet
+  src={
+    snippets.typescript_sandbox.sandbox.grant_egress
+      .allow_the_sandbox_to_reach_hatchet
+  }
+/>
+
+</Tabs.Tab>
+</UniversalTabs>
+
+- An `egress` entry is a host without a port, which is why the example drops the port.
+- On some providers a domain entry only matches ports 80 and 443. If your gRPC address uses another port, allow its IP or CIDR instead. See [Providers](/v1/sandboxes/providers) for each provider's limits.
+- Add any other host the sandbox needs, such as a package registry.
 
 ## Provider support
 
 - E2B, Daytona, Modal and Archil support `grant`.
-- Vercel and Freestyle cannot set environment variables at create yet, so a `create` with a `grant` fails on them.
-- Archil cannot restore a sandbox with a `grant` from a snapshot. Create a new sandbox instead.
+- Vercel and Freestyle do not support `grant` yet, and a `create` with one fails.
+- On Archil, a sandbox with a `grant` cannot be started again from a snapshot. Create a new sandbox instead.
