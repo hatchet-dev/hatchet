@@ -4,7 +4,6 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  'typescript/no-unsafe-assignment': 'off',
   'typescript/no-unsafe-return': 'off',
   'typescript/no-unsafe-type-assertion': 'off',
 } as const;
@@ -155,7 +154,6 @@ export default defineConfig({
         'react/rules-of-hooks': 'off',
         'typescript/no-explicit-any': 'off',
         'typescript/no-non-null-assertion': 'off',
-        'typescript/no-unsafe-assignment': 'off',
         'typescript/only-throw-error': 'off',
         'typescript/unbound-method': 'off',
       },
