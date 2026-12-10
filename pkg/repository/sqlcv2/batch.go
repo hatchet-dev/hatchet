@@ -831,6 +831,90 @@ func (b *InsertEventBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const insertEventWhileWaiting = `-- name: InsertEventWhileWaiting :batchone
+INSERT INTO v2_stream_event (
+    namespace_id,
+    topic_id,
+    kind,
+    payload
+)
+SELECT
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
+WHERE EXISTS (
+    SELECT 1
+    FROM v2_durable_log_view
+    WHERE
+        task_id = $2::uuid
+        AND tenant_id = $5::uuid
+)
+RETURNING id, inserted_at
+`
+
+type InsertEventWhileWaitingBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertEventWhileWaitingParams struct {
+	NamespaceID int64     `json:"namespace_id"`
+	TopicID     uuid.UUID `json:"topic_id"`
+	Kind        int16     `json:"kind"`
+	Payload     []byte    `json:"payload"`
+	TenantID    uuid.UUID `json:"tenant_id"`
+}
+
+type InsertEventWhileWaitingRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// DURABLE_ENTRY_SATISFIED on a waiting task's topic, written only while that task's durable log row
+// still exists (LockDurableLogView holds it, earlier in the batch). A child that ends after its
+// parent inserts nothing: the parent's final event stays the last event of its topic, and the
+// batch goes on with no row to read back.
+func (q *Queries) InsertEventWhileWaiting(ctx context.Context, db DBTX, arg []InsertEventWhileWaitingParams) *InsertEventWhileWaitingBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.NamespaceID,
+			a.TopicID,
+			a.Kind,
+			a.Payload,
+			a.TenantID,
+		}
+		batch.Queue(insertEventWhileWaiting, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertEventWhileWaitingBatchResults{br, len(arg), false}
+}
+
+func (b *InsertEventWhileWaitingBatchResults) QueryRow(f func(int, *InsertEventWhileWaitingRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i InsertEventWhileWaitingRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *InsertEventWhileWaitingBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertTaskVersionConcurrency = `-- name: InsertTaskVersionConcurrency :batchexec
 INSERT INTO v2_task_version_concurrency (
     task_version_id,
