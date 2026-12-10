@@ -15,7 +15,7 @@ import (
 const getEvent = `-- name: GetEvent :one
 SELECT
     id,
-    tenant_id,
+    namespace_id,
     topic_id,
     kind,
     inserted_at,
@@ -23,32 +23,33 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    tenant_id = $1::uuid
+    namespace_id = $1::bigint
     AND topic_id = $2::uuid
     AND id = $3::bigint
 `
 
 type GetEventParams struct {
-	TenantID uuid.UUID `json:"tenant_id"`
-	TopicID  uuid.UUID `json:"topic_id"`
-	ID       int64     `json:"id"`
+	NamespaceID int64     `json:"namespace_id"`
+	TopicID     uuid.UUID `json:"topic_id"`
+	ID          int64     `json:"id"`
 }
 
 type GetEventRow struct {
-	ID         int64              `json:"id"`
-	TenantID   uuid.UUID          `json:"tenant_id"`
-	TopicID    uuid.UUID          `json:"topic_id"`
-	Kind       int16              `json:"kind"`
-	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
-	Payload    []byte             `json:"payload"`
+	ID          int64              `json:"id"`
+	NamespaceID int64              `json:"namespace_id"`
+	TopicID     uuid.UUID          `json:"topic_id"`
+	Kind        int16              `json:"kind"`
+	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
+	Payload     []byte             `json:"payload"`
 }
 
+// One event by its primary key: the row is keyed by namespace, never by tenant.
 func (q *Queries) GetEvent(ctx context.Context, db DBTX, arg GetEventParams) (*GetEventRow, error) {
-	row := db.QueryRow(ctx, getEvent, arg.TenantID, arg.TopicID, arg.ID)
+	row := db.QueryRow(ctx, getEvent, arg.NamespaceID, arg.TopicID, arg.ID)
 	var i GetEventRow
 	err := row.Scan(
 		&i.ID,
-		&i.TenantID,
+		&i.NamespaceID,
 		&i.TopicID,
 		&i.Kind,
 		&i.InsertedAt,

@@ -11,9 +11,10 @@ import (
 // EventLog is the append side of the event log. The ingestion layer's writes go through it, so
 // that an implementation that forwards to the scheduler can replace the one that writes Postgres.
 type EventLog interface {
-	// Append queues the insert of one framed event of the topic onto p, into the chunk of place.
-	// The handle reads the row back once the batch is sent; that row is what the wake-up carries.
-	Append(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent
+	// Append queues the insert of one framed event of the topic onto p, into the chunk of place,
+	// keyed by place.NamespaceID (the row has no tenant). The handle reads the row back once the
+	// batch is sent; that row is what the wake-up carries.
+	Append(ctx context.Context, p *Pipeline, place Placement, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent
 }
 
 // AppendedEvent is the handle of one queued event insert.
@@ -49,14 +50,13 @@ func newEventLog(shared *sharedRepository) EventLog {
 	return &eventLog{sharedRepository: shared}
 }
 
-func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {
+func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {
 	// a payload that is not framed has no header for the wake-up to carry
 	header, _ := HeaderOf(payload)
 
 	return &AppendedEvent{
-		EventRow: EventRow{TenantID: tenantID, NamespaceID: place.NamespaceID, TopicID: topicID, Kind: kind, Header: header},
+		EventRow: EventRow{NamespaceID: place.NamespaceID, TopicID: topicID, Kind: kind, Header: header},
 		res: l.queries.InsertEvent(ctx, p.Chunk(place.ChunkID), []sqlcv2.InsertEventParams{{
-			TenantID:    tenantID,
 			NamespaceID: place.NamespaceID,
 			TopicID:     topicID,
 			Kind:        int16(kind),

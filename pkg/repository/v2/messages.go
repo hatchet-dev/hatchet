@@ -48,7 +48,10 @@ type DispatchMessage struct {
 	Trace     map[string]string   `json:"trace,omitempty"`
 	TenantID  uuid.UUID           `json:"tenant_id"`
 	Namespace string              `json:"namespace"`
-	TaskID    uuid.UUID           `json:"task_id"`
+	// NamespaceID is the namespace's surrogate (v2_tenant_partition.id): with the chunk it keys
+	// every read of an event the message references, (namespace_id, topic_id, id).
+	NamespaceID int64     `json:"namespace_id"`
+	TaskID      uuid.UUID `json:"task_id"`
 
 	// assign
 	WorkerID       uuid.UUID `json:"worker_id,omitempty"`

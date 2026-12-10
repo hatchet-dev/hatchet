@@ -11,12 +11,12 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 )
 
-// EventRow is an event as a tail read of the log returns it: the row without its body. The
+// EventRow is an event as a cursor read of the log returns it: the row without its body. The
 // wake-up a writer publishes after its batch commits carries the batch's rows in this shape, and
-// the scheduler applies them exactly as it applies rows it read from the log itself.
+// the scheduler applies them exactly as it applies rows it read from the log itself, routing each
+// by its NamespaceID. There is no tenant on the row: the tenant is the namespace's.
 type EventRow struct {
 	ID          int64           `json:"id"`
-	TenantID    uuid.UUID       `json:"tenant_id"`
 	NamespaceID int64           `json:"namespace_id"`
 	TopicID     uuid.UUID       `json:"topic_id"`
 	Kind        EventKind       `json:"kind"`
@@ -31,23 +31,25 @@ type EventRow struct {
 type wakeup struct {
 	pubsub msgqueue.PubSub
 	l      *zerolog.Logger
-	place  Placement
-	events []*AppendedEvent
+	// tenantID is the namespace's tenant, for the message envelope only; the rows do not carry it
+	tenantID uuid.UUID
+	place    Placement
+	events   []*AppendedEvent
 }
 
-func (r *viewController) newWakeup(place Placement) *wakeup {
-	return &wakeup{pubsub: r.pubsub, l: r.l, place: place}
+func (r *viewController) newWakeup(tenantID uuid.UUID, place Placement) *wakeup {
+	return &wakeup{pubsub: r.pubsub, l: r.l, tenantID: tenantID, place: place}
 }
 
 // append frames the header and the body, queues the event onto p and records it for the wake-up.
-func (w *wakeup) append(ctx context.Context, log EventLog, p *Pipeline, tenantID, topicID uuid.UUID, kind EventKind, header any, body []byte) error {
+func (w *wakeup) append(ctx context.Context, log EventLog, p *Pipeline, topicID uuid.UUID, kind EventKind, header any, body []byte) error {
 	payload, err := Frame(header, body)
 
 	if err != nil {
 		return err
 	}
 
-	w.events = append(w.events, log.Append(ctx, p, w.place, tenantID, topicID, kind, payload))
+	w.events = append(w.events, log.Append(ctx, p, w.place, topicID, kind, payload))
 
 	return nil
 }
@@ -77,7 +79,7 @@ func (w *wakeup) publish(ctx context.Context) {
 	}
 
 	// one payload: the batch's rows, in id order
-	msg, err := msgqueue.NewTenantMessage(rows[0].TenantID, msgqueue.MsgIDV2Events, true, false, rows)
+	msg, err := msgqueue.NewTenantMessage(w.tenantID, msgqueue.MsgIDV2Events, true, false, rows)
 
 	if err != nil {
 		w.l.Error().Err(err).Msg("v2: could not encode wake-up")

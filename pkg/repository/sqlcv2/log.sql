@@ -7,13 +7,11 @@
 -- statements that follow it in the same batch read it back with currval; the writer reads the row
 -- back for the wake-up it publishes once the batch has committed.
 INSERT INTO v2_stream_event (
-    tenant_id,
     namespace_id,
     topic_id,
     kind,
     payload
 ) VALUES (
-    @tenant_id::uuid,
     @namespace_id::bigint,
     @topic_id::uuid,
     @kind::smallint,
@@ -22,9 +20,10 @@ INSERT INTO v2_stream_event (
 RETURNING id, inserted_at;
 
 -- name: GetEvent :one
+-- One event by its primary key: the row is keyed by namespace, never by tenant.
 SELECT
     id,
-    tenant_id,
+    namespace_id,
     topic_id,
     kind,
     inserted_at,
@@ -32,18 +31,18 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    tenant_id = @tenant_id::uuid
+    namespace_id = @namespace_id::bigint
     AND topic_id = @topic_id::uuid
     AND id = @id::bigint;
 
 -- name: GetEventPayload :batchone
--- A body reference (chunk_id, tenant_id, topic_id, event_id) resolved in the same batch as a write.
+-- A body reference (chunk_id, namespace_id, topic_id, event_id) resolved in the same batch as a write.
 SELECT
     kind,
     payload
 FROM
     v2_stream_event
 WHERE
-    tenant_id = @tenant_id::uuid
+    namespace_id = @namespace_id::bigint
     AND topic_id = @topic_id::uuid
     AND id = @id::bigint;

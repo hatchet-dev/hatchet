@@ -190,7 +190,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 	}
 
 	p := NewPipeline()
-	w := r.newWakeup(place)
+	w := r.newWakeup(tenantID, place)
 	now := time.Now()
 
 	if spawn == nil {
@@ -212,7 +212,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 		}})
 
 		if spawn.StartedAt != nil {
-			if err := w.append(ctx, r.log, p, tenantID, spawn.TaskID, EventKindTaskStarted, reportHeader{Attempt: spawn.Attempt, At: *spawn.StartedAt}, nil); err != nil {
+			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindTaskStarted, reportHeader{Attempt: spawn.Attempt, At: *spawn.StartedAt}, nil); err != nil {
 				return err
 			}
 
@@ -225,7 +225,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 	}
 
 	if event != nil {
-		if err := w.append(ctx, r.log, p, tenantID, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key}, event.Payload); err != nil {
+		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key}, event.Payload); err != nil {
 			return err
 		}
 	}
@@ -254,7 +254,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 			entry := durableEntryHeader{NodeID: t.NodeID, InvocationCount: spawn.InvocationCount, Kind: "RUN", TaskID: t.ID}
 
-			if err := w.append(ctx, r.log, p, tenantID, spawn.TaskID, EventKindDurableEntryCreated, entry, nil); err != nil {
+			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindDurableEntryCreated, entry, nil); err != nil {
 				return err
 			}
 
@@ -266,7 +266,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 			}})
 		}
 
-		if err := w.append(ctx, r.log, p, tenantID, t.ID, EventKindTaskCreated, header, t.Input); err != nil {
+		if err := w.append(ctx, r.log, p, t.ID, EventKindTaskCreated, header, t.Input); err != nil {
 			return err
 		}
 
@@ -332,9 +332,9 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 func (r *viewController) ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error) {
 	ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, msg.CreatedChunkID), sqlcv2.GetEventParams{
-		TenantID: msg.TenantID,
-		TopicID:  msg.TaskID,
-		ID:       msg.CreatedEventID,
+		NamespaceID: msg.NamespaceID,
+		TopicID:     msg.TaskID,
+		ID:          msg.CreatedEventID,
 	})
 
 	if err != nil {
@@ -359,9 +359,9 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 			msg:        msg,
 			invocation: r.queries.GetDurableInvocation(ctx, p.DB(), []uuid.UUID{msg.TaskID}),
 			payload: r.queries.GetEventPayload(ctx, p.Chunk(msg.SatisfiedChunkID), []sqlcv2.GetEventPayloadParams{{
-				TenantID: msg.TenantID,
-				TopicID:  msg.SatisfiedByTask,
-				ID:       msg.SatisfiedEventID,
+				NamespaceID: msg.NamespaceID,
+				TopicID:     msg.SatisfiedByTask,
+				ID:          msg.SatisfiedEventID,
 			}}),
 		})
 	}
@@ -435,14 +435,14 @@ func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, name
 	}
 
 	p := NewPipeline()
-	w := r.newWakeup(place)
+	w := r.newWakeup(tenantID, place)
 
 	// the active row, then the durable log row (a durable task's; nothing for a plain one): the
 	// order every writer of a task's topic locks them in
 	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Attempt: nullInt4(attempt)}})
 	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: taskID, TenantID: tenantID}})
 
-	if err := w.append(ctx, r.log, p, tenantID, taskID, EventKindTaskStarted, reportHeader{Attempt: attempt, At: time.Now()}, nil); err != nil {
+	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, reportHeader{Attempt: attempt, At: time.Now()}, nil); err != nil {
 		return err
 	}
 
@@ -474,7 +474,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	}
 
 	p := NewPipeline()
-	w := r.newWakeup(place)
+	w := r.newWakeup(tenantID, place)
 
 	// a task is finalized once: a second attempt finds no active row and the batch fails whole.
 	// The active row, then the task's own durable log row when it has one, then the waiter's.
@@ -482,7 +482,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.TaskID, TenantID: tenantID}})
 
 	if opts.StartedAt != nil {
-		if err := w.append(ctx, r.log, p, tenantID, opts.TaskID, EventKindTaskStarted, reportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
+		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, reportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -493,7 +493,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 		header.SatisfiedWaiter = &satisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
 	}
 
-	if err := w.append(ctx, r.log, p, tenantID, opts.TaskID, kind, header, opts.Payload); err != nil {
+	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
 		return nil, err
 	}
 
@@ -524,7 +524,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 		entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
 
-		if err := w.append(ctx, r.log, p, tenantID, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
+		if err := w.append(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
 			return nil, err
 		}
 

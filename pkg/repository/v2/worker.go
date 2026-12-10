@@ -84,13 +84,13 @@ func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID,
 	}
 
 	p := NewPipeline()
-	w := r.newWakeup(place)
+	w := r.newWakeup(tenantID, place)
 	header := workerHeader{Namespace: namespace, Name: opts.Name, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
 
 	// a new row: nothing to lock ahead of the first event, so assign the xid first
 	p.AssignTransactionID()
 
-	if err := w.append(ctx, r.log, p, tenantID, id, EventKindWorkerRegistered, header, nil); err != nil {
+	if err := w.append(ctx, r.log, p, id, EventKindWorkerRegistered, header, nil); err != nil {
 		return uuid.Nil, err
 	}
 
@@ -177,11 +177,11 @@ func (r *viewController) Heartbeat(ctx context.Context, tenantID uuid.UUID, name
 	}
 
 	p := NewPipeline()
-	w := r.newWakeup(place)
+	w := r.newWakeup(tenantID, place)
 
 	r.queries.LockWorker(ctx, p.DB(), []sqlcv2.LockWorkerParams{{ID: workerID, TenantID: tenantID}})
 
-	if err := w.append(ctx, r.log, p, tenantID, workerID, EventKindWorkerHeartbeat, workerHeader{At: time.Now()}, nil); err != nil {
+	if err := w.append(ctx, r.log, p, workerID, EventKindWorkerHeartbeat, workerHeader{At: time.Now()}, nil); err != nil {
 		return err
 	}
 
@@ -245,7 +245,7 @@ func (r *viewController) inTx(ctx context.Context, tenantID uuid.UUID, namespace
 	}
 
 	p := NewPipeline()
-	w := r.newWakeup(place)
+	w := r.newWakeup(tenantID, place)
 
 	if err := f(tx, p, w, locked); err != nil {
 		return err
@@ -346,7 +346,7 @@ func (r *viewController) ListenerConnected(ctx context.Context, tenantID uuid.UU
 			return err
 		}
 
-		if err := w.append(ctx, r.log, p, tenantID, workerID, EventKindWorkerUp, header, nil); err != nil {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerUp, header, nil); err != nil {
 			return err
 		}
 
@@ -369,7 +369,7 @@ func (r *viewController) DurableListenerConnected(ctx context.Context, tenantID 
 			return err
 		}
 
-		if err := w.append(ctx, r.log, p, tenantID, workerID, EventKindWorkerUp, header, nil); err != nil {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerUp, header, nil); err != nil {
 			return err
 		}
 
@@ -393,7 +393,7 @@ func (r *viewController) ListenerDisconnected(ctx context.Context, tenantID uuid
 
 		header := workerHeader{At: time.Now(), ProcessID: &processID, Reason: reason}
 
-		if err := w.append(ctx, r.log, p, tenantID, workerID, EventKindWorkerDown, header, nil); err != nil {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerDown, header, nil); err != nil {
 			return err
 		}
 
@@ -431,7 +431,7 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 
 		labels = current
 
-		if err := w.append(ctx, r.log, p, tenantID, workerID, EventKindWorkerLabelsPut, workerHeader{Labels: labels}, nil); err != nil {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerLabelsPut, workerHeader{Labels: labels}, nil); err != nil {
 			return err
 		}
 
