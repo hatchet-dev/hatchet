@@ -291,6 +291,10 @@ func (r *tenantRepository) CreateTenant(ctx context.Context, opts *CreateTenantO
 
 	defer sqlchelpers.DeferRollback(context.Background(), r.l, tx.Rollback)
 
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return nil, err
+	}
+
 	environment := enums.TenantEnvironmentDevelopment
 	if opts.Environment != nil {
 		environment = enums.TenantEnvironment(*opts.Environment)
@@ -381,14 +385,42 @@ func (r *tenantRepository) UpdateTenant(ctx context.Context, id uuid.UUID, opts 
 		params.DataRetentionPeriod = sqlchelpers.TextFromStr(*opts.DataRetentionPeriod)
 	}
 
+	db := r.pool.ForTenant(id)
+	var (
+		tx     pgx.Tx
+		commit func(context.Context) error
+	)
+	if opts.Name != nil {
+		var rollback func()
+		var err error
+		tx, commit, rollback, err = sqlchelpers.PrepareTx(ctx, db, r.l)
+		if err != nil {
+			return nil, err
+		}
+		defer rollback()
+		if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+			return nil, err
+		}
+	}
+	writer := sqlcv1.DBTX(db)
+	if tx != nil {
+		writer = tx
+	}
+
 	updated, err := r.queries.UpdateTenant(
 		ctx,
-		r.pool.ForTenant(id),
+		writer,
 		params,
 	)
 
 	if err != nil {
 		return nil, err
+	}
+
+	if commit != nil {
+		if err := commit(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	for _, cb := range r.updateCallbacks {
@@ -419,9 +451,19 @@ func (r *tenantRepository) CreateTenantMember(ctx context.Context, tenantId uuid
 		return nil, err
 	}
 
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
+	if err != nil {
+		return nil, err
+	}
+	defer rollback()
+
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return nil, err
+	}
+
 	createdMember, err := r.queries.CreateTenantMember(
 		ctx,
-		db,
+		tx,
 		sqlcv1.CreateTenantMemberParams{
 			Tenantid:        tenantId,
 			Userid:          opts.UserId,
@@ -431,6 +473,10 @@ func (r *tenantRepository) CreateTenantMember(ctx context.Context, tenantId uuid
 	)
 
 	if err != nil {
+		return nil, err
+	}
+
+	if err := commit(ctx); err != nil {
 		return nil, err
 	}
 
@@ -538,13 +584,27 @@ func (r *tenantRepository) UpdateTenantMember(ctx context.Context, tenantId uuid
 
 	params.CanViewPayloads = opts.CanViewPayloads
 
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
+	if err != nil {
+		return nil, err
+	}
+	defer rollback()
+
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return nil, err
+	}
+
 	updatedMember, err := r.queries.UpdateTenantMember(
 		ctx,
-		db,
+		tx,
 		params,
 	)
 
 	if err != nil {
+		return nil, err
+	}
+
+	if err := commit(ctx); err != nil {
 		return nil, err
 	}
 
@@ -597,7 +657,21 @@ func (r *tenantRepository) DeleteTenantMember(ctx context.Context, tenantId uuid
 		}
 	}
 
-	if err := r.queries.DeleteTenantMember(ctx, db, memberId); err != nil {
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
+	if err != nil {
+		return err
+	}
+	defer rollback()
+
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return err
+	}
+
+	if err := r.queries.DeleteTenantMember(ctx, tx, memberId); err != nil {
+		return err
+	}
+
+	if err := commit(ctx); err != nil {
 		return err
 	}
 
