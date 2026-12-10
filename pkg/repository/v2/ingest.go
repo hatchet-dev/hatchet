@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -88,19 +89,26 @@ var finalEventKinds = map[TaskFinalStatus]EventKind{
 
 // The headers of the events this file appends (event-sourced scheduler design, 2.1 and 2.4).
 
+// taskCreatedHeader carries every column of the task's active row that is not derived from its
+// version, so the views can be rebuilt from the log (the finalized row does not copy
+// additional_metadata: it is read from here through created_event_id).
 type taskCreatedHeader struct {
-	Namespace     string                  `json:"namespace"`
-	TaskVersionID uuid.UUID               `json:"task_version_id"`
-	Revision      int64                   `json:"revision"`
-	ActionID      string                  `json:"action_id"`
-	Queue         string                  `json:"queue"`
-	Priority      int32                   `json:"priority"`
-	SlotType      string                  `json:"slot_type"`
-	Sticky        sqlcv2.V2StickyStrategy `json:"sticky"`
-	DesiredWorker *uuid.UUID              `json:"desired_worker_id,omitempty"`
-	ParentTaskID  *uuid.UUID              `json:"parent_task_id,omitempty"`
-	Waiter        *Waiter                 `json:"waiter,omitempty"`
-	Trigger       *taskTrigger            `json:"trigger,omitempty"`
+	Namespace          string                  `json:"namespace"`
+	TaskVersionID      uuid.UUID               `json:"task_version_id"`
+	Revision           int64                   `json:"revision"`
+	ActionID           string                  `json:"action_id"`
+	Queue              string                  `json:"queue"`
+	Priority           int32                   `json:"priority"`
+	SlotType           string                  `json:"slot_type"`
+	Sticky             sqlcv2.V2StickyStrategy `json:"sticky"`
+	DesiredWorker      *uuid.UUID              `json:"desired_worker_id,omitempty"`
+	RootTaskID         uuid.UUID               `json:"root_task_id"`
+	ParentTaskID       *uuid.UUID              `json:"parent_task_id,omitempty"`
+	ChildIndex         *int32                  `json:"child_index,omitempty"`
+	ChildKey           *string                 `json:"child_key,omitempty"`
+	AdditionalMetadata json.RawMessage         `json:"additional_metadata,omitempty"`
+	Waiter             *Waiter                 `json:"waiter,omitempty"`
+	Trigger            *taskTrigger            `json:"trigger,omitempty"`
 }
 
 type taskTrigger struct {
@@ -233,16 +241,20 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 	for i := range tasks {
 		t := &tasks[i]
 		header := taskCreatedHeader{
-			Namespace:     namespace,
-			TaskVersionID: t.Config.ID,
-			Revision:      t.Config.Revision,
-			ActionID:      t.Config.ActionID,
-			Queue:         t.Config.ActionID,
-			Priority:      t.Config.Priority,
-			SlotType:      t.Config.SlotType(),
-			Sticky:        t.Config.Sticky,
-			DesiredWorker: t.DesiredWorkerID,
-			ParentTaskID:  t.ParentTaskID,
+			Namespace:          namespace,
+			TaskVersionID:      t.Config.ID,
+			Revision:           t.Config.Revision,
+			ActionID:           t.Config.ActionID,
+			Queue:              t.Config.ActionID,
+			Priority:           t.Config.Priority,
+			SlotType:           t.Config.SlotType(),
+			Sticky:             t.Config.Sticky,
+			DesiredWorker:      t.DesiredWorkerID,
+			RootTaskID:         t.RootTaskID,
+			ParentTaskID:       t.ParentTaskID,
+			ChildIndex:         t.ChildIndex,
+			ChildKey:           t.ChildKey,
+			AdditionalMetadata: t.AdditionalMetadata,
 		}
 
 		if t.TriggeringEventID != nil {
@@ -264,14 +276,10 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 				ChunkID:       place.ChunkID,
 				TaskID:        spawn.TaskID,
 			}})
-		}
 
-		if err := w.append(ctx, r.log, p, t.ID, EventKindTaskCreated, header, t.Input); err != nil {
-			return err
-		}
-
-		if spawn != nil {
-			// the parent's TASK_COMPLETION wait on the child, registered by the child's TASK_CREATED
+			// the parent's TASK_COMPLETION wait on the child, registered by the DURABLE_ENTRY_CREATED
+			// just appended: its pointer is that event, so it goes in before the child's TASK_CREATED
+			// takes the next id
 			r.queries.InsertWaitCondition(ctx, p.DB(), []sqlcv2.InsertWaitConditionParams{{
 				TenantID:        tenantID,
 				Namespace:       namespace,
@@ -283,6 +291,10 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 				EventSequence:   place.EventSequence,
 				ChunkID:         place.ChunkID,
 			}})
+		}
+
+		if err := w.append(ctx, r.log, p, t.ID, EventKindTaskCreated, header, t.Input); err != nil {
+			return err
 		}
 
 		r.queries.InsertActiveTask(ctx, p.DB(), []sqlcv2.InsertActiveTaskParams{{
@@ -519,12 +531,14 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 		// together, so there is no state in which the child is final and the parent's entry is
 		// not. The waiter's row is locked before its event takes an id, so two children ending at
 		// once satisfy its entries in commit order. The entry references the task that satisfied
-		// it; the body is not copied.
+		// it; the body is not copied. A waiter that is already final (the dispatcher still holds
+		// the waiter from the assignment) has no row: nothing is appended to its topic, so its
+		// final event stays its last, and the update below finds no row.
 		r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
 
 		entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
 
-		if err := w.append(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
+		if err := w.appendWhileWaiting(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
 			return nil, err
 		}
 
