@@ -245,7 +245,7 @@ Internal events that fail are retried with a backoff of up to a minute. Events s
 UPDATE outbox.messages
 SET topic = replace(topic, '.parked.', '.'),
     inserted_at = now(),
-    payload = payload - 'attempts' - 'retry_at' - 'first_at'
+    payload = payload - 'attempts' - 'retry_at' - 'first_at' - 'failed_at'
 WHERE topic LIKE 'v1_internal_events.parked.%';
 ```
 

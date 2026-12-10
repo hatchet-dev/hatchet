@@ -626,8 +626,8 @@ func TestInternalEventOutboxParksEventsThatKeepFailing(t *testing.T) {
 		return errors.New("still broken")
 	})
 
-	recent := internalEventOutboxMessage{TenantID: uuid.New(), Attempts: 3, FirstAt: time.Now().Add(-time.Hour)}
-	old := internalEventOutboxMessage{TenantID: uuid.New(), Attempts: 900, FirstAt: time.Now().Add(-o.parkAfter - time.Minute)}
+	recent := internalEventOutboxMessage{TenantID: uuid.New(), Attempts: 3, FailedAt: time.Now().Add(-time.Hour)}
+	old := internalEventOutboxMessage{TenantID: uuid.New(), Attempts: 900, FailedAt: time.Now().Add(-o.parkAfter - time.Minute)}
 
 	require.NoError(t, flusher.Flush(fakeFlushContext{context.Background()}, []*outboxsqlc.Message{
 		outboxMessage(t, 1, InternalEventRetryTopic(0), recent),
@@ -709,4 +709,49 @@ func TestUndecodableRetriesWaitBeforeTheyAreDue(t *testing.T) {
 
 	_, due = o.retriesDue(ctx, topic)
 	assert.True(t, due)
+}
+
+// Past the rerun cap, a tenant's remaining messages are retried without being run on their own, so they
+// haven't shown they fail and must not be parked, however long ago they were written.
+func TestInternalEventOutboxParksOnlyMessagesThatFailedOnTheirOwn(t *testing.T) {
+	o, fake := newTestInternalEventOutbox(true)
+	tenant := uuid.New()
+
+	flusher := flusherWith(t, o, fake, InternalEventRetryTopic(0), func(context.Context, uuid.UUID, []*InternalTaskEvent) error {
+		return errors.New("tenant is broken")
+	})
+
+	longAgo := time.Now().Add(-o.parkAfter - time.Hour)
+	msgs := make([]*outboxsqlc.Message, 0, maxIndividualReruns+2)
+
+	for i := range maxIndividualReruns + 2 {
+		msgs = append(msgs, outboxMessage(t, int64(i), InternalEventRetryTopic(0), internalEventOutboxMessage{TenantID: tenant, FirstAt: longAgo, FailedAt: longAgo}))
+	}
+
+	require.NoError(t, flusher.Flush(fakeFlushContext{context.Background()}, msgs))
+
+	assert.Len(t, fake.added[InternalEventParkedTopic(0)], maxIndividualReruns)
+	assert.Len(t, retried(t, fake), 2)
+}
+
+// An event that waited longer than parkAfter before it was first processed, during an outage for
+// instance, starts counting toward parking only from its first failure.
+func TestInternalEventOutboxCountsParkingFromTheFirstFailure(t *testing.T) {
+	o, fake := newTestInternalEventOutbox(true)
+
+	flusher := flusherWith(t, o, fake, InternalEventOutboxTopic(0), func(context.Context, uuid.UUID, []*InternalTaskEvent) error {
+		return errors.New("broken")
+	})
+
+	msg := outboxMessage(t, 1, InternalEventOutboxTopic(0), internalEventOutboxMessage{TenantID: uuid.New()})
+	msg.InsertedAt.Time = time.Now().Add(-o.parkAfter - time.Hour)
+
+	require.NoError(t, flusher.Flush(fakeFlushContext{context.Background()}, []*outboxsqlc.Message{msg}))
+
+	assert.Empty(t, fake.added[InternalEventParkedTopic(0)])
+
+	retries := retried(t, fake)
+	require.Len(t, retries, 1)
+	assert.WithinDuration(t, time.Now(), retries[0].FailedAt, time.Minute)
+	assert.WithinDuration(t, msg.InsertedAt.Time, retries[0].FirstAt, time.Second)
 }
