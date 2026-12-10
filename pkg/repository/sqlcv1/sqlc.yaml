@@ -38,6 +38,7 @@ sql:
       - pg_health.sql
       - users.sql
       - sync.sql
+      - shard_stream.sql
       - workflow_schedules.sql
       - allocated_resources.sql
       - durable_event_log.sql

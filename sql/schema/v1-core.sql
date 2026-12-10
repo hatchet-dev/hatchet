@@ -3774,3 +3774,12 @@ AFTER INSERT ON "WorkflowRunTriggeredBy"
 FOR EACH ROW
 WHEN (NEW."scheduledId" IS NOT NULL)
 EXECUTE FUNCTION tenant_allocated_resource_count_on_schedule_fire();
+
+-- sqlc does not read goose migrations. The table is created by
+-- 20261208150000_shard_stream_credential.sql.
+CREATE TABLE shard_stream_credential (
+    id boolean PRIMARY KEY DEFAULT true,
+    token TEXT NOT NULL,
+    stream_url TEXT NOT NULL,
+    CONSTRAINT shard_stream_credential_singleton CHECK (id)
+);
