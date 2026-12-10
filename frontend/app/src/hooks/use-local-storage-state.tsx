@@ -5,6 +5,7 @@ const LOCAL_STORAGE_EVENT = 'hatchet:local-storage';
 type SetStateValue<T> = T | ((prev: T) => T);
 
 function readStored<T>(raw: string): T {
+  // oxlint-disable-next-line typescript/no-unsafe-return -- only this hook writes these keys, with values of the caller's type
   return JSON.parse(raw);
 }
 
