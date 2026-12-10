@@ -89,8 +89,8 @@ func TestDeliver_NegotiatesHTTP1AgainstHTTP2Origin(t *testing.T) {
 	s, err := New(Config{
 		AllowEmptyInfraCIDRs: true,
 		allowedPortsOverride: []int{port}, // test-only
-		testDisableBlocklist: true,        // test-only
-		testInsecureTLS:      true,        // test-only
+		BlocklistExceptions:  loopbackCIDRs,
+		testInsecureTLS:      true, // test-only
 	}, &l)
 	require.NoError(t, err)
 
@@ -106,8 +106,8 @@ func TestDeliver_NegotiatesHTTP1AgainstHTTP2Origin(t *testing.T) {
 // Polling many distinct origins retains at most MaxIdleConns connections, whether or not the
 // origins offer HTTP/2, and CloseIdleConnections drops them all. Every origin is dialed to
 // the one test server: the test replaces the transport's dialer, which bypasses the
-// dial-time address check for this test alone (the blocklist is disabled here anyway); the
-// connection accounting under test is the transport's, above the dialer.
+// dial-time address check for this test alone; the connection accounting under test is the
+// transport's, above the dialer.
 func TestDeliver_IdlePoolBoundsRetainedConnectionsAcrossOrigins(t *testing.T) {
 	const (
 		origins     = 500
@@ -127,8 +127,8 @@ func TestDeliver_IdlePoolBoundsRetainedConnectionsAcrossOrigins(t *testing.T) {
 				MaxIdleConns:         maxIdle,
 				MaxIdleConnsPerHost:  maxIdleHost,
 				allowedPortsOverride: []int{port}, // test-only
-				testDisableBlocklist: true,        // test-only
-				testInsecureTLS:      true,        // test-only
+				BlocklistExceptions:  loopbackCIDRs,
+				testInsecureTLS:      true, // test-only
 			}, &l)
 			require.NoError(t, err)
 

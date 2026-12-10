@@ -21,6 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// loopbackCIDRs lets a test Sender reach an httptest server through BlocklistExceptions.
+var loopbackCIDRs = []string{"127.0.0.0/8", "::1/128"}
+
 // newTestSender builds a Sender for tests. It allows AllowEmptyInfraCIDRs and, optionally,
 // extra allowed ports so an httptest server (which listens on an ephemeral port) can be
 // reached. The port override is TEST-ONLY — production New never permits a non-443 port.
@@ -104,10 +107,10 @@ func TestValidateEndpoint(t *testing.T) {
 }
 
 // newServerSender builds a Sender wired to an httptest TLS server. An httptest server
-// listens on loopback (blocked in prod) with a self-signed cert on an ephemeral port (also
-// blocked in prod), so this uses the package's TEST-ONLY config escape hatches to permit
-// the port, drop the blocklist, and skip TLS verification. Production New permits none of
-// this — see TestNew_* and TestDeliver_Rejected, which assert the real policy.
+// listens on loopback with a self-signed cert on an ephemeral port, so this allows loopback
+// through BlocklistExceptions and uses the package's TEST-ONLY config escape hatches to
+// permit the port and skip TLS verification. Production New permits neither escape hatch —
+// see TestNew_* and TestDeliver_Rejected, which assert the real policy.
 func newServerSender(t *testing.T, srv *httptest.Server, maxBytes int64) (*Sender, string) {
 	t.Helper()
 
@@ -123,8 +126,8 @@ func newServerSender(t *testing.T, srv *httptest.Server, maxBytes int64) (*Sende
 		AllowEmptyInfraCIDRs: true,
 		MaxResponseBytes:     maxBytes,
 		allowedPortsOverride: []int{port}, // test-only
-		testDisableBlocklist: true,        // test-only
-		testInsecureTLS:      true,        // test-only
+		BlocklistExceptions:  loopbackCIDRs,
+		testInsecureTLS:      true, // test-only
 	}, &l)
 	require.NoError(t, err)
 

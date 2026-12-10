@@ -30,6 +30,7 @@ func startSandboxOperator(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 
 	dialer, err := safeclient.New(safeclient.Config{
 		InfraBlockedCIDRs:    sc.Runtime.OperatorInfraBlockedCIDRs,
+		BlocklistExceptions:  cf.BlocklistExceptions,
 		AllowEmptyInfraCIDRs: cf.AllowEmptyInfraCIDRs || cf.InsecureDestinations,
 		InsecureDestinations: cf.InsecureDestinations,
 	}, &l)
