@@ -293,6 +293,11 @@ func (d *viewControllerDriver) Spawn(ctx context.Context, parent uuid.UUID, chil
 	}})
 
 	if err := notActive(err); err != nil {
+		// refused: the parent is final, and its finalize already dropped the stream
+		d.mu.Lock()
+		delete(d.streams, parent)
+		d.mu.Unlock()
+
 		return Spawned{}, err
 	}
 

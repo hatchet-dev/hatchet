@@ -3,10 +3,8 @@
 package ingestcheck
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -56,7 +54,7 @@ func kindName(k v2.EventKind) string {
 }
 
 func isFinal(k v2.EventKind) bool {
-	return k == v2.EventKindTaskCompleted || k == v2.EventKindTaskFailed || k == v2.EventKindTaskCancelled
+	return k == v2.EventKindTaskCompleted || k == v2.EventKindTaskFailed || k == v2.EventKindTaskCancelled || k == v2.EventKindTaskSkipped
 }
 
 func (e event) String() string {
@@ -88,8 +86,7 @@ func header(payload []byte) ([]byte, error) {
 	return payload[4 : 4+n], nil
 }
 
-// fields decodes an event's JSON header. Numbers stay json.Number, so a comparison sees them as
-// written.
+// fields decodes an event's JSON header.
 func fields(e event) (map[string]any, error) {
 	h, err := header(e.Payload)
 
@@ -97,13 +94,16 @@ func fields(e event) (map[string]any, error) {
 		return nil, err
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(h))
-	dec.UseNumber()
+	v, err := decodeJSON(h)
 
-	var m map[string]any
-
-	if err := dec.Decode(&m); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("event %s header %s: %w", e, strconv.Quote(string(h)), err)
+	}
+
+	m, ok := v.(map[string]any)
+
+	if !ok {
+		return nil, fmt.Errorf("event %s header %s is not an object", e, strconv.Quote(string(h)))
 	}
 
 	return m, nil

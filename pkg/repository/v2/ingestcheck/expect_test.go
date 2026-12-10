@@ -8,7 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -19,27 +20,30 @@ import (
 // The scenarios state the state they expect: a topic's events, in order, with the header fields
 // that matter, and the view rows with the columns that matter. A field or column a scenario does
 // not list is not checked.
+//
+// Expected values are Go values compared with the actual ones as JSON: 3 matches the number 3 and
+// not the string "3", a uuid.UUID matches its string. A map lists the fields an object must carry;
+// anything else must be equal. A view row is read as to_jsonb(row), so an array column is a JSON
+// array and a jsonb column its JSON value.
 
-// ev is an expected event: its kind and the header fields it must carry. A nested object in
-// header lists the fields it must carry in turn.
+// ev is an expected event: its kind and the header fields it must carry.
 type ev struct {
 	kind   string
 	header map[string]any
 }
 
-// row is an expected view row: column name to value. Values are written as Postgres prints them,
-// JSON as JSON; null and set stand for NULL and for any value that is not NULL.
-type row map[string]string
+// row is an expected view row: column name to value.
+type row map[string]any
+
+// sentinel stands for a kind of value rather than one value.
+type sentinel string
 
 const (
-	null = "<NULL>"
-	set  = "<set>"
+	// null: the column is NULL, or the header field is absent or null
+	null sentinel = "NULL"
+	// set: anything but that
+	set sentinel = "set"
 )
-
-// id is how a row names an event: its id.
-func id(e event) string {
-	return strconv.FormatInt(e.ID, 10)
-}
 
 // expectLog checks a topic's events against want, kind by kind and then field by field, and
 // returns them so later expectations can name an event by its position. A topic whose kinds differ
@@ -70,7 +74,7 @@ func expectLog(ctx context.Context, t *testing.T, tenantID, topic uuid.UUID, wha
 		wantKinds[i] = w.kind
 	}
 
-	if fmt.Sprint(kinds) != fmt.Sprint(wantKinds) {
+	if !slices.Equal(kinds, wantKinds) {
 		t.Fatalf("%s %s: the log has %s, want %v", what, topic, describe(got), wantKinds)
 	}
 
@@ -78,10 +82,8 @@ func expectLog(ctx context.Context, t *testing.T, tenantID, topic uuid.UUID, wha
 		f, err := fields(got[i])
 		noErr(t, err)
 
-		for name, value := range w.header {
-			if diff := match(value, f[name], name); diff != "" {
-				t.Errorf("%s %s: event %s %s", what, topic, got[i], diff)
-			}
+		if diff := match(map[string]any(w.header), f, "header"); diff != "" {
+			t.Errorf("%s %s: event %s: %s", what, topic, got[i], diff)
 		}
 	}
 
@@ -101,16 +103,16 @@ func expectRow(ctx context.Context, t *testing.T, table, where string, want row,
 	noErr(t, err)
 
 	switch {
-	case len(found) > 1:
-		t.Fatalf("%s: %d rows, want one", what, len(found))
-	case len(found) == 0 && want != nil:
-		t.Errorf("%s: no row, want %v", what, want)
-		return
-	case len(found) == 1 && want == nil:
-		t.Errorf("%s: a row, want none: %s", what, found[0])
+	case want == nil && len(found) > 0:
+		t.Errorf("%s: %d rows, want none: %s", what, len(found), found[0])
 		return
 	case want == nil:
 		return
+	case len(found) == 0:
+		t.Errorf("%s: no row, want %v", what, show(map[string]any(want)))
+		return
+	case len(found) > 1:
+		t.Fatalf("%s: %d rows, want one", what, len(found))
 	}
 
 	actual, err := decodeJSON([]byte(found[0]))
@@ -118,65 +120,50 @@ func expectRow(ctx context.Context, t *testing.T, table, where string, want row,
 
 	columns := actual.(map[string]any)
 
-	for name, value := range want {
-		v, ok := columns[name]
-
-		if !ok {
+	for name := range want {
+		if _, ok := columns[name]; !ok {
 			t.Fatalf("%s: no column %s", what, name)
 		}
+	}
 
-		var w any = value
-
-		if value != null && value != set && (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[")) {
-			w, err = decodeJSON([]byte(value))
-			noErr(t, err)
-		}
-
-		if diff := match(w, v, name); diff != "" {
-			t.Errorf("%s: %s", what, diff)
-		}
+	if diff := match(map[string]any(want), columns, "row"); diff != "" {
+		t.Errorf("%s: %s", what, diff)
 	}
 }
 
-// match compares an expected value with one decoded from JSON. A map lists the fields the actual
-// object must carry; anything else must equal the actual value once both are JSON.
+// match compares an expected value with one decoded from JSON and describes the differences.
 func match(want, got any, path string) string {
 	switch w := want.(type) {
-	case string:
-		switch w {
-		case null:
-			if got != nil {
-				return fmt.Sprintf("%s is %s, want NULL", path, show(got))
-			}
-
-			return ""
-		case set:
-			if got == nil {
-				return fmt.Sprintf("%s is NULL, want it set", path)
-			}
-
-			return ""
+	case sentinel:
+		if (got == nil) != (w == null) {
+			return fmt.Sprintf("%s is %s, want %s", path, show(got), w)
 		}
+
+		return ""
 	case map[string]any:
 		obj, ok := got.(map[string]any)
 
 		if !ok {
-			return fmt.Sprintf("%s is %s, want an object with %v", path, show(got), show(w))
+			return fmt.Sprintf("%s is %s, want an object with %s", path, show(got), show(w))
 		}
+
+		names := make([]string, 0, len(w))
+
+		for name := range w {
+			names = append(names, name)
+		}
+
+		sort.Strings(names)
 
 		var diffs []string
 
-		for name, value := range w {
-			if diff := match(value, obj[name], path+"."+name); diff != "" {
+		for _, name := range names {
+			if diff := match(w[name], obj[name], path+"."+name); diff != "" {
 				diffs = append(diffs, diff)
 			}
 		}
 
 		return strings.Join(diffs, "; ")
-	}
-
-	if got == nil {
-		return fmt.Sprintf("%s is missing, want %s", path, show(want))
 	}
 
 	if show(want) != show(got) {
@@ -186,28 +173,22 @@ func match(want, got any, path string) string {
 	return ""
 }
 
-// show is a value as JSON, with a string shown bare so that a column and its expected text compare
-// equal.
+// show is a value as canonical JSON: object keys sorted, numbers as written.
 func show(v any) string {
-	if s, ok := v.(string); ok {
-		return s
+	if v == nil {
+		return "NULL"
 	}
 
 	b, err := json.Marshal(v)
 
 	if err != nil {
-		return fmt.Sprint(v)
+		return fmt.Sprintf("<%v: %v>", v, err)
 	}
 
-	// once more through decodeJSON: object keys sorted, numbers as written
 	d, err := decodeJSON(b)
 
 	if err != nil {
 		return string(b)
-	}
-
-	if s, ok := d.(string); ok {
-		return s
 	}
 
 	b, _ = json.Marshal(d)

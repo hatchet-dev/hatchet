@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -188,13 +189,16 @@ func TestFlows(t *testing.T) {
 			"status":              "QUEUED",
 			"display_name":        "plain",
 			"action_id":           "action:plain",
-			"priority":            "3",
-			"triggering_event_id": pushed.EventID.String(),
+			"priority":            3,
+			"triggering_event_id": pushed.EventID,
 			"parent_task_id":      null,
+			"additional_metadata": map[string]any{"source": "flow"},
 			"started_at":          null,
-			"created_event_id":    id(created[0]),
-			"last_event_id":       id(created[0]),
+			"created_event_id":    created[0].ID,
+			"last_event_id":       created[0].ID,
 		}, task)
+
+		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", nil, task)
 	})
 
 	t.Run("start_then_complete", func(t *testing.T) {
@@ -212,7 +216,7 @@ func TestFlows(t *testing.T) {
 		expectRow(ctx, t, "v2_active_runs", "id = $1", row{
 			"status":        "RUNNING",
 			"started_at":    set,
-			"last_event_id": id(started[1]),
+			"last_event_id": started[1].ID,
 		}, task)
 
 		s, err := d.Complete(ctx, task, []byte(`{"ok":true}`))
@@ -233,9 +237,9 @@ func TestFlows(t *testing.T) {
 			"display_name":       "plain",
 			"started_at":         set,
 			"error_message":      null,
-			"created_event_id":   id(done[0]),
-			"finalized_event_id": id(done[2]),
-			"last_event_id":      id(done[2]),
+			"created_event_id":   done[0].ID,
+			"finalized_event_id": done[2].ID,
+			"last_event_id":      done[2].ID,
 		}, task)
 	})
 
@@ -260,8 +264,8 @@ func TestFlows(t *testing.T) {
 		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{
 			"status":             "FAILED",
 			"error_message":      "boom",
-			"finalized_event_id": id(done[2]),
-			"last_event_id":      id(done[2]),
+			"finalized_event_id": done[2].ID,
+			"last_event_id":      done[2].ID,
 		}, task)
 	})
 
@@ -300,19 +304,19 @@ func TestFlows(t *testing.T) {
 		expectRow(ctx, t, "v2_active_runs", "id = $1", row{
 			"status":         "QUEUED",
 			"display_name":   "child",
-			"parent_task_id": parent.String(),
+			"parent_task_id": parent,
 		}, child)
 
 		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", row{
-			"latest_node_id":         "1",
-			"latest_satisfied_order": "0",
-			"last_event_id":          id(parentLog[2]),
+			"latest_node_id":         1,
+			"latest_satisfied_order": 0,
+			"last_event_id":          parentLog[2].ID,
 		}, parent)
 
 		expectRow(ctx, t, "v2_wait_condition", "task_id = $1", row{
-			"durable_node_id":   "1",
+			"durable_node_id":   1,
 			"kind":              "TASK_COMPLETION",
-			"wait_for_task_id":  child.String(),
+			"wait_for_task_id":  child,
 			"readable_data_key": "child",
 		}, parent)
 
@@ -325,7 +329,7 @@ func TestFlows(t *testing.T) {
 			t.Errorf("completing child %s returned satisfied entry %+v, want %+v", child, satisfied, want)
 		}
 
-		expectLog(ctx, t, tenantID, child, "child",
+		childLog := expectLog(ctx, t, tenantID, child, "child",
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{"TASK_COMPLETED", map[string]any{"satisfied_waiter": map[string]any{"task_id": parent, "node_id": 1}}})
@@ -334,14 +338,15 @@ func TestFlows(t *testing.T) {
 			ev{kind: "TASK_CREATED"},
 			ev{kind: "TASK_STARTED"},
 			ev{kind: "DURABLE_ENTRY_CREATED"},
-			ev{"DURABLE_ENTRY_SATISFIED", map[string]any{"node_id": 1, "task_id": child, "status": "COMPLETED"}})
+			ev{"DURABLE_ENTRY_SATISFIED", map[string]any{"node_id": 1, "task_id": child, "status": "COMPLETED", "chunk_id": childLog[2].ChunkID}})
 
-		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "parent_task_id": parent.String()}, child)
+		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "parent_task_id": parent}, child)
+		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, child)
 		expectRow(ctx, t, "v2_active_runs", "id = $1", row{"status": "RUNNING"}, parent)
 		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", row{
-			"latest_node_id":         "1",
-			"latest_satisfied_order": "1",
-			"last_event_id":          id(parentLog[3]),
+			"latest_node_id":         1,
+			"latest_satisfied_order": 1,
+			"last_event_id":          parentLog[3].ID,
 		}, parent)
 		expectRow(ctx, t, "v2_wait_condition", "task_id = $1", nil, parent)
 
@@ -356,7 +361,8 @@ func TestFlows(t *testing.T) {
 			ev{kind: "DURABLE_ENTRY_SATISFIED"},
 			ev{kind: "TASK_COMPLETED"})
 
-		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "finalized_event_id": id(parentLog[4])}, parent)
+		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "finalized_event_id": parentLog[4].ID}, parent)
+		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, parent)
 		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", nil, parent)
 	})
 }
@@ -400,6 +406,7 @@ func TestLateChild(t *testing.T) {
 	expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, child)
 	expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, parent)
 	expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", nil, parent)
+	expectRow(ctx, t, "v2_wait_condition", "task_id = $1", nil, parent)
 
 	expectLog(ctx, t, tenantID, parent, "parent",
 		ev{kind: "TASK_CREATED"},
@@ -433,8 +440,8 @@ func TestWaitConditionPointer(t *testing.T) {
 		ev{kind: "DURABLE_ENTRY_CREATED"})
 
 	expectRow(ctx, t, "v2_wait_condition", "task_id = $1", row{
-		"wait_for_task_id": spawned.TaskID.String(),
-		"last_event_id":    id(parentLog[2]),
+		"wait_for_task_id": spawned.TaskID,
+		"last_event_id":    parentLog[2].ID,
 	}, parent)
 }
 
@@ -459,18 +466,18 @@ func TestTaskCreatedHeader(t *testing.T) {
 	child := spawned.TaskID
 
 	// what the driver's spawn passed (driver_test.go: Spawn)
-	metadata := fmt.Sprintf(`{"spawned_by":%q}`, parent)
+	metadata := map[string]any{"spawned_by": parent}
 
 	expectRow(ctx, t, "v2_active_runs", "id = $1", row{
 		"additional_metadata": metadata,
-		"child_index":         "0",
+		"child_index":         0,
 		"child_key":           "child-0",
-		"root_task_id":        child.String(),
+		"root_task_id":        child,
 	}, child)
 
 	expectLog(ctx, t, tenantID, child, "child",
 		ev{"TASK_CREATED", map[string]any{
-			"additional_metadata": map[string]any{"spawned_by": parent},
+			"additional_metadata": metadata,
 			"child_index":         0,
 			"child_key":           "child-0",
 			"root_task_id":        child,
@@ -500,8 +507,8 @@ type record struct {
 	spawns map[uuid.UUID]map[int64]uuid.UUID
 	// orders: parent -> node -> the satisfied order the child's finish returned
 	orders map[uuid.UUID]map[int64]int64
-	// finalized: tasks for which a Complete or Fail returned success
-	finalized map[uuid.UUID]bool
+	// finalized: how many Complete or Fail calls returned success, per task
+	finalized map[uuid.UUID]int
 	// twice: satisfied entries returned by more than one finish
 	twice []string
 }
@@ -521,7 +528,7 @@ func (r *record) finished(task uuid.UUID, s *Satisfied) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.finalized[task] = true
+	r.finalized[task]++
 
 	if s == nil {
 		return
@@ -561,7 +568,7 @@ func TestConcurrency(t *testing.T) {
 	rec := &record{
 		spawns:    map[uuid.UUID]map[int64]uuid.UUID{},
 		orders:    map[uuid.UUID]map[int64]int64{},
-		finalized: map[uuid.UUID]bool{},
+		finalized: map[uuid.UUID]int{},
 	}
 
 	sem := make(chan struct{}, parallel)
@@ -596,7 +603,7 @@ func TestConcurrency(t *testing.T) {
 
 	t.Run("final_event_is_last", func(t *testing.T) { checkFinalIsLast(t, topics) })
 	t.Run("satisfied_order", func(t *testing.T) { checkSatisfiedOrder(ctx, t, topics, rec) })
-	t.Run("finalize_result", func(t *testing.T) { checkFinalizeResult(ctx, t, tenantID, rec) })
+	t.Run("views_match_log", func(t *testing.T) { checkViewsMatchLog(ctx, t, tenantID, topics, rec) })
 }
 
 // runParent creates a durable parent, spawns and starts its children, then fires the racing
@@ -830,6 +837,8 @@ func checkSatisfiedOrder(ctx context.Context, t *testing.T, topics map[uuid.UUID
 		t.Fatal(err)
 	}
 
+	defer rows.Close()
+
 	for rows.Next() {
 		var (
 			id    uuid.UUID
@@ -868,7 +877,20 @@ func checkSatisfiedOrder(ctx context.Context, t *testing.T, topics map[uuid.UUID
 				continue
 			}
 
-			node, _ := f["node_id"].(json.Number).Int64()
+			n, ok := f["node_id"].(json.Number)
+
+			if !ok {
+				r.fail("parent %s event %s has node_id %v, want a number", parent, e, f["node_id"])
+				continue
+			}
+
+			node, err := n.Int64()
+
+			if err != nil {
+				r.fail("parent %s event %s: node_id: %v", parent, e, err)
+				continue
+			}
+
 			satisfiedBy := f["task_id"]
 			rank++
 
@@ -898,6 +920,25 @@ func checkSatisfiedOrder(ctx context.Context, t *testing.T, topics map[uuid.UUID
 				parent, order, rank, detail, describe(evs))
 		}
 
+		// while the parent runs, every child that finished satisfied its entry: an order came back
+		// and the parent's topic has the event
+		if _, active := views[parent]; active {
+			for node, child := range rec.spawns[parent] {
+				if rec.finalized[child] == 0 {
+					continue
+				}
+
+				if _, ok := nodeSeen[node]; !ok {
+					r.fail("parent %s is running, its child %s (node %d) finished, but the topic has no DURABLE_ENTRY_SATISFIED for the node; topic events %s",
+						parent, child, node, describe(evs))
+				}
+
+				if _, ok := rec.orders[parent][node]; !ok {
+					r.fail("parent %s is running, its child %s (node %d) finished, but the finish returned no satisfied entry", parent, child, node)
+				}
+			}
+		}
+
 		// every order a finish returned names an event of the topic
 		for node, order := range rec.orders[parent] {
 			if _, ok := nodeSeen[node]; !ok {
@@ -918,41 +959,116 @@ func returnedOrder(order int64, ok bool) string {
 	return strconv.FormatInt(order, 10)
 }
 
-// checkFinalizeResult: a finalize that returned success left the task in the finalized view and
-// out of the active view.
-func checkFinalizeResult(ctx context.Context, t *testing.T, tenantID uuid.UUID, rec *record) {
-	r := newReport(t, "finalize_result")
+// checkViewsMatchLog: every task is in exactly one of the active and finalized views. It is
+// finalized exactly when its topic has a final event, with that event's status and
+// finalized_event_id, and exactly when one finalize returned success. A finalized task has no
+// durable log row and no wait conditions, and nothing waits on it.
+func checkViewsMatchLog(ctx context.Context, t *testing.T, tenantID uuid.UUID, topics map[uuid.UUID][]event, rec *record) {
+	r := newReport(t, "views_match_log")
 
-	ids := make([]uuid.UUID, 0, len(rec.finalized))
+	type state struct {
+		view, status       string
+		finalizedEventID   *int64
+		durableRows, waits int
+	}
 
-	for id := range rec.finalized {
-		ids = append(ids, id)
+	states := map[uuid.UUID]*state{}
+
+	at := func(id uuid.UUID) *state {
+		if states[id] == nil {
+			states[id] = &state{}
+		}
+
+		return states[id]
 	}
 
 	rows, err := pool.Query(ctx, `
-		SELECT id,
-			EXISTS (SELECT 1 FROM v2_finalized_runs f WHERE f.id = t.id AND f.tenant_id = $1),
-			EXISTS (SELECT 1 FROM v2_active_runs a WHERE a.id = t.id AND a.tenant_id = $1)
-		FROM unnest($2::uuid[]) AS t(id)`, tenantID, ids)
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	defer rows.Close()
+		SELECT id, 'active', status::text, NULL::bigint FROM v2_active_runs WHERE tenant_id = $1
+		UNION ALL
+		SELECT id, 'finalized', status::text, finalized_event_id FROM v2_finalized_runs WHERE tenant_id = $1`, tenantID)
+	noErr(t, err)
 
 	for rows.Next() {
 		var (
-			id                uuid.UUID
-			finalized, active bool
+			id               uuid.UUID
+			view, status     string
+			finalizedEventID *int64
 		)
 
-		if err := rows.Scan(&id, &finalized, &active); err != nil {
-			t.Fatal(err)
+		noErr(t, rows.Scan(&id, &view, &status, &finalizedEventID))
+
+		s := at(id)
+
+		if s.view != "" {
+			r.fail("task %s is in both the %s and the %s view", id, s.view, view)
 		}
 
-		if !finalized || active {
-			r.fail("task %s was finalized successfully but is in the finalized view: %v, in the active view: %v", id, finalized, active)
+		s.view, s.status, s.finalizedEventID = view, status, finalizedEventID
+	}
+
+	noErr(t, rows.Err())
+
+	durable, err := pool.Query(ctx, `SELECT task_id FROM v2_durable_log_view WHERE tenant_id = $1`, tenantID)
+	noErr(t, err)
+
+	ids, err := pgx.CollectRows(durable, pgx.RowTo[uuid.UUID])
+	noErr(t, err)
+
+	for _, id := range ids {
+		at(id).durableRows++
+	}
+
+	waits, err := pool.Query(ctx, `SELECT task_id, wait_for_task_id FROM v2_wait_condition WHERE tenant_id = $1`, tenantID)
+	noErr(t, err)
+
+	type wait struct{ Task, For *uuid.UUID }
+
+	ws, err := pgx.CollectRows(waits, pgx.RowToStructByPos[wait])
+	noErr(t, err)
+
+	for _, w := range ws {
+		at(*w.Task).waits++
+
+		if w.For != nil && at(*w.For).view == "finalized" {
+			r.fail("task %s waits on %s, which is finalized", *w.Task, *w.For)
+		}
+	}
+
+	for topic, evs := range topics {
+		if evs[0].Kind != v2.EventKindTaskCreated {
+			continue
+		}
+
+		s := at(topic)
+
+		var final *event
+
+		for i := range evs {
+			if isFinal(evs[i].Kind) {
+				final = &evs[i]
+				break
+			}
+		}
+
+		switch {
+		case s.view == "":
+			r.fail("task %s is in neither view; topic events %s", topic, describe(evs))
+		case final == nil && s.view != "active":
+			r.fail("task %s has no final event but is %s %s; topic events %s", topic, s.view, s.status, describe(evs))
+		case final != nil && s.view != "finalized":
+			r.fail("task %s has final event %s but is %s %s; topic events %s", topic, final, s.view, s.status, describe(evs))
+		case final != nil && s.status != strings.TrimPrefix(kindName(final.Kind), "TASK_"):
+			r.fail("task %s has final event %s but status %s", topic, final, s.status)
+		case final != nil && (s.finalizedEventID == nil || *s.finalizedEventID != final.ID):
+			r.fail("task %s has final event %s but finalized_event_id %v", topic, final, show(s.finalizedEventID))
+		}
+
+		if final != nil && (s.durableRows > 0 || s.waits > 0) {
+			r.fail("finalized task %s still has %d durable log rows and %d wait conditions", topic, s.durableRows, s.waits)
+		}
+
+		if n := rec.finalized[topic]; (final != nil) != (n == 1) || n > 1 {
+			r.fail("task %s: %d finalizes returned success; topic events %s", topic, n, describe(evs))
 		}
 	}
 
