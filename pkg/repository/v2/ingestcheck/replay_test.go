@@ -210,11 +210,11 @@ func decode(e event) (any, error) {
 	return v, nil
 }
 
-// readEvents reads every event of the tenant from the chunk tables of its namespace's partition,
+// readEvents reads every event of the tenant's namespace from the chunk tables of its namespace's partition,
 // ordered by id.
 func readEvents(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) ([]event, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT c.id, c.table_name
+		SELECT c.id, c.table_name, p.id
 		FROM v2_tenant_partition p
 		JOIN v2_stream_chunk c ON c.partition_id = p.partition_id
 		WHERE p.tenant_id = $1 AND p.namespace = $2 AND to_regclass(c.table_name) IS NOT NULL`, tenantID, namespace)
@@ -226,11 +226,13 @@ func readEvents(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) ([]
 	type chunk struct {
 		id    int64
 		table string
+		// namespaceID is the tenant namespace's id, which keys its events in the log
+		namespaceID int64
 	}
 
 	chunks, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (chunk, error) {
 		var c chunk
-		return c, r.Scan(&c.id, &c.table)
+		return c, r.Scan(&c.id, &c.table, &c.namespaceID)
 	})
 
 	if err != nil {
@@ -240,7 +242,7 @@ func readEvents(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) ([]
 	var events []event
 
 	for _, c := range chunks {
-		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT id, topic_id, namespace_id, kind, inserted_at, payload FROM %s WHERE tenant_id = $1`, pgx.Identifier{c.table}.Sanitize()), tenantID)
+		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT id, topic_id, namespace_id, kind, inserted_at, payload FROM %s WHERE namespace_id = $1`, pgx.Identifier{c.table}.Sanitize()), c.namespaceID)
 
 		if err != nil {
 			return nil, err
