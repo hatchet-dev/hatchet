@@ -313,6 +313,7 @@ const BaseActionButton = ({
   showModal,
   showLabel,
   className,
+  labelClassName,
 }: {
   disabled: boolean;
   params: TaskRunActionsParams;
@@ -321,6 +322,7 @@ const BaseActionButton = ({
   showLabel: boolean;
   showModal: boolean;
   className?: string;
+  labelClassName?: string;
 }) => {
   const { handleTaskRunAction } = useTaskRunActions();
   const {
@@ -348,7 +350,7 @@ const BaseActionButton = ({
             }}
           >
             {icon}
-            {showLabel && label}
+            {showLabel && <span className={labelClassName}>{label}</span>}
           </Button>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
@@ -364,6 +366,7 @@ export const TaskRunActionButton = ({
   showModal,
   showLabel,
   className,
+  labelClassName,
 }: {
   actionType: ActionType;
   disabled: boolean;
@@ -371,6 +374,7 @@ export const TaskRunActionButton = ({
   showModal: boolean;
   showLabel: boolean;
   className?: string;
+  labelClassName?: string;
 }) => {
   const { actionModalParams } = useRunsContext();
   const params = paramOverrides || actionModalParams;
@@ -387,6 +391,7 @@ export const TaskRunActionButton = ({
           showModal={showModal}
           className={className}
           showLabel={showLabel}
+          labelClassName={labelClassName}
         />
       );
     case 'replay':
@@ -399,6 +404,7 @@ export const TaskRunActionButton = ({
           showModal={showModal}
           className={className}
           showLabel={showLabel}
+          labelClassName={labelClassName}
         />
       );
     default: {

@@ -86,6 +86,7 @@ interface DataTableProps<TData extends IDGetter<TData>, TValue> {
   hiddenFilters?: string[];
   onResetFilters?: () => void;
   filtersInSidebar?: boolean;
+  compact?: boolean;
 }
 
 type RefetchProps = {
@@ -136,6 +137,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   refetchProps,
   tableActions,
   filtersInSidebar,
+  compact = false,
 }: DataTableProps<TData, TValue> & ExtraDataTableProps) {
   const [expanded, setExpanded] = useState<ExpandedState>({});
 
@@ -215,7 +217,10 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
           return (
             <TableCell
               key={cell.id}
-              className={shouldTruncate ? 'overflow-hidden' : undefined}
+              className={cn(
+                shouldTruncate && 'overflow-hidden',
+                compact && 'px-3 py-1',
+              )}
               style={
                 shouldTruncate ? { maxWidth: cell.column.getSize() } : undefined
               }
@@ -290,7 +295,10 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
                       <TableHead
                         key={header.id}
                         colSpan={header.colSpan}
-                        className="border-b bg-background"
+                        className={cn(
+                          'border-b bg-background',
+                          compact && 'h-8 px-3 text-xs font-medium',
+                        )}
                       >
                         {header.isPlaceholder
                           ? null

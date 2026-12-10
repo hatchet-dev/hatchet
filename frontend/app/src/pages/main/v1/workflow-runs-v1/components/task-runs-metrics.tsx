@@ -1,9 +1,16 @@
 import { useRunsContext } from '../hooks/runs-provider';
 import { Badge } from '@/components/v1/ui/badge';
+import { Button } from '@/components/v1/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/v1/ui/dropdown-menu';
 import { V1TaskStatus } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { CheckCircleIcon, ClockIcon } from '@heroicons/react/24/outline';
-import { PlayIcon, X, Ban, ChartColumn } from 'lucide-react';
+import { PlayIcon, X, Ban, ChartColumn, EllipsisVertical } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 
 function statusToFriendlyName(status: V1TaskStatus) {
@@ -123,10 +130,6 @@ function MetricBadge({
 }
 
 export const V1WorkflowRunsMetricsView = () => {
-  const {
-    display: { hideMetrics },
-  } = useRunsContext();
-
   // format of className strings is:
   // default, then unselected, then selected, then hover+selected, then hover+unselected
   return (
@@ -155,25 +158,33 @@ export const V1WorkflowRunsMetricsView = () => {
         status={V1TaskStatus.QUEUED}
         className={`text-slate-800 data-[is-selected=false]:border data-[is-selected=false]:border-slate-500/20 data-[is-selected=true]:bg-slate-500/20 hover:data-[is-selected=false]:border-transparent hover:data-[is-selected=false]:bg-slate-500/20 hover:data-[is-selected=true]:bg-slate-500/20 dark:text-slate-300`}
       />
-
-      {!hideMetrics && <QueueMetricsButton />}
     </div>
   );
 };
 
-export const QueueMetricsButton = () => {
+export const RunsMoreMenu = () => {
   const {
     actions: { setShowQueueMetrics },
   } = useRunsContext();
 
   return (
-    <Badge
-      variant="outline"
-      className="h-8 w-fit cursor-pointer rounded-sm px-3 py-1 text-sm font-normal"
-      onClick={() => setShowQueueMetrics(true)}
-    >
-      <span className="cq-xl:inline hidden">Queue metrics</span>
-      <ChartColumn className="cq-xl:hidden size-4" />
-    </Badge>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="px-2 data-[state=open]:bg-muted"
+          aria-label="More options"
+        >
+          <EllipsisVertical className="size-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => setShowQueueMetrics(true)}>
+          <ChartColumn className="mr-2 size-4" />
+          Queue metrics
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 };
