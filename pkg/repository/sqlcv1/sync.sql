@@ -165,20 +165,56 @@ SET
 WHERE "id" = @id::uuid
 RETURNING *;
 
--- name: LockShardIdentity :exec
-UPDATE shard_identity_write_lock
-SET locked = true
-WHERE id = true;
+-- The lock is one row. standalone accepts identity writes. importing holds
+-- enrollment_proof and rejects them. bound keeps writes closed after the import
+-- commits. A proof is present only while importing.
 
--- name: UnlockShardIdentity :exec
+-- name: LockShardIdentity :execrows
+-- Moves standalone or importing to importing. A bound row matches nothing.
 UPDATE shard_identity_write_lock
-SET locked = false
-WHERE id = true;
+SET state = 'importing',
+    enrollment_proof = @enrollmentProof::text
+WHERE id = true
+  AND state IN ('standalone', 'importing');
+
+-- name: UnlockShardIdentity :execrows
+-- Clears the lock only when this proof is the one importing.
+UPDATE shard_identity_write_lock
+SET state = 'standalone',
+    enrollment_proof = NULL
+WHERE id = true
+  AND state = 'importing'
+  AND enrollment_proof = @enrollmentProof::text;
+
+-- name: RetainShardIdentityLock :execrows
+-- Commits this import. A row that is already bound stays bound.
+UPDATE shard_identity_write_lock
+SET state = 'bound',
+    enrollment_proof = NULL
+WHERE id = true
+  AND (
+    (state = 'importing' AND enrollment_proof = @enrollmentProof::text)
+    OR state = 'bound'
+  );
+
+-- name: GetShardEnrollmentProof :one
+SELECT enrollment_proof
+FROM shard_identity_write_lock
+WHERE id = true
+  AND state = 'importing';
 
 -- name: ShardIdentityWritesLocked :one
-SELECT locked
+SELECT state <> 'standalone' AS locked
 FROM shard_identity_write_lock
 WHERE id = true;
+
+-- name: ShardIdentityWriteLockForShare :one
+-- Held to the end of the caller's transaction so LockShardIdentity waits for
+-- an identity write that has already started.
+SELECT state <> 'standalone' AS locked
+FROM shard_identity_write_lock
+WHERE id = true
+FOR SHARE;
 
 -- name: ListShardIdentityUsers :many
 SELECT
@@ -223,8 +259,18 @@ WHERE
     t.slug <> 'internal'
 ORDER BY m."id";
 
--- emailVerified is false on insert and left unchanged on conflict. A shard must
--- not adopt or publish that flag through this sync.
+-- name: GetShardIdentityUserIDByEmail :one
+SELECT id
+FROM "User"
+WHERE email = @email::text;
+
+-- name: GetShardIdentityUserEmail :one
+SELECT email
+FROM "User"
+WHERE id = @id::uuid;
+
+-- emailVerified starts false. An apply keeps a verification when the email
+-- stays, and clears it when the email changes.
 -- name: UpsertShardIdentityUser :exec
 INSERT INTO "User" (
     "id",
@@ -247,6 +293,7 @@ INSERT INTO "User" (
     "updatedAt" = EXCLUDED."updatedAt",
     "deletedAt" = EXCLUDED."deletedAt",
     "email" = EXCLUDED."email",
+    "emailVerified" = "User"."emailVerified" AND "User"."email" = EXCLUDED."email",
     "name" = EXCLUDED."name";
 
 -- name: UpsertShardIdentityTenant :exec
@@ -273,7 +320,7 @@ INSERT INTO "Tenant" (
 
 -- tenantId and userId stay as inserted. A member id that moves to another
 -- tenant or user is a conflict and never an update.
--- name: UpsertShardIdentityMember :exec
+-- name: UpsertShardIdentityMember :execrows
 INSERT INTO "TenantMember" (
     "id",
     "createdAt",
@@ -294,7 +341,9 @@ INSERT INTO "TenantMember" (
     "createdAt" = EXCLUDED."createdAt",
     "updatedAt" = EXCLUDED."updatedAt",
     "role" = EXCLUDED."role",
-    "canViewPayloads" = EXCLUDED."canViewPayloads";
+    "canViewPayloads" = EXCLUDED."canViewPayloads"
+WHERE "TenantMember"."tenantId" = EXCLUDED."tenantId"
+  AND "TenantMember"."userId" = EXCLUDED."userId";
 
 -- name: SyncUpsertTenantAlertingSettings :one
 INSERT INTO "TenantAlertingSettings" ("id", "tenantId")

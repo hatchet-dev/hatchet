@@ -3783,3 +3783,14 @@ CREATE TABLE shard_stream_credential (
     stream_url TEXT NOT NULL,
     CONSTRAINT shard_stream_credential_singleton CHECK (id)
 );
+
+-- sqlc does not read goose migrations. The row is created by
+-- 20261208160000_shard_identity_write_lock.sql.
+CREATE TABLE shard_identity_write_lock (
+    id boolean PRIMARY KEY DEFAULT true,
+    state text NOT NULL DEFAULT 'standalone',
+    enrollment_proof text,
+    CONSTRAINT shard_identity_write_lock_singleton CHECK (id),
+    CONSTRAINT shard_identity_write_lock_state CHECK (state IN ('standalone', 'importing', 'bound')),
+    CONSTRAINT shard_identity_write_lock_proof CHECK ((state = 'importing') = (enrollment_proof IS NOT NULL))
+);

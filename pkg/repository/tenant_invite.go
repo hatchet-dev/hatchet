@@ -132,6 +132,10 @@ func (r *tenantInviteRepository) CreateTenantInvite(ctx context.Context, tenantI
 
 	defer rollback()
 
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return nil, err
+	}
+
 	if opts.MaxPending != 0 {
 		invites, err := r.queries.CountActiveInvites(
 			ctx,
@@ -258,13 +262,27 @@ func (r *tenantInviteRepository) UpdateTenantInvite(ctx context.Context, tenantI
 
 	params.CanViewPayloads = opts.CanViewPayloads
 
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool.ForTenant(tenantId), r.l)
+	if err != nil {
+		return nil, err
+	}
+	defer rollback()
+
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return nil, err
+	}
+
 	updated, err := r.queries.UpdateTenantInvite(
 		ctx,
-		r.pool.ForTenant(tenantId),
+		tx,
 		params,
 	)
 
 	if err != nil {
+		return nil, err
+	}
+
+	if err := commit(ctx); err != nil {
 		return nil, err
 	}
 
@@ -289,7 +307,21 @@ func (r *tenantInviteRepository) DeleteTenantInvite(ctx context.Context, tenantI
 		}
 	}
 
-	if err := r.queries.DeleteTenantInvite(ctx, db, id); err != nil {
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
+	if err != nil {
+		return err
+	}
+	defer rollback()
+
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return err
+	}
+
+	if err := r.queries.DeleteTenantInvite(ctx, tx, id); err != nil {
+		return err
+	}
+
+	if err := commit(ctx); err != nil {
 		return err
 	}
 
