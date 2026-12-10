@@ -161,8 +161,15 @@ jobs:
         run: docker compose down
 
   e2e:
+    # The flags-off leg keeps the check name e2e; the other runs the outbox and pub/sub delivery over
+    # RabbitMQ, which e2e-pgmq can't cover since it runs on the Postgres queue.
+    name: ${{ matrix.outbox-pubsub && 'e2e-outbox-pubsub' || 'e2e' }}
     runs-on: ubicloud-standard-8
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        outbox-pubsub: [false, true]
     env:
       DATABASE_URL: postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet?sslmode=disable
 
@@ -223,6 +230,9 @@ jobs:
           SERVER_AUTH_COOKIE_INSECURE=false
           SERVER_AUTH_SET_EMAIL_VERIFIED=true
           SERVER_DIRECT_TASK_WRITE_SLOTS=10
+          SERVER_INTERNAL_EVENT_OUTBOX_ENABLED=${{ matrix.outbox-pubsub }}
+          SERVER_DISPATCHER_PUBSUB_DELIVERY_ENABLED=${{ matrix.outbox-pubsub }}
+          SERVER_REASSIGN_UNACKED_TASKS=${{ matrix.outbox-pubsub }}
           SERVER_MSGQUEUE_KIND=rabbitmq
           SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
           SERVER_GRPC_INSECURE=true
@@ -371,6 +381,12 @@ jobs:
           # Worker task events go over the task queue only, so the path that SERVER_DIRECT_TASK_WRITE_SLOTS=0
           # rolls back to stays covered; the rabbitmq e2e job turns direct writes on.
           SERVER_DIRECT_TASK_WRITE_SLOTS=0
+          # The opt-in delivery paths run here so they get end-to-end coverage without another runner, over
+          # Postgres pub/sub only; pub/sub delivery needs reassign on, since the pull and reassign are what
+          # recover a lost message.
+          SERVER_INTERNAL_EVENT_OUTBOX_ENABLED=true
+          SERVER_DISPATCHER_PUBSUB_DELIVERY_ENABLED=true
+          SERVER_REASSIGN_UNACKED_TASKS=true
           SERVER_MSGQUEUE_KIND=rabbitmq
           SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
           SERVER_GRPC_INSECURE=true

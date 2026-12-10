@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hatchet-dev/hatchet/pkg/cleanup"
@@ -436,6 +437,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			dispatcher.WithVersion(sc.Version),
 			dispatcher.WithAnalytics(sc.Analytics),
 			dispatcher.WithPrometheusGate(sc.PrometheusGate),
+			dispatcher.WithPubSubDelivery(newDispatcherPubSubDelivery(sc)),
 		)
 
 		if err != nil {
@@ -969,6 +971,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			dispatcher.WithVersion(sc.Version),
 			dispatcher.WithAnalytics(sc.Analytics),
 			dispatcher.WithPrometheusGate(sc.PrometheusGate),
+			dispatcher.WithPubSubDelivery(newDispatcherPubSubDelivery(sc)),
 			dispatcher.WithDirectTaskWriter(directTaskWriter),
 		)
 
@@ -1264,6 +1267,17 @@ func isControllerActive(pausedControllers map[string]bool, controllerName Contro
 	return false
 }
 
+// newDispatcherPubSubDelivery doesn't look at DispatcherPubSubDeliveryEnabled: that only switches
+// sending, and a dispatcher has to receive from engines that send whatever its own setting is.
+func newDispatcherPubSubDelivery(sc *server.ServerConfig) *dispatcher.PubSubDeliveryOpts {
+	return &dispatcher.PubSubDeliveryOpts{
+		// assigned_at, which the pull finds assignments by, is only written when unacked tasks are reassigned
+		Pull:         sc.Runtime.TaskOperationLimits.ReassignUnackedTasks,
+		PullInterval: sc.Runtime.DispatcherPullInterval,
+		PullGrace:    sc.Runtime.DispatcherPullGrace,
+	}
+}
+
 // taskControllerOpts are the settings that decide how the task controller's handlers apply a message.
 // Every task controller and the direct task writer's handler start from them, so a worker event is
 // applied the same way whichever process handles it. In split deployments that still relies on the
@@ -1313,6 +1327,20 @@ func newDirectTaskWriter(sc *server.ServerConfig) (*directwrite.Writer, error) {
 		return nil, err
 	}
 
+	// The handler drains the internal event outbox from the moment it is built, so its slot gate reads
+	// the writer through a pointer that is only set once the writer exists, and skips draining until then.
+	var writer atomic.Pointer[directwrite.Writer]
+
+	// A gRPC pod drains only with a free direct-write slot, so the slots bound all the database work
+	// direct writes add to it, which shares the pool with worker heartbeats.
+	opts = append(opts, task.WithInternalEventDrainSlot(
+		func() bool {
+			w := writer.Load()
+			return w != nil && w.TryAcquireSlot()
+		},
+		func() { writer.Load().ReleaseSlot() },
+	))
+
 	handler, stopHandler, err := task.NewMessageHandler(opts...)
 
 	if err != nil {
@@ -1325,8 +1353,11 @@ func newDirectTaskWriter(sc *server.ServerConfig) (*directwrite.Writer, error) {
 	})
 
 	if err != nil {
+		stopHandler()
 		return nil, fmt.Errorf("could not create direct task writer: %w", err)
 	}
+
+	writer.Store(w)
 
 	return w, nil
 }
