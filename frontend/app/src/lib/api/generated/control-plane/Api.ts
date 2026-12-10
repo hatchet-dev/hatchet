@@ -18,7 +18,6 @@ import {
   APIControlPlaneMetadata,
   APIError,
   APIErrors,
-  APIMetaAuth,
   APITokenList,
   AuditLogList,
   CreateManagementTokenRequest,
@@ -937,7 +936,12 @@ export class Api<
    * @secure
    */
   ssoList = (organization: string, params: RequestParams = {}) =>
-    this.request<APIMetaAuth, APIError>({
+    this.request<
+      {
+        idpInfoFromCustomer: object;
+      },
+      APIError
+    >({
       path: `/api/v1/control-plane/organizations/${organization}/sso`,
       method: "GET",
       secure: true,
