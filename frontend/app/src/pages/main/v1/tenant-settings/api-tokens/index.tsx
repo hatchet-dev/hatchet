@@ -192,7 +192,7 @@ export default function APITokens() {
             showTokenDialog={showTokenDialog}
             setShowTokenDialog={setShowTokenDialog}
             onSuccess={() => {
-              listTokensQuery.refetch();
+              void listTokensQuery.refetch();
             }}
           />
         )}
@@ -211,7 +211,7 @@ export default function APITokens() {
             setShowTokenRevoke={() => setRevokeToken(null)}
             onSuccess={() => {
               setRevokeToken(null);
-              listTokensQuery.refetch();
+              void listTokensQuery.refetch();
             }}
           />
         )}

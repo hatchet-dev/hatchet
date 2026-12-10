@@ -236,7 +236,7 @@ export default function Run() {
           primaryAction={{
             label: 'Try refreshing',
             icon: RefreshCcw,
-            actionOverride: () => taskRunQuery.refetch(),
+            actionOverride: () => void taskRunQuery.refetch(),
           }}
         />
       );

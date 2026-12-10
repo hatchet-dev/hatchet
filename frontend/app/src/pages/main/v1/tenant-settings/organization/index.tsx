@@ -319,7 +319,7 @@ export function CloudOrganizationSettings({
     },
   });
 
-  const handleAddSsoDomain = async () => {
+  const handleAddSsoDomain = () => {
     if (!orgId || !newSsoDomain.trim()) {
       return;
     }
@@ -340,7 +340,7 @@ export function CloudOrganizationSettings({
     );
   };
 
-  const handleDeleteSsoDomain = async (domain: string) => {
+  const handleDeleteSsoDomain = (domain: string) => {
     if (!orgId) {
       return;
     }

@@ -211,7 +211,7 @@ export function useOrganizations() {
     ...orgCreate,
     onError: handleApiError,
     onSuccess: () => {
-      organizationListQuery.refetch();
+      void organizationListQuery.refetch();
     },
   });
 

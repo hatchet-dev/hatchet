@@ -103,7 +103,7 @@ export function WorkflowRunLogs({ taskExternalIds }: WorkflowRunLogsProps) {
 
   const fetchOlderLogs = useCallback(() => {
     if (logsQuery.hasNextPage && !logsQuery.isFetchingNextPage) {
-      logsQuery.fetchNextPage();
+      void logsQuery.fetchNextPage();
     }
   }, [logsQuery]);
 

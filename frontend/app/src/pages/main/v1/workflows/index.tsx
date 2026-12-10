@@ -97,7 +97,7 @@ function WorkflowTable() {
       columnKeyToName={WorkflowColumn}
       refetchProps={{
         isRefetching,
-        onRefetch: refetch,
+        onRefetch: () => void refetch(),
       }}
       columnFilters={columnFilters}
       setColumnFilters={setColumnFilters}

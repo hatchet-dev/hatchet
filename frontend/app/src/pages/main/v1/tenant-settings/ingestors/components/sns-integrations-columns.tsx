@@ -13,7 +13,7 @@ export function CopyIngestURL({ ingestUrl }: { ingestUrl: string }) {
     <Button
       variant="icon"
       onClick={() => {
-        navigator.clipboard.writeText(ingestUrl);
+        void navigator.clipboard.writeText(ingestUrl);
         setSuccessCopy(true);
 
         setTimeout(() => {

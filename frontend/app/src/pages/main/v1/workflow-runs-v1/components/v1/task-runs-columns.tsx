@@ -75,7 +75,7 @@ function IdempotencyKeyCell({
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    navigator.clipboard.writeText(value);
+    void navigator.clipboard.writeText(value);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -446,7 +446,7 @@ export const columns: (
             {
               label: 'Copy Run Id',
               onClick: () => {
-                navigator.clipboard.writeText(row.original.metadata.id);
+                void navigator.clipboard.writeText(row.original.metadata.id);
               },
             },
             ...(onReplayAsNew

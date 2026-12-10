@@ -102,7 +102,7 @@ function RateLimitsTable() {
       columnKeyToName={RateLimitColumn}
       refetchProps={{
         isRefetching,
-        onRefetch: refetch,
+        onRefetch: () => void refetch(),
       }}
       onResetFilters={resetFilters}
       emptyState={
