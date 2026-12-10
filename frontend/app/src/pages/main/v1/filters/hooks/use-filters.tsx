@@ -9,16 +9,19 @@ import { useSearchParams } from '@/lib/router-helpers';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnFiltersState, Updater } from '@tanstack/react-table';
 import { useCallback, useMemo } from 'react';
+import { z } from 'zod';
 
 type UseFiltersProps = {
   key: string;
   scopeOverrides?: string[];
 };
 
-type FilterQueryShape = {
-  w: string[]; // workflow ids
-  s: string[]; // scopes
-};
+const filterQuerySchema = z.object({
+  w: z.array(z.string()), // workflow ids
+  s: z.array(z.string()), // scopes
+});
+
+type FilterQueryShape = z.infer<typeof filterQuerySchema>;
 
 const parseFilterParam = (searchParams: URLSearchParams, key: string) => {
   const rawFilterParamValue = searchParams.get(key);
@@ -30,25 +33,20 @@ const parseFilterParam = (searchParams: URLSearchParams, key: string) => {
     };
   }
 
-  const parsedFilterState = JSON.parse(rawFilterParamValue);
+  const parsed = filterQuerySchema.safeParse(JSON.parse(rawFilterParamValue));
 
-  if (
-    !parsedFilterState ||
-    typeof parsedFilterState !== 'object' ||
-    !('w' in parsedFilterState) ||
-    !('s' in parsedFilterState)
-  ) {
+  if (!parsed.success) {
     return {
       w: [],
       s: [],
     };
   }
 
-  const { w, s }: FilterQueryShape = parsedFilterState;
+  const { w, s } = parsed.data;
 
   return {
-    w: Array.isArray(w) && w.length > 0 ? w : undefined,
-    s: Array.isArray(s) && s.length > 0 ? s : undefined,
+    w: w.length > 0 ? w : undefined,
+    s: s.length > 0 ? s : undefined,
   };
 };
 

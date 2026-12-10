@@ -23,46 +23,6 @@ export function useUserApi() {
           ).data,
       }),
 
-      userUpdateGoogleOauthStartQuery: () => ({
-        queryKey: ['user:google-oauth:start'] as const,
-        queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.cloudUserUpdateGoogleOauthStart()
-              : api.userUpdateGoogleOauthStart())
-          ).data,
-      }),
-
-      userUpdateGoogleOauthCallbackQuery: () => ({
-        queryKey: ['user:google-oauth:callback'] as const,
-        queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.cloudUserUpdateGoogleOauthCallback()
-              : api.userUpdateGoogleOauthCallback())
-          ).data,
-      }),
-
-      userUpdateGithubOauthStartQuery: () => ({
-        queryKey: ['user:github-oauth:start'] as const,
-        queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.cloudUserUpdateGithubOauthStart()
-              : api.userUpdateGithubOauthStart())
-          ).data,
-      }),
-
-      userUpdateGithubOauthCallbackQuery: () => ({
-        queryKey: ['user:github-oauth:callback'] as const,
-        queryFn: async () =>
-          (
-            await (isControlPlaneEnabled
-              ? controlPlaneApi.cloudUserUpdateGithubOauthCallback()
-              : api.userUpdateGithubOauthCallback())
-          ).data,
-      }),
-
       // ── Mutations ──────────────────────────────────────────────────────────
 
       userUpdateLoginMutation: () => ({

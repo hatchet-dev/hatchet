@@ -30,6 +30,7 @@ import type {
 import api, { queries } from '@/lib/api';
 import { formatCron } from '@/lib/cron';
 import { useApiError } from '@/lib/hooks';
+import { parseJsonObject } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -350,7 +351,7 @@ export function TriggerWorkflowForm({
 
     let inputObj: object;
     try {
-      inputObj = JSON.parse(input || '{}');
+      inputObj = parseJsonObject(input || '{}');
     } catch {
       setErrors(['Input must be valid JSON.']);
       return;
@@ -358,7 +359,7 @@ export function TriggerWorkflowForm({
 
     let addlMetaObj: object;
     try {
-      addlMetaObj = JSON.parse(addlMeta || '{}');
+      addlMetaObj = parseJsonObject(addlMeta || '{}');
     } catch {
       setErrors(['Additional metadata must be valid JSON.']);
       return;

@@ -122,7 +122,7 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
             <CartesianGrid vertical={false} />
             <XAxis
               dataKey="time"
-              tickFormatter={(v) => formatXAxis(v, minDate, maxDate)}
+              tickFormatter={(v: string) => formatXAxis(v, minDate, maxDate)}
               tickLine={false}
               axisLine={false}
               tickMargin={4}
@@ -133,7 +133,7 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
               content={
                 <ChartTooltipContent
                   className="w-[150px] font-mono text-xs"
-                  labelFormatter={(v) => new Date(v).toLocaleString()}
+                  labelFormatter={(v: string) => new Date(v).toLocaleString()}
                 />
               }
             />
