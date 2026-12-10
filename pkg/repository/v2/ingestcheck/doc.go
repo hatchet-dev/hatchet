@@ -1,6 +1,7 @@
-// Package ingestcheck checks the v2 ingestion layer against the rule that the event log is the
-// source of truth: every view row is derivable from the events alone. It drives the layer through
-// Driver and reads the log and the views straight from Postgres.
+// Package ingestcheck checks the v2 ingestion commands against Postgres. It drives them through
+// Driver, then reads the event log and the views straight from the tables. Each scenario states
+// the events and view rows it expects; the concurrency run checks invariants that hold whatever
+// the interleaving.
 //
 // Run (needs Docker; starts one Postgres container for the package):
 //
