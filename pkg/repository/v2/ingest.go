@@ -344,9 +344,9 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 func (r *viewController) ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error) {
 	ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, msg.CreatedChunkID), sqlcv2.GetEventParams{
-		NamespaceID: msg.NamespaceID,
-		TopicID:     msg.TaskID,
-		ID:          msg.CreatedEventID,
+		TenantNamespaceID: msg.TenantNamespaceID,
+		TopicID:           msg.TaskID,
+		ID:                msg.CreatedEventID,
 	})
 
 	if err != nil {
@@ -371,9 +371,9 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 			msg:        msg,
 			invocation: r.queries.GetDurableInvocation(ctx, p.DB(), []uuid.UUID{msg.TaskID}),
 			payload: r.queries.GetEventPayload(ctx, p.Chunk(msg.SatisfiedChunkID), []sqlcv2.GetEventPayloadParams{{
-				NamespaceID: msg.NamespaceID,
-				TopicID:     msg.SatisfiedByTask,
-				ID:          msg.SatisfiedEventID,
+				TenantNamespaceID: msg.TenantNamespaceID,
+				TopicID:           msg.SatisfiedByTask,
+				ID:                msg.SatisfiedEventID,
 			}}),
 		})
 	}

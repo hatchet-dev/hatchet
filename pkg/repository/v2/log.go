@@ -15,7 +15,7 @@ import (
 // that an implementation that forwards to the scheduler can replace the one that writes Postgres.
 type EventLog interface {
 	// Append queues the insert of one framed event of the topic onto p, into the chunk of place,
-	// keyed by place.NamespaceID (the row has no tenant). The handle reads the row back once the
+	// keyed by place.TenantNamespaceID (the row has no tenant). The handle reads the row back once the
 	// batch is sent; that row is what the wake-up carries.
 	Append(ctx context.Context, p *Pipeline, place Placement, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent
 	// AppendWhileWaiting is Append onto the topic of a durable task that is waiting on the writer,
@@ -66,10 +66,10 @@ func newEventLog(shared *sharedRepository) EventLog {
 
 func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {
 	res := l.queries.InsertEvent(ctx, p.Chunk(place.ChunkID), []sqlcv2.InsertEventParams{{
-		NamespaceID: place.NamespaceID,
-		TopicID:     topicID,
-		Kind:        int16(kind),
-		Payload:     payload,
+		TenantNamespaceID: place.TenantNamespaceID,
+		TopicID:           topicID,
+		Kind:              int16(kind),
+		Payload:           payload,
 	}})
 
 	e := newAppendedEvent(place, topicID, kind, payload)
@@ -92,11 +92,11 @@ func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, top
 
 func (l *eventLog) AppendWhileWaiting(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {
 	res := l.queries.InsertEventWhileWaiting(ctx, p.Chunk(place.ChunkID), []sqlcv2.InsertEventWhileWaitingParams{{
-		NamespaceID: place.NamespaceID,
-		TopicID:     topicID,
-		Kind:        int16(kind),
-		Payload:     payload,
-		TenantID:    tenantID,
+		TenantNamespaceID: place.TenantNamespaceID,
+		TopicID:           topicID,
+		Kind:              int16(kind),
+		Payload:           payload,
+		TenantID:          tenantID,
 	}})
 
 	e := newAppendedEvent(place, topicID, kind, payload)
@@ -122,5 +122,5 @@ func newAppendedEvent(place Placement, topicID uuid.UUID, kind EventKind, payloa
 	// a payload that is not framed has no header for the wake-up to carry
 	header, _ := HeaderOf(payload)
 
-	return &AppendedEvent{EventRow: EventRow{NamespaceID: place.NamespaceID, TopicID: topicID, Kind: kind, Header: header}}
+	return &AppendedEvent{EventRow: EventRow{TenantNamespaceID: place.TenantNamespaceID, TopicID: topicID, Kind: kind, Header: header}}
 }
