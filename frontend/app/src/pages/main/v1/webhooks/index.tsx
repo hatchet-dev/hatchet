@@ -162,11 +162,16 @@ const parseStaticPayload = (
   if (!staticPayload || staticPayload.trim() === '') {
     return undefined;
   }
+  let parsed: unknown;
   try {
-    return JSON.parse(staticPayload);
+    parsed = JSON.parse(staticPayload);
   } catch {
     throw new Error('Static payload must be valid JSON');
   }
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new Error('Static payload must be a JSON object');
+  }
+  return parsed;
 };
 
 const buildWebhookPayload = (data: WebhookFormData): V1CreateWebhookRequest => {

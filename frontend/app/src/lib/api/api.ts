@@ -10,9 +10,11 @@ import { Api as ControlPlaneApi } from './generated/control-plane/Api';
 import { config } from '@/config';
 import { isRetryableRequestError } from '@/lib/query-retry';
 import queryClient from '@/query-client';
+import { isAxiosError } from 'axios';
 import type { InternalAxiosRequestConfig } from 'axios';
 import qs from 'qs';
 import { validate as validateUuid } from 'uuid';
+import { z } from 'zod';
 
 type HttpErrorLike = {
   status?: unknown;
@@ -88,9 +90,10 @@ export function isMfaRequiredResponse(data: unknown): boolean {
 // Pending primary logins have no access to user or tenant resources.
 controlPlaneApi.instance.interceptors.response.use(
   (response) => response,
-  (error) => {
+  (error: unknown) => {
     const target = `${config.BASE_PATH.replace(/\/$/, '')}/auth/mfa`;
     if (
+      isAxiosError(error) &&
       isMfaRequiredResponse(error.response?.data) &&
       window.location.pathname !== target
     ) {
@@ -108,11 +111,9 @@ cloudApi.instance.interceptors.request.use(exchangeTokenInterceptor);
 
 export const CONTROL_PLANE_TENANT_STORAGE_KEY = 'controlPlaneLastTenant';
 
-type StoredTenantLike = {
-  metadata?: {
-    id?: string;
-  };
-};
+const storedTenantSchema = z.object({
+  metadata: z.object({ id: z.string() }),
+});
 
 function readStoredTenantId(): string | null {
   try {
@@ -120,8 +121,8 @@ function readStoredTenantId(): string | null {
     if (!raw) {
       return null;
     }
-    const lastTenant: StoredTenantLike = JSON.parse(raw);
-    return lastTenant.metadata?.id ?? null;
+    const lastTenant = storedTenantSchema.safeParse(JSON.parse(raw));
+    return lastTenant.success ? lastTenant.data.metadata.id : null;
   } catch {
     return null;
   }

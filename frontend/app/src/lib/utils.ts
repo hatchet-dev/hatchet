@@ -15,6 +15,14 @@ export function lookup<V>(
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+export function parseJsonObject(text: string): object {
+  const parsed: unknown = JSON.parse(text);
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new SyntaxError('Expected a JSON object');
+  }
+  return parsed;
+}
+
 export function getFieldErrors(apiErrors: APIErrors) {
   const fieldErrors: Record<string, string> = {};
 

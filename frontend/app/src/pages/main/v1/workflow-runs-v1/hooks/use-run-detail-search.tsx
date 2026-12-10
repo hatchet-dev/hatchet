@@ -6,16 +6,29 @@ import {
   useMemo,
   useState,
 } from 'react';
+import { z } from 'zod';
 
 const PARAM_KEY = 'rd';
 
-type ParamState = {
-  tab?: string;
-  task?: string;
-  span?: string;
-  group?: string;
-  q?: string;
-};
+const paramStateSchema = z
+  .object({
+    tab: z.string().optional().catch(undefined),
+    task: z.string().optional().catch(undefined),
+    span: z.string().optional().catch(undefined),
+    group: z.string().optional().catch(undefined),
+    q: z.string().optional().catch(undefined),
+  })
+  .catch({});
+
+type ParamState = z.infer<typeof paramStateSchema>;
+
+function parseParamState(raw: string): ParamState {
+  try {
+    return paramStateSchema.parse(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
 
 type RunDetailSearchState = {
   tab: string | undefined;
@@ -95,13 +108,7 @@ export function RunDetailSearchProvider({
     if (!rdParam) {
       return {};
     }
-    try {
-      const parsed =
-        typeof rdParam === 'string' ? JSON.parse(rdParam) : rdParam;
-      return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch {
-      return {};
-    }
+    return parseParamState(rdParam);
   }, [rdParam]);
 
   const update = useCallback(
@@ -109,18 +116,7 @@ export function RunDetailSearchProvider({
       setSearchParams(
         (prev) => {
           const rawCurrent = prev.get(PARAM_KEY);
-          let current: ParamState = {};
-          if (rawCurrent) {
-            try {
-              const parsed =
-                typeof rawCurrent === 'string'
-                  ? JSON.parse(rawCurrent)
-                  : rawCurrent;
-              current = parsed && typeof parsed === 'object' ? parsed : {};
-            } catch {
-              /* keep empty */
-            }
-          }
+          const current = rawCurrent ? parseParamState(rawCurrent) : {};
 
           const next = cleanParams({ ...current, ...patch });
           const entries: Record<string, unknown> = {};

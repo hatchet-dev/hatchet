@@ -30,6 +30,7 @@ import type {
 import api, { queries } from '@/lib/api';
 import { formatCron } from '@/lib/cron';
 import { useApiError } from '@/lib/hooks';
+import { parseJsonObject } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -328,8 +329,8 @@ export function TriggerWorkflowForm({
       return;
     }
 
-    const inputObj = JSON.parse(input || '{}');
-    const addlMetaObj = JSON.parse(addlMeta || '{}');
+    const inputObj = parseJsonObject(input || '{}');
+    const addlMetaObj = parseJsonObject(addlMeta || '{}');
 
     if (timingOption === 'now') {
       triggerNowMutation.mutate({

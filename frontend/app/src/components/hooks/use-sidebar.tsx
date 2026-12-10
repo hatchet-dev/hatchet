@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from 'react';
+import { z } from 'zod';
 
 type SidebarState = 'open' | 'closed';
 
@@ -88,7 +89,8 @@ export function SidebarProvider({ children, ...props }: SidebarProviderProps) {
     try {
       // Back-compat: previous implementation stored this under `v1SidebarWidth`.
       const legacy = window.localStorage.getItem(SIDEBAR_WIDTH_LEGACY_KEY);
-      return legacy ? JSON.parse(legacy) : DEFAULT_EXPANDED_SIDEBAR_WIDTH;
+      const parsed = z.number().safeParse(legacy ? JSON.parse(legacy) : null);
+      return parsed.success ? parsed.data : DEFAULT_EXPANDED_SIDEBAR_WIDTH;
     } catch {
       return DEFAULT_EXPANDED_SIDEBAR_WIDTH;
     }

@@ -14,15 +14,15 @@ interface ZodColumnFilters<S> {
   resetFilters: () => void;
 }
 
-export function useZodColumnFilters<T extends z.ZodType>(
-  schema: T,
+export function useZodColumnFilters<S extends Record<string, unknown>>(
+  schema: z.ZodType<S, z.ZodTypeDef, unknown>,
   key: string,
-  filterMapping: FilterMapping<z.infer<T>>,
+  filterMapping: FilterMapping<S>,
   { replaceHistoryEntryOnChange = false } = {},
-): ZodColumnFilters<z.infer<T>> {
+): ZodColumnFilters<S> {
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const state = useMemo((): z.infer<T> => {
+  const state = useMemo((): S => {
     const rawValue = searchParams.get(key);
 
     if (!rawValue) {
@@ -30,17 +30,14 @@ export function useZodColumnFilters<T extends z.ZodType>(
     }
 
     try {
-      const parsed =
-        typeof rawValue === 'string' ? JSON.parse(rawValue) : rawValue;
-      const validated = schema.parse(parsed);
-      return validated;
+      return schema.parse(JSON.parse(rawValue));
     } catch {
       return schema.parse({});
     }
   }, [searchParams, key, schema]);
 
   const setQueryState = useCallback(
-    (newValue: z.infer<T>) => {
+    (newValue: S) => {
       setSearchParams(
         (prev) => ({
           ...Object.fromEntries(prev.entries()),
@@ -56,7 +53,7 @@ export function useZodColumnFilters<T extends z.ZodType>(
     const filters: ColumnFiltersState = [];
 
     Object.entries(filterMapping).forEach(([schemaKey, columnId]) => {
-      const value = state[schemaKey as keyof typeof state];
+      const value = state[schemaKey];
       if (value !== undefined && value !== null) {
         if (Array.isArray(value) && value.length > 0) {
           filters.push({ id: columnId, value });
@@ -77,10 +74,10 @@ export function useZodColumnFilters<T extends z.ZodType>(
       const newColumnFilters =
         typeof updater === 'function' ? updater(currentColumnFilters) : updater;
 
-      const newQueryState = { ...state };
+      const newQueryState = Object.fromEntries(Object.entries(state));
 
       Object.keys(filterMapping).forEach((schemaKey) => {
-        const currentValue = state[schemaKey as keyof typeof state];
+        const currentValue = state[schemaKey];
         if (Array.isArray(currentValue)) {
           newQueryState[schemaKey] = [];
         } else {
@@ -98,9 +95,10 @@ export function useZodColumnFilters<T extends z.ZodType>(
         }
       });
 
-      setQueryState(newQueryState);
+      const parsed = schema.safeParse(newQueryState);
+      setQueryState(parsed.success ? parsed.data : schema.parse({}));
     },
-    [columnFilters, state, setQueryState, filterMapping],
+    [columnFilters, state, setQueryState, filterMapping, schema],
   );
 
   const resetFilters = useCallback(() => {

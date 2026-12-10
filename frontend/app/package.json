@@ -118,6 +118,7 @@
     "eslint-plugin-storybook": "^10.6.10",
     "jsdom": "^29.1.1",
     "knip": "^6.49.0",
+    "monaco-editor": "0.52.2",
     "msw": "3.0.8",
     "msw-storybook-addon": "3.0.3",
     "oxlint": "^1.96.0",

@@ -72,11 +72,14 @@ function RunsPageHarness({
   );
 }
 
-const withRunsPage: Decorator = (Story, context) => (
-  <RunsPageHarness width={context.parameters.harnessWidth}>
-    <Story />
-  </RunsPageHarness>
-);
+const withRunsPage: Decorator = (Story, context) => {
+  const width: unknown = context.parameters.harnessWidth;
+  return (
+    <RunsPageHarness width={typeof width === 'number' ? width : undefined}>
+      <Story />
+    </RunsPageHarness>
+  );
+};
 
 const meta = {
   title: 'Pages/Runs/RunsTable',

@@ -324,7 +324,7 @@ function TenantUsageChart({
           content={
             <ChartTooltipContent
               className="w-max max-w-xs font-mono text-xs"
-              labelFormatter={(value) =>
+              labelFormatter={(value: string) =>
                 new Date(value).toLocaleDateString([], {
                   month: 'short',
                   day: 'numeric',
