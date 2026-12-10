@@ -967,14 +967,8 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		return nil, nil, fmt.Errorf("could not create outbox: %w", err)
 	}
 
-	internalEventOutbox, cleanupInternalEventOutbox, err := newInternalEventOutbox(dc.Pool, l)
-
-	if err != nil {
-		return nil, nil, err
-	}
-
-	ieo := repov1.NewInternalEventOutbox(
-		internalEventOutbox,
+	ieo := repov1.NewLazyInternalEventOutbox(
+		func() (*repov1.InternalEventOutboxBackend, error) { return newInternalEventOutbox(dc.Pool, l) },
 		cf.Runtime.InternalEventOutboxEnabled,
 		cf.Runtime.InternalEventOutboxPollInterval,
 		&l,
@@ -1013,7 +1007,6 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 
 		cleanupOutbox()
 		ieo.Close()
-		cleanupInternalEventOutbox()
 
 		if err := cleanupSchedulingPoolV1(); err != nil {
 			return fmt.Errorf("error cleaning up scheduling pool (v1): %w", err)
@@ -1627,7 +1620,7 @@ func validateDeliveryIntervals(rt *server.ConfigFileRuntime) error {
 // transaction (and its topic lock) while the handler opens transactions on the engine's pool; with a
 // shared pool, busy drains could hold every connection while waiting for another. Writes are unaffected:
 // they go through the completing transaction, which comes from the engine's pool.
-func newInternalEventOutbox(enginePool *pgxpool.Pool, l zerolog.Logger) (pgoutbox.Outbox, func(), error) {
+func newInternalEventOutbox(enginePool *pgxpool.Pool, l zerolog.Logger) (*repov1.InternalEventOutboxBackend, error) {
 	cfg := enginePool.Config().Copy()
 	// one connection per shard's held transaction, one for the retry loop, plus headroom for pgoutbox's
 	// maintenance
@@ -1637,7 +1630,7 @@ func newInternalEventOutbox(enginePool *pgxpool.Pool, l zerolog.Logger) (pgoutbo
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not create internal event outbox pool: %w", err)
+		return nil, fmt.Errorf("could not create internal event outbox pool: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1661,12 +1654,16 @@ func newInternalEventOutbox(enginePool *pgxpool.Pool, l zerolog.Logger) (pgoutbo
 	if err != nil {
 		cancel()
 		pool.Close()
-		return nil, nil, fmt.Errorf("could not create internal event outbox: %w", err)
+		return nil, fmt.Errorf("could not create internal event outbox: %w", err)
 	}
 
-	return outbox, func() {
-		cancel()
-		pool.Close()
+	return &repov1.InternalEventOutboxBackend{
+		Outbox: outbox,
+		Pool:   pool,
+		Close: func() {
+			cancel()
+			pool.Close()
+		},
 	}, nil
 }
 

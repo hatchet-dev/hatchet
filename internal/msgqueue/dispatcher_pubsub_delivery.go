@@ -2,7 +2,6 @@ package msgqueue
 
 import (
 	"context"
-	"math/rand/v2"
 
 	"github.com/google/uuid"
 
@@ -15,25 +14,16 @@ import (
 type dispatcherPubSubDeliveryQueue struct {
 	MessageQueue
 
-	pubsub      PubSub
-	dropPercent int
+	pubsub PubSub
 }
 
 // NewDispatcherPubSubDeliveryQueue loses the durable queue's dead-letter path: a message for a dispatcher
 // that is gone is dropped instead of being failed back to the scheduler. Unacknowledged assignments
 // are recovered by the dispatcher's database pull and by ReassignUnackedTasks instead.
 func NewDispatcherPubSubDeliveryQueue(mq MessageQueue, pubsub PubSub) MessageQueue {
-	return newDispatcherPubSubDeliveryQueue(mq, pubsub, 0)
-}
-
-// newDispatcherPubSubDeliveryQueue takes a drop percent only from tests, which use it to exercise the
-// recovery paths; it is kept out of the engine's configuration so production can't lose messages on
-// purpose.
-func newDispatcherPubSubDeliveryQueue(mq MessageQueue, pubsub PubSub, dropPercent int) MessageQueue {
 	return &dispatcherPubSubDeliveryQueue{
 		MessageQueue: mq,
 		pubsub:       pubsub,
-		dropPercent:  dropPercent,
 	}
 }
 
@@ -44,7 +34,7 @@ func (q *dispatcherPubSubDeliveryQueue) Clone() (func() error, MessageQueue, err
 		return nil, nil, err
 	}
 
-	return cleanup, newDispatcherPubSubDeliveryQueue(cloned, q.pubsub, q.dropPercent), nil
+	return cleanup, NewDispatcherPubSubDeliveryQueue(cloned, q.pubsub), nil
 }
 
 // pubSubDeliverable lists the dispatcher messages whose loss something else recovers: the dispatcher pulls
@@ -67,11 +57,6 @@ func (q *dispatcherPubSubDeliveryQueue) SendMessage(ctx context.Context, queue Q
 
 	if err != nil {
 		return q.MessageQueue.SendMessage(ctx, queue, msg)
-	}
-
-	if q.dropPercent > 0 && rand.IntN(100) < q.dropPercent { // nolint: gosec
-		prometheus.DispatcherPubSubDeliveryMessages.WithLabelValues(msg.ID, "dropped").Inc()
-		return nil
 	}
 
 	if err := q.pubsub.Pub(ctx, DispatcherTopic(dispatcherId), msg); err != nil {

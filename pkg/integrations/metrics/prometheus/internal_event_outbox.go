@@ -34,14 +34,20 @@ var (
 		Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
 	})
 
-	// The result label is one of: sent, dropped (test-only fault injection), error.
-	DispatcherPubSubDeliveryMessages = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "hatchet_dispatcher_pubsub_delivery_messages_total",
-		Help: "Messages for a dispatcher sent over pub/sub instead of its durable queue, by message id and result",
-	}, []string{"msg_id", "result"})
+	// Set by every engine that drains the outbox, from a count capped at InternalEventOutboxPendingCap, so
+	// dashboards should take max by topic. A live topic should read near 0; the outbox is empty, and safe
+	// to roll the engine back past the outbox, once every topic reads 0.
+	InternalEventOutboxPending = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "hatchet_internal_event_outbox_pending",
+		Help: "Internal event outbox messages waiting in a topic, live or retry, capped",
+	}, []string{"topic"})
 
-	DispatcherPulledAssignments = promauto.NewCounter(prometheus.CounterOpts{
-		Name: "hatchet_dispatcher_pulled_assignments_total",
-		Help: "Task assignments a dispatcher found in the database without having received them over pub/sub",
-	})
+	InternalEventOutboxOldest = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "hatchet_internal_event_outbox_oldest_seconds",
+		Help: "Time since the oldest message still waiting in an internal event outbox topic was inserted",
+	}, []string{"topic"})
 )
+
+// InternalEventOutboxPendingCap bounds the count behind InternalEventOutboxPending, so measuring a large
+// backlog stays cheap.
+const InternalEventOutboxPendingCap = 10000

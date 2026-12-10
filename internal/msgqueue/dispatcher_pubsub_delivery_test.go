@@ -28,14 +28,6 @@ func TestDispatcherPubSubDeliveryRoutesOnlyDispatcherQueues(t *testing.T) {
 	assert.Equal(t, []string{TASK_PROCESSING_QUEUE.Name()}, queued)
 }
 
-func TestDispatcherPubSubDeliveryDropsEverythingAtFullDropPercent(t *testing.T) {
-	ps := &recordingPubSub{}
-	q := newDispatcherPubSubDeliveryQueue(&mockMessageQueue{}, ps, 100)
-
-	require.NoError(t, q.SendMessage(context.Background(), QueueTypeFromDispatcherID(uuid.New()), &Message{ID: MsgIDTaskAssignedBulk}))
-	assert.Empty(t, ps.pubs)
-}
-
 func TestDispatcherPubSubDeliveryClonePreservesRouting(t *testing.T) {
 	ps := &recordingPubSub{}
 	_, cloned, err := NewDispatcherPubSubDeliveryQueue(&mockMessageQueue{}, ps).Clone()
@@ -52,12 +44,12 @@ func TestDispatcherPubSubDeliveryKeepsUnrecoverableMessagesDurable(t *testing.T)
 		return nil
 	}}
 	ps := &recordingPubSub{}
-	q := newDispatcherPubSubDeliveryQueue(mq, ps, 100)
+	q := NewDispatcherPubSubDeliveryQueue(mq, ps)
 
 	for _, id := range []string{MsgIDTaskCancelled, MsgIDBatchStart} {
 		require.NoError(t, q.SendMessage(context.Background(), QueueTypeFromDispatcherID(uuid.New()), &Message{ID: id}))
 	}
 
 	assert.Empty(t, ps.pubs)
-	assert.Equal(t, []string{MsgIDTaskCancelled, MsgIDBatchStart}, queued, "the drop percent must not apply to durable messages either")
+	assert.Equal(t, []string{MsgIDTaskCancelled, MsgIDBatchStart}, queued)
 }

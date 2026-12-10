@@ -74,8 +74,8 @@ type UnackedAssignment struct {
 	AssignedAt time.Time
 }
 
-// The lateral join resolves each worker's tenant first so the runtime lookup can use the
-// (tenant_id, worker_id) index; there is no index on worker_id alone.
+// The lateral join resolves each worker's tenant first because every v1_task_runtime index leads with
+// tenant_id; there is none on worker_id alone.
 const listUnackedAssignmentsSQL = `
 SELECT w."tenantId", w.id, rt.task_id, rt.retry_count, rt.assigned_at
 FROM "Worker" w

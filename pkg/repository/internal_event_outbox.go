@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"hash/fnv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/hatchet-dev/pgoutbox"
 	outboxsqlc "github.com/hatchet-dev/pgoutbox/sqlc"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
@@ -41,7 +43,14 @@ type InternalEventHandler func(ctx context.Context, tenantId uuid.UUID, events [
 // writer) drains the topics whether or not it writes to them, so turning writes off, or a rollout where
 // only some engines write, never strands events that are already in the outbox.
 type InternalEventOutbox struct {
-	outbox       pgoutbox.Outbox
+	// outbox and pool are set once ready is: up front by NewInternalEventOutbox, or by the first Open
+	outbox pgoutbox.Outbox
+	pool   *pgxpool.Pool
+	ready  atomic.Bool
+
+	open         func() (*InternalEventOutboxBackend, error)
+	closeBackend func()
+
 	shards       int
 	pollInterval time.Duration
 	writes       bool
@@ -52,6 +61,7 @@ type InternalEventOutbox struct {
 	stopTimeout    time.Duration
 	retryInterval  time.Duration
 	handlerTimeout time.Duration
+	depthInterval  time.Duration
 
 	// kicks wake this process's drain loop for a shard right after a commit, so the common path
 	// doesn't wait for the poll; the poll only covers batches whose writer died before draining them.
@@ -87,9 +97,36 @@ type internalEventOutboxMessage struct {
 	FirstAt  time.Time `json:"first_at,omitzero"`
 }
 
+// InternalEventOutboxBackend is what an outbox built by NewLazyInternalEventOutbox runs on. Pool is the
+// pool Outbox was built on; the depth gauges and the due-retry check query pgoutbox's tables through it.
+type InternalEventOutboxBackend struct {
+	Outbox pgoutbox.Outbox
+	Pool   *pgxpool.Pool
+	Close  func()
+}
+
 // NewInternalEventOutbox only routes completions through the outbox when writes is true; otherwise they
 // keep sending internal events over the task queue and the outbox only drains.
 func NewInternalEventOutbox(outbox pgoutbox.Outbox, writes bool, pollInterval time.Duration, l *zerolog.Logger) *InternalEventOutbox {
+	o := newInternalEventOutbox(writes, pollInterval, l)
+	o.outbox = outbox
+	o.ready.Store(true)
+
+	return o
+}
+
+// NewLazyInternalEventOutbox builds its backend on the first Open. Only processes that drain the outbox
+// open it, so the others (the API, admin commands, engines without a task controller or direct writer)
+// never create its pool. Until it is opened, completions send their internal events over the task queue
+// whatever writes is.
+func NewLazyInternalEventOutbox(open func() (*InternalEventOutboxBackend, error), writes bool, pollInterval time.Duration, l *zerolog.Logger) *InternalEventOutbox {
+	o := newInternalEventOutbox(writes, pollInterval, l)
+	o.open = open
+
+	return o
+}
+
+func newInternalEventOutbox(writes bool, pollInterval time.Duration, l *zerolog.Logger) *InternalEventOutbox {
 	shards := InternalEventOutboxShards
 
 	kicks := make([]chan struct{}, shards)
@@ -99,7 +136,6 @@ func NewInternalEventOutbox(outbox pgoutbox.Outbox, writes bool, pollInterval ti
 	}
 
 	return &InternalEventOutbox{
-		outbox:         outbox,
 		shards:         shards,
 		pollInterval:   pollInterval,
 		writes:         writes,
@@ -108,8 +144,38 @@ func NewInternalEventOutbox(outbox pgoutbox.Outbox, writes bool, pollInterval ti
 		stopTimeout:    drainStopTimeout,
 		retryInterval:  internalEventRetryInterval,
 		handlerTimeout: internalEventHandlerTimeout,
+		depthInterval:  internalEventDepthInterval,
 		kicks:          kicks,
 	}
+}
+
+var errInternalEventOutboxClosed = errors.New("internal event outbox is closed")
+
+// Open builds the backend of a lazy outbox, once. It must succeed before Start.
+func (o *InternalEventOutbox) Open() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.closed {
+		return errInternalEventOutboxClosed
+	}
+
+	if o.ready.Load() {
+		return nil
+	}
+
+	b, err := o.open()
+
+	if err != nil {
+		return err
+	}
+
+	o.outbox = b.Outbox
+	o.pool = b.Pool
+	o.closeBackend = b.Close
+	o.ready.Store(true)
+
+	return nil
 }
 
 // InternalEventOutboxTopic is exported so the outbox can be configured per topic where it is built.
@@ -133,7 +199,7 @@ func (o *InternalEventOutbox) shardFor(tenantId uuid.UUID) int {
 }
 
 func (o *InternalEventOutbox) writesEnabled() bool {
-	return o != nil && o.writes
+	return o != nil && o.writes && o.ready.Load()
 }
 
 func (o *InternalEventOutbox) enqueue(ctx context.Context, tx pgx.Tx, tenantId uuid.UUID, events []InternalTaskEvent) error {
@@ -210,13 +276,6 @@ func (o *InternalEventOutbox) Start(handler InternalEventHandler) (stop func()) 
 		retryTopics[shard] = InternalEventRetryTopic(shard)
 	}
 
-	o.flushersOnce.Do(func() {
-		for shard := range topics {
-			o.outbox.AddFlusher(topics[shard], &internalEventFlusher{o: o, topic: topics[shard], retryTopic: retryTopics[shard]})
-			o.outbox.AddFlusher(retryTopics[shard], &internalEventFlusher{o: o, topic: retryTopics[shard], retryTopic: retryTopics[shard], retry: true})
-		}
-	})
-
 	reg := &registeredHandler{handler: handler}
 
 	o.mu.Lock()
@@ -225,6 +284,18 @@ func (o *InternalEventOutbox) Start(handler InternalEventHandler) (stop func()) 
 	if o.closed {
 		return func() {}
 	}
+
+	if !o.ready.Load() {
+		o.l.Error().Msg("internal event outbox started before it was opened, so this process doesn't drain it")
+		return func() {}
+	}
+
+	o.flushersOnce.Do(func() {
+		for shard := range topics {
+			o.outbox.AddFlusher(topics[shard], &internalEventFlusher{o: o, topic: topics[shard], retryTopic: retryTopics[shard]})
+			o.outbox.AddFlusher(retryTopics[shard], &internalEventFlusher{o: o, topic: retryTopics[shard], retryTopic: retryTopics[shard], retry: true})
+		}
+	})
 
 	o.handlers = append(o.handlers, reg)
 
@@ -243,6 +314,10 @@ func (o *InternalEventOutbox) Start(handler InternalEventHandler) (stop func()) 
 		}
 
 		gen.loops.Go(func() { o.drainRetries(loopCtx, flushCtx, retryTopics) })
+
+		if o.pool != nil {
+			gen.loops.Go(func() { o.reportDepth(loopCtx, append(append([]string{}, topics...), retryTopics...)) })
+		}
 	}
 
 	var once sync.Once
@@ -291,10 +366,15 @@ func (o *InternalEventOutbox) Close() {
 	o.handlers = nil
 	gen := o.gen
 	o.gen = nil
+	closeBackend := o.closeBackend
 	o.mu.Unlock()
 
 	if gen != nil {
 		gen.stop(o.stopTimeout)
+	}
+
+	if closeBackend != nil {
+		closeBackend()
 	}
 }
 
@@ -362,18 +442,112 @@ func (o *InternalEventOutbox) drainRetries(loopCtx, flushCtx context.Context, to
 			}
 
 			for range maxRetryBatchesPerTick {
-				n := o.drainBatch(flushCtx, topic)
+				pending, due := o.retriesDue(flushCtx, topic)
 
-				if n == 0 {
+				if !pending {
 					// Flush only sees non-empty batches, so an emptied retry topic resets its gauge here
 					prometheus.InternalEventOutboxRetryOldest.WithLabelValues(topic).Set(0)
 				}
+
+				// a batch with nothing due would only delete and re-insert every message in it
+				if !due {
+					break
+				}
+
+				n := o.drainBatch(flushCtx, topic)
 
 				if n < internalEventOutboxBatchSize || loopCtx.Err() != nil {
 					break
 				}
 			}
 		}
+	}
+}
+
+// retriesDue reports whether a retry topic holds any message, and any whose next attempt is due. A
+// message without a retry_at (one that never decoded) counts as due. Without a pool, or when the check
+// fails, it assumes both, so retries are never held back by it.
+func (o *InternalEventOutbox) retriesDue(ctx context.Context, topic string) (pending, due bool) {
+	if o.pool == nil {
+		return true, true
+	}
+
+	err := o.pool.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM outbox.messages WHERE topic = $1),
+			EXISTS (
+				SELECT 1 FROM outbox.messages
+				WHERE topic = $1 AND COALESCE((payload->>'retry_at')::timestamptz <= now(), true)
+			)`, topic).Scan(&pending, &due)
+
+	if err != nil {
+		if ctx.Err() == nil {
+			o.l.Warn().Err(err).Str("topic", topic).Msg("could not check internal event retries for due messages")
+		}
+
+		return true, true
+	}
+
+	return pending, due
+}
+
+const internalEventDepthInterval = 15 * time.Second
+
+// reportDepth sets the pending and oldest gauges for every topic, which is what tells an operator that
+// the outbox is empty before rolling an engine back to a version that doesn't drain it.
+func (o *InternalEventOutbox) reportDepth(loopCtx context.Context, topics []string) {
+	ticker := time.NewTicker(o.depthInterval)
+	defer ticker.Stop()
+
+	for {
+		o.measureDepth(loopCtx, topics)
+
+		select {
+		case <-loopCtx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (o *InternalEventOutbox) measureDepth(ctx context.Context, topics []string) {
+	rows, err := o.pool.Query(ctx, `
+		SELECT
+			t.topic,
+			(SELECT count(*) FROM (SELECT 1 FROM outbox.messages m WHERE m.topic = t.topic LIMIT $2) c),
+			(SELECT min(m.inserted_at) FROM outbox.messages m WHERE m.topic = t.topic)
+		FROM unnest($1::text[]) AS t(topic)`, topics, prometheus.InternalEventOutboxPendingCap)
+
+	if err != nil {
+		if ctx.Err() == nil {
+			o.l.Warn().Err(err).Msg("could not measure internal event outbox depth")
+		}
+
+		return
+	}
+
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			topic   string
+			pending int64
+			oldest  *time.Time
+		)
+
+		if err := rows.Scan(&topic, &pending, &oldest); err != nil {
+			o.l.Warn().Err(err).Msg("could not read internal event outbox depth")
+			return
+		}
+
+		age := 0.0
+
+		if oldest != nil {
+			age = time.Since(*oldest).Seconds()
+		}
+
+		prometheus.InternalEventOutboxPending.WithLabelValues(topic).Set(float64(pending))
+		prometheus.InternalEventOutboxOldest.WithLabelValues(topic).Set(age)
 	}
 }
 

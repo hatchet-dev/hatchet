@@ -226,6 +226,11 @@ func NewMessageHandler(fs ...TasksControllerOpt) (msgqueue.DstFunc, func(), erro
 		return nil, nil, err
 	}
 
+	if err := t.openInternalEventOutbox(); err != nil {
+		t.pubBuffer.Stop()
+		return nil, nil, err
+	}
+
 	// the dispatcher's direct writes commit task completions in this process, so it drains the outbox
 	// too: its kicks then reach a running loop even when no task controller runs here
 	stopOutbox := t.startInternalEventOutbox()
@@ -235,6 +240,18 @@ func NewMessageHandler(fs ...TasksControllerOpt) (msgqueue.DstFunc, func(), erro
 		stopOutbox()
 		t.pubBuffer.Stop()
 	}, nil
+}
+
+// openInternalEventOutbox runs before this process applies any task event, so its completions write to
+// the outbox, when writes are on, from the first one.
+func (tc *TasksControllerImpl) openInternalEventOutbox() error {
+	if ob := tc.repov1.InternalEventOutbox(); ob != nil {
+		if err := ob.Open(); err != nil {
+			return fmt.Errorf("could not open internal event outbox: %w", err)
+		}
+	}
+
+	return nil
 }
 
 func (tc *TasksControllerImpl) startInternalEventOutbox() (stop func()) {
@@ -403,6 +420,10 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 }
 
 func (tc *TasksControllerImpl) Start() (func() error, error) {
+	if err := tc.openInternalEventOutbox(); err != nil {
+		return nil, err
+	}
+
 	mqBuffer := msgqueue.NewMQSubBuffer(msgqueue.TASK_PROCESSING_QUEUE, tc.mq, tc.handleBufferedMsgs)
 
 	tc.s.Start()
