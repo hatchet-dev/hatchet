@@ -2497,10 +2497,9 @@ type V2StreamChunk struct {
 }
 
 type V2StreamEvent struct {
-	ID          int64              `json:"id"`
-	TenantID    uuid.UUID          `json:"tenant_id"`
 	NamespaceID int64              `json:"namespace_id"`
 	TopicID     uuid.UUID          `json:"topic_id"`
+	ID          int64              `json:"id"`
 	Kind        int16              `json:"kind"`
 	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
 	Payload     []byte             `json:"payload"`
