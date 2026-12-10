@@ -46,32 +46,6 @@ type Worker struct {
 	DurableProcessID *uuid.UUID
 }
 
-// WorkerDownReason is why the ingestion layer appends WORKER_DOWN.
-type WorkerDownReason string
-
-const (
-	WorkerDownStreamClosed WorkerDownReason = "stream_closed"
-	WorkerDownUnsubscribed WorkerDownReason = "unsubscribed"
-	// the scheduler's verdicts (scheduler.go)
-	WorkerDownHeartbeatTimeout WorkerDownReason = "heartbeat_timeout"
-	WorkerDownProcessExpired   WorkerDownReason = "process_expired"
-)
-
-// workerHeader is the header of every WORKER_* event this file appends (event-sourced scheduler
-// design, 2.2); each kind fills the fields its row says.
-type workerHeader struct {
-	Namespace        string           `json:"namespace,omitempty"`
-	Name             string           `json:"name,omitempty"`
-	At               time.Time        `json:"at,omitzero"`
-	ProcessID        *uuid.UUID       `json:"process_id,omitempty"`
-	DurableProcessID *uuid.UUID       `json:"durable_process_id,omitempty"`
-	Reason           WorkerDownReason `json:"reason,omitempty"`
-	Actions          []string         `json:"actions,omitempty"`
-	Slots            map[string]int32 `json:"slots,omitempty"`
-	Labels           []WorkerLabel    `json:"labels,omitempty"`
-	SDK              *WorkerSDK       `json:"sdk,omitempty"`
-}
-
 func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (id uuid.UUID, err error) {
 	err = r.retryOnSealedChunk(ctx, func() error {
 		id, err = r.registerWorker(ctx, tenantID, namespace, opts)
@@ -97,7 +71,7 @@ func (r *viewController) registerWorker(ctx context.Context, tenantID uuid.UUID,
 
 	p := NewPipeline()
 	w := r.newWakeup(tenantID, place)
-	header := workerHeader{Namespace: namespace, Name: opts.Name, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
+	header := WorkerHeader{Namespace: namespace, Name: opts.Name, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
 
 	if err := w.append(ctx, r.log, p, id, EventKindWorkerRegistered, header, nil); err != nil {
 		return uuid.Nil, err
@@ -193,7 +167,7 @@ func (r *viewController) heartbeat(ctx context.Context, tenantID uuid.UUID, name
 
 	r.queries.LockWorker(ctx, p.DB(), []sqlcv2.LockWorkerParams{{ID: workerID, TenantID: tenantID}})
 
-	if err := w.append(ctx, r.log, p, workerID, EventKindWorkerHeartbeat, workerHeader{At: time.Now()}, nil); err != nil {
+	if err := w.append(ctx, r.log, p, workerID, EventKindWorkerHeartbeat, WorkerHeader{At: time.Now()}, nil); err != nil {
 		return err
 	}
 
@@ -325,9 +299,9 @@ func (r *viewController) listLabels(ctx context.Context, tx pgx.Tx, tenantID uui
 
 // upHeader is the WORKER_UP header: the worker's full current set of actions, slots and labels,
 // so that applying it needs no read.
-func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, workerID uuid.UUID, processID, durableProcessID *uuid.UUID) (workerHeader, error) {
+func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, workerID uuid.UUID, processID, durableProcessID *uuid.UUID) (WorkerHeader, error) {
 	ids := []uuid.UUID{workerID}
-	header := workerHeader{At: time.Now(), ProcessID: processID, DurableProcessID: durableProcessID, Slots: map[string]int32{}}
+	header := WorkerHeader{At: time.Now(), ProcessID: processID, DurableProcessID: durableProcessID, Slots: map[string]int32{}}
 
 	actions, err := r.queries.ListWorkerActions(ctx, tx, sqlcv2.ListWorkerActionsParams{TenantID: tenantID, Namespace: namespace, WorkerIds: ids})
 
@@ -407,7 +381,7 @@ func (r *viewController) ListenerDisconnected(ctx context.Context, tenantID uuid
 			return nil
 		}
 
-		header := workerHeader{At: time.Now(), ProcessID: &processID, Reason: reason}
+		header := WorkerHeader{At: time.Now(), ProcessID: &processID, Reason: reason}
 
 		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerDown, header, nil); err != nil {
 			return err
@@ -447,7 +421,7 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 
 		labels = current
 
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerLabelsPut, workerHeader{Labels: labels}, nil); err != nil {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerLabelsPut, WorkerHeader{Labels: labels}, nil); err != nil {
 			return err
 		}
 

@@ -192,7 +192,7 @@ WHERE
     AND p.expires_at > now();
 
 -- name: DeactivateWorkerGuarded :batchone
--- The scheduler's WORKER_DOWN verdict (heartbeat_timeout, process_expired) as one statement: the
+-- The scheduler's WORKER_DOWN verdict (heartbeat_timeout) as one statement: the
 -- worker's row is locked first (the topic's ids are handed out in commit order), the event is
 -- appended and the row projected, all of it only while the worker is still UP on the process the
 -- verdict was made for. No row: already down, or re-upped on another process since, and nothing is
