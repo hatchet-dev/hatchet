@@ -7,7 +7,7 @@
 // Policy enforced by this package:
 //   - only scheme https, only port 443;
 //   - all internal/reserved IP space is blocked, plus any caller-supplied
-//     Config.InfraBlockedCIDRs;
+//     Config.InfraBlockedCIDRs, except the ranges in Config.BlocklistExceptions;
 //   - redirects are never followed (3xx is surfaced to the caller as the result status);
 //   - the response body is capped at Config.MaxResponseBytes, and reading stops there;
 //   - HTTP/1.1 only, so every retained connection is in the transport's idle pool, which
@@ -54,7 +54,15 @@ const (
 
 // Config controls the SSRF policy and resource limits of a Sender.
 type Config struct {
-	InfraBlockedCIDRs    []string
+	InfraBlockedCIDRs []string
+
+	// BlocklistExceptions are CIDRs reachable even though DefaultBlockedCIDRs or
+	// InfraBlockedCIDRs cover them, for private endpoints the operator runs itself, such as a
+	// self-hosted sandbox provider behind an internal address. The scheme and port rules
+	// still apply. Keep each range as narrow as the endpoint: an exception applies to every
+	// caller sharing this Sender.
+	BlocklistExceptions []string
+
 	allowedPortsOverride []int
 	ConnectTimeout       time.Duration
 	MaxResponseBytes     int64
@@ -74,8 +82,7 @@ type Config struct {
 	// configuration; nothing in this package turns it on.
 	InsecureDestinations bool
 
-	testDisableBlocklist bool
-	testInsecureTLS      bool
+	testInsecureTLS bool
 }
 
 // DeliveryResult is the outcome of a successful (network-completed) delivery attempt. A
@@ -101,8 +108,8 @@ type Sender struct {
 }
 
 // New validates cfg and returns a Sender. It fails if InfraBlockedCIDRs is empty (unless
-// AllowEmptyInfraCIDRs) or if any blocked CIDR — default or infra — fails to parse. l may
-// be nil (logging is then disabled).
+// AllowEmptyInfraCIDRs) or if any blocked or exception CIDR fails to parse. l may be nil
+// (logging is then disabled).
 func New(cfg Config, l *zerolog.Logger) (*Sender, error) {
 	cfg = cfg.withDefaults()
 
@@ -123,14 +130,10 @@ func New(cfg Config, l *zerolog.Logger) (*Sender, error) {
 			return nil, fmt.Errorf("safeclient: InfraBlockedCIDRs is required (set AllowEmptyInfraCIDRs for local dev)")
 		}
 
-		bl, err := newBlocklist(cfg.InfraBlockedCIDRs)
+		bl, err := newBlocklist(cfg.InfraBlockedCIDRs, cfg.BlocklistExceptions)
 
 		if err != nil {
-			return nil, fmt.Errorf("safeclient: could not parse blocked CIDRs: %w", err)
-		}
-
-		if cfg.testDisableBlocklist {
-			bl = &blocklist{}
+			return nil, fmt.Errorf("safeclient: could not parse blocked or exception CIDRs: %w", err)
 		}
 
 		s.blocklist = bl

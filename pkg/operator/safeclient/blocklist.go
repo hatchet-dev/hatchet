@@ -1,13 +1,15 @@
 package safeclient
 
 import (
+	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// DefaultBlockedCIDRs is the always-applied denylist of internal/reserved IP space, declared
-// explicitly so the SSRF policy is auditable in one place.
+// DefaultBlockedCIDRs is the denylist of internal/reserved IP space, declared explicitly so
+// the SSRF policy is auditable in one place. Only Config.BlocklistExceptions exempts from it.
 //
 // NOTE: this list intentionally contains ONLY well-known reserved/private/documentation
 // ranges. Real infrastructure CIDRs (VPC, EKS pod/service ranges, internal load
@@ -55,42 +57,84 @@ var DefaultBlockedCIDRs = []string{
 	// IPv4 form and they then match the IPv4 ranges above.
 }
 
-// blocklist holds the parsed denylist enforced on every IP: the literal host before any I/O,
+// blocklist is the destination policy: an address is blocked when it falls in a denied range
+// and in no exception range. Every check runs against an IP: the literal host before any I/O,
 // and each resolved address at dial time.
 type blocklist struct {
-	nets []*net.IPNet
+	nets       []*net.IPNet
+	exceptions []*net.IPNet
 }
 
-// newBlocklist parses DefaultBlockedCIDRs plus the caller-supplied extra CIDRs. It returns
-// an error if any CIDR string fails to parse.
-func newBlocklist(extra []string) (*blocklist, error) {
-	all := make([]string, 0, len(DefaultBlockedCIDRs)+len(extra))
-	all = append(all, DefaultBlockedCIDRs...)
-	all = append(all, extra...)
+// newBlocklist parses DefaultBlockedCIDRs plus the caller-supplied extra CIDRs, and the
+// exception CIDRs that are exempt from both. It returns an error if any CIDR fails to parse
+// or an exception CIDR is ambiguous.
+func newBlocklist(extra, exceptions []string) (*blocklist, error) {
+	nets, err := parseCIDRs(slices.Concat(DefaultBlockedCIDRs, extra), false)
 
-	nets := make([]*net.IPNet, 0, len(all))
+	if err != nil {
+		return nil, err
+	}
 
-	for _, cidr := range all {
-		_, n, err := net.ParseCIDR(cidr)
+	exceptionNets, err := parseCIDRs(exceptions, true)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &blocklist{nets: nets, exceptions: exceptionNets}, nil
+}
+
+// parseCIDRs parses each CIDR. When strict is true (used for exceptions), two ambiguous forms
+// are refused:
+//   - IPv4-mapped IPv6 ranges (e.g. ::ffff:0:0/96): net.IPNet.Contains matches IPv4 addresses
+//     against them using only the last 32 mask bits, so ::ffff:0:0/96 would exempt all of IPv4.
+//   - Ranges with host bits set past the prefix (e.g. 10.20.0.5/24): net.ParseCIDR masks them
+//     to 10.20.0.0/24, silently opening 255 addresses the writer did not name.
+//
+// Blocked ranges keep strict=false so existing InfraBlockedCIDRs configs (such as
+// ::ffff:10.0.0.0/104 or host-bit CIDRs) continue to parse.
+func parseCIDRs(cidrs []string, strict bool) ([]*net.IPNet, error) {
+	nets := make([]*net.IPNet, 0, len(cidrs))
+
+	for _, cidr := range cidrs {
+		ip, n, err := net.ParseCIDR(cidr)
 
 		if err != nil {
 			return nil, err
 		}
 
+		if strict {
+			if strings.Contains(cidr, ":") && n.IP.To4() != nil {
+				return nil, fmt.Errorf("CIDR %s is IPv4-mapped IPv6: write it as an IPv4 range", cidr)
+			}
+
+			if !ip.Equal(n.IP) {
+				return nil, fmt.Errorf("CIDR %s has address bits set past its prefix: it would cover all of %s", cidr, n)
+			}
+		}
+
 		nets = append(nets, n)
 	}
 
-	return &blocklist{nets: nets}, nil
+	return nets, nil
 }
 
-// isBlockedIP reports whether ip falls inside any blocked range. A nil/invalid IP is
-// treated as blocked (fail-closed).
+// isBlockedIP reports whether ip is in a blocked range and in no exception range. A nil or
+// invalid IP is blocked (fail-closed).
 func (b *blocklist) isBlockedIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
 
-	for _, n := range b.nets {
+	if containsIP(b.exceptions, ip) {
+		return false
+	}
+
+	return containsIP(b.nets, ip)
+}
+
+func containsIP(nets []*net.IPNet, ip net.IP) bool {
+	for _, n := range nets {
 		if n.Contains(ip) {
 			return true
 		}

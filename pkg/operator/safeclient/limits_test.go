@@ -59,7 +59,7 @@ func TestIdleConnectionsAreBounded(t *testing.T) {
 	s, err := New(Config{
 		AllowEmptyInfraCIDRs: true,
 		allowedPortsOverride: ports,
-		testDisableBlocklist: true,
+		BlocklistExceptions:  loopbackCIDRs,
 		testInsecureTLS:      true,
 	}, &l)
 	require.NoError(t, err)
@@ -239,7 +239,7 @@ func TestTransportErrorsAreRedacted(t *testing.T) {
 		s, err := New(Config{
 			AllowEmptyInfraCIDRs: true,
 			allowedPortsOverride: []int{p},
-			testDisableBlocklist: true,
+			BlocklistExceptions:  loopbackCIDRs,
 		}, &l)
 		require.NoError(t, err)
 
