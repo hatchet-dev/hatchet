@@ -81,11 +81,6 @@ type SchedulingPool struct {
 	onChange   func(owned []int16)
 	partitions map[int16]*partitionManager
 
-	// processes is every gRPC process the ownership tick has listed, alive (true) or since
-	// expired (false), shared by the namespace loops: a process never listed is not expired, so a
-	// dispatcher that registered since the last tick is not downed on its first WORKER_UP
-	processes atomic.Pointer[map[uuid.UUID]bool]
-
 	// registered is set once the process row exists; only then is there anything to clean up
 	registered atomic.Bool
 
@@ -104,8 +99,6 @@ func NewSchedulingPool(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolo
 		processID:  uuid.New(),
 		partitions: make(map[int16]*partitionManager),
 	}
-
-	p.processes.Store(&map[uuid.UUID]bool{})
 
 	// a partition this process gives up is reported before it changes hands: its loops stop first
 	p.OnOwnershipChange(p.stopPartitionsOff)
@@ -130,11 +123,6 @@ func (p *SchedulingPool) Owned() []int16 {
 // changes hands, so a namespace loop on it can be stopped first. Set before Start.
 func (p *SchedulingPool) OnOwnershipChange(f func(owned []int16)) {
 	p.onChange = f
-}
-
-// liveProcesses is what the namespace loops read.
-func (p *SchedulingPool) liveProcesses() map[uuid.UUID]bool {
-	return *p.processes.Load()
 }
 
 // Start runs the pool until ctx ends. The returned function stops the partition managers and hands
@@ -233,23 +221,6 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 	owned = p.releaseExcess(ctx, owned)
 	p.setOwned(owned)
 
-	// which gRPC processes can still deliver: read once per tick for every loop
-	if live, err := sched.ListLiveProcesses(ctx); err != nil {
-		p.l.Error().Err(err).Msg("v2 scheduler: could not list live processes")
-	} else {
-		processes := make(map[uuid.UUID]bool, len(live))
-
-		for id := range *p.processes.Load() {
-			processes[id] = false
-		}
-
-		for id := range live {
-			processes[id] = true
-		}
-
-		p.processes.Store(&processes)
-	}
-
 	// the rows of dead consumers go once the managers have read their predecessors' positions
 	if ready := p.startPartitions(ctx, owned); len(ready) > 0 {
 		if err := sched.DeleteDeadConsumers(ctx, ready); err != nil {
@@ -283,7 +254,7 @@ func (p *SchedulingPool) startPartitions(ctx context.Context, owned []int16) []i
 		pm, ok := p.partitions[id]
 
 		if !ok {
-			pm = newPartitionManager(id, p.processID, p.repo, p.pubsub, p.l, p.opts, p.liveProcesses)
+			pm = newPartitionManager(id, p.processID, p.repo, p.pubsub, p.l, p.opts)
 			p.partitions[id] = pm
 			pm.start(ctx)
 		}

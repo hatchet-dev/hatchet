@@ -70,17 +70,10 @@ type SchedulerRepository interface {
 	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
 	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
 
-	// NewPass opens a fenced decision batch for a namespace; Push sends dispatch messages whose
-	// events are already committed.
-	NewPass(ctx context.Context, place Placement, ns Namespace, processID uuid.UUID) *Pass
+	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
+	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
+	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) ([]EventRow, error)
 	Push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage)
-	// ListUnacked returns which of the tasks are still ASSIGNED, with their attempt: no worker has
-	// reported on them.
-	ListUnacked(ctx context.Context, taskIDs []uuid.UUID) (map[uuid.UUID]int32, error)
-	// ListFinalized returns which of the tasks are in the finalized view.
-	ListFinalized(ctx context.Context, taskIDs []uuid.UUID) (map[uuid.UUID]struct{}, error)
-	// ListLiveProcesses returns the gRPC processes whose heartbeat is current.
-	ListLiveProcesses(ctx context.Context) (map[uuid.UUID]struct{}, error)
 
 	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no
 	// longer owns the partition; a batch that acts for a partition runs it first.
@@ -208,6 +201,24 @@ func (r *schedulerRepository) Fence(ctx context.Context, db sqlcv2.DBTX, partiti
 		err = closeErr
 	}
 
+	return fenceErr(err, partitionID)
+}
+
+// queueFence queues the ownership assertion as the first statement of a pipeline. The assertion
+// locks the partition row FOR SHARE, which also assigns the batch its xid ahead of its first
+// nextval (tail POC A.5). The returned read reports ErrNotOwner when it refused.
+func (r *schedulerRepository) queueFence(ctx context.Context, p *Pipeline, partitionID int16, processID uuid.UUID) func() error {
+	res := r.queries.AssertPartitionOwner(ctx, p.DB(), []sqlcv2.AssertPartitionOwnerParams{{PartitionID: partitionID, ProcessID: processID}})
+
+	return func() error {
+		var err error
+		res.Exec(func(_ int, e error) { err = e })
+
+		return fenceErr(err, partitionID)
+	}
+}
+
+func fenceErr(err error, partitionID int16) error {
 	var pgErr *pgconn.PgError
 
 	if errors.As(err, &pgErr) && pgErr.Code == notOwnerErrCode {

@@ -197,37 +197,6 @@ func (q *Queries) HeartbeatProcess(ctx context.Context, db DBTX, arg HeartbeatPr
 	return err
 }
 
-const listLiveProcesses = `-- name: ListLiveProcesses :many
-SELECT
-    process_id
-FROM
-    v2_process
-WHERE
-    kind = 'DISPATCHER'
-    AND expires_at > now()
-`
-
-// The gRPC processes that can still deliver to their workers.
-func (q *Queries) ListLiveProcesses(ctx context.Context, db DBTX) ([]uuid.UUID, error) {
-	rows, err := db.Query(ctx, listLiveProcesses)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var process_id uuid.UUID
-		if err := rows.Scan(&process_id); err != nil {
-			return nil, err
-		}
-		items = append(items, process_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listNamespaceStarts = `-- name: ListNamespaceStarts :many
 SELECT
     tp.id AS tenant_namespace_id,

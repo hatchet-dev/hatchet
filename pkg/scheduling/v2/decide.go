@@ -1,0 +1,199 @@
+package v2
+
+import (
+	"bytes"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+)
+
+// decisions is one pass: what it writes, and the satisfied entries it routes, by the process that
+// holds the waiting task's durable stream.
+type decisions struct {
+	repov2.Decisions
+	deliveries map[uuid.UUID][]*repov2.DispatchMessage
+}
+
+// pass makes one pass's decisions from the state and now alone: the same state and instant give
+// the same decisions, in the same order. It changes the state only by marking what it decided as
+// pending; the decisions take effect when their events are read back.
+func (s *scheduler) pass(now time.Time) decisions {
+	s.expire(now)
+
+	var d decisions
+
+	// verdicts first: a worker being downed gets no assignment
+	d.Verdicts = s.verdicts(now)
+	d.Lost, d.Requeues = s.timeouts(now)
+	d.Assignments = s.assign(now)
+	d.deliveries = s.route()
+
+	return d
+}
+
+// expire gives up on the decisions whose events have not come back in time. An assignment given up
+// on puts the task back in its queue, on the same attempt.
+func (s *scheduler) expire(now time.Time) {
+	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending.due(now, s.pendingTimeout) }) {
+		if t.pending.kind == pendingAssign {
+			s.release(t)
+			s.enqueue(t)
+		}
+
+		t.pending = nil
+	}
+
+	for _, w := range s.workers {
+		if w.downing.due(now, s.pendingTimeout) {
+			w.downing = nil
+		}
+	}
+}
+
+// verdicts downs the UP workers whose last heartbeat is older than the timeout (design 2.2.1). A
+// gRPC process that dies takes its workers' heartbeats with it, so this is also how a dead process
+// is found.
+func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
+	var out []repov2.WorkerDown
+
+	silent := func(w *worker) bool {
+		return w.processID != uuid.Nil && w.downing == nil && w.silent(now, s.heartbeatTimeout)
+	}
+
+	for _, w := range inOrder(s.workers, silent) {
+		w.downing = &pending{kind: pendingDown, at: now}
+		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: repov2.WorkerDownHeartbeatTimeout, LastHeartbeatAt: w.lastHeartbeatAt})
+	}
+
+	return out
+}
+
+// timeouts decides on the assignments whose acknowledgement window has passed with no report from
+// the worker. A decision on an assignment the worker has in fact reported on, in an event not read
+// yet, is a no-op at the writer.
+func (s *scheduler) timeouts(now time.Time) (lost []repov2.Assignment, requeues []repov2.Requeue) {
+	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.overdue(now) }) {
+		if s.giveUp(t, now) {
+			t.pending = &pending{kind: pendingRequeue, at: now}
+			requeues = append(requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: repov2.RequeueUnacknowledged})
+
+			continue
+		}
+
+		t.pending = &pending{kind: pendingLost, at: now}
+		lost = append(lost, t.current())
+	}
+
+	return lost, requeues
+}
+
+// giveUp classifies an overdue assignment (design 5.3). It is requeued when its worker is down or
+// silent, or when its delivery was in doubt already. Otherwise the delivery is only in doubt now:
+// TASK_ASSIGNMENT_LOST is written and the assignment pushed once more.
+func (s *scheduler) giveUp(t *task, now time.Time) bool {
+	w, up := s.workers[t.workerID]
+
+	return !up || t.suspect || w.silent(now, s.heartbeatTimeout)
+}
+
+// assign gives queued tasks free slots, action by action in id order, each queue by priority then
+// age. Each assignment is pending from here: the task is out of its queue and holds the slot.
+func (s *scheduler) assign(now time.Time) []repov2.Assignment {
+	var out []repov2.Assignment
+
+	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
+
+	for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
+		for e := s.queues[actionID].Front(); e != nil; {
+			t, next := e.Value.(*task), e.Next()
+
+			// a task with no free slot of its type stays queued; the ones behind it may use another
+			if w := pick(workers, actionID, t.slotType); w != nil {
+				s.dequeue(t)
+				s.hold(t, w.id)
+				t.pending = &pending{kind: pendingAssign, at: now}
+				out = append(out, t.next(w))
+			}
+
+			e = next
+		}
+	}
+
+	return out
+}
+
+// pick is the worker with the most free slots of the type among those that take the action, the
+// first in id order among equals.
+func pick(workers []*worker, actionID, slotType string) *worker {
+	var best *worker
+
+	for _, w := range workers {
+		if w.takes(actionID, slotType) && (best == nil || w.free(slotType) > best.free(slotType)) {
+			best = w
+		}
+	}
+
+	return best
+}
+
+// route hands satisfied entries to the processes holding their tasks' durable streams. Their
+// events are committed already; an entry whose task has no routable stream yet stays.
+func (s *scheduler) route() map[uuid.UUID][]*repov2.DispatchMessage {
+	deliveries := make(map[uuid.UUID][]*repov2.DispatchMessage)
+
+	s.unrouted = slices.DeleteFunc(s.unrouted, func(d delivery) bool {
+		// the waiting task is itself final: nobody is left to tell
+		if _, ok := s.tasks[d.TaskID]; !ok {
+			return true
+		}
+
+		processID, ok := s.durableProcessFor(d.TaskID)
+
+		if !ok {
+			return false
+		}
+
+		deliveries[processID] = append(deliveries[processID], &repov2.DispatchMessage{
+			Kind:              repov2.DispatchMessageEntrySatisfied,
+			TenantID:          s.tenantID,
+			Namespace:         s.namespace,
+			TenantNamespaceID: s.tenantNamespaceID,
+			TaskID:            d.TaskID,
+			NodeID:            d.NodeID,
+			SatisfiedByTask:   d.byTask,
+			SatisfiedStatus:   d.status,
+			SatisfiedChunkID:  d.chunkID,
+			SatisfiedEventID:  d.eventID,
+		})
+
+		return true
+	})
+
+	return deliveries
+}
+
+// inOrder returns the values of m that keep holds, in id order, so that no decision depends on the
+// order of map iteration.
+func inOrder[V any](m map[uuid.UUID]V, keep func(V) bool) []V {
+	var ids []uuid.UUID
+
+	for id, v := range m {
+		if keep(v) {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+
+	out := make([]V, len(ids))
+
+	for i, id := range ids {
+		out[i] = m[id]
+	}
+
+	return out
+}
