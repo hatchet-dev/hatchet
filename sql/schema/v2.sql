@@ -8,7 +8,7 @@
 --      tables, per-day view partitions) is created and retired through a function defined here, so the
 --      shape of a dynamic table is written exactly once in this file: either as a template table the
 --      function copies with CREATE TABLE ... LIKE, or as the parent of a partitioned table.
---   2. Partitions and ownership: v2_process, v2_partition, v2_tenant_partition, v2_namespace_consumer.
+--   2. Partitions and ownership: v2_process, v2_partition, v2_tenant_namespace, v2_namespace_consumer.
 --   3. The log: v2_stream_chunk and the v2_stream_event template.
 --   4. Configuration: v2_task_version, its policy child tables and its side indexes.
 --   5. Views: v2_active_runs, v2_finalized_runs, v2_durable_log_view, v2_wait_condition.
@@ -29,13 +29,13 @@
 --   the event template; v2_derived_topic is gone, keyed resources carry a topic_id minted at insert);
 --   checkpoints are per namespace and per consumer (v2_namespace_consumer, v2_checkpoint_namespace
 --   replace v2_partition.applied_event_id / applied_at / standby_process_id and
---   v2_checkpoint_partition); events carry namespace_id with a (namespace_id, id) index for the
+--   v2_checkpoint_partition); events carry tenant_namespace_id with a (tenant_namespace_id, id) index for the
 --   per-namespace tail; every table that projects a topic begins with tenant_id, namespace,
 --   last_event_id, chunk_ranges (v2_wait_condition.registered_event_id and
 --   v2_idempotency_key.claimed_event_id are now last_event_id, each with chunk_ranges beside it).
 --   2026-12-10, Alexander's review of 2026-12-09 applied to the event row: v2_stream_event is keyed by
---   namespace, PRIMARY KEY (namespace_id, topic_id, id), no tenant_id on the row, one secondary index
---   (namespace_id, id) for the per-namespace cursor read; v2_stream_event_id_idx is dropped (no
+--   namespace, PRIMARY KEY (tenant_namespace_id, topic_id, id), no tenant_id on the row, one secondary index
+--   (tenant_namespace_id, id) for the per-namespace cursor read; v2_stream_event_id_idx is dropped (no
 --   partition-wide read exists: every reader is per namespace and an owner batches its namespaces'
 --   reads into one round trip per poll). Measured in the tail POC's B3 (hack/v2tail/cmd/nskey).
 --
@@ -59,7 +59,7 @@
 --   * The scheduler is one single-threaded loop per (tenant_id, namespace) that keeps queue, slot,
 --     concurrency and timer state in memory and learns about changes from its partition's event log:
 --     the writer of an event publishes a pub/sub wake-up carrying the event row after commit, and the
---     consumer reads the namespace's events by (namespace_id, id) as the backstop and at startup, from
+--     consumer reads the namespace's events by (tenant_namespace_id, id) as the backstop and at startup, from
 --     the position its predecessor checkpointed for that namespace (v2_namespace_consumer,
 --     v2_checkpoint_namespace). Every reader is per namespace: the partition owner batches the cursor
 --     reads of all the namespaces it serves into one round trip per poll; a standby runs the same read
@@ -292,7 +292,7 @@ $$
 $$;
 
 -- v2_precreate_chunk allocates the next chunk of a partition and creates its event table, in state
--- 'pending': the table exists, nothing writes to it yet. The roller calls this as soon as a chunk
+-- 'PENDING': the table exists, nothing writes to it yet. The roller calls this as soon as a chunk
 -- becomes active so the next flip never waits on DDL. The table is a copy of the v2_stream_event
 -- template with its id default pointed at the partition's sequence.
 --
@@ -317,7 +317,7 @@ BEGIN
     v_table := v2_event_table_name(v_chunk_id);
 
     INSERT INTO v2_stream_chunk (id, partition_id, state, table_name)
-    VALUES (v_chunk_id, p_partition_id, 'pending', v_table);
+    VALUES (v_chunk_id, p_partition_id, 'PENDING', v_table);
 
     EXECUTE format('CREATE TABLE %I (LIKE v2_stream_event INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)', v_table);
     EXECUTE format('ALTER TABLE %I ALTER COLUMN id SET DEFAULT nextval(%L)', v_table, v2_event_sequence_name(p_partition_id));
@@ -328,7 +328,7 @@ END;
 $$;
 
 -- v2_activate_next_chunk flips a partition to its pending chunk in one transaction: the pending chunk
--- becomes 'open' and active, the previous chunk becomes 'closing', writers are notified, and the
+-- becomes 'OPEN' and active, the previous chunk becomes 'CLOSING', writers are notified, and the
 -- next pending chunk is created. This is the roller's one call per roll. Writers
 -- that already read the old active_chunk_id may still commit into the closing chunk, which is why
 -- sealing waits a grace period (see v2_seal_chunk). Membership of an event is defined by the table it
@@ -349,7 +349,7 @@ BEGIN
 
     SELECT id INTO v_next
     FROM v2_stream_chunk
-    WHERE partition_id = p_partition_id AND state = 'pending'
+    WHERE partition_id = p_partition_id AND state = 'PENDING'
     ORDER BY id
     LIMIT 1
     FOR UPDATE;
@@ -361,13 +361,13 @@ BEGIN
     EXECUTE format('SELECT nextval(%L)', v2_event_sequence_name(p_partition_id)) INTO v_first_id;
 
     UPDATE v2_stream_chunk
-    SET state = 'open', opened_at = now(), first_event_id = v_first_id
+    SET state = 'OPEN', opened_at = now(), first_event_id = v_first_id
     WHERE id = v_next;
 
     UPDATE v2_partition SET active_chunk_id = v_next WHERE id = p_partition_id;
 
     IF v_prev IS NOT NULL THEN
-        UPDATE v2_stream_chunk SET state = 'closing', closed_at = now() WHERE id = v_prev AND state = 'open';
+        UPDATE v2_stream_chunk SET state = 'CLOSING', closed_at = now() WHERE id = v_prev AND state = 'OPEN';
     END IF;
 
     PERFORM pg_notify(format('v2_partition_%s', p_partition_id), v_next::text);
@@ -379,7 +379,7 @@ BEGIN
 END;
 $$;
 
--- v2_seal_chunk moves a 'closing' chunk to 'sealed' once closed_at is older than the grace period.
+-- v2_seal_chunk moves a 'CLOSING' chunk to 'SEALED' once closed_at is older than the grace period.
 -- After this no transaction may write to the chunk; the application enforces that with a statement
 -- timeout on batch inserts that is shorter than the grace period. Row statistics are not computed
 -- here: the exporter streams the whole table anyway and reports them in v2_mark_chunk_uploaded, so
@@ -391,9 +391,9 @@ DECLARE
     v_updated integer;
 BEGIN
     UPDATE v2_stream_chunk
-    SET state = 'sealed', sealed_at = now()
+    SET state = 'SEALED', sealed_at = now()
     WHERE id = p_chunk_id
-      AND state = 'closing'
+      AND state = 'CLOSING'
       AND closed_at <= now() - p_grace;
 
     GET DIAGNOSTICS v_updated = ROW_COUNT;
@@ -420,7 +420,7 @@ CREATE OR REPLACE FUNCTION v2_mark_chunk_uploaded(
 $$
 BEGIN
     UPDATE v2_stream_chunk
-    SET state = 'uploaded',
+    SET state = 'UPLOADED',
         uploaded_at = now(),
         object_key = p_object_key,
         object_bytes = p_object_bytes,
@@ -432,7 +432,7 @@ BEGIN
         topic_count = p_topic_count,
         raw_bytes = p_raw_bytes
     WHERE id = p_chunk_id
-      AND state IN ('sealed', 'uploaded');
+      AND state IN ('SEALED', 'UPLOADED');
 END;
 $$;
 
@@ -440,7 +440,7 @@ $$;
 -- caller's policy: after the configured hot retention following upload (replays of recent topics are
 -- served from Postgres until then, an index lookup rather than an object store round trip), or at plain
 -- retention when there is no object store. A chunk that was never uploaded goes straight to
--- 'expired', since nothing of it remains. Returns the number of chunks dropped (0 or 1).
+-- 'EXPIRED', since nothing of it remains. Returns the number of chunks dropped (0 or 1).
 CREATE OR REPLACE FUNCTION v2_drop_chunk_table(p_chunk_id bigint) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -451,7 +451,7 @@ BEGIN
     SELECT c.table_name, c.object_key IS NOT NULL INTO v_table, v_uploaded
     FROM v2_stream_chunk c
     WHERE c.id = p_chunk_id
-      AND c.state IN ('sealed', 'uploaded')
+      AND c.state IN ('SEALED', 'UPLOADED')
     FOR UPDATE;
 
     IF v_table IS NULL THEN
@@ -461,16 +461,16 @@ BEGIN
     EXECUTE format('DROP TABLE IF EXISTS %I', v_table);
 
     IF v_uploaded THEN
-        UPDATE v2_stream_chunk SET state = 'dropped', dropped_at = now() WHERE id = p_chunk_id;
+        UPDATE v2_stream_chunk SET state = 'DROPPED', dropped_at = now() WHERE id = p_chunk_id;
     ELSE
-        UPDATE v2_stream_chunk SET state = 'expired', dropped_at = now(), expired_at = now() WHERE id = p_chunk_id;
+        UPDATE v2_stream_chunk SET state = 'EXPIRED', dropped_at = now(), expired_at = now() WHERE id = p_chunk_id;
     END IF;
 
     RETURN 1;
 END;
 $$;
 
--- v2_expire_chunks marks dropped chunks as 'expired' after the retention job has deleted their
+-- v2_expire_chunks marks dropped chunks as 'EXPIRED' after the retention job has deleted their
 -- objects. Rows stay as tombstones so a replay can say "expired" instead of
 -- "not found"; block_index is cleared so the chunk table stays small forever.
 CREATE OR REPLACE FUNCTION v2_expire_chunks(p_chunk_ids bigint[]) RETURNS integer
@@ -480,9 +480,9 @@ DECLARE
     v_updated integer;
 BEGIN
     UPDATE v2_stream_chunk
-    SET state = 'expired', expired_at = now(), block_index = NULL
+    SET state = 'EXPIRED', expired_at = now(), block_index = NULL
     WHERE id = ANY (p_chunk_ids)
-      AND state = 'dropped';
+      AND state = 'DROPPED';
 
     GET DIAGNOSTICS v_updated = ROW_COUNT;
     RETURN v_updated;
@@ -541,9 +541,9 @@ $$;
 
 -- v2_assign_namespace registers a (tenant_id, namespace) and places it on a partition. Placement is
 -- by hash so the table never needs a read to pick a partition; a hot namespace is moved by the
--- migration procedure described on v2_tenant_partition, not by placement. The row mints the
+-- migration procedure described on v2_tenant_namespace, not by placement. The row mints the
 -- namespace's control topic (control_topic_id, a UUIDv7) as it is created; its surrogate id (the
--- namespace_id every event of the namespace carries) comes from the identity column. Returns the
+-- tenant_namespace_id every event of the namespace carries) comes from the identity column. Returns the
 -- partition id.
 CREATE OR REPLACE FUNCTION v2_assign_namespace(p_tenant_id uuid, p_namespace text) RETURNS smallint
     LANGUAGE plpgsql AS
@@ -556,11 +556,11 @@ BEGIN
 
     v_partition := (abs(hashtext(p_tenant_id::text || '/' || p_namespace)) % v_count)::smallint;
 
-    INSERT INTO v2_tenant_partition (tenant_id, namespace, partition_id, control_topic_id)
+    INSERT INTO v2_tenant_namespace (tenant_id, namespace, partition_id, control_topic_id)
     VALUES (p_tenant_id, p_namespace, v_partition, v2_uuid7())
     ON CONFLICT (tenant_id, namespace) DO NOTHING;
 
-    SELECT partition_id INTO v_partition FROM v2_tenant_partition WHERE tenant_id = p_tenant_id AND namespace = p_namespace;
+    SELECT partition_id INTO v_partition FROM v2_tenant_namespace WHERE tenant_id = p_tenant_id AND namespace = p_namespace;
 
     RETURN v_partition;
 END;
@@ -573,7 +573,7 @@ CREATE OR REPLACE FUNCTION v2_touch_namespace(p_tenant_id uuid, p_namespace text
     LANGUAGE plpgsql AS
 $$
 BEGIN
-    UPDATE v2_tenant_partition
+    UPDATE v2_tenant_namespace
     SET last_active_at = now()
     WHERE tenant_id = p_tenant_id
       AND namespace = p_namespace
@@ -666,7 +666,7 @@ BEGIN
       AND CASE c.role
             WHEN 'OWNER' THEN EXISTS (
                 SELECT 1
-                FROM v2_tenant_partition tp
+                FROM v2_tenant_namespace tp
                 JOIN v2_partition p ON p.id = tp.partition_id
                 WHERE tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace AND p.owner_process_id = p_process_id
             )
@@ -798,12 +798,12 @@ CREATE TYPE v2_namespace_state AS ENUM ('ACTIVE', 'MIGRATING', 'PAUSED');
 -- source partition's chunks; writers pause for the switchover, partition_id is set to the target,
 -- state returns to 'ACTIVE'. Chunk ids are global and each chunk row records its partition, so
 -- replays of events written before the move keep working; only new events land on the new partition.
-CREATE TABLE v2_tenant_partition (
+CREATE TABLE v2_tenant_namespace (
     tenant_id            uuid                NOT NULL,
     namespace            text                NOT NULL,
-    -- the namespace's surrogate: every event of the namespace carries it as namespace_id (8 bytes
+    -- the namespace's surrogate: every event of the namespace carries it as tenant_namespace_id (8 bytes
     -- instead of a uuid and a text) and the event row is keyed by it: the chunk tables' primary key is
-    -- (namespace_id, topic_id, id) and their cursor index (namespace_id, id); the event row carries no
+    -- (tenant_namespace_id, topic_id, id) and their cursor index (tenant_namespace_id, id); the event row carries no
     -- tenant_id
     id                   bigint              GENERATED ALWAYS AS IDENTITY,
     -- the namespace's control topic (NAMESPACE_* events, the cutover marker of a move): a UUIDv7
@@ -817,16 +817,16 @@ CREATE TABLE v2_tenant_partition (
     -- for namespaces active in the last N minutes and tears idle ones down
     last_active_at       timestamptz         NOT NULL DEFAULT now(),
     created_at           timestamptz         NOT NULL DEFAULT now(),
-    CONSTRAINT v2_tenant_partition_pkey PRIMARY KEY (tenant_id, namespace),
-    CONSTRAINT v2_tenant_partition_id_key UNIQUE (id),
-    CONSTRAINT v2_tenant_partition_namespace_check CHECK (length(namespace) > 0),
-    CONSTRAINT v2_tenant_partition_control_topic_uuid7_check CHECK (v2_is_uuid7(control_topic_id))
+    CONSTRAINT v2_tenant_namespace_pkey PRIMARY KEY (tenant_id, namespace),
+    CONSTRAINT v2_tenant_tenant_namespace_id_key UNIQUE (id),
+    CONSTRAINT v2_tenant_namespace_namespace_check CHECK (length(namespace) > 0),
+    CONSTRAINT v2_tenant_namespace_control_topic_uuid7_check CHECK (v2_is_uuid7(control_topic_id))
 );
 
 -- The owner's startup scan: every namespace on my partitions, most recently active first.
-CREATE INDEX v2_tenant_partition_partition_active_idx ON v2_tenant_partition (partition_id, last_active_at DESC);
+CREATE INDEX v2_tenant_namespace_partition_active_idx ON v2_tenant_namespace (partition_id, last_active_at DESC);
 
-ALTER TABLE v2_tenant_partition SET (fillfactor = 80);
+ALTER TABLE v2_tenant_namespace SET (fillfactor = 80);
 
 -- OWNER    the process that owns the namespace's partition and schedules it
 -- STANDBY  a process that applies the namespace's events and decides nothing
@@ -834,7 +834,7 @@ CREATE TYPE v2_consumer_role AS ENUM ('OWNER', 'STANDBY');
 
 -- One row per (namespace, process) that reads the namespace's events: the consumer's role and the
 -- position it has applied (v2_checkpoint_namespace). These rows are the cursors. The partition owner
--- writes an OWNER row for each namespace it schedules and reads each one by (namespace_id, id) from
+-- writes an OWNER row for each namespace it schedules and reads each one by (tenant_namespace_id, id) from
 -- its own position (the reads of one poll go out as one batch); each standby writes a STANDBY row
 -- for the namespace it follows and runs the same read. A namespace may have any number of standbys.
 -- Liveness is v2_process, as
@@ -876,7 +876,7 @@ ALTER TABLE v2_namespace_consumer SET (fillfactor = 50);
 -- dropped   Postgres copy gone; only the object remains
 -- expired   nothing remains (object deleted by retention, or dropped with no object store); row kept
 --           as a tombstone so a replay can say "expired" rather than "not found"
-CREATE TYPE v2_chunk_state AS ENUM ('pending', 'open', 'closing', 'sealed', 'uploaded', 'dropped', 'expired');
+CREATE TYPE v2_chunk_state AS ENUM ('PENDING', 'OPEN', 'CLOSING', 'SEALED', 'UPLOADED', 'DROPPED', 'EXPIRED');
 
 -- One row per chunk, for its whole life. At 64 partitions and 15-minute rolling this grows by ~6k
 -- rows a day; block_index is the only wide column and is aged out after 30 days, so the table stays
@@ -885,7 +885,7 @@ CREATE TABLE v2_stream_chunk (
     -- v2_chunk_id(partition_id, n): globally unique, consecutive within the partition (see v2_chunk_id)
     id              bigint          NOT NULL,
     partition_id    smallint        NOT NULL REFERENCES v2_partition (id),
-    state           v2_chunk_state  NOT NULL DEFAULT 'pending',
+    state           v2_chunk_state  NOT NULL DEFAULT 'PENDING',
     table_name      text            NOT NULL,
     created_at      timestamptz     NOT NULL DEFAULT now(),
     opened_at       timestamptz,
@@ -910,7 +910,7 @@ CREATE TABLE v2_stream_chunk (
     object_key          text,
     object_bytes        bigint,
     block_size      integer,
-    -- copy of the file footer (first (namespace_id, topic_id) of each block, 24 bytes, then offset,
+    -- copy of the file footer (first (tenant_namespace_id, topic_id) of each block, 24 bytes, then offset,
     -- length, count);
     -- NULL once aged out, in which case replays read the footer from the object
     block_index     bytea,
@@ -921,29 +921,29 @@ CREATE TABLE v2_stream_chunk (
 -- partition's chunks by id for heavy topics that are read without a view row
 CREATE INDEX v2_stream_chunk_partition_idx ON v2_stream_chunk (partition_id, id);
 -- the background jobs: everything that still needs sealing, uploading or dropping
-CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHERE state IN ('closing', 'sealed', 'uploaded');
+CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHERE state IN ('CLOSING', 'SEALED', 'UPLOADED');
 
 -- v2_stream_event is a TEMPLATE. It is never written. v2_precreate_chunk copies it into
 -- v2_stream_event_c{chunk_id} (one table per chunk) and repoints the id default at the partition's
 -- sequence. Keeping the template as a real table gives sqlc a row type and keeps the one definition
 -- of an event in this file.
 --
--- The event row is keyed by namespace (Alexander's review, 2026-12-09): namespace_id is
--- v2_tenant_partition.id, the surrogate of the (tenant_id, namespace) the event belongs to, set by the
+-- The event row is keyed by namespace (Alexander's review, 2026-12-09): tenant_namespace_id is
+-- v2_tenant_namespace.id, the surrogate of the (tenant_id, namespace) the event belongs to, set by the
 -- writer from its placement. There is no tenant_id on the row: the tenant is the namespace's, and
--- nothing reads the log by tenant. Every reader is per namespace, so namespace_id leads both keys.
+-- nothing reads the log by tenant. Every reader is per namespace, so tenant_namespace_id leads both keys.
 --
--- Primary key choice: (namespace_id, topic_id, id); the one index below is the only other.
+-- Primary key choice: (tenant_namespace_id, topic_id, id); the one index below is the only other.
 --   * It is unique because id is unique within a partition, and a chunk belongs to one partition.
 --   * It is the exact order the exporter writes the file in, so export is an index scan, not a sort,
 --     and a namespace's events are contiguous in the object; the block index key is the first
---     (namespace_id, topic_id) of each block, 24 bytes.
+--     (tenant_namespace_id, topic_id) of each block, 24 bytes.
 --   * It is the exact access path of a hot replay: one range per topic, named by its namespace.
 --   * UUIDv7 topic ids plus an increasing id make inserts land near the right edge of each
 --     namespace's key range, so the index behaves close to append-only despite the random-looking
 --     second key. Every topic is a UUIDv7 (checked below): a resource with no uuid of its own carries
 --     a minted topic_id on its row (v2_rate_limit, v2_concurrency_strategy, v2_task_version,
---     v2_tenant_partition).
+--     v2_tenant_namespace).
 --   * Against the previous key (tenant_id, topic_id, id) the leading column is 8 bytes instead of 16:
 --     61 MB per 1M rows grown under inserts instead of 74 (tail POC B3, 2026-12-10).
 -- Row shape: ~62 bytes of fixed columns plus the payload. kind is a smallint (not an enum) so the
@@ -956,7 +956,7 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- part the scheduler's state machine reads (and the part a cursor read projects); the body is the
 -- serialized task input, output, user event body or stream message, opaque to the engine. The
 -- header of a topic-opening event (TASK_CREATED, WORKER_REGISTERED, ...) carries the namespace name;
--- the row carries namespace_id. Below, "payload" means the whole framed value. There is no
+-- the row carries tenant_namespace_id. Below, "payload" means the whole framed value. There is no
 -- separate payload table: task inputs, outputs, user event bodies and stream messages of any size are
 -- events. The application inlines bodies up to a cap (64 KiB) in the lifecycle event and writes larger
 -- ones as a PAYLOAD event that the lifecycle event points to, so the common case stays one row and
@@ -967,14 +967,14 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- neighbours share; the first-key block index works unchanged.
 --
 -- Event references. Anything that points at a body points at an event:
---   (chunk_id, namespace_id, topic_id, event_id)
--- The chunk id is known to the writer (it is the active chunk) and the namespace_id is the writer's
+--   (chunk_id, tenant_namespace_id, topic_id, event_id)
+-- The chunk id is known to the writer (it is the active chunk) and the tenant_namespace_id is the writer's
 -- placement, so the reference resolves without a view lookup: a primary-key probe while the chunk is
 -- in Postgres, a block-index lookup and one ranged GET once it is in the object store. This replaces
 -- v1's payload_reference_id: a durable RUN result that becomes a child task's input is referenced from
 -- the child's TASK_CREATED event, not copied. View rows store the two references the engine needs
 -- constantly, created_event_id and finalized_event_id, next to chunk_ranges (the view row carries the
--- namespace, so the probe has its namespace_id). A body written straight to object storage by the
+-- namespace, so the probe has its tenant_namespace_id). A body written straight to object storage by the
 -- ingest plane is still an event, whose payload is the object key.
 -- Measured on Postgres 15 with 1M ~1.3 KB task-event documents, batched 500-row inserts, the same
 -- documents for every variant, best of two runs (payload-bench report, 2026-12-02):
@@ -993,13 +993,13 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- nothing but psql readability (use convert_from(payload, 'UTF8')::jsonb when debugging) and buys the
 -- numbers above on the hottest insert and the whole export path.
 CREATE TABLE v2_stream_event (
-    namespace_id  bigint       NOT NULL,                -- v2_tenant_partition.id of the event's namespace
-    topic_id      uuid         NOT NULL,                -- UUIDv7: the resource's id, or the topic_id its row minted
-    id            bigint       NOT NULL,                -- DEFAULT nextval('v2_event_id_s{partition}') on each copy
-    kind          smallint     NOT NULL,
-    inserted_at   timestamptz  NOT NULL DEFAULT now(),
-    payload       bytea        NOT NULL,
-    CONSTRAINT v2_stream_event_pkey PRIMARY KEY (namespace_id, topic_id, id),
+    tenant_namespace_id  bigint       NOT NULL,         -- v2_tenant_namespace.id of the event's namespace
+    topic_id             uuid         NOT NULL,         -- UUIDv7: the resource's id, or the topic_id its row minted
+    id                   bigint       NOT NULL,         -- DEFAULT nextval('v2_event_id_s{partition}') on each copy
+    kind                 smallint     NOT NULL,
+    inserted_at          timestamptz  NOT NULL DEFAULT now(),
+    payload              bytea        NOT NULL,
+    CONSTRAINT v2_stream_event_pkey PRIMARY KEY (tenant_namespace_id, topic_id, id),
     CONSTRAINT v2_stream_event_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
@@ -1007,11 +1007,11 @@ CREATE TABLE v2_stream_event (
 -- (LIKE ... INCLUDING INDEXES) and dropped with it. Measured on a 5M-row chunk-shaped table with 200
 -- namespaces (one of them 30 % of the rows), UUIDv7 topics and ~1 KB payloads (tail POC B3,
 -- 2026-12-10, hack/v2tail/cmd/nskey; the previous shape, PK (tenant_id, topic_id, id) + btree (id) +
--- btree (namespace_id, id), measured alongside):
---   1. Topic replay: the primary key, one range per (namespace_id, topic_id). 13 buffers, 0.85 to
+-- btree (tenant_namespace_id, id), measured alongside):
+--   1. Topic replay: the primary key, one range per (tenant_namespace_id, topic_id). 13 buffers, 0.85 to
 --      1.2 ms p50 warm for a 10-event topic.
 --   2. Cursor read, the read every consumer runs, owner and standby alike:
---      WHERE namespace_id = $ns AND id > $pos ORDER BY id LIMIT n through the index below, from the
+--      WHERE tenant_namespace_id = $ns AND id > $pos ORDER BY id LIMIT n through the index below, from the
 --      position the consumer checkpointed for that namespace (v2_namespace_consumer). It serves the
 --      ordered LIMIT, the bounded range (the hole re-read: id > $applied AND id <= $readPos) and the
 --      startup catch-up as plain index scans; the primary key cannot serve it because the reader must
@@ -1028,14 +1028,14 @@ CREATE TABLE v2_stream_event (
 --      poll at p50 8.2 ms). No planner care: there is no competing (id) index, the namespace index is
 --      the only ordered path for a namespace, and a never-analyzed chunk table uses it.
 --   3. Export: the exporter walks the primary key, so the object holds each namespace's topics
---      contiguously and the block index is keyed by (namespace_id, topic_id), 24 bytes per block.
+--      contiguously and the block index is keyed by (tenant_namespace_id, topic_id), 24 bytes per block.
 -- There is no btree on (id) and no partition-wide read: the owner reads each of its namespaces by
 -- its own cursor (event-sourced scheduler design, rev 6). Cost against the previous shape (1M rows,
 -- 4 connections, 500 rows per transaction, two runs): WAL 1,291 to 1,324 bytes per row against 1,322
 -- to 1,325 (dropping the id index and 8 bytes of key pays for itself; the spread is checkpoint
 -- timing), indexes 99 MB per 1M rows (PK 61 + cursor 38) against 133 to 134 (PK 74 + id 21 + ns 38 to
 -- 39), 296 + 177 MB on the 5M-row table, 52k to 72k rows/s for either shape on a loaded host.
-CREATE INDEX v2_stream_event_namespace_idx ON v2_stream_event (namespace_id, id);
+CREATE INDEX v2_stream_event_tenant_namespace_idx ON v2_stream_event (tenant_namespace_id, id);
 
 -- v2_stream_event_c{chunk_id}: see v2_precreate_chunk. Never partitioned, never updated, dropped by
 -- v2_drop_chunk_table. Writers INSERT ... RETURNING id in batches of 100 to 1000 rows and apply the
@@ -1378,7 +1378,7 @@ CREATE TYPE v2_run_final_status AS ENUM ('COMPLETED', 'FAILED', 'CANCELLED', 'SK
 --
 -- Indexes are on immutable columns only. status, worker_id, timeout_at, retry_after and the other
 -- mutable columns are deliberately unindexed: the namespace scheduler holds queues, slots and timers
--- in memory and rebuilds them from a scan of its namespaces on takeover (v2_active_runs_namespace_idx),
+-- in memory and rebuilds them from a scan of its namespaces on takeover (v2_active_runs_tenant_namespace_idx),
 -- so there is no poller that needs them, and leaving them unindexed means every update is HOT.
 -- fillfactor 70 leaves room on the page for those HOT chains between vacuums.
 --
@@ -1438,7 +1438,7 @@ CREATE TABLE v2_active_runs (
 );
 
 -- takeover scan: every live task of a namespace, in creation order
-CREATE INDEX v2_active_runs_namespace_idx ON v2_active_runs (tenant_id, namespace, id);
+CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_id, namespace, id);
 
 ALTER TABLE v2_active_runs SET (
     fillfactor = 70,
@@ -1563,7 +1563,7 @@ CREATE INDEX v2_wait_condition_event_key_idx ON v2_wait_condition (tenant_id, na
 CREATE INDEX v2_wait_condition_sleep_idx ON v2_wait_condition (tenant_id, namespace, sleep_until) WHERE kind = 'SLEEP';
 CREATE INDEX v2_wait_condition_task_completion_idx ON v2_wait_condition (wait_for_task_id) WHERE kind = 'TASK_COMPLETION';
 -- takeover scan
-CREATE INDEX v2_wait_condition_namespace_idx ON v2_wait_condition (tenant_id, namespace, id);
+CREATE INDEX v2_wait_condition_tenant_namespace_idx ON v2_wait_condition (tenant_id, namespace, id);
 
 ALTER TABLE v2_wait_condition SET (
     autovacuum_vacuum_scale_factor = '0.05',
@@ -1806,7 +1806,7 @@ CREATE TYPE v2_tenant_member_role AS ENUM ('OWNER', 'ADMIN', 'MEMBER', 'VIEWER')
 CREATE TYPE v2_invite_link_status AS ENUM ('PENDING', 'ACCEPTED', 'REJECTED');
 
 -- from v0 "Tenant". Dropped: controllerPartitionId, workerPartitionId, schedulerPartitionId
--- (partition assignment is v2_tenant_partition + v2_process); canUpgradeV1 (v0 -> v1 upgrade flag);
+-- (partition assignment is v2_tenant_namespace + v2_process); canUpgradeV1 (v0 -> v1 upgrade flag);
 -- version and uiVersion (the major engine version stays on the v0 "Tenant" row during the cutover,
 -- and having a row here is what opts a tenant into v2); environment and onboardingData (unused);
 -- dataRetentionPeriod (until tenant-level retention exists in v2).
@@ -2745,7 +2745,7 @@ $$;
 -- v0 "Dispatcher": replaced by v2_process (kind DISPATCHER).
 -- v0 "Ticker": replaced by v2_process; no per-ticker row ownership of alerts/crons.
 -- v0 "ControllerPartition", "SchedulerPartition", "TenantWorkerPartition": replaced by
---     v2_tenant_partition + v2_process; the matching Tenant.*PartitionId columns are gone too.
+--     v2_tenant_namespace + v2_process; the matching Tenant.*PartitionId columns are gone too.
 -- v0 "WebhookWorker", "WebhookWorkerRequest", "WebhookWorkerWorkflow" and enum
 --     "WebhookWorkerRequestMethod": deprecated v0 webhook workers (Worker.webhookId dropped with them).
 -- v0 "WorkerType" and "Worker".type: nothing in the engine branches on it.
