@@ -120,8 +120,9 @@ func Dial(ctx context.Context, url, token string, handler Handler, client *http.
 		return err
 	}
 	// The pipe must unblock even when cancellation happens inside client.Do.
+	// Closing the write side hands the cancellation to the transport's body read,
+	// so the caller sees the context error whichever of the two the transport notices first.
 	stop := context.AfterFunc(ctx, func() {
-		_ = reader.CloseWithError(ctx.Err())
 		_ = writer.CloseWithError(ctx.Err())
 	})
 	defer stop()
