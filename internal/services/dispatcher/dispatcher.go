@@ -299,8 +299,7 @@ func WithPrometheusGate(gate *prometheus.Gate) DispatcherOpt {
 	}
 }
 
-// WithPubSubDelivery makes the dispatcher also receive its messages over pub/sub. With nil opts it only
-// receives over its durable queue.
+// WithPubSubDelivery makes the dispatcher also receive its messages over pub/sub. Engines always pass it.
 func WithPubSubDelivery(opts *PubSubDeliveryOpts) DispatcherOpt {
 	return func(o *DispatcherOpts) {
 		o.pubSubDelivery = opts

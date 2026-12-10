@@ -80,8 +80,15 @@ func newPubSubDelivery(opts PubSubDeliveryOpts) *pubSubDelivery {
 	}
 }
 
-func (b *pubSubDelivery) markActive() {
-	b.activate.Do(func() { close(b.activated) })
+// markActive reports whether this call activated delivery, so the caller can act once on the first
+// pub/sub message.
+func (b *pubSubDelivery) markActive() (first bool) {
+	b.activate.Do(func() {
+		close(b.activated)
+		first = true
+	})
+
+	return first
 }
 
 // claim tracks nothing without a pull: only the pull resends, so there would be nothing to dedupe
@@ -146,7 +153,10 @@ func (b *pubSubDelivery) claimDispatch(data *v1.TasksForDispatch) *v1.TasksForDi
 // receives from engines that send over either.
 func (d *DispatcherImpl) startPubSubDelivery(ctx context.Context, dispatcherId uuid.UUID, handler msgqueue.MsgHandler) (func() error, error) {
 	cleanup, err := d.pubsub.Sub(msgqueue.DispatcherTopic(dispatcherId), func(msg *msgqueue.Message) error {
-		d.pubSubDelivery.markActive()
+		if d.pubSubDelivery.markActive() && !d.pubSubDelivery.opts.Pull {
+			d.l.Warn().Msg("this dispatcher receives messages over pub/sub but SERVER_REASSIGN_UNACKED_TASKS is off here, so it can't pull the ones pub/sub loses; turn it on for every service")
+		}
+
 		return handler(msg)
 	})
 

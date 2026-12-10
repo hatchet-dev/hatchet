@@ -271,8 +271,9 @@ type ConfigFileRuntime struct {
 
 	// Whether completing a task writes its internal events (the triggers for the next DAG step) to a
 	// transactional outbox in the same database transaction, instead of sending them over the durable
-	// task queue after the commit. Only the writes are switched: every engine drains the outbox, so
-	// turning this off, or a rollout where only some engines write, leaves nothing behind.
+	// task queue after the commit. Only the writes are switched: every engine that applies task events
+	// drains the outbox, so turning this off, or a rollout where only some engines write, leaves nothing
+	// behind.
 	InternalEventOutboxEnabled bool `mapstructure:"internalEventOutboxEnabled" json:"internalEventOutboxEnabled,omitempty" default:"false"`
 
 	// How often every engine drains each internal event topic, which bounds how long a batch written by an

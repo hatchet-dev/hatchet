@@ -16,9 +16,13 @@ import (
 	outboxsqlc "github.com/hatchet-dev/pgoutbox/sqlc"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 )
 
 // fakeOutbox flushes a one-message batch per ProcessMessages call through the registered flusher,
@@ -495,4 +499,120 @@ func TestInternalEventOutboxCapsOneByOneReruns(t *testing.T) {
 
 	assert.Equal(t, int64(1+maxIndividualReruns), calls.Load())
 	assert.Len(t, retried(t, fake), 10)
+}
+
+// Processes that never open the outbox (the API, admin commands) must not build its pool, and must keep
+// sending internal events over the task queue even with writes on.
+func TestLazyInternalEventOutboxBuildsOnlyWhenOpened(t *testing.T) {
+	var opened, closed atomic.Int64
+	l := zerolog.Nop()
+
+	o := NewLazyInternalEventOutbox(func() (*InternalEventOutboxBackend, error) {
+		opened.Add(1)
+		return &InternalEventOutboxBackend{Outbox: &fakeOutbox{flushers: map[string]pgoutbox.Flusher{}}, Close: func() { closed.Add(1) }}, nil
+	}, true, time.Second, &l)
+
+	assert.False(t, o.writesEnabled(), "writes before the outbox is opened")
+
+	require.NoError(t, o.Open())
+	require.NoError(t, o.Open())
+	assert.Equal(t, int64(1), opened.Load())
+	assert.True(t, o.writesEnabled())
+
+	o.Close()
+	assert.Equal(t, int64(1), closed.Load())
+	assert.ErrorIs(t, o.Open(), errInternalEventOutboxClosed)
+}
+
+func newPostgresInternalEventOutbox(t *testing.T) (*InternalEventOutbox, *pgxpool.Pool) {
+	t.Helper()
+
+	pool, cleanup := setupPostgresWithMigration(t)
+	t.Cleanup(func() { cleanup() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	ob, err := pgoutbox.NewOutbox(ctx, pool, pgoutbox.WithAutoMigrate(false))
+	require.NoError(t, err)
+
+	l := zerolog.Nop()
+	o := NewLazyInternalEventOutbox(func() (*InternalEventOutboxBackend, error) {
+		return &InternalEventOutboxBackend{Outbox: ob, Pool: pool}, nil
+	}, true, time.Second, &l)
+	require.NoError(t, o.Open())
+
+	return o, pool
+}
+
+func addRetry(t *testing.T, o *InternalEventOutbox, pool *pgxpool.Pool, topic string, retryAt time.Time) {
+	t.Helper()
+
+	payload, err := json.Marshal(internalEventOutboxMessage{TenantID: uuid.New(), Attempts: 1, RetryAt: retryAt, FirstAt: time.Now()})
+	require.NoError(t, err)
+
+	tx, err := pool.Begin(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, o.outbox.AddMessages(context.Background(), tx, topic, []pgoutbox.MessageOpts{{Payload: payload}}))
+	require.NoError(t, tx.Commit(context.Background()))
+}
+
+// A retry topic whose messages are all backing off is left alone: processing it would only delete and
+// re-insert every message, every tick, on every engine.
+func TestInternalEventRetriesAreOnlyProcessedWhenDue(t *testing.T) {
+	o, pool := newPostgresInternalEventOutbox(t)
+	ctx := context.Background()
+	topic := InternalEventRetryTopic(0)
+
+	pending, due := o.retriesDue(ctx, topic)
+	assert.False(t, pending)
+	assert.False(t, due)
+
+	addRetry(t, o, pool, topic, time.Now().Add(time.Hour))
+
+	pending, due = o.retriesDue(ctx, topic)
+	assert.True(t, pending)
+	assert.False(t, due)
+
+	var idBefore int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM outbox.messages WHERE topic = $1`, topic).Scan(&idBefore))
+
+	o.retryInterval = 10 * time.Millisecond
+	stop := o.Start(func(context.Context, uuid.UUID, []*InternalTaskEvent) error { return nil })
+	time.Sleep(200 * time.Millisecond)
+	stop()
+
+	var idAfter int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM outbox.messages WHERE topic = $1`, topic).Scan(&idAfter))
+	assert.Equal(t, idBefore, idAfter, "a message that isn't due was rewritten")
+
+	addRetry(t, o, pool, topic, time.Now().Add(-time.Second))
+
+	pending, due = o.retriesDue(ctx, topic)
+	assert.True(t, pending)
+	assert.True(t, due)
+}
+
+func TestInternalEventOutboxReportsDepth(t *testing.T) {
+	o, pool := newPostgresInternalEventOutbox(t)
+	topic := InternalEventRetryTopic(1)
+
+	addRetry(t, o, pool, topic, time.Now().Add(time.Hour))
+	addRetry(t, o, pool, topic, time.Now().Add(time.Hour))
+
+	o.measureDepth(context.Background(), []string{topic, InternalEventOutboxTopic(1)})
+
+	assert.Equal(t, 2.0, gaugeValue(t, prometheus.InternalEventOutboxPending.WithLabelValues(topic)))
+	assert.Greater(t, gaugeValue(t, prometheus.InternalEventOutboxOldest.WithLabelValues(topic)), 0.0)
+	assert.Equal(t, 0.0, gaugeValue(t, prometheus.InternalEventOutboxPending.WithLabelValues(InternalEventOutboxTopic(1))))
+	assert.Equal(t, 0.0, gaugeValue(t, prometheus.InternalEventOutboxOldest.WithLabelValues(InternalEventOutboxTopic(1))))
+}
+
+func gaugeValue(t *testing.T, g interface{ Write(*dto.Metric) error }) float64 {
+	t.Helper()
+
+	var m dto.Metric
+	require.NoError(t, g.Write(&m))
+
+	return m.GetGauge().GetValue()
 }
