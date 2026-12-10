@@ -135,6 +135,10 @@ type scheduler struct {
 	tasks   map[uuid.UUID]*task
 	queues  map[string]*list.List // action id -> queued tasks, by priority then age
 	workers map[uuid.UUID]*worker
+	// gone is the pointer of a worker that was downed: the WORKER_DOWN event that removed it. A
+	// WORKER_UP at or below it, delivered later (a wake-up the re-read fills in), is stale and does
+	// not bring the worker back; a newer WORKER_UP clears the entry.
+	gone map[uuid.UUID]int64
 	// satisfied entries waiting for their task to have a routable durable stream
 	unrouted []delivery
 
@@ -154,6 +158,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, namespaceID int64, ackTi
 		tasks:            make(map[uuid.UUID]*task),
 		queues:           make(map[string]*list.List),
 		workers:          make(map[uuid.UUID]*worker),
+		gone:             make(map[uuid.UUID]int64),
 	}
 }
 
@@ -349,6 +354,12 @@ func (s *scheduler) apply(row repov2.EventRow, now time.Time, skipCreated map[uu
 			return
 		}
 
+		if row.ID <= s.gone[row.TopicID] {
+			return
+		}
+
+		delete(s.gone, row.TopicID)
+
 		var processID uuid.UUID
 
 		if h.ProcessID != nil {
@@ -381,7 +392,7 @@ func (s *scheduler) apply(row repov2.EventRow, now time.Time, skipCreated map[uu
 		switch row.Kind {
 		case repov2.EventKindWorkerDown:
 			if h.ProcessID != nil {
-				s.workerDown(row.TopicID, *h.ProcessID)
+				s.workerDown(row.TopicID, *h.ProcessID, row.ID)
 			}
 		case repov2.EventKindWorkerSlotsPut:
 			w.max = make(map[string]int32, len(h.Slots))
@@ -495,7 +506,7 @@ func (s *scheduler) workerUp(id, processID uuid.UUID, durableProcessID *uuid.UUI
 	return w
 }
 
-func (s *scheduler) workerDown(id, processID uuid.UUID) {
+func (s *scheduler) workerDown(id, processID uuid.UUID, eventID int64) {
 	// What the worker was sent through this process and has not acknowledged may have been lost
 	// with its stream, even if a newer listener on another process has replaced it since. What
 	// it has acknowledged stays assigned: taking back a running task is the job of an execution
@@ -514,6 +525,7 @@ func (s *scheduler) workerDown(id, processID uuid.UUID) {
 	}
 
 	delete(s.workers, id)
+	s.gone[id] = max(s.gone[id], eventID)
 }
 
 // decide assigns queued tasks to free slots and routes satisfied entries. Assignments are returned

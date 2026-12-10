@@ -47,8 +47,8 @@ type namespaceManager struct {
 	processes func() map[uuid.UUID]bool
 	// registered is set once the process's OWNER consumer row for the namespace exists
 	registered bool
-	// applied is the namespace's confirmed position as the reader last reported it: what the
-	// checkpoint writes into the consumer row
+	// applied is the reader's confirmed position as of the last batch this loop has applied: what
+	// the checkpoint writes into the consumer row (every event at or below it is in memory)
 	applied atomic.Int64
 
 	cancel context.CancelFunc
@@ -116,6 +116,8 @@ func (m *namespaceManager) run(ctx context.Context) {
 				case <-time.After(200 * time.Millisecond):
 				}
 			}
+
+			m.applied.Store(b.applied)
 
 			if !m.live && b.applied >= m.horizon {
 				m.live = true
@@ -280,7 +282,7 @@ func (m *namespaceManager) write(ctx context.Context, now time.Time, verdicts []
 		if e.Kind == repov2.EventKindWorkerDown {
 			for _, v := range verdicts {
 				if v.WorkerID == e.TopicID {
-					m.sched.workerDown(v.WorkerID, v.ProcessID)
+					m.sched.workerDown(v.WorkerID, v.ProcessID, e.ID)
 					m.l.Warn().Str("tenant_id", m.ns.TenantID.String()).Str("worker_id", v.WorkerID.String()).Str("reason", string(v.Reason)).Msg("v2 scheduler: worker down")
 				}
 			}
