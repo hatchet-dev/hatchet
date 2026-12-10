@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -472,6 +473,13 @@ func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, name
 func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-finalize-task")
 	defer span.End()
+
+	// a NUL in the worker's error message is rejected by a text column and would fail the whole
+	// batch (v1 strips it too since #5774)
+	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
+		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
+		opts.ErrorMessage = &msg
+	}
 
 	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
 
