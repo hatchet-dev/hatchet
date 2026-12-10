@@ -66,11 +66,29 @@ func (w *wakeup) read() error {
 	return nil
 }
 
-// publish sends the wake-up. Call it only once the batch has committed.
+// publish sends the wake-up. Call it only once the batch has committed. It returns at once: the
+// publish itself runs on its own goroutine, off the caller's path, because on Postgres pub/sub a
+// publish is a round trip (SELECT pg_notify) and the caller is an RPC response or the hand-off of
+// a satisfied entry to its worker. The scheduler takes a wake-up in any order (observe, and the
+// pointer rule), and a wake-up that is lost is the tail's to recover, as before.
 func (w *wakeup) publish(ctx context.Context) {
 	if w.pubsub == nil || len(w.events) == 0 {
 		return
 	}
+
+	// the RPC's context ends with its response; the publish outlives it, bounded on its own
+	ctx = context.WithoutCancel(ctx)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		w.send(ctx)
+	}()
+}
+
+// send publishes the wake-up synchronously.
+func (w *wakeup) send(ctx context.Context) {
 
 	rows := make([]EventRow, len(w.events))
 
