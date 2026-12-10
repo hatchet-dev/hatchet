@@ -119,9 +119,9 @@ const useTaskRunActions = () => {
 
   const handleTaskRunActionInner = useCallback(
     async (params: TaskRunActionsParams) => {
-      const resp = await handleAction(params);
+      const resp = await handleAction(params).catch(() => undefined);
 
-      if (resp.data?.ids) {
+      if (resp?.data?.ids) {
         handleActionProcessed(params.actionType, resp.data.ids);
       }
     },
@@ -131,7 +131,7 @@ const useTaskRunActions = () => {
   const handleTaskRunAction = useCallback(
     (params: TaskRunActionsParams) => {
       if (params.externalIds?.length) {
-        handleTaskRunActionInner({
+        void handleTaskRunActionInner({
           actionType: params.actionType,
           externalIds: params.externalIds,
         });
@@ -139,7 +139,7 @@ const useTaskRunActions = () => {
         params.filter &&
         Object.values(params.filter).some((filter) => !!filter)
       ) {
-        handleTaskRunActionInner({
+        void handleTaskRunActionInner({
           actionType: params.actionType,
           filter: params.filter,
         });

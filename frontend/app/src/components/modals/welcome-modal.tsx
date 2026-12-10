@@ -23,16 +23,22 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { queries } from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
 import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
+import { lookup } from '@/lib/utils';
 import { useMutation, useQuery } from '@tanstack/react-query';
 
-const FREE_LIMIT_COPY: Record<string, { name: string; suffix?: string }> = {
+interface FreeLimitCopy {
+  name: string;
+  suffix?: string;
+}
+
+const FREE_LIMIT_COPY = {
   task_runs: { name: 'Task runs', suffix: ' daily' },
   task_runs_daily_limit: { name: 'Task runs', suffix: ' daily' },
   events: { name: 'External events', suffix: ' daily' },
   events_daily_limit: { name: 'External events', suffix: ' daily' },
   worker_slots_limit: { name: 'Concurrent runs' },
   users: { name: 'Users' },
-};
+} satisfies Record<string, FreeLimitCopy>;
 
 interface WelcomeModalProps {
   tenantId: string | undefined;
@@ -131,7 +137,10 @@ export function WelcomeModal({
                 ) : (
                   <ul className="space-y-2.5 text-sm">
                     {freeLimits?.map((fl) => {
-                      const copy = FREE_LIMIT_COPY[fl.featureId];
+                      const copy = lookup<FreeLimitCopy>(
+                        FREE_LIMIT_COPY,
+                        fl.featureId,
+                      );
                       return (
                         <li key={fl.featureId} className="flex justify-between">
                           <span className="text-muted-foreground">

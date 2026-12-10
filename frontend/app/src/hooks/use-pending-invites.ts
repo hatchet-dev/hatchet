@@ -66,7 +66,7 @@ export const usePendingInvites = () => {
             return result.data;
           }
 
-          throw result.error;
+          throw result.error ?? new Error('Refetch returned no data');
         }),
     [query],
   );

@@ -29,6 +29,7 @@ import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { queries, V1TaskStatus } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { docsPages } from '@/lib/generated/docs';
 import { timeWindowLabel } from '@/lib/utils/retention';
@@ -195,7 +196,9 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
         handleTaskRunIdClick,
         handleAdditionalMetadataOpenChange,
         handleIdempotencyKeyClick,
-        canReplayAsNew ? replayAsNew : undefined,
+        canReplayAsNew
+          ? (run: V1TaskSummary) => void replayAsNew(run)
+          : undefined,
       ),
     [
       tenantId,

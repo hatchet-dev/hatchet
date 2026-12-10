@@ -165,8 +165,8 @@ const buildConfig = (
   kind: V1SandboxProviderKind,
   values: ConfigValues,
   current: Record<string, unknown> = {},
-): Record<string, unknown> => {
-  const out: Record<string, unknown> = { ...current };
+) => {
+  const out = { ...current };
   delete out.maxTimeoutSeconds;
   for (const f of KINDS[kind].fields) {
     const v = values[f.key];

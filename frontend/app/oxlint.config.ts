@@ -4,19 +4,13 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  'quality/no-known-value-widening': 'off',
-  'quality/no-unsafe-dictionary-type': 'off',
   'typescript/no-explicit-any': 'off',
-  'typescript/no-floating-promises': 'off',
-  'typescript/no-misused-promises': 'off',
-  'typescript/no-non-null-assertion': 'off',
   'typescript/no-unsafe-argument': 'off',
   'typescript/no-unsafe-assignment': 'off',
   'typescript/no-unsafe-call': 'off',
   'typescript/no-unsafe-member-access': 'off',
   'typescript/no-unsafe-return': 'off',
   'typescript/no-unsafe-type-assertion': 'off',
-  'typescript/only-throw-error': 'off',
 } as const;
 
 export default defineConfig({
@@ -36,6 +30,7 @@ export default defineConfig({
   jsPlugins: [
     { name: 'import-js', specifier: 'eslint-plugin-import' },
     'eslint-plugin-storybook',
+    '@tanstack/eslint-plugin-router',
   ],
   rules: {
     // Apostrophes and quotes render fine in JSX text, and tsc already rejects
@@ -54,6 +49,9 @@ export default defineConfig({
     // Narrowing `Response`, `URLSearchParams`, WebAuthn responses and our own
     // error classes has no better check.
     '@nkzw/no-instanceof': 'off',
+    // Log metadata, analytics properties and JSON schemas hold arbitrary JSON,
+    // so `Record<string, unknown>` is already their honest type.
+    'quality/no-unsafe-dictionary-type': 'off',
     // A filter then a map reads better than the single pass it asks for.
     'quality/no-array-filter-map': 'off',
     // Both only report code React Compiler would skip, and the app doesn't use
@@ -64,6 +62,9 @@ export default defineConfig({
     // https://github.com/oxc-project/tsgolint/issues/1212,
     // https://github.com/oxc-project/tsgolint/issues/1361
     'typescript/no-unnecessary-type-assertion': 'off',
+    '@tanstack/router/create-route-property-order': 'error',
+    '@tanstack/router/route-param-names': 'error',
+    '@tanstack/router/no-unselected-router-state': 'error',
     'import-js/no-extraneous-dependencies': [
       'error',
       {
@@ -83,6 +84,55 @@ export default defineConfig({
     ...migrationPending,
   },
   overrides: [
+    {
+      // The preset sets these rules in its own TypeScript override, which
+      // would drop options given in the top-level rules.
+      files: ['**/*.{ts,tsx}'],
+      rules: {
+        // These report failures through the router and the query cache, and
+        // only reject when a query sets `throwOnError`.
+        'typescript/no-floating-promises': [
+          'error',
+          {
+            allowForKnownSafeCalls: [
+              {
+                from: 'package',
+                package: '@tanstack/router-core',
+                name: 'UseNavigateResult',
+              },
+              {
+                from: 'package',
+                package: '@tanstack/query-core',
+                name: ['invalidateQueries', 'resetQueries', 'cancelQueries'],
+              },
+            ],
+          },
+        ],
+        // React ignores what event handlers return.
+        'typescript/no-misused-promises': [
+          'error',
+          { checksVoidReturn: { attributes: false } },
+        ],
+        // https://tanstack.com/router/latest/docs/eslint/eslint-plugin-router
+        'typescript/only-throw-error': [
+          'error',
+          {
+            allow: [
+              {
+                from: 'package',
+                package: '@tanstack/router-core',
+                name: 'Redirect',
+              },
+              {
+                from: 'package',
+                package: '@tanstack/router-core',
+                name: 'NotFoundError',
+              },
+            ],
+          },
+        ],
+      },
+    },
     // eslint-plugin-storybook's recommended rules and file scopes.
     {
       files: ['**/*.stories.{ts,tsx}'],
