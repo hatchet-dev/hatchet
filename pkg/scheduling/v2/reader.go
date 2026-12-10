@@ -97,16 +97,16 @@ func newReader(page int32, chunks []int64) *reader {
 
 // add starts a namespace's cursor at start, catching up to horizon. A namespace already read is
 // left as it is.
-func (r *reader) add(namespaceID, start, horizon int64) {
+func (r *reader) add(tenantNamespaceID, start, horizon int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.ns[namespaceID]; ok {
+	if _, ok := r.ns[tenantNamespaceID]; ok {
 		return
 	}
 
-	r.ns[namespaceID] = &nsState{applied: start, readPos: start, seen: make(map[int64]struct{}), horizon: horizon}
-	r.order = append(r.order, namespaceID)
+	r.ns[tenantNamespaceID] = &nsState{applied: start, readPos: start, seen: make(map[int64]struct{}), horizon: horizon}
+	r.order = append(r.order, tenantNamespaceID)
 }
 
 // allLive reports whether every namespace has reached its horizon.
@@ -151,7 +151,7 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 	out := make(map[int64][]repov2.EventRow)
 
 	for _, row := range rows {
-		st, ok := r.ns[row.NamespaceID]
+		st, ok := r.ns[row.TenantNamespaceID]
 
 		if !ok || !st.live() || row.ID <= st.applied {
 			continue
@@ -162,7 +162,7 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 		}
 
 		st.seen[row.ID] = struct{}{}
-		out[row.NamespaceID] = append(out[row.NamespaceID], row)
+		out[row.TenantNamespaceID] = append(out[row.TenantNamespaceID], row)
 
 		if row.ID > st.readPos {
 			st.readPos = row.ID
@@ -180,7 +180,7 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 //	[1] S := pg_current_snapshot()        taken BEFORE the reads of this poll
 //	per namespace N, in order:
 //	  [2] re-read of (applied_N, readPos_N] when not empty
-//	  [3] new rows: namespace_id = N AND id > readPos_N, one page, over the open and closing chunks
+//	  [3] new rows: tenant_namespace_id = N AND id > readPos_N, one page, over the open and closing chunks
 //	[4] X := pg_current_xact_id()         taken AFTER the reads
 //
 // A read that moves readPos_N to M is pending with X: every transaction in flight at the read (and
@@ -195,7 +195,7 @@ func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, part
 
 	for _, id := range r.order {
 		st := r.ns[id]
-		cursors = append(cursors, repov2.NamespaceCursor{NamespaceID: id, Applied: st.applied, ReadPos: st.readPos})
+		cursors = append(cursors, repov2.NamespaceCursor{TenantNamespaceID: id, Applied: st.applied, ReadPos: st.readPos})
 	}
 
 	res, err := repo.PollNamespaces(ctx, partitionID, r.chunks, cursors, r.page)

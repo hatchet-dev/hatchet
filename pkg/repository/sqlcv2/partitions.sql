@@ -80,12 +80,12 @@ ORDER BY
 -- (the predecessor's; a namespace with none starts a bounded distance below the partition
 -- sequence's last_value, which the caller reads in the same snapshot).
 SELECT
-    tp.id AS namespace_id,
+    tp.id AS tenant_namespace_id,
     max(c.applied_event_id)::bigint AS applied_event_id
 FROM
     v2_namespace_consumer c
 JOIN
-    v2_tenant_partition tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
+    v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
 WHERE
     tp.partition_id = @partition_id::smallint
     AND c.role = 'OWNER'
@@ -120,7 +120,7 @@ SELECT
 DELETE FROM
     v2_namespace_consumer c
 USING
-    v2_tenant_partition tp
+    v2_tenant_namespace tp
 WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
@@ -138,7 +138,7 @@ WHERE
 DELETE FROM
     v2_namespace_consumer c
 USING
-    v2_tenant_partition tp
+    v2_tenant_namespace tp
 WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace

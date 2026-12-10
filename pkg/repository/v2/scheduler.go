@@ -48,7 +48,7 @@ type NamespaceSnapshot struct {
 type PartitionSnapshot struct {
 	Horizon int64
 	Starts  map[int64]int64
-	// Namespaces by v2_tenant_partition.id
+	// Namespaces by v2_tenant_namespace.id
 	Namespaces map[int64]*NamespaceSnapshot
 }
 
@@ -77,7 +77,7 @@ func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int1
 	}
 
 	for _, row := range starts {
-		snap.Starts[row.NamespaceID.Int64] = row.AppliedEventID
+		snap.Starts[row.TenantNamespaceID.Int64] = row.AppliedEventID
 	}
 
 	for _, ns := range namespaces {
@@ -154,8 +154,8 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 // NamespaceCursor is one namespace's positions going into a poll: Applied and ReadPos bound the
 // window (Applied, ReadPos] that is re-read when it is not empty; the new-row read starts at ReadPos.
 type NamespaceCursor struct {
-	NamespaceID      int64
-	Applied, ReadPos int64
+	TenantNamespaceID int64
+	Applied, ReadPos  int64
 }
 
 // NamespaceRows is what one poll returned for one namespace: Range is the re-read of its window,
@@ -181,30 +181,30 @@ type PollResult struct {
 // its window and the read of its new rows on every tail chunk, then the xid bound, then the chunk
 // list for the next poll. The order is the correctness argument of the POC (A, B3): a snapshot taken
 // after the re-read lost events, and so did a bound read from the snapshot instead of the reader's
-// own xid. Every read is per namespace through (namespace_id, id); the batch is an implicit
+// own xid. Every read is per namespace through (tenant_namespace_id, id); the batch is an implicit
 // transaction that writes nothing: one xid and one small commit record.
 func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error) {
 	p := NewPipeline()
 	snapshot := queueText(ctx, p, "SELECT pg_current_snapshot()::text")
 
 	type read struct {
-		namespaceID int64
-		chunkID     int64
-		rng         *sqlcv2.ReadNamespaceEventRangeBatchResults
-		fresh       *sqlcv2.ReadNewNamespaceEventsBatchResults
+		tenantNamespaceID int64
+		chunkID           int64
+		rng               *sqlcv2.ReadNamespaceEventRangeBatchResults
+		fresh             *sqlcv2.ReadNewNamespaceEventsBatchResults
 	}
 
 	reads := make([]read, 0, 2*len(cursors)*len(chunks))
 
 	for _, c := range cursors {
 		for _, chunkID := range chunks {
-			rd := read{namespaceID: c.NamespaceID, chunkID: chunkID}
+			rd := read{tenantNamespaceID: c.TenantNamespaceID, chunkID: chunkID}
 
 			if c.Applied < c.ReadPos {
-				rd.rng = r.queries.ReadNamespaceEventRange(ctx, p.Chunk(chunkID), []sqlcv2.ReadNamespaceEventRangeParams{{NamespaceID: c.NamespaceID, AfterID: c.Applied, ThroughID: c.ReadPos}})
+				rd.rng = r.queries.ReadNamespaceEventRange(ctx, p.Chunk(chunkID), []sqlcv2.ReadNamespaceEventRangeParams{{TenantNamespaceID: c.TenantNamespaceID, AfterID: c.Applied, ThroughID: c.ReadPos}})
 			}
 
-			rd.fresh = r.queries.ReadNewNamespaceEvents(ctx, p.Chunk(chunkID), []sqlcv2.ReadNewNamespaceEventsParams{{NamespaceID: c.NamespaceID, AfterID: c.ReadPos, Page: page}})
+			rd.fresh = r.queries.ReadNewNamespaceEvents(ctx, p.Chunk(chunkID), []sqlcv2.ReadNewNamespaceEventsParams{{TenantNamespaceID: c.TenantNamespaceID, AfterID: c.ReadPos, Page: page}})
 			reads = append(reads, rd)
 		}
 	}
@@ -228,12 +228,12 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 		readErr = err
 	}
 
-	rowsOf := func(namespaceID int64) *NamespaceRows {
-		nr, ok := res.Rows[namespaceID]
+	rowsOf := func(tenantNamespaceID int64) *NamespaceRows {
+		nr, ok := res.Rows[tenantNamespaceID]
 
 		if !ok {
 			nr = &NamespaceRows{}
-			res.Rows[namespaceID] = nr
+			res.Rows[tenantNamespaceID] = nr
 		}
 
 		return nr
@@ -243,24 +243,24 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 		if rd.rng != nil {
 			rd.rng.Query(func(_ int, rows []*sqlcv2.ReadNamespaceEventRangeRow, err error) {
 				if err != nil && readErr == nil {
-					readErr = fmt.Errorf("namespace %d re-read: %w", rd.namespaceID, err)
+					readErr = fmt.Errorf("namespace %d re-read: %w", rd.tenantNamespaceID, err)
 				}
 
 				for _, row := range rows {
-					nr := rowsOf(rd.namespaceID)
-					nr.Range = append(nr.Range, eventRowOf(row.ID, row.NamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
+					nr := rowsOf(rd.tenantNamespaceID)
+					nr.Range = append(nr.Range, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
 				}
 			})
 		}
 
 		rd.fresh.Query(func(_ int, rows []*sqlcv2.ReadNewNamespaceEventsRow, err error) {
 			if err != nil && readErr == nil {
-				readErr = fmt.Errorf("namespace %d new rows: %w", rd.namespaceID, err)
+				readErr = fmt.Errorf("namespace %d new rows: %w", rd.tenantNamespaceID, err)
 			}
 
 			for _, row := range rows {
-				nr := rowsOf(rd.namespaceID)
-				nr.New = append(nr.New, eventRowOf(row.ID, row.NamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
+				nr := rowsOf(rd.tenantNamespaceID)
+				nr.New = append(nr.New, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
 			}
 		})
 	}
@@ -331,8 +331,8 @@ func snapshotXmin(s string) (uint64, error) {
 	return strconv.ParseUint(xmin, 10, 64)
 }
 
-func eventRowOf(id int64, namespaceID int64, topicID uuid.UUID, kind int16, insertedAt time.Time, header []byte, chunkID int64) EventRow {
-	return EventRow{ID: id, NamespaceID: namespaceID, TopicID: topicID, Kind: EventKind(kind), InsertedAt: insertedAt, Header: header, ChunkID: chunkID}
+func eventRowOf(id int64, tenantNamespaceID int64, topicID uuid.UUID, kind int16, insertedAt time.Time, header []byte, chunkID int64) EventRow {
+	return EventRow{ID: id, TenantNamespaceID: tenantNamespaceID, TopicID: topicID, Kind: EventKind(kind), InsertedAt: insertedAt, Header: header, ChunkID: chunkID}
 }
 
 func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error {
@@ -638,9 +638,9 @@ func (ps *Pass) Assign(ctx context.Context, a Assignment) error {
 
 // message queues the read that builds the assignment's dispatch message: the row as the statements
 // before it left it, and the input from the chunk that holds the task's TASK_CREATED event, read by
-// its key (namespace_id, task id, created_event_id).
+// its key (tenant_namespace_id, task id, created_event_id).
 func (ps *Pass) message(ctx context.Context, a Assignment) {
-	build := ps.r.queries.BuildDispatchMessage(ctx, ps.p.Chunk(a.CreatedChunkID), []sqlcv2.BuildDispatchMessageParams{{NamespaceID: ps.place.NamespaceID, MaxInlineInput: MaxInlineInput, TaskID: a.TaskID}})
+	build := ps.r.queries.BuildDispatchMessage(ctx, ps.p.Chunk(a.CreatedChunkID), []sqlcv2.BuildDispatchMessageParams{{TenantNamespaceID: ps.place.TenantNamespaceID, MaxInlineInput: MaxInlineInput, TaskID: a.TaskID}})
 	ps.steps = append(ps.steps, decision(a.TaskID, func() error {
 		var err error
 
@@ -651,19 +651,19 @@ func (ps *Pass) message(ctx context.Context, a Assignment) {
 			}
 
 			msg := &DispatchMessage{
-				Kind:           DispatchMessageAssign,
-				Trace:          a.Trace,
-				TenantID:       ps.tenantID,
-				Namespace:      ps.ns.Namespace,
-				NamespaceID:    ps.place.NamespaceID,
-				TaskID:         a.TaskID,
-				WorkerID:       a.WorkerID,
-				IsDurable:      a.IsDurable,
-				CreatedChunkID: a.CreatedChunkID,
-				CreatedEventID: a.CreatedEventID,
-				Attempt:        a.Attempt + a.Bump,
-				Waiter:         a.Waiter,
-				Task:           &AssignedRow{},
+				Kind:              DispatchMessageAssign,
+				Trace:             a.Trace,
+				TenantID:          ps.tenantID,
+				Namespace:         ps.ns.Namespace,
+				TenantNamespaceID: ps.place.TenantNamespaceID,
+				TaskID:            a.TaskID,
+				WorkerID:          a.WorkerID,
+				IsDurable:         a.IsDurable,
+				CreatedChunkID:    a.CreatedChunkID,
+				CreatedEventID:    a.CreatedEventID,
+				Attempt:           a.Attempt + a.Bump,
+				Waiter:            a.Waiter,
+				Task:              &AssignedRow{},
 			}
 
 			if err = json.Unmarshal(row.Task, msg.Task); err != nil {
@@ -764,13 +764,13 @@ func (ps *Pass) WorkerDown(ctx context.Context, w WorkerDown) error {
 	}
 
 	res := ps.r.queries.DeactivateWorkerGuarded(ctx, ps.p.Chunk(ps.place.ChunkID), []sqlcv2.DeactivateWorkerGuardedParams{{
-		ID:          w.WorkerID,
-		TenantID:    ps.tenantID,
-		ProcessID:   w.ProcessID,
-		NamespaceID: ps.place.NamespaceID,
-		Kind:        int16(EventKindWorkerDown),
-		Payload:     payload,
-		ChunkID:     ps.place.ChunkID,
+		ID:                w.WorkerID,
+		TenantID:          ps.tenantID,
+		ProcessID:         w.ProcessID,
+		TenantNamespaceID: ps.place.TenantNamespaceID,
+		Kind:              int16(EventKindWorkerDown),
+		Payload:           payload,
+		ChunkID:           ps.place.ChunkID,
 	}})
 	ps.steps = append(ps.steps, func() error {
 		var err error
@@ -784,9 +784,9 @@ func (ps *Pass) WorkerDown(ctx context.Context, w WorkerDown) error {
 				return
 			}
 
-			ps.events = append(ps.events, EventRow{ID: row.ID, NamespaceID: ps.place.NamespaceID, TopicID: w.WorkerID, Kind: EventKindWorkerDown, InsertedAt: row.InsertedAt.Time, Header: mustHeader(payload), ChunkID: ps.place.ChunkID})
+			ps.events = append(ps.events, EventRow{ID: row.ID, TenantNamespaceID: ps.place.TenantNamespaceID, TopicID: w.WorkerID, Kind: EventKindWorkerDown, InsertedAt: row.InsertedAt.Time, Header: mustHeader(payload), ChunkID: ps.place.ChunkID})
 			// the dispatcher holding the stream closes it, unless the stream is newer than the verdict
-			ps.messages[w.ProcessID] = append(ps.messages[w.ProcessID], &DispatchMessage{Kind: DispatchMessageWorkerDown, TenantID: ps.tenantID, Namespace: ps.ns.Namespace, NamespaceID: ps.place.NamespaceID, WorkerID: w.WorkerID, At: &ps.now})
+			ps.messages[w.ProcessID] = append(ps.messages[w.ProcessID], &DispatchMessage{Kind: DispatchMessageWorkerDown, TenantID: ps.tenantID, Namespace: ps.ns.Namespace, TenantNamespaceID: ps.place.TenantNamespaceID, WorkerID: w.WorkerID, At: &ps.now})
 		})
 
 		return err

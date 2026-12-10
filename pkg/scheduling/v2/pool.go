@@ -4,7 +4,7 @@
 // the durable truth is in Postgres, the data structure decisions are made on is in memory, and the
 // two are connected by a stream that is replayed into memory by a single consumer. Here the stream
 // is the event log itself, read per namespace: the owner of a partition reads the logs of the
-// namespaces placed on it, by (namespace_id, id) in one batch per poll (the wake-ups the writers
+// namespaces placed on it, by (tenant_namespace_id, id) in one batch per poll (the wake-ups the writers
 // publish carrying the event rows as the fast path, the cursor read as the backstop, the startup
 // and the takeover), and runs one goroutine and one in-memory scheduler per (tenant, namespace)
 // placed on it (event-sourced scheduler design, rev 6, as validated by the tail POC).
