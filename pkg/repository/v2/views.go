@@ -37,7 +37,9 @@ type ViewController interface {
 	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver.
 	GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error)
 
-	// ReadInput reads a task's input from the log, for an assignment whose message did not carry it.
+	// ReadInput reads a task's input from the log, for an assignment whose message did not carry
+	// it: the TASK_CREATED event by primary key, (namespace_id, task id, created_event_id), in the
+	// chunk the message names.
 	ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error)
 
 	// ReadSatisfiedEntries reads, in one round trip, the output of each task that satisfied an
