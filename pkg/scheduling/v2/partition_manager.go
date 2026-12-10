@@ -3,6 +3,7 @@ package v2
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,7 +42,7 @@ type partitionManager struct {
 	// later get a snapshot of its own and a cursor in the reader
 	ready atomic.Bool
 
-	wake chan []repov2.EventRow
+	wake *wakeups
 	kick chan struct{}
 
 	cancel context.CancelFunc
@@ -57,7 +58,7 @@ func newPartitionManager(id int16, processID uuid.UUID, repo repov2.Repository, 
 		l:         l,
 		opts:      opts,
 		loops:     make(map[int64]*namespaceManager),
-		wake:      make(chan []repov2.EventRow, 1024),
+		wake:      newWakeups(int(opts.TailPage)),
 		kick:      make(chan struct{}, 1),
 		done:      make(chan struct{}),
 	}
@@ -192,20 +193,20 @@ func (p *partitionManager) tail(ctx context.Context) error {
 			}
 
 			select {
-			case rows := <-p.wake:
-				p.dispatch(ctx, r, r.observe(rows))
+			case <-p.wake.ready:
+				if err := p.takeWakeups(ctx, r); err != nil {
+					return err
+				}
 			default:
 			}
 
-			rows, err := r.poll(ctx, p.repo.Scheduler(), p.id)
+			rows, err := p.poll(ctx, r, false)
 
 			if err != nil {
 				return err
 			}
 
-			p.dispatch(ctx, r, rows)
-
-			if len(rows) == 0 && !r.allLive() {
+			if rows == 0 && !r.allLive() {
 				// a horizon waits on a transaction still in flight
 				time.Sleep(5 * time.Millisecond)
 			}
@@ -221,26 +222,78 @@ func (p *partitionManager) tail(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case rows := <-p.wake:
-			p.dispatch(ctx, r, r.observe(rows))
+		case <-p.wake.ready:
+			if err := p.takeWakeups(ctx, r); err != nil {
+				return err
+			}
+
 			continue
 		case <-ticker.C:
 		case <-p.kick:
 		}
 
 		// the backstop: whatever the wake-ups did not deliver, and the applied positions
-		rows, err := r.poll(ctx, p.repo.Scheduler(), p.id)
-
-		if err != nil {
+		if _, err := p.poll(ctx, r, true); err != nil {
 			return err
 		}
-
-		p.dispatch(ctx, r, rows)
 	}
 }
 
-// onWakeup is the subscription handler: the batch's rows, queued for the input loop. A full
-// queue drops the message; the poll reads what it carried.
+// takeWakeups hands the held wake-ups to the namespaces accepting rows, and reads the log of
+// those whose wake-ups went past the limit.
+func (p *partitionManager) takeWakeups(ctx context.Context, r *reader) error {
+	rows, read := p.wake.take(p.accepting())
+	p.dispatch(r, r.observe(rows))
+
+	if len(read) == 0 {
+		return nil
+	}
+
+	_, err := p.poll(ctx, r, false)
+
+	return err
+}
+
+// poll reads the log of every namespace accepting rows and hands them what it returned, returning
+// how many namespaces got rows. A namespace whose page came back full has more in the log: it is
+// read again once it accepts rows. A backstop poll also owes a read to the namespaces it skipped:
+// they were busy, and the backstop is how their applied positions advance.
+func (p *partitionManager) poll(ctx context.Context, r *reader, backstop bool) (int, error) {
+	accepting := p.accepting()
+	var skipped []int64
+
+	rows, err := r.poll(ctx, p.repo.Scheduler(), p.id, func(tenantNamespaceID int64) bool {
+		ok := accepting(tenantNamespaceID)
+
+		if !ok {
+			skipped = append(skipped, tenantNamespaceID)
+		}
+
+		return ok
+	})
+
+	if err != nil {
+		return 0, err
+	}
+
+	if backstop {
+		for _, tenantNamespaceID := range skipped {
+			p.wake.readFor(tenantNamespaceID)
+		}
+	}
+
+	for tenantNamespaceID, got := range rows {
+		if len(got) >= int(p.opts.TailPage) {
+			p.wake.readFor(tenantNamespaceID)
+		}
+	}
+
+	p.dispatch(r, rows)
+
+	return len(rows), nil
+}
+
+// onWakeup is the subscription handler: the batch's rows, held for the input loop.
 func (p *partitionManager) onWakeup(msg *msgqueue.Message) error {
 	for _, payload := range msg.Payloads {
 		var rows []repov2.EventRow
@@ -250,20 +303,31 @@ func (p *partitionManager) onWakeup(msg *msgqueue.Message) error {
 			continue
 		}
 
-		select {
-		case p.wake <- rows:
-		default:
-			p.l.Warn().Int16("partition_id", p.id).Msg("v2 scheduler: wake-up queue full, leaving the rows to the poll")
-		}
+		p.wake.put(rows)
 	}
 
 	return nil
 }
 
+// accepting reports whether a namespace's loop takes rows now. A busy one keeps its held wake-ups
+// and is skipped by the poll until it is idle. The loops are copied here, before the poll takes the
+// reader's lock: startLoops takes the two locks the other way round.
+func (p *partitionManager) accepting() func(tenantNamespaceID int64) bool {
+	p.mu.Lock()
+	loops := maps.Clone(p.loops)
+	p.mu.Unlock()
+
+	return func(tenantNamespaceID int64) bool {
+		m, ok := loops[tenantNamespaceID]
+
+		return !ok || m.accepting()
+	}
+}
+
 // dispatch hands every loop its namespace's rows and its applied position. Rows are already by
 // tenant_namespace_id; a namespace with rows but no loop was dropped by the reader. The loop records the
 // position once it has applied the batch: the checkpoint never runs ahead of memory.
-func (p *partitionManager) dispatch(ctx context.Context, r *reader, rows map[int64][]repov2.EventRow) {
+func (p *partitionManager) dispatch(r *reader, rows map[int64][]repov2.EventRow) {
 	positions := r.positions()
 
 	p.mu.Lock()
@@ -282,7 +346,7 @@ func (p *partitionManager) dispatch(ctx context.Context, r *reader, rows map[int
 			continue
 		}
 
-		m.push(ctx, inbound{rows: rows[m.ns.ID], applied: applied})
+		m.push(inbound{rows: rows[m.ns.ID], applied: applied})
 	}
 }
 
@@ -298,7 +362,7 @@ func (p *partitionManager) register(namespaces []repov2.Namespace) []*namespaceM
 			continue
 		}
 
-		m := newNamespaceManager(ns, p.processID, p.repo, p.l, p.opts)
+		m := newNamespaceManager(ns, p.processID, p.repo, p.l, p.opts, p.wake.signal)
 		p.loops[ns.ID] = m
 		created = append(created, m)
 	}
