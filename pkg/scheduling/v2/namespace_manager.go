@@ -12,8 +12,9 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
-// inbound is what the partition manager hands a namespace loop: the namespace's rows of one
-// wake-up or one poll, and the namespace's applied position after it.
+// inbound is what the partition manager has handed a namespace loop since the loop last took it:
+// the namespace's rows, at most one handing's while the loop is busy, and the latest applied
+// position.
 type inbound struct {
 	rows    []repov2.EventRow
 	applied int64
@@ -37,7 +38,14 @@ type namespaceManager struct {
 	horizon int64
 	live    bool
 
-	in chan inbound
+	in *mailbox[inbound]
+	// busy is set from a push of rows until the pass that follows them ends: a busy loop is handed
+	// no rows, they stay held or in the log, so what waits for a loop is bounded
+	busy atomic.Bool
+	// turnedAway is set when rows were kept from the loop while it was busy; it calls onIdle once
+	// it is idle, to have them handed over
+	turnedAway atomic.Bool
+	onIdle     func()
 	// registered is set once the process's OWNER consumer row for the namespace exists
 	registered bool
 	// applied is the reader's confirmed position as of the last batch this loop has applied: what
@@ -48,7 +56,7 @@ type namespaceManager struct {
 	done   chan struct{}
 }
 
-func newNamespaceManager(ns repov2.Namespace, processID uuid.UUID, repo repov2.Repository, l *zerolog.Logger, opts PoolOpts) *namespaceManager {
+func newNamespaceManager(ns repov2.Namespace, processID uuid.UUID, repo repov2.Repository, l *zerolog.Logger, opts PoolOpts, onIdle func()) *namespaceManager {
 	return &namespaceManager{
 		ns:        ns,
 		processID: processID,
@@ -56,7 +64,8 @@ func newNamespaceManager(ns repov2.Namespace, processID uuid.UUID, repo repov2.R
 		l:         l,
 		opts:      opts,
 		sched:     newScheduler(ns.TenantID, ns.Namespace, ns.ID, opts.AckTimeout, opts.HeartbeatTimeout),
-		in:        make(chan inbound, 256),
+		in:        newMailbox[inbound](),
+		onIdle:    onIdle,
 		done:      make(chan struct{}),
 	}
 }
@@ -80,11 +89,47 @@ func (m *namespaceManager) stop() {
 	<-m.done
 }
 
-// push hands rows (and the applied position) to the loop. It blocks while the loop is behind.
-func (m *namespaceManager) push(ctx context.Context, b inbound) {
-	select {
-	case m.in <- b:
-	case <-ctx.Done():
+// accepting reports whether the loop takes rows now; when it does not, the loop calls onIdle once
+// it is idle. Called from the partition's input loop, the only caller that sets busy.
+func (m *namespaceManager) accepting() bool {
+	// turnedAway before busy, against the loop's busy before turnedAway: one side sees the other
+	m.turnedAway.Store(true)
+
+	if m.busy.Load() {
+		return false
+	}
+
+	m.turnedAway.Store(false)
+
+	return true
+}
+
+// push hands rows and the applied position to the loop without waiting for it: a slow namespace
+// must not hold up the partition's other namespaces. Rows are pushed only while it is accepting.
+func (m *namespaceManager) push(b inbound) {
+	m.in.put(func(waiting *inbound) {
+		waiting.rows = append(waiting.rows, b.rows...)
+		waiting.applied = max(waiting.applied, b.applied)
+	})
+
+	if len(b.rows) > 0 {
+		m.busy.Store(true)
+	}
+}
+
+// idle clears busy once the loop has caught up with what it was handed, and asks for the rows
+// kept from it meanwhile.
+func (m *namespaceManager) idle() {
+	m.busy.Store(false)
+
+	// a push since the take: its rows are waiting, the loop is busy until it takes them
+	if len(m.in.ready) > 0 {
+		m.busy.Store(true)
+		return
+	}
+
+	if m.turnedAway.Swap(false) {
+		m.onIdle()
 	}
 }
 
@@ -97,7 +142,9 @@ func (m *namespaceManager) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case b := <-m.in:
+		case <-m.in.ready:
+			b := m.in.take()
+
 			for _, row := range b.rows {
 				m.sched.apply(row)
 			}
@@ -113,6 +160,8 @@ func (m *namespaceManager) run(ctx context.Context) {
 			} else if m.live && (len(b.rows) > 0 || len(m.sched.unrouted) > 0) {
 				m.pass(ctx)
 			}
+
+			m.idle()
 		case <-ticker.C:
 			if m.live {
 				m.pass(ctx)

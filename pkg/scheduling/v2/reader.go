@@ -172,8 +172,9 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 	return out
 }
 
-// poll runs one batched read of every namespace and returns, by namespace, the rows not returned
-// before, in id order.
+// poll runs one batched read of every namespace that is accepting rows and returns, by namespace,
+// the rows not returned before, in id order. A namespace that is not accepting is left out
+// entirely, its positions untouched: nothing of it was re-read, so nothing of it may clear.
 //
 // Statement order inside the batch is the whole correctness argument (POC A, B3):
 //
@@ -187,13 +188,14 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 // so able to hold an id below M) had an xid below X. A later poll clears the pending read when its
 // S.xmin >= X: those transactions have all ended, and because S precedes that poll's re-read,
 // whatever they committed is visible to it.
-func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, partitionID int16) (map[int64][]repov2.EventRow, error) {
+func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, partitionID int16, accepting func(tenantNamespaceID int64) bool) (map[int64][]repov2.EventRow, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	cursors := make([]repov2.NamespaceCursor, 0, len(r.order))
+	read := slices.DeleteFunc(slices.Clone(r.order), func(id int64) bool { return !accepting(id) })
+	cursors := make([]repov2.NamespaceCursor, 0, len(read))
 
-	for _, id := range r.order {
+	for _, id := range read {
 		st := r.ns[id]
 		cursors = append(cursors, repov2.NamespaceCursor{TenantNamespaceID: id, Applied: st.applied, ReadPos: st.readPos})
 	}
@@ -206,7 +208,7 @@ func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, part
 
 	out := make(map[int64][]repov2.EventRow)
 
-	for _, id := range r.order {
+	for _, id := range read {
 		st := r.ns[id]
 		rows := res.Rows[id]
 		var got []repov2.EventRow
