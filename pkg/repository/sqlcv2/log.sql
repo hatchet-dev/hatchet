@@ -7,12 +7,12 @@
 -- statements that follow it in the same batch read it back with currval; the writer reads the row
 -- back for the wake-up it publishes once the batch has committed.
 INSERT INTO v2_stream_event (
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     payload
 ) VALUES (
-    @namespace_id::bigint,
+    @tenant_namespace_id::bigint,
     @topic_id::uuid,
     @kind::smallint,
     @payload::bytea
@@ -25,13 +25,13 @@ RETURNING id, inserted_at;
 -- parent inserts nothing: the parent's final event stays the last event of its topic, and the
 -- batch goes on with no row to read back.
 INSERT INTO v2_stream_event (
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     payload
 )
 SELECT
-    @namespace_id::bigint,
+    @tenant_namespace_id::bigint,
     @topic_id::uuid,
     @kind::smallint,
     @payload::bytea
@@ -48,7 +48,7 @@ RETURNING id, inserted_at;
 -- One event by its primary key: the row is keyed by namespace, never by tenant.
 SELECT
     id,
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     inserted_at,
@@ -56,18 +56,18 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    namespace_id = @namespace_id::bigint
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND topic_id = @topic_id::uuid
     AND id = @id::bigint;
 
 -- name: GetEventPayload :batchone
--- A body reference (chunk_id, namespace_id, topic_id, event_id) resolved in the same batch as a write.
+-- A body reference (chunk_id, tenant_namespace_id, topic_id, event_id) resolved in the same batch as a write.
 SELECT
     kind,
     payload
 FROM
     v2_stream_event
 WHERE
-    namespace_id = @namespace_id::bigint
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND topic_id = @topic_id::uuid
     AND id = @id::bigint;

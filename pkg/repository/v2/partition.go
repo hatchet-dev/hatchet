@@ -15,10 +15,10 @@ import (
 // Placement is where a namespace's events go right now.
 type Placement struct {
 	PartitionID int16
-	// NamespaceID is the namespace's surrogate (v2_tenant_partition.id); every event carries it.
-	NamespaceID   int64
-	ChunkID       int64
-	EventSequence string
+	// TenantNamespaceID is the namespace's surrogate (v2_tenant_namespace.id); every event carries it.
+	TenantNamespaceID int64
+	ChunkID           int64
+	EventSequence     string
 }
 
 type namespaceKey struct {
@@ -34,8 +34,8 @@ const maxCacheAge = 5 * time.Second
 
 // namespacePlacement is what the cache keeps per namespace: its partition and its surrogate.
 type namespacePlacement struct {
-	partitionID int16
-	namespaceID int64
+	partitionID       int16
+	tenantNamespaceID int64
 }
 
 // PartitionCache is a process's read-only copy of namespace placement and of each partition's
@@ -144,7 +144,7 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 			continue
 		}
 
-		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = namespacePlacement{partitionID: p.PartitionID, namespaceID: p.ID.Int64}
+		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID.Int64}
 	}
 
 	c.mu.Lock()
@@ -203,5 +203,5 @@ func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement
 		return Placement{}, time.Time{}, false
 	}
 
-	return Placement{PartitionID: ns.partitionID, NamespaceID: ns.namespaceID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(ns.partitionID)}, c.lastRefresh, true
+	return Placement{PartitionID: ns.partitionID, TenantNamespaceID: ns.tenantNamespaceID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(ns.partitionID)}, c.lastRefresh, true
 }
