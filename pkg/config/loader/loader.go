@@ -1646,6 +1646,7 @@ func newInternalEventOutbox(enginePool *pgxpool.Pool, l zerolog.Logger) (*repov1
 		opts = append(opts,
 			pgoutbox.WithTopicExpiration(repov1.InternalEventOutboxTopic(shard), noExpiration),
 			pgoutbox.WithTopicExpiration(repov1.InternalEventRetryTopic(shard), noExpiration),
+			pgoutbox.WithTopicExpiration(repov1.InternalEventParkedTopic(shard), noExpiration),
 		)
 	}
 

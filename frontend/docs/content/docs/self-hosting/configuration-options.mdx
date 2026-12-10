@@ -237,6 +237,18 @@ To turn them on:
 2. For pub/sub delivery, set `SERVER_REASSIGN_UNACKED_TASKS=true` on every service.
 3. Turn the setting on. A dispatcher on an older version doesn't receive over pub/sub, so assignments sent to it are lost until reassignment retries them, which is why every instance must run the new version first.
 
+A gRPC instance with `SERVER_DIRECT_TASK_WRITE_SLOTS` above `0` writes to the outbox for the completions it applies, and drains it only while a direct-write slot is free, so the slots bound all the database work direct writes add to it.
+
+Internal events that fail are retried with a backoff of up to a minute. Events still failing after 24 hours move to a parked topic that nothing drains, and `hatchet_internal_event_outbox_pending` reports it under the `v1_internal_events.parked.*` topics. Once the cause is fixed, move them back to be processed again:
+
+```sql
+UPDATE outbox.messages
+SET topic = replace(topic, '.parked.', '.'),
+    inserted_at = now(),
+    payload = payload - 'attempts' - 'retry_at' - 'first_at'
+WHERE topic LIKE 'v1_internal_events.parked.%';
+```
+
 To roll back to a version without the outbox:
 
 1. Turn both settings off and restart every engine instance.
@@ -245,14 +257,15 @@ To roll back to a version without the outbox:
 
 Metrics to watch:
 
-| Metric                                                                                                                | What it shows                                                                                                    |
-| --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `hatchet_internal_event_outbox_pending`, `hatchet_internal_event_outbox_oldest_seconds`                               | Messages waiting per topic, and the age of the oldest. Take the max by topic: every draining engine reports them |
-| `hatchet_internal_event_outbox_lag_seconds`                                                                           | Time from writing internal events to processing them                                                             |
-| `hatchet_internal_event_outbox_requeued_total{reason="failed"}`, `hatchet_internal_event_outbox_retry_oldest_seconds` | Events whose processing failed and moved to retries, and how long the oldest has been failing                    |
-| `hatchet_internal_event_outbox_batches_total{result="error"}`                                                         | Outbox batches that failed and will be processed again                                                           |
-| `hatchet_dispatcher_pubsub_delivery_messages_total{result="error"}`                                                   | Dispatcher messages that pub/sub failed to send                                                                  |
-| `hatchet_dispatcher_pulled_assignments_total`                                                                         | Assignments a dispatcher recovered from the database because pub/sub lost them                                   |
+| Metric                                                                                                                | What it shows                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `hatchet_internal_event_outbox_pending`, `hatchet_internal_event_outbox_oldest_seconds`                               | Messages waiting per topic, and the age of the oldest. Take the max by topic: every draining engine reports them                         |
+| `hatchet_internal_event_outbox_lag_seconds`                                                                           | Time from writing internal events to processing them                                                                                     |
+| `hatchet_internal_event_outbox_requeued_total{reason="failed"}`, `hatchet_internal_event_outbox_retry_oldest_seconds` | Events whose processing failed and moved to retries, and how long the oldest has been failing                                            |
+| `hatchet_internal_event_outbox_requeued_total{reason="parked"}`                                                       | Events parked after failing for 24 hours. Any increase needs a look                                                                      |
+| `hatchet_internal_event_outbox_batches_total{result="error"}`                                                         | Outbox batches that failed and will be processed again. `result="skipped"` counts passes a gRPC instance skipped for lack of a free slot |
+| `hatchet_dispatcher_pubsub_delivery_messages_total{result="error"}`                                                   | Dispatcher messages that pub/sub failed to send                                                                                          |
+| `hatchet_dispatcher_pulled_assignments_total`                                                                         | Assignments a dispatcher recovered from the database because pub/sub lost them                                                           |
 
 ## Database Configuration
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hatchet-dev/hatchet/pkg/cleanup"
@@ -1326,6 +1327,20 @@ func newDirectTaskWriter(sc *server.ServerConfig) (*directwrite.Writer, error) {
 		return nil, err
 	}
 
+	// The handler drains the internal event outbox from the moment it is built, so its slot gate reads
+	// the writer through a pointer that is only set once the writer exists, and skips draining until then.
+	var writer atomic.Pointer[directwrite.Writer]
+
+	// A gRPC pod drains only with a free direct-write slot, so the slots bound all the database work
+	// direct writes add to it, which shares the pool with worker heartbeats.
+	opts = append(opts, task.WithInternalEventDrainSlot(
+		func() bool {
+			w := writer.Load()
+			return w != nil && w.TryAcquireSlot()
+		},
+		func() { writer.Load().ReleaseSlot() },
+	))
+
 	handler, stopHandler, err := task.NewMessageHandler(opts...)
 
 	if err != nil {
@@ -1341,6 +1356,8 @@ func newDirectTaskWriter(sc *server.ServerConfig) (*directwrite.Writer, error) {
 		stopHandler()
 		return nil, fmt.Errorf("could not create direct task writer: %w", err)
 	}
+
+	writer.Store(w)
 
 	return w, nil
 }
