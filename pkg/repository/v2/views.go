@@ -38,7 +38,7 @@ type ViewController interface {
 	GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error)
 
 	// ReadInput reads a task's input from the log, for an assignment whose message did not carry
-	// it: the TASK_CREATED event by primary key, (namespace_id, task id, created_event_id), in the
+	// it: the TASK_CREATED event by primary key, (tenant_namespace_id, task id, created_event_id), in the
 	// chunk the message names.
 	ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error)
 
