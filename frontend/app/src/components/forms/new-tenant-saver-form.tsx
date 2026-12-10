@@ -12,7 +12,7 @@ import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlemen
 import type { Tenant } from '@/lib/api';
 import api from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import type { OrganizationTenant } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationTenant } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -91,7 +91,9 @@ const useSaveTenant = ({
       await invalidateUserUniverse();
       // Yield a tick so React can flush the universe context update
       // before afterSave navigates away.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       if (data.type === 'cloud') {
         localStorage.setItem(WELCOME_KEY, WELCOME_TRIGGER.TenantCreated);
         queryClient.invalidateQueries({
@@ -130,9 +132,13 @@ export function NewTenantSaverForm({
   );
   const [limitReached, setLimitReached] = useState(false);
 
-  useEffect(() => {
+  const [prevDefaultOrgId, setPrevDefaultOrgId] = useState(
+    defaultOrganizationId,
+  );
+  if (defaultOrganizationId !== prevDefaultOrgId) {
+    setPrevDefaultOrgId(defaultOrganizationId);
     setSelectedOrgId(defaultOrganizationId);
-  }, [defaultOrganizationId]);
+  }
 
   const { canCreateTenant } = useOrganizationEntitlements(selectedOrgId);
   const isGated =

@@ -682,10 +682,47 @@ type GetOrCreateLogEntryOpt struct {
 	// IsTriggered creates the entry with triggered_at already set: the child's task rows exist
 	// (an in-place replay), so there is no run left for the trigger path to spawn.
 	IsTriggered bool
+	TriggerOpts *WorkflowNameTriggerOpts
 }
 
-func (o GetOrCreateLogEntryOpt) idempotencyKeyMatches(existingKey []byte) bool {
-	return o.IsDagStepTrigger || bytes.Equal(o.IdempotencyKey, existingKey)
+func (o GetOrCreateLogEntryOpt) idempotencyKeyMatches(existing *sqlcv1.BulkGetDurableEventLogEntriesRow) bool {
+	if o.IsDagStepTrigger || bytes.Equal(o.IdempotencyKey, existing.IdempotencyKey) {
+		return true
+	}
+
+	return len(existing.IdempotencyKeyIgnoringInputKeyOrder) > 0 &&
+		bytes.Equal(o.idempotencyKeyIgnoringInputKeyOrder(), existing.IdempotencyKeyIgnoringInputKeyOrder)
+}
+
+// Postgres jsonb reorders object keys, so a child result passed into a later child's input
+// changes IdempotencyKey on replay even though the input is the same.
+func (o GetOrCreateLogEntryOpt) idempotencyKeyIgnoringInputKeyOrder() []byte {
+	if o.TriggerOpts == nil || o.TriggerOpts.TriggerTaskData == nil || o.IsDagStepTrigger {
+		return nil
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(o.TriggerOpts.Data))
+	decoder.UseNumber()
+
+	var input any
+	if err := decoder.Decode(&input); err != nil {
+		return nil
+	}
+
+	inputWithSortedKeys, err := json.Marshal(input)
+	if err != nil {
+		return nil
+	}
+
+	taskData := *o.TriggerOpts.TriggerTaskData
+	taskData.Data = inputWithSortedKeys
+
+	triggerOpts := *o.TriggerOpts
+	triggerOpts.TriggerTaskData = &taskData
+
+	key, _ := createIdempotencyKey(o.Kind, &triggerOpts, nil)
+
+	return key
 }
 
 type GetOrCreateLogEntryOpts struct {
@@ -801,7 +838,7 @@ func satisfiedOrderPtr(v pgtype.Int8) *int64 {
 	return &order
 }
 
-func (r *durableEventsRepository) createIdempotencyKey(kind enums.V1DurableEventLogKind, triggerOpts *WorkflowNameTriggerOpts, waitForConditions []CreateExternalSignalConditionOpt) ([]byte, error) {
+func createIdempotencyKey(kind enums.V1DurableEventLogKind, triggerOpts *WorkflowNameTriggerOpts, waitForConditions []CreateExternalSignalConditionOpt) ([]byte, error) {
 	// note: can't use additional metadata here because it's not stable, since we store trace information in it w/ the otel instrumentors
 	dataToHash := []byte(kind)
 
@@ -1077,7 +1114,7 @@ func (r *durableEventsRepository) getOrCreateEventLogEntriesForTasks(
 			}
 			// a DAG step trigger skips the key check, so only the kind check stops it from taking
 			// over another kind's entry
-			if o.Kind != e.Kind || !o.idempotencyKeyMatches(e.IdempotencyKey) {
+			if o.Kind != e.Kind || !o.idempotencyKeyMatches(e) {
 				nonDeterminismErr = &NonDeterminismError{
 					BranchId:                o.BranchId,
 					NodeId:                  o.NodeId,
@@ -1105,19 +1142,20 @@ func (r *durableEventsRepository) getOrCreateEventLogEntriesForTasks(
 	}
 
 	createParams := sqlcv1.BulkCreateDurableEventLogEntriesParams{
-		Tenantids:              make([]uuid.UUID, 0),
-		Externalids:            make([]uuid.UUID, 0),
-		Childtaskexternalids:   make([]uuid.UUID, 0),
-		Durabletaskids:         make([]int64, 0),
-		Durabletaskinsertedats: make([]pgtype.Timestamptz, 0),
-		Kinds:                  make([]string, 0),
-		Nodeids:                make([]int64, 0),
-		Branchids:              make([]int64, 0),
-		Idempotencykeys:        make([][]byte, 0),
-		Issatisfieds:           make([]bool, 0),
-		Istriggereds:           make([]bool, 0),
-		Usermessages:           make([]string, 0),
-		Waitdatas:              make([]string, 0),
+		Tenantids:                            make([]uuid.UUID, 0),
+		Externalids:                          make([]uuid.UUID, 0),
+		Childtaskexternalids:                 make([]uuid.UUID, 0),
+		Durabletaskids:                       make([]int64, 0),
+		Durabletaskinsertedats:               make([]pgtype.Timestamptz, 0),
+		Kinds:                                make([]string, 0),
+		Nodeids:                              make([]int64, 0),
+		Branchids:                            make([]int64, 0),
+		Idempotencykeys:                      make([][]byte, 0),
+		Idempotencykeysignoringinputkeyorder: make([][]byte, 0),
+		Issatisfieds:                         make([]bool, 0),
+		Istriggereds:                         make([]bool, 0),
+		Usermessages:                         make([]string, 0),
+		Waitdatas:                            make([]string, 0),
 	}
 
 	for _, state := range survivingStates {
@@ -1131,6 +1169,7 @@ func (r *durableEventsRepository) getOrCreateEventLogEntriesForTasks(
 			createParams.Nodeids = append(createParams.Nodeids, entry.NodeId)
 			createParams.Branchids = append(createParams.Branchids, entry.BranchId)
 			createParams.Idempotencykeys = append(createParams.Idempotencykeys, entry.IdempotencyKey)
+			createParams.Idempotencykeysignoringinputkeyorder = append(createParams.Idempotencykeysignoringinputkeyorder, entry.idempotencyKeyIgnoringInputKeyOrder())
 			createParams.Issatisfieds = append(createParams.Issatisfieds, entry.IsSatisfied)
 			createParams.Istriggereds = append(createParams.Istriggereds, entry.IsTriggered)
 
@@ -1237,7 +1276,7 @@ func (r *durableEventsRepository) getOrCreateEventLogEntriesForTasks(
 				return nil, nil, nil, fmt.Errorf("expected to find log entry for skipped child task external id %s", o.ChildTaskExternalId)
 			}
 
-			if len(o.IdempotencyKey) > 0 && !o.idempotencyKeyMatches(e.IdempotencyKey) {
+			if len(o.IdempotencyKey) > 0 && !o.idempotencyKeyMatches(e) {
 				return nil, nil, nil, &NonDeterminismError{
 					BranchId:                e.BranchID,
 					NodeId:                  e.NodeID,
@@ -2126,7 +2165,7 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 				// cached child even when the inputs differ
 				var idempotencyKey []byte
 				if triggerOpts.ChildKey == nil {
-					key, keyErr := r.createIdempotencyKey(enums.V1DurableEventLogKindRUN, triggerOpts, nil)
+					key, keyErr := createIdempotencyKey(enums.V1DurableEventLogKindRUN, triggerOpts, nil)
 					if keyErr != nil {
 						return nil, fmt.Errorf("failed to create idempotency key: %w", keyErr), nil
 					}
@@ -2143,6 +2182,7 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 					IdempotencyKey:      idempotencyKey,
 					IsDagStepTrigger:    triggerOpts.IsDagStepTrigger,
 					ShouldSkip:          true,
+					TriggerOpts:         triggerOpts,
 				}
 				continue
 			}
@@ -2160,7 +2200,7 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 				return nil, fmt.Errorf("failed to marshal trigger opts: %w", marshalErr), nil
 			}
 
-			idempotencyKey, keyErr := r.createIdempotencyKey(enums.V1DurableEventLogKindRUN, triggerOpts, nil)
+			idempotencyKey, keyErr := createIdempotencyKey(enums.V1DurableEventLogKindRUN, triggerOpts, nil)
 			if keyErr != nil {
 				return nil, fmt.Errorf("failed to create idempotency key: %w", keyErr), nil
 			}
@@ -2183,6 +2223,7 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 				IsDagStepTrigger:    triggerOpts.IsDagStepTrigger,
 				IsSatisfied:         isSatisfied,
 				IsTriggered:         childrenToReplay[triggerOpts.ExternalId],
+				TriggerOpts:         triggerOpts,
 			}
 		}
 
@@ -2201,7 +2242,7 @@ func (r *durableEventsRepository) planDurableEventLogAppend(
 			return nil, fmt.Errorf("failed to marshal wait for conditions: %w", marshalErr), nil
 		}
 
-		idempotencyKey, keyErr := r.createIdempotencyKey(enums.V1DurableEventLogKindWAITFOR, nil, opts.WaitFor.WaitForConditions)
+		idempotencyKey, keyErr := createIdempotencyKey(enums.V1DurableEventLogKindWAITFOR, nil, opts.WaitFor.WaitForConditions)
 		if keyErr != nil {
 			return nil, fmt.Errorf("failed to create idempotency key: %w", keyErr), nil
 		}

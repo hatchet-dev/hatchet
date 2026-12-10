@@ -30,10 +30,7 @@ from hatchet_sdk.conditions import (
     raise_for_duplicate_readable_data_keys,
     task_of_task_or_standalone,
 )
-from hatchet_sdk.context.pre_eviction import aio_wait_for_pre_eviction
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
-from hatchet_sdk.deprecated.deprecation import semver_less_than
-from hatchet_sdk.engine_version import MinEngineVersion
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
@@ -73,9 +70,6 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.dispatcher.dispatcher import (  # type: ignore[attr-defined]
         Action,
         DispatcherClient,
-    )
-    from hatchet_sdk.clients.listeners.legacy.pre_eviction_durable_event_listener import (
-        PreEvictionDurableEventListener,
     )
     from hatchet_sdk.features.events import EventClient
     from hatchet_sdk.features.runs import RunsClient
@@ -188,9 +182,7 @@ class Context:
         dispatcher_client: DispatcherClient,
         admin_client: AdminClient,
         event_client: EventClient,
-        durable_event_listener: (
-            DurableEventListener | PreEvictionDurableEventListener | None
-        ),
+        durable_event_listener: DurableEventListener | None,
         runs_client: RunsClient,
         lifespan_context: Any | None,  # noqa: ANN401
         log_sender: AsyncLogSender,
@@ -653,9 +645,7 @@ class DurableContext(Context):
         dispatcher_client: DispatcherClient,
         admin_client: AdminClient,
         event_client: EventClient,
-        durable_event_listener: (
-            DurableEventListener | PreEvictionDurableEventListener | None
-        ),
+        durable_event_listener: DurableEventListener | None,
         runs_client: RunsClient,
         lifespan_context: Any | None,  # noqa: ANN401
         log_sender: AsyncLogSender,
@@ -664,7 +654,6 @@ class DurableContext(Context):
         workflow_name: str,
         worker_labels: list[WorkerLabel],
         durable_eviction_manager: DurableEvictionManager | None = None,
-        engine_version: str | None = None,
     ) -> None:
         super().__init__(
             action,
@@ -683,7 +672,6 @@ class DurableContext(Context):
 
         self._wait_index = 0
         self._durable_eviction_manager = durable_eviction_manager
-        self._engine_version = engine_version
         self._send_event_lock = asyncio.Lock()
 
     @property
@@ -691,20 +679,7 @@ class DurableContext(Context):
         if self._durable_event_listener is None:
             raise ValueError("Durable task client is not available")
 
-        if not isinstance(self._durable_event_listener, DurableEventListener):
-            raise TypeError(
-                "Expected DurableEventListener, got "
-                f"{type(self._durable_event_listener).__name__}"
-            )
         return self._durable_event_listener
-
-    @property
-    def _supports_durable_eviction(self) -> bool:
-        if not self._engine_version:
-            return False
-        return not semver_less_than(
-            self._engine_version, MinEngineVersion.DURABLE_EVICTION
-        )
 
     def _increment_wait_index(self) -> int:
         index = self._wait_index
@@ -730,7 +705,7 @@ class DurableContext(Context):
         :return: A list with one result for each condition (or or-group) that was satisfied.
 
         :raises ValueError: If the durable task client is not available, or if two conditions have the same `readable_data_key`.
-        :raises TypeError: If the durable event listener is not of type DurableEventListener or PreEvictionDurableEventListener.
+        :raises TypeError: If the engine responds with an unexpected acknowledgement.
         """
         if self._durable_event_listener is None:
             raise ValueError("Durable task client is not available")
@@ -740,10 +715,6 @@ class DurableContext(Context):
         flat_conditions = flatten_conditions(list(conditions))
         raise_for_duplicate_readable_data_keys(flat_conditions)
         meta = _build_condition_meta(list(conditions), flat_conditions)
-
-        if not self._supports_durable_eviction:
-            raw = await aio_wait_for_pre_eviction(self, signal_key, *conditions)
-            return _parse_wait_for_payload(raw, meta)
 
         listener = self._durable_listener
 
@@ -954,10 +925,7 @@ class DurableContext(Context):
         return result.payload or {}
 
     async def _ensure_stream_started(self) -> None:
-        if not isinstance(self._durable_event_listener, DurableEventListener):
-            raise ValueError("Durable task client is not available")
-
-        await self._durable_event_listener.ensure_started(self._action.worker_id)
+        await self._durable_listener.ensure_started(self._action.worker_id)
 
     @property
     def invocation_count(self) -> int:
@@ -985,17 +953,8 @@ class DurableContext(Context):
 
         :return: The memoized value, either retrieved from durable storage or computed by calling the function.
 
-        :raises TypeError: If the durable event listener is not of type DurableEventListener or PreEvictionDurableEventListener.
+        :raises TypeError: If the engine responds with an unexpected acknowledgement.
         """
-        if not self._supports_durable_eviction:
-            logger.warning(
-                "Engine does not support memoization (requires >= %s). "
-                "aio_memo will execute the function but results will not be "
-                "persisted across replays. Upgrade your engine to enable durable memoization.",
-                MinEngineVersion.DURABLE_EVICTION,
-            )
-            return await fn(*args, **kwargs)
-
         listener = self._durable_listener
 
         run_external_id = self._task_run_external_id

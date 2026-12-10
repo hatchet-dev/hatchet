@@ -95,8 +95,9 @@ type Scheduler struct {
 	// for the contract. Advanced on the run loop, read from any goroutine.
 	capacityEpoch atomic.Uint64
 
-	// warmedSlotTypes tracks (worker, slot type) pairs whose slots have appeared in the
-	// in-memory pool at least once. An empty pool is ambiguous — a worker which has not
+	// warmedSlotTypes tracks (worker, slot type) pairs whose pool contents are known: a
+	// replenish has applied an availability read for the pair, or its slots have been
+	// seen in the in-memory pool. An empty pool is ambiguous — a worker which has not
 	// been replenished yet looks identical to a fully saturated one — so utilization is
 	// only derived from capacity once the pair has warmed up.
 	warmedSlotTypes map[uuid.UUID]map[string]struct{}
@@ -513,8 +514,9 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 	// Phase 3 (run loop): determine which actions should be replenished. Logic is
 	// the following:
 	// - action not seen before: replenish
-	// - zero active slots for an action: replenish
-	// - 50% or more of the last replenished slots have been used: replenish
+	// - action starved (a miss found no free slot of a requested type): replenish
+	// - a pool of one of its workers needs a rebuild (stale, built with no free slot, or
+	//   at most half of the slots free at its build still free): replenish
 	// - more workers available for an action than previously: replenish
 	// - otherwise, do not replenish
 	_, computeActionsSpan := telemetry.NewSpan(ctx, "replenish-compute-actions-to-replenish")
@@ -552,9 +554,7 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			case storedAction.IsStarved():
 				starvedActions++
 				replenish = true
-			case activeCount == 0:
-				replenish = true
-			case activeCount <= (storedAction.lastReplenishedSlotCount / 2):
+			case storedAction.hasPoolNeedingRebuild(s.poolsByWorker, scanNow):
 				replenish = true
 			case len(workers) > storedAction.lastReplenishedWorkerCount:
 				replenish = true
@@ -712,6 +712,18 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			slots = append(slots, unackedSlots...)
 			pool.reset(slots, expiresAt)
 
+			// An applied availability read settles the pair's utilization even when
+			// it leaves the pool empty: every slot is then held by a running task. A
+			// worker whose slots are all taken between two snapshots is only ever
+			// seen with an empty pool, so the read is what marks it warm.
+			if _, ok := availableByPool[key]; ok {
+				if s.warmedSlotTypes[key.workerId] == nil {
+					s.warmedSlotTypes[key.workerId] = make(map[string]struct{})
+				}
+
+				s.warmedSlotTypes[key.workerId][key.slotType] = struct{}{}
+			}
+
 			nextPools[key] = pool
 			if nextPoolsByWorker[key.workerId] == nil {
 				nextPoolsByWorker[key.workerId] = make(map[string]*slotPool)
@@ -764,7 +776,6 @@ func (s *Scheduler) replenish(ctx context.Context, mustReplenish bool) error {
 			}
 
 			storedAction.workerIds = actionWorkerIds
-			storedAction.lastReplenishedSlotCount = totalSlots
 			storedAction.lastReplenishedWorkerCount = len(actionWorkerIds)
 		}
 

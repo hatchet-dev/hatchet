@@ -14,7 +14,7 @@ import { getApiErrorStatus } from '@/lib/api/api';
 import type {
   Organization,
   OrganizationTenant,
-} from '@/lib/api/generated/cloud/data-contracts';
+} from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -87,7 +87,9 @@ const useSaveOrganization = ({
       await invalidateUserUniverse();
       // Yield a tick so React can flush the universe context update
       // before afterSave navigates away.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       capture('onboarding_tenant_created', {
         tenant_type: 'cloud',
         is_cloud: true,

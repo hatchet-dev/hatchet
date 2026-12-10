@@ -20,7 +20,7 @@ import {
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
-import type { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
 import type { AxiosError } from 'axios';
@@ -33,7 +33,7 @@ export const EditProviderDialog = ({
   open,
   onOpenChange,
 }: {
-  provider: SandboxProvider;
+  provider: V1SandboxProvider;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) => {
@@ -111,7 +111,10 @@ export const EditProviderDialog = ({
 
           <ProviderFields
             kind={provider.kind}
-            register={register as unknown as UseFormRegister<SharedFormFields>}
+            register={
+              // oxlint-disable-next-line quality/no-chained-type-assertions -- register is invariant in the form type, so a subset form can't accept it
+              register as unknown as UseFormRegister<SharedFormFields>
+            }
             errors={errors}
             enabled={values.enabled}
             onEnabledChange={(checked) => setValue('enabled', checked)}

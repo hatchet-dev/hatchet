@@ -7,7 +7,7 @@ import { useCurrentUser } from '@/hooks/use-current-user';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { usePendingInvites } from '@/hooks/use-pending-invites';
 import type { TenantMember } from '@/lib/api';
-import type { OrganizationForUser } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationForUser } from '@/lib/api/generated/control-plane/data-contracts';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import { lastTenantAtom } from '@/lib/atoms';
 import { reloadToLogin } from '@/lib/redirect';
@@ -119,19 +119,17 @@ export function TenantForbidden() {
   // denied" with no way to accept the invite.
   const { pendingInvitesQuery } = usePendingInvites();
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
-  useEffect(() => {
-    if (
-      pendingInvitesQuery.isSuccess &&
-      !pendingInvitesQuery.isFetching &&
-      (pendingInvitesQuery.data?.inviteCount ?? 0) > 0
-    ) {
+  const hasSettledInvites =
+    pendingInvitesQuery.isSuccess &&
+    !pendingInvitesQuery.isFetching &&
+    (pendingInvitesQuery.data?.inviteCount ?? 0) > 0;
+  const [prevHasSettledInvites, setPrevHasSettledInvites] = useState(false);
+  if (hasSettledInvites !== prevHasSettledInvites) {
+    setPrevHasSettledInvites(hasSettledInvites);
+    if (hasSettledInvites) {
       setInviteModalOpen(true);
     }
-  }, [
-    pendingInvitesQuery.isSuccess,
-    pendingInvitesQuery.isFetching,
-    pendingInvitesQuery.data?.inviteCount,
-  ]);
+  }
 
   // Accepting an org invite, or picking "Maybe later" after a tenant invite,
   // grants access without navigating, and closing the modal alone leaves this

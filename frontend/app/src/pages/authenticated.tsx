@@ -195,7 +195,7 @@ function AuthenticatedInner() {
     o.tenants?.some((t) => t.id === tenant?.metadata?.id),
   )?.metadata?.id;
   const orgQuery = useQuery({
-    ...orgApi.organizationGetQuery(orgIdForTenant!),
+    ...orgApi.organizationGetQuery(orgIdForTenant ?? ''),
     enabled: !!orgIdForTenant && isControlPlaneEnabled,
   });
   const inactivityTimeoutMs = isControlPlaneEnabled
@@ -228,7 +228,8 @@ function AuthenticatedInner() {
         !pathname.startsWith('/onboarding/') &&
         !pathname.startsWith('/auth/')
       ) {
-        sessionStorage.setItem(REDIRECT_TARGET_KEY, pathname);
+        // href keeps the search params, which pages such as the CLI login approval carry their request in
+        sessionStorage.setItem(REDIRECT_TARGET_KEY, location.href);
       }
     };
 
@@ -325,7 +326,7 @@ function AuthenticatedInner() {
       const savedRedirect = sessionStorage.getItem(REDIRECT_TARGET_KEY);
       if (savedRedirect) {
         sessionStorage.removeItem(REDIRECT_TARGET_KEY);
-        navigate({ to: savedRedirect, replace: true } as never);
+        navigate({ href: savedRedirect, replace: true });
         return;
       }
 
@@ -392,6 +393,7 @@ function AuthenticatedInner() {
     navigate,
     lastTenant,
     pathname,
+    location.href,
     isOrganizationsPage,
     isTenantsPage,
     isOnboardingVerifyEmailPage,
@@ -493,6 +495,7 @@ function AuthenticatedInner() {
     }
 
     localStorage.setItem(noticeKey, new Date().toISOString());
+    // oxlint-disable-next-line react/set-state-in-effect -- shown once, alongside the localStorage flag and capture event
     setShowWelcome(true);
     capture('welcome_modal_shown', {
       tenant_id: tenant?.metadata.id,
@@ -515,23 +518,20 @@ function AuthenticatedInner() {
   // Requires settled data (!isFetching): while a post-accept refetch is in
   // flight the cached inviteCount is stale, and opening on it would resurface
   // an already-processed invite.
-  useEffect(() => {
-    if (
-      !isOnboardingInvitesPage &&
-      pendingInvitesQuery.isSuccess &&
-      !pendingInvitesQuery.isFetching &&
-      (pendingInvitesQuery.data?.inviteCount ?? 0) > 0 &&
-      (tenantMemberships?.length ?? 0) > 0
-    ) {
+  const shouldAutoOpenInvites =
+    !isOnboardingInvitesPage &&
+    pendingInvitesQuery.isSuccess &&
+    !pendingInvitesQuery.isFetching &&
+    (pendingInvitesQuery.data?.inviteCount ?? 0) > 0 &&
+    (tenantMemberships?.length ?? 0) > 0;
+  const [prevShouldAutoOpenInvites, setPrevShouldAutoOpenInvites] =
+    useState(false);
+  if (shouldAutoOpenInvites !== prevShouldAutoOpenInvites) {
+    setPrevShouldAutoOpenInvites(shouldAutoOpenInvites);
+    if (shouldAutoOpenInvites) {
       setInviteModalOpen(true);
     }
-  }, [
-    pendingInvitesQuery.isSuccess,
-    pendingInvitesQuery.isFetching,
-    pendingInvitesQuery.data?.inviteCount,
-    isOnboardingInvitesPage,
-    tenantMemberships?.length,
-  ]);
+  }
 
   if (!currentUser) {
     return <Loading />;

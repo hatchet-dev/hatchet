@@ -4,20 +4,22 @@ import { Button } from '@/components/v1/ui/button';
 import { appRoutes } from '@/router';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import { CloudDownload, Home } from 'lucide-react';
+import { useEffect } from 'react';
 
 export function NewVersionAvailable() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const queryParams = new URLSearchParams(
-    location.search as Record<string, string>,
-  );
+  useEffect(() => {
+    const queryParams = new URLSearchParams(
+      location.search as Record<string, string>,
+    );
 
-  if (!queryParams.has('updated')) {
-    queryParams.set('updated', 'true');
-    const updatedUrl = `${location.pathname}?${queryParams.toString()}`;
-    window.location.href = updatedUrl;
-  }
+    if (!queryParams.has('updated')) {
+      queryParams.set('updated', 'true');
+      window.location.href = `${location.pathname}?${queryParams.toString()}`;
+    }
+  }, [location.pathname, location.search]);
 
   return (
     <ErrorPageLayout

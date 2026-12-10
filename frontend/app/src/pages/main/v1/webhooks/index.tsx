@@ -240,9 +240,10 @@ const buildWebhookPayload = (data: WebhookFormData): V1CreateWebhookRequest => {
               signingSecret: data.signingSecret,
             },
           };
-        default:
+        default: {
           const exhaustiveCheck: never = data.authType;
           throw new Error(`Unhandled auth type: ${exhaustiveCheck}`);
+        }
       }
     case V1WebhookSourceName.GITHUB:
       if (!data.signingSecret) {
@@ -352,9 +353,10 @@ const buildWebhookPayload = (data: WebhookFormData): V1CreateWebhookRequest => {
           signingSecret: data.signingSecret,
         },
       };
-    default:
+    default: {
       const exhaustiveCheck: never = data.sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -368,9 +370,10 @@ const createSourceInlineDescription = (sourceName: V1WebhookSourceName) => {
     case V1WebhookSourceName.SLACK:
     case V1WebhookSourceName.SVIX:
       return '';
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -384,9 +387,10 @@ const createEventKeyPlaceholder = (sourceName: V1WebhookSourceName) => {
     case V1WebhookSourceName.STRIPE:
     case V1WebhookSourceName.SVIX:
       return 'input.id';
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -408,9 +412,10 @@ const SourceCaption = ({ sourceName }: { sourceName: V1WebhookSourceName }) => {
     case V1WebhookSourceName.SLACK:
     case V1WebhookSourceName.SVIX:
       return '';
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 

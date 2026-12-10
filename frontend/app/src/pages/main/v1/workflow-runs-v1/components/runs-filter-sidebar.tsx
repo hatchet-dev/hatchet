@@ -14,6 +14,7 @@ import { Button } from '@/components/v1/ui/button';
 import { Checkbox } from '@/components/v1/ui/checkbox';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
+import { SegmentedControl } from '@/components/v1/ui/segmented-control';
 import {
   V1AdditionalMetadataOperator,
   V1RunningFilter,
@@ -76,44 +77,6 @@ function FilterBlock({
       </div>
       {children}
     </section>
-  );
-}
-
-function Segmented<T extends string>({
-  options,
-  value,
-  onChange,
-  label,
-  disabled,
-}: {
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (value: T) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div
-      role="group"
-      aria-label={label}
-      className="flex w-full gap-0.5 rounded-md border bg-muted p-0.5"
-    >
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          disabled={disabled}
-          aria-pressed={value === option.value}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            'h-6 flex-1 rounded px-2 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60',
-            value === option.value && 'bg-background text-foreground shadow-sm',
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -478,8 +441,8 @@ function MetadataBlock() {
       title="Metadata"
       aside={
         <div className="w-24">
-          <Segmented
-            label="Metadata match"
+          <SegmentedControl
+            aria-label="Metadata match"
             value={operator}
             options={[
               { value: V1AdditionalMetadataOperator.AND, label: 'AND' },

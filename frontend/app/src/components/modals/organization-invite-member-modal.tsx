@@ -24,10 +24,10 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlements';
 import {
   OrganizationInviteStatus,
+  OrganizationInviteTenantRole,
   OrganizationMemberRoleType,
   TenantStatusType,
-} from '@/lib/api/generated/cloud/data-contracts';
-import { OrganizationInviteTenantRole } from '@/lib/api/generated/control-plane/data-contracts';
+} from '@/lib/api/generated/control-plane/data-contracts';
 import type { OrganizationInviteCreateRequest } from '@/lib/api/organization-wrapper';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';

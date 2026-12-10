@@ -579,6 +579,7 @@ CREATE TABLE v1_task (
     child_task_desired_worker_labels JSONB,
     task_input_payload_version SMALLINT NOT NULL DEFAULT 1,
     max_reassignments_allowed INTEGER,
+    auth_context JSONB,
     CONSTRAINT v1_task_pkey PRIMARY KEY (id, inserted_at)
 ) PARTITION BY RANGE(inserted_at);
 
@@ -3295,6 +3296,9 @@ CREATE TABLE v1_durable_event_log_entry (
     -- transactions and uses a null value to mark an entry whose trigger has not yet run.
     triggered_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
 
+    -- Only set for RUN entries: idempotency_key computed from the child input with its JSON object keys sorted
+    idempotency_key_ignoring_input_key_order BYTEA,
+
     CONSTRAINT v1_durable_event_log_entry_pkey PRIMARY KEY (durable_task_id, durable_task_inserted_at, branch_id, node_id)
 ) PARTITION BY RANGE(durable_task_inserted_at);
 
@@ -3512,6 +3516,7 @@ CREATE TABLE v1_sandbox (
     last_used_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
     egress JSONB,
+    run_token_id UUID,
     CONSTRAINT v1_sandbox_pkey PRIMARY KEY (tenant_id, id)
 );
 

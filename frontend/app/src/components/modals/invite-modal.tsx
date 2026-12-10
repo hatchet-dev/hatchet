@@ -66,6 +66,7 @@ export function InviteModal({ isOpen, onClose }: InviteModalProps) {
   useEffect(() => {
     if (!isOpen) {
       invalidatePendingInvites();
+      // oxlint-disable-next-line react/set-state-in-effect -- the action hooks must stay mounted so in-flight mutate() callbacks still run after close
       setPhase('invites');
       reset();
     }
@@ -296,7 +297,7 @@ function ConfirmationStep({
   onClose,
 }: {
   acceptedTenantInfos: AcceptedTenantInfo[];
-  acceptedTenants: Array<{ info: AcceptedTenantInfo; tenant: Tenant }>;
+  acceptedTenants: { info: AcceptedTenantInfo; tenant: Tenant }[];
   onSwitch: (tenant: Tenant) => void;
   onClose: () => void;
 }) {

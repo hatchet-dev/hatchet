@@ -65,14 +65,14 @@ RSpec.describe Hatchet::WorkerRuntime::DurableEventListener do
       listener.instance_variable_get(:@pending_event_acks)[["task1", 1]] = ack_queue_old
       listener.instance_variable_get(:@pending_event_acks)[["task1", 3]] = ack_queue_new
 
-      listener.instance_variable_get(:@buffered_completions)[["task1", 1, 0, 1]] = [Time.now, { payload: {} }]
-      listener.instance_variable_get(:@buffered_completions)[["task1", 3, 0, 1]] = [Time.now, { payload: {} }]
+      listener.instance_variable_get(:@buffered_satisfied_entries)[["task1", 1, 0, 1]] = [Time.now, { payload: {} }]
+      listener.instance_variable_get(:@buffered_satisfied_entries)[["task1", 3, 0, 1]] = [Time.now, { payload: {} }]
 
       listener.cleanup_task_state("task1", 2)
 
       callbacks = listener.instance_variable_get(:@pending_callbacks)
       acks = listener.instance_variable_get(:@pending_event_acks)
-      buffered = listener.instance_variable_get(:@buffered_completions)
+      buffered = listener.instance_variable_get(:@buffered_satisfied_entries)
 
       expect(callbacks).to have_key(["task1", 3, 0, 1])
       expect(callbacks).not_to have_key(["task1", 1, 0, 1])

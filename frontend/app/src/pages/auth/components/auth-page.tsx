@@ -36,7 +36,7 @@ export function AuthPage({
     googleEnabled && 'google',
     githubEnabled && 'github',
     ssoEnabled && 'sso',
-  ].filter(Boolean) as Array<'google' | 'github' | 'sso'>;
+  ].filter(Boolean) as ('google' | 'github' | 'sso')[];
 
   const localAuthVisible = showLocalAuth ?? basicEnabled;
   const sections = [

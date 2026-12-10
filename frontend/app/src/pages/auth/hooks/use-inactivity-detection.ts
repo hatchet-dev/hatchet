@@ -27,7 +27,7 @@ export function useInactivityDetection(
   const onInactiveRef = useRef(onInactive);
   useEffect(() => {
     onInactiveRef.current = onInactive;
-  });
+  }, [onInactive]);
 
   const timeoutRef = useRef<NodeJS.Timeout | null>(null);
   const throttleRef = useRef<NodeJS.Timeout | null>(null);

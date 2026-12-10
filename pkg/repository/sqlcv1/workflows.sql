@@ -133,6 +133,7 @@ INSERT INTO "WorkflowVersion" (
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
     "idempotencyMethod",
+    "requiresAuth",
     "isDynamicDag"
 ) VALUES (
     @id::uuid,
@@ -154,6 +155,7 @@ INSERT INTO "WorkflowVersion" (
     sqlc.narg('idempotencyKeyExpression')::text,
     sqlc.narg('idempotencyKeyTtlMs')::bigint,
     sqlc.narg('idempotencyMethod')::idempotency_method,
+    @requiresAuth::boolean,
     @isDynamicDag::boolean
 ) RETURNING *;
 
@@ -375,7 +377,9 @@ ON CONFLICT (tenant_id, step_id, slot_type) DO UPDATE
 -- name: ListLatestStepsByActionIds :many
 WITH latest_workflow_versions AS (
     SELECT DISTINCT ON (wv."workflowId")
-        wv."id"
+        wv."id",
+        wv."workflowId",
+        wv."createWorkflowVersionOpts"
     FROM "Workflow" w
     JOIN "WorkflowVersion" wv ON wv."workflowId" = w."id"
     WHERE
@@ -394,7 +398,21 @@ SELECT
         FROM "Job" version_job
         JOIN "Step" version_step ON version_step."jobId" = version_job."id"
         WHERE version_job."workflowVersionId" = lwv."id"
-    ) AS "versionStepCount"
+    ) AS "versionStepCount",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_concurrency sc
+        WHERE
+            sc.workflow_id = lwv."workflowId"
+            AND sc.workflow_version_id = lwv."id"
+            AND sc.step_id = s."id"
+    ) AS "hasConcurrency",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_batch_config bc
+        WHERE bc.step_id = s."id"
+    ) AS "hasBatchConfig",
+    lwv."createWorkflowVersionOpts" AS "registeredWorkflowVersionOpts"
 FROM latest_workflow_versions lwv
 JOIN "Job" j ON j."workflowVersionId" = lwv."id"
 JOIN "Step" s ON s."jobId" = j."id"
@@ -444,11 +462,21 @@ WITH source_step AS (
     SELECT copied_step."id", l."key", l."strValue", l."intValue", l."required", l."comparator", l."weight"
     FROM "StepDesiredWorkerLabel" l, copied_step
     WHERE l."stepId" = @sourceStepId::uuid
+), copied_rate_limits AS (
+    INSERT INTO "StepRateLimit" ("units", "stepId", "rateLimitKey", "tenantId", "kind")
+    SELECT rl."units", copied_step."id", rl."rateLimitKey", rl."tenantId", rl."kind"
+    FROM "StepRateLimit" rl, copied_step
+    WHERE rl."stepId" = @sourceStepId::uuid
+), copied_expressions AS (
+    INSERT INTO "StepExpression" ("key", "stepId", "expression", "kind")
+    SELECT e."key", copied_step."id", e."expression", e."kind"
+    FROM "StepExpression" e, copied_step
+    WHERE e."stepId" = @sourceStepId::uuid
 )
-INSERT INTO v1_step_batch_config (step_id, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, broadcast_output)
-SELECT copied_step."id", bc.batch_max_size, bc.batch_max_interval, bc.batch_group_key, bc.batch_group_max_runs, bc.broadcast_output
-FROM v1_step_batch_config bc, copied_step
-WHERE bc.step_id = @sourceStepId::uuid;
+INSERT INTO v1_step_slot_request (tenant_id, step_id, slot_type, units)
+SELECT sr.tenant_id, copied_step."id", sr.slot_type, sr.units
+FROM v1_step_slot_request sr, copied_step
+WHERE sr.tenant_id = @tenantId::uuid AND sr.step_id = @sourceStepId::uuid;
 
 -- name: AddStepParents :exec
 INSERT INTO "_StepOrder" ("A", "B")

@@ -315,10 +315,10 @@ Returns:
 
 Raises:
 
-| Type         | Description                                                                                           |
-| ------------ | ----------------------------------------------------------------------------------------------------- |
-| `ValueError` | If the durable task client is not available, or if two conditions have the same `readable_data_key`.  |
-| `TypeError`  | If the durable event listener is not of type DurableEventListener or PreEvictionDurableEventListener. |
+| Type         | Description                                                                                          |
+| ------------ | ---------------------------------------------------------------------------------------------------- |
+| `ValueError` | If the durable task client is not available, or if two conditions have the same `readable_data_key`. |
+| `TypeError`  | If the engine responds with an unexpected acknowledgement.                                           |
 
 #### `aio_sleep_for`
 

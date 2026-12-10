@@ -10,15 +10,18 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/internal/statusutils"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -513,7 +516,7 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("tenant has reached %d%% of its task runs limit", trLimit))
 	}
 
-	opt, err := a.newTriggerOpt(ctx, tenantId, req)
+	opt, err := a.newTriggerOpt(ctx, tenantId, req, nil)
 
 	if err != nil {
 		if re, ok := err.(*v1.TriggerOptInvalidArgumentError); ok {
@@ -521,6 +524,12 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 		}
 
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
+	}
+
+	opt.AuthContext, err = runtoken.Authorize(ctx, a.repo, tenantId, req.WorkflowName, false)
+
+	if err != nil {
+		return nil, err
 	}
 
 	err = a.generateExternalIds(ctx, tenantId, []*v1.WorkflowNameTriggerOpts{opt})
@@ -634,6 +643,10 @@ func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.Get
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("workflow run not found"))
 	}
 
+	if principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal); ok && !principal.MayReadRun(details.AuthContext) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("this run token did not trigger that run"))
+	}
+
 	taskRunDetails := make(map[string]*contracts.TaskRunDetail)
 
 	statuses := make([]statusutils.V1RunStatus, 0)
@@ -694,11 +707,13 @@ func (a *AdminServiceImpl) newTriggerOpt(
 	ctx context.Context,
 	tenantId uuid.UUID,
 	req *contracts.TriggerWorkflowRunRequest,
+	authContext []byte,
 ) (*v1.WorkflowNameTriggerOpts, error) {
 	t := &v1.TriggerTaskData{
 		WorkflowName:       req.WorkflowName,
 		Data:               req.Input,
 		AdditionalMetadata: req.AdditionalMetadata,
+		AuthContext:        authContext,
 	}
 
 	if len(req.DesiredWorkerLabels) > 0 {
@@ -843,7 +858,11 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 	}, nil
 }
 
-func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateDynamicDagResponse, error) {
+func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
+	}
+
 	workflowVersion, err := a.putWorkflow(ctx, req, true)
 
 	if err != nil {
@@ -852,10 +871,66 @@ func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
-	return a.getCreateDynamicDagResponse(ctx, tenant.ID, workflowVersion)
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
 }
 
-func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tenantId uuid.UUID, workflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*contracts.CreateDynamicDagResponse, error) {
+func unsupportedDynamicDagFields(req *contracts.CreateWorkflowVersionRequest) []string {
+	var fields []string
+
+	if len(req.EventTriggers) > 0 {
+		fields = append(fields, "event_triggers")
+	}
+
+	if len(req.CronTriggers) > 0 || req.CronInput != nil {
+		fields = append(fields, "cron_triggers")
+	}
+
+	if req.Sticky != nil {
+		fields = append(fields, "sticky")
+	}
+
+	if req.Idempotency != nil {
+		fields = append(fields, "idempotency")
+	}
+
+	if len(req.DefaultFilters) > 0 {
+		fields = append(fields, "default_filters")
+	}
+
+	if req.RequiresAuth {
+		fields = append(fields, "requires_auth")
+	}
+
+	return fields
+}
+
+func (a *AdminServiceImpl) GetDynamicDag(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	workflowId, err := uuid.Parse(req.WorkflowId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+	}
+
+	workflowVersion, err := a.repo.Workflows().GetLatestWorkflowVersion(ctx, tenant.ID, workflowId)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	if !workflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
+}
+
+func (a *AdminServiceImpl) buildDynamicDag(ctx context.Context, tenantId uuid.UUID, workflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*contracts.DynamicDag, error) {
 	steps, err := a.repo.Workflows().ListStepsByWorkflowVersionId(ctx, tenantId, workflowVersion.WorkflowVersion.ID)
 
 	if err != nil {
@@ -921,6 +996,7 @@ func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tena
 	}
 
 	tasks := make([]*contracts.CreateTaskOpts, 0, len(steps))
+	var onFailureTask *contracts.CreateTaskOpts
 
 	for _, step := range steps {
 		if step.IsDagOrchestrator {
@@ -933,18 +1009,25 @@ func (a *AdminServiceImpl) getCreateDynamicDagResponse(ctx context.Context, tena
 			parents[i] = stepIdToReadableId[parentId]
 		}
 
-		tasks = append(tasks, &contracts.CreateTaskOpts{
+		task := &contracts.CreateTaskOpts{
 			ReadableId: step.ReadableId.String,
 			Action:     step.ActionId,
 			Parents:    parents,
 			Conditions: stepIdToConditions[step.ID],
-		})
+		}
+
+		if step.JobKind == sqlcv1.JobKindONFAILURE {
+			onFailureTask = task
+		} else {
+			tasks = append(tasks, task)
+		}
 	}
 
-	return &contracts.CreateDynamicDagResponse{
+	return &contracts.DynamicDag{
 		Dag: &contracts.CreateWorkflowVersionRequest{
 			Name:            workflowVersion.WorkflowName,
 			Tasks:           tasks,
+			OnFailureTask:   onFailureTask,
 			InputJsonSchema: workflowVersion.WorkflowVersion.InputJsonSchema,
 		},
 		WorkflowId:        workflowVersion.WorkflowVersion.WorkflowId.String(),
@@ -1258,6 +1341,7 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest, isDynami
 		OnFailure:       onFailureTask,
 		Sticky:          (*string)(sticky),
 		DefaultPriority: req.DefaultPriority,
+		RequiresAuth:    req.RequiresAuth,
 		DefaultFilters:  defaultFilters,
 		InputJsonSchema: req.InputJsonSchema,
 		Idempotency:     idempotency,

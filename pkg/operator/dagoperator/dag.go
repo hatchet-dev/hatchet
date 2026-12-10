@@ -149,9 +149,9 @@ type dag struct {
 
 	pendingWaitAcks []*pendingWaitAck
 
-	// pendingEntryCompletions holds completions in arrival order until they are applied, one at a
-	// time and only while no registration is in flight (see applyNextEntryCompletion).
-	pendingEntryCompletions []pendingEntryCompletion
+	// pendingSatisfiedEntries holds satisfied entries in arrival order until they are applied, one at a
+	// time and only while no registration is in flight (see applyNextSatisfiedEntry).
+	pendingSatisfiedEntries []satisfiedEntry
 
 	// cache of the result of each parent override condition, evaluated once when the
 	// referenced parent completes instead of repeatedly on every readiness check
@@ -166,8 +166,8 @@ const (
 	conditionKindCancel
 )
 
-// pendingEntryCompletion is an EntryCompleted held until applyNextEntryCompletion applies it.
-type pendingEntryCompletion struct {
+// satisfiedEntry is an EntryCompleted response, held until applyNextSatisfiedEntry applies it.
+type satisfiedEntry struct {
 	nodeId       int64
 	branchId     int64
 	isFailure    bool
@@ -271,7 +271,7 @@ func dagDurableTask(
 			break
 		}
 
-		if len(d.pendingWaitAcks) == 0 && d.applyNextEntryCompletion(ctx) {
+		if len(d.pendingWaitAcks) == 0 && d.applyNextSatisfiedEntry(ctx) {
 			continue
 		}
 
@@ -356,7 +356,7 @@ func (d *dag) awaitResponse(ctx context.Context) (*v1contracts.DurableTaskRespon
 // tells the dispatcher which unsatisfied durable event log entries we've been blocked on so
 // it can evict the durable task to free its slot
 func (d *dag) reportBlockedOnDurableEvents(ctx context.Context) error {
-	if len(d.pendingWaitAcks) > 0 || len(d.pendingEntryCompletions) > 0 {
+	if len(d.pendingWaitAcks) > 0 || len(d.pendingSatisfiedEntries) > 0 {
 		return nil
 	}
 
@@ -670,16 +670,16 @@ func (d *dag) applyTriggerResult(ctx context.Context, step readyStep, result *op
 	t.workflowRunExternalId = &result.WorkflowRunExternalId
 	t.isTriggered = true
 
-	// A satisfied entry (a replayed, skipped or cancelled step) is delivered on the channel
-	// like any other completion, so every triggered step is awaited there.
+	// An entry that is already satisfied (a replayed, skipped or cancelled step) is delivered on the
+	// channel like any other satisfied entry, so every triggered step is awaited there.
 	return d.expectChild(t)
 }
 
-// expectChild tells the channel a child's completion is awaited. The child was created by the
+// expectChild tells the channel a child's entry is awaited. The child was created by the
 // direct trigger callback, not by a trigger_runs request on the channel, so no ack names its
-// entry; the channel holds an entry completion until the ack naming it, and this registration
+// entry; the channel holds a satisfied entry until the ack naming it, and this registration
 // is what stands in for that ack. It runs as soon as the ref is known: the child may already
-// have finished, in which case the channel delivers the held completion at once.
+// have finished, in which case the channel delivers the held entry at once.
 func (d *dag) expectChild(t *task) error {
 	if err := d.ch.ExpectEntry(t.branchId, t.nodeId); err != nil {
 		return fmt.Errorf("could not await the completion of step %q: %w", t.actionId, err)
@@ -726,7 +726,7 @@ func (d *dag) taskConsumer(ctx context.Context, resp *v1contracts.DurableTaskRes
 			return
 		}
 
-		d.pendingEntryCompletions = append(d.pendingEntryCompletions, pendingEntryCompletion{
+		d.pendingSatisfiedEntries = append(d.pendingSatisfiedEntries, satisfiedEntry{
 			nodeId:       ref.GetNodeId(),
 			branchId:     ref.GetBranchId(),
 			isFailure:    m.EntryCompleted.GetIsFailure(),
@@ -747,16 +747,16 @@ func (d *dag) taskConsumer(ctx context.Context, resp *v1contracts.DurableTaskRes
 			return
 		}
 
-		// Dropping this would leave the run waiting forever for an ack or completion that
+		// Dropping this would leave the run waiting forever for an ack or satisfied entry that
 		// will never arrive (e.g. a nondeterminism error means the wait was never committed).
 		d.err = &dagEngineError{errorType: m.Error.GetErrorType(), errorMessage: m.Error.GetErrorMessage()}
 	}
 }
 
-// tryApplyEntryCompletion attempts to match a completion against a registered skip/cancel/wait
+// tryApplySatisfiedEntry attempts to match a satisfied entry against a registered skip/cancel/wait
 // watch or a triggered task's node/branch id, applying it if found. Returns false if nothing
 // currently known matches.
-func (d *dag) tryApplyEntryCompletion(ctx context.Context, entry pendingEntryCompletion) bool {
+func (d *dag) tryApplySatisfiedEntry(ctx context.Context, entry satisfiedEntry) bool {
 	for _, t := range d.tasks {
 		if t.skipWatchRegistered && !t.skipWatchFired && t.skipWatchNodeId == entry.nodeId && t.skipWatchBranchId == entry.branchId {
 			t.skipWatchFired = true
@@ -777,7 +777,7 @@ func (d *dag) tryApplyEntryCompletion(ctx context.Context, entry pendingEntryCom
 			continue
 		}
 
-		if err := d.applyCompletion(ctx, t, entry.isFailure, entry.errorMessage, entry.payload); err != nil {
+		if err := d.applyStepResult(ctx, t, entry.isFailure, entry.errorMessage, entry.payload); err != nil {
 			d.err = err
 		}
 
@@ -787,14 +787,14 @@ func (d *dag) tryApplyEntryCompletion(ctx context.Context, entry pendingEntryCom
 	return false
 }
 
-// applyNextEntryCompletion applies the oldest held completion that matches a known entry. It is
+// applyNextSatisfiedEntry applies the oldest held entry that matches a known step or condition. It is
 // only called with no registration in flight and nothing left to emit, so the log's order depends
-// only on the order completions arrive in, and a replay that receives them early in that same
+// only on the order satisfied entries arrive in, and a replay that receives them early in that same
 // order writes the same log.
-func (d *dag) applyNextEntryCompletion(ctx context.Context) bool {
-	for i, entry := range d.pendingEntryCompletions {
-		if d.tryApplyEntryCompletion(ctx, entry) {
-			d.pendingEntryCompletions = append(d.pendingEntryCompletions[:i], d.pendingEntryCompletions[i+1:]...)
+func (d *dag) applyNextSatisfiedEntry(ctx context.Context) bool {
+	for i, entry := range d.pendingSatisfiedEntries {
+		if d.tryApplySatisfiedEntry(ctx, entry) {
+			d.pendingSatisfiedEntries = append(d.pendingSatisfiedEntries[:i], d.pendingSatisfiedEntries[i+1:]...)
 			return true
 		}
 	}
@@ -818,7 +818,7 @@ func (d *dag) finishedTaskRunIds() []uuid.UUID {
 	return taskRunIds
 }
 
-func (d *dag) applyCompletion(ctx context.Context, t *task, isFailure bool, errorMessage string, payload []byte) error {
+func (d *dag) applyStepResult(ctx context.Context, t *task, isFailure bool, errorMessage string, payload []byte) error {
 	t.isCompleted = true
 
 	if isFailure && !t.isCancelled {

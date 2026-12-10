@@ -5,11 +5,30 @@ All notable changes to Hatchet's Ruby SDK will be documented in this changelog.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.14.0] - 2026-12-01
+## [0.14.0] - 2026-12-10
 
 ### Added
 
 - `hatchet.dynamic_dag` and `Hatchet::DynamicDagTask`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and `wait_for`, `skip_if`, and `cancel_if` conditions. `create` registers the DAG with Hatchet unless a dynamic DAG with its name already exists, and returns the DAG Hatchet has stored under the name. `to_json` serializes a DAG for saving, and `hatchet.dynamic_dag_from_json` rebuilds it from the saved JSON and the standalone tasks, to run, schedule, or create crons of it like any other workflow. `get_task_output` returns one task's output from a run's result. Requires an engine that supports `CreateDynamicDag`.
+
+## [0.13.3] - 2026-12-08
+
+### Changed
+
+- Regenerated protobuf bindings for `requires_auth` on `CreateWorkflowVersionRequest` and `auth_context` on `AssignedAction`, which the engine uses for sandbox run tokens. Nothing in the Ruby SDK reads them yet.
+
+## [0.13.2] - 2026-12-02
+
+### Changed
+
+- Internal names in the durable event listener now say "satisfied entry" instead of "completion", matching the engine. No behavior change.
+
+## [0.13.1] - 2026-11-30
+
+### Added
+
+- Optional field `capabilities` on the `APIToken` and `CreateAPITokenRequest` REST types, the capabilities that limit which REST operations and gRPC procedures an API token can call. Tokens created without it hold `all`.
+- `api_token_capability_list` and `tenant_role_list` REST methods, which list the capabilities an API token can hold and the roles a tenant member can hold.
 
 ## [0.13.0] - 2026-11-23
 

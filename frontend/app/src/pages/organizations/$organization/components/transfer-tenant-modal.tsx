@@ -16,11 +16,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import type { OrganizationForUser } from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationForUser } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 interface TransferTenantModalProps {
   open: boolean;
@@ -56,13 +56,15 @@ export function TransferTenantModal({
     useState('');
   const [typedName, setTypedName] = useState('');
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (!open) {
       setTypedName('');
       setDestinationOrganizationId('');
       setFormErrors([]);
     }
-  }, [open, setFormErrors]);
+  }
 
   const selectedOrgName = ownedDestinationOrganizations.find(
     (org) => org.metadata.id === destinationOrganizationId,

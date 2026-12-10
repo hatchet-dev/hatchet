@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -66,6 +67,8 @@ type CreateWorkflowVersionOpts struct {
 	Sticky *string `validate:"omitempty,oneof=SOFT HARD"`
 
 	DefaultPriority *int32 `validate:"omitempty,min=1,max=3"`
+
+	RequiresAuth bool `json:"requiresAuth,omitempty"`
 
 	DefaultFilters []types.DefaultFilter `json:"defaultFilters,omitempty" validate:"omitempty,dive"`
 
@@ -716,7 +719,17 @@ func (e *DynamicDagError) Error() string {
 	return e.Err.Error()
 }
 
-func (r *workflowRepository) setCopyConfigFromStepIdsByAction(ctx context.Context, db sqlcv1.DBTX, tenantId uuid.UUID, tasks []CreateStepOpts) error {
+func (r *workflowRepository) setCopyConfigFromStepIdsByAction(ctx context.Context, db sqlcv1.DBTX, tenantId uuid.UUID, opts *CreateWorkflowVersionOpts) error {
+	tasks := make([]*CreateStepOpts, 0, len(opts.Tasks)+1)
+
+	for i := range opts.Tasks {
+		tasks = append(tasks, &opts.Tasks[i])
+	}
+
+	if opts.OnFailure != nil {
+		tasks = append(tasks, opts.OnFailure)
+	}
+
 	actionIds := make([]string, len(tasks))
 
 	for i, task := range tasks {
@@ -738,7 +751,7 @@ func (r *workflowRepository) setCopyConfigFromStepIdsByAction(ctx context.Contex
 		actionIdToSteps[step.ActionId] = append(actionIdToSteps[step.ActionId], step)
 	}
 
-	for i, task := range tasks {
+	for _, task := range tasks {
 		sourceSteps := actionIdToSteps[task.Action]
 
 		if len(sourceSteps) == 0 {
@@ -749,17 +762,93 @@ func (r *workflowRepository) setCopyConfigFromStepIdsByAction(ctx context.Contex
 			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is not a standalone task", task.ReadableId, task.Action)}
 		}
 
-		tasks[i].CopyConfigFromStepId = &sourceSteps[0].ID
+		source := sourceSteps[0]
+
+		if len(task.Concurrency) > 0 || source.HasConcurrency {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) has concurrency, which is not supported in dynamic dags", task.ReadableId, task.Action)}
+		}
+
+		if task.BatchConfig != nil || source.HasBatchConfig {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is a batch task, which is not supported in dynamic dags", task.ReadableId, task.Action)}
+		}
+
+		var registered CreateWorkflowVersionOpts
+
+		if len(source.RegisteredWorkflowVersionOpts) > 0 {
+			if err := json.Unmarshal(source.RegisteredWorkflowVersionOpts, &registered); err != nil {
+				return fmt.Errorf("failed to unmarshal registered workflow version opts: %w", err)
+			}
+		}
+
+		if len(registered.Tasks) != 1 {
+			if fields := fieldsSetDifferentlyFromRegisteredTask(*task, CreateStepOpts{}); len(fields) > 0 {
+				return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) was registered before task configuration was stored, so %s cannot be checked against it: leave them unset", task.ReadableId, task.Action, strings.Join(fields, ", "))}
+			}
+		} else if fields := fieldsSetDifferentlyFromRegisteredTask(*task, registered.Tasks[0]); len(fields) > 0 {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) sets %s differently from the registered task", task.ReadableId, task.Action, strings.Join(fields, ", "))}
+		}
+
+		task.CopyConfigFromStepId = &source.ID
 	}
 
 	return nil
+}
+
+// fieldsSetDifferentlyFromRegisteredTask lists the config fields the request sets that
+// differ from the registered task. A field counts as unset when the request leaves it at
+// its zero value, so retries of 0 and is_durable of false never conflict: the proto
+// cannot tell those apart from omitted fields.
+func fieldsSetDifferentlyFromRegisteredTask(requested, registered CreateStepOpts) []string {
+	var fields []string
+
+	if requested.Timeout != nil && !reflect.DeepEqual(requested.Timeout, registered.Timeout) {
+		fields = append(fields, "timeout")
+	}
+
+	if requested.ScheduleTimeout != nil && !reflect.DeepEqual(requested.ScheduleTimeout, registered.ScheduleTimeout) {
+		fields = append(fields, "schedule_timeout")
+	}
+
+	if requested.Retries != nil && *requested.Retries != 0 && !reflect.DeepEqual(requested.Retries, registered.Retries) {
+		fields = append(fields, "retries")
+	}
+
+	if requested.RetryBackoffFactor != nil && !reflect.DeepEqual(requested.RetryBackoffFactor, registered.RetryBackoffFactor) {
+		fields = append(fields, "backoff_factor")
+	}
+
+	if requested.RetryBackoffMaxSeconds != nil && !reflect.DeepEqual(requested.RetryBackoffMaxSeconds, registered.RetryBackoffMaxSeconds) {
+		fields = append(fields, "backoff_max_seconds")
+	}
+
+	if requested.IsDurable && !registered.IsDurable {
+		fields = append(fields, "is_durable")
+	}
+
+	if len(requested.RateLimits) > 0 && !reflect.DeepEqual(requested.RateLimits, registered.RateLimits) {
+		fields = append(fields, "rate_limits")
+	}
+
+	if len(requested.DesiredWorkerLabels) > 0 && !reflect.DeepEqual(requested.DesiredWorkerLabels, registered.DesiredWorkerLabels) {
+		fields = append(fields, "worker_labels")
+	}
+
+	if len(requested.SlotRequests) > 0 && !reflect.DeepEqual(effectiveSlotRequests(requested), effectiveSlotRequests(registered)) {
+		fields = append(fields, "slot_requests")
+	}
+
+	if requested.MaxReassignmentsAllowed != nil && !reflect.DeepEqual(requested.MaxReassignmentsAllowed, registered.MaxReassignmentsAllowed) {
+		fields = append(fields, "max_reassignments_allowed")
+	}
+
+	return fields
 }
 
 func (r *workflowRepository) PutWorkflowVersion(ctx context.Context, tenantId uuid.UUID, opts *CreateWorkflowVersionOpts) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
 	db := r.pool.ForTenant(tenantId)
 
 	if opts.IsDynamicDag {
-		if err := r.setCopyConfigFromStepIdsByAction(ctx, db, tenantId, opts.Tasks); err != nil {
+		if err := r.setCopyConfigFromStepIdsByAction(ctx, db, tenantId, opts); err != nil {
 			return nil, err
 		}
 	}
@@ -960,11 +1049,11 @@ func mergeWorkflowConcurrencyOntoOrchestrator(opts *CreateWorkflowVersionOpts, o
 
 func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sqlcv1.DBTX, tenantId, workflowId uuid.UUID, opts *CreateWorkflowVersionOpts, oldWorkflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*uuid.UUID, error) {
 	if opts.IsDynamicDag && oldWorkflowVersion != nil {
-		if !oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
-			return nil, &DynamicDagError{Err: fmt.Errorf("workflow %q already exists and is not a dynamic dag", opts.Name)}
-		}
+		return nil, &DynamicDagError{Err: fmt.Errorf("a workflow named %q already exists", opts.Name)}
+	}
 
-		return &oldWorkflowVersion.WorkflowVersion.ID, nil
+	if oldWorkflowVersion != nil && oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, &DynamicDagError{Err: fmt.Errorf("a dynamic dag named %q already exists", opts.Name)}
 	}
 
 	workflowVersionId := uuid.New()
@@ -1048,6 +1137,7 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 		CreateWorkflowVersionOpts: optsJson,
 		InputJsonSchema:           opts.InputJsonSchema,
 		IsUsingDagOperator:        &isUsingDagOperator,
+		Requiresauth:              opts.RequiresAuth,
 	}
 
 	if opts.Sticky != nil {
@@ -1480,6 +1570,30 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 	return &jobId, nil
 }
 
+func effectiveSlotRequests(stepOpts CreateStepOpts) map[string]int32 {
+	if len(stepOpts.SlotRequests) == 0 {
+		if stepOpts.IsDurable {
+			return map[string]int32{SlotTypeDurable: 1}
+		}
+
+		return map[string]int32{SlotTypeDefault: 1}
+	}
+
+	slotRequests := make(map[string]int32, len(stepOpts.SlotRequests))
+
+	for slotType, unit := range stepOpts.SlotRequests {
+		if unit > 0 {
+			slotRequests[slotType] = unit
+		}
+	}
+
+	if len(slotRequests) == 0 {
+		return map[string]int32{SlotTypeDefault: 1}
+	}
+
+	return slotRequests
+}
+
 func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.DBTX, tenantId, workflowId, workflowVersionId, jobId, stepId uuid.UUID, stepOpts CreateStepOpts) error {
 	var (
 		timeout        pgtype.Text
@@ -1583,28 +1697,12 @@ func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.D
 		}
 	}
 
-	slotRequests := stepOpts.SlotRequests
-	if len(slotRequests) == 0 {
-		if stepOpts.IsDurable {
-			slotRequests = map[string]int32{SlotTypeDurable: 1}
-		} else {
-			slotRequests = map[string]int32{SlotTypeDefault: 1}
-		}
-	}
-
+	slotRequests := effectiveSlotRequests(stepOpts)
 	slotTypes := make([]string, 0, len(slotRequests))
 	units := make([]int32, 0, len(slotRequests))
 	for slotType, unit := range slotRequests {
-		if unit <= 0 {
-			continue
-		}
 		slotTypes = append(slotTypes, slotType)
 		units = append(units, unit)
-	}
-
-	if len(slotTypes) == 0 {
-		slotTypes = append(slotTypes, SlotTypeDefault)
-		units = append(units, 1)
 	}
 
 	err = r.queries.CreateStepSlotRequests(
@@ -2079,6 +2177,10 @@ func (r *workflowRepository) GetLatestWorkflowVersion(ctx context.Context, tenan
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch workflow version: %w", err)
+	}
+
+	if len(versions) == 0 {
+		return nil, pgx.ErrNoRows
 	}
 
 	if len(versions) != 1 {

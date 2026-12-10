@@ -86,6 +86,10 @@ func decodeEscapedRune(hexDigits []byte) rune {
 	return rune(buf[0])<<8 | rune(buf[1])
 }
 
+func StripNullCharacters(s string) string {
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
 func IsUnicodeValid(jsonb []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(jsonb))
 	for {

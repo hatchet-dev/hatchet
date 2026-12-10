@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
-	"strings"
 	"sync"
 	"time"
 
@@ -82,6 +81,7 @@ type OLAPControllerImpl struct {
 	olapConfig                   *server.ConfigFileOperations
 	maxRequeueCount              int
 	prometheusMetricsEnabled     bool
+	observabilityEnabled         bool
 	analyzeCronInterval          time.Duration
 	taskPrometheusUpdateCh       chan taskPrometheusUpdate
 	taskPrometheusWorkerCtx      context.Context
@@ -110,6 +110,7 @@ type OLAPControllerOpts struct {
 	olapConfig                  *server.ConfigFileOperations
 	maxRequeueCount             int
 	prometheusMetricsEnabled    bool
+	observabilityEnabled        bool
 	analyzeCronInterval         time.Duration
 	statusUpdateBatchSizeLimits v1.StatusUpdateBatchSizeLimits
 	mqQos                       int
@@ -199,6 +200,13 @@ func WithOperationsConfig(c server.ConfigFileOperations) OLAPControllerOpt {
 func WithPrometheusMetricsEnabled(enabled bool) OLAPControllerOpt {
 	return func(opts *OLAPControllerOpts) {
 		opts.prometheusMetricsEnabled = enabled
+	}
+}
+
+// WithObservabilityEnabled must be set for the controller to write engine spans; it defaults to false.
+func WithObservabilityEnabled(enabled bool) OLAPControllerOpt {
+	return func(opts *OLAPControllerOpts) {
+		opts.observabilityEnabled = enabled
 	}
 }
 
@@ -304,6 +312,7 @@ func New(fs ...OLAPControllerOpt) (*OLAPControllerImpl, error) {
 		olapConfig:                  opts.olapConfig,
 		maxRequeueCount:             opts.maxRequeueCount,
 		prometheusMetricsEnabled:    opts.prometheusMetricsEnabled,
+		observabilityEnabled:        opts.observabilityEnabled,
 		analyzeCronInterval:         opts.analyzeCronInterval,
 		taskPrometheusUpdateCh:      taskPrometheusUpdateCh,
 		dagPrometheusUpdateCh:       dagPrometheusUpdateCh,
@@ -648,6 +657,10 @@ func (oc *OLAPControllerImpl) sleepWithBackoff(attempt int) {
 }
 
 func (tc *OLAPControllerImpl) emitStandaloneTaskRootSpans(ctx context.Context, tenantId uuid.UUID, tasks []*v1.V1TaskWithPayload) {
+	if !tc.observabilityEnabled {
+		return
+	}
+
 	var spans []*v1.SpanData
 
 	for _, task := range tasks {
@@ -734,6 +747,10 @@ func (tc *OLAPControllerImpl) handleCreatedDAG(ctx context.Context, tenantId uui
 }
 
 func (tc *OLAPControllerImpl) emitWorkflowRunRootSpans(ctx context.Context, tenantId uuid.UUID, dags []*v1.DAGWithData) {
+	if !tc.observabilityEnabled {
+		return
+	}
+
 	spans := make([]*v1.SpanData, 0, len(dags))
 
 	for _, dag := range dags {
@@ -864,6 +881,10 @@ func (tc *OLAPControllerImpl) handleCreateEventTriggers(ctx context.Context, ten
 }
 
 func (tc *OLAPControllerImpl) emitEventSpans(ctx context.Context, tenantId uuid.UUID, msgs []*tasktypes.CreatedEventTriggerPayload) {
+	if !tc.observabilityEnabled {
+		return
+	}
+
 	var spans []*v1.SpanData
 
 	type sourceKey struct {
@@ -1147,8 +1168,7 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 				event.Output = []byte(eventPayloads[i])
 			}
 		case enums.V1EventTypeOlapFAILED:
-			errorMsg := strings.ReplaceAll(eventPayloads[i], "\x00", "")
-			event.ErrorMessage = sqlchelpers.TextFromStr(errorMsg)
+			event.ErrorMessage = sqlchelpers.TextFromStr(v1.StripNullCharacters(eventPayloads[i]))
 		case enums.V1EventTypeOlapCANCELLED:
 			event.AdditionalEventMessage = sqlchelpers.TextFromStr(eventMessages[i])
 		case enums.V1EventTypeOlapRETRYING,

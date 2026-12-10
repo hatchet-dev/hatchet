@@ -12,6 +12,7 @@ import {
   LegacyHatchetClient,
   TaskMiddleware,
   InferMiddlewareBefore,
+  AuthHandlerFn,
   InferMiddlewareAfter,
 } from '@hatchet/clients/hatchet-client';
 import { AxiosRequestConfig } from 'axios';
@@ -270,6 +271,25 @@ export class HatchetClient<
       GlobalOutput,
       MiddlewareBefore & InferMiddlewareBefore<M>,
       MiddlewareAfter & InferMiddlewareAfter<M>
+    >;
+  }
+
+  /**
+   * Marks every workflow declared on the returned client as requiring auth and runs `handler`
+   * on the worker before each task, ahead of any middleware. Only a sandbox granted access can
+   * trigger workflows registered this way, and the handler's result overwrites same-named input keys.
+   */
+  withAuth<P extends Record<string, any>>(
+    handler: AuthHandlerFn<P>
+  ): HatchetClient<GlobalInput, GlobalOutput, MiddlewareBefore & P, MiddlewareAfter> {
+    this._config.authHandler = handler;
+    this._config.requiresAuth = true;
+
+    return this as unknown as HatchetClient<
+      GlobalInput,
+      GlobalOutput,
+      MiddlewareBefore & P,
+      MiddlewareAfter
     >;
   }
 

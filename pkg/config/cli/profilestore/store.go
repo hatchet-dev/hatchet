@@ -329,6 +329,15 @@ func (s *Store) GetProfileMetadata(name string) (*cli.Profile, error) {
 	}, nil
 }
 
+// ProfileExtra returns a field UpsertProfile wrote through extraFields, or ""
+// when the profile or field is absent.
+func (s *Store) ProfileExtra(name, key string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.v.GetString(fmt.Sprintf("profiles.%s.%s", name, strings.ToLower(key)))
+}
+
 // ListProfiles returns a sorted list of all profile names.
 func (s *Store) ListProfiles() []string {
 	profiles := s.GetProfiles()
@@ -519,7 +528,7 @@ func (s *Store) RemoveProfile(name string) error {
 
 		deleteMappingKey(profiles, name)
 
-		if def := mappingValue(d.root, "defaultProfile"); def != nil && def.Kind == yaml.ScalarNode && def.Value == name {
+		if def := mappingValue(d.root, "defaultProfile"); def != nil && def.Kind == yaml.ScalarNode && strings.EqualFold(def.Value, name) {
 			deleteMappingKey(d.root, "defaultProfile")
 		}
 

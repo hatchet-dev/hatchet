@@ -1,6 +1,9 @@
 import type { StreamTopicWithMetadata } from '../hooks/use-stream-topics';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
-import RelativeDate from '@/components/v1/molecules/relative-date';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import { Badge } from '@/components/v1/ui/badge';
 import { cn } from '@/lib/utils';
 import { ArrowDownIcon } from '@radix-ui/react-icons';
@@ -28,6 +31,7 @@ const LIVE_MS = 5 * 60 * 1000;
 const IDLE_MS = 24 * 60 * 60 * 1000;
 
 function ActivityDot({ lastPublishedAt }: { lastPublishedAt: string }) {
+  // oxlint-disable-next-line react/purity -- activity is relative to the time of each re-render
   const sinceMs = Date.now() - new Date(lastPublishedAt).getTime();
 
   if (sinceMs < LIVE_MS) {
@@ -116,7 +120,10 @@ export const columns = (): ColumnDef<StreamTopicWithMetadata>[] => [
         <span className="sr-only">(newest first)</span>
       </div>
     ),
-    cell: ({ row }) => <RelativeDate date={row.original.lastPublishedAt} />,
+    meta: timestampColumnMeta,
+    cell: ({ row }) => (
+      <DataTableTimestamp date={row.original.lastPublishedAt} />
+    ),
     enableSorting: false,
   },
   {
@@ -127,7 +134,8 @@ export const columns = (): ColumnDef<StreamTopicWithMetadata>[] => [
         title={StreamTopicColumn.createdAt}
       />
     ),
-    cell: ({ row }) => <RelativeDate date={row.original.createdAt} />,
+    meta: timestampColumnMeta,
+    cell: ({ row }) => <DataTableTimestamp date={row.original.createdAt} />,
     enableSorting: false,
   },
   {

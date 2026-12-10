@@ -369,7 +369,11 @@ export interface CreateWorkflowVersionRequest {
     | Uint8Array
     | undefined;
   /** (optional) idempotency configuration for the workflow */
-  idempotency?: IdempotencyConfig | undefined;
+  idempotency?:
+    | IdempotencyConfig
+    | undefined;
+  /** (optional) only runs with an engine-attached auth context may trigger this workflow */
+  requiresAuth: boolean;
 }
 
 export interface IdempotencyConfig {
@@ -1565,6 +1569,7 @@ function createBaseCreateWorkflowVersionRequest(): CreateWorkflowVersionRequest 
     defaultFilters: [],
     inputJsonSchema: undefined,
     idempotency: undefined,
+    requiresAuth: false,
   };
 }
 
@@ -1614,6 +1619,9 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     }
     if (message.idempotency !== undefined) {
       IdempotencyConfig.encode(message.idempotency, writer.uint32(122).fork()).join();
+    }
+    if (message.requiresAuth !== false) {
+      writer.uint32(128).bool(message.requiresAuth);
     }
     return writer;
   },
@@ -1745,6 +1753,14 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
           message.idempotency = IdempotencyConfig.decode(reader, reader.uint32());
           continue;
         }
+        case 16: {
+          if (tag !== 128) {
+            break;
+          }
+
+          message.requiresAuth = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1803,6 +1819,11 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
         ? bytesFromBase64(object.input_json_schema)
         : undefined,
       idempotency: isSet(object.idempotency) ? IdempotencyConfig.fromJSON(object.idempotency) : undefined,
+      requiresAuth: isSet(object.requiresAuth)
+        ? globalThis.Boolean(object.requiresAuth)
+        : isSet(object.requires_auth)
+        ? globalThis.Boolean(object.requires_auth)
+        : false,
     };
   },
 
@@ -1853,6 +1874,9 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     if (message.idempotency !== undefined) {
       obj.idempotency = IdempotencyConfig.toJSON(message.idempotency);
     }
+    if (message.requiresAuth !== false) {
+      obj.requiresAuth = message.requiresAuth;
+    }
     return obj;
   },
 
@@ -1882,6 +1906,7 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     message.idempotency = (object.idempotency !== undefined && object.idempotency !== null)
       ? IdempotencyConfig.fromPartial(object.idempotency)
       : undefined;
+    message.requiresAuth = object.requiresAuth ?? false;
     return message;
   },
 };
