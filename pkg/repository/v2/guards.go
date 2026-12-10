@@ -34,12 +34,6 @@ func IsTaskNotActive(err error) bool {
 	return code == codeTaskNotActive || code == codeTaskOtherAttempt
 }
 
-// IsTaskFinal: a scheduler decision cannot apply because the task has no active row any more.
-// Nothing in the log will say so to a scheduler that holds the task: it drops it.
-func IsTaskFinal(err error) bool {
-	return guardCode(err) == codeTaskNotActive
-}
-
 // IsStaleInvocation: a durable task request came from an invocation that has been superseded, or
 // from a process whose view of the task's log is behind.
 func IsStaleInvocation(err error) bool {

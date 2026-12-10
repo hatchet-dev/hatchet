@@ -31,8 +31,6 @@ type partitionManager struct {
 	pubsub    msgqueue.PubSub
 	l         *zerolog.Logger
 	opts      PoolOpts
-	// processes is the pool's view of the gRPC processes, shared by the loops
-	processes func() map[uuid.UUID]bool
 
 	mu    sync.Mutex
 	loops map[int64]*namespaceManager // by v2_tenant_namespace.id
@@ -50,7 +48,7 @@ type partitionManager struct {
 	done   chan struct{}
 }
 
-func newPartitionManager(id int16, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts, processes func() map[uuid.UUID]bool) *partitionManager {
+func newPartitionManager(id int16, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts) *partitionManager {
 	return &partitionManager{
 		id:        id,
 		processID: processID,
@@ -58,7 +56,6 @@ func newPartitionManager(id int16, processID uuid.UUID, repo repov2.Repository, 
 		pubsub:    pubsub,
 		l:         l,
 		opts:      opts,
-		processes: processes,
 		loops:     make(map[int64]*namespaceManager),
 		wake:      make(chan []repov2.EventRow, 1024),
 		kick:      make(chan struct{}, 1),
@@ -301,7 +298,7 @@ func (p *partitionManager) register(namespaces []repov2.Namespace) []*namespaceM
 			continue
 		}
 
-		m := newNamespaceManager(ns, p.processID, p.repo, p.l, p.opts, p.kickTail, p.processes)
+		m := newNamespaceManager(ns, p.processID, p.repo, p.l, p.opts)
 		p.loops[ns.ID] = m
 		created = append(created, m)
 	}

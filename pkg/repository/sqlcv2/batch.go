@@ -69,6 +69,138 @@ func (b *AssertPartitionOwnerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const assignTaskGuarded = `-- name: AssignTaskGuarded :batchone
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_active_runs
+    WHERE
+        id = $4::uuid
+        AND tenant_id = $5::uuid
+        AND status = 'QUEUED'
+        AND retry_count + internal_retry_count = $6::integer
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        $7::bigint,
+        locked.id,
+        $8::smallint,
+        $9::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+), invocation AS (
+    UPDATE
+        v2_durable_log_view d
+    SET
+        invocation_count = d.invocation_count + 1,
+        last_event_id = e.id,
+        chunk_ranges = v2_append_chunk(d.chunk_ranges, $3::bigint)
+    FROM
+        e
+    WHERE
+        d.task_id = $4::uuid
+        AND $10::boolean
+)
+UPDATE
+    v2_active_runs t
+SET
+    status = 'ASSIGNED',
+    worker_id = $1::uuid,
+    assigned_at = e.inserted_at,
+    internal_retry_count = t.internal_retry_count + $2::integer,
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, $3::bigint)
+FROM
+    e
+WHERE
+    t.id = $4::uuid
+RETURNING e.id, e.inserted_at
+`
+
+type AssignTaskGuardedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type AssignTaskGuardedParams struct {
+	WorkerID          uuid.UUID `json:"worker_id"`
+	Bump              int32     `json:"bump"`
+	ChunkID           int64     `json:"chunk_id"`
+	ID                uuid.UUID `json:"id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	Attempt           int32     `json:"attempt"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+	IsDurable         bool      `json:"is_durable"`
+}
+
+type AssignTaskGuardedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// The scheduler's TASK_ASSIGNED as one statement: the task's row is locked first (the topic's ids are
+// handed out in commit order), then the event is appended and the row projected, and for a durable
+// task its invocation is started, all of it only while the task is still QUEUED on the attempt the
+// decision was made for. No row: the decision is stale and nothing is written; the scheduler learns
+// the task's real state from the log. bump is one for the first assignment of a task a scheduler
+// found QUEUED when it loaded its snapshot: an earlier assignment of it may have committed
+// asynchronously and been lost after its worker received it, and that worker's attempt number must
+// not be handed out again.
+func (q *Queries) AssignTaskGuarded(ctx context.Context, db DBTX, arg []AssignTaskGuardedParams) *AssignTaskGuardedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.WorkerID,
+			a.Bump,
+			a.ChunkID,
+			a.ID,
+			a.TenantID,
+			a.Attempt,
+			a.TenantNamespaceID,
+			a.Kind,
+			a.Payload,
+			a.IsDurable,
+		}
+		batch.Queue(assignTaskGuarded, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &AssignTaskGuardedBatchResults{br, len(arg), false}
+}
+
+func (b *AssignTaskGuardedBatchResults) QueryRow(f func(int, *AssignTaskGuardedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i AssignTaskGuardedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *AssignTaskGuardedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const buildDispatchMessage = `-- name: BuildDispatchMessage :batchone
 SELECT
     jsonb_strip_nulls(to_jsonb(t) - 'chunk_ranges') AS task,
@@ -272,7 +404,7 @@ type DeactivateWorkerGuardedRow struct {
 	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
 }
 
-// The scheduler's WORKER_DOWN verdict (heartbeat_timeout, process_expired) as one statement: the
+// The scheduler's WORKER_DOWN verdict (heartbeat_timeout) as one statement: the
 // worker's row is locked first (the topic's ids are handed out in commit order), the event is
 // appended and the row projected, all of it only while the worker is still UP on the process the
 // verdict was made for. No row: already down, or re-upped on another process since, and nothing is
@@ -827,6 +959,7 @@ INSERT INTO v2_active_runs (
     schedule_timeout_at,
     triggering_event_id,
     additional_metadata,
+    idempotency_key,
     created_event_id,
     last_event_id,
     chunk_ranges
@@ -850,9 +983,10 @@ INSERT INTO v2_active_runs (
     $16::timestamptz,
     $17::uuid,
     $18::jsonb,
-    currval(($19::text)::regclass),
-    currval(($19::text)::regclass),
-    ARRAY[int8range($20::bigint, $20::bigint, '[]')]
+    $19::text,
+    currval(($20::text)::regclass),
+    currval(($20::text)::regclass),
+    ARRAY[int8range($21::bigint, $21::bigint, '[]')]
 )
 `
 
@@ -881,6 +1015,7 @@ type InsertActiveTaskParams struct {
 	ScheduleTimeoutAt   pgtype.Timestamptz `json:"schedule_timeout_at"`
 	TriggeringEventID   *uuid.UUID         `json:"triggering_event_id"`
 	AdditionalMetadata  []byte             `json:"additional_metadata"`
+	IdempotencyKey      pgtype.Text        `json:"idempotency_key"`
 	EventSequence       string             `json:"event_sequence"`
 	ChunkID             int64              `json:"chunk_id"`
 }
@@ -908,6 +1043,7 @@ func (q *Queries) InsertActiveTask(ctx context.Context, db DBTX, arg []InsertAct
 			a.ScheduleTimeoutAt,
 			a.TriggeringEventID,
 			a.AdditionalMetadata,
+			a.IdempotencyKey,
 			a.EventSequence,
 			a.ChunkID,
 		}
@@ -2218,61 +2354,106 @@ func (b *LockWorkerBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const markAssignmentLost = `-- name: MarkAssignmentLost :batchexec
+const markAssignmentLostGuarded = `-- name: MarkAssignmentLostGuarded :batchone
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_active_runs
+    WHERE
+        id = $2::uuid
+        AND tenant_id = $3::uuid
+        AND status = 'ASSIGNED'
+        AND retry_count + internal_retry_count = $4::integer
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        $5::bigint,
+        locked.id,
+        $6::smallint,
+        $7::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+)
 UPDATE
-    v2_active_runs
+    v2_active_runs t
 SET
-    last_event_id = currval(($1::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, $1::bigint)
+FROM
+    e
 WHERE
-    id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    t.id = $2::uuid
+RETURNING e.id, e.inserted_at
 `
 
-type MarkAssignmentLostBatchResults struct {
+type MarkAssignmentLostGuardedBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type MarkAssignmentLostParams struct {
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
-	ID            uuid.UUID `json:"id"`
+type MarkAssignmentLostGuardedParams struct {
+	ChunkID           int64     `json:"chunk_id"`
+	ID                uuid.UUID `json:"id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	Attempt           int32     `json:"attempt"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
 }
 
-// Projection of TASK_ASSIGNMENT_LOST: the pointer only, the attempt does not change.
-func (q *Queries) MarkAssignmentLost(ctx context.Context, db DBTX, arg []MarkAssignmentLostParams) *MarkAssignmentLostBatchResults {
+type MarkAssignmentLostGuardedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// The scheduler's TASK_ASSIGNMENT_LOST as one statement, written only while the task is still
+// ASSIGNED on the attempt; otherwise nothing is written. The projection moves the pointer only.
+func (q *Queries) MarkAssignmentLostGuarded(ctx context.Context, db DBTX, arg []MarkAssignmentLostGuardedParams) *MarkAssignmentLostGuardedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.EventSequence,
 			a.ChunkID,
 			a.ID,
+			a.TenantID,
+			a.Attempt,
+			a.TenantNamespaceID,
+			a.Kind,
+			a.Payload,
 		}
-		batch.Queue(markAssignmentLost, vals...)
+		batch.Queue(markAssignmentLostGuarded, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &MarkAssignmentLostBatchResults{br, len(arg), false}
+	return &MarkAssignmentLostGuardedBatchResults{br, len(arg), false}
 }
 
-func (b *MarkAssignmentLostBatchResults) Exec(f func(int, error)) {
+func (b *MarkAssignmentLostGuardedBatchResults) QueryRow(f func(int, *MarkAssignmentLostGuardedRow, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
+		var i MarkAssignmentLostGuardedRow
 		if b.closed {
 			if f != nil {
-				f(t, ErrBatchAlreadyClosed)
+				f(t, nil, ErrBatchAlreadyClosed)
 			}
 			continue
 		}
-		_, err := b.br.Exec()
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
 		if f != nil {
-			f(t, err)
+			f(t, &i, err)
 		}
 	}
 }
 
-func (b *MarkAssignmentLostBatchResults) Close() error {
+func (b *MarkAssignmentLostGuardedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -2548,50 +2729,45 @@ func (b *ReadNewNamespaceEventsBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const requeueTask = `-- name: RequeueTask :batchexec
-UPDATE
-    v2_active_runs
-SET
-    status = 'QUEUED',
-    worker_id = NULL,
-    assigned_at = NULL,
-    internal_retry_count = internal_retry_count + 1,
-    last_event_id = currval(($1::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :batchexec
+DELETE FROM
+    v2_idempotency_key k
+USING
+    v2_active_runs t
+JOIN
+    v2_task_version v ON v.id = t.task_version_id
 WHERE
-    id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    t.id = $1::uuid
+    AND t.idempotency_key IS NOT NULL
+    AND v.idempotency_method = 'STATUS'
+    AND k.tenant_id = t.tenant_id
+    AND k.namespace = t.namespace
+    AND k.key = t.idempotency_key
+    AND k.claimed_by_task_id = t.id
 `
 
-type RequeueTaskBatchResults struct {
+type ReleaseIdempotencyKeyBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type RequeueTaskParams struct {
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
-	ID            uuid.UUID `json:"id"`
-}
-
-// Projection of TASK_REQUEUED: an assignment given up on. The attempt number moves on, so a late
-// report from the abandoned attempt is refused by LockTask.
-func (q *Queries) RequeueTask(ctx context.Context, db DBTX, arg []RequeueTaskParams) *RequeueTaskBatchResults {
+// v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
+// moves its active row: a key claimed under the STATUS method is released by the task's final
+// status. A key the task claimed but no longer holds (expired and reclaimed) is left to its holder.
+func (q *Queries) ReleaseIdempotencyKey(ctx context.Context, db DBTX, id []uuid.UUID) *ReleaseIdempotencyKeyBatchResults {
 	batch := &pgx.Batch{}
-	for _, a := range arg {
+	for _, a := range id {
 		vals := []interface{}{
-			a.EventSequence,
-			a.ChunkID,
-			a.ID,
+			a,
 		}
-		batch.Queue(requeueTask, vals...)
+		batch.Queue(releaseIdempotencyKey, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &RequeueTaskBatchResults{br, len(arg), false}
+	return &ReleaseIdempotencyKeyBatchResults{br, len(id), false}
 }
 
-func (b *RequeueTaskBatchResults) Exec(f func(int, error)) {
+func (b *ReleaseIdempotencyKeyBatchResults) Exec(f func(int, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
 		if b.closed {
@@ -2607,7 +2783,116 @@ func (b *RequeueTaskBatchResults) Exec(f func(int, error)) {
 	}
 }
 
-func (b *RequeueTaskBatchResults) Close() error {
+func (b *ReleaseIdempotencyKeyBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const requeueTaskGuarded = `-- name: RequeueTaskGuarded :batchone
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_active_runs
+    WHERE
+        id = $2::uuid
+        AND tenant_id = $3::uuid
+        AND status = 'ASSIGNED'
+        AND retry_count + internal_retry_count = $4::integer
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        $5::bigint,
+        locked.id,
+        $6::smallint,
+        $7::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+)
+UPDATE
+    v2_active_runs t
+SET
+    status = 'QUEUED',
+    worker_id = NULL,
+    assigned_at = NULL,
+    internal_retry_count = t.internal_retry_count + 1,
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, $1::bigint)
+FROM
+    e
+WHERE
+    t.id = $2::uuid
+RETURNING e.id, e.inserted_at
+`
+
+type RequeueTaskGuardedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type RequeueTaskGuardedParams struct {
+	ChunkID           int64     `json:"chunk_id"`
+	ID                uuid.UUID `json:"id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	Attempt           int32     `json:"attempt"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+}
+
+type RequeueTaskGuardedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// The scheduler's TASK_REQUEUED as one statement, written only while the task is still ASSIGNED on
+// the attempt it gives up on; otherwise nothing is written. The attempt number moves on, so a late
+// report from the abandoned attempt is refused by LockTask.
+func (q *Queries) RequeueTaskGuarded(ctx context.Context, db DBTX, arg []RequeueTaskGuardedParams) *RequeueTaskGuardedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ChunkID,
+			a.ID,
+			a.TenantID,
+			a.Attempt,
+			a.TenantNamespaceID,
+			a.Kind,
+			a.Payload,
+		}
+		batch.Queue(requeueTaskGuarded, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &RequeueTaskGuardedBatchResults{br, len(arg), false}
+}
+
+func (b *RequeueTaskGuardedBatchResults) QueryRow(f func(int, *RequeueTaskGuardedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i RequeueTaskGuardedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *RequeueTaskGuardedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -2848,66 +3133,6 @@ func (b *SetWorkerListenerBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const startDurableInvocation = `-- name: StartDurableInvocation :batchexec
-UPDATE
-    v2_durable_log_view
-SET
-    invocation_count = invocation_count + 1,
-    last_event_id = currval(($1::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
-WHERE
-    task_id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
-`
-
-type StartDurableInvocationBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-type StartDurableInvocationParams struct {
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
-	TaskID        uuid.UUID `json:"task_id"`
-}
-
-// Every assignment of a durable task is a new invocation; TASK_ASSIGNED carries the count.
-func (q *Queries) StartDurableInvocation(ctx context.Context, db DBTX, arg []StartDurableInvocationParams) *StartDurableInvocationBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range arg {
-		vals := []interface{}{
-			a.EventSequence,
-			a.ChunkID,
-			a.TaskID,
-		}
-		batch.Queue(startDurableInvocation, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &StartDurableInvocationBatchResults{br, len(arg), false}
-}
-
-func (b *StartDurableInvocationBatchResults) Exec(f func(int, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		if b.closed {
-			if f != nil {
-				f(t, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		_, err := b.br.Exec()
-		if f != nil {
-			f(t, err)
-		}
-	}
-}
-
-func (b *StartDurableInvocationBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
 const touchWorkerLabels = `-- name: TouchWorkerLabels :batchexec
 UPDATE
     v2_worker
@@ -2965,76 +3190,6 @@ func (b *TouchWorkerLabelsBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *TouchWorkerLabelsBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
-const updateActiveRunAssigned = `-- name: UpdateActiveRunAssigned :batchexec
-UPDATE
-    v2_active_runs
-SET
-    status = 'ASSIGNED',
-    worker_id = $1::uuid,
-    assigned_at = now(),
-    internal_retry_count = internal_retry_count + $2::integer,
-    last_event_id = currval(($3::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
-WHERE
-    id = $5::uuid
-    AND COALESCE(last_event_id, 0) < currval(($3::text)::regclass)
-`
-
-type UpdateActiveRunAssignedBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-type UpdateActiveRunAssignedParams struct {
-	WorkerID      uuid.UUID `json:"worker_id"`
-	Bump          int32     `json:"bump"`
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
-	ID            uuid.UUID `json:"id"`
-}
-
-// Projection of TASK_ASSIGNED. LockTask has checked that the task is QUEUED on the attempt. bump is
-// one for the first assignment of a task a scheduler found QUEUED when it loaded its snapshot: an
-// earlier assignment of it may have committed asynchronously and been lost after its worker received
-// it, and that worker's attempt number must not be handed out again.
-func (q *Queries) UpdateActiveRunAssigned(ctx context.Context, db DBTX, arg []UpdateActiveRunAssignedParams) *UpdateActiveRunAssignedBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range arg {
-		vals := []interface{}{
-			a.WorkerID,
-			a.Bump,
-			a.EventSequence,
-			a.ChunkID,
-			a.ID,
-		}
-		batch.Queue(updateActiveRunAssigned, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &UpdateActiveRunAssignedBatchResults{br, len(arg), false}
-}
-
-func (b *UpdateActiveRunAssignedBatchResults) Exec(f func(int, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		if b.closed {
-			if f != nil {
-				f(t, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		_, err := b.br.Exec()
-		if f != nil {
-			f(t, err)
-		}
-	}
-}
-
-func (b *UpdateActiveRunAssignedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -3226,6 +3381,75 @@ func (b *UpdateDurableLogViewEntrySatisfiedBatchResults) QueryRow(f func(int, *U
 }
 
 func (b *UpdateDurableLogViewEntrySatisfiedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateIdempotencyKeyClaimed = `-- name: UpdateIdempotencyKeyClaimed :batchexec
+UPDATE
+    v2_idempotency_key
+SET
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    tenant_id = $3::uuid
+    AND namespace = $4::text
+    AND key = $5::text
+    AND claimed_by_task_id = $6::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type UpdateIdempotencyKeyClaimedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateIdempotencyKeyClaimedParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	TenantID      uuid.UUID `json:"tenant_id"`
+	Namespace     string    `json:"namespace"`
+	Key           string    `json:"key"`
+	TaskID        uuid.UUID `json:"task_id"`
+}
+
+// The pointer of a key ClaimIdempotencyKeys gave this task: the TASK_CREATED just appended on its
+// topic, in the same transaction as the claim (the key row's comment in v2.sql).
+func (q *Queries) UpdateIdempotencyKeyClaimed(ctx context.Context, db DBTX, arg []UpdateIdempotencyKeyClaimedParams) *UpdateIdempotencyKeyClaimedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.TenantID,
+			a.Namespace,
+			a.Key,
+			a.TaskID,
+		}
+		batch.Queue(updateIdempotencyKeyClaimed, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateIdempotencyKeyClaimedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateIdempotencyKeyClaimedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

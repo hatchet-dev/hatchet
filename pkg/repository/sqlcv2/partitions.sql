@@ -206,13 +206,3 @@ SELECT
 -- (event-sourced scheduler design 3.4).
 SELECT
     set_config('synchronous_commit', @value::text, true);
-
--- name: ListLiveProcesses :many
--- The gRPC processes that can still deliver to their workers.
-SELECT
-    process_id
-FROM
-    v2_process
-WHERE
-    kind = 'DISPATCHER'
-    AND expires_at > now();

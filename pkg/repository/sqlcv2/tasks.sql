@@ -56,62 +56,155 @@ INSERT INTO v2_active_runs (
     ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
 );
 
--- name: UpdateActiveRunAssigned :batchexec
--- Projection of TASK_ASSIGNED. LockTask has checked that the task is QUEUED on the attempt. bump is
--- one for the first assignment of a task a scheduler found QUEUED when it loaded its snapshot: an
--- earlier assignment of it may have committed asynchronously and been lost after its worker received
--- it, and that worker's attempt number must not be handed out again.
+-- name: AssignTaskGuarded :batchone
+-- The scheduler's TASK_ASSIGNED as one statement: the task's row is locked first (the topic's ids are
+-- handed out in commit order), then the event is appended and the row projected, and for a durable
+-- task its invocation is started, all of it only while the task is still QUEUED on the attempt the
+-- decision was made for. No row: the decision is stale and nothing is written; the scheduler learns
+-- the task's real state from the log. bump is one for the first assignment of a task a scheduler
+-- found QUEUED when it loaded its snapshot: an earlier assignment of it may have committed
+-- asynchronously and been lost after its worker received it, and that worker's attempt number must
+-- not be handed out again.
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_active_runs
+    WHERE
+        id = @id::uuid
+        AND tenant_id = @tenant_id::uuid
+        AND status = 'QUEUED'
+        AND retry_count + internal_retry_count = @attempt::integer
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        @tenant_namespace_id::bigint,
+        locked.id,
+        @kind::smallint,
+        @payload::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+), invocation AS (
+    UPDATE
+        v2_durable_log_view d
+    SET
+        invocation_count = d.invocation_count + 1,
+        last_event_id = e.id,
+        chunk_ranges = v2_append_chunk(d.chunk_ranges, @chunk_id::bigint)
+    FROM
+        e
+    WHERE
+        d.task_id = @id::uuid
+        AND @is_durable::boolean
+)
 UPDATE
-    v2_active_runs
+    v2_active_runs t
 SET
     status = 'ASSIGNED',
     worker_id = @worker_id::uuid,
-    assigned_at = now(),
-    internal_retry_count = internal_retry_count + @bump::integer,
-    last_event_id = currval((@event_sequence::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+    assigned_at = e.inserted_at,
+    internal_retry_count = t.internal_retry_count + @bump::integer,
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
+FROM
+    e
 WHERE
-    id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    t.id = @id::uuid
+RETURNING e.id, e.inserted_at;
 
--- name: RequeueTask :batchexec
--- Projection of TASK_REQUEUED: an assignment given up on. The attempt number moves on, so a late
+-- name: RequeueTaskGuarded :batchone
+-- The scheduler's TASK_REQUEUED as one statement, written only while the task is still ASSIGNED on
+-- the attempt it gives up on; otherwise nothing is written. The attempt number moves on, so a late
 -- report from the abandoned attempt is refused by LockTask.
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_active_runs
+    WHERE
+        id = @id::uuid
+        AND tenant_id = @tenant_id::uuid
+        AND status = 'ASSIGNED'
+        AND retry_count + internal_retry_count = @attempt::integer
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        @tenant_namespace_id::bigint,
+        locked.id,
+        @kind::smallint,
+        @payload::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+)
 UPDATE
-    v2_active_runs
+    v2_active_runs t
 SET
     status = 'QUEUED',
     worker_id = NULL,
     assigned_at = NULL,
-    internal_retry_count = internal_retry_count + 1,
-    last_event_id = currval((@event_sequence::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
-WHERE
-    id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
-
--- name: MarkAssignmentLost :batchexec
--- Projection of TASK_ASSIGNMENT_LOST: the pointer only, the attempt does not change.
-UPDATE
-    v2_active_runs
-SET
-    last_event_id = currval((@event_sequence::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
-WHERE
-    id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
-
--- name: ListUnackedTasks :many
--- Of the given tasks, those still ASSIGNED, with the attempt they are on: sent towards a worker that
--- has reported nothing yet.
-SELECT
-    id,
-    (retry_count + internal_retry_count)::integer AS attempt
+    internal_retry_count = t.internal_retry_count + 1,
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
 FROM
-    v2_active_runs
+    e
 WHERE
-    id = ANY(@ids::uuid[])
-    AND status = 'ASSIGNED';
+    t.id = @id::uuid
+RETURNING e.id, e.inserted_at;
+
+-- name: MarkAssignmentLostGuarded :batchone
+-- The scheduler's TASK_ASSIGNMENT_LOST as one statement, written only while the task is still
+-- ASSIGNED on the attempt; otherwise nothing is written. The projection moves the pointer only.
+WITH locked AS (
+    SELECT
+        id
+    FROM
+        v2_active_runs
+    WHERE
+        id = @id::uuid
+        AND tenant_id = @tenant_id::uuid
+        AND status = 'ASSIGNED'
+        AND retry_count + internal_retry_count = @attempt::integer
+    FOR UPDATE
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        @tenant_namespace_id::bigint,
+        locked.id,
+        @kind::smallint,
+        @payload::bytea
+    FROM
+        locked
+    RETURNING id, inserted_at
+)
+UPDATE
+    v2_active_runs t
+SET
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
+FROM
+    e
+WHERE
+    t.id = @id::uuid
+RETURNING e.id, e.inserted_at;
 
 -- name: BuildDispatchMessage :batchone
 -- What the scheduler pushes to the dispatcher for an assignment it has just written (TASK_ASSIGNED
@@ -227,16 +320,6 @@ WHERE
     AND t.namespace = @namespace::text
 ORDER BY
     t.id;
-
--- name: ListFinalizedRuns :many
--- Of the given tasks, those that are final: a TASK_CREATED the tail re-reads for one of them is a
--- task the snapshot has already let go of.
-SELECT
-    id
-FROM
-    v2_finalized_runs
-WHERE
-    id = ANY(@ids::uuid[]);
 
 -- name: GetActiveTaskInfo :one
 -- What the ingestion layer needs to route a worker's event for a task it did not assign itself, and

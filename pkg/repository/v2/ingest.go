@@ -174,66 +174,6 @@ var finalEventKinds = map[TaskFinalStatus]EventKind{
 	TaskFinalStatusCancelled: EventKindTaskCancelled,
 }
 
-// The headers of the events this file appends (event-sourced scheduler design, 2.1 and 2.4).
-
-// TaskCreatedHeader carries every column of the task's active row that is not derived from its
-// version, so the views can be rebuilt from the log (the finalized row does not copy
-// additional_metadata: it is read from here through created_event_id). Exported for the readers of
-// a finalized run (the run subscriptions, GetRunDetails), which take the task's action id and
-// metadata from here: the version row is rewritten in place by a registration, the header is not.
-type TaskCreatedHeader struct {
-	Namespace           string                  `json:"namespace"`
-	TaskVersionID       uuid.UUID               `json:"task_version_id"`
-	Revision            int64                   `json:"revision"`
-	ActionID            string                  `json:"action_id"`
-	Queue               string                  `json:"queue"`
-	Priority            int32                   `json:"priority"`
-	SlotType            string                  `json:"slot_type"`
-	Sticky              sqlcv2.V2StickyStrategy `json:"sticky"`
-	DesiredWorker       *uuid.UUID              `json:"desired_worker_id,omitempty"`
-	DesiredWorkerLabels json.RawMessage         `json:"desired_worker_labels,omitempty"`
-	RootTaskID          uuid.UUID               `json:"root_task_id"`
-	ParentTaskID        *uuid.UUID              `json:"parent_task_id,omitempty"`
-	ChildIndex          *int32                  `json:"child_index,omitempty"`
-	ChildKey            *string                 `json:"child_key,omitempty"`
-	AdditionalMetadata  json.RawMessage         `json:"additional_metadata,omitempty"`
-	IdempotencyKey      *string                 `json:"idempotency_key,omitempty"`
-	Waiter              *Waiter                 `json:"waiter,omitempty"`
-	Trigger             *taskTrigger            `json:"trigger,omitempty"`
-}
-
-type taskTrigger struct {
-	EventID uuid.UUID `json:"event_id"`
-}
-
-type userEventHeader struct {
-	Namespace string `json:"namespace"`
-	Key       string `json:"key"`
-}
-
-type durableEntryHeader struct {
-	NodeID          int64     `json:"node_id"`
-	InvocationCount int32     `json:"invocation_count,omitempty"`
-	Kind            string    `json:"kind,omitempty"`
-	TaskID          uuid.UUID `json:"task_id"`
-	Status          string    `json:"status,omitempty"`
-	ChunkID         int64     `json:"chunk_id,omitempty"`
-}
-
-// ReportHeader is the header of TASK_STARTED and of the final events.
-type ReportHeader struct {
-	Attempt         *int32           `json:"attempt,omitempty"`
-	At              time.Time        `json:"at"`
-	Reason          string           `json:"reason,omitempty"`
-	Error           *string          `json:"error,omitempty"`
-	SatisfiedWaiter *satisfiedWaiter `json:"satisfied_waiter,omitempty"`
-}
-
-type satisfiedWaiter struct {
-	Waiter
-	DeliveredBy *uuid.UUID `json:"delivered_by,omitempty"`
-}
-
 func nullTimestamptz(t *time.Time) pgtype.Timestamptz {
 	if t == nil {
 		return pgtype.Timestamptz{}
@@ -838,7 +778,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
 
 	if opts.Waiter != nil {
-		header.SatisfiedWaiter = &satisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
+		header.SatisfiedWaiter = &SatisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
 	}
 
 	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
