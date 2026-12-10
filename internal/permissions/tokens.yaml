@@ -16,6 +16,11 @@ unavailable:
     - TenantInviteReject
     - MetadataListIntegrations
 
+# unavailable operations a token may still call on its own row, so the CLI can revoke its token on logout
+self:
+  rest:
+    - ApiTokenUpdateRevoke
+
 capabilities:
   all:
     bundle: true

@@ -275,7 +275,7 @@ function ScheduledRunsTable({
         scheduledRun={showScheduledRunRevoke}
         setShowScheduledRunRevoke={setShowScheduledRunRevoke}
         onSuccess={() => {
-          refetch();
+          void refetch();
           setShowScheduledRunRevoke(undefined);
         }}
       />
@@ -290,7 +290,7 @@ function ScheduledRunsTable({
           }
         }}
         onSuccess={() => {
-          refetch();
+          void refetch();
           setRowSelection({});
           setCancelParams(null);
         }}
@@ -307,7 +307,7 @@ function ScheduledRunsTable({
           }
         }}
         onSuccess={() => {
-          refetch();
+          void refetch();
           setRowSelection({});
           setRescheduleParams(null);
         }}
@@ -349,7 +349,7 @@ function ScheduledRunsTable({
         columnKeyToName={ScheduledRunColumn}
         refetchProps={{
           isRefetching,
-          onRefetch: refetch,
+          onRefetch: () => void refetch(),
         }}
         onResetFilters={resetFilters}
         rowSelection={rowSelection}

@@ -73,7 +73,7 @@ func (a *AuthZ) authorizeSecured(c echo.Context, r *middleware.RouteInfo) error 
 
 	req := pkgauthz.Request{
 		Principal: pkgauthz.PrincipalFrom(ctx),
-		Action:    pkgauthz.REST(r.OperationID, tenantID),
+		Action:    pkgauthz.RESTAction{OperationID: r.OperationID, TenantID: tenantID, APITokenID: apiTokenFromEcho(c)},
 	}
 
 	d, err := a.authorizer.Authorize(context.WithValue(ctx, echoRequestCtxKey{}, echoRequest{c: c, route: r}), req)
@@ -140,6 +140,15 @@ func EchoRequestFrom(ctx context.Context) (echo.Context, *middleware.RouteInfo, 
 func tenantFromEcho(c echo.Context) *uuid.UUID {
 	if tenant, ok := c.Get("tenant").(*sqlcv1.Tenant); ok && tenant != nil {
 		id := tenant.ID
+		return &id
+	}
+
+	return nil
+}
+
+func apiTokenFromEcho(c echo.Context) *uuid.UUID {
+	if token, ok := c.Get("api-token").(*sqlcv1.APIToken); ok && token != nil {
+		id := token.ID
 		return &id
 	}
 

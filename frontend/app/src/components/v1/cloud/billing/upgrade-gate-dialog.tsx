@@ -49,7 +49,7 @@ import type {
   SubscriptionPlanList,
 } from '@/lib/api/generated/control-plane/data-contracts';
 import { OFFICE_HOURS_URL, PRICING_URL } from '@/lib/external-links';
-import { cn } from '@/lib/utils';
+import { cn, lookup } from '@/lib/utils';
 import { formatRetentionPeriod } from '@/lib/utils/retention';
 import { appRoutes } from '@/router';
 import { ChevronDownIcon } from '@radix-ui/react-icons';
@@ -210,10 +210,10 @@ const OVERAGE_FALLBACK: Partial<
   events: { price: 2, units: 1_000_000 },
 };
 
-const DAILY_LIMIT_TO_RESOURCE: Record<string, ResourceId> = {
+const DAILY_LIMIT_TO_RESOURCE = {
   task_runs_daily_limit: 'task_runs',
   events_daily_limit: 'events',
-};
+} as const satisfies Record<string, ResourceId>;
 
 type ComparisonRow = {
   id: ResourceId;
@@ -315,8 +315,8 @@ function toResourceId(featureId?: string): ResourceId | null {
   if (!featureId) {
     return null;
   }
-  const mapped = DAILY_LIMIT_TO_RESOURCE[featureId] ?? featureId;
-  return RESOURCES.some((resource) => resource.id === mapped) ? mapped : null;
+  const mapped = lookup(DAILY_LIMIT_TO_RESOURCE, featureId) ?? featureId;
+  return RESOURCES.find((resource) => resource.id === mapped)?.id ?? null;
 }
 
 function salesUrl(tenantName?: string, tenantId?: string) {
@@ -338,7 +338,7 @@ function buildComparison(input: {
   const free = freePlan(input.planList?.plans);
   const freeDaily = new Map(
     (input.planList?.freeLimits ?? []).map((limit) => [
-      DAILY_LIMIT_TO_RESOURCE[limit.featureId] ?? limit.featureId,
+      lookup(DAILY_LIMIT_TO_RESOURCE, limit.featureId) ?? limit.featureId,
       formatCount(limit.limit),
     ]),
   );

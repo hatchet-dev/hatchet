@@ -39,10 +39,14 @@ function readStickyOnboarded(tenantId: string | undefined): boolean {
 // flashing the nudge at tenants whose state is simply not known yet. Once a
 // tenant is seen as set up, that is remembered per browser: it cannot become
 // un-set-up, and run retention may later delete the run that proved it.
-export function useTenantOnboarded(tenantId: string | undefined): {
+interface TenantOnboarded {
   onboarded: boolean;
   isLoading: boolean;
-} {
+}
+
+export function useTenantOnboarded(
+  tenantId: string | undefined,
+): TenantOnboarded {
   const { isSelfHosted } = useControlPlane();
   const sticky = readStickyOnboarded(tenantId);
 

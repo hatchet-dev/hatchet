@@ -42,7 +42,12 @@ if (referralCode) {
 
 captureUtmParams(window.location.search);
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root');
+if (!root) {
+  throw new Error('Missing #root element');
+}
+
+ReactDOM.createRoot(root).render(
   <QueryClientProvider client={queryClient}>
     <Router />
   </QueryClientProvider>,

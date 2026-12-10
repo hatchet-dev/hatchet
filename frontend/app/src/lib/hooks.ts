@@ -26,6 +26,10 @@ function isAPIError(data: unknown): data is APIError {
 
 const GENERIC_MESSAGE = 'An internal error occurred.';
 
+interface ApiErrorHandler {
+  handleApiError: (error: AxiosError) => void;
+}
+
 export function useApiError(
   props: {
     setFieldErrors?: Dispatch<SetStateAction<Record<string, string>>>;
@@ -33,9 +37,7 @@ export function useApiError(
     // it will use the global toast.
     setErrors?: (errors: string[]) => void;
   } = {},
-): {
-  handleApiError: (error: AxiosError) => void;
-} {
+): ApiErrorHandler {
   const { toast } = useToast();
 
   const handler = props.setErrors

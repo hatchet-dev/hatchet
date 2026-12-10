@@ -6,10 +6,7 @@ import type { AdditionalMetadataProp } from '../hooks/use-runs-table-filters';
 import { RunsEmptyGraphic } from './runs-empty-graphic';
 import { RunsFilterSidebar } from './runs-filter-sidebar';
 import { RequestTimeoutCloudCTAEmptyState } from './runs-timeout-empty-state';
-import {
-  QueueMetricsButton,
-  V1WorkflowRunsMetricsView,
-} from './task-runs-metrics';
+import { RunsMoreMenu, V1WorkflowRunsMetricsView } from './task-runs-metrics';
 import { columns, TaskRunColumn } from './v1/task-runs-columns';
 import type { DataPoint } from '@/components/v1/molecules/charts/zoomable';
 import { ZoomableChart } from '@/components/v1/molecules/charts/zoomable';
@@ -32,6 +29,7 @@ import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { queries, V1TaskStatus } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { docsPages } from '@/lib/generated/docs';
 import { timeWindowLabel } from '@/lib/utils/retention';
@@ -198,7 +196,9 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
         handleTaskRunIdClick,
         handleAdditionalMetadataOpenChange,
         handleIdempotencyKeyClick,
-        canReplayAsNew ? replayAsNew : undefined,
+        canReplayAsNew
+          ? (run: V1TaskSummary) => void replayAsNew(run)
+          : undefined,
       ),
     [
       tenantId,
@@ -240,9 +240,7 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
   const windowLabel = timeWindowLabel(filters.timeWindow);
 
   const endActions =
-    sidebarLayout && !hideCounts && !hideMetrics
-      ? [<QueueMetricsButton key="queue-metrics" />]
-      : [];
+    !hideCounts && !hideMetrics ? [<RunsMoreMenu key="more" />] : [];
 
   const leftActions = [
     ...(!sidebarLayout && !hideCounts
@@ -379,6 +377,7 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
           }}
           onResetFilters={filters.resetFilters}
           filtersInSidebar={sidebarLayout}
+          compact
         />
       </div>
     </>

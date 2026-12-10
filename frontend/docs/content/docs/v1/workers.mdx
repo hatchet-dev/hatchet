@@ -111,6 +111,21 @@ bundle exec ruby worker.rb
   </Tabs.Tab>
 </Tabs>
 
+<Callout type="info">
+  In TypeScript, `worker.start()` resolves only when the worker stops, so
+  `await worker.start()` never returns while the worker runs. To start a worker
+  and trigger runs from the same script, start it without awaiting it and wait
+  for it to register with `waitUntilReady()` (the default timeout is 10 seconds):
+
+```typescript
+void worker.start();
+await worker.waitUntilReady();
+
+await simple.run({ Message: "hello" });
+```
+
+</Callout>
+
 Once the worker starts, you will see logs confirming it is connected:
 
 ```

@@ -113,7 +113,7 @@ function StreamTopicsTable() {
       columnKeyToName={StreamTopicColumn}
       refetchProps={{
         isRefetching,
-        onRefetch: refetch,
+        onRefetch: () => void refetch(),
       }}
       onResetFilters={resetFilters}
       emptyState={

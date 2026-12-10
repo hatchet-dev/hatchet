@@ -411,6 +411,7 @@ function FilterControl<TData>({
             {filteredOptions.length > 0 ? (
               filteredOptions.map((option) => {
                 const isChecked = selectedValues.includes(option.value);
+                const subColumnId = option.subFilterColumnId;
                 const subColumn = option.subFilterColumnId
                   ? table.getColumn(option.subFilterColumnId)
                   : undefined;
@@ -453,7 +454,7 @@ function FilterControl<TData>({
                       </Label>
                     </div>
                     {option.subOptions &&
-                      option.subFilterColumnId &&
+                      subColumnId &&
                       option.subOptions.map((sub) => {
                         const otherSub = allSubValues.find(
                           (v) => v !== sub.value,
@@ -471,7 +472,6 @@ function FilterControl<TData>({
                               id={`${filter.columnId}-${option.value}-${sub.value}`}
                               checked={subIsChecked}
                               onCheckedChange={(checked) => {
-                                const subColumnId = option.subFilterColumnId!;
                                 table.setColumnFilters((prev) => {
                                   const next = prev.filter(
                                     (f) =>

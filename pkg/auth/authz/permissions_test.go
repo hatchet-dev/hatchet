@@ -76,6 +76,8 @@ roles:
 
 	tokens := `unavailable:
   rest: [Mint]
+self:
+  rest: [Mint]
 capabilities:
   all:
     bundle: true
@@ -112,6 +114,7 @@ capabilities:
 		"no all capability":                          strings.Replace(tokens, "all:", "everything:", 1),
 		"granted and unavailable":                    strings.Replace(tokens, "rest: [Read]", "rest: [Read, Mint]", 1),
 		"capability without a description":           strings.Replace(tokens, "    description: Events\n", "", 1),
+		"self operation that is not unavailable":     strings.Replace(tokens, "self:\n  rest: [Mint]", "self:\n  rest: [Read]", 1),
 	} {
 		_, err := LoadTokenPermissions([]byte(file), spec, svc)
 		require.Error(t, err, name)

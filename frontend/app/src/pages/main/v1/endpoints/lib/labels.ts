@@ -31,7 +31,7 @@ export const labelsToRows = (
 export const rowsToLabels = (
   rows: LabelRow[],
   existing: Record<string, unknown> = {},
-): Record<string, unknown> => {
+) => {
   const labels: Record<string, unknown> = {};
 
   for (const { key, value } of rows) {

@@ -21,7 +21,12 @@ const WORKER_LIMIT = 6;
 
 // Aggregate available / limit slots across every slot type of a worker, so the
 // panel can show a single compact "free" figure per worker.
-function slotSummary(worker: Worker): { available: number; limit: number } {
+interface SlotSummary {
+  available: number;
+  limit: number;
+}
+
+function slotSummary(worker: Worker): SlotSummary {
   const slotConfig = worker.slotConfig ?? {};
   let available = 0;
   let limit = 0;

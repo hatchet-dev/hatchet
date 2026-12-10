@@ -153,9 +153,14 @@ export function NewTenantSaverForm({
 
   const shardsQuery = useQuery({
     queryKey: ['organization:available-shards', selectedOrgId ?? ''] as const,
-    queryFn: async () =>
-      (await controlPlaneApi.organizationListAvailableShards(selectedOrgId!))
-        .data,
+    queryFn: async () => {
+      if (!selectedOrgId) {
+        throw new Error('No organization id');
+      }
+      return (
+        await controlPlaneApi.organizationListAvailableShards(selectedOrgId)
+      ).data;
+    },
     enabled: Boolean(isControlPlaneEnabled && selectedOrgId),
   });
 

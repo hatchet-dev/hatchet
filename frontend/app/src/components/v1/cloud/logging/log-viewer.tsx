@@ -40,9 +40,16 @@ const DATE_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = {
   hour12: false,
 };
 
+interface LevelStyle {
+  bg: string;
+  text: string;
+  dot: string;
+  content: string;
+}
+
 const levelToStyle = (
   level: V1LogLineLevelIncludingEvictionNotice,
-): { bg: string; text: string; dot: string; content: string } => {
+): LevelStyle => {
   if (level === 'EVICTION_NOTICE') {
     return {
       bg: 'bg-indigo-500/20',
@@ -540,7 +547,7 @@ export function LogViewer({
                   )}
                   onClick={
                     onViewRun && log.taskExternalId
-                      ? () => onViewRun(log.taskExternalId!)
+                      ? onViewRun.bind(null, log.taskExternalId)
                       : undefined
                   }
                 >

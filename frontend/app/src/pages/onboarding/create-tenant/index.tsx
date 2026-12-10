@@ -58,7 +58,7 @@ export default function CreateTenant() {
               });
           }
 
-          redirectOrNavigate({
+          void redirectOrNavigate({
             to: appRoutes.tenantOverviewRoute.to,
             params: { tenant: tenantId },
             replace: true,

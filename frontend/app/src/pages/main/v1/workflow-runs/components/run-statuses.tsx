@@ -9,7 +9,7 @@ import {
 } from '@/components/v1/ui/tooltip';
 import type { JobRunStatus, StepRunStatus, WorkflowRunStatus } from '@/lib/api';
 import { V1TaskStatus } from '@/lib/api';
-import { capitalize } from '@/lib/utils';
+import { capitalize, lookup } from '@/lib/utils';
 import { HoverCardContent } from '@radix-ui/react-hover-card';
 
 type RunStatusType =
@@ -66,10 +66,10 @@ function createV1RunStatusVariant(status: V1TaskStatus): RunStatusVariant {
   }
 }
 
-const RUN_STATUS_REASONS: Record<string, string> = {
+const RUN_STATUS_REASONS = {
   TIMED_OUT: 'Runtime Timed Out',
   SCHEDULING_TIMED_OUT: 'Scheduling Timed Out',
-};
+} as const satisfies Record<string, string>;
 
 const RUN_STATUS_VARIANTS_REASON_OVERRIDES: Record<
   keyof typeof RUN_STATUS_REASONS,
@@ -99,7 +99,7 @@ export function RunStatus({
 }) {
   const { text, variant } = createRunStatusVariant(status);
   const { text: overrideText, variant: overrideVariant } =
-    (reason && RUN_STATUS_VARIANTS_REASON_OVERRIDES[reason]) || {};
+    (reason && lookup(RUN_STATUS_VARIANTS_REASON_OVERRIDES, reason)) || {};
 
   const badge = (
     <Badge variant={overrideVariant || variant} className={className}>
@@ -115,7 +115,9 @@ export function RunStatus({
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger>{badge}</TooltipTrigger>
-        <TooltipContent>{RUN_STATUS_REASONS[reason] || reason}</TooltipContent>
+        <TooltipContent>
+          {lookup(RUN_STATUS_REASONS, reason) || reason}
+        </TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );

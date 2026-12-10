@@ -19,6 +19,7 @@ type Action interface {
 type RESTAction struct {
 	OperationID string
 	TenantID    *uuid.UUID // the tenant the route acts on; nil for routes outside any tenant
+	APITokenID  *uuid.UUID // the API token the route acts on; nil for routes outside any API token
 }
 
 type GRPCAction struct {
