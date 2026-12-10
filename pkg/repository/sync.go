@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
@@ -46,6 +48,11 @@ type SyncRepository interface {
 	SyncDeleteTenantMember(ctx context.Context, db sqlcv1.DBTX, id uuid.UUID) error
 
 	SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error)
+
+	// SetShardStreamCredential stores the credential the API uses to dial the control plane.
+	SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error
+	// GetShardStreamCredential returns false when this shard has not stored a credential.
+	GetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX) (token, streamURL string, ok bool, err error)
 }
 
 type syncRepository struct {
@@ -112,4 +119,25 @@ func (r *syncRepository) SyncDeleteTenantMember(ctx context.Context, db sqlcv1.D
 
 func (r *syncRepository) SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error) {
 	return r.queries.SyncUpsertTenantAlertingSettings(ctx, db, arg)
+}
+
+func (r *syncRepository) SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error {
+	return r.queries.SetShardStreamCredential(ctx, db, sqlcv1.SetShardStreamCredentialParams{
+		Token:     token,
+		Streamurl: streamURL,
+	})
+}
+
+func (r *syncRepository) GetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX) (string, string, bool, error) {
+	row, err := r.queries.GetShardStreamCredential(ctx, db)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if row == nil || row.Token == "" || row.StreamUrl == "" {
+		return "", "", false, nil
+	}
+	return row.Token, row.StreamUrl, true, nil
 }
