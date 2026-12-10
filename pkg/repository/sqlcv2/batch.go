@@ -437,7 +437,7 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    tenant_id = $1::uuid
+    namespace_id = $1::bigint
     AND topic_id = $2::uuid
     AND id = $3::bigint
 `
@@ -449,9 +449,9 @@ type GetEventPayloadBatchResults struct {
 }
 
 type GetEventPayloadParams struct {
-	TenantID uuid.UUID `json:"tenant_id"`
-	TopicID  uuid.UUID `json:"topic_id"`
-	ID       int64     `json:"id"`
+	NamespaceID int64     `json:"namespace_id"`
+	TopicID     uuid.UUID `json:"topic_id"`
+	ID          int64     `json:"id"`
 }
 
 type GetEventPayloadRow struct {
@@ -459,12 +459,12 @@ type GetEventPayloadRow struct {
 	Payload []byte `json:"payload"`
 }
 
-// A body reference (chunk_id, tenant_id, topic_id, event_id) resolved in the same batch as a write.
+// A body reference (chunk_id, namespace_id, topic_id, event_id) resolved in the same batch as a write.
 func (q *Queries) GetEventPayload(ctx context.Context, db DBTX, arg []GetEventPayloadParams) *GetEventPayloadBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.TenantID,
+			a.NamespaceID,
 			a.TopicID,
 			a.ID,
 		}
@@ -756,17 +756,15 @@ func (b *InsertDurableLogViewBatchResults) Close() error {
 const insertEvent = `-- name: InsertEvent :batchone
 
 INSERT INTO v2_stream_event (
-    tenant_id,
     namespace_id,
     topic_id,
     kind,
     payload
 ) VALUES (
-    $1::uuid,
-    $2::bigint,
-    $3::uuid,
-    $4::smallint,
-    $5::bytea
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
 )
 RETURNING id, inserted_at
 `
@@ -778,7 +776,6 @@ type InsertEventBatchResults struct {
 }
 
 type InsertEventParams struct {
-	TenantID    uuid.UUID `json:"tenant_id"`
 	NamespaceID int64     `json:"namespace_id"`
 	TopicID     uuid.UUID `json:"topic_id"`
 	Kind        int16     `json:"kind"`
@@ -800,7 +797,6 @@ func (q *Queries) InsertEvent(ctx context.Context, db DBTX, arg []InsertEventPar
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.TenantID,
 			a.NamespaceID,
 			a.TopicID,
 			a.Kind,
@@ -1599,9 +1595,10 @@ type LockDurableLogViewParams struct {
 	TenantID uuid.UUID `json:"tenant_id"`
 }
 
-// Locks a durable task's log row ahead of an event on its topic that another task's batch appends
-// (DURABLE_ENTRY_SATISFIED from the child's finalize), so the topic's ids are handed out in commit
-// order. No row (the waiter is already final) locks nothing and the batch goes on.
+// Locks a durable task's log row ahead of an event on its topic, after v2_lock_task when the batch
+// locks the active row too: every writer of the topic takes this lock (the task's own lifecycle
+// events, a child's DURABLE_ENTRY_SATISFIED), so the topic's ids are handed out in commit order. No
+// row (not a durable task, or already final) locks nothing and the batch goes on.
 func (q *Queries) LockDurableLogView(ctx context.Context, db DBTX, arg []LockDurableLogViewParams) *LockDurableLogViewBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
