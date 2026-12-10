@@ -162,10 +162,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 	}
 
 	r := newReader(p.opts.TailPage, res.Chunks)
-
-	for _, m := range loops {
-		p.startLoop(ctx, r, m, snap)
-	}
+	p.startLoops(ctx, r, loops, snap)
 
 	p.mu.Lock()
 	p.reader = r
@@ -267,7 +264,8 @@ func (p *partitionManager) onWakeup(msg *msgqueue.Message) error {
 }
 
 // dispatch hands every loop its namespace's rows and its applied position. Rows are already by
-// namespace_id; a namespace with rows but no loop was dropped by the reader.
+// namespace_id; a namespace with rows but no loop was dropped by the reader. The loop records the
+// position once it has applied the batch: the checkpoint never runs ahead of memory.
 func (p *partitionManager) dispatch(ctx context.Context, r *reader, rows map[int64][]repov2.EventRow) {
 	positions := r.positions()
 
@@ -287,7 +285,6 @@ func (p *partitionManager) dispatch(ctx context.Context, r *reader, rows map[int
 			continue
 		}
 
-		m.applied.Store(applied)
 		m.push(ctx, inbound{rows: rows[m.ns.ID], applied: applied})
 	}
 }
@@ -312,31 +309,50 @@ func (p *partitionManager) register(namespaces []repov2.Namespace) []*namespaceM
 	return created
 }
 
-// unregister forgets loops that were never started.
+// unregister forgets loops that were never started, unless a rebuild of the partition has replaced
+// them since (the replacement is the one running; it stays).
 func (p *partitionManager) unregister(loops []*namespaceManager) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	for _, m := range loops {
-		delete(p.loops, m.ns.ID)
+		if p.loops[m.ns.ID] == m {
+			delete(p.loops, m.ns.ID)
+		}
 	}
 }
 
-// startLoop starts a registered loop from the snapshot, gives the reader the namespace's cursor
-// (the predecessor's OWNER position, else a bounded distance below the horizon; design 4.4) and
-// inserts the process's OWNER row.
-func (p *partitionManager) startLoop(ctx context.Context, r *reader, m *namespaceManager, snap *repov2.PartitionSnapshot) {
-	start, ok := snap.Starts[m.ns.ID]
+// startLoops starts registered loops from the snapshot, under the lock: each gets its cursor in
+// the reader (the predecessor's OWNER position, else a bounded distance below the horizon; design
+// 4.4) and its goroutine. A loop a rebuild of the partition has replaced since it was registered
+// is skipped (the replacement runs; two loops of one namespace would each account the slots). The
+// OWNER rows are inserted once the lock is released.
+func (p *partitionManager) startLoops(ctx context.Context, r *reader, loops []*namespaceManager, snap *repov2.PartitionSnapshot) {
+	p.mu.Lock()
+	started := make([]*namespaceManager, 0, len(loops))
 
-	if !ok {
-		start = max(snap.Horizon-catchUpWindow, 0)
+	for _, m := range loops {
+		if p.loops[m.ns.ID] != m {
+			continue
+		}
+
+		start, ok := snap.Starts[m.ns.ID]
+
+		if !ok {
+			start = max(snap.Horizon-catchUpWindow, 0)
+		}
+
+		r.add(m.ns.ID, start, snap.Horizon)
+		m.start(ctx, snap.Namespaces[m.ns.ID], snap.Horizon)
+		started = append(started, m)
+
+		p.l.Info().Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Int16("partition_id", p.id).Int64("start", start).Int64("horizon", snap.Horizon).Msg("v2 scheduler: started namespace loop")
 	}
+	p.mu.Unlock()
 
-	r.add(m.ns.ID, start, snap.Horizon)
-	m.start(ctx, snap.Namespaces[m.ns.ID], snap.Horizon)
-	p.registerConsumer(ctx, m)
-
-	p.l.Info().Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Int16("partition_id", p.id).Int64("start", start).Int64("horizon", snap.Horizon).Msg("v2 scheduler: started namespace loop")
+	for _, m := range started {
+		p.registerConsumer(ctx, m)
+	}
 }
 
 // addNamespaces starts loops for namespaces placed on the partition since it was claimed: each
@@ -376,9 +392,7 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 		return
 	}
 
-	for _, m := range loops {
-		p.startLoop(ctx, r, m, snap)
-	}
+	p.startLoops(ctx, r, loops, snap)
 
 	// the reader polls back to back until the new cursors reach their horizon
 	p.kickTail()
