@@ -612,7 +612,11 @@ func comparatorForStrategy(kind enums.V1ConcurrencyStrategy) func(a, b slot) int
 // newest arrivals, never touch running work), and CANCEL_IN_PROGRESS cancels them too but may also
 // preempt a running slot when a higher-priority-or-newer slot is waiting.
 func (c *ConcurrencyStrategy) decide() decideFn {
-	switch c.strategy.Strategy {
+	return decideFor(c.strategy.Strategy)
+}
+
+func decideFor(kind enums.V1ConcurrencyStrategy) decideFn {
+	switch kind {
 	case enums.V1ConcurrencyStrategyGROUPROUNDROBIN:
 		return decideGroupRoundRobin
 	case enums.V1ConcurrencyStrategyCANCELINPROGRESS:

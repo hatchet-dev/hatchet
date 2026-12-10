@@ -37,6 +37,22 @@ type Assignment struct {
 	CreatedEventID int64
 	Waiter         *Waiter
 	Trace          map[string]string
+	// the concurrency slots the assignment holds and the rate-limit units it consumes
+	ConcurrencyHeld []HeldSlot
+	RateLimits      []AdmittedUnits
+}
+
+// Cancel is the scheduler cancelling a task its concurrency strategy turned away: the task is
+// finalized CANCELLED on the attempt it was decided on, and a worker running it is told to stop.
+type Cancel struct {
+	TaskID    uuid.UUID
+	Attempt   int32
+	IsDurable bool
+	Waiter    *Waiter
+	Reason    string
+	// WorkerID and ProcessID are set when the task is assigned
+	WorkerID  uuid.UUID
+	ProcessID uuid.UUID
 }
 
 // Requeue gives up on a task's assignment: the attempt it abandons and why.
@@ -61,10 +77,11 @@ type Decisions struct {
 	Lost        []Assignment
 	Requeues    []Requeue
 	Assignments []Assignment
+	Cancels     []Cancel
 }
 
 func (d Decisions) Len() int {
-	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Assignments)
+	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Assignments) + len(d.Cancels)
 }
 
 // onlyAssigns: a pass that only assigns commits without waiting for its WAL flush (design 3.4: the
@@ -72,7 +89,7 @@ func (d Decisions) Len() int {
 // reassigned under a new attempt). One that requeues, marks a delivery lost or downs a worker
 // waits for the flush.
 func (d Decisions) onlyAssigns() bool {
-	return d.Len() == len(d.Assignments)
+	return d.Len()-len(d.Cancels) == len(d.Assignments)
 }
 
 // PassContext is where and for whom a pass writes. Now is the instant its decisions were made for:
@@ -119,7 +136,58 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 		ps.then(func() error { return execResult(async.Exec) })
 	}
 
-	return ps.commit(ctx)
+	// the cancels follow the batch, so a pass refused by the fence cancels nothing
+	events, err := ps.commit(ctx)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return append(events, r.cancel(ctx, pc, d.Cancels)...), nil
+}
+
+// cancel finalizes each task on its own, as a worker's report would: a task that is no longer
+// active on the attempt is refused and the rest go on. A worker running a cancelled task is told
+// once its event has committed.
+func (r *schedulerRepository) cancel(ctx context.Context, pc PassContext, cancels []Cancel) []EventRow {
+	vc := &viewController{sharedRepository: r.sharedRepository, log: r.log, pubsub: r.pubsub}
+
+	var events []EventRow
+
+	for _, c := range cancels {
+		_, rows, err := vc.finalize(ctx, pc.Namespace.TenantID, pc.Placement, FinalizeTaskOpts{
+			TaskID:    c.TaskID,
+			Status:    TaskFinalStatusCancelled,
+			IsDurable: c.IsDurable,
+			Waiter:    c.Waiter,
+			Attempt:   &c.Attempt,
+			Reason:    c.Reason,
+		})
+
+		if err != nil {
+			if !IsTaskNotActive(err) {
+				r.l.Error().Err(err).Str("task_id", c.TaskID.String()).Msg("v2 scheduler: could not cancel task")
+			}
+
+			continue
+		}
+
+		events = append(events, rows...)
+
+		if c.ProcessID != uuid.Nil {
+			r.push(ctx, c.ProcessID, pc.Namespace.TenantID, []*DispatchMessage{{
+				Kind:              DispatchMessageCancel,
+				TenantID:          pc.Namespace.TenantID,
+				Namespace:         pc.Namespace.Namespace,
+				TenantNamespaceID: pc.Placement.TenantNamespaceID,
+				TaskID:            c.TaskID,
+				WorkerID:          c.WorkerID,
+				Attempt:           c.Attempt,
+			}})
+		}
+	}
+
+	return events
 }
 
 // pass is one batch being built by WriteDecisions.
@@ -230,8 +298,8 @@ func (ps *pass) assign(ctx context.Context, a Assignment) {
 		Attempt:         a.Attempt + a.Bump,
 		At:              ps.Now,
 		InvocationCount: a.InvocationCount,
-		ConcurrencyHeld: []heldSlot{},
-		RateLimits:      []admittedUnits{},
+		ConcurrencyHeld: nonNil(a.ConcurrencyHeld),
+		RateLimits:      nonNil(a.RateLimits),
 	})
 
 	if !ok {
@@ -251,7 +319,23 @@ func (ps *pass) assign(ctx context.Context, a Assignment) {
 		ChunkID:           ps.Placement.ChunkID,
 	}})
 
-	ps.sendAssignment(ctx, a, guard(ps, ev, res.QueryRow))
+	applied := guard(ps, ev, res.QueryRow)
+
+	for _, u := range a.RateLimits {
+		admitted := ps.r.queries.ProjectAdmission(ctx, ps.p.Chunk(ps.Placement.ChunkID), []sqlcv2.ProjectAdmissionParams{{
+			WindowStart:   pgtype.Timestamptz{Time: u.WindowStart, Valid: true},
+			Units:         u.Units,
+			EventSequence: ps.Placement.EventSequence,
+			ChunkID:       ps.Placement.ChunkID,
+			TenantID:      ps.Namespace.TenantID,
+			Namespace:     ps.Namespace.Namespace,
+			Key:           u.Key,
+			TaskID:        a.TaskID,
+		}})
+		ps.then(func() error { return execResult(admitted.Exec) })
+	}
+
+	ps.sendAssignment(ctx, a, applied)
 }
 
 // assignmentLost records that the delivery of the assignment is in doubt, and pushes it once more.
@@ -436,6 +520,15 @@ func (ps *pass) commit(ctx context.Context) ([]EventRow, error) {
 	}
 
 	return ps.events, nil
+}
+
+// nonNil: the header's lists are written as [] when empty, never null.
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+
+	return s
 }
 
 func execResult(exec func(func(int, error))) error {

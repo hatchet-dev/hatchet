@@ -956,6 +956,10 @@ INSERT INTO v2_active_runs (
     sticky,
     desired_worker_id,
     desired_worker_labels,
+    concurrency_keys,
+    concurrency_max_runs,
+    rate_limit_keys,
+    rate_limit_units,
     schedule_timeout_at,
     triggering_event_id,
     additional_metadata,
@@ -980,13 +984,17 @@ INSERT INTO v2_active_runs (
     $13::v2_sticky_strategy,
     $14::uuid,
     $15::jsonb,
-    $16::timestamptz,
-    $17::uuid,
-    $18::jsonb,
-    $19::text,
-    currval(($20::text)::regclass),
-    currval(($20::text)::regclass),
-    ARRAY[int8range($21::bigint, $21::bigint, '[]')]
+    $16::text[],
+    $17::integer[],
+    $18::text[],
+    $19::integer[],
+    $20::timestamptz,
+    $21::uuid,
+    $22::jsonb,
+    $23::text,
+    currval(($24::text)::regclass),
+    currval(($24::text)::regclass),
+    ARRAY[int8range($25::bigint, $25::bigint, '[]')]
 )
 `
 
@@ -1012,6 +1020,10 @@ type InsertActiveTaskParams struct {
 	Sticky              V2StickyStrategy   `json:"sticky"`
 	DesiredWorkerID     *uuid.UUID         `json:"desired_worker_id"`
 	DesiredWorkerLabels []byte             `json:"desired_worker_labels"`
+	ConcurrencyKeys     []string           `json:"concurrency_keys"`
+	ConcurrencyMaxRuns  []int32            `json:"concurrency_max_runs"`
+	RateLimitKeys       []string           `json:"rate_limit_keys"`
+	RateLimitUnits      []int32            `json:"rate_limit_units"`
 	ScheduleTimeoutAt   pgtype.Timestamptz `json:"schedule_timeout_at"`
 	TriggeringEventID   *uuid.UUID         `json:"triggering_event_id"`
 	AdditionalMetadata  []byte             `json:"additional_metadata"`
@@ -1040,6 +1052,10 @@ func (q *Queries) InsertActiveTask(ctx context.Context, db DBTX, arg []InsertAct
 			a.Sticky,
 			a.DesiredWorkerID,
 			a.DesiredWorkerLabels,
+			a.ConcurrencyKeys,
+			a.ConcurrencyMaxRuns,
+			a.RateLimitKeys,
+			a.RateLimitUnits,
 			a.ScheduleTimeoutAt,
 			a.TriggeringEventID,
 			a.AdditionalMetadata,
@@ -2467,8 +2483,20 @@ SET
     last_event_id = currval(($3::text)::regclass),
     chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
 WHERE
-    topic_id = $5::uuid
+    tenant_id = $5::uuid
+    AND namespace = $6::text
+    AND key = $7::text
     AND last_event_id < currval(($3::text)::regclass)
+    AND window_start <= $1::timestamptz
+    AND EXISTS (
+        SELECT
+            1
+        FROM
+            v2_active_runs t
+        WHERE
+            t.id = $8::uuid
+            AND t.last_event_id = currval(($3::text)::regclass)
+    )
 `
 
 type ProjectAdmissionBatchResults struct {
@@ -2482,12 +2510,16 @@ type ProjectAdmissionParams struct {
 	Units         int32              `json:"units"`
 	EventSequence string             `json:"event_sequence"`
 	ChunkID       int64              `json:"chunk_id"`
-	TopicID       uuid.UUID          `json:"topic_id"`
+	TenantID      uuid.UUID          `json:"tenant_id"`
+	Namespace     string             `json:"namespace"`
+	Key           string             `json:"key"`
+	TaskID        uuid.UUID          `json:"task_id"`
 }
 
 // Co-projection of a rate-limit admission carried by TASK_ASSIGNED (event-sourced scheduler design
 // 2.3): the units consumed in the window the task was admitted into; a later window resets the
-// count. Exercised when rate limits land.
+// count. Runs right after the task's AssignTaskGuarded, and only projects when that wrote: the
+// task's row then points at the event.
 func (q *Queries) ProjectAdmission(ctx context.Context, db DBTX, arg []ProjectAdmissionParams) *ProjectAdmissionBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
@@ -2496,7 +2528,10 @@ func (q *Queries) ProjectAdmission(ctx context.Context, db DBTX, arg []ProjectAd
 			a.Units,
 			a.EventSequence,
 			a.ChunkID,
-			a.TopicID,
+			a.TenantID,
+			a.Namespace,
+			a.Key,
+			a.TaskID,
 		}
 		batch.Queue(projectAdmission, vals...)
 	}
@@ -2521,6 +2556,147 @@ func (b *ProjectAdmissionBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *ProjectAdmissionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const projectRateLimitPaused = `-- name: ProjectRateLimitPaused :batchone
+UPDATE
+    v2_rate_limit
+SET
+    paused_until = GREATEST(paused_until, $1::timestamptz),
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    tenant_id = $4::uuid
+    AND namespace = $5::text
+    AND key = $6::text
+RETURNING paused_until
+`
+
+type ProjectRateLimitPausedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ProjectRateLimitPausedParams struct {
+	PausedUntil   pgtype.Timestamptz `json:"paused_until"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	TenantID      uuid.UUID          `json:"tenant_id"`
+	Namespace     string             `json:"namespace"`
+	Key           string             `json:"key"`
+}
+
+// Projection of RATE_LIMIT_PAUSED: an earlier time never shortens an active pause. Runs right
+// after its InsertEvent.
+func (q *Queries) ProjectRateLimitPaused(ctx context.Context, db DBTX, arg []ProjectRateLimitPausedParams) *ProjectRateLimitPausedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.PausedUntil,
+			a.EventSequence,
+			a.ChunkID,
+			a.TenantID,
+			a.Namespace,
+			a.Key,
+		}
+		batch.Queue(projectRateLimitPaused, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ProjectRateLimitPausedBatchResults{br, len(arg), false}
+}
+
+func (b *ProjectRateLimitPausedBatchResults) QueryRow(f func(int, pgtype.Timestamptz, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var paused_until pgtype.Timestamptz
+		if b.closed {
+			if f != nil {
+				f(t, paused_until, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&paused_until)
+		if f != nil {
+			f(t, paused_until, err)
+		}
+	}
+}
+
+func (b *ProjectRateLimitPausedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const projectRateLimitPut = `-- name: ProjectRateLimitPut :batchexec
+UPDATE
+    v2_rate_limit
+SET
+    limit_value = $1::integer,
+    window_size = $2::interval,
+    last_event_id = currval(($3::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
+WHERE
+    tenant_id = $5::uuid
+    AND namespace = $6::text
+    AND key = $7::text
+`
+
+type ProjectRateLimitPutBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ProjectRateLimitPutParams struct {
+	LimitValue    int32           `json:"limit_value"`
+	WindowSize    pgtype.Interval `json:"window_size"`
+	EventSequence string          `json:"event_sequence"`
+	ChunkID       int64           `json:"chunk_id"`
+	TenantID      uuid.UUID       `json:"tenant_id"`
+	Namespace     string          `json:"namespace"`
+	Key           string          `json:"key"`
+}
+
+// Projection of RATE_LIMIT_PUT. Runs right after its InsertEvent.
+func (q *Queries) ProjectRateLimitPut(ctx context.Context, db DBTX, arg []ProjectRateLimitPutParams) *ProjectRateLimitPutBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.LimitValue,
+			a.WindowSize,
+			a.EventSequence,
+			a.ChunkID,
+			a.TenantID,
+			a.Namespace,
+			a.Key,
+		}
+		batch.Queue(projectRateLimitPut, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ProjectRateLimitPutBatchResults{br, len(arg), false}
+}
+
+func (b *ProjectRateLimitPutBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ProjectRateLimitPutBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -3450,6 +3626,94 @@ func (b *UpdateIdempotencyKeyClaimedBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const upsertRateLimitDefinition = `-- name: UpsertRateLimitDefinition :batchexec
+INSERT INTO v2_rate_limit (
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    key,
+    topic_id,
+    limit_value,
+    value,
+    window_size
+) VALUES (
+    $1::uuid,
+    $2::text,
+    currval(($3::text)::regclass),
+    ARRAY[int8range($4::bigint, $4::bigint, '[]')],
+    $5::text,
+    $6::uuid,
+    $7::integer,
+    0,
+    $8::interval
+) ON CONFLICT (tenant_id, namespace, key) DO UPDATE SET
+    limit_value = EXCLUDED.limit_value,
+    window_size = EXCLUDED.window_size
+WHERE
+    (v2_rate_limit.limit_value, v2_rate_limit.window_size) IS DISTINCT FROM (EXCLUDED.limit_value, EXCLUDED.window_size)
+`
+
+type UpsertRateLimitDefinitionBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpsertRateLimitDefinitionParams struct {
+	TenantID      uuid.UUID       `json:"tenant_id"`
+	Namespace     string          `json:"namespace"`
+	EventSequence string          `json:"event_sequence"`
+	ChunkID       int64           `json:"chunk_id"`
+	Key           string          `json:"key"`
+	TopicID       uuid.UUID       `json:"topic_id"`
+	LimitValue    int32           `json:"limit_value"`
+	WindowSize    pgtype.Interval `json:"window_size"`
+}
+
+// A task that defines the limit of a key it consumes (v1's dynamic rate limits): the row follows
+// the newest such task, as the scheduler does from TASK_CREATED. Runs right after the task's
+// InsertEvent; the window and its count are left alone.
+func (q *Queries) UpsertRateLimitDefinition(ctx context.Context, db DBTX, arg []UpsertRateLimitDefinitionParams) *UpsertRateLimitDefinitionBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.EventSequence,
+			a.ChunkID,
+			a.Key,
+			a.TopicID,
+			a.LimitValue,
+			a.WindowSize,
+		}
+		batch.Queue(upsertRateLimitDefinition, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpsertRateLimitDefinitionBatchResults{br, len(arg), false}
+}
+
+func (b *UpsertRateLimitDefinitionBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpsertRateLimitDefinitionBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

@@ -283,6 +283,8 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 			if w, ok := d.workers.Load(dm.WorkerID); ok && w.tenantID == dm.TenantID && (dm.At == nil || w.since.Before(*dm.At)) {
 				w.cancel()
 			}
+		case repov2.DispatchMessageCancel:
+			d.sendCancel(dm)
 		}
 	}
 
@@ -306,6 +308,32 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 	}
 
 	return nil
+}
+
+// sendCancel tells the worker running a task the scheduler cancelled to stop it. Its final event
+// is written already: whatever the worker reports on the task afterwards is refused.
+func (d *Dispatcher) sendCancel(msg *repov2.DispatchMessage) {
+	d.tasks.Delete(msg.TaskID)
+
+	w, ok := d.workers.Load(msg.WorkerID)
+
+	if !ok || w.tenantID != msg.TenantID {
+		return
+	}
+
+	taskID := msg.TaskID.String()
+
+	action := &contracts.AssignedAction{
+		TenantId:          msg.TenantID.String(),
+		JobRunId:          taskID,
+		TaskRunExternalId: taskID,
+		ActionType:        contracts.ActionType_CANCEL_STEP_RUN,
+		RetryCount:        msg.Attempt,
+	}
+
+	if err := w.send(action); err != nil {
+		d.l.Error().Err(err).Str("task_id", taskID).Msg("v2 dispatcher: could not send cancel to worker")
+	}
 }
 
 // sendAssigned sends an assigned task to its worker.

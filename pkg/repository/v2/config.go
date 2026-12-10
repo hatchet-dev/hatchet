@@ -38,6 +38,51 @@ type TaskConfig struct {
 	Revision        int64
 	// Idempotency is nil for a version without a key expression.
 	Idempotency *IdempotencyOpts
+	// Concurrency is in position order, shared strategies resolved
+	Concurrency []ConcurrencyConfig
+	RateLimits  []RateLimitOpts
+}
+
+// ConcurrencyConfig is one concurrency strategy of a version as a task is created under it.
+type ConcurrencyConfig struct {
+	// StrategyID names the strategy whose groups the task's key falls in: ConcurrencyStrategyID
+	StrategyID        string
+	Strategy          sqlcv2.V2ConcurrencyLimitStrategy
+	Expression        string
+	MaxRuns           int32
+	MaxRunsExpression *string
+}
+
+// ConcurrencyStrategyID names a strategy: a shared one by its name, so every version that
+// references it shares its groups, and any other by the version and position that declare it.
+func ConcurrencyStrategyID(taskVersionID uuid.UUID, position int16, sharedName *string) string {
+	if sharedName != nil {
+		return "shared/" + *sharedName
+	}
+
+	return fmt.Sprintf("%s/%d", taskVersionID, position)
+}
+
+// RateLimitWindow is the window a duration name (RateLimitDuration, SECOND to YEAR) stands for.
+func RateLimitWindow(name string) (time.Duration, error) {
+	switch strings.ToUpper(name) {
+	case "SECOND":
+		return time.Second, nil
+	case "MINUTE":
+		return time.Minute, nil
+	case "HOUR":
+		return time.Hour, nil
+	case "DAY":
+		return 24 * time.Hour, nil
+	case "WEEK":
+		return 7 * 24 * time.Hour, nil
+	case "MONTH":
+		return 30 * 24 * time.Hour, nil
+	case "YEAR":
+		return 365 * 24 * time.Hour, nil
+	}
+
+	return 0, fmt.Errorf("unknown rate limit duration %q", name)
 }
 
 func (c *TaskConfig) IsDurable() bool {
@@ -363,6 +408,67 @@ func execBatch(br batchResults) error {
 	return err
 }
 
+// policies reads the version's concurrency strategies and rate limits onto the config.
+func (r *configRepository) policies(ctx context.Context, cfg *TaskConfig) error {
+	concurrency, err := r.queries.ListTaskVersionConcurrency(ctx, r.pool, cfg.ID)
+
+	if err != nil {
+		return fmt.Errorf("could not read the concurrency strategies of %s: %w", cfg.Name, err)
+	}
+
+	for _, c := range concurrency {
+		cc := ConcurrencyConfig{
+			StrategyID: ConcurrencyStrategyID(cfg.ID, c.Position, textPtr(c.SharedStrategyName)),
+			Strategy:   c.Strategy,
+			Expression: c.Expression,
+			MaxRuns:    c.MaxRuns,
+		}
+
+		if c.MaxRunsExpression != "" {
+			cc.MaxRunsExpression = &c.MaxRunsExpression
+		}
+
+		cfg.Concurrency = append(cfg.Concurrency, cc)
+	}
+
+	limits, err := r.queries.ListTaskVersionRateLimits(ctx, r.pool, cfg.ID)
+
+	if err != nil {
+		return fmt.Errorf("could not read the rate limits of %s: %w", cfg.Name, err)
+	}
+
+	for _, l := range limits {
+		cfg.RateLimits = append(cfg.RateLimits, RateLimitOpts{
+			Key:                l.Key,
+			KeyExpression:      textPtr(l.KeyExpression),
+			Units:              l.Units,
+			UnitsExpression:    textPtr(l.UnitsExpression),
+			LimitValue:         int4Ptr(l.LimitValue),
+			LimitExpression:    textPtr(l.LimitExpression),
+			Duration:           textPtr(l.Duration),
+			DurationExpression: textPtr(l.DurationExpression),
+		})
+	}
+
+	return nil
+}
+
+func textPtr(t pgtype.Text) *string {
+	if !t.Valid {
+		return nil
+	}
+
+	return &t.String
+}
+
+func int4Ptr(i pgtype.Int4) *int32 {
+	if !i.Valid {
+		return nil
+	}
+
+	return &i.Int32
+}
+
 func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	cfg := &TaskConfig{
 		ID: row.ID, Name: row.Name, Kind: row.Kind, Version: row.Version, ActionID: row.ActionID.String,
@@ -437,8 +543,15 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 			continue
 		}
 
+		topicID, err := uuid.NewV7()
+
+		if err != nil {
+			return nil, err
+		}
+
+		// the topic is kept when the strategy exists already
 		err = r.queries.UpsertConcurrencyStrategy(ctx, tx, sqlcv2.UpsertConcurrencyStrategyParams{
-			TenantID: tenantID, Namespace: namespace, Name: strategy.Name, Strategy: strategy.Strategy, Expression: strategy.Expression,
+			TenantID: tenantID, Namespace: namespace, TopicID: topicID, Name: strategy.Name, Strategy: strategy.Strategy, Expression: strategy.Expression,
 			MaxRuns: strategy.MaxRuns, MaxRunsExpression: nullTextPtr(strategy.MaxRunsExpression),
 		})
 
@@ -583,7 +696,13 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 
 	r.invalidate()
 
-	return fromRow(row), nil
+	cfg := fromRow(row)
+
+	if err := r.policies(ctx, cfg); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
 }
 
 // putSteps upserts the version row's step rows by readable id with their policies, tombstones the
@@ -803,6 +922,11 @@ func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, na
 	}
 
 	cfg := fromRow(row)
+
+	if err := r.policies(ctx, cfg); err != nil {
+		return nil, err
+	}
+
 	r.remember(r.byName, key, []*TaskConfig{cfg})
 
 	return cfg, nil
@@ -815,7 +939,13 @@ func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, 
 		return nil, err
 	}
 
-	return fromRow(row), nil
+	cfg := fromRow(row)
+
+	if err := r.policies(ctx, cfg); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
 }
 
 func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error) {
@@ -835,6 +965,10 @@ func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UU
 
 	for i, row := range rows {
 		configs[i] = fromRow(row)
+
+		if err := r.policies(ctx, configs[i]); err != nil {
+			return nil, err
+		}
 	}
 
 	r.remember(r.byEvent, key, configs)

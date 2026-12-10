@@ -33,6 +33,9 @@ var handlers = map[repov2.EventKind]handler{
 	repov2.EventKindWorkerDown:       onWorker((*scheduler).workerDown),
 	repov2.EventKindWorkerSlotsPut:   onWorker((*scheduler).workerSlotsPut),
 	repov2.EventKindWorkerActionsPut: onWorker((*scheduler).workerActionsPut),
+
+	repov2.EventKindRateLimitPut:    on((*scheduler).rateLimitPut),
+	repov2.EventKindRateLimitPaused: on((*scheduler).rateLimitPaused),
 }
 
 // finalStatuses is the status each final event kind gives a task.
@@ -83,12 +86,7 @@ func onTask[H any](f func(*scheduler, *task, H)) handler {
 		}
 
 		t.lastEventID = row.ID
-
-		if t.pending != nil && t.pending.kind == pendingAssign {
-			s.release(t)
-		}
-
-		t.pending = nil
+		s.settle(t)
 
 		f(s, t, decode[H](row))
 	}
@@ -109,6 +107,30 @@ func onWorker[H any](f func(*scheduler, *worker, H)) handler {
 	}
 }
 
+// settle drops what the scheduler had pending for the task, which an event of the task has
+// overtaken: an assignment's slot and units, or a cancel, which puts the task back in its groups.
+func (s *scheduler) settle(t *task) {
+	if t.pending == nil {
+		return
+	}
+
+	switch t.pending.kind {
+	case pendingAssign:
+		s.release(t)
+		s.unconsume(t)
+	case pendingCancel:
+		if t.state == taskQueued {
+			s.enqueue(t)
+		} else {
+			s.holdSlots(t)
+		}
+	case pendingRequeue, pendingLost, pendingDown:
+		// these decisions hold nothing until their event is applied
+	}
+
+	t.pending = nil
+}
+
 func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader) {
 	if _, held := s.tasks[row.TopicID]; held {
 		return
@@ -127,9 +149,19 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		createdEventID: row.ID,
 		waiter:         h.Waiter,
 		lastEventID:    row.ID,
+		concurrency:    h.Concurrency,
+		rateLimits:     h.RateLimits,
+	}
+
+	// a task that defines a key's limit defines it for every task, the newest such task winning
+	for _, l := range h.RateLimits {
+		if l.Limit != nil {
+			s.rateLimit(l.Key).define(row.ID, *l.Limit, l.Window)
+		}
 	}
 
 	s.tasks[t.id] = t
+	s.track(t)
 	s.enqueue(t)
 }
 
@@ -142,6 +174,9 @@ func (s *scheduler) taskFinal(row repov2.EventRow, h repov2.ReportHeader) {
 		// the final event frees the slot and the entry
 		s.release(t)
 		s.dequeue(t)
+		s.dropSlots(t)
+		s.unconsume(t)
+		delete(s.bySlot, t.createdEventID)
 		delete(s.tasks, t.id)
 	}
 
@@ -172,6 +207,11 @@ func (s *scheduler) taskAssigned(t *task, h repov2.TaskAssignedHeader) {
 	t.acked, t.suspect, t.bump = false, false, false
 	t.ackBy = h.At.Add(s.ackTimeout)
 	s.hold(t, t.workerID)
+	s.holdSlots(t)
+
+	for _, u := range h.RateLimits {
+		s.rateLimit(u.Key).admitted(u)
+	}
 }
 
 func (s *scheduler) taskStarted(t *task, _ repov2.ReportHeader) {
@@ -254,4 +294,16 @@ func (s *scheduler) workerSlotsPut(w *worker, h repov2.WorkerHeader) {
 
 func (s *scheduler) workerActionsPut(w *worker, h repov2.WorkerHeader) {
 	w.setActions(h.Actions)
+}
+
+// rateLimitPut defines the key's limit; a task's definition newer than it wins.
+func (s *scheduler) rateLimitPut(row repov2.EventRow, h repov2.RateLimitHeader) {
+	s.rateLimit(h.Key).define(row.ID, h.Limit, h.Window)
+}
+
+// rateLimitPaused: the latest pause wins, and an earlier one never shortens it, in any order.
+func (s *scheduler) rateLimitPaused(_ repov2.EventRow, h repov2.RateLimitHeader) {
+	if rl := s.rateLimit(h.Key); h.PausedUntil != nil && h.PausedUntil.After(rl.pausedUntil) {
+		rl.pausedUntil = *h.PausedUntil
+	}
 }

@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -85,6 +86,12 @@ type ViewController interface {
 	Heartbeat(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID) error
 	// UpsertWorkerLabels appends WORKER_LABELS_PUT and rewrites the worker's labels.
 	UpsertWorkerLabels(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, labels []WorkerLabel) error
+
+	// PutRateLimit appends RATE_LIMIT_PUT and sets the key's limit and window.
+	PutRateLimit(ctx context.Context, tenantID uuid.UUID, namespace, key string, limit int32, window time.Duration) error
+	// PauseRateLimit appends RATE_LIMIT_PAUSED and returns the time the key is paused until. A key
+	// that does not exist returns ErrRateLimitNotFound.
+	PauseRateLimit(ctx context.Context, tenantID uuid.UUID, namespace, key string, until time.Time) (time.Time, error)
 }
 
 // viewController is the Postgres implementation: the prototype's ingest (tasks, ingest.go) and

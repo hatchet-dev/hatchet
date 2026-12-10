@@ -18,6 +18,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"time"
 )
 
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
@@ -552,9 +554,51 @@ func (a *AdminServiceImpl) scheduleWorkflowV2(ctx context.Context, tenant *sqlcv
 }
 
 func (a *AdminServiceImpl) putRateLimitV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PutRateLimitRequest) (*contracts.PutRateLimitResponse, error) {
-	return nil, errUnimplemented
+	if req.Key == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("key is required"))
+	}
+
+	if req.Limit < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("limit must not be negative"))
+	}
+
+	window, err := repov2.RateLimitWindow(req.Duration.String())
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	if err := a.repov2.Views().PutRateLimit(ctx, tenant.ID, repov2.DefaultNamespace, req.Key, req.Limit, window); err != nil {
+		return nil, err
+	}
+
+	return &contracts.PutRateLimitResponse{}, nil
 }
 
 func (a *AdminServiceImpl) pauseRateLimitV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PauseRateLimitRequest) (*contracts.PauseRateLimitResponse, error) {
-	return nil, errUnimplemented
+	if req.Key == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("key is required"))
+	}
+
+	if req.PausedUntil == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("paused_until is required"))
+	}
+
+	until := req.PausedUntil.AsTime()
+
+	if time.Until(until) > v1.MaxRateLimitPauseDuration {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("paused_until can be at most %s in the future", v1.MaxRateLimitPauseDuration))
+	}
+
+	pausedUntil, err := a.repov2.Views().PauseRateLimit(ctx, tenant.ID, repov2.DefaultNamespace, req.Key, until)
+
+	if err != nil {
+		if errors.Is(err, repov2.ErrRateLimitNotFound) {
+			return nil, connect.NewError(connect.CodeNotFound, err)
+		}
+
+		return nil, err
+	}
+
+	return &contracts.PauseRateLimitResponse{PausedUntil: timestamppb.New(pausedUntil)}, nil
 }

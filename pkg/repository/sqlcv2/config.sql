@@ -481,6 +481,9 @@ WHERE
 INSERT INTO v2_concurrency_strategy (
     tenant_id,
     namespace,
+    last_event_id,
+    chunk_ranges,
+    topic_id,
     name,
     strategy,
     expression,
@@ -489,6 +492,9 @@ INSERT INTO v2_concurrency_strategy (
 ) VALUES (
     @tenant_id::uuid,
     @namespace::text,
+    0,
+    '{}',
+    @topic_id::uuid,
     @name::text,
     @strategy::v2_concurrency_limit_strategy,
     @expression::text,
@@ -500,3 +506,42 @@ INSERT INTO v2_concurrency_strategy (
     max_runs = EXCLUDED.max_runs,
     max_runs_expression = EXCLUDED.max_runs_expression,
     updated_at = now();
+
+-- name: ListTaskVersionConcurrency :many
+-- A version's concurrency strategies in position order, a shared one resolved to its row; a shared
+-- strategy that is not declared (yet) is left out.
+SELECT
+    c.position,
+    c.shared_strategy_name,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.strategy ELSE s.strategy END)::v2_concurrency_limit_strategy AS strategy,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.expression ELSE s.expression END)::text AS expression,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs ELSE s.max_runs END, 0)::integer AS max_runs,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs_expression ELSE s.max_runs_expression END, '')::text AS max_runs_expression
+FROM
+    v2_task_version_concurrency c
+JOIN
+    v2_task_version v ON v.id = c.task_version_id
+LEFT JOIN
+    v2_concurrency_strategy s ON s.tenant_id = v.tenant_id AND s.namespace = v.namespace AND s.name = c.shared_strategy_name
+WHERE
+    c.task_version_id = @task_version_id::uuid
+    AND (c.shared_strategy_name IS NULL OR s.name IS NOT NULL)
+ORDER BY
+    c.position;
+
+-- name: ListTaskVersionRateLimits :many
+SELECT
+    key,
+    key_expression,
+    units,
+    units_expression,
+    limit_value,
+    limit_expression,
+    duration,
+    duration_expression
+FROM
+    v2_task_version_rate_limit
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    key;

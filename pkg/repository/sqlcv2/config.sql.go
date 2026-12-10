@@ -496,6 +496,123 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 	return &i, err
 }
 
+const listTaskVersionConcurrency = `-- name: ListTaskVersionConcurrency :many
+SELECT
+    c.position,
+    c.shared_strategy_name,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.strategy ELSE s.strategy END)::v2_concurrency_limit_strategy AS strategy,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.expression ELSE s.expression END)::text AS expression,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs ELSE s.max_runs END, 0)::integer AS max_runs,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs_expression ELSE s.max_runs_expression END, '')::text AS max_runs_expression
+FROM
+    v2_task_version_concurrency c
+JOIN
+    v2_task_version v ON v.id = c.task_version_id
+LEFT JOIN
+    v2_concurrency_strategy s ON s.tenant_id = v.tenant_id AND s.namespace = v.namespace AND s.name = c.shared_strategy_name
+WHERE
+    c.task_version_id = $1::uuid
+    AND (c.shared_strategy_name IS NULL OR s.name IS NOT NULL)
+ORDER BY
+    c.position
+`
+
+type ListTaskVersionConcurrencyRow struct {
+	Position           int16                      `json:"position"`
+	SharedStrategyName pgtype.Text                `json:"shared_strategy_name"`
+	Strategy           V2ConcurrencyLimitStrategy `json:"strategy"`
+	Expression         string                     `json:"expression"`
+	MaxRuns            int32                      `json:"max_runs"`
+	MaxRunsExpression  string                     `json:"max_runs_expression"`
+}
+
+// A version's concurrency strategies in position order, a shared one resolved to its row; a shared
+// strategy that is not declared (yet) is left out.
+func (q *Queries) ListTaskVersionConcurrency(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionConcurrencyRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionConcurrency, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionConcurrencyRow
+	for rows.Next() {
+		var i ListTaskVersionConcurrencyRow
+		if err := rows.Scan(
+			&i.Position,
+			&i.SharedStrategyName,
+			&i.Strategy,
+			&i.Expression,
+			&i.MaxRuns,
+			&i.MaxRunsExpression,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskVersionRateLimits = `-- name: ListTaskVersionRateLimits :many
+SELECT
+    key,
+    key_expression,
+    units,
+    units_expression,
+    limit_value,
+    limit_expression,
+    duration,
+    duration_expression
+FROM
+    v2_task_version_rate_limit
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    key
+`
+
+type ListTaskVersionRateLimitsRow struct {
+	Key                string      `json:"key"`
+	KeyExpression      pgtype.Text `json:"key_expression"`
+	Units              int32       `json:"units"`
+	UnitsExpression    pgtype.Text `json:"units_expression"`
+	LimitValue         pgtype.Int4 `json:"limit_value"`
+	LimitExpression    pgtype.Text `json:"limit_expression"`
+	Duration           pgtype.Text `json:"duration"`
+	DurationExpression pgtype.Text `json:"duration_expression"`
+}
+
+func (q *Queries) ListTaskVersionRateLimits(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionRateLimitsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionRateLimits, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionRateLimitsRow
+	for rows.Next() {
+		var i ListTaskVersionRateLimitsRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.KeyExpression,
+			&i.Units,
+			&i.UnitsExpression,
+			&i.LimitValue,
+			&i.LimitExpression,
+			&i.Duration,
+			&i.DurationExpression,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionsForEventKey = `-- name: ListTaskVersionsForEventKey :many
 SELECT
     c.tenant_id, c.namespace, c.last_event_id, c.chunk_ranges, c.id, c.topic_id, c.name, c.kind, c.parent_task_version_id, c.step_readable_id, c.version, c.is_latest, c.revision, c.checksum, c.action_id, c.queue, c.schedule_timeout, c.execution_timeout, c.retries, c.retry_backoff_factor, c.retry_max_backoff, c.default_priority, c.sticky, c.batch_max_size, c.batch_max_interval, c.batch_group_key, c.batch_group_max_runs, c.batch_broadcast_output, c.idempotency_key_expression, c.idempotency_key_ttl, c.idempotency_method, c.on_failure_task_version_id, c.event_triggers, c.input_schema, c.custom_user_data, c.paused_at, c.paused_cron_behavior, c.paused_scheduled_behavior, c.paused_queue_ttl, c.created_at, c.updated_at, c.deleted_at
@@ -886,6 +1003,9 @@ const upsertConcurrencyStrategy = `-- name: UpsertConcurrencyStrategy :exec
 INSERT INTO v2_concurrency_strategy (
     tenant_id,
     namespace,
+    last_event_id,
+    chunk_ranges,
+    topic_id,
     name,
     strategy,
     expression,
@@ -894,11 +1014,14 @@ INSERT INTO v2_concurrency_strategy (
 ) VALUES (
     $1::uuid,
     $2::text,
-    $3::text,
-    $4::v2_concurrency_limit_strategy,
-    $5::text,
-    $6::integer,
-    $7::text
+    0,
+    '{}',
+    $3::uuid,
+    $4::text,
+    $5::v2_concurrency_limit_strategy,
+    $6::text,
+    $7::integer,
+    $8::text
 ) ON CONFLICT (tenant_id, namespace, name) DO UPDATE SET
     strategy = EXCLUDED.strategy,
     expression = EXCLUDED.expression,
@@ -910,6 +1033,7 @@ INSERT INTO v2_concurrency_strategy (
 type UpsertConcurrencyStrategyParams struct {
 	TenantID          uuid.UUID                  `json:"tenant_id"`
 	Namespace         string                     `json:"namespace"`
+	TopicID           uuid.UUID                  `json:"topic_id"`
 	Name              string                     `json:"name"`
 	Strategy          V2ConcurrencyLimitStrategy `json:"strategy"`
 	Expression        string                     `json:"expression"`
@@ -923,6 +1047,7 @@ func (q *Queries) UpsertConcurrencyStrategy(ctx context.Context, db DBTX, arg Up
 	_, err := db.Exec(ctx, upsertConcurrencyStrategy,
 		arg.TenantID,
 		arg.Namespace,
+		arg.TopicID,
 		arg.Name,
 		arg.Strategy,
 		arg.Expression,

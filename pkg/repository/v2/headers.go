@@ -35,6 +35,27 @@ type TaskCreatedHeader struct {
 	IdempotencyKey      *string                 `json:"idempotency_key,omitempty"`
 	Waiter              *Waiter                 `json:"waiter,omitempty"`
 	Trigger             *taskTrigger            `json:"trigger,omitempty"`
+	// Concurrency is in position order: a task runs once every group has admitted it
+	Concurrency []TaskConcurrency `json:"concurrency,omitempty"`
+	RateLimits  []TaskRateLimit   `json:"rate_limits,omitempty"`
+}
+
+// TaskConcurrency is one concurrency strategy of a task, evaluated when the task was created.
+type TaskConcurrency struct {
+	// StrategyID is the strategy the key is a group of, from ConcurrencyStrategyID
+	StrategyID string                            `json:"strategy_id"`
+	Key        string                            `json:"key"`
+	Strategy   sqlcv2.V2ConcurrencyLimitStrategy `json:"strategy"`
+	MaxRuns    int32                             `json:"max_runs"`
+}
+
+// TaskRateLimit is one rate limit a task consumes, evaluated when the task was created. Limit and
+// Window are set when the task defines the key's limit itself.
+type TaskRateLimit struct {
+	Key    string        `json:"key"`
+	Units  int32         `json:"units"`
+	Limit  *int32        `json:"limit,omitempty"`
+	Window time.Duration `json:"window,omitempty"`
 }
 
 type taskTrigger struct {
@@ -64,18 +85,17 @@ type TaskAssignedHeader struct {
 	Attempt         int32     `json:"attempt"`
 	At              time.Time `json:"at"`
 	InvocationCount int32     `json:"invocation_count,omitempty"`
-	// the slots held and the units admitted by this assignment (design 2.3); both empty until
-	// concurrency strategies and rate limits land
-	ConcurrencyHeld []heldSlot      `json:"concurrency_held"`
-	RateLimits      []admittedUnits `json:"rate_limits"`
+	// the slots held and the units admitted by this assignment (design 2.3)
+	ConcurrencyHeld []HeldSlot      `json:"concurrency_held"`
+	RateLimits      []AdmittedUnits `json:"rate_limits"`
 }
 
-type heldSlot struct {
+type HeldSlot struct {
 	Key      string `json:"key"`
 	Position int32  `json:"position"`
 }
 
-type admittedUnits struct {
+type AdmittedUnits struct {
 	Key         string    `json:"key"`
 	Units       int32     `json:"units"`
 	WindowStart time.Time `json:"window_start"`
@@ -127,6 +147,15 @@ type WorkerHeader struct {
 	Slots           map[string]int32 `json:"slots,omitempty"`
 	Labels          []WorkerLabel    `json:"labels,omitempty"`
 	SDK             *WorkerSDK       `json:"sdk,omitempty"`
+}
+
+// RateLimitHeader is the header of the RATE_LIMIT_* events on a key's topic.
+type RateLimitHeader struct {
+	Namespace   string        `json:"namespace"`
+	Key         string        `json:"key"`
+	Limit       int32         `json:"limit,omitempty"`
+	Window      time.Duration `json:"window,omitempty"`
+	PausedUntil *time.Time    `json:"paused_until,omitempty"`
 }
 
 type userEventHeader struct {

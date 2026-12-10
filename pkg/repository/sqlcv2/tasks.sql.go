@@ -272,6 +272,89 @@ func (q *Queries) GetTaskWaiter(ctx context.Context, db DBTX, arg GetTaskWaiterP
 	return &i, err
 }
 
+const listActiveRunConcurrency = `-- name: ListActiveRunConcurrency :many
+WITH keys AS (
+    SELECT
+        t.id,
+        t.tenant_id,
+        t.namespace,
+        t.task_version_id,
+        unnest(t.concurrency_keys) AS key,
+        unnest(t.concurrency_max_runs) AS max_runs,
+        generate_subscripts(t.concurrency_keys, 1) - 1 AS position
+    FROM
+        v2_active_runs t
+    WHERE
+        t.tenant_id = $1::uuid
+        AND t.namespace = $2::text
+        AND t.concurrency_keys IS NOT NULL
+)
+SELECT
+    k.id AS task_id,
+    k.task_version_id,
+    k.position::smallint AS position,
+    k.key::text AS key,
+    COALESCE(k.max_runs, 0)::integer AS max_runs,
+    c.shared_strategy_name,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.strategy ELSE s.strategy END)::v2_concurrency_limit_strategy AS strategy
+FROM
+    keys k
+JOIN
+    v2_task_version_concurrency c ON c.task_version_id = k.task_version_id AND c.position = k.position
+LEFT JOIN
+    v2_concurrency_strategy s ON s.tenant_id = k.tenant_id AND s.namespace = k.namespace AND s.name = c.shared_strategy_name
+WHERE
+    c.shared_strategy_name IS NULL OR s.name IS NOT NULL
+ORDER BY
+    k.id,
+    k.position
+`
+
+type ListActiveRunConcurrencyParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+}
+
+type ListActiveRunConcurrencyRow struct {
+	TaskID             uuid.UUID                  `json:"task_id"`
+	TaskVersionID      uuid.UUID                  `json:"task_version_id"`
+	Position           int16                      `json:"position"`
+	Key                string                     `json:"key"`
+	MaxRuns            int32                      `json:"max_runs"`
+	SharedStrategyName pgtype.Text                `json:"shared_strategy_name"`
+	Strategy           V2ConcurrencyLimitStrategy `json:"strategy"`
+}
+
+// The concurrency keys of the namespace's live runs, one row per position, with the strategy each
+// is a group of.
+func (q *Queries) ListActiveRunConcurrency(ctx context.Context, db DBTX, arg ListActiveRunConcurrencyParams) ([]*ListActiveRunConcurrencyRow, error) {
+	rows, err := db.Query(ctx, listActiveRunConcurrency, arg.TenantID, arg.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListActiveRunConcurrencyRow
+	for rows.Next() {
+		var i ListActiveRunConcurrencyRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.TaskVersionID,
+			&i.Position,
+			&i.Key,
+			&i.MaxRuns,
+			&i.SharedStrategyName,
+			&i.Strategy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listActiveRunsByNamespace = `-- name: ListActiveRunsByNamespace :many
 SELECT
     t.id,
@@ -284,7 +367,9 @@ SELECT
     lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
-    d.invocation_count
+    d.invocation_count,
+    t.rate_limit_keys,
+    t.rate_limit_units
 FROM
     v2_active_runs t
 JOIN
@@ -315,6 +400,8 @@ type ListActiveRunsByNamespaceRow struct {
 	Attempt         int32       `json:"attempt"`
 	IsDurable       bool        `json:"is_durable"`
 	InvocationCount pgtype.Int4 `json:"invocation_count"`
+	RateLimitKeys   []string    `json:"rate_limit_keys"`
+	RateLimitUnits  []int32     `json:"rate_limit_units"`
 }
 
 // The scheduler's snapshot of a namespace: every live run, in creation order.
@@ -339,6 +426,8 @@ func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg Li
 			&i.Attempt,
 			&i.IsDurable,
 			&i.InvocationCount,
+			&i.RateLimitKeys,
+			&i.RateLimitUnits,
 		); err != nil {
 			return nil, err
 		}

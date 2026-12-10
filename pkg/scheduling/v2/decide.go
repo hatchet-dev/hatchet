@@ -16,6 +16,9 @@ import (
 type decisions struct {
 	repov2.Decisions
 	deliveries map[uuid.UUID][]*repov2.DispatchMessage
+	// wakeAt is the earliest instant a rate limit that turned a task away could admit it, zero for
+	// none: a pass then could decide what this one could not
+	wakeAt time.Time
 }
 
 // pass makes one pass's decisions from the state and now alone: the same state and instant give
@@ -29,7 +32,18 @@ func (s *scheduler) pass(now time.Time) decisions {
 	// verdicts first: a worker being downed gets no assignment
 	d.Verdicts = s.verdicts(now)
 	d.Lost, d.Requeues = s.timeouts(now)
-	d.Assignments = s.assign(now)
+
+	a := s.admit(now)
+
+	for _, t := range a.cancelled {
+		// a task in more than one group is turned away once
+		if t.pending == nil || t.pending.kind != pendingCancel {
+			d.Cancels = append(d.Cancels, s.cancel(t, now))
+		}
+	}
+
+	d.Assignments, d.wakeAt = s.assign(now, a.admitted)
+	s.giveBack(a)
 	d.deliveries = s.route()
 
 	return d
@@ -40,11 +54,10 @@ func (s *scheduler) pass(now time.Time) decisions {
 func (s *scheduler) expire(now time.Time) {
 	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending.due(now, s.pendingTimeout) }) {
 		if t.pending.kind == pendingAssign {
-			s.release(t)
 			s.enqueue(t)
 		}
 
-		t.pending = nil
+		s.settle(t)
 	}
 
 	for _, w := range s.workers {
@@ -101,29 +114,54 @@ func (s *scheduler) giveUp(t *task, now time.Time) bool {
 }
 
 // assign gives queued tasks free slots, action by action in id order, each queue by priority then
-// age. Each assignment is pending from here: the task is out of its queue and holds the slot.
-func (s *scheduler) assign(now time.Time) []repov2.Assignment {
+// age. A task with concurrency strategies goes only once all its groups have admitted it this
+// pass, and one with rate limits only while every key has room for its units. Each assignment is
+// pending from here: the task is out of its queue and holds the slot, its groups' slots and its
+// units. It also returns when a rate limit that turned a task away could have room again.
+func (s *scheduler) assign(now time.Time, admitted map[*task]bool) ([]repov2.Assignment, time.Time) {
 	var out []repov2.Assignment
+	var wakeAt time.Time
 
 	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
 
 	for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
 		for e := s.queues[actionID].Front(); e != nil; {
 			t, next := e.Value.(*task), e.Next()
+			e = next
 
-			// a task with no free slot of its type stays queued; the ones behind it may use another
-			if w := pick(workers, actionID, t.slotType); w != nil {
-				s.dequeue(t)
-				s.hold(t, w.id)
-				t.pending = &pending{kind: pendingAssign, at: now}
-				out = append(out, t.next(w))
+			if len(t.concurrency) > 0 && !admitted[t] {
+				continue
 			}
 
-			e = next
+			// a task with no free slot of its type stays queued; the ones behind it may use another
+			w := pick(workers, actionID, t.slotType)
+
+			if w == nil {
+				continue
+			}
+
+			units, until, ok := s.consume(t, now)
+
+			if !ok {
+				if !until.IsZero() && (wakeAt.IsZero() || until.Before(wakeAt)) {
+					wakeAt = until
+				}
+
+				continue
+			}
+
+			s.dequeue(t)
+			s.hold(t, w.id)
+			s.holdSlots(t)
+			t.pending = &pending{kind: pendingAssign, at: now}
+
+			a := t.next(w)
+			a.ConcurrencyHeld, a.RateLimits = t.heldSlots(), units
+			out = append(out, a)
 		}
 	}
 
-	return out
+	return out, wakeAt
 }
 
 // pick is the worker with the most free slots of the type among those that take the action, the

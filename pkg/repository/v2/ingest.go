@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -116,6 +117,8 @@ type FinalizeTaskOpts struct {
 	// DeliveredBy is the caller's process when it holds the waiting task's durable stream and
 	// delivers the satisfied entry itself; nil hands the delivery to the scheduler to route.
 	DeliveredBy *uuid.UUID
+	// Reason is the final event's; empty for a worker's report
+	Reason string
 }
 
 // TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
@@ -514,6 +517,14 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 			header.Trigger = &taskTrigger{EventID: *t.TriggeringEventID}
 		}
 
+		concurrency, limits, err := evalPolicies(t)
+
+		if err != nil {
+			return nil, fmt.Errorf("task %s: %w", t.Config.Name, err)
+		}
+
+		header.Concurrency, header.RateLimits = concurrency, limits
+
 		if spawn != nil {
 			header.Waiter = &Waiter{TaskID: spawn.TaskID, NodeID: t.NodeID}
 
@@ -572,6 +583,10 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 			IdempotencyKey:      nullTextPtr(t.idempotencyKey),
 			EventSequence:       place.EventSequence,
 			ChunkID:             place.ChunkID,
+			ConcurrencyKeys:     concurrencyKeys(concurrency),
+			ConcurrencyMaxRuns:  concurrencyMaxRuns(concurrency),
+			RateLimitKeys:       rateLimitKeys(limits),
+			RateLimitUnits:      rateLimitUnits(limits),
 		}})
 
 		if t.idempotencyKey != nil {
@@ -584,6 +599,10 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 				Key:           *t.idempotencyKey,
 				TaskID:        t.ID,
 			}})
+		}
+
+		if err := r.defineRateLimits(ctx, p, tenantID, namespace, place, limits); err != nil {
+			return nil, err
 		}
 
 		if t.Config.IsDurable() {
@@ -755,10 +774,17 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 		return nil, err
 	}
 
+	res, _, err := r.finalize(ctx, tenantID, place, opts)
+
+	return res, err
+}
+
+// finalize writes the task's final event and its projections, and returns the rows it appended.
+func (r *viewController) finalize(ctx context.Context, tenantID uuid.UUID, place Placement, opts FinalizeTaskOpts) (*SatisfiedEntry, []EventRow, error) {
 	kind, ok := finalEventKinds[opts.Status]
 
 	if !ok {
-		return nil, fmt.Errorf("no event kind for final status %s", opts.Status)
+		return nil, nil, fmt.Errorf("no event kind for final status %s", opts.Status)
 	}
 
 	p := NewPipeline()
@@ -771,18 +797,18 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 	if opts.StartedAt != nil {
 		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
+	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: cmp.Or(opts.Reason, "worker_report"), Error: opts.ErrorMessage}
 
 	if opts.Waiter != nil {
 		header.SatisfiedWaiter = &SatisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
 	}
 
 	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// a key claimed under the STATUS method is released by the final status (v1's
@@ -819,7 +845,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 		entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
 
 		if err := w.appendWhileWaiting(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		satisfied = r.queries.UpdateDurableLogViewEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntrySatisfiedParams{{
@@ -836,7 +862,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	}
 
 	if err := p.Send(ctx, r.pool); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var res *SatisfiedEntry
@@ -869,21 +895,21 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 	if err := p.Close(); err != nil {
 		// a refused lock (already final, or not the worker's attempt) comes back as is: IsTaskNotActive
-		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
+		return nil, nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
 	}
 
 	if readErr != nil {
-		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, readErr)
+		return nil, nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, readErr)
 	}
 
 	w.publish(ctx)
 
 	if opts.DeliveredBy == nil {
 		// routed by the scheduler
-		return nil, nil
+		return nil, w.rows(), nil
 	}
 
-	return res, nil
+	return res, w.rows(), nil
 }
 
 func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error) {

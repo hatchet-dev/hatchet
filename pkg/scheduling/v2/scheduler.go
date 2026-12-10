@@ -8,6 +8,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/scheduling/v1/concurrency"
 )
 
 // scheduler is the in-memory state of one namespace. It is confined to the namespace's goroutine
@@ -36,6 +37,12 @@ type scheduler struct {
 	// satisfied entries waiting for their task to have a routable durable stream
 	unrouted []delivery
 
+	// groups are the concurrency groups with a task in them; bySlot finds a task by its slot
+	groups map[groupKey]*concurrency.Group
+	bySlot map[int64]*task
+	// rateLimits are by key
+	rateLimits map[string]*rateLimit
+
 	// ackTimeout is how long an assignment may go without any report from its worker;
 	// heartbeatTimeout how long a worker may go without a heartbeat
 	ackTimeout       time.Duration
@@ -58,6 +65,9 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		workers:           make(map[uuid.UUID]*worker),
 		gone:              make(map[uuid.UUID]int64),
 		tombstones:        make(map[uuid.UUID]int64),
+		groups:            make(map[groupKey]*concurrency.Group),
+		bySlot:            make(map[int64]*task),
+		rateLimits:        make(map[string]*rateLimit),
 	}
 }
 
@@ -65,6 +75,33 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	for _, w := range snap.Workers {
 		s.up(w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots).lastEventID = w.LastEventID
+	}
+
+	for _, row := range snap.RateLimits {
+		rl := s.rateLimit(row.Key)
+		rl.define(row.LastEventID, row.LimitValue, time.Duration(row.WindowSize.Microseconds)*time.Microsecond)
+		rl.windowStart, rl.value = row.WindowStart.Time, row.Value
+
+		if row.PausedUntil.Valid {
+			rl.pausedUntil = row.PausedUntil.Time
+		}
+	}
+
+	held := make(map[uuid.UUID][]repov2.TaskConcurrency)
+
+	for _, row := range snap.Concurrency {
+		var shared *string
+
+		if row.SharedStrategyName.Valid {
+			shared = &row.SharedStrategyName.String
+		}
+
+		held[row.TaskID] = append(held[row.TaskID], repov2.TaskConcurrency{
+			StrategyID: repov2.ConcurrencyStrategyID(row.TaskVersionID, row.Position, shared),
+			Key:        row.Key,
+			Strategy:   row.Strategy,
+			MaxRuns:    row.MaxRuns,
+		})
 	}
 
 	for _, row := range snap.Runs {
@@ -78,6 +115,11 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 			attempt:        row.Attempt,
 			invocation:     row.InvocationCount.Int32,
 			lastEventID:    row.LastEventID,
+			concurrency:    held[row.ID],
+		}
+
+		for i, key := range row.RateLimitKeys {
+			t.rateLimits = append(t.rateLimits, repov2.TaskRateLimit{Key: key, Units: row.RateLimitUnits[i]})
 		}
 
 		if row.IsDurable {
@@ -85,6 +127,7 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 		}
 
 		s.tasks[t.id] = t
+		s.track(t)
 
 		if row.Status != sqlcv2.V2RunStatusASSIGNED && row.Status != sqlcv2.V2RunStatusRUNNING {
 			t.bump = true
@@ -95,6 +138,7 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 
 		t.state = taskAssigned
 		t.acked = row.Status == sqlcv2.V2RunStatusRUNNING
+		s.holdSlots(t)
 
 		if row.WorkerID != nil {
 			t.workerID = *row.WorkerID
@@ -159,12 +203,13 @@ func (s *scheduler) enqueue(t *task) {
 	}
 
 	t.state = taskQueued
+	s.queueSlots(t)
 
-	// higher priority first, oldest first within a priority; tasks almost always share one
-	// priority, so this is an append
+	// higher priority first, then by TASK_CREATED, whichever order the events were read in; tasks
+	// almost always share one priority and arrive in order, so this is an append
 	at := q.Back()
 
-	for at != nil && at.Value.(*task).priority < t.priority {
+	for at != nil && queuedBefore(t, at.Value.(*task)) {
 		at = at.Prev()
 	}
 
@@ -173,6 +218,14 @@ func (s *scheduler) enqueue(t *task) {
 	} else {
 		t.elem = q.InsertAfter(t, at)
 	}
+}
+
+func queuedBefore(a, b *task) bool {
+	if a.priority != b.priority {
+		return a.priority > b.priority
+	}
+
+	return a.createdEventID < b.createdEventID
 }
 
 func (s *scheduler) dequeue(t *task) {

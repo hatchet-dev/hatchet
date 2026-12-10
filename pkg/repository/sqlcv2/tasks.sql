@@ -23,6 +23,10 @@ INSERT INTO v2_active_runs (
     sticky,
     desired_worker_id,
     desired_worker_labels,
+    concurrency_keys,
+    concurrency_max_runs,
+    rate_limit_keys,
+    rate_limit_units,
     schedule_timeout_at,
     triggering_event_id,
     additional_metadata,
@@ -47,6 +51,10 @@ INSERT INTO v2_active_runs (
     @sticky::v2_sticky_strategy,
     sqlc.narg('desired_worker_id')::uuid,
     sqlc.narg('desired_worker_labels')::jsonb,
+    sqlc.narg('concurrency_keys')::text[],
+    sqlc.narg('concurrency_max_runs')::integer[],
+    sqlc.narg('rate_limit_keys')::text[],
+    sqlc.narg('rate_limit_units')::integer[],
     @schedule_timeout_at::timestamptz,
     sqlc.narg('triggering_event_id')::uuid,
     sqlc.narg('additional_metadata')::jsonb,
@@ -308,7 +316,9 @@ SELECT
     lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
-    d.invocation_count
+    d.invocation_count,
+    t.rate_limit_keys,
+    t.rate_limit_units
 FROM
     v2_active_runs t
 JOIN
@@ -320,6 +330,45 @@ WHERE
     AND t.namespace = @namespace::text
 ORDER BY
     t.id;
+
+-- name: ListActiveRunConcurrency :many
+-- The concurrency keys of the namespace's live runs, one row per position, with the strategy each
+-- is a group of.
+WITH keys AS (
+    SELECT
+        t.id,
+        t.tenant_id,
+        t.namespace,
+        t.task_version_id,
+        unnest(t.concurrency_keys) AS key,
+        unnest(t.concurrency_max_runs) AS max_runs,
+        generate_subscripts(t.concurrency_keys, 1) - 1 AS position
+    FROM
+        v2_active_runs t
+    WHERE
+        t.tenant_id = @tenant_id::uuid
+        AND t.namespace = @namespace::text
+        AND t.concurrency_keys IS NOT NULL
+)
+SELECT
+    k.id AS task_id,
+    k.task_version_id,
+    k.position::smallint AS position,
+    k.key::text AS key,
+    COALESCE(k.max_runs, 0)::integer AS max_runs,
+    c.shared_strategy_name,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.strategy ELSE s.strategy END)::v2_concurrency_limit_strategy AS strategy
+FROM
+    keys k
+JOIN
+    v2_task_version_concurrency c ON c.task_version_id = k.task_version_id AND c.position = k.position
+LEFT JOIN
+    v2_concurrency_strategy s ON s.tenant_id = k.tenant_id AND s.namespace = k.namespace AND s.name = c.shared_strategy_name
+WHERE
+    c.shared_strategy_name IS NULL OR s.name IS NOT NULL
+ORDER BY
+    k.id,
+    k.position;
 
 -- name: GetActiveTaskInfo :one
 -- What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
