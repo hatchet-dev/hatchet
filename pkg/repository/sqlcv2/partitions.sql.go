@@ -186,7 +186,7 @@ SELECT
     namespace,
     partition_id
 FROM
-    v2_tenant_partition
+    v2_tenant_namespace
 WHERE
     partition_id = ANY($1::smallint[])
     AND state = 'ACTIVE'
@@ -299,7 +299,7 @@ SELECT
     partition_id,
     state
 FROM
-    v2_tenant_partition
+    v2_tenant_namespace
 `
 
 type ListTenantPartitionsRow struct {
@@ -343,7 +343,7 @@ WHERE
     t.deleted_at IS NULL
     AND NOT EXISTS (
         SELECT 1
-        FROM v2_tenant_partition tp
+        FROM v2_tenant_namespace tp
         WHERE tp.tenant_id = t.id AND tp.namespace = $1::text
     )
 `
@@ -403,11 +403,11 @@ const sealChunks = `-- name: SealChunks :many
 UPDATE
     v2_stream_chunk
 SET
-    state = 'sealed',
+    state = 'SEALED',
     sealed_at = now()
 WHERE
     partition_id = ANY($1::smallint[])
-    AND state = 'closing'
+    AND state = 'CLOSING'
     AND closed_at <= now() - $2::interval
 RETURNING id
 `
