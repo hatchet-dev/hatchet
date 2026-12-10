@@ -4,7 +4,6 @@ import { defineConfig } from 'oxlint';
 // Temporarily off: each fails on existing code. They get enabled one per
 // commit, with fixes, or stay off with a reason beside them.
 const migrationPending = {
-  'typescript/no-explicit-any': 'off',
   'typescript/no-unsafe-argument': 'off',
   'typescript/no-unsafe-assignment': 'off',
   'typescript/no-unsafe-call': 'off',

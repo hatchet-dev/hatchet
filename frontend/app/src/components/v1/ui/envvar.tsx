@@ -44,7 +44,11 @@ const EnvGroupArray: React.FC<PropsType> = ({
     }
   }, [setValues, values]);
 
-  const handleValueChange = (index: number, key: string, value: any) => {
+  const handleValueChange = <K extends 'key' | 'value' | 'hidden'>(
+    index: number,
+    key: K,
+    value: KeyValueType[K],
+  ) => {
     const newValues = [...values];
     const entry = newValues[index];
 
@@ -148,9 +152,7 @@ const EnvGroupArray: React.FC<PropsType> = ({
             <Textarea
               placeholder={entry.hint}
               value={entry.isEditing ? entry.value : undefined}
-              onChange={(e: any) =>
-                handleValueChange(i, 'value', e.target.value)
-              }
+              onChange={(e) => handleValueChange(i, 'value', e.target.value)}
               rows={entry.value?.split('\n').length || 0}
               disabled={disabled || entry.locked || entry.deleted}
               className={cn(

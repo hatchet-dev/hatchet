@@ -10,7 +10,7 @@ function makeApi(orgId: string): SsoApi {
       try {
         const r = await controlPlaneApi.ssoList(orgId);
         return { ok: true, data: r.data };
-      } catch (error: any) {
+      } catch (error) {
         if (error instanceof AxiosError) {
           return {
             ok: false,
@@ -24,7 +24,7 @@ function makeApi(orgId: string): SsoApi {
       try {
         await controlPlaneApi.ssoUpdate(orgId, body);
         return { ok: true, data: undefined };
-      } catch (error: any) {
+      } catch (error) {
         if (error instanceof AxiosError) {
           return {
             ok: false,
@@ -38,7 +38,7 @@ function makeApi(orgId: string): SsoApi {
       try {
         await controlPlaneApi.ssoDelete(orgId);
         return { ok: true, data: undefined };
-      } catch (error: any) {
+      } catch (error) {
         if (error instanceof AxiosError) {
           return {
             ok: false,
