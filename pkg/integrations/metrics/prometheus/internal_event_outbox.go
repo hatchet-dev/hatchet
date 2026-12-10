@@ -8,11 +8,12 @@ import (
 var (
 	InternalEventOutboxBatches = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "hatchet_internal_event_outbox_batches_total",
-		Help: "Internal event outbox batches this engine processed, by result (ok or error)",
+		Help: "Internal event outbox batches this engine processed, by result (ok, error, or skipped when no slot was free)",
 	}, []string{"result"})
 
 	// The reason label is one of: failed (the handler returned an error), backoff (a failed message whose
-	// next attempt isn't due yet), undecodable. A steady failed rate means events that never succeed.
+	// next attempt isn't due yet), undecodable, parked (still failing after a day, moved to the shard's
+	// parked topic). A steady failed rate means events that never succeed.
 	InternalEventOutboxRequeued = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "hatchet_internal_event_outbox_requeued_total",
 		Help: "Internal event outbox messages moved to their shard's retry topic instead of processed, by reason",

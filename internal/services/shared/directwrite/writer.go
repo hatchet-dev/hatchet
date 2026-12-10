@@ -295,6 +295,16 @@ func (w *Writer) sendToQueue(ctx context.Context, msg *msgqueue.Message) error {
 	return err
 }
 
+// TryAcquireSlot takes one of the writer's slots for other database work the process does on its
+// behalf, so that work shares the cap; it never waits. Pair a true result with ReleaseSlot.
+func (w *Writer) TryAcquireSlot() bool {
+	return w.tryAcquire()
+}
+
+func (w *Writer) ReleaseSlot() {
+	w.release()
+}
+
 func (w *Writer) tryAcquire() bool {
 	if w.slots == nil {
 		return true

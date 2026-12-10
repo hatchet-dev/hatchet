@@ -77,6 +77,7 @@ type TasksControllerImpl struct {
 	signaler            *signal.OLAPSignaler
 	tw                  *trigger.TriggerWriter
 	promGate            *prometheus.Gate
+	internalEventDrain  []v1.DrainOpt
 }
 
 type TasksControllerOpt func(*TasksControllerOpts)
@@ -97,6 +98,7 @@ type TasksControllerOpts struct {
 	maxRetryAfter       time.Duration
 	analyzeCronInterval time.Duration
 	promGate            *prometheus.Gate
+	internalEventDrain  []v1.DrainOpt
 }
 
 func defaultTasksControllerOpts() *TasksControllerOpts {
@@ -201,6 +203,14 @@ func WithAnalyzeCronInterval(interval time.Duration) TasksControllerOpt {
 	}
 }
 
+// WithInternalEventDrainSlot gates this controller's share of the internal event outbox on a slot; see
+// repository.WithDrainSlot.
+func WithInternalEventDrainSlot(acquire func() bool, release func()) TasksControllerOpt {
+	return func(opts *TasksControllerOpts) {
+		opts.internalEventDrain = append(opts.internalEventDrain, v1.WithDrainSlot(acquire, release))
+	}
+}
+
 func WithPrometheusGate(gate *prometheus.Gate) TasksControllerOpt {
 	return func(opts *TasksControllerOpts) {
 		opts.promGate = gate
@@ -256,7 +266,7 @@ func (tc *TasksControllerImpl) openInternalEventOutbox() error {
 
 func (tc *TasksControllerImpl) startInternalEventOutbox() (stop func()) {
 	if ob := tc.repov1.InternalEventOutbox(); ob != nil {
-		return ob.Start(tc.processInternalEvents)
+		return ob.Start(tc.processInternalEvents, tc.internalEventDrain...)
 	}
 
 	return func() {}
@@ -308,6 +318,7 @@ func newTasksController(opts *TasksControllerOpts) (*TasksControllerImpl, error)
 		signaler:            signaler,
 		tw:                  tw,
 		promGate:            opts.promGate,
+		internalEventDrain:  opts.internalEventDrain,
 	}, nil
 }
 

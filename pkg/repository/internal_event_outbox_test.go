@@ -616,3 +616,97 @@ func gaugeValue(t *testing.T, g interface{ Write(*dto.Metric) error }) float64 {
 
 	return m.GetGauge().GetValue()
 }
+
+// An event failing for longer than parkAfter stops costing a call every minute: it moves to the parked
+// topic, which nothing drains, instead of back to retries.
+func TestInternalEventOutboxParksEventsThatKeepFailing(t *testing.T) {
+	o, fake := newTestInternalEventOutbox(true)
+
+	flusher := flusherWith(t, o, fake, InternalEventRetryTopic(0), func(context.Context, uuid.UUID, []*InternalTaskEvent) error {
+		return errors.New("still broken")
+	})
+
+	recent := internalEventOutboxMessage{TenantID: uuid.New(), Attempts: 3, FirstAt: time.Now().Add(-time.Hour)}
+	old := internalEventOutboxMessage{TenantID: uuid.New(), Attempts: 900, FirstAt: time.Now().Add(-o.parkAfter - time.Minute)}
+
+	require.NoError(t, flusher.Flush(fakeFlushContext{context.Background()}, []*outboxsqlc.Message{
+		outboxMessage(t, 1, InternalEventRetryTopic(0), recent),
+		outboxMessage(t, 2, InternalEventRetryTopic(0), old),
+	}))
+
+	retries := retried(t, fake)
+	require.Len(t, retries, 1)
+	assert.Equal(t, recent.TenantID, retries[0].TenantID)
+
+	require.Len(t, fake.added[InternalEventParkedTopic(0)], 1)
+
+	var parked internalEventOutboxMessage
+	require.NoError(t, json.Unmarshal(fake.added[InternalEventParkedTopic(0)][0], &parked))
+	assert.Equal(t, old.TenantID, parked.TenantID)
+}
+
+// A gRPC pod's handler drains only with a free direct-write slot, and gives the slot back after each
+// batch; a process that also runs a task controller drains with the controller's handler instead.
+func TestInternalEventOutboxDrainsOnlyWithASlot(t *testing.T) {
+	o, fake := newTestInternalEventOutbox(false)
+
+	var free atomic.Bool
+	var held, handled atomic.Int64
+
+	stop := o.Start(func(context.Context, uuid.UUID, []*InternalTaskEvent) error {
+		handled.Add(1)
+		return nil
+	}, WithDrainSlot(
+		func() bool {
+			if !free.Load() {
+				return false
+			}
+
+			held.Add(1)
+
+			return true
+		},
+		func() { held.Add(-1) },
+	))
+	defer stop()
+
+	time.Sleep(50 * time.Millisecond)
+	assert.Zero(t, fake.calls.Load(), "drained without a slot")
+
+	free.Store(true)
+	require.Eventually(t, func() bool { return handled.Load() > 0 }, 5*time.Second, 5*time.Millisecond)
+
+	free.Store(false)
+	require.Eventually(t, func() bool { return held.Load() == 0 }, 5*time.Second, 5*time.Millisecond, "a slot was never released")
+
+	var controllerHandled atomic.Int64
+	stopController := o.Start(func(context.Context, uuid.UUID, []*InternalTaskEvent) error {
+		controllerHandled.Add(1)
+		return nil
+	})
+	defer stopController()
+
+	require.Eventually(t, func() bool { return controllerHandled.Load() > 0 }, 5*time.Second, 5*time.Millisecond)
+}
+
+// An undecodable message carries no retry_at, so it waits undecodableGap since its last move instead of
+// being rewritten on every tick.
+func TestUndecodableRetriesWaitBeforeTheyAreDue(t *testing.T) {
+	o, pool := newPostgresInternalEventOutbox(t)
+	ctx := context.Background()
+	topic := InternalEventRetryTopic(2)
+
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	require.NoError(t, o.outbox.AddMessages(ctx, tx, topic, []pgoutbox.MessageOpts{{Payload: []byte(`"from a newer engine"`)}}))
+	require.NoError(t, tx.Commit(ctx))
+
+	pending, due := o.retriesDue(ctx, topic)
+	assert.True(t, pending)
+	assert.False(t, due)
+
+	o.undecodableGap = 0
+
+	_, due = o.retriesDue(ctx, topic)
+	assert.True(t, due)
+}

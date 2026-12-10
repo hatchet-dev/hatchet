@@ -62,6 +62,8 @@ type InternalEventOutbox struct {
 	retryInterval  time.Duration
 	handlerTimeout time.Duration
 	depthInterval  time.Duration
+	parkAfter      time.Duration
+	undecodableGap time.Duration
 
 	// kicks wake this process's drain loop for a shard right after a commit, so the common path
 	// doesn't wait for the poll; the poll only covers batches whose writer died before draining them.
@@ -84,6 +86,23 @@ type InternalEventOutbox struct {
 
 type registeredHandler struct {
 	handler InternalEventHandler
+
+	acquire func() bool
+	release func()
+}
+
+type DrainOpt func(*registeredHandler)
+
+// WithDrainSlot makes this handler take a slot before each batch and skip the batch when none is free,
+// so draining shares the cap of the process's other database work. A skipped batch stays in the outbox
+// for the next pass, here or on another engine; waiting for a slot instead would hold the topic's lock,
+// which every engine's drain of that shard waits on. A process that also registers a handler without a
+// slot drains with that one.
+func WithDrainSlot(acquire func() bool, release func()) DrainOpt {
+	return func(r *registeredHandler) {
+		r.acquire = acquire
+		r.release = release
+	}
 }
 
 type internalEventOutboxMessage struct {
@@ -145,6 +164,8 @@ func newInternalEventOutbox(writes bool, pollInterval time.Duration, l *zerolog.
 		retryInterval:  internalEventRetryInterval,
 		handlerTimeout: internalEventHandlerTimeout,
 		depthInterval:  internalEventDepthInterval,
+		parkAfter:      internalEventParkAfter,
+		undecodableGap: internalEventRetryCap,
 		kicks:          kicks,
 	}
 }
@@ -187,6 +208,13 @@ func InternalEventOutboxTopic(shard int) string {
 // sit in front of new events: pgoutbox only ever takes a topic's oldest messages.
 func InternalEventRetryTopic(shard int) string {
 	return fmt.Sprintf("v1_internal_events.retry.%d", shard)
+}
+
+// InternalEventParkedTopic holds a shard's events that kept failing for internalEventParkAfter. Nothing
+// drains it: the hatchet_internal_event_outbox_pending gauge reports it, and an operator moves its
+// messages back to the live topic once the cause is fixed (see the self-hosting configuration docs).
+func InternalEventParkedTopic(shard int) string {
+	return fmt.Sprintf("v1_internal_events.parked.%d", shard)
 }
 
 // shardFor keys on the tenant so one tenant's events stay ordered within a shard, which is the order
@@ -267,16 +295,22 @@ func (g *drainGeneration) stop(timeout time.Duration) {
 // registered handler. Stop returns once no batch still runs this handler, and once the loops have
 // exited if it was the last one, so the caller can then tear down what the handler uses. After Close,
 // Start registers nothing and starts no loops, since the outbox's pool is closing.
-func (o *InternalEventOutbox) Start(handler InternalEventHandler) (stop func()) {
+func (o *InternalEventOutbox) Start(handler InternalEventHandler, opts ...DrainOpt) (stop func()) {
 	topics := make([]string, o.shards)
 	retryTopics := make([]string, o.shards)
+	parkedTopics := make([]string, o.shards)
 
 	for shard := range topics {
 		topics[shard] = InternalEventOutboxTopic(shard)
 		retryTopics[shard] = InternalEventRetryTopic(shard)
+		parkedTopics[shard] = InternalEventParkedTopic(shard)
 	}
 
 	reg := &registeredHandler{handler: handler}
+
+	for _, opt := range opts {
+		opt(reg)
+	}
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -292,8 +326,8 @@ func (o *InternalEventOutbox) Start(handler InternalEventHandler) (stop func()) 
 
 	o.flushersOnce.Do(func() {
 		for shard := range topics {
-			o.outbox.AddFlusher(topics[shard], &internalEventFlusher{o: o, topic: topics[shard], retryTopic: retryTopics[shard]})
-			o.outbox.AddFlusher(retryTopics[shard], &internalEventFlusher{o: o, topic: retryTopics[shard], retryTopic: retryTopics[shard], retry: true})
+			o.outbox.AddFlusher(topics[shard], &internalEventFlusher{o: o, topic: topics[shard], retryTopic: retryTopics[shard], parkedTopic: parkedTopics[shard]})
+			o.outbox.AddFlusher(retryTopics[shard], &internalEventFlusher{o: o, topic: retryTopics[shard], retryTopic: retryTopics[shard], parkedTopic: parkedTopics[shard], retry: true})
 		}
 	})
 
@@ -316,7 +350,9 @@ func (o *InternalEventOutbox) Start(handler InternalEventHandler) (stop func()) 
 		gen.loops.Go(func() { o.drainRetries(loopCtx, flushCtx, retryTopics) })
 
 		if o.pool != nil {
-			gen.loops.Go(func() { o.reportDepth(loopCtx, append(append([]string{}, topics...), retryTopics...)) })
+			gen.loops.Go(func() {
+				o.reportDepth(loopCtx, append(append(append([]string{}, topics...), retryTopics...), parkedTopics...))
+			})
 		}
 	}
 
@@ -378,16 +414,31 @@ func (o *InternalEventOutbox) Close() {
 	}
 }
 
-// currentHandler picks the oldest registered handler; every handler applies events the same way.
-func (o *InternalEventOutbox) currentHandler() InternalEventHandler {
+// current picks the oldest registered handler that needs no slot, or else the oldest one; every handler
+// applies events the same way.
+func (o *InternalEventOutbox) current() *registeredHandler {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+
+	for _, h := range o.handlers {
+		if h.acquire == nil {
+			return h
+		}
+	}
 
 	if len(o.handlers) == 0 {
 		return nil
 	}
 
-	return o.handlers[0].handler
+	return o.handlers[0]
+}
+
+func (o *InternalEventOutbox) currentHandler() InternalEventHandler {
+	if reg := o.current(); reg != nil {
+		return reg.handler
+	}
+
+	return nil
 }
 
 func (o *InternalEventOutbox) drainIdle(loopCtx, flushCtx context.Context, topics []string) {
@@ -465,8 +516,9 @@ func (o *InternalEventOutbox) drainRetries(loopCtx, flushCtx context.Context, to
 }
 
 // retriesDue reports whether a retry topic holds any message, and any whose next attempt is due. A
-// message without a retry_at (one that never decoded) counts as due. Without a pool, or when the check
-// fails, it assumes both, so retries are never held back by it.
+// message without a retry_at (one that never decoded, so it can't carry one) is due once it has waited
+// undecodableGap since its last move. Without a pool, or when the check fails, it assumes both, so
+// retries are never held back by it.
 func (o *InternalEventOutbox) retriesDue(ctx context.Context, topic string) (pending, due bool) {
 	if o.pool == nil {
 		return true, true
@@ -477,8 +529,8 @@ func (o *InternalEventOutbox) retriesDue(ctx context.Context, topic string) (pen
 			EXISTS (SELECT 1 FROM outbox.messages WHERE topic = $1),
 			EXISTS (
 				SELECT 1 FROM outbox.messages
-				WHERE topic = $1 AND COALESCE((payload->>'retry_at')::timestamptz <= now(), true)
-			)`, topic).Scan(&pending, &due)
+				WHERE topic = $1 AND COALESCE((payload->>'retry_at')::timestamptz <= now(), inserted_at <= $2)
+			)`, topic, time.Now().Add(-o.undecodableGap)).Scan(&pending, &due)
 
 	if err != nil {
 		if ctx.Err() == nil {
@@ -561,6 +613,15 @@ func (o *InternalEventOutbox) drainTopic(loopCtx, flushCtx context.Context, topi
 
 // drainBatch processes one batch and returns its size, or -1 if it failed or was cancelled.
 func (o *InternalEventOutbox) drainBatch(flushCtx context.Context, topic string) int {
+	if reg := o.current(); reg != nil && reg.acquire != nil {
+		if !reg.acquire() {
+			prometheus.InternalEventOutboxBatches.WithLabelValues("skipped").Inc()
+			return 0
+		}
+
+		defer reg.release()
+	}
+
 	msgs, err := o.outbox.ProcessMessages(flushCtx, topic, pgoutbox.WithBatchSize(internalEventOutboxBatchSize))
 
 	// a batch cancelled by a stop, or picked up just after the last handler left, is shutdown and not
@@ -596,6 +657,11 @@ const maxRetryBatchesPerTick = 10
 // internalEventRetryCap bounds the backoff between attempts of a failing event.
 const internalEventRetryCap = time.Minute
 
+// internalEventParkAfter is how long an event keeps being retried before it is parked. It is a duration
+// rather than an attempt count so that a long database outage doesn't park events that would succeed
+// once it ends.
+const internalEventParkAfter = 24 * time.Hour
+
 func internalEventRetryDelay(attempts int) time.Duration {
 	if attempts >= 6 {
 		return internalEventRetryCap
@@ -605,10 +671,11 @@ func internalEventRetryDelay(attempts int) time.Duration {
 }
 
 type internalEventFlusher struct {
-	o          *InternalEventOutbox
-	topic      string
-	retryTopic string
-	retry      bool
+	o           *InternalEventOutbox
+	topic       string
+	retryTopic  string
+	parkedTopic string
+	retry       bool
 }
 
 // internalEventHandlerTimeout bounds one handler call. A batch runs under its topic's row lock, which
@@ -643,9 +710,9 @@ func (p pendingInternalEvents) events() []*InternalTaskEvent {
 
 // Flush isolates failures: a tenant whose events fail has each of its messages run again on its own,
 // and only the ones that still fail move to the shard's retry topic, in this same transaction, so the
-// rest of the batch commits. Nothing is dropped: a permanent failure keeps being retried, and the
-// requeued metric and the retry age gauge are what to alert on. Only a cancelled context fails the
-// whole batch, which then rolls back and is processed again.
+// rest of the batch commits. Nothing is dropped: an event still failing after internalEventParkAfter
+// moves to the parked topic instead. Only a cancelled context fails the whole batch, which then rolls
+// back and is processed again.
 func (f *internalEventFlusher) Flush(ctx pgoutbox.FlushContext, msgs []*outboxsqlc.Message) error {
 	f.o.inFlight.RLock()
 	defer f.o.inFlight.RUnlock()
@@ -662,6 +729,7 @@ func (f *internalEventFlusher) Flush(ctx pgoutbox.FlushContext, msgs []*outboxsq
 	oldestRetry := time.Duration(0)
 
 	toRetry := make([]pgoutbox.MessageOpts, 0)
+	toPark := make([]pgoutbox.MessageOpts, 0)
 
 	retryLater := func(payload []byte, reason string) {
 		toRetry = append(toRetry, pgoutbox.MessageOpts{Payload: payload})
@@ -773,6 +841,14 @@ func (f *internalEventFlusher) Flush(ctx pgoutbox.FlushContext, msgs []*outboxsq
 				return fmt.Errorf("could not encode internal events to retry: %w", marshalErr)
 			}
 
+			if now.Sub(m.FirstAt) >= f.o.parkAfter {
+				f.o.l.Error().Err(err).Str("tenant_id", tenantId.String()).Time("first_failed_at", m.FirstAt).Int("attempts", m.Attempts).Msgf("internal events kept failing, parking them in %s", f.parkedTopic)
+				toPark = append(toPark, pgoutbox.MessageOpts{Payload: payload})
+				prometheus.InternalEventOutboxRequeued.WithLabelValues("parked").Inc()
+
+				continue
+			}
+
 			retryLater(payload, "failed")
 		}
 	}
@@ -780,6 +856,12 @@ func (f *internalEventFlusher) Flush(ctx pgoutbox.FlushContext, msgs []*outboxsq
 	if len(toRetry) > 0 {
 		if err := f.o.outbox.AddMessages(ctx, ctx.Tx(), f.retryTopic, toRetry); err != nil {
 			return fmt.Errorf("could not move internal events to retries: %w", err)
+		}
+	}
+
+	if len(toPark) > 0 {
+		if err := f.o.outbox.AddMessages(ctx, ctx.Tx(), f.parkedTopic, toPark); err != nil {
+			return fmt.Errorf("could not park internal events: %w", err)
 		}
 	}
 
