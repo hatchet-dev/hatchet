@@ -561,7 +561,7 @@ class Task(Generic[TWorkflowInput, R]):
             task_name=self.name,
             workflow_name=self._workflow.name,
             worker_labels=[],
-            payload_encryptor=self._workflow._client.config.payload_encryptor,
+            payload_encryptor=self._workflow._payload_encryptor_if_encrypt_payloads,
         )
 
     def mock_run(

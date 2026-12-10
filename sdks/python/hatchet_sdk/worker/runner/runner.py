@@ -488,7 +488,9 @@ class Runner:
 
         return validate_payload(
             task._workflow.input_validator,
-            decrypt_payload_if_encrypted(input, self.config.payload_encryptor),
+            decrypt_payload_if_encrypted(
+                input, task._workflow._payload_encryptor_if_encrypt_payloads
+            ),
             hide_input_values_in_errors=task._workflow._config.encrypt_payloads
             or is_encrypted_payload(input),
         )
@@ -800,7 +802,7 @@ class Runner:
                 workflow_name=task._workflow.name,
                 durable_eviction_manager=self.durable_eviction_manager,
                 worker_labels=self.worker_labels,
-                payload_encryptor=self.config.payload_encryptor,
+                payload_encryptor=task._workflow._payload_encryptor_if_encrypt_payloads,
             )
             if is_durable
             else Context(
@@ -816,7 +818,7 @@ class Runner:
                 task_name=task.name,
                 workflow_name=task._workflow.name,
                 worker_labels=self.worker_labels,
-                payload_encryptor=self.config.payload_encryptor,
+                payload_encryptor=task._workflow._payload_encryptor_if_encrypt_payloads,
             )
         )
 
@@ -988,7 +990,7 @@ class Runner:
                 Use `hatchet_sdk.{remove_null_unicode_character.__name__}` to sanitize your output if you'd like to remove the character.
                 """))
 
-        payload_encryptor = task._workflow._encryptor_for_outgoing_payloads
+        payload_encryptor = task._workflow._payload_encryptor_if_encrypt_payloads
 
         if payload_encryptor is None:
             return serialized_output
