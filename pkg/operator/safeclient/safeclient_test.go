@@ -3,9 +3,11 @@
 package safeclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -120,10 +122,9 @@ func newServerSender(t *testing.T, srv *httptest.Server, maxBytes int64) (*Sende
 	s, err := New(Config{
 		AllowEmptyInfraCIDRs: true,
 		MaxResponseBytes:     maxBytes,
-		allowedPortsOverride: []int{port},                  // test-only
-		testDisableBlocklist: true,                         // test-only
-		testAllowedIPs:       []string{"127.0.0.1", "::1"}, // test-only
-		testInsecureTLS:      true,                         // test-only
+		allowedPortsOverride: []int{port}, // test-only
+		testDisableBlocklist: true,        // test-only
+		testInsecureTLS:      true,        // test-only
 	}, &l)
 	require.NoError(t, err)
 
@@ -249,9 +250,9 @@ func TestInsecureDestinations(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBadScheme)
 }
 
-// A policy block's public error names the configured host and the policy category only:
-// safeurl's own message carries the resolved address and the full request URL, query string
-// included, and neither may reach a task error or an endpoint's status.
+// A policy block's public error names the configured host and the policy category only: the
+// resolved address and the full request URL, query string included, may not reach a task
+// error or an endpoint's status.
 func TestDeliver_PolicyErrorsAreRedacted(t *testing.T) {
 	l := zerolog.Nop()
 
@@ -280,12 +281,44 @@ func TestDeliver_PolicyErrorsAreRedacted(t *testing.T) {
 	assert.NotContains(t, err.Error(), "secret-marker")
 }
 
-// The operator log gets the cause without the request URL.
-func TestLogCauseStripsTheURL(t *testing.T) {
-	cause := &url.Error{Op: "Post", URL: "https://host/path?credential=marker", Err: errors.New("dial tcp 127.0.0.1:443: ipv6 blocked")}
+// The operator log gets the transport/policy cause without the request URL or query string.
+func TestDeliver_OperatorLogStripsTheURL(t *testing.T) {
+	var buf bytes.Buffer
+	l := zerolog.New(&buf)
 
-	logged := logCause(cause)
-	assert.NotContains(t, logged.Error(), "marker")
-	assert.Contains(t, logged.Error(), "ipv6 blocked")
-	assert.ErrorIs(t, logged, cause.Err)
+	t.Run("policy block", func(t *testing.T) {
+		buf.Reset()
+		s, err := New(Config{InfraBlockedCIDRs: []string{"10.0.0.0/8"}}, &l)
+		require.NoError(t, err)
+		defer s.CloseIdleConnections()
+
+		_, err = s.Deliver(context.Background(), http.MethodPost, "https://localhost/path?credential=policy-secret-marker", nil, nil)
+		require.ErrorIs(t, err, ErrBlockedDestination)
+
+		logged := buf.String()
+		assert.Contains(t, logged, "localhost")
+		assert.NotContains(t, logged, "policy-secret-marker")
+		assert.NotContains(t, logged, "/path")
+	})
+
+	t.Run("transport error", func(t *testing.T) {
+		buf.Reset()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		_, port, err := net.SplitHostPort(ln.Addr().String())
+		require.NoError(t, err)
+		require.NoError(t, ln.Close())
+
+		s, err := New(Config{InsecureDestinations: true}, &l)
+		require.NoError(t, err)
+		defer s.CloseIdleConnections()
+
+		_, err = s.Deliver(context.Background(), http.MethodPost, "http://localhost:"+port+"/path?credential=transport-secret-marker", nil, nil)
+		require.Error(t, err)
+
+		logged := buf.String()
+		assert.Contains(t, logged, "localhost")
+		assert.NotContains(t, logged, "transport-secret-marker")
+		assert.NotContains(t, logged, "/path")
+	})
 }
