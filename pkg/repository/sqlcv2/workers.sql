@@ -210,13 +210,13 @@ WITH locked AS (
     FOR UPDATE
 ), e AS (
     INSERT INTO v2_stream_event (
-        namespace_id,
+        tenant_namespace_id,
         topic_id,
         kind,
         payload
     )
     SELECT
-        @namespace_id::bigint,
+        @tenant_namespace_id::bigint,
         locked.id,
         @kind::smallint,
         @payload::bytea

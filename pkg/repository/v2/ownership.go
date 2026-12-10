@@ -16,7 +16,7 @@ import (
 
 // Namespace is one (tenant, namespace) and the partition it is placed on.
 type Namespace struct {
-	// ID is the namespace's surrogate (v2_tenant_partition.id), which its events carry
+	// ID is the namespace's surrogate (v2_tenant_namespace.id), which its events carry
 	ID          int64
 	TenantID    uuid.UUID
 	Namespace   string

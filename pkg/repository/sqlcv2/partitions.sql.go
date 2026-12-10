@@ -114,7 +114,7 @@ const deleteDeadNamespaceConsumers = `-- name: DeleteDeadNamespaceConsumers :exe
 DELETE FROM
     v2_namespace_consumer c
 USING
-    v2_tenant_partition tp
+    v2_tenant_namespace tp
 WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
@@ -139,7 +139,7 @@ const deleteNamespaceConsumers = `-- name: DeleteNamespaceConsumers :exec
 DELETE FROM
     v2_namespace_consumer c
 USING
-    v2_tenant_partition tp
+    v2_tenant_namespace tp
 WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
@@ -245,12 +245,12 @@ func (q *Queries) ListLiveProcesses(ctx context.Context, db DBTX) ([]uuid.UUID, 
 
 const listNamespaceStarts = `-- name: ListNamespaceStarts :many
 SELECT
-    tp.id AS namespace_id,
+    tp.id AS tenant_namespace_id,
     max(c.applied_event_id)::bigint AS applied_event_id
 FROM
     v2_namespace_consumer c
 JOIN
-    v2_tenant_partition tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
+    v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
 WHERE
     tp.partition_id = $1::smallint
     AND c.role = 'OWNER'
@@ -260,8 +260,8 @@ GROUP BY
 `
 
 type ListNamespaceStartsRow struct {
-	NamespaceID    pgtype.Int8 `json:"namespace_id"`
-	AppliedEventID int64       `json:"applied_event_id"`
+	TenantNamespaceID pgtype.Int8 `json:"tenant_namespace_id"`
+	AppliedEventID    int64       `json:"applied_event_id"`
 }
 
 // Where a new owner starts each namespace's cursor: the position the namespace's OWNER rows hold
@@ -276,7 +276,7 @@ func (q *Queries) ListNamespaceStarts(ctx context.Context, db DBTX, partitionID 
 	var items []*ListNamespaceStartsRow
 	for rows.Next() {
 		var i ListNamespaceStartsRow
-		if err := rows.Scan(&i.NamespaceID, &i.AppliedEventID); err != nil {
+		if err := rows.Scan(&i.TenantNamespaceID, &i.AppliedEventID); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)

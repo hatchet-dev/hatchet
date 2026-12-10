@@ -128,7 +128,7 @@ FROM
 LEFT JOIN
     v2_durable_log_view d ON d.task_id = t.id
 LEFT JOIN
-    v2_stream_event e ON e.namespace_id = @namespace_id::bigint
+    v2_stream_event e ON e.tenant_namespace_id = @tenant_namespace_id::bigint
         AND e.topic_id = t.id
         AND e.id = t.created_event_id
         AND octet_length(e.payload) <= @max_inline_input::integer

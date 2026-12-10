@@ -129,8 +129,8 @@ var finalStatuses = map[repov2.EventKind]string{
 type scheduler struct {
 	tenantID  uuid.UUID
 	namespace string
-	// namespaceID is the namespace's surrogate (v2_tenant_partition.id), on every message pushed
-	namespaceID int64
+	// tenantNamespaceID is the namespace's surrogate (v2_tenant_namespace.id), on every message pushed
+	tenantNamespaceID int64
 
 	tasks   map[uuid.UUID]*task
 	queues  map[string]*list.List // action id -> queued tasks, by priority then age
@@ -148,17 +148,17 @@ type scheduler struct {
 	heartbeatTimeout time.Duration
 }
 
-func newScheduler(tenantID uuid.UUID, namespace string, namespaceID int64, ackTimeout, heartbeatTimeout time.Duration) *scheduler {
+func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64, ackTimeout, heartbeatTimeout time.Duration) *scheduler {
 	return &scheduler{
-		tenantID:         tenantID,
-		namespace:        namespace,
-		namespaceID:      namespaceID,
-		ackTimeout:       ackTimeout,
-		heartbeatTimeout: heartbeatTimeout,
-		tasks:            make(map[uuid.UUID]*task),
-		queues:           make(map[string]*list.List),
-		workers:          make(map[uuid.UUID]*worker),
-		gone:             make(map[uuid.UUID]int64),
+		tenantID:          tenantID,
+		namespace:         namespace,
+		tenantNamespaceID: tenantNamespaceID,
+		ackTimeout:        ackTimeout,
+		heartbeatTimeout:  heartbeatTimeout,
+		tasks:             make(map[uuid.UUID]*task),
+		queues:            make(map[string]*list.List),
+		workers:           make(map[uuid.UUID]*worker),
+		gone:              make(map[uuid.UUID]int64),
 	}
 }
 
@@ -598,16 +598,16 @@ func (s *scheduler) decide(now time.Time, downing map[uuid.UUID]struct{}) ([]rep
 			}
 
 			deliveries[processID] = append(deliveries[processID], &repov2.DispatchMessage{
-				Kind:             repov2.DispatchMessageEntrySatisfied,
-				TenantID:         s.tenantID,
-				Namespace:        s.namespace,
-				NamespaceID:      s.namespaceID,
-				TaskID:           d.TaskID,
-				NodeID:           d.NodeID,
-				SatisfiedByTask:  d.byTask,
-				SatisfiedStatus:  d.status,
-				SatisfiedChunkID: d.chunkID,
-				SatisfiedEventID: d.eventID,
+				Kind:              repov2.DispatchMessageEntrySatisfied,
+				TenantID:          s.tenantID,
+				Namespace:         s.namespace,
+				TenantNamespaceID: s.tenantNamespaceID,
+				TaskID:            d.TaskID,
+				NodeID:            d.NodeID,
+				SatisfiedByTask:   d.byTask,
+				SatisfiedStatus:   d.status,
+				SatisfiedChunkID:  d.chunkID,
+				SatisfiedEventID:  d.eventID,
 			})
 		}
 
