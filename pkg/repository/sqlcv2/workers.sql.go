@@ -81,10 +81,10 @@ type ListActiveWorkersByNamespaceParams struct {
 }
 
 type ListActiveWorkersByNamespaceRow struct {
-	ID               uuid.UUID   `json:"id"`
-	ProcessID        *uuid.UUID  `json:"process_id"`
-	DurableProcessID *uuid.UUID  `json:"durable_process_id"`
-	LastEventID      pgtype.Int8 `json:"last_event_id"`
+	ID               uuid.UUID  `json:"id"`
+	ProcessID        *uuid.UUID `json:"process_id"`
+	DurableProcessID *uuid.UUID `json:"durable_process_id"`
+	LastEventID      int64      `json:"last_event_id"`
 }
 
 // The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.

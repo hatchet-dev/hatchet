@@ -40,6 +40,9 @@ const (
 	// DispatchMessageWorkerDown: the scheduler's liveness verdict on a worker whose stream is on
 	// this process (WORKER_DOWN is in the log); close the stream.
 	DispatchMessageWorkerDown DispatchMessageKind = "worker_down"
+	// DispatchMessageCancel: the scheduler cancelled a task assigned to a worker whose stream is on
+	// this process (TASK_CANCELLED is in the log); tell the worker to stop it.
+	DispatchMessageCancel DispatchMessageKind = "cancel"
 )
 
 // DispatchMessage is one payload of a push on a process's dispatch subject

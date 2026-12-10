@@ -34,6 +34,9 @@ type NamespaceSnapshot struct {
 	Runs    []*sqlcv2.ListActiveRunsByNamespaceRow
 	Workers []*NamespaceWorker
 	Waits   []*sqlcv2.ListWaitConditionsByNamespaceRow
+	// Concurrency holds the runs' concurrency keys, by run then position
+	Concurrency []*sqlcv2.ListActiveRunConcurrencyRow
+	RateLimits  []*sqlcv2.ListRateLimitsByNamespaceRow
 }
 
 // PartitionSnapshot is one repeatable-read snapshot of a partition's namespaces, with the positions
@@ -96,6 +99,18 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		return nil, fmt.Errorf("could not list active runs: %w", err)
 	}
 
+	concurrency, err := r.queries.ListActiveRunConcurrency(ctx, tx, sqlcv2.ListActiveRunConcurrencyParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list concurrency keys: %w", err)
+	}
+
+	limits, err := r.queries.ListRateLimitsByNamespace(ctx, tx, sqlcv2.ListRateLimitsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list rate limits: %w", err)
+	}
+
 	waits, err := r.queries.ListWaitConditionsByNamespace(ctx, tx, sqlcv2.ListWaitConditionsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
 
 	if err != nil {
@@ -138,7 +153,7 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		}
 	}
 
-	state := &NamespaceSnapshot{Runs: runs, Waits: waits}
+	state := &NamespaceSnapshot{Runs: runs, Waits: waits, Concurrency: concurrency, RateLimits: limits}
 
 	for _, id := range ids {
 		state.Workers = append(state.Workers, workers[id])

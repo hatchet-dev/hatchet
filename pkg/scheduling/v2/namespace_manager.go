@@ -138,6 +138,17 @@ func (m *namespaceManager) run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	// a rate limit's window ends, or its pause, between two ticks
+	window := time.NewTimer(0)
+	<-window.C
+	defer window.Stop()
+
+	pass := func() {
+		if at := m.pass(ctx); !at.IsZero() {
+			window.Reset(time.Until(at))
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -156,15 +167,19 @@ func (m *namespaceManager) run(ctx context.Context) {
 				m.live = true
 				m.sched.goLive(time.Now())
 				m.l.Info().Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Int64("horizon", m.horizon).Int("tasks", len(m.sched.tasks)).Int("workers", len(m.sched.workers)).Msg("v2 scheduler: namespace live")
-				m.pass(ctx)
+				pass()
 			} else if m.live && (len(b.rows) > 0 || len(m.sched.unrouted) > 0) {
-				m.pass(ctx)
+				pass()
 			}
 
 			m.idle()
 		case <-ticker.C:
 			if m.live {
-				m.pass(ctx)
+				pass()
+			}
+		case <-window.C:
+			if m.live {
+				pass()
 			}
 		}
 	}
@@ -172,10 +187,11 @@ func (m *namespaceManager) run(ctx context.Context) {
 
 // pass is one decision cycle (design 3.1): the decisions are made from memory and the instant
 // alone, written in one fenced batch of guarded statements, and pushed once it has committed.
-// Nothing about the write goes back into memory: a decision whose guard did not hold wrote nothing,
-// one that did is read back from the log, and one whose pass failed is given up on when it stays
-// pending too long. Satisfied entries are routed first: their events are committed already.
-func (m *namespaceManager) pass(ctx context.Context) {
+// What the write returns are the log's rows of the decisions whose guards held, applied like any
+// other row; a decision whose guard did not hold wrote nothing, and one whose pass failed is given
+// up on when it stays pending too long. Satisfied entries are routed first: their events are
+// committed already.
+func (m *namespaceManager) pass(ctx context.Context) time.Time {
 	ctx, span := telemetry.NewSpan(ctx, "v2-schedule-namespace")
 	defer span.End()
 
@@ -193,10 +209,11 @@ func (m *namespaceManager) pass(ctx context.Context) {
 		telemetry.AttributeKV{Key: "v2.requeues", Value: len(d.Requeues)},
 		telemetry.AttributeKV{Key: "v2.lost", Value: len(d.Lost)},
 		telemetry.AttributeKV{Key: "v2.verdicts", Value: len(d.Verdicts)},
+		telemetry.AttributeKV{Key: "v2.cancels", Value: len(d.Cancels)},
 	)
 
 	if d.Len() == 0 {
-		return
+		return d.wakeAt
 	}
 
 	written, err := m.write(ctx, now, d.Decisions)
@@ -206,16 +223,24 @@ func (m *namespaceManager) pass(ctx context.Context) {
 			m.l.Warn().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: pass failed, its decisions stay pending until they time out")
 		}
 
-		return
+		return d.wakeAt
 	}
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "v2.written", Value: len(written)})
+
+	// before anything a worker reports on them: a report read first would move the task's pointer
+	// past its TASK_ASSIGNED, and the assignment would never be applied
+	for _, e := range written {
+		m.sched.apply(e)
+	}
 
 	for _, e := range written {
 		if msg, ok := warnWritten[e.Kind]; ok {
 			m.l.Warn().Str("tenant_id", m.ns.TenantID.String()).Str("topic_id", e.TopicID.String()).Msg(msg)
 		}
 	}
+
+	return d.wakeAt
 }
 
 // warnWritten are the decisions worth a warning once they are written.

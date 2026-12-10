@@ -24,6 +24,7 @@ const (
 	pendingRequeue
 	pendingLost
 	pendingDown
+	pendingCancel
 )
 
 // pending is a decision the scheduler has made and not yet read back from the log. While it is
@@ -81,6 +82,9 @@ type task struct {
 	// slotWorker is the worker whose slot the task holds, Nil for none: the assigned worker, or the
 	// target of a pending assignment
 	slotWorker uuid.UUID
+	// the concurrency groups the task runs in, in position order, and the rate limits it consumes
+	concurrency []repov2.TaskConcurrency
+	rateLimits  []repov2.TaskRateLimit
 }
 
 // overdue: assigned, with no report from the worker by the end of the acknowledgement window and no
