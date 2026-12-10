@@ -437,7 +437,7 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    namespace_id = $1::bigint
+    tenant_namespace_id = $1::bigint
     AND topic_id = $2::uuid
     AND id = $3::bigint
 `
@@ -449,9 +449,9 @@ type GetEventPayloadBatchResults struct {
 }
 
 type GetEventPayloadParams struct {
-	NamespaceID int64     `json:"namespace_id"`
-	TopicID     uuid.UUID `json:"topic_id"`
-	ID          int64     `json:"id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	ID                int64     `json:"id"`
 }
 
 type GetEventPayloadRow struct {
@@ -459,12 +459,12 @@ type GetEventPayloadRow struct {
 	Payload []byte `json:"payload"`
 }
 
-// A body reference (chunk_id, namespace_id, topic_id, event_id) resolved in the same batch as a write.
+// A body reference (chunk_id, tenant_namespace_id, topic_id, event_id) resolved in the same batch as a write.
 func (q *Queries) GetEventPayload(ctx context.Context, db DBTX, arg []GetEventPayloadParams) *GetEventPayloadBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.NamespaceID,
+			a.TenantNamespaceID,
 			a.TopicID,
 			a.ID,
 		}
@@ -756,7 +756,7 @@ func (b *InsertDurableLogViewBatchResults) Close() error {
 const insertEvent = `-- name: InsertEvent :batchone
 
 INSERT INTO v2_stream_event (
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     payload
@@ -776,10 +776,10 @@ type InsertEventBatchResults struct {
 }
 
 type InsertEventParams struct {
-	NamespaceID int64     `json:"namespace_id"`
-	TopicID     uuid.UUID `json:"topic_id"`
-	Kind        int16     `json:"kind"`
-	Payload     []byte    `json:"payload"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
 }
 
 type InsertEventRow struct {
@@ -797,7 +797,7 @@ func (q *Queries) InsertEvent(ctx context.Context, db DBTX, arg []InsertEventPar
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.NamespaceID,
+			a.TenantNamespaceID,
 			a.TopicID,
 			a.Kind,
 			a.Payload,
@@ -833,7 +833,7 @@ func (b *InsertEventBatchResults) Close() error {
 
 const insertEventWhileWaiting = `-- name: InsertEventWhileWaiting :batchone
 INSERT INTO v2_stream_event (
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     payload
@@ -860,11 +860,11 @@ type InsertEventWhileWaitingBatchResults struct {
 }
 
 type InsertEventWhileWaitingParams struct {
-	NamespaceID int64     `json:"namespace_id"`
-	TopicID     uuid.UUID `json:"topic_id"`
-	Kind        int16     `json:"kind"`
-	Payload     []byte    `json:"payload"`
-	TenantID    uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+	TenantID          uuid.UUID `json:"tenant_id"`
 }
 
 type InsertEventWhileWaitingRow struct {
@@ -880,7 +880,7 @@ func (q *Queries) InsertEventWhileWaiting(ctx context.Context, db DBTX, arg []In
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.NamespaceID,
+			a.TenantNamespaceID,
 			a.TopicID,
 			a.Kind,
 			a.Payload,
