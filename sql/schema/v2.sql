@@ -33,6 +33,11 @@
 --   per-namespace tail; every table that projects a topic begins with tenant_id, namespace,
 --   last_event_id, chunk_ranges (v2_wait_condition.registered_event_id and
 --   v2_idempotency_key.claimed_event_id are now last_event_id, each with chunk_ranges beside it).
+--   2026-12-10, Alexander's review of 2026-12-09 applied to the event row: v2_stream_event is keyed by
+--   namespace, PRIMARY KEY (namespace_id, topic_id, id), no tenant_id on the row, one secondary index
+--   (namespace_id, id) for the per-namespace cursor read; v2_stream_event_id_idx is dropped (no
+--   partition-wide read exists: every reader is per namespace and an owner batches its namespaces'
+--   reads into one round trip per poll). Measured in the tail POC's B3 (hack/v2tail/cmd/nskey).
 --
 --   A tenant is served by the v2 engine when it has a v2_tenant row, which only `hatchet-admin tenant
 --   opt-in-v2` creates. To flip a local tenant: `go run ./cmd/hatchet-migrate` (v0/v1 schema), then
@@ -54,11 +59,13 @@
 --   * The scheduler is one single-threaded loop per (tenant_id, namespace) that keeps queue, slot,
 --     concurrency and timer state in memory and learns about changes from its partition's event log:
 --     the writer of an event publishes a pub/sub wake-up carrying the event row after commit, and the
---     partition owner tails the log by id as the backstop and at startup, from the position its
---     predecessor checkpointed per namespace (v2_namespace_consumer, v2_checkpoint_namespace). A
---     standby tails one namespace by (namespace_id, id) and decides nothing; a namespace may have n
---     of them (event-sourced scheduler design, rev 5). The tables here are the durable truth a
---     consumer rebuilds from on takeover, not the data structure it polls.
+--     consumer reads the namespace's events by (namespace_id, id) as the backstop and at startup, from
+--     the position its predecessor checkpointed for that namespace (v2_namespace_consumer,
+--     v2_checkpoint_namespace). Every reader is per namespace: the partition owner batches the cursor
+--     reads of all the namespaces it serves into one round trip per poll; a standby runs the same read
+--     for one namespace and decides nothing; a namespace may have n of them (event-sourced scheduler
+--     design, rev 6). The tables here are the durable truth a consumer rebuilds from on takeover, not
+--     the data structure it polls.
 --   * There is no outbox in v2, private or pgoutbox: the log is the only hand-off to a scheduler, and
 --     the scheduler's hand-off to a dispatcher is a pub/sub push with the ack timeout as its backstop.
 --   * Every log topic is a UUIDv7, checked on the event template: a task, user event, stream, cron,
@@ -774,8 +781,8 @@ CREATE TABLE v2_partition (
     active_chunk_id   bigint      NOT NULL,
     -- ownership; liveness is resolved through v2_process, never by a column here. What the owner
     -- has applied is not recorded here: positions are per namespace and per consumer
-    -- (v2_namespace_consumer), so a standby of one namespace and the owner of the whole partition
-    -- checkpoint the same way
+    -- (v2_namespace_consumer), so a standby of one namespace and the owner of every namespace on the
+    -- partition checkpoint the same way
     owner_process_id  uuid,
     claimed_at        timestamptz,
     CONSTRAINT v2_partition_pkey PRIMARY KEY (id)
@@ -795,7 +802,9 @@ CREATE TABLE v2_tenant_partition (
     tenant_id            uuid                NOT NULL,
     namespace            text                NOT NULL,
     -- the namespace's surrogate: every event of the namespace carries it as namespace_id (8 bytes
-    -- instead of a uuid and a text), and the per-namespace tail index is keyed by it
+    -- instead of a uuid and a text) and the event row is keyed by it: the chunk tables' primary key is
+    -- (namespace_id, topic_id, id) and their cursor index (namespace_id, id); the event row carries no
+    -- tenant_id
     id                   bigint              GENERATED ALWAYS AS IDENTITY,
     -- the namespace's control topic (NAMESPACE_* events, the cutover marker of a move): a UUIDv7
     -- minted when the row is created (v2_assign_namespace). This row is the mapping from the
@@ -823,11 +832,12 @@ ALTER TABLE v2_tenant_partition SET (fillfactor = 80);
 -- STANDBY  a process that applies the namespace's events and decides nothing
 CREATE TYPE v2_consumer_role AS ENUM ('OWNER', 'STANDBY');
 
--- One row per (namespace, process) that tails the namespace's events: the consumer's role and the
--- position it has applied (v2_checkpoint_namespace). The partition owner writes an OWNER row for each
--- namespace it schedules (one position per namespace, though it tails the whole partition by id and
--- applies every namespace at once); each standby writes a STANDBY row for the namespace it follows by
--- (namespace_id, id). A namespace may have any number of standbys. Liveness is v2_process, as
+-- One row per (namespace, process) that reads the namespace's events: the consumer's role and the
+-- position it has applied (v2_checkpoint_namespace). These rows are the cursors. The partition owner
+-- writes an OWNER row for each namespace it schedules and reads each one by (namespace_id, id) from
+-- its own position (the reads of one poll go out as one batch); each standby writes a STANDBY row
+-- for the namespace it follows and runs the same read. A namespace may have any number of standbys.
+-- Liveness is v2_process, as
 -- everywhere: a row whose process has expired is dead, and the owner deletes such rows on its tick,
 -- after a takeover has read its predecessor's position from them. The position is where a successor
 -- starts tailing (startup, takeover, promotion of a standby); the view rows' pointers make the
@@ -900,7 +910,8 @@ CREATE TABLE v2_stream_chunk (
     object_key          text,
     object_bytes        bigint,
     block_size      integer,
-    -- copy of the file footer (first (tenant_id, topic_id) of each block, offset, length, count);
+    -- copy of the file footer (first (namespace_id, topic_id) of each block, 24 bytes, then offset,
+    -- length, count);
     -- NULL once aged out, in which case replays read the footer from the object
     block_index     bytea,
     CONSTRAINT v2_stream_chunk_pkey PRIMARY KEY (id)
@@ -917,27 +928,32 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- sequence. Keeping the template as a real table gives sqlc a row type and keeps the one definition
 -- of an event in this file.
 --
--- Primary key choice: (tenant_id, topic_id, id); the two position indexes below are the only others.
+-- The event row is keyed by namespace (Alexander's review, 2026-12-09): namespace_id is
+-- v2_tenant_partition.id, the surrogate of the (tenant_id, namespace) the event belongs to, set by the
+-- writer from its placement. There is no tenant_id on the row: the tenant is the namespace's, and
+-- nothing reads the log by tenant. Every reader is per namespace, so namespace_id leads both keys.
+--
+-- Primary key choice: (namespace_id, topic_id, id); the one index below is the only other.
 --   * It is unique because id is unique within a partition, and a chunk belongs to one partition.
---   * It is the exact order the exporter writes the file in, so export is an index scan, not a sort.
---   * It is the exact access path of a hot replay: one range per topic.
---   * UUIDv7 topic ids plus an increasing id make inserts land near the right edge of each tenant's
---     key range, so the index behaves close to append-only despite the random-looking leading key.
---     Every topic is a UUIDv7 (checked below): a resource with no uuid of its own carries a minted
---     topic_id on its row (v2_rate_limit, v2_concurrency_strategy, v2_tenant_partition).
---   * A PRIMARY KEY (id) with a secondary (tenant_id, topic_id, id) is the same two btrees with the
---     same numbers (tail POC B, variant 4); views reference events by id but never fetch them by id
---     alone, and the present key is the exporter's order. Keep it.
--- namespace_id is v2_tenant_partition.id, the surrogate of the (tenant_id, namespace) the event
--- belongs to, set by the writer from its placement; it exists for the per-namespace tail index.
--- Row shape: ~78 bytes of fixed columns plus the payload. kind is a smallint (not an enum) so the
+--   * It is the exact order the exporter writes the file in, so export is an index scan, not a sort,
+--     and a namespace's events are contiguous in the object; the block index key is the first
+--     (namespace_id, topic_id) of each block, 24 bytes.
+--   * It is the exact access path of a hot replay: one range per topic, named by its namespace.
+--   * UUIDv7 topic ids plus an increasing id make inserts land near the right edge of each
+--     namespace's key range, so the index behaves close to append-only despite the random-looking
+--     second key. Every topic is a UUIDv7 (checked below): a resource with no uuid of its own carries
+--     a minted topic_id on its row (v2_rate_limit, v2_concurrency_strategy, v2_task_version,
+--     v2_tenant_partition).
+--   * Against the previous key (tenant_id, topic_id, id) the leading column is 8 bytes instead of 16:
+--     61 MB per 1M rows grown under inserts instead of 74 (tail POC B3, 2026-12-10).
+-- Row shape: ~62 bytes of fixed columns plus the payload. kind is a smallint (not an enum) so the
 -- file format carries it as two bytes and new kinds never need a type change; the kinds and their
 -- numbers are owned by Go (pkg/repository/v2/kinds.go). WORKER_HEARTBEAT (87) exists: one event
 -- per worker heartbeat, never coalesced, because the scheduler's liveness verdict is computed from
 -- those events.
 --
 -- Payload: bytea, framed as uint32 BE header length | JSON header | body. The header is the small
--- part the scheduler's state machine reads (and the part a tail read projects); the body is the
+-- part the scheduler's state machine reads (and the part a cursor read projects); the body is the
 -- serialized task input, output, user event body or stream message, opaque to the engine. The
 -- header of a topic-opening event (TASK_CREATED, WORKER_REGISTERED, ...) carries the namespace name;
 -- the row carries namespace_id. Below, "payload" means the whole framed value. There is no
@@ -951,14 +967,15 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- neighbours share; the first-key block index works unchanged.
 --
 -- Event references. Anything that points at a body points at an event:
---   (chunk_id, tenant_id, topic_id, event_id)
--- The chunk id is known to the writer (it is the active chunk), so the reference resolves without a
--- view lookup: a primary-key probe while the chunk is in Postgres, a block-index lookup and one ranged
--- GET once it is in the object store. This replaces v1's payload_reference_id: a durable RUN result that becomes a
--- child task's input is referenced from the child's TASK_CREATED event, not copied. View rows store
--- the two references the engine needs constantly, created_event_id and finalized_event_id, next to
--- chunk_ranges. A body written straight to object storage by the ingest plane is still an event, whose
--- payload is the object key.
+--   (chunk_id, namespace_id, topic_id, event_id)
+-- The chunk id is known to the writer (it is the active chunk) and the namespace_id is the writer's
+-- placement, so the reference resolves without a view lookup: a primary-key probe while the chunk is
+-- in Postgres, a block-index lookup and one ranged GET once it is in the object store. This replaces
+-- v1's payload_reference_id: a durable RUN result that becomes a child task's input is referenced from
+-- the child's TASK_CREATED event, not copied. View rows store the two references the engine needs
+-- constantly, created_event_id and finalized_event_id, next to chunk_ranges (the view row carries the
+-- namespace, so the probe has its namespace_id). A body written straight to object storage by the
+-- ingest plane is still an event, whose payload is the object key.
 -- Measured on Postgres 15 with 1M ~1.3 KB task-event documents, batched 500-row inserts, the same
 -- documents for every variant, best of two runs (payload-bench report, 2026-12-02):
 --                          jsonb      bytea      json(text)
@@ -976,47 +993,48 @@ CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHE
 -- nothing but psql readability (use convert_from(payload, 'UTF8')::jsonb when debugging) and buys the
 -- numbers above on the hottest insert and the whole export path.
 CREATE TABLE v2_stream_event (
-    id            bigint       NOT NULL,                -- DEFAULT nextval('v2_event_id_s{partition}') on each copy
-    tenant_id     uuid         NOT NULL,
     namespace_id  bigint       NOT NULL,                -- v2_tenant_partition.id of the event's namespace
     topic_id      uuid         NOT NULL,                -- UUIDv7: the resource's id, or the topic_id its row minted
+    id            bigint       NOT NULL,                -- DEFAULT nextval('v2_event_id_s{partition}') on each copy
     kind          smallint     NOT NULL,
     inserted_at   timestamptz  NOT NULL DEFAULT now(),
     payload       bytea        NOT NULL,
-    CONSTRAINT v2_stream_event_pkey PRIMARY KEY (tenant_id, topic_id, id),
+    CONSTRAINT v2_stream_event_pkey PRIMARY KEY (namespace_id, topic_id, id),
     CONSTRAINT v2_stream_event_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
--- Three access paths, three indexes, each copied onto every chunk table by v2_precreate_chunk
--- (LIKE ... INCLUDING INDEXES) and dropped with it:
---   1. Topic replay: the primary key, one range per (tenant_id, topic_id). 14 buffers, 0.2 to 0.6 ms
---      warm per topic (tail POC B); unchanged by the two indexes below.
---   2. Partition tail, the owner's read: WHERE id > $pos ORDER BY id LIMIT n over every namespace of
---      the partition, at startup, on catch-up, as the backstop of the pub/sub wake-ups. The primary
---      key cannot serve it because the tail must find topics the reader does not know yet. A btree,
---      not BRIN, measured on a 20M-row chunk (tail POC B, 2026-12-09): 0.6 to 0.9 ms per 1000-row
---      page against 2.8 ms (BRIN, 128 pages per range) and 10 ms (16); it serves the ordered LIMIT,
---      the bounded range and the hole probe (id = ANY) as plain index scans where BRIN cannot return
---      rows in order; it needs no ANALYZE and no summarization on a table with autovacuum off. Cost:
---      +80 bytes of WAL per event (+6.7 %), ~21 MB per 1M rows.
---   3. Namespace tail, a standby's read: WHERE namespace_id = $ns AND id > $pos ORDER BY id LIMIT n,
---      one namespace out of the partition's. Without its own index this is a filter over the
---      position scan: 4 to 10 ms p50 for a cold namespace and 260 ms p50 (2.4 to 3 s max) for a hot
---      one on 5M rows, 9.7 ms and 23 s on 20M (tail POC B). With btree (namespace_id, id) it is a
---      position read again. Measured against variants 3 (btree id) and 5a (text namespace index) on
---      a 5M-row chunk (tail POC B addendum, 2026-12-09): 1.0 to 1.2 ms per 1000-row page for a cold
---      namespace (~1000 buffers) and 453 buffers for a hot one, the same reads as the text
---      (tenant_id, namespace, id) index of 5a, with an index of 30 MB per 1M rows packed and 39 MB
---      grown under inserts, against 82 MB for the text key (the key is 16 bytes, not ~46). Cost over
---      btree (id) alone: +60 to +130 bytes of WAL per event (1,335 to 1,408 B per row against 1,266
---      to 1,278; the primary key alone is 1,166 to 1,175), no measurable insert throughput
---      difference (59k to 71k rows/s for every variant on a loaded host). The partition tail (0.7 to
---      1.1 ms, 149 to 695 buffers) and replay (14 buffers) are unchanged. Planner note: on an
---      analyzed table with the default random_page_cost the planner filters the id index instead
---      for a namespace that is 30 % of the partition (5,624 buffers, 10 to 20 ms per page); a
---      never-analyzed chunk table (the production state) or random_page_cost = 1.1 (the SSD setting)
---      uses this index, so if the roller analyzes chunks the engine's role sets random_page_cost.
-CREATE INDEX v2_stream_event_id_idx ON v2_stream_event (id);
+-- Three access paths, two indexes, both copied onto every chunk table by v2_precreate_chunk
+-- (LIKE ... INCLUDING INDEXES) and dropped with it. Measured on a 5M-row chunk-shaped table with 200
+-- namespaces (one of them 30 % of the rows), UUIDv7 topics and ~1 KB payloads (tail POC B3,
+-- 2026-12-10, hack/v2tail/cmd/nskey; the previous shape, PK (tenant_id, topic_id, id) + btree (id) +
+-- btree (namespace_id, id), measured alongside):
+--   1. Topic replay: the primary key, one range per (namespace_id, topic_id). 13 buffers, 0.85 to
+--      1.2 ms p50 warm for a 10-event topic.
+--   2. Cursor read, the read every consumer runs, owner and standby alike:
+--      WHERE namespace_id = $ns AND id > $pos ORDER BY id LIMIT n through the index below, from the
+--      position the consumer checkpointed for that namespace (v2_namespace_consumer). It serves the
+--      ordered LIMIT, the bounded range (the hole re-read: id > $applied AND id <= $readPos) and the
+--      startup catch-up as plain index scans; the primary key cannot serve it because the reader must
+--      find topics it does not know yet. An owner serving many namespaces on a partition issues their
+--      reads as ONE batch per poll sharing one pg_current_snapshot() before and one
+--      pg_current_xact_id() after: an idle namespace costs one empty probe (3 buffers, 5 to 6 us), so
+--      10 / 100 / 500 idle namespaces are 0.6 / 3.5 to 3.7 / 16 to 18 ms per batch (30 / 300 /
+--      1,500 buffers); 5,000 events behind, 1.4 / 6.0 to 6.4 / 20 to 23 ms. A full 1000-row page is
+--      ~1,000 buffers and ~1 ms for a cold namespace, ~580 buffers for the hot one; a 10-namespace
+--      catch-up of 10,000 rows is 9 to 11 ms. Under 16 concurrent writers with 0 to 50 ms pre-commit
+--      sleeps and 1 % rollbacks at 4.8k events/s, a reader serving 200 namespaces in one batch per
+--      poll missed 0 of 574k committed events over two 60 s runs (commit-to-visible p50 12 ms, p99 32
+--      to 35 ms; commit-to-confirmed-below-applied p50 51 ms, p99 91 to 111 ms; 402 statements per
+--      poll at p50 8.2 ms). No planner care: there is no competing (id) index, the namespace index is
+--      the only ordered path for a namespace, and a never-analyzed chunk table uses it.
+--   3. Export: the exporter walks the primary key, so the object holds each namespace's topics
+--      contiguously and the block index is keyed by (namespace_id, topic_id), 24 bytes per block.
+-- There is no btree on (id) and no partition-wide read: the owner reads each of its namespaces by
+-- its own cursor (event-sourced scheduler design, rev 6). Cost against the previous shape (1M rows,
+-- 4 connections, 500 rows per transaction, two runs): WAL 1,291 to 1,324 bytes per row against 1,322
+-- to 1,325 (dropping the id index and 8 bytes of key pays for itself; the spread is checkpoint
+-- timing), indexes 99 MB per 1M rows (PK 61 + cursor 38) against 133 to 134 (PK 74 + id 21 + ns 38 to
+-- 39), 296 + 177 MB on the 5M-row table, 52k to 72k rows/s for either shape on a loaded host.
 CREATE INDEX v2_stream_event_namespace_idx ON v2_stream_event (namespace_id, id);
 
 -- v2_stream_event_c{chunk_id}: see v2_precreate_chunk. Never partitioned, never updated, dropped by
