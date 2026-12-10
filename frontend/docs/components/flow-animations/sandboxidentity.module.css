@@ -1,0 +1,141 @@
+.wrap {
+  display: grid;
+  justify-items: center;
+}
+
+.root {
+  width: 100%;
+}
+
+.stage {
+  width: 100%;
+}
+
+.chromeStroke {
+  stroke: var(--fg);
+}
+
+.chromeDash {
+  stroke: var(--fg-secondary);
+  stroke-dasharray: 2 3;
+}
+
+.stageLabel {
+  position: absolute;
+  transform: translate(-50%, 0);
+  font-family: var(--font-mono);
+  font-size: var(--micro);
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--fg);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.labelMuted {
+  color: var(--fg-secondary);
+}
+
+.caption {
+  font-family: var(--font-mono);
+  font-size: var(--micro);
+  line-height: 1;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.box {
+  box-sizing: border-box;
+  width: calc(var(--flow-u) * 80);
+  height: calc(var(--flow-u) * 96);
+  border: 1px dashed var(--fg-tertiary);
+  transition: border-color 300ms ease;
+}
+
+[data-flow-state="running"] .box {
+  border-style: solid;
+  border-color: var(--fg);
+}
+
+.pill {
+  font-family: var(--font-mono);
+  font-size: var(--micro);
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  padding: 0.3em 0.55em;
+  border: 1px solid var(--fg);
+  background: var(--bg);
+  color: var(--fg);
+  white-space: nowrap;
+  transition:
+    border-color 300ms ease,
+    color 300ms ease;
+}
+
+[data-flow-state="running"] .pill {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+[data-flow-state="checking"] .pill {
+  border-color: var(--accent-2);
+  color: var(--accent-2);
+}
+
+[data-flow-state="done"] .pill {
+  border-color: var(--accent-3);
+  color: var(--accent-3);
+}
+
+.operator {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: calc(var(--flow-u) * 88);
+  height: calc(var(--flow-u) * 24);
+  border: 1px solid var(--fg);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: var(--micro);
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--fg);
+  white-space: nowrap;
+  transition:
+    border-color 300ms ease,
+    color 300ms ease;
+}
+
+[data-flow-state="running"] .operator {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+[data-flow-state="done"] .operator {
+  border-color: var(--accent-3);
+  color: var(--accent-3);
+}
+
+.msg {
+  width: calc(var(--flow-u) * 4);
+  height: calc(var(--flow-u) * 4);
+  background: var(--accent);
+}
+
+[data-flow-state="auth"] .msg {
+  background: var(--accent-2);
+}
+
+.key {
+  width: calc(var(--flow-u) * 8);
+  height: calc(var(--flow-u) * 8);
+  background: var(--accent-2);
+  transition: background-color 500ms ease;
+}
+
+[data-flow-state="held"] .key {
+  background: color-mix(in srgb, var(--fg) 72%, transparent);
+}
