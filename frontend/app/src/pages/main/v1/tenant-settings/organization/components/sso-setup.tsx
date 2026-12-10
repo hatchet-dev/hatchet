@@ -1,5 +1,6 @@
 import SsoSetup from '@/components/sso/sso-setup.tsx';
 import { controlPlaneApi } from '@/lib/api/api.ts';
+import { idpInfoFromCustomerSchema } from '@/lib/sso/sso-types.ts';
 import type { SsoApi } from '@/lib/sso/sso-types.ts';
 import { AxiosError } from 'axios';
 import { useMemo } from 'react';
@@ -9,7 +10,16 @@ function makeApi(orgId: string): SsoApi {
     async get() {
       try {
         const r = await controlPlaneApi.ssoList(orgId);
-        return { ok: true, data: r.data };
+        const parsed = idpInfoFromCustomerSchema.safeParse(
+          r.data.idpInfoFromCustomer,
+        );
+        if (!parsed.success) {
+          return {
+            ok: false,
+            error: { message: 'unsupported SSO configuration' },
+          };
+        }
+        return { ok: true, data: { idpInfoFromCustomer: parsed.data } };
       } catch (error) {
         if (error instanceof AxiosError) {
           return {

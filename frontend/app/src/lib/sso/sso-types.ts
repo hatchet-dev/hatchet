@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 /* ============================================================================
  * Types & Interfaces
  * ========================================================================= */
@@ -5,30 +7,33 @@
 export type ProviderKey =
   'Okta' | 'MicrosoftEntra' | 'Google' | 'OneLogin' | 'JumpCloud' | 'Generic';
 
-export type IdpInfoFromCustomer =
-  | {
-      idpType: 'Okta';
-      clientId: string;
-      clientSecret?: string;
-      ssoDomain: string;
-      usesPkce: boolean;
-    }
-  | {
-      idpType: 'MicrosoftEntra';
-      clientId: string;
-      clientSecret?: string;
-      tenantId: string;
-      usesPkce: boolean;
-    }
-  | {
-      idpType: 'Generic';
-      clientId: string;
-      clientSecret?: string;
-      authUrl: string;
-      tokenUrl: string;
-      userinfoUrl: string;
-      usesPkce: boolean;
-    };
+export const idpInfoFromCustomerSchema = z.discriminatedUnion('idpType', [
+  z.object({
+    idpType: z.literal('Okta'),
+    clientId: z.string(),
+    clientSecret: z.string().optional(),
+    ssoDomain: z.string(),
+    usesPkce: z.boolean(),
+  }),
+  z.object({
+    idpType: z.literal('MicrosoftEntra'),
+    clientId: z.string(),
+    clientSecret: z.string().optional(),
+    tenantId: z.string(),
+    usesPkce: z.boolean(),
+  }),
+  z.object({
+    idpType: z.literal('Generic'),
+    clientId: z.string(),
+    clientSecret: z.string().optional(),
+    authUrl: z.string(),
+    tokenUrl: z.string(),
+    userinfoUrl: z.string(),
+    usesPkce: z.boolean(),
+  }),
+]);
+
+export type IdpInfoFromCustomer = z.infer<typeof idpInfoFromCustomerSchema>;
 
 export type Result<T> =
   | { ok: true; data: T }
