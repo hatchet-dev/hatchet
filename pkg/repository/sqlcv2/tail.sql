@@ -2,7 +2,7 @@
 -- 4.4, rev 6, as validated by the tail POC: hack/v2tail/cmd/nskey, the per-namespace reader batched
 -- per partition). Like log.sql, the reads here are written against the v2_stream_event TEMPLATE
 -- table and rewritten to a chunk's table by a chunk-bound DBTX; every read names its namespace, goes
--- through v2_stream_event_namespace_idx (namespace_id, id), and projects the header only (the framing
+-- through v2_stream_event_tenant_namespace_idx (tenant_namespace_id, id), and projects the header only (the framing
 -- length, then that many bytes), never the body. There is no partition-wide read of the log. The two
 -- bounds of a poll (pg_current_snapshot() before the reads, pg_current_xact_id() after them) take no
 -- parameter and are queued by the repository as plain statements of the same batch.
@@ -11,7 +11,7 @@
 -- The namespace's rows above its read position, one page at most: the read that moves readPos.
 SELECT
     id,
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     inserted_at,
@@ -19,7 +19,7 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    namespace_id = @namespace_id::bigint
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND id > @after_id::bigint
 ORDER BY
     id
@@ -30,7 +30,7 @@ LIMIT @page::integer;
 -- the read position, where a late committer's rows land. One range, never a list of ids.
 SELECT
     id,
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     inserted_at,
@@ -38,7 +38,7 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    namespace_id = @namespace_id::bigint
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND id > @after_id::bigint
     AND id <= @through_id::bigint
 ORDER BY
@@ -53,6 +53,6 @@ FROM
     v2_stream_chunk
 WHERE
     partition_id = @partition_id::smallint
-    AND state IN ('open', 'closing')
+    AND state IN ('OPEN', 'CLOSING')
 ORDER BY
     id;

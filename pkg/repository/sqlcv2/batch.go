@@ -80,7 +80,7 @@ FROM
 LEFT JOIN
     v2_durable_log_view d ON d.task_id = t.id
 LEFT JOIN
-    v2_stream_event e ON e.namespace_id = $1::bigint
+    v2_stream_event e ON e.tenant_namespace_id = $1::bigint
         AND e.topic_id = t.id
         AND e.id = t.created_event_id
         AND octet_length(e.payload) <= $2::integer
@@ -95,9 +95,9 @@ type BuildDispatchMessageBatchResults struct {
 }
 
 type BuildDispatchMessageParams struct {
-	NamespaceID    int64     `json:"namespace_id"`
-	MaxInlineInput int32     `json:"max_inline_input"`
-	TaskID         uuid.UUID `json:"task_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	MaxInlineInput    int32     `json:"max_inline_input"`
+	TaskID            uuid.UUID `json:"task_id"`
 }
 
 type BuildDispatchMessageRow struct {
@@ -115,7 +115,7 @@ func (q *Queries) BuildDispatchMessage(ctx context.Context, db DBTX, arg []Build
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.NamespaceID,
+			a.TenantNamespaceID,
 			a.MaxInlineInput,
 			a.TaskID,
 		}
@@ -223,7 +223,7 @@ WITH locked AS (
     FOR UPDATE
 ), e AS (
     INSERT INTO v2_stream_event (
-        namespace_id,
+        tenant_namespace_id,
         topic_id,
         kind,
         payload
@@ -258,13 +258,13 @@ type DeactivateWorkerGuardedBatchResults struct {
 }
 
 type DeactivateWorkerGuardedParams struct {
-	ChunkID     int64     `json:"chunk_id"`
-	ID          uuid.UUID `json:"id"`
-	TenantID    uuid.UUID `json:"tenant_id"`
-	ProcessID   uuid.UUID `json:"process_id"`
-	NamespaceID int64     `json:"namespace_id"`
-	Kind        int16     `json:"kind"`
-	Payload     []byte    `json:"payload"`
+	ChunkID           int64     `json:"chunk_id"`
+	ID                uuid.UUID `json:"id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	ProcessID         uuid.UUID `json:"process_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
 }
 
 type DeactivateWorkerGuardedRow struct {
@@ -285,7 +285,7 @@ func (q *Queries) DeactivateWorkerGuarded(ctx context.Context, db DBTX, arg []De
 			a.ID,
 			a.TenantID,
 			a.ProcessID,
-			a.NamespaceID,
+			a.TenantNamespaceID,
 			a.Kind,
 			a.Payload,
 		}
@@ -1917,7 +1917,7 @@ FROM
     v2_stream_chunk
 WHERE
     partition_id = $1::smallint
-    AND state IN ('open', 'closing')
+    AND state IN ('OPEN', 'CLOSING')
 ORDER BY
     id
 `
@@ -2347,7 +2347,7 @@ func (b *ProjectAdmissionBatchResults) Close() error {
 const readNamespaceEventRange = `-- name: ReadNamespaceEventRange :batchmany
 SELECT
     id,
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     inserted_at,
@@ -2355,7 +2355,7 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    namespace_id = $1::bigint
+    tenant_namespace_id = $1::bigint
     AND id > $2::bigint
     AND id <= $3::bigint
 ORDER BY
@@ -2369,18 +2369,18 @@ type ReadNamespaceEventRangeBatchResults struct {
 }
 
 type ReadNamespaceEventRangeParams struct {
-	NamespaceID int64 `json:"namespace_id"`
-	AfterID     int64 `json:"after_id"`
-	ThroughID   int64 `json:"through_id"`
+	TenantNamespaceID int64 `json:"tenant_namespace_id"`
+	AfterID           int64 `json:"after_id"`
+	ThroughID         int64 `json:"through_id"`
 }
 
 type ReadNamespaceEventRangeRow struct {
-	ID          int64              `json:"id"`
-	NamespaceID int64              `json:"namespace_id"`
-	TopicID     uuid.UUID          `json:"topic_id"`
-	Kind        int16              `json:"kind"`
-	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
-	Header      []byte             `json:"header"`
+	ID                int64              `json:"id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID          `json:"topic_id"`
+	Kind              int16              `json:"kind"`
+	InsertedAt        pgtype.Timestamptz `json:"inserted_at"`
+	Header            []byte             `json:"header"`
 }
 
 // The namespace's rows in (after_id, through_id]: the re-read of the window between the applied and
@@ -2389,7 +2389,7 @@ func (q *Queries) ReadNamespaceEventRange(ctx context.Context, db DBTX, arg []Re
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.NamespaceID,
+			a.TenantNamespaceID,
 			a.AfterID,
 			a.ThroughID,
 		}
@@ -2419,7 +2419,7 @@ func (b *ReadNamespaceEventRangeBatchResults) Query(f func(int, []*ReadNamespace
 				var i ReadNamespaceEventRangeRow
 				if err := rows.Scan(
 					&i.ID,
-					&i.NamespaceID,
+					&i.TenantNamespaceID,
 					&i.TopicID,
 					&i.Kind,
 					&i.InsertedAt,
@@ -2446,7 +2446,7 @@ const readNewNamespaceEvents = `-- name: ReadNewNamespaceEvents :batchmany
 
 SELECT
     id,
-    namespace_id,
+    tenant_namespace_id,
     topic_id,
     kind,
     inserted_at,
@@ -2454,7 +2454,7 @@ SELECT
 FROM
     v2_stream_event
 WHERE
-    namespace_id = $1::bigint
+    tenant_namespace_id = $1::bigint
     AND id > $2::bigint
 ORDER BY
     id
@@ -2468,25 +2468,25 @@ type ReadNewNamespaceEventsBatchResults struct {
 }
 
 type ReadNewNamespaceEventsParams struct {
-	NamespaceID int64 `json:"namespace_id"`
-	AfterID     int64 `json:"after_id"`
-	Page        int32 `json:"page"`
+	TenantNamespaceID int64 `json:"tenant_namespace_id"`
+	AfterID           int64 `json:"after_id"`
+	Page              int32 `json:"page"`
 }
 
 type ReadNewNamespaceEventsRow struct {
-	ID          int64              `json:"id"`
-	NamespaceID int64              `json:"namespace_id"`
-	TopicID     uuid.UUID          `json:"topic_id"`
-	Kind        int16              `json:"kind"`
-	InsertedAt  pgtype.Timestamptz `json:"inserted_at"`
-	Header      []byte             `json:"header"`
+	ID                int64              `json:"id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID          `json:"topic_id"`
+	Kind              int16              `json:"kind"`
+	InsertedAt        pgtype.Timestamptz `json:"inserted_at"`
+	Header            []byte             `json:"header"`
 }
 
 // The scheduler's cursor reads of its namespaces' event logs (event-sourced scheduler design 3.3 and
 // 4.4, rev 6, as validated by the tail POC: hack/v2tail/cmd/nskey, the per-namespace reader batched
 // per partition). Like log.sql, the reads here are written against the v2_stream_event TEMPLATE
 // table and rewritten to a chunk's table by a chunk-bound DBTX; every read names its namespace, goes
-// through v2_stream_event_namespace_idx (namespace_id, id), and projects the header only (the framing
+// through v2_stream_event_tenant_namespace_idx (tenant_namespace_id, id), and projects the header only (the framing
 // length, then that many bytes), never the body. There is no partition-wide read of the log. The two
 // bounds of a poll (pg_current_snapshot() before the reads, pg_current_xact_id() after them) take no
 // parameter and are queued by the repository as plain statements of the same batch.
@@ -2495,7 +2495,7 @@ func (q *Queries) ReadNewNamespaceEvents(ctx context.Context, db DBTX, arg []Rea
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.NamespaceID,
+			a.TenantNamespaceID,
 			a.AfterID,
 			a.Page,
 		}
@@ -2525,7 +2525,7 @@ func (b *ReadNewNamespaceEventsBatchResults) Query(f func(int, []*ReadNewNamespa
 				var i ReadNewNamespaceEventsRow
 				if err := rows.Scan(
 					&i.ID,
-					&i.NamespaceID,
+					&i.TenantNamespaceID,
 					&i.TopicID,
 					&i.Kind,
 					&i.InsertedAt,

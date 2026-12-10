@@ -23,7 +23,7 @@ const catchUpWindow = 1 << 17
 // partitionManager is the input side of one owned partition (design 4.4, 5.1, rev 6): the snapshot
 // its namespaces start from, the reader that polls every namespace's cursor in one batch, the
 // subscription to the partition's wake-ups, and the routing of every row to its namespace's loop by
-// namespace_id. It runs from the claim of the partition until its release.
+// tenant_namespace_id. It runs from the claim of the partition until its release.
 type partitionManager struct {
 	id        int16
 	processID uuid.UUID
@@ -35,7 +35,7 @@ type partitionManager struct {
 	processes func() map[uuid.UUID]bool
 
 	mu    sync.Mutex
-	loops map[int64]*namespaceManager // by v2_tenant_partition.id
+	loops map[int64]*namespaceManager // by v2_tenant_namespace.id
 	// reader is the partition's reader once its snapshot is taken (ready)
 	reader *reader
 
@@ -264,7 +264,7 @@ func (p *partitionManager) onWakeup(msg *msgqueue.Message) error {
 }
 
 // dispatch hands every loop its namespace's rows and its applied position. Rows are already by
-// namespace_id; a namespace with rows but no loop was dropped by the reader. The loop records the
+// tenant_namespace_id; a namespace with rows but no loop was dropped by the reader. The loop records the
 // position once it has applied the batch: the checkpoint never runs ahead of memory.
 func (p *partitionManager) dispatch(ctx context.Context, r *reader, rows map[int64][]repov2.EventRow) {
 	positions := r.positions()
