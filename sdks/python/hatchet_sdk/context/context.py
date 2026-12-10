@@ -946,7 +946,9 @@ class DurableContext(Context):
         if result.is_failure:
             raise TaskRunError._deserialize(result.error_message or "child task failed")
 
-        return decrypt_run_output(result.payload or {}, self._payload_encryptor)
+        return decrypt_run_output(
+            result.payload or {}, self._admin_client.config.payload_encryptor
+        )
 
     async def _ensure_stream_started(self) -> None:
         await self._durable_listener.ensure_started(self._action.worker_id)

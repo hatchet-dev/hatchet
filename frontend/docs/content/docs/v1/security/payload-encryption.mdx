@@ -103,7 +103,11 @@ An event isn't tied to a single workflow, so you choose whether to encrypt its p
   <Tabs.Tab title="Ruby">{/* TODO */}</Tabs.Tab>
 </UniversalTabs>
 
-The runs the event triggers receive the decrypted payload as their input, and so do [durable tasks](/v1/durable-tasks) waiting for the event. Every worker that runs those tasks needs a `payload_encryptor`, including workers for workflows that aren't encrypted themselves. Event filters and the expressions of durable event waits can't reference the payload of an encrypted event, because Hatchet can't read it.
+The runs the event triggers receive the decrypted payload as their input, and so do [durable tasks](/v1/durable-tasks) waiting for the event. Only workflows declared as encrypted can read an encrypted event: a task in any other workflow fails when it receives one. Event filters and the expressions of durable event waits can't reference the payload of an encrypted event, because Hatchet can't read it.
+
+## Which workflows can decrypt payloads
+
+A worker only decrypts the input, parent outputs, and event payloads of tasks in workflows declared as encrypted, and the tasks of any other workflow fail if they receive an encrypted payload. Otherwise, Hatchet could pass one workflow's ciphertext as the input of an unencrypted workflow and get the plain text back in that workflow's output. Any task can read the result of a child workflow it spawned, whether or not its own workflow is encrypted.
 
 ## What is not encrypted
 

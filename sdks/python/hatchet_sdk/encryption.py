@@ -101,9 +101,9 @@ class PayloadEncryptor:
 
     Set `payload_encryptor` on every worker and client that reads payloads before any workflow sets `encrypt_payloads=True`,
     because a process without one fails every encrypted payload it receives.
-    A worker only decrypts payloads in tasks of workflows that set `encrypt_payloads=True`, so that a decrypted value is never
-    sent back in a plain text output. A task of any other workflow fails if its input, a parent's output, a child's result,
-    or an event it waits for is encrypted.
+    A worker only decrypts inputs, parent outputs, and event payloads in tasks of workflows that set `encrypt_payloads=True`,
+    so that the engine cannot get a decrypted value back in a plain text output by sending a ciphertext to another workflow.
+    A task of any other workflow fails if one of those is encrypted. Any task can read the result of a child it spawned.
 
     Decrypting costs one key provider call per data key the process has not seen before
     (i.e. roughly one per producing process per `data_key_refresh_interval`).

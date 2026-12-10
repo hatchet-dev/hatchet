@@ -281,5 +281,5 @@ class LifespanSetupError(Exception):
     pass
 
 
-class PayloadDecryptionError(Exception):
+class PayloadDecryptionError(NonRetryableError):
     pass
