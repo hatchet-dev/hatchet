@@ -49,6 +49,26 @@ type SyncRepository interface {
 
 	SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error)
 
+	// LockShardIdentity moves the lock to importing and stores this proof.
+	// It returns ErrShardIdentityImported once an import has committed.
+	LockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
+	// UnlockShardIdentity clears the lock when enrollmentProof is the one importing.
+	UnlockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
+	// RetainShardIdentityLock commits the import that holds enrollmentProof.
+	// It also succeeds when that import is already bound.
+	RetainShardIdentityLock(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
+	// GetShardEnrollmentProof returns "" unless an import is in progress.
+	GetShardEnrollmentProof(ctx context.Context, db sqlcv1.DBTX) (string, error)
+	// ShardIdentityWritesLocked reports whether identity writes must be rejected.
+	// A missing lock row is an error.
+	ShardIdentityWritesLocked(ctx context.Context, db sqlcv1.DBTX) (bool, error)
+	ListShardIdentityUsers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityUsersRow, error)
+	ListShardIdentityTenants(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityTenantsRow, error)
+	ListShardIdentityMembers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityMembersRow, error)
+	UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error
+	UpsertShardIdentityTenant(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityTenantParams) error
+	UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error
+
 	// SetShardStreamCredential stores the credential the API uses to dial the control plane.
 	SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error
 	// GetShardStreamCredential returns false when this shard has not stored a credential.
@@ -119,6 +139,141 @@ func (r *syncRepository) SyncDeleteTenantMember(ctx context.Context, db sqlcv1.D
 
 func (r *syncRepository) SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error) {
 	return r.queries.SyncUpsertTenantAlertingSettings(ctx, db, arg)
+}
+
+// ErrShardIdentityImported is returned when this shard's identity import has already committed.
+var ErrShardIdentityImported = errors.New("shard identity has already been imported")
+
+// ErrShardIdentityLockMismatch is returned when unlock or retain does not hold the importing proof.
+var ErrShardIdentityLockMismatch = errors.New("shard identity lock is held by a different import")
+
+// ErrShardIdentityWritesLocked is returned when an identity write runs while the lock is closed.
+var ErrShardIdentityWritesLocked = errors.New("shard identity writes are locked")
+
+// ErrShardIdentityEmailTaken is returned when a new user adopts an email another user holds.
+var ErrShardIdentityEmailTaken = errors.New("shard identity email belongs to a different user")
+
+// ErrShardIdentityMemberRetarget is returned when a member id moves to another tenant or user.
+var ErrShardIdentityMemberRetarget = errors.New("shard identity member id belongs to a different tenant or user")
+
+func (r *syncRepository) LockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error {
+	if enrollmentProof == "" {
+		return errors.New("enrollment proof is required")
+	}
+	n, err := r.queries.LockShardIdentity(ctx, db, enrollmentProof)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrShardIdentityImported
+	}
+	return nil
+}
+
+func (r *syncRepository) UnlockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error {
+	if enrollmentProof == "" {
+		return errors.New("enrollment proof is required")
+	}
+	n, err := r.queries.UnlockShardIdentity(ctx, db, enrollmentProof)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrShardIdentityLockMismatch
+	}
+	return nil
+}
+
+func (r *syncRepository) RetainShardIdentityLock(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error {
+	if enrollmentProof == "" {
+		return errors.New("enrollment proof is required")
+	}
+	n, err := r.queries.RetainShardIdentityLock(ctx, db, enrollmentProof)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrShardIdentityLockMismatch
+	}
+	return nil
+}
+
+func (r *syncRepository) GetShardEnrollmentProof(ctx context.Context, db sqlcv1.DBTX) (string, error) {
+	proof, err := r.queries.GetShardEnrollmentProof(ctx, db)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !proof.Valid {
+		return "", nil
+	}
+	return proof.String, nil
+}
+
+func (r *syncRepository) ShardIdentityWritesLocked(ctx context.Context, db sqlcv1.DBTX) (bool, error) {
+	return r.queries.ShardIdentityWritesLocked(ctx, db)
+}
+
+// rejectShardIdentityWrite takes a share lock on the identity row for the rest of db's
+// transaction and rejects the write when the row is importing or bound.
+func rejectShardIdentityWrite(ctx context.Context, queries *sqlcv1.Queries, db sqlcv1.DBTX) error {
+	locked, err := queries.ShardIdentityWriteLockForShare(ctx, db)
+	if err != nil {
+		return err
+	}
+	if locked {
+		return ErrShardIdentityWritesLocked
+	}
+	return nil
+}
+
+func (r *syncRepository) ListShardIdentityUsers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityUsersRow, error) {
+	return r.queries.ListShardIdentityUsers(ctx, db)
+}
+
+func (r *syncRepository) ListShardIdentityTenants(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityTenantsRow, error) {
+	return r.queries.ListShardIdentityTenants(ctx, db)
+}
+
+func (r *syncRepository) ListShardIdentityMembers(ctx context.Context, db sqlcv1.DBTX) ([]*sqlcv1.ListShardIdentityMembersRow, error) {
+	return r.queries.ListShardIdentityMembers(ctx, db)
+}
+
+func (r *syncRepository) UpsertShardIdentityUser(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityUserParams) error {
+	holder, err := r.queries.GetShardIdentityUserIDByEmail(ctx, db, arg.Email)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil && holder != arg.ID {
+		current, err := r.queries.GetShardIdentityUserEmail(ctx, db, arg.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrShardIdentityEmailTaken
+		}
+		if err != nil {
+			return err
+		}
+		// Another shard user already holds this email. Keep the current address so
+		// the unique index does not abort the rest of the apply.
+		arg.Email = current
+	}
+	return r.queries.UpsertShardIdentityUser(ctx, db, arg)
+}
+
+func (r *syncRepository) UpsertShardIdentityTenant(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityTenantParams) error {
+	return r.queries.UpsertShardIdentityTenant(ctx, db, arg)
+}
+
+func (r *syncRepository) UpsertShardIdentityMember(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.UpsertShardIdentityMemberParams) error {
+	n, err := r.queries.UpsertShardIdentityMember(ctx, db, arg)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrShardIdentityMemberRetarget
+	}
+	return nil
 }
 
 func (r *syncRepository) SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error {

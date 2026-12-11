@@ -2861,6 +2861,12 @@ type ServiceToWorker struct {
 	B uuid.UUID `json:"B"`
 }
 
+type ShardIdentityWriteLock struct {
+	ID              bool        `json:"id"`
+	State           string      `json:"state"`
+	EnrollmentProof pgtype.Text `json:"enrollment_proof"`
+}
+
 type ShardStreamCredential struct {
 	ID        bool   `json:"id"`
 	Token     string `json:"token"`

@@ -244,6 +244,10 @@ func (r *userRepository) CreateUser(ctx context.Context, opts *CreateUserOpts) (
 
 	defer rollback()
 
+	if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+		return nil, err
+	}
+
 	user, err := r.queries.CreateUser(ctx, tx, params)
 
 	if err != nil {
@@ -335,6 +339,12 @@ func (r *userRepository) updateUser(ctx context.Context, id uuid.UUID, opts *Upd
 	}
 
 	defer rollback()
+
+	if fromOAuth {
+		if err := rejectShardIdentityWrite(ctx, r.queries, tx); err != nil {
+			return nil, err
+		}
+	}
 
 	resetLogin := false
 
