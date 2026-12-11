@@ -12,43 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getActiveChildTask = `-- name: GetActiveChildTask :one
-SELECT
-    id
-FROM
-    v2_active_runs
-WHERE
-    tenant_id = $1::uuid
-    AND parent_task_id = $2::uuid
-    AND (
-        ($3::text IS NOT NULL AND child_key = $3::text)
-        OR ($3::text IS NULL AND child_key IS NULL AND child_index = $4::integer)
-    )
-LIMIT 1
-`
-
-type GetActiveChildTaskParams struct {
-	TenantID     uuid.UUID   `json:"tenant_id"`
-	ParentTaskID uuid.UUID   `json:"parent_task_id"`
-	ChildKey     pgtype.Text `json:"child_key"`
-	ChildIndex   int32       `json:"child_index"`
-}
-
-// The live child a parent already spawned under a key, or under an index when the spawn named no
-// key: the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the
-// same way). Only active children are found: there is no index on the finalized view.
-func (q *Queries) GetActiveChildTask(ctx context.Context, db DBTX, arg GetActiveChildTaskParams) (uuid.UUID, error) {
-	row := db.QueryRow(ctx, getActiveChildTask,
-		arg.TenantID,
-		arg.ParentTaskID,
-		arg.ChildKey,
-		arg.ChildIndex,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const getActiveTaskInfo = `-- name: GetActiveTaskInfo :one
 SELECT
     t.namespace,
@@ -99,6 +62,59 @@ func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveT
 		&i.LatestNodeID,
 	)
 	return &i, err
+}
+
+const getChildTask = `-- name: GetChildTask :one
+SELECT
+    id
+FROM
+    v2_active_runs
+WHERE
+    tenant_id = $1::uuid
+    AND parent_task_id = $2::uuid
+    AND (
+        ($3::text IS NOT NULL AND child_key = $3::text)
+        OR ($3::text IS NULL AND child_key IS NULL AND child_index = $4::integer)
+    )
+UNION ALL
+SELECT
+    id
+FROM
+    v2_finalized_runs
+WHERE
+    tenant_id = $1::uuid
+    AND id > $2::uuid
+    AND parent_task_id = $2::uuid
+    AND (
+        ($3::text IS NOT NULL AND child_key = $3::text)
+        OR ($3::text IS NULL AND child_key IS NULL AND child_index = $4::integer)
+    )
+LIMIT 1
+`
+
+type GetChildTaskParams struct {
+	TenantID     uuid.UUID   `json:"tenant_id"`
+	ParentTaskID uuid.UUID   `json:"parent_task_id"`
+	ChildKey     pgtype.Text `json:"child_key"`
+	ChildIndex   int32       `json:"child_index"`
+}
+
+// The child a parent already spawned under a key, or under an index when the spawn named no key:
+// the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the same
+// way). Live or finalized: a parent that runs again re-spawns children that have long finished. A
+// child's id is minted after its parent's, so the finalized view is read from the parent's id on
+// (UUIDv7 order prunes the earlier day partitions); it has no index on the parent, which a tenant
+// with many finalized runs a day will feel.
+func (q *Queries) GetChildTask(ctx context.Context, db DBTX, arg GetChildTaskParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, getChildTask,
+		arg.TenantID,
+		arg.ParentTaskID,
+		arg.ChildKey,
+		arg.ChildIndex,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getTaskWaiter = `-- name: GetTaskWaiter :one
