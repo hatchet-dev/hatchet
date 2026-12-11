@@ -102,6 +102,10 @@ type ClientOpts struct {
 	// Embedded is set by the Go SDK's WithEmbeddedPostgres option and consumed by
 	// hatchet.NewClient to bootstrap an in-process engine. It is nil in all other cases.
 	Embedded any
+
+	// PayloadEncryptor is set by the Go SDK's WithPayloadEncryptor option. The event client encrypts
+	// the payloads of events pushed with WithEncryptedEventPayload with it, and hatchet.NewClient reads it back.
+	PayloadEncryptor PayloadEncryptor
 }
 
 func defaultClientOpts(token *string, cf *client.ClientConfigFile) *ClientOpts {
@@ -248,6 +252,8 @@ type sharedClientOpts struct {
 	v          validator.Validator
 	ctxLoader  *contextLoader
 	sharedMeta map[string]string
+
+	payloadEncryptor PayloadEncryptor
 }
 
 // Deprecated: New is an internal function used by the new Go SDK.
@@ -371,6 +377,8 @@ func newFromOpts(opts *ClientOpts) (Client, error) {
 		v:          opts.v,
 		ctxLoader:  newContextLoader(opts.token, opts.grpcHeaders),
 		sharedMeta: opts.sharedMeta,
+
+		payloadEncryptor: opts.PayloadEncryptor,
 	}
 
 	subscribe := newSubscribe(conn, shared)

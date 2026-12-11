@@ -1,11 +1,16 @@
-import HatchetError from '@util/errors/hatchet-error';
+import HatchetError, { getErrorMessage } from '@util/errors/hatchet-error';
 import { serializePayload } from '@hatchet/util/serialize-payload';
 import {
   TaskRunTerminatedError,
   isTaskRunTerminatedError,
 } from '@util/errors/task-run-terminated-error';
 import { ActionListener } from '@clients/dispatcher/action-listener';
-import { Action, ActionKey, createActionId } from '@clients/dispatcher/action';
+import {
+  Action,
+  ActionKey,
+  createActionId,
+  workflowNameFromAction,
+} from '@clients/dispatcher/action';
 import {
   StepActionEvent,
   StepActionEventType,
@@ -19,6 +24,8 @@ import HatchetPromise, { CancellationReason } from '@util/hatchet-promise/hatche
 import { actionMap, Logger, taskRunLog } from '@hatchet/util/logger';
 import { BaseWorkflowDeclaration, WorkflowDefinition, HatchetClient } from '@hatchet/v1';
 import { NonRetryableError, RetryAfterError } from '@hatchet/v1/task';
+import type { PayloadEncryptor } from '@hatchet/v1/encryption';
+import { decryptPayloadIfEncrypted, isEncryptedPayload } from '@hatchet/v1/encrypted-payload';
 
 import { WorkerLabels } from '@hatchet/clients/dispatcher/dispatcher-client';
 import { applyNamespace } from '@hatchet/util/apply-namespace';
@@ -73,6 +80,7 @@ export class InternalWorker {
 
   action_registry: ActionRegistry;
   durable_action_set: Set<string> = new Set();
+  encrypted_action_set: Set<string> = new Set();
   eviction_policies: Map<string, EvictionPolicy | undefined> = new Map();
   evictionManager: DurableEvictionManager | undefined;
   workflow_registry: Array<WorkflowDefinition> = [];
@@ -187,6 +195,9 @@ export class InternalWorker {
         acc[actionId] = (ctx: Context<any, any>) =>
           task.fn!(ctx.input, ctx as DurableContext<any, any>);
         this.durable_action_set.add(actionId);
+        if (workflow.encryptPayloads) {
+          this.encrypted_action_set.add(actionId);
+        }
         this.eviction_policies.set(
           actionId,
           task.evictionPolicy !== undefined
@@ -208,9 +219,24 @@ export class InternalWorker {
       .reduce<ActionRegistry>((acc, task) => {
         const actionId = createActionId(workflow.name, task.name);
 
+        if (workflow.encryptPayloads) {
+          this.encrypted_action_set.add(actionId);
+        }
+
         if (task.batch) {
-          acc[actionId] = (ctx: Context<any, any>) =>
-            task.fn!(decodeBatchItems(ctx.action.actionPayload), ctx);
+          acc[actionId] = async (ctx: Context<any, any>) => {
+            const inputsByTaskRunExternalId: Record<string, unknown> = {};
+            for (const [taskRunExternalId, input] of Object.entries(
+              decodeBatchItems(ctx.action.actionPayload)
+            )) {
+              inputsByTaskRunExternalId[taskRunExternalId] = await this.decryptTaskInput(
+                input,
+                ctx.payloadEncryptor,
+                workflow.name
+              );
+            }
+            return task.fn!(inputsByTaskRunExternalId, ctx);
+          };
         } else {
           acc[actionId] = (ctx: Context<any, any>) => task.fn!(ctx.input, ctx);
         }
@@ -223,6 +249,10 @@ export class InternalWorker {
         ? workflow.onFailure
         : workflow.onFailure.fn
       : undefined;
+
+    if (onFailureFn && workflow.encryptPayloads) {
+      this.encrypted_action_set.add(onFailureTaskName(workflow));
+    }
 
     const onFailureAction = onFailureFn
       ? {
@@ -243,6 +273,12 @@ export class InternalWorker {
   ) {
     const { namespace } = this.client.config;
     const workflow = normalizeWorkflowDefinition(initWorkflow, { namespace, durable });
+
+    if (workflow.encryptPayloads && !this.client.config.payload_encryptor) {
+      throw new HatchetError(
+        `\`${initWorkflow.name}\` sets \`encryptPayloads: true\`, but no \`payload_encryptor\` is set on the client config.`
+      );
+    }
 
     try {
       const registeredWorkflow = this.client.admin.putWorkflow(
@@ -393,6 +429,16 @@ export class InternalWorker {
           }
         };
 
+        const decryptedInput = await this.decryptTaskInput(
+          context.input,
+          context.payloadEncryptor,
+          workflowNameFromAction(action)
+        );
+        if (decryptedInput !== context.input) {
+          context.input = decryptedInput;
+          context.data.input = decryptedInput;
+        }
+
         if (authHandler) {
           const auth = action.authContext ? parseJSON(action.authContext) : undefined;
           mergeInput(await authHandler(auth, context as any));
@@ -430,7 +476,7 @@ export class InternalWorker {
           }
         }
 
-        return result;
+        return this.encryptOutputIfEnabled(result, context.payloadEncryptor);
       };
 
       const success = async (result: any) => {
@@ -595,6 +641,47 @@ export class InternalWorker {
     return error.afterMs;
   }
 
+  private async decryptTaskInput(
+    input: unknown,
+    payloadEncryptor: PayloadEncryptor | undefined,
+    workflowName: string
+  ): Promise<unknown> {
+    if (payloadEncryptor && !isEncryptedPayload(input) && Object.keys(input ?? {}).length > 0) {
+      this.logger.warn(
+        `\`${workflowName}\` sets \`encryptPayloads: true\`, but this run's input was sent in plain text. ` +
+          'Only inputs sent through a workflow or task object declared with `encryptPayloads: true` are encrypted.'
+      );
+    }
+
+    return decryptPayloadIfEncrypted(input, payloadEncryptor);
+  }
+
+  private async encryptOutputIfEnabled(
+    output: unknown,
+    payloadEncryptor: PayloadEncryptor | undefined
+  ): Promise<unknown> {
+    if (!payloadEncryptor || !output) {
+      return output;
+    }
+
+    let serializedOutput: string;
+    try {
+      serializedOutput = serializePayload(output);
+    } catch (e) {
+      // The worker sends the message and stack of this error to the engine in plain text, and a
+      // serialization error can quote the keys of the value it failed on.
+      throw new HatchetError(
+        `Failed to serialize task output: ${e instanceof Error ? e.name : typeof e}. The message is omitted because the payload is encrypted.`
+      );
+    }
+
+    try {
+      return await payloadEncryptor.encrypt(serializedOutput);
+    } catch (e) {
+      throw new HatchetError(`Failed to encrypt task output: ${getErrorMessage(e)}`);
+    }
+  }
+
   getStepActionEvent(
     action: Action,
     eventType: StepActionEventType,
@@ -658,7 +745,7 @@ export class InternalWorker {
         return undefined;
       }
 
-      await this.sendBatchCompleted(action, result);
+      await this.sendBatchCompleted(action, result, context.payloadEncryptor);
       return undefined;
     } catch (e: any) {
       this.logger.error(taskRunLog(taskName, actionId, `batch failed: ${e.message}`));
@@ -677,7 +764,11 @@ export class InternalWorker {
    * independently so that one member's serialization failure does not fail the whole
    * batch.
    */
-  private async sendBatchCompleted(action: Action, result: any): Promise<void> {
+  private async sendBatchCompleted(
+    action: Action,
+    result: any,
+    payloadEncryptor: PayloadEncryptor | undefined
+  ): Promise<void> {
     if (typeof result !== 'object' || result === null || Array.isArray(result)) {
       await this.sendBatchFailureForAll(
         action,
@@ -690,16 +781,21 @@ export class InternalWorker {
     const completedItems: { taskRunExternalId: string; eventPayload: string }[] = [];
     const failedItems: { taskRunExternalId: string; eventPayload: string }[] = [];
 
-    Object.entries(result).forEach(([id, output]) => {
+    for (const [id, output] of Object.entries(result)) {
       try {
-        completedItems.push({ taskRunExternalId: id, eventPayload: serializePayload(output) });
+        completedItems.push({
+          taskRunExternalId: id,
+          eventPayload: serializePayload(
+            await this.encryptOutputIfEnabled(output, payloadEncryptor)
+          ),
+        });
       } catch (e: any) {
         failedItems.push({
           taskRunExternalId: id,
           eventPayload: JSON.stringify({ message: e.message }),
         });
       }
-    });
+    }
 
     if (completedItems.length > 0) {
       await this.client.dispatcher.sendBatchActionEvent(

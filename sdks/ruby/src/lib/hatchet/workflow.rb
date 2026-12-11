@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json"
+
 module Hatchet
   # Represents a workflow definition with one or more tasks arranged in a DAG.
   #
@@ -49,6 +51,13 @@ module Hatchet
     # @return [Hatchet::TTLBasedIdempotencyConfig, Hatchet::StatusBasedIdempotencyConfig, nil] Idempotency configuration
     attr_reader :idempotency
 
+    # @return [Boolean] Whether the inputs and outputs of this workflow are encrypted
+    attr_reader :encrypt_payloads
+
+    # @return [PayloadEncryptor, nil] The client's encryptor if +encrypt_payloads+ is set, otherwise nil.
+    #   Workers only decrypt this workflow's inputs, parent outputs, and event payloads with it.
+    attr_reader :payload_encryptor
+
     # @return [String, nil] The workflow ID writer (set after registration)
     attr_writer :id
 
@@ -61,7 +70,9 @@ module Hatchet
     # @param default_filters [Array<DefaultFilter>] Default filters
     # @param sticky [Symbol, nil] Sticky strategy
     # @param idempotency [Hatchet::TTLBasedIdempotencyConfig, Hatchet::StatusBasedIdempotencyConfig, nil] Idempotency configuration
+    # @param encrypt_payloads [Boolean] Whether to encrypt the inputs and outputs of this workflow with the client's +payload_encryptor+
     # @param client [Hatchet::Client, nil] The client
+    # @raise [ArgumentError] If +encrypt_payloads+ is set and the client has no +payload_encryptor+
     def initialize(
       name:,
       on_events: [],
@@ -72,8 +83,15 @@ module Hatchet
       default_filters: [],
       sticky: nil,
       idempotency: nil,
+      encrypt_payloads: false,
       client: nil
     )
+      payload_encryptor = encrypt_payloads ? client&.config&.payload_encryptor : nil
+
+      if encrypt_payloads && payload_encryptor.nil?
+        raise ArgumentError, "`#{name}` sets `encrypt_payloads: true`, but no `payload_encryptor` is set on the client config."
+      end
+
       @name = name
       @tasks = {}
       @on_events = on_events
@@ -85,6 +103,8 @@ module Hatchet
       @sticky = sticky
       @idempotency = idempotency
       @client = client
+      @encrypt_payloads = encrypt_payloads
+      @payload_encryptor = payload_encryptor
       @on_failure = nil
       @on_success = nil
       @id = nil
@@ -345,8 +365,16 @@ module Hatchet
         workflow_name: @name,
         cron_name: cron_name,
         expression: expression,
-        input: input,
+        input: encrypt_input_if_payloads_encrypted(input),
       )
+    end
+
+    # @param input [Hash] The input data for the workflow
+    # @return [Hash] The encrypted input if this workflow sets +encrypt_payloads+, otherwise +input+ unchanged
+    def encrypt_input_if_payloads_encrypted(input)
+      return input if @payload_encryptor.nil?
+
+      @payload_encryptor.encrypt(JSON.generate(input))
     end
 
     # Pause this workflow. While paused, new runs of the workflow are queued but not started.

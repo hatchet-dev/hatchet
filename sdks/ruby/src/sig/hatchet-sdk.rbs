@@ -21,7 +21,8 @@ module Hatchet
       ?grpc_max_send_message_length: Integer,
       ?worker_preset_labels: Hash[String, String],
       ?tls_config: TLSConfig,
-      ?healthcheck: HealthcheckConfig
+      ?healthcheck: HealthcheckConfig,
+      ?payload_encryptor: PayloadEncryptor?
     ) -> void
 
     def rest_client: () -> untyped
@@ -86,5 +87,9 @@ module Hatchet
       ?input: Hash[String, untyped],
       ?options: TriggerWorkflowOptions?
     ) -> untyped
+
+    private
+
+    def encrypt_input_if_payloads_encrypted: (Workflow | Task | String workflow_or_task, Hash[String, untyped] input) -> Hash[String, untyped]
   end
 end

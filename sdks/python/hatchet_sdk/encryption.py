@@ -24,12 +24,17 @@ from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
 TPayload = TypeVar("TPayload")
 
 AES_GCM_NONCE_LENGTH_BYTES = 12
+AES_256_KEY_LENGTH_BYTES = 32
 MAX_CACHED_UNWRAPPED_DATA_KEYS = 1000
 
 
 class DataKey(BaseModel):
     key_id: str
-    plaintext: bytes = Field(repr=False)
+    plaintext: bytes = Field(
+        repr=False,
+        min_length=AES_256_KEY_LENGTH_BYTES,
+        max_length=AES_256_KEY_LENGTH_BYTES,
+    )
     wrapped: bytes
 
 

@@ -23,7 +23,20 @@ import { serializePayload } from '@hatchet/util/serialize-payload';
 import WorkflowRunRef from '@hatchet/util/workflow-run-ref';
 import { Conditions, Render } from '@hatchet/v1/conditions';
 import { conditionsToPb } from '@hatchet/v1/conditions/transformer';
-import { CreateWorkflowDurableTaskOpts, CreateWorkflowTaskOpts } from '@hatchet/v1/task';
+import {
+  CreateWorkflowDurableTaskOpts,
+  CreateWorkflowTaskOpts,
+  NonRetryableError,
+} from '@hatchet/v1/task';
+import type { PayloadEncryptor } from '@hatchet/v1/encryption';
+import {
+  decryptPayloadIfEncrypted,
+  decryptRunOutput,
+  isEmptyPayload,
+  isEncryptedPayload,
+  PayloadDecryptionError,
+  validatePayload,
+} from '@hatchet/v1/encrypted-payload';
 import { JsonObject, OutputType } from '@hatchet/v1/types';
 import { Action as ConditionAction } from '@hatchet/protoc/v1/shared/condition';
 import type { HatchetClient } from '@hatchet/v1/client/client';
@@ -151,6 +164,13 @@ export class Context<T, K = {}> {
   /** The runtime the context performs engine-facing operations through. */
   runtime: ContextRuntime;
 
+  /**
+   * The client's `payload_encryptor` if the task's workflow sets `encryptPayloads`. Only this encryptor
+   * decrypts the task's input, parent outputs, and event payloads.
+   * @internal
+   */
+  payloadEncryptor: PayloadEncryptor | undefined;
+
   worker: ContextWorker;
 
   overridesData: Record<string, any> = {};
@@ -193,6 +213,10 @@ export class Context<T, K = {}> {
       this.action = action;
       this.runtime = runtime;
       this.v1 = (runtime as Partial<WorkerContextRuntime>).client as HatchetClient;
+      this.payloadEncryptor =
+        !isContextRuntime(runtimeOrClient) && worker?.encrypted_action_set?.has(action.actionId)
+          ? runtimeOrClient.config.payload_encryptor
+          : undefined;
       this.worker = new ContextWorker(runtime);
       this._logger = runtime.logger(`Context Logger`);
 
@@ -206,6 +230,12 @@ export class Context<T, K = {}> {
       this.overridesData = data.overrides || {};
     } catch (e: any) {
       throw new HatchetError(`Could not parse payload: ${e.message}`);
+    }
+
+    if (isContextRuntime(runtimeOrClient) && isEncryptedPayload(this.input)) {
+      throw new PayloadDecryptionError(
+        'Received an encrypted input, but tasks run through a context runtime cannot decrypt payloads.'
+      );
     }
   }
 
@@ -277,7 +307,10 @@ export class Context<T, K = {}> {
     if (!this.data.parents[parentTask]) {
       throw new HatchetError(`Output for parent task '${parentTask}' not found`);
     }
-    return this.data.parents[parentTask] as L;
+    return (await decryptPayloadIfEncrypted(
+      this.data.parents[parentTask],
+      this.payloadEncryptor
+    )) as L;
   }
 
   /**
@@ -583,16 +616,31 @@ export class Context<T, K = {}> {
     return { workflowName, opts: finalOpts };
   }
 
-  private spawn<Q extends JsonObject, P extends JsonObject>(
+  protected async childInput<Q extends JsonObject>(
+    workflow: string | WorkflowV1<Q, any>,
+    input: Q
+  ): Promise<Q> {
+    if (typeof workflow === 'string') {
+      return input;
+    }
+
+    return (await workflow.encryptInputIfEnabled(input, this.v1?.config?.payload_encryptor)) as Q;
+  }
+
+  private async spawn<Q extends JsonObject, P extends JsonObject>(
     workflow: string | WorkflowV1<Q, P>,
     input: Q,
     options?: ChildRunOpts
   ) {
     const { workflowName, opts } = this.spawnOptions(workflow, options);
-    return this.runtime.runWorkflow<Q, P>(workflowName, input, opts);
+    return this.runtime.runWorkflow<Q, P>(
+      workflowName,
+      await this.childInput(workflow, input),
+      opts
+    );
   }
 
-  private spawnBulk<Q extends JsonObject, P extends JsonObject>(
+  private async spawnBulk<Q extends JsonObject, P extends JsonObject>(
     children: Array<{
       workflow: string | WorkflowV1<Q, P>;
       input: Q;
@@ -600,10 +648,16 @@ export class Context<T, K = {}> {
     }>
   ) {
     this.throwIfCancelled();
-    const workflows = children.map((child) => {
-      const { workflowName, opts } = this.spawnOptions(child.workflow, child.options);
-      return { workflowName, input: child.input, options: opts };
-    });
+    const workflows = await Promise.all(
+      children.map(async (child) => {
+        const { workflowName, opts } = this.spawnOptions(child.workflow, child.options);
+        return {
+          workflowName,
+          input: await this.childInput(child.workflow, child.input),
+          options: opts,
+        };
+      })
+    );
 
     return this.runtime.runWorkflows<Q, P>(workflows);
   }
@@ -805,7 +859,7 @@ export class Context<T, K = {}> {
     this.throwIfCancelled();
     const { workflowRunId, taskRunExternalId } = this.action;
 
-    const workflowRuns = workflows.map(({ workflow, input, options }) => {
+    const workflowRuns = workflows.map(async ({ workflow, input, options }) => {
       let workflowName: string;
 
       if (typeof workflow === 'string') {
@@ -834,7 +888,7 @@ export class Context<T, K = {}> {
 
       const resp = {
         workflowName: name,
-        input,
+        input: await this.childInput(workflow, input),
         options: {
           ...optsWithoutSignal,
           parentId: workflowRunId,
@@ -849,9 +903,10 @@ export class Context<T, K = {}> {
     try {
       const batchSize = 10;
 
+      const workflowRunsWithInputs = await Promise.all(workflowRuns);
       let resp: WorkflowRunRef<P>[] = [];
-      for (let i = 0; i < workflowRuns.length; i += batchSize) {
-        const batch = workflowRuns.slice(i, i + batchSize);
+      for (let i = 0; i < workflowRunsWithInputs.length; i += batchSize) {
+        const batch = workflowRunsWithInputs.slice(i, i + batchSize);
         const batchResp = await this.runtime.runWorkflows<Q, P>(batch);
         resp = resp.concat(batchResp);
       }
@@ -905,13 +960,17 @@ export class Context<T, K = {}> {
     try {
       const childIndex = this.nextChildIndex();
 
-      const resp = await this.runtime.runWorkflow<Q, P>(name, input, {
-        parentId: workflowRunId,
-        parentTaskRunExternalId: taskRunExternalId,
-        childIndex,
-        desiredWorkerId: sticky ? this.worker.id() : undefined,
-        ...opts,
-      });
+      const resp = await this.runtime.runWorkflow<Q, P>(
+        name,
+        await this.childInput(workflow, input),
+        {
+          parentId: workflowRunId,
+          parentTaskRunExternalId: taskRunExternalId,
+          childIndex,
+          desiredWorkerId: sticky ? this.worker.id() : undefined,
+          ...opts,
+        }
+      );
 
       if (workflow instanceof TaskWorkflowDeclaration) {
         resp._standaloneTaskName = workflow._standalone_task_name;
@@ -1121,7 +1180,10 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
     this.throwIfCancelled();
 
     if (!this.supportsEviction) {
-      return this._waitForPreEviction(conditions);
+      return decryptWaitForMatches(
+        await this._waitForPreEviction(conditions),
+        this.payloadEncryptor
+      );
     }
 
     const rendered = Render(ConditionAction.CREATE, conditions);
@@ -1152,7 +1214,7 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
         ack.nodeId,
         { signal: this.abortController.signal }
       );
-      return result.payload || {};
+      return decryptWaitForMatches(result.payload || {}, this.payloadEncryptor);
     });
   }
 
@@ -1213,7 +1275,7 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
 
     if (!firstMatch || firstMatch.length === 0) {
       if (payloadSchema) {
-        return payloadSchema.parse({});
+        return validatePayload(payloadSchema, {}, this.payloadEncryptor !== undefined);
       }
       return {};
     }
@@ -1221,7 +1283,7 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
     const [rawPayload] = firstMatch;
 
     if (payloadSchema) {
-      return payloadSchema.parse(rawPayload);
+      return validatePayload(payloadSchema, rawPayload, this.payloadEncryptor !== undefined);
     }
 
     return rawPayload;
@@ -1321,7 +1383,11 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
   ): Promise<P> {
     if (!this.supportsEviction) {
       const { workflowName, opts } = this.spawnOptions(workflow, options);
-      const ref = await this.runtime.runWorkflow<Q, P>(workflowName, (input || {}) as Q, opts);
+      const ref = await this.runtime.runWorkflow<Q, P>(
+        workflowName,
+        await this.childInput(workflow, (input || {}) as Q),
+        opts
+      );
       ref.defaultSignal = this.abortController.signal;
       return ref.output as Promise<P>;
     }
@@ -1347,15 +1413,36 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
     this.throwIfCancelled();
 
     if (!this.supportsEviction) {
-      const workflows = children.map((c) => {
-        const { workflowName, opts } = this.spawnOptions(c.workflow, c.options);
-        return { workflowName, input: c.input, options: opts };
-      });
+      const workflows = await Promise.all(
+        children.map(async (c) => {
+          const { workflowName, opts } = this.spawnOptions(c.workflow, c.options);
+          return {
+            workflowName,
+            input: await this.childInput(c.workflow, c.input),
+            options: opts,
+          };
+        })
+      );
       const refs = await this.runtime.runWorkflows<Q, P>(workflows);
       for (const r of refs) {
         r.defaultSignal = this.abortController.signal;
       }
       return Promise.all(refs.map((r) => r.output)) as Promise<P[]>;
+    }
+
+    for (const child of children) {
+      // The engine hashes a durably spawned child's input to detect non-determinism on replay,
+      // and the same input encrypts to different bytes every time.
+      if (
+        typeof child.workflow !== 'string' &&
+        child.workflow.definition.encryptPayloads &&
+        !isEmptyPayload(child.input)
+      ) {
+        throw new NonRetryableError(
+          `\`${child.workflow.name}\` sets \`encryptPayloads: true\`, so a durable task cannot spawn it yet: ` +
+            'replaying the durable task would fail with a non-determinism error.'
+        );
+      }
     }
 
     const triggerOptsList = children.map((child) => {
@@ -1383,7 +1470,10 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
           if (result.isFailure) {
             throw new HatchetError(result.errorMessage || 'child task failed');
           }
-          return (result.payload || {}) as P;
+          return (await decryptRunOutput(
+            result.payload || {},
+            this.v1?.config.payload_encryptor
+          )) as P;
         })
       )
     );
@@ -1440,6 +1530,28 @@ export class DurableContext<T, K = {}> extends Context<T, K> {
 
     return result;
   }
+}
+
+async function decryptWaitForMatches(
+  waitForResult: Record<string, any>,
+  payloadEncryptor: PayloadEncryptor | undefined
+): Promise<Record<string, any>> {
+  // Shaped like {"CREATE": {"signal_key_1": [{...}]}}. Sleep matches are never encrypted.
+  const matchesByKey: Record<string, any[]> | undefined = waitForResult['CREATE'];
+
+  if (!matchesByKey) {
+    return waitForResult;
+  }
+
+  const decryptedMatchesByKey: Record<string, any[]> = {};
+  for (const [key, matches] of Object.entries(matchesByKey)) {
+    decryptedMatchesByKey[key] = [];
+    for (const match of matches) {
+      decryptedMatchesByKey[key].push(await decryptPayloadIfEncrypted(match, payloadEncryptor));
+    }
+  }
+
+  return { ...waitForResult, CREATE: decryptedMatchesByKey };
 }
 
 /**

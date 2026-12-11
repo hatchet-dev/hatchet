@@ -1,6 +1,7 @@
 import { EventClient } from '@hatchet/clients/event/event-client';
 import { DispatcherClient } from '@hatchet/clients/dispatcher/dispatcher-client';
 import { Logger } from '@hatchet/util/logger';
+import type { ClientConfig } from '@hatchet/clients/hatchet-client/client-config';
 import { LegacyHatchetClient } from '../../legacy/legacy-client';
 import {
   CronClient,
@@ -37,4 +38,5 @@ export interface IHatchetClient {
   scheduled: ScheduleClient;
   crons: CronClient;
   admin: AdminClient;
+  config?: ClientConfig;
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/worker"
 	"github.com/hatchet-dev/hatchet/sdks/go/features"
+	"github.com/hatchet-dev/hatchet/sdks/go/internal/encryption"
 	"github.com/hatchet-dev/hatchet/sdks/go/internal/task"
 )
 
@@ -149,11 +150,16 @@ type workflowDeclarationImpl[I any, O any] struct {
 	DefaultPriority *int32
 	DefaultFilters  []types.DefaultFilter
 	Idempotency     *create.IdempotencyConfig
+
+	// payloadEncryptor is nil unless the workflow encrypts its payloads. Tasks only decrypt
+	// payloads with it, so tasks of other workflows fail on encrypted payloads.
+	payloadEncryptor *encryption.PayloadEncryptor
 }
 
 // NewWorkflowDeclaration creates a new workflow declaration with the specified options and client.
-// The workflow will have input type I and output type O.
-func NewWorkflowDeclaration[I any, O any](opts create.WorkflowCreateOpts[I], v0 v0Client.Client) WorkflowDeclaration[I, O] {
+// The workflow will have input type I and output type O. payloadEncryptor must be nil unless the
+// workflow encrypts its payloads.
+func NewWorkflowDeclaration[I any, O any](opts create.WorkflowCreateOpts[I], v0 v0Client.Client, payloadEncryptor *encryption.PayloadEncryptor) WorkflowDeclaration[I, O] {
 	api := v0.API()
 	tenantId := v0.TenantId()
 	namespace := v0.Namespace()
@@ -205,6 +211,7 @@ func NewWorkflowDeclaration[I any, O any](opts create.WorkflowCreateOpts[I], v0 
 		DefaultPriority:  opts.DefaultPriority,
 		DefaultFilters:   opts.DefaultFilters,
 		Idempotency:      opts.Idempotency,
+		payloadEncryptor: payloadEncryptor,
 	}
 
 	if opts.Version != "" {
@@ -825,12 +832,14 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 				var input I
 
 				if isBatch {
-					if err := ctx.BatchInputInto(&input); err != nil {
+					if err := w.decodeBatchInput(ctx, &input); err != nil {
 						return nil, err
 					}
-				} else if err := ctx.WorkflowInput(&input); err != nil {
+				} else if err := w.decodeWorkflowInput(ctx, &input); err != nil {
 					return nil, err
 				}
+
+				worker.SetContextPayloadDecoder(ctx, w.decodeTaskPayload)
 
 				// Call the original function using reflection
 				fnValue := reflect.ValueOf(originalFn)
@@ -848,8 +857,11 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 					return nil, results[1].Interface().(error)
 				}
 
-				// Return the output
-				return results[0].Interface(), nil
+				if isBatch {
+					return w.encryptBatchTaskOutputs(results[0].Interface())
+				}
+
+				return w.encryptTaskOutput(results[0].Interface())
 			},
 		}
 	}
@@ -865,10 +877,12 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 			EvictionPolicy: task.EvictionPolicy,
 			Fn: func(ctx worker.HatchetContext) (interface{}, error) {
 				var input I
-				err := ctx.WorkflowInput(&input)
+				err := w.decodeWorkflowInput(ctx, &input)
 				if err != nil {
 					return nil, err
 				}
+
+				worker.SetContextPayloadDecoder(ctx, w.decodeTaskPayload)
 
 				// Create a DurableHatchetContext from the HatchetContext
 				durableCtx := worker.NewDurableHatchetContext(ctx)
@@ -887,8 +901,7 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 					return nil, results[1].Interface().(error)
 				}
 
-				// Return the output
-				return results[0].Interface(), nil
+				return w.encryptTaskOutput(results[0].Interface())
 			},
 		}
 	}
@@ -897,10 +910,12 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 	if w.OnFailureTask != nil {
 		onFailureFn = func(ctx worker.HatchetContext) (interface{}, error) {
 			var input I
-			err := ctx.WorkflowInput(&input)
+			err := w.decodeWorkflowInput(ctx, &input)
 			if err != nil {
 				return nil, err
 			}
+
+			worker.SetContextPayloadDecoder(ctx, w.decodeTaskPayload)
 
 			// Call the function using reflection
 			fnValue := reflect.ValueOf(w.OnFailureTask.Fn)
@@ -912,10 +927,7 @@ func (w *workflowDeclarationImpl[I, O]) Dump() (*contracts.CreateWorkflowVersion
 				return nil, results[1].Interface().(error)
 			}
 
-			// Get the result
-			result := results[0].Interface()
-
-			return result, nil
+			return w.encryptTaskOutput(results[0].Interface())
 		}
 	}
 

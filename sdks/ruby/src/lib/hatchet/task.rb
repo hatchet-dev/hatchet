@@ -305,6 +305,7 @@ module Hatchet
         additional_metadata: additional_metadata,
         retry_count: retry_count,
         parent_outputs: parent_outputs,
+        payload_encryptor: @workflow&.payload_encryptor,
       )
 
       call(input, ctx)

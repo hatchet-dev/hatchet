@@ -333,7 +333,9 @@ export class HatchetInstrumentor extends InstrumentationBase<HatchetInstrumentat
         const attributes = filterAttributes(
           {
             [OTelAttribute.EVENT_KEY]: type,
-            [OTelAttribute.ACTION_PAYLOAD]: JSON.stringify(input),
+            [OTelAttribute.ACTION_PAYLOAD]: options.encryptPayload
+              ? undefined
+              : JSON.stringify(input),
             [OTelAttribute.ADDITIONAL_METADATA]: options.additionalMetadata
               ? JSON.stringify(options.additionalMetadata)
               : undefined,
@@ -386,7 +388,11 @@ export class HatchetInstrumentor extends InstrumentationBase<HatchetInstrumentat
         const attributes = filterAttributes(
           {
             [OTelAttribute.EVENT_KEY]: type,
-            [OTelAttribute.ACTION_PAYLOAD]: JSON.stringify(inputs),
+            [OTelAttribute.ACTION_PAYLOAD]: inputs.some(
+              (input) => input.encryptPayload ?? options.encryptPayload
+            )
+              ? undefined
+              : JSON.stringify(inputs),
             [OTelAttribute.ADDITIONAL_METADATA]: options.additionalMetadata
               ? JSON.stringify(options.additionalMetadata)
               : undefined,
