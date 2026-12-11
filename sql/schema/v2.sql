@@ -11,7 +11,8 @@
 --   2. Partitions and ownership: v2_process, v2_partition, v2_tenant_namespace, v2_namespace_consumer.
 --   3. The log: v2_stream_chunk and the v2_stream_event template.
 --   4. Configuration: v2_task_version, its policy child tables and its side indexes.
---   5. Views: v2_active_runs, v2_finalized_runs, v2_durable_log_view, v2_wait_condition.
+--   5. Views: v2_active_runs, v2_finalized_runs, v2_durable_log_view, v2_wait_condition. 5b. The OLAP
+--      read tables: v2_olap_run, v2_olap_event.
 --   6. Durable streams as log topics: v2_stream_view, v2_stream_producer_cursor.
 --   7. Triggers and tenant resources: crons, schedules, event filters, rate limits, idempotency keys.
 --   8. Tenants, users and auth.  9. Tenant settings, alerting, integrations.  10. Workers.
@@ -82,7 +83,9 @@
 --   * View updates are performed by the application in the same transaction as the event append.
 --     There are deliberately no triggers that project events onto views: the view controllers live in
 --     Go, where they can be batched and reasoned about.
---   * The OLAP database is unchanged and out of scope for this file.
+--   * There is no separate OLAP database for v2: every GET of the API reads the core views and the log,
+--     and the LIST endpoints read the two tables of section 5b next to the log, so a list is one
+--     statement over the projected rows and the not-yet-projected tail of the namespace's log.
 --   * Timestamps: inserted_at appears only on v2_stream_event, the append-only log, where it means
 --     "appended to the log"; every other table says created_at.
 --
@@ -1577,6 +1580,108 @@ ALTER TABLE v2_wait_condition SET (
     autovacuum_vacuum_cost_delay = '2',
     autovacuum_vacuum_cost_limit = '2000'
 );
+
+-- -----------------------------------------------------------------------------------------------------
+-- 5b. OLAP read tables
+-- -----------------------------------------------------------------------------------------------------
+--
+-- The two tables the LIST endpoints of the API read (docs/plans/v2-phase1/05b-olap-core.md). Every GET
+-- (a run, a task, its events, a DAG's shape, an event's body) reads the core views and the log; only
+-- listing, filtering and counting go through these two, and a list is one statement over these rows
+-- and the namespace's events above the OLAP writer's checkpoint (v2_namespace_consumer, role OLAP),
+-- the latter read from the open chunk through the cursor index: everything at or below the checkpoint
+-- is here, everything above it is in the tail, a row in both is taken from here and overridden only by
+-- a tail event above its pointer. Written by the controllers' OLAP process, which follows every
+-- namespace's log with the scheduler's reader (pkg/scheduling/v2.Follower); never by the hot path.
+--
+-- Both are partitioned BY RANGE on the UUIDv7 id by UTC day, as v2_finalized_runs
+-- (create_v2_uuid7_range_partition; retention is DROP PARTITION; the scheduler pool's partition tick
+-- creates them beside the finalized view's), and both begin with the four pointer columns: the writer
+-- applies an event only when last_event_id is below it, so a batch replayed after a crash between the
+-- write and the checkpoint is a no-op.
+
+-- The API's five statuses (V1TaskStatus). v2_run_status and v2_run_final_status are the engine's finer
+-- states; the list filters on these, so they are stored as such rather than mapped on every read.
+CREATE TYPE v2_olap_run_status AS ENUM ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED');
+
+-- One row per task run of every kind: a task, a durable task, a DAG orchestrator, a step. Replaces
+-- v1_runs_olap, v1_tasks_olap, v1_dags_olap, v1_lookup_table_olap, v1_statuses_olap, v1_dag_to_task_olap,
+-- v1_event_to_run_olap and the payload copies: the UUIDv7 carries the creation time (no inserted_at in
+-- the key, no lookup table from an external id), the tree is the two ids every run row already has (a
+-- DAG run's tasks are its children; no mapping table), the triggering event is a column (no
+-- event-to-run table), and the input and output stay in the log, located by the last three columns.
+CREATE TABLE v2_olap_run (
+    tenant_id             uuid                   NOT NULL,
+    namespace             text                   NOT NULL,
+    last_event_id         bigint                 NOT NULL,
+    chunk_ranges          int8range[]            NOT NULL,
+    id                    uuid                   NOT NULL,            -- UUIDv7; the task id and topic
+    task_version_id       uuid                   NOT NULL,            -- the workflow filter; the name through v2_task_version
+    kind                  v2_task_version_kind   NOT NULL,
+    status                v2_olap_run_status     NOT NULL DEFAULT 'QUEUED',
+    root_task_id          uuid                   NOT NULL,
+    parent_task_id        uuid,
+    display_name          text                   NOT NULL,
+    worker_id             uuid,
+    retry_count           integer                NOT NULL DEFAULT 0,  -- the attempt the task is on, from 0 (the API's attempt is retry_count + 1)
+    triggering_event_id   uuid,
+    idempotency_key       text,
+    additional_metadata   jsonb,
+    started_at            timestamptz,
+    finished_at           timestamptz,
+    error_message         text,
+    -- log locators for a GET that starts from a list row: the namespace surrogate the chunk tables are
+    -- keyed by, the TASK_CREATED event (the input) in lower(chunk_ranges[1]), the final event (the
+    -- output) in the last chunk of chunk_ranges
+    tenant_namespace_id   bigint                 NOT NULL,
+    created_event_id      bigint                 NOT NULL,
+    finalized_event_id    bigint,
+    CONSTRAINT v2_olap_run_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_olap_run_id_uuid7_check CHECK (v2_is_uuid7(id))
+) PARTITION BY RANGE (id);
+
+-- the tenant's runs newest first: since / until become id bounds (v2_uuid7_lower_bound), which prune
+-- the day partitions, and the status filter is the next column of the second index so a window of one
+-- status is one range per partition. Two indexes rather than one because the dashboard's default list
+-- has no status filter, and a filtered list would otherwise walk every row of the window. The two
+-- columns the list's root / task predicate reads ride along so the page total (include_num_pages) is
+-- an index-only count of the window.
+CREATE INDEX v2_olap_run_tenant_idx ON v2_olap_run (tenant_id, id) INCLUDE (kind, root_task_id);
+CREATE INDEX v2_olap_run_tenant_status_idx ON v2_olap_run (tenant_id, status, id) INCLUDE (kind, root_task_id);
+-- idempotency_keys: the runs a key was claimed by (v1_runs_olap has the same column). Partial: most runs carry none.
+CREATE INDEX v2_olap_run_idempotency_key_idx ON v2_olap_run (tenant_id, idempotency_key, id) WHERE idempotency_key IS NOT NULL;
+-- workflow_ids: a run's version row is its workflow (v2_task_version.id is the v0 workflow id at cutover)
+CREATE INDEX v2_olap_run_tenant_version_idx ON v2_olap_run (tenant_id, task_version_id, id);
+-- a parent's children: a DAG run's tasks, parent_task_external_id, the children v1 nests under a
+-- fan-out parent. Partial: roots are most rows and are never looked up this way.
+CREATE INDEX v2_olap_run_parent_idx ON v2_olap_run (parent_task_id, id) WHERE parent_task_id IS NOT NULL;
+-- the runs an event triggered: triggering_event_external_id and the events list's status summary
+CREATE INDEX v2_olap_run_triggering_event_idx ON v2_olap_run (triggering_event_id) WHERE triggering_event_id IS NOT NULL;
+-- additional_metadata @> filters, as v1_runs_olap; jsonb_path_ops is the smaller operator class and @>
+-- is the only operator the filters use
+CREATE INDEX v2_olap_run_additional_metadata_idx ON v2_olap_run USING gin (additional_metadata jsonb_path_ops);
+
+-- One row per user event (USER_EVENT_RECEIVED) and the locator of its body: the event's own log id is
+-- last_event_id and its chunk is chunk_ranges[1]. Replaces v1_events_olap and v1_event_lookup_table_olap;
+-- the runs it triggered are the v2_olap_run rows with its id in triggering_event_id. The body stays in
+-- the log and is read by primary key, one pipelined probe per listed event.
+CREATE TABLE v2_olap_event (
+    tenant_id            uuid         NOT NULL,
+    namespace            text         NOT NULL,
+    last_event_id        bigint       NOT NULL,
+    chunk_ranges         int8range[]  NOT NULL,
+    id                   uuid         NOT NULL,            -- UUIDv7; the event id and topic
+    tenant_namespace_id  bigint       NOT NULL,
+    key                  text         NOT NULL,
+    additional_metadata  jsonb,
+    CONSTRAINT v2_olap_event_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_olap_event_id_uuid7_check CHECK (v2_is_uuid7(id))
+) PARTITION BY RANGE (id);
+
+-- the tenant's events newest first, with since / until as id bounds
+CREATE INDEX v2_olap_event_tenant_idx ON v2_olap_event (tenant_id, id);
+-- the keys filter, and the distinct key list of a tenant (ListEventKeys walks this index)
+CREATE INDEX v2_olap_event_tenant_key_idx ON v2_olap_event (tenant_id, key, id);
 
 
 -- -----------------------------------------------------------------------------------------------------
