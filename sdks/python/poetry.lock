@@ -4275,4 +4275,4 @@ test = ["boto3", "botocore", "psycopg", "pytest", "pytest-asyncio", "pytest-env"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10,<4"
-content-hash = "e2273327f54fae381702b7c890a95ee5aa9343f56b6d350c0ae2de2c208da00c"
+content-hash = "4fab2b8b939f5be1816d1946d2b8884f7664adf5925f68435feed64636f70a9a"
