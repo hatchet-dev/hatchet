@@ -46,8 +46,18 @@ type CreateTaskOpts struct {
 	TriggeringEventID  *uuid.UUID
 	AdditionalMetadata []byte
 	DesiredWorkerID    *uuid.UUID
+	// Priority overrides the version's default when the trigger named one (1 to 3, as v1).
+	Priority *int32
 	// NodeID is the entry of the parent's durable log this task is (SpawnDurable only).
 	NodeID int64
+}
+
+func (t *CreateTaskOpts) priority() int32 {
+	if t.Priority != nil {
+		return *t.Priority
+	}
+
+	return t.Config.Priority
 }
 
 type FinalizeTaskOpts struct {
@@ -69,9 +79,11 @@ type FinalizeTaskOpts struct {
 	DeliveredBy *uuid.UUID
 }
 
-// TaskInfo routes a worker's event for a task.
+// TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
+// RPCs takes from its parent.
 type TaskInfo struct {
 	Namespace   string
+	RootTaskID  uuid.UUID
 	Attempt     int32
 	IsDurable   bool
 	VersionName string
@@ -176,8 +188,12 @@ func (r *viewController) run(ctx context.Context, p *Pipeline, w *wakeup) error 
 	return nil
 }
 
-func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, event *UserEvent, tasks []CreateTaskOpts) error {
-	return r.createTasks(ctx, tenantID, namespace, event, nil, tasks)
+func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) error {
+	if len(events) == 0 && len(tasks) == 0 {
+		return errors.New("nothing to create")
+	}
+
+	return r.createTasks(ctx, tenantID, namespace, events, nil, tasks)
 }
 
 func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error {
@@ -188,7 +204,7 @@ func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, n
 	return r.createTasks(ctx, tenantID, namespace, nil, &parent, tasks)
 }
 
-func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, namespace string, event *UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) error {
+func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-create-tasks")
 	defer span.End()
 
@@ -233,7 +249,8 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 		}
 	}
 
-	if event != nil {
+	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
+	for _, event := range events {
 		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key}, event.Payload); err != nil {
 			return err
 		}
@@ -247,7 +264,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 			Revision:           t.Config.Revision,
 			ActionID:           t.Config.ActionID,
 			Queue:              t.Config.ActionID,
-			Priority:           t.Config.Priority,
+			Priority:           t.priority(),
 			SlotType:           t.Config.SlotType(),
 			Sticky:             t.Config.Sticky,
 			DesiredWorker:      t.DesiredWorkerID,
@@ -310,7 +327,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 			DisplayName:        t.Config.Name,
 			ActionID:           t.Config.ActionID,
 			Queue:              t.Config.ActionID,
-			Priority:           t.Config.Priority,
+			Priority:           t.priority(),
 			Sticky:             t.Config.Sticky,
 			DesiredWorkerID:    t.DesiredWorkerID,
 			ScheduleTimeoutAt:  pgtype.Timestamptz{Time: now.Add(t.Config.ScheduleTimeout), Valid: true},
@@ -332,6 +349,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 	}
 
 	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "v2.events", Value: len(events)},
 		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
 		telemetry.AttributeKV{Key: "v2.statements", Value: p.Len()},
 	)
@@ -623,6 +641,7 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 
 	info := &TaskInfo{
 		Namespace:       row.Namespace,
+		RootTaskID:      row.RootTaskID,
 		Attempt:         row.Attempt,
 		IsDurable:       row.IsDurable,
 		VersionName:     row.VersionName,
@@ -641,4 +660,23 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 	}
 
 	return info, nil
+}
+
+func (r *viewController) FindActiveChild(ctx context.Context, tenantID, parentID uuid.UUID, childIndex int32, childKey *string) (uuid.UUID, bool, error) {
+	id, err := r.queries.GetActiveChildTask(ctx, r.pool, sqlcv2.GetActiveChildTaskParams{
+		TenantID:     tenantID,
+		ParentTaskID: parentID,
+		ChildKey:     nullTextPtr(childKey),
+		ChildIndex:   childIndex,
+	})
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, false, nil
+		}
+
+		return uuid.Nil, false, err
+	}
+
+	return id, true, nil
 }
