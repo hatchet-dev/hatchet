@@ -166,6 +166,9 @@ type userEventHeader struct {
 	AdditionalMetadata json.RawMessage `json:"additional_metadata,omitempty"`
 	// TriggeringWebhookName is set for an event an incoming webhook received (v1_event.triggering_webhook_name)
 	TriggeringWebhookName *string `json:"triggering_webhook_name,omitempty"`
+	// Scope is the event's filter scope as the caller sent or a webhook's expression evaluated it
+	// (v1_event.scope); recorded on the event, evaluated by no filter in phase 1
+	Scope *string `json:"scope,omitempty"`
 }
 
 type durableEntryHeader struct {

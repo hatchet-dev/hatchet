@@ -34,7 +34,7 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 
 	namespace := repov2.DefaultNamespace
 
-	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, req.Key, []byte(req.Payload), v2AdditionalMetadata(req), nil)
+	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, req.Key, []byte(req.Payload), v2AdditionalMetadata(req), req.Scope, nil)
 
 	if err != nil {
 		return nil, err
@@ -75,7 +75,7 @@ func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, re
 	res := make([]*contracts.Event, 0, len(req.Events))
 
 	for _, e := range req.Events {
-		event, triggered, err := i.newV2Event(ctx, tenant.ID, namespace, e.Key, []byte(e.Payload), v2AdditionalMetadata(e), nil)
+		event, triggered, err := i.newV2Event(ctx, tenant.ID, namespace, e.Key, []byte(e.Payload), v2AdditionalMetadata(e), e.Scope, nil)
 
 		if err != nil {
 			return nil, err
@@ -101,15 +101,15 @@ func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, re
 
 // ingestEventV2 is IngestEvent for a tenant on v2 (the REST webhook and SNS paths): the event and
 // the tasks it triggers go through the same push path as the gRPC Push, answered in the v1 event
-// shape the callers render. scope is not carried (phase 1 evaluates no event filters) and
-// priority is the version's (as Push).
-func (i *IngestorImpl) ingestEventV2(ctx context.Context, tenant *sqlcv1.Tenant, key string, data, metadata []byte, triggeringWebhookName *string) (*sqlcv1.Event, error) {
+// shape the callers render. scope is recorded on the event and evaluated by no filter (phase 1
+// has none); priority is the version's (as Push).
+func (i *IngestorImpl) ingestEventV2(ctx context.Context, tenant *sqlcv1.Tenant, key string, data, metadata []byte, scope, triggeringWebhookName *string) (*sqlcv1.Event, error) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-event")
 	defer span.End()
 
 	namespace := repov2.DefaultNamespace
 
-	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, key, data, metadata, triggeringWebhookName)
+	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, key, data, metadata, scope, triggeringWebhookName)
 
 	if err != nil {
 		return nil, err
@@ -141,7 +141,7 @@ func v2AdditionalMetadata(req *contracts.PushEventRequest) []byte {
 }
 
 // newV2Event validates one event as v1 does and resolves the tasks its key triggers.
-func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, namespace, key string, payload, additionalMeta []byte, triggeringWebhookName *string) (*repov2.UserEvent, []repov2.CreateTaskOpts, error) {
+func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, namespace, key string, payload, additionalMeta []byte, scope, triggeringWebhookName *string) (*repov2.UserEvent, []repov2.CreateTaskOpts, error) {
 	if err := v1.ValidateJSONB(payload, "payload"); err != nil {
 		return nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
 	}
@@ -183,7 +183,7 @@ func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, names
 		})
 	}
 
-	return &repov2.UserEvent{ID: eventID, Key: key, Payload: payload, AdditionalMetadata: additionalMeta, TriggeringWebhookName: triggeringWebhookName}, tasks, nil
+	return &repov2.UserEvent{ID: eventID, Key: key, Payload: payload, AdditionalMetadata: additionalMeta, TriggeringWebhookName: triggeringWebhookName, Scope: scope}, tasks, nil
 }
 
 func v2EventResponse(tenantID uuid.UUID, event *repov2.UserEvent, req *contracts.PushEventRequest) *contracts.Event {

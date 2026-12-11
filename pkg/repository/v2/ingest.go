@@ -29,6 +29,8 @@ type UserEvent struct {
 	AdditionalMetadata []byte
 	// TriggeringWebhookName is the incoming webhook that received the event, if one did
 	TriggeringWebhookName *string
+	// Scope is the event's filter scope, recorded on the event (phase 1 evaluates no filters)
+	Scope *string
 }
 
 // DurableSpawn is the durable task whose request spawns the children of a SpawnDurable batch.
@@ -541,7 +543,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
 	for _, event := range events {
-		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key, AdditionalMetadata: event.AdditionalMetadata, TriggeringWebhookName: event.TriggeringWebhookName}, event.Payload); err != nil {
+		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key, AdditionalMetadata: event.AdditionalMetadata, TriggeringWebhookName: event.TriggeringWebhookName, Scope: event.Scope}, event.Payload); err != nil {
 			return nil, err
 		}
 	}
