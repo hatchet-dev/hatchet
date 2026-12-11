@@ -184,6 +184,15 @@ func isMissingTable(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.SQLState() == "42P01"
 }
 
+// chunkGone is what a probe gets when its chunk table was dropped between the retained-chunk check
+// and the probe (42P01), and what every later statement of the same transaction gets (25P02): the
+// events of that chunk are simply not retained, and the read goes on without their bodies.
+func chunkGone(err error) bool {
+	var pgErr interface{ SQLState() string }
+
+	return errors.As(err, &pgErr) && (pgErr.SQLState() == "42P01" || pgErr.SQLState() == "25P02")
+}
+
 func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input, output bool) error {
 	type probe struct {
 		row    *RunRow
@@ -248,7 +257,7 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 	for _, pr := range probes {
 		pr.res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
 			if err != nil {
-				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
+				if !errors.Is(err, pgx.ErrNoRows) && !chunkGone(err) && readErr == nil {
 					readErr = err
 				}
 
@@ -459,11 +468,9 @@ func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn f
 		tails = append(tails, t)
 	}
 
-	if err := fn(tx, tails); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+	// read-only: the deferred rollback ends it, and a probe of a chunk dropped meanwhile (an aborted
+	// transaction by then) does not fail a list whose rows are already in hand
+	return fn(tx, tails)
 }
 
 // tailTopicIDs is every task topic any tail touches.
@@ -774,6 +781,9 @@ func countParams(p sqlcv2.ListOLAPRunsParams) sqlcv2.CountOLAPRunsParams {
 	}
 }
 
+// countCap is where CountOLAPRuns stops counting (its LIMIT): a total at the cap is saturated.
+const countCap = 20000
+
 // listRunsMerge is mechanic B: the table's page without the tail's topics, the tail laid over its
 // topics' rows in Go, filter, sort and page in Go.
 func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunRow, int64, error) {
@@ -810,6 +820,10 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 			return err
 		}
 
+		// at the cap the total stays the cap: the tail's corrections are meaningless against a
+		// saturated count, and could take it below the cap or below zero
+		capped := false
+
 		if opts.IncludeTotal {
 			count := countParams(params)
 			count.ExcludeIds = []uuid.UUID{}
@@ -817,6 +831,8 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 			if total, err = r.queries.CountOLAPRuns(ctx, tx, count); err != nil {
 				return fmt.Errorf("could not count runs: %w", err)
 			}
+
+			capped = total >= countCap
 		}
 
 		for _, row := range mergeTails(tails, table) {
@@ -832,13 +848,17 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 				merged = append(merged, row)
 			}
 
-			if opts.IncludeTotal {
+			if opts.IncludeTotal && !capped {
 				if now && !was {
 					total++
 				} else if was && !now {
 					total--
 				}
 			}
+		}
+
+		if total < 0 {
+			total = 0
 		}
 
 		sort.Slice(merged, func(i, j int) bool { return compareUUID(merged[i].ID, merged[j].ID) > 0 })
@@ -1142,6 +1162,14 @@ func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, s
 		return []*Point{}, nil
 	}
 
+	// the id bounds are whole milliseconds (v2_uuid7_lower_bound rounds): the window's start down,
+	// its end up, so [since, until) loses nothing at either edge
+	since = since.Truncate(time.Millisecond)
+
+	if t := until.Truncate(time.Millisecond); !t.Equal(until) {
+		until = t.Add(time.Millisecond)
+	}
+
 	rows, err := r.queries.CountOLAPRunPoints(ctx, r.pool, sqlcv2.CountOLAPRunPointsParams{
 		TenantID:    tenantID,
 		Since:       pgtype.Timestamptz{Time: since, Valid: true},
@@ -1281,9 +1309,11 @@ func (r *olapRepository) fillEvents(ctx context.Context, tx pgx.Tx, tenantID uui
 		return err
 	}
 
+	// the header alone when no payload is asked for: the body is not transferred
 	p := NewPipeline()
 	var probed []*Event
-	var results []*sqlcv2.GetEventPayloadBatchResults
+	var bodies []*sqlcv2.GetEventPayloadBatchResults
+	var headers []*sqlcv2.GetEventHeaderBatchResults
 
 	for _, ev := range events {
 		if !slices.Contains(retained, ev.ChunkID) {
@@ -1291,7 +1321,12 @@ func (r *olapRepository) fillEvents(ctx context.Context, tx pgx.Tx, tenantID uui
 		}
 
 		probed = append(probed, ev)
-		results = append(results, r.queries.GetEventPayload(ctx, p.Chunk(ev.ChunkID), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: ev.TenantNamespaceID, TopicID: ev.ID, ID: ev.LogID}}))
+
+		if payload {
+			bodies = append(bodies, r.queries.GetEventPayload(ctx, p.Chunk(ev.ChunkID), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: ev.TenantNamespaceID, TopicID: ev.ID, ID: ev.LogID}}))
+		} else {
+			headers = append(headers, r.queries.GetEventHeader(ctx, p.Chunk(ev.ChunkID), []sqlcv2.GetEventHeaderParams{{TenantNamespaceID: ev.TenantNamespaceID, TopicID: ev.ID, ID: ev.LogID}}))
+		}
 	}
 
 	if len(probed) == 0 {
@@ -1304,33 +1339,49 @@ func (r *olapRepository) fillEvents(ctx context.Context, tx pgx.Tx, tenantID uui
 
 	var readErr error
 
-	for i, res := range results {
-		res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
-			if err != nil {
-				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
-					readErr = err
-				}
-
-				return
-			}
-
-			if hdr, err := HeaderOf(row.Payload); err == nil {
-				var h userEventHeader
-
-				if json.Unmarshal(hdr, &h) == nil {
-					probed[i].TriggeringWebhookName = h.TriggeringWebhookName
-					probed[i].Scope = h.Scope
-				}
-			}
-
-			if payload {
-				probed[i].Payload, _ = BodyOf(row.Payload)
-			}
-		})
+	note := func(err error) {
+		if !errors.Is(err, pgx.ErrNoRows) && !chunkGone(err) && readErr == nil {
+			readErr = err
+		}
 	}
 
-	if err := p.Close(); err != nil && readErr == nil {
-		readErr = err
+	fromHeader := func(ev *Event, hdr []byte) {
+		var h userEventHeader
+
+		if json.Unmarshal(hdr, &h) == nil {
+			ev.TriggeringWebhookName = h.TriggeringWebhookName
+			ev.Scope = h.Scope
+		}
+	}
+
+	for i, ev := range probed {
+		if payload {
+			bodies[i].QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+				if err != nil {
+					note(err)
+					return
+				}
+
+				if hdr, err := HeaderOf(row.Payload); err == nil {
+					fromHeader(ev, hdr)
+				}
+
+				ev.Payload, _ = BodyOf(row.Payload)
+			})
+		} else {
+			headers[i].QueryRow(func(_ int, hdr []byte, err error) {
+				if err != nil {
+					note(err)
+					return
+				}
+
+				fromHeader(ev, hdr)
+			})
+		}
+	}
+
+	if err := p.Close(); err != nil {
+		note(err)
 	}
 
 	return readErr
@@ -1488,7 +1539,7 @@ func (r *olapRepository) ListWorkers(ctx context.Context, tenantID uuid.UUID, op
 		opts.Offset = 0
 	}
 
-	rows, err := r.queries.ListWorkersForAPI(ctx, r.pool, sqlcv2.ListWorkersForAPIParams{
+	params := sqlcv2.ListWorkersForAPIParams{
 		TenantID:         tenantID,
 		IncludeOperators: opts.IncludeOperators,
 		Statuses:         nullStrings(opts.Statuses),
@@ -1496,7 +1547,9 @@ func (r *olapRepository) ListWorkers(ctx context.Context, tenantID uuid.UUID, op
 		LabelValues:      nullStrings(opts.LabelValues),
 		RowLimit:         opts.Limit,
 		RowOffset:        opts.Offset,
-	})
+	}
+
+	rows, err := r.queries.ListWorkersForAPI(ctx, r.pool, params)
 
 	if err != nil {
 		return nil, 0, fmt.Errorf("could not list workers: %w", err)
@@ -1504,6 +1557,17 @@ func (r *olapRepository) ListWorkers(ctx context.Context, tenantID uuid.UUID, op
 
 	out := make([]*WorkerRow, 0, len(rows))
 	var total int64
+
+	// the total rides on the rows; an offset past the last row has none, so the first row is asked
+	if len(rows) == 0 && opts.Offset > 0 {
+		params.RowOffset, params.RowLimit = 0, 1
+
+		if first, err := r.queries.ListWorkersForAPI(ctx, r.pool, params); err != nil {
+			return nil, 0, fmt.Errorf("could not count workers: %w", err)
+		} else if len(first) > 0 {
+			total = first[0].Total
+		}
+	}
 
 	for _, row := range rows {
 		total = row.Total

@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -692,6 +693,10 @@ func (p *partitionFollower) positions(ctx context.Context) []repov2.NamespacePos
 		all = append(all, pos{ns: p.namespaces[id], applied: applied, reg: p.registered[id]})
 	}
 	p.mu.Unlock()
+
+	// in namespace order: a per-batch checkpoint and the tick's can overlap, and each batch holds
+	// its row locks until it commits
+	slices.SortFunc(all, func(a, b pos) int { return cmp.Compare(a.ns.ID, b.ns.ID) })
 
 	out := make([]repov2.NamespacePosition, 0, len(all))
 

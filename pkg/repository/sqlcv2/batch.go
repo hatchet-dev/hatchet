@@ -811,6 +811,67 @@ func (b *GetDurableInvocationBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const getEventHeader = `-- name: GetEventHeader :batchone
+SELECT
+    substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND topic_id = $2::uuid
+    AND id = $3::bigint
+`
+
+type GetEventHeaderBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type GetEventHeaderParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	ID                int64     `json:"id"`
+}
+
+// The header of one event by primary key (the events list's probe when no payload is asked for).
+func (q *Queries) GetEventHeader(ctx context.Context, db DBTX, arg []GetEventHeaderParams) *GetEventHeaderBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.ID,
+		}
+		batch.Queue(getEventHeader, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &GetEventHeaderBatchResults{br, len(arg), false}
+}
+
+func (b *GetEventHeaderBatchResults) QueryRow(f func(int, []byte, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var header []byte
+		if b.closed {
+			if f != nil {
+				f(t, header, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&header)
+		if f != nil {
+			f(t, header, err)
+		}
+	}
+}
+
+func (b *GetEventHeaderBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const getEventPayload = `-- name: GetEventPayload :batchone
 SELECT
     kind,

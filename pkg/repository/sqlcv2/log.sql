@@ -60,6 +60,17 @@ WHERE
     AND topic_id = @topic_id::uuid
     AND id = @id::bigint;
 
+-- name: GetEventHeader :batchone
+-- The header of one event by primary key (the events list's probe when no payload is asked for).
+SELECT
+    substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = @tenant_namespace_id::bigint
+    AND topic_id = @topic_id::uuid
+    AND id = @id::bigint;
+
 -- name: GetEventPayload :batchone
 -- A body reference (chunk_id, tenant_namespace_id, topic_id, event_id) resolved in the same batch as a write.
 SELECT

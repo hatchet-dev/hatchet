@@ -70,7 +70,7 @@ func (t *WorkerService) listV2(ctx echo.Context, tenantID uuid.UUID, request gen
 		rows = append(rows, transformersv1.V2WorkerToGen(w))
 	}
 
-	pagination := transformersv1.V2Pagination(total, opts.Limit, opts.Offset)
+	pagination := transformersv1.V1Pagination(total, opts.Limit, opts.Offset)
 
 	return gen.WorkerList200JSONResponse(gen.WorkerList{Rows: &rows, Pagination: &pagination}), nil
 }

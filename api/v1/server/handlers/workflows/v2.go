@@ -44,7 +44,7 @@ func (t *WorkflowService) listV2(ctx echo.Context, tenantID uuid.UUID, name stri
 		rows = append(rows, transformersv1.V2TaskVersionToWorkflow(v))
 	}
 
-	pagination := transformersv1.V2Pagination(total, int64(limit), int64(offset))
+	pagination := transformersv1.V1Pagination(total, int64(limit), int64(offset))
 
 	return gen.WorkflowList200JSONResponse(gen.WorkflowList{Rows: &rows, Pagination: &pagination}), nil
 }

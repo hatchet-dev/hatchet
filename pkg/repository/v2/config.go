@@ -989,6 +989,17 @@ func (r *configRepository) ListLatest(ctx context.Context, tenantID uuid.UUID, n
 	out := make([]*sqlcv2.V2TaskVersion, 0, len(rows))
 	var total int64
 
+	// the total rides on the rows; an offset past the last row has none, so the first row is asked
+	if len(rows) == 0 && offset > 0 {
+		params.RowOffset, params.RowLimit = 0, 1
+
+		if first, err := r.queries.ListLatestTaskVersions(ctx, r.pool, params); err != nil {
+			return nil, 0, fmt.Errorf("could not count task versions: %w", err)
+		} else if len(first) > 0 {
+			total = first[0].Total
+		}
+	}
+
 	for _, row := range rows {
 		v := row.V2TaskVersion
 		out = append(out, &v)

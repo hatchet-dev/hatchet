@@ -1,6 +1,7 @@
 package transformers
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -12,6 +13,24 @@ import (
 )
 
 // The v1 response shapes of a v2 tenant's definitions and workers (05b-olap-core.md, REST reads).
+
+// V1Pagination is the pagination block v1's workflow and worker lists compute: pages counted from
+// one with the offset rounded up, and the next page not past the last.
+func V1Pagination(total, limit, offset int64) gen.PaginationResponse {
+	if limit <= 0 {
+		limit = 1
+	}
+
+	totalPages := int64(math.Ceil(float64(total) / float64(limit)))
+	currPage := 1 + int64(math.Ceil(float64(offset)/float64(limit)))
+	nextPage := currPage + 1
+
+	if currPage == totalPages {
+		nextPage = currPage
+	}
+
+	return gen.PaginationResponse{NumPages: &totalPages, CurrentPage: &currPage, NextPage: &nextPage}
+}
 
 // V2TaskVersionToWorkflow renders a root v2_task_version row as v1's Workflow: the version row is
 // the workflow (its id is the v0 workflow id at cutover, and the id runs carry as task_version_id),
