@@ -34,10 +34,6 @@ from hatchet_sdk.contracts.events_pb2 import (
 from hatchet_sdk.contracts.events_pb2 import Event as EventProto
 from hatchet_sdk.contracts.events_pb2 import Events as EventsProto
 from hatchet_sdk.contracts.events_pb2_grpc import EventsServiceStub
-from hatchet_sdk.encryption import (
-    PayloadEncryptor,
-    decrypt_nested_payloads_or_omit_without_encryptor,
-)
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.contextvars import (
     ctx_task_run_external_id,
@@ -95,17 +91,12 @@ class Event(BaseModel):
     )
 
     @classmethod
-    def from_proto(
-        cls, proto: EventProto, payload_encryptor: PayloadEncryptor | None
-    ) -> "Event":
+    def from_proto(cls, proto: EventProto) -> "Event":
         return cls(
             id=proto.event_id,
             tenant_id=proto.tenant_id,
             key=proto.key,
-            payload=decrypt_nested_payloads_or_omit_without_encryptor(
-                json.loads(proto.payload or "{}"), payload_encryptor
-            )
-            or {},
+            payload=json.loads(proto.payload) if proto.payload else {},
             additional_metadata=(
                 json.loads(proto.additional_metadata)
                 if proto.HasField("additional_metadata") and proto.additional_metadata
@@ -116,17 +107,12 @@ class Event(BaseModel):
         )
 
     @classmethod
-    def from_rest_model(
-        cls, rest_event: V1Event, payload_encryptor: PayloadEncryptor | None
-    ) -> "Event":
+    def from_rest_model(cls, rest_event: V1Event) -> "Event":
         return cls(
             id=rest_event.metadata.id,
             tenant_id=rest_event.tenant_id,
             key=rest_event.key,
-            payload=decrypt_nested_payloads_or_omit_without_encryptor(
-                rest_event.payload, payload_encryptor
-            )
-            or {},
+            payload=rest_event.payload or {},
             additional_metadata=rest_event.additional_metadata or {},
             scope=rest_event.scope,
             seen_at=rest_event.seen_at or rest_event.metadata.created_at,
@@ -260,7 +246,7 @@ class EventClient(BaseRestClient):
             request, create_authorization_header(self._token)
         )
 
-        return Event.from_proto(response, self.client_config.payload_encryptor)
+        return Event.from_proto(response)
 
     async def _push_event(
         self,
@@ -308,7 +294,7 @@ class EventClient(BaseRestClient):
             request, metadata=create_authorization_header(self._token)
         )
 
-        return Event.from_proto(response, self.client_config.payload_encryptor)
+        return Event.from_proto(response)
 
     async def aio_bulk_push(
         self,
@@ -338,10 +324,7 @@ class EventClient(BaseRestClient):
             bulk_request, create_authorization_header(self._token)
         )
 
-        return [
-            Event.from_proto(event, self.client_config.payload_encryptor)
-            for event in response.events
-        ]
+        return [Event.from_proto(event) for event in response.events]
 
     async def _bulk_push_event(
         self,
@@ -383,10 +366,7 @@ class EventClient(BaseRestClient):
             bulk_request, metadata=create_authorization_header(self._token)
         )
 
-        return [
-            Event.from_proto(event, self.client_config.payload_encryptor)
-            for event in response.events
-        ]
+        return [Event.from_proto(event) for event in response.events]
 
     def _log(
         self,
@@ -550,10 +530,7 @@ class EventClient(BaseRestClient):
                 scopes=scopes,
             )
 
-            return [
-                Event.from_rest_model(rest_event, self.client_config.payload_encryptor)
-                for rest_event in el.rows or []
-            ]
+            return [Event.from_rest_model(rest_event) for rest_event in el.rows or []]
 
     def get(
         self,
@@ -570,8 +547,7 @@ class EventClient(BaseRestClient):
                 self._ea(client).v1_event_get(
                     tenant=self.client_config.tenant_id,
                     v1_event=event_id,
-                ),
-                self.client_config.payload_encryptor,
+                )
             )
 
     async def aio_get(

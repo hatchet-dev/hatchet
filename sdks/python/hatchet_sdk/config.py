@@ -283,7 +283,7 @@ class ClientConfig(BaseSettings):
     embedded: EmbeddedHatchetConfig | None = None
     payload_encryptor: PayloadEncryptor | None = Field(
         default=None,
-        description="Encrypts the inputs and outputs of workflows declared with `encrypt_payloads=True`, and decrypts any encrypted payload the client receives.",
+        description="Encrypts the inputs and outputs of workflows declared with `encrypt_payloads=True`, and decrypts them in tasks and when waiting for a run's result.",
     )
 
     sync_result_poll_interval: timedelta = Field(

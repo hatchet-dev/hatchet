@@ -26,8 +26,7 @@ def test_pushed_event_has_parsed_payload_and_metadata() -> None:
             event_timestamp=timestamp_pb2.Timestamp(seconds=int(SEEN_AT.timestamp())),
             additional_metadata=json.dumps(ADDITIONAL_METADATA),
             scope="user:1",
-        ),
-        None,
+        )
     )
 
     assert event.id == "event"
@@ -41,7 +40,7 @@ def test_pushed_event_has_parsed_payload_and_metadata() -> None:
 
 def test_pushed_event_without_metadata_has_empty_metadata() -> None:
     event = Event.from_proto(
-        EventProto(tenant_id="tenant", event_id="event", key="user:create"), None
+        EventProto(tenant_id="tenant", event_id="event", key="user:create")
     )
 
     assert event.payload == {}
@@ -64,8 +63,7 @@ def test_event_read_from_the_api_matches_the_pushed_shape() -> None:
             payload=PAYLOAD,
             seenAt=SEEN_AT,
             triggeredRuns=[],
-        ),
-        None,
+        )
     )
 
     assert event.id == "event"

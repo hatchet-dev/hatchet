@@ -58,7 +58,7 @@ class KeyProvider(ABC):
     and keep unwrapping with whichever key `unwrap_data_key` is asked for.
 
     - Deploy the ability to unwrap with the new key to every process that reads payloads (workers and clients that
-      fetch runs or results) before any process starts wrapping with it.
+      wait for run results) before any process starts wrapping with it.
     - Keep an old wrapping key usable for as long as Hatchet retains payloads encrypted under it.
       A payload whose wrapping key is deleted can never be decrypted.
     - A process keeps the data keys it has already unwrapped in memory, so disabling a wrapping key
@@ -101,6 +101,9 @@ class PayloadEncryptor:
 
     Set `payload_encryptor` on every worker and client that reads payloads before any workflow sets `encrypt_payloads=True`,
     because a process without one fails every encrypted payload it receives.
+    Payloads are only decrypted where a task reads them and where a client waits for a run's result (e.g. `run`, `ref.result()`).
+    Everything else that fetches runs, events, crons, or scheduled runs (e.g. `runs.get`, `runs.get_result`, `events.list`)
+    returns the encrypted form as stored.
     A worker only decrypts inputs, parent outputs, and event payloads in tasks of workflows that set `encrypt_payloads=True`,
     so that the engine cannot get a decrypted value back in a plain text output by sending a ciphertext to another workflow.
     A task of any other workflow fails if one of those is encrypted. Any task can read the result of a child it spawned.
@@ -224,37 +227,6 @@ def decrypt_run_output(
         key: decrypt_payload_if_encrypted(value, payload_encryptor)
         for key, value in decrypted_output.items()
     }
-
-
-def decrypt_nested_payloads_or_omit_without_encryptor(
-    value: JsonValue,
-    payload_encryptor: PayloadEncryptor | None,
-) -> Any:  # noqa: ANN401
-    """
-    For run details, which are also read by clients that only need a run's status or metadata.
-    Every encrypted payload nested in `value` is replaced by its plain text, or by `None` if there is no `payload_encryptor`.
-    """
-    if is_encrypted_payload(value):
-        if payload_encryptor is None:
-            return None
-
-        return decrypt_payload_if_encrypted(value, payload_encryptor)
-
-    if isinstance(value, dict):
-        return {
-            key: decrypt_nested_payloads_or_omit_without_encryptor(
-                nested, payload_encryptor
-            )
-            for key, nested in value.items()
-        }
-
-    if isinstance(value, list):
-        return [
-            decrypt_nested_payloads_or_omit_without_encryptor(nested, payload_encryptor)
-            for nested in value
-        ]
-
-    return value
 
 
 def validate_payload(

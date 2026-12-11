@@ -109,6 +109,8 @@ The runs the event triggers receive the decrypted payload as their input, and so
 
 A worker only decrypts the input, parent outputs, and event payloads of tasks in workflows declared as encrypted, and the tasks of any other workflow fail if they receive an encrypted payload. Otherwise, Hatchet could pass one workflow's ciphertext as the input of an unencrypted workflow and get the plain text back in that workflow's output. Any task can read the result of a child workflow it spawned, whether or not its own workflow is encrypted.
 
+Outside of tasks, the SDKs only decrypt a run's result when you wait for it, e.g. by running a workflow or calling `result()` on a run reference. Fetching runs, events, crons, or scheduled runs through the API (e.g. `runs.get`, `runs.list`, or `events.get`) returns the encrypted form of their payloads, the same as the dashboard shows.
+
 ## What is not encrypted
 
 Only the inputs and outputs of runs triggered through a workflow object, task object, or event declared as encrypted will be encrypted, along with the payloads of events pushed with encryption enabled. Everything else is sent in plain text:

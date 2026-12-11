@@ -3,7 +3,6 @@ from typing import ParamSpec, TypeVar
 from hatchet_sdk.clients.rest.api_client import ApiClient
 from hatchet_sdk.clients.rest.configuration import Configuration
 from hatchet_sdk.config import ClientConfig
-from hatchet_sdk.encryption import decrypt_nested_payloads_or_omit_without_encryptor
 from hatchet_sdk.utils.typing import JSONSerializableMapping
 
 ## Type variables to use with coroutines.
@@ -44,13 +43,3 @@ class BaseRestClient:
 
     def client(self) -> ApiClient:
         return ApiClient(self.api_config)
-
-    def _decrypt_or_omit_payload(
-        self, payload: JSONSerializableMapping | None
-    ) -> JSONSerializableMapping:
-        return (
-            decrypt_nested_payloads_or_omit_without_encryptor(
-                payload, self.client_config.payload_encryptor
-            )
-            or {}
-        )
