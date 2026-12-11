@@ -14,8 +14,8 @@ import (
 type handler func(*scheduler, repov2.EventRow)
 
 // handlers is the state machine: what each kind of event does to the state. A kind missing here
-// (WORKER_REGISTERED, WORKER_LABELS_PUT, WORKER_DELETED, DURABLE_*, USER_EVENT_RECEIVED) is nothing
-// to the phase 1 scheduler.
+// (WORKER_REGISTERED, WORKER_LABELS_PUT, WORKER_DELETED, USER_EVENT_RECEIVED) is nothing to the
+// scheduler yet; of the durable entries it reads those of waits.
 var handlers = map[repov2.EventKind]handler{
 	repov2.EventKindTaskCreated:   on((*scheduler).taskCreated),
 	repov2.EventKindTaskCompleted: on((*scheduler).taskFinal),
@@ -33,6 +33,9 @@ var handlers = map[repov2.EventKind]handler{
 	repov2.EventKindWorkerDown:       onWorker((*scheduler).workerDown),
 	repov2.EventKindWorkerSlotsPut:   onWorker((*scheduler).workerSlotsPut),
 	repov2.EventKindWorkerActionsPut: onWorker((*scheduler).workerActionsPut),
+
+	repov2.EventKindDurableEntryCreated:   on((*scheduler).entryCreated),
+	repov2.EventKindDurableEntrySatisfied: on((*scheduler).entrySatisfied),
 
 	repov2.EventKindRateLimitPut:    on((*scheduler).rateLimitPut),
 	repov2.EventKindRateLimitPaused: on((*scheduler).rateLimitPaused),
@@ -131,7 +134,17 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		return
 	}
 
-	if _, final := s.tombstones[row.TopicID]; final {
+	// a creation read late is older than the final event; a replay's comes after it
+	if finalID, final := s.tombstones[row.TopicID]; final {
+		if row.ID < finalID {
+			return
+		}
+
+		delete(s.tombstones, row.TopicID)
+	}
+
+	// a DAG run is orchestrated by the writes of its steps, never assigned
+	if h.Queue == "" {
 		return
 	}
 
@@ -146,6 +159,7 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		lastEventID:    row.ID,
 		concurrency:    h.Concurrency,
 		rateLimits:     h.RateLimits,
+		attempt:        h.Attempt,
 	}
 
 	s.defineRateLimits(row.ID, h.RateLimits)
@@ -162,6 +176,7 @@ func (s *scheduler) taskFinal(row repov2.EventRow, h repov2.ReportHeader) {
 		s.forget(t)
 	}
 
+	s.dropWaits(row.TopicID)
 	s.tombstones[row.TopicID] = max(s.tombstones[row.TopicID], row.ID)
 	s.deliverLater(row, h.SatisfiedWaiter)
 }
@@ -206,7 +221,13 @@ func (s *scheduler) taskRequeued(t *task, h repov2.TaskRequeuedHeader) {
 	t.workerID, t.processID = uuid.Nil, uuid.Nil
 	t.acked, t.suspect = false, false
 	t.ackBy = time.Time{}
-	s.enqueue(t)
+	t.retryAt = time.Time{}
+
+	if h.RetryAt != nil {
+		t.retryAt = *h.RetryAt
+	}
+
+	s.requeue(t)
 }
 
 func (s *scheduler) assignmentLost(t *task, h repov2.AssignmentLostHeader) {

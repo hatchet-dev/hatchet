@@ -37,6 +37,27 @@ FROM
 WHERE
     id = @id::uuid;
 
+-- name: ListStepVersions :many
+-- The live step rows of a DAG version.
+SELECT
+    *
+FROM
+    v2_task_version
+WHERE
+    parent_task_version_id = @parent_task_version_id::uuid
+    AND deleted_at IS NULL
+ORDER BY
+    step_readable_id;
+
+-- name: ListTaskVersionStepParents :many
+SELECT
+    step_task_version_id,
+    parent_step_task_version_id
+FROM
+    v2_task_version_step_parent
+WHERE
+    task_version_id = @task_version_id::uuid;
+
 -- name: ClearTaskVersionLatest :exec
 -- Run before a new version is inserted: the latest index is checked per row, so the old latest
 -- has to be cleared in an earlier statement than the one that sets the new.
@@ -545,3 +566,42 @@ WHERE
     task_version_id = @task_version_id::uuid
 ORDER BY
     key;
+
+-- name: ListLatestTaskVersions :many
+-- The API's workflow list: the latest version of each of a tenant's DAGs and standalone tasks, by
+-- name, optionally those whose name contains name_filter.
+SELECT
+    id,
+    namespace,
+    name,
+    created_at,
+    updated_at,
+    paused_at
+FROM
+    v2_task_version
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND is_latest
+    AND parent_task_version_id IS NULL
+    AND deleted_at IS NULL
+    AND (sqlc.narg('name_filter')::text IS NULL OR name ILIKE '%' || sqlc.narg('name_filter')::text || '%')
+ORDER BY
+    name, namespace
+LIMIT @lim::bigint
+OFFSET @off::bigint;
+
+
+-- name: ListDAGNames :many
+-- The names of a tenant's DAGs, in any version that is not deleted: each is an action of the DAG
+-- operator, which runs every version's runs.
+SELECT DISTINCT
+    name
+FROM
+    v2_task_version
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND kind = 'DAG'
+    AND parent_task_version_id IS NULL
+    AND deleted_at IS NULL
+ORDER BY
+    name;

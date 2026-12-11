@@ -1,7 +1,7 @@
 // Package v2 is the gRPC layer of the v2 engine: worker registration and streams, worker events,
-// durable task sessions, and the subscriber of this process's dispatch subject. It serves the
-// workers of tenants with a v2_tenant row; the v1 dispatcher branches to it (see the split
-// statements in internal/services/dispatcher/server.go) and v1 tenants never reach this package.
+// durable task sessions, and the subscriber of this process's dispatch subject. An engine
+// configured for v2 (SERVER_V2_ENGINE) registers DispatcherV2 and DispatcherServiceV2
+// (internal/services/dispatcher/dispatcher_v2.go), whose methods call into this package.
 //
 // It is the ingestion layer in the v2 split of responsibilities: everything a user or a worker
 // causes is written to the event log from here, directly, through pkg/repository/v2's
@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
@@ -60,8 +61,15 @@ type inflightTask struct {
 	mu              sync.Mutex
 	invocationCount int32
 	nextNodeID      int64
-	// replays: an earlier invocation wrote to the task's log, so this one has to replay it
-	replays bool
+	// replays: an earlier invocation wrote to the task's log, so this one has to replay it. Its
+	// requests resolve against log, read on the first of them, in node order: replayed is the
+	// last node resolved, and nextNodeID the log's last node until the replay reaches it.
+	replays  bool
+	log      map[int64]*repov2.DurableLogEntry
+	replayed int64
+	// spawned are the child keys this invocation has spawned under: a spawn that names one of
+	// them again resolves to that spawn's entry
+	spawned map[string]bool
 
 	// start is the worker's start report while it is held back (see startLinger)
 	startMu sync.Mutex
@@ -149,11 +157,6 @@ func (d *Dispatcher) SetStartLinger(linger time.Duration) {
 // SetVersion sets the engine version GetVersion reports.
 func (d *Dispatcher) SetVersion(version string) {
 	d.version = version
-}
-
-// IsV2 reports whether the tenant's calls are served by the v2 engine.
-func (d *Dispatcher) IsV2(ctx context.Context, tenantID uuid.UUID) bool {
-	return d.repo.Tenants().IsV2(ctx, tenantID)
 }
 
 // Start heartbeats the process row, follows partition placement and subscribes to the process's
@@ -422,11 +425,18 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		input = []byte("{}")
 	}
 
-	// the envelope SDKs expect around a task's input
-	payload := make([]byte, 0, len(input)+48)
-	payload = append(payload, `{"input":`...)
-	payload = append(payload, input...)
-	payload = append(payload, `,"parents":{},"triggers":{}}`...)
+	dagStep := msg.Waiter != nil && msg.Waiter.DAG
+
+	// the envelope SDKs expect around a task's input; a DAG step's input is written as one, with
+	// its parents' outputs
+	payload := input
+
+	if !dagStep {
+		payload = make([]byte, 0, len(input)+48)
+		payload = append(payload, `{"input":`...)
+		payload = append(payload, input...)
+		payload = append(payload, `,"parents":{},"triggers":{}}`...)
+	}
 
 	action := &contracts.AssignedAction{
 		TenantId:          msg.TenantID.String(),
@@ -448,6 +458,9 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		WorkflowVersionId: &versionID,
 	}
 
+	sec, nsec := row.ID.Time().UnixTime()
+	action.TaskInsertedAt = timestamppb.New(time.Unix(sec, nsec))
+
 	if msg.IsDurable && msg.InvocationCount != nil {
 		count := *msg.InvocationCount
 		action.DurableTaskInvocationCount = &count
@@ -460,7 +473,7 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		action.AdditionalMetadata = &meta
 	}
 
-	if row.ParentTaskID != nil {
+	if row.ParentTaskID != nil && !dagStep {
 		parent := row.ParentTaskID.String()
 		action.ParentWorkflowRunId = &parent
 	}

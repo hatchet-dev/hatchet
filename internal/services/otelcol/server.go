@@ -44,10 +44,6 @@ func (oc *otelCollectorImpl) Export(ctx context.Context, req *collectortracev1.E
 		return &collectortracev1.ExportTraceServiceResponse{}, nil
 	}
 
-	if oc.isV2(ctx, tenant) {
-		return oc.exportV2(ctx, tenant, req)
-	}
-
 	tenantId := tenant.ID
 
 	olapRepo := oc.repo.OLAP()

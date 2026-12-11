@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -333,10 +334,24 @@ func (d *Dispatcher) SendStepActionEvent(ctx context.Context, tenantID uuid.UUID
 		err = d.start(ctx, tenantID, taskID, info, attempt)
 	case completed:
 		// the log stores the output under the task's name, which is the shape a waiting parent reads
-		err = d.finalize(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusCompleted, wrapOutput(info.taskName, request.EventPayload), nil)
+		output := []byte(request.EventPayload)
+
+		// a DAG run's output is keyed by step already
+		if info.taskName != "" {
+			output = wrapOutput(info.taskName, request.EventPayload)
+		}
+
+		err = d.finalize(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusCompleted, output, nil)
 	default:
 		msg := request.EventPayload
-		err = d.finalize(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusFailed, []byte(request.EventPayload), &msg)
+		var retryAfter *time.Duration
+
+		if request.RetryAfterMs != nil {
+			delay := time.Duration(*request.RetryAfterMs) * time.Millisecond
+			retryAfter = &delay
+		}
+
+		err = d.fail(ctx, tenantID, taskID, info, attempt, []byte(request.EventPayload), &msg, !request.GetShouldNotRetry(), retryAfter)
 	}
 
 	if err != nil {
@@ -409,7 +424,18 @@ func (d *Dispatcher) start(ctx context.Context, tenantID, taskID uuid.UUID, info
 }
 
 func (d *Dispatcher) finalize(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, status repov2.TaskFinalStatus, payload []byte, errorMessage *string) (err error) {
+	return d.end(ctx, tenantID, taskID, info, attempt, status, payload, errorMessage, false, nil)
+}
+
+// fail ends a failed attempt: retried when the task has a retry left and the worker allows one,
+// else finalized as FAILED.
+func (d *Dispatcher) fail(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, payload []byte, errorMessage *string, retryable bool, retryAfter *time.Duration) error {
+	return d.end(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusFailed, payload, errorMessage, retryable, retryAfter)
+}
+
+func (d *Dispatcher) end(ctx context.Context, tenantID, taskID uuid.UUID, info *inflightTask, attempt *int32, status repov2.TaskFinalStatus, payload []byte, errorMessage *string, retryable bool, retryAfter *time.Duration) (err error) {
 	opts := repov2.FinalizeTaskOpts{
+		RetryAfter:   retryAfter,
 		TaskID:       taskID,
 		Status:       status,
 		Payload:      payload,
@@ -436,7 +462,19 @@ func (d *Dispatcher) finalize(ctx context.Context, tenantID, taskID uuid.UUID, i
 		}
 	}
 
-	satisfied, err := d.repo.Views().FinalizeTask(ctx, tenantID, info.namespace, opts)
+	var satisfied *repov2.SatisfiedEntry
+
+	if status == repov2.TaskFinalStatusFailed {
+		failed := info.attempt
+
+		if attempt != nil {
+			failed = *attempt
+		}
+
+		satisfied, _, err = d.repo.Views().FailTask(ctx, tenantID, info.namespace, opts, failed, retryable)
+	} else {
+		satisfied, err = d.repo.Views().FinalizeTask(ctx, tenantID, info.namespace, opts)
+	}
 
 	if err != nil {
 		if repov2.IsTaskNotActive(err) {
@@ -448,7 +486,7 @@ func (d *Dispatcher) finalize(ctx context.Context, tenantID, taskID uuid.UUID, i
 		return err
 	}
 
-	// what this process held for the attempt that just ended
+	// what this process held for the attempt that just ended, final or retried
 	d.tasks.CompareAndDelete(taskID, info)
 
 	if session, ok := d.durableByTask.Load(taskID); ok {
@@ -655,19 +693,49 @@ func (d *Dispatcher) SubscribeToWorkflowRuns(ctx context.Context, tenantID uuid.
 
 		id := ev.runID.String()
 		result := &contracts.StepRunResult{TaskRunExternalId: id, TaskName: ev.taskName, JobRunId: id}
+		results := []*contracts.StepRunResult{result}
 
-		if ev.kind == repov2.EventKindTaskCompleted {
+		switch {
+		case ev.kind == repov2.EventKindTaskFailed && ev.taskName == "" && len(ev.output) > 0:
+			// a failed DAG run's body is {step: error}: one failed result per step, as v1 sends
+			var steps map[string]string
+
+			if err := json.Unmarshal(ev.output, &steps); err != nil {
+				return err
+			}
+
+			results = results[:0]
+
+			for _, name := range slices.Sorted(maps.Keys(steps)) {
+				stepErr := steps[name]
+				results = append(results, &contracts.StepRunResult{TaskRunExternalId: id, TaskName: name, JobRunId: id, Error: &stepErr})
+			}
+		case ev.kind != repov2.EventKindTaskCompleted:
+			result.Error = ev.errorMessage
+		case ev.taskName == "":
+			// a DAG run's output is {step: output}: one result per step, as v1 sends
+			var steps map[string]json.RawMessage
+
+			if err := json.Unmarshal(ev.output, &steps); err != nil {
+				return err
+			}
+
+			results = results[:0]
+
+			for _, name := range slices.Sorted(maps.Keys(steps)) {
+				output := string(steps[name])
+				results = append(results, &contracts.StepRunResult{TaskRunExternalId: id, TaskName: name, JobRunId: id, Output: &output})
+			}
+		default:
 			output := string(ev.output)
 			result.Output = &output
-		} else {
-			result.Error = ev.errorMessage
 		}
 
 		return send(&contracts.WorkflowRunEvent{
 			WorkflowRunId:  id,
 			EventType:      contracts.WorkflowRunEventType_WORKFLOW_RUN_EVENT_TYPE_FINISHED,
 			EventTimestamp: timestamppb.Now(),
-			Results:        []*contracts.StepRunResult{result},
+			Results:        results,
 		})
 	})
 }

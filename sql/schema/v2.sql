@@ -1492,6 +1492,8 @@ CREATE TABLE v2_finalized_runs (
     -- TASK_CREATED event through created_event_id, which is on the log's offload path
     created_event_id     bigint                 NOT NULL,          -- the TASK_CREATED event, in the first chunk
     finalized_event_id   bigint                 NOT NULL,          -- the final lifecycle event; holds or references the output
+    triggering_event_id  uuid,
+    additional_metadata  jsonb,                                     -- the run's list filters, kept from its active row
     CONSTRAINT v2_finalized_runs_pkey PRIMARY KEY (id),
     CONSTRAINT v2_finalized_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
@@ -2823,6 +2825,23 @@ BEGIN
     -- been requeued must not touch the task
     IF p_attempt IS NOT NULL AND v_attempt <> p_attempt THEN
         RAISE EXCEPTION 'task % is on attempt %, not %', p_task_id, v_attempt, p_attempt USING ERRCODE = 'V2T03';
+    END IF;
+END;
+$$;
+
+-- v2_lock_final_run locks a finalized run for the batch that replays it, and fails the batch when
+-- the run is not final (live, replayed already, or unknown to the tenant).
+CREATE OR REPLACE FUNCTION v2_lock_final_run(p_tenant_id uuid, p_task_id uuid) RETURNS void
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    PERFORM 1
+    FROM v2_finalized_runs
+    WHERE id = p_task_id AND tenant_id = p_tenant_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'task % is not final', p_task_id USING ERRCODE = 'V2T04';
     END IF;
 END;
 $$;

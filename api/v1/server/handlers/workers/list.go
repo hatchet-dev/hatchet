@@ -22,6 +22,10 @@ import (
 func (t *WorkerService) WorkerList(ctx echo.Context, request gen.WorkerListRequestObject) (gen.WorkerListResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 
+	if t.isV2(ctx.Request().Context(), tenant.ID) {
+		return t.workerListV2(ctx.Request().Context(), tenant.ID, request.Params.Statuses)
+	}
+
 	switch tenant.Version {
 	case enums.TenantMajorEngineVersionV0:
 		return t.workerListV0(ctx, tenant, request)

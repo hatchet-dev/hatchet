@@ -35,7 +35,7 @@ func row(eventID int64, topic uuid.UUID, kind repov2.EventKind, header map[strin
 }
 
 func created(eventID int64, task uuid.UUID, action string) repov2.EventRow {
-	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": action, "priority": 1})
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": action, "queue": action, "priority": 1})
 }
 
 func workerUp(eventID int64, worker uuid.UUID, slots int32, actions ...string) repov2.EventRow {
@@ -61,7 +61,7 @@ func heartbeat(eventID int64, worker uuid.UUID, at time.Time) repov2.EventRow {
 }
 
 func newTestScheduler() *scheduler {
-	return newScheduler(uuid.Nil, "default", 1, ackTimeout, 15*time.Second)
+	return newScheduler(uuid.Nil, "default", 1, ackTimeout, 15*time.Second, 0)
 }
 
 func TestAssignmentIsPendingUntilItsEventIsRead(t *testing.T) {
@@ -142,6 +142,25 @@ func TestFinalTaskIsNotReopenedByALateCreation(t *testing.T) {
 
 	s.prune(5)
 	require.Empty(t, s.tombstones)
+}
+
+func TestReplayReopensAFinalTaskOnItsNextAttempt(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(workerUp(1, workerID(1), 1, "a"))
+	s.apply(created(2, taskID(1), "a"))
+	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
+	s.apply(row(4, taskID(1), repov2.EventKindTaskCompleted, map[string]any{}))
+
+	s.apply(row(6, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "attempt": 1}))
+
+	d := s.pass(t0)
+	require.Len(t, d.Assignments, 1)
+	require.Equal(t, int32(1), d.Assignments[0].Attempt)
+
+	// the run's own earlier events, read again, change nothing
+	s.apply(created(2, taskID(1), "a"))
+	s.apply(row(4, taskID(1), repov2.EventKindTaskCompleted, map[string]any{}))
+	require.Contains(t, s.tasks, taskID(1))
 }
 
 func TestWorkerVerdictIsPending(t *testing.T) {
@@ -253,4 +272,56 @@ func TestSilentWorkerGetsNothingAndLosesItsAssignments(t *testing.T) {
 	d = s.pass(late.Add(ackTimeout))
 	require.Empty(t, d.Verdicts)
 	require.Len(t, d.Assignments, 1)
+}
+
+func TestDAGRunIsNeverQueued(t *testing.T) {
+	s := newTestScheduler()
+	dag := uuid.New()
+
+	s.apply(row(1, dag, repov2.EventKindTaskCreated, map[string]any{"priority": 1}))
+
+	_, held := s.tasks[dag]
+	require.False(t, held)
+}
+
+func TestRetryWaitsForItsBackoff(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(workerUp(1, workerID(1), 1, "a"))
+	s.apply(created(2, taskID(1), "a"))
+	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
+
+	retryAt := t0.Add(2 * time.Second)
+	s.apply(row(4, taskID(1), repov2.EventKindTaskRequeued, map[string]any{"abandoned_attempt": 0, "reason": repov2.RequeueRetry, "at": t0, "retry_at": retryAt}))
+
+	d := s.pass(t0.Add(time.Second))
+	require.Empty(t, d.Assignments)
+	require.Equal(t, retryAt, d.wakeAt)
+
+	d = s.pass(retryAt)
+	require.Len(t, d.Assignments, 1)
+	require.Equal(t, int32(1), d.Assignments[0].Attempt)
+}
+
+func TestRetryWithoutBackoffIsQueuedAtOnce(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(workerUp(1, workerID(1), 1, "a"))
+	s.apply(created(2, taskID(1), "a"))
+	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
+	s.apply(row(4, taskID(1), repov2.EventKindTaskRequeued, map[string]any{"abandoned_attempt": 0, "reason": repov2.RequeueRetry, "at": t0}))
+
+	d := s.pass(t0)
+	require.Len(t, d.Assignments, 1)
+	require.Equal(t, int32(1), d.Assignments[0].Attempt)
+}
+
+func TestFinalTaskLeavesBackoff(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(workerUp(1, workerID(1), 1, "a"))
+	s.apply(created(2, taskID(1), "a"))
+	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
+	s.apply(row(4, taskID(1), repov2.EventKindTaskRequeued, map[string]any{"abandoned_attempt": 0, "reason": repov2.RequeueRetry, "at": t0, "retry_at": t0.Add(time.Minute)}))
+	s.apply(row(5, taskID(1), repov2.EventKindTaskCancelled, map[string]any{}))
+
+	require.Empty(t, s.backoff)
+	require.Empty(t, s.pass(t0.Add(time.Hour)).Assignments)
 }

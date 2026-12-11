@@ -132,6 +132,32 @@ func (r *viewController) insertLabels(ctx context.Context, p *Pipeline, tenantID
 	r.queries.InsertWorkerLabel(ctx, p.DB(), rows)
 }
 
+// ListWorkers is the API's worker list: every worker of the tenant, or those of ids.
+func (r *viewController) ListWorkers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*sqlcv2.ListTenantWorkersRow, error) {
+	return r.queries.ListTenantWorkers(ctx, r.pool, sqlcv2.ListTenantWorkersParams{TenantID: tenantID, WorkerIds: ids})
+}
+
+// FindWorker reads a worker the caller knows by id alone: nil when no v2 worker has it.
+func (r *viewController) FindWorker(ctx context.Context, workerID uuid.UUID) (*sqlcv2.ListTenantWorkersRow, uuid.UUID, error) {
+	tenantID, err := r.queries.GetWorkerTenant(ctx, r.pool, workerID)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, uuid.Nil, nil
+		}
+
+		return nil, uuid.Nil, err
+	}
+
+	rows, err := r.ListWorkers(ctx, tenantID, []uuid.UUID{workerID})
+
+	if err != nil || len(rows) == 0 {
+		return nil, tenantID, err
+	}
+
+	return rows[0], tenantID, nil
+}
+
 func (r *viewController) GetWorker(ctx context.Context, tenantID, workerID uuid.UUID) (*Worker, error) {
 	row, err := r.queries.GetWorker(ctx, r.pool, sqlcv2.GetWorkerParams{ID: workerID, TenantID: tenantID})
 
@@ -412,7 +438,7 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 			return err
 		}
 
-		r.queries.TouchWorkerLabels(ctx, p.DB(), []sqlcv2.TouchWorkerLabelsParams{{
+		r.queries.TouchWorker(ctx, p.DB(), []sqlcv2.TouchWorkerParams{{
 			EventSequence: w.place.EventSequence,
 			ChunkID:       w.place.ChunkID,
 			ID:            workerID,
@@ -421,6 +447,36 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 		// rewritten wholesale: the header is the full set
 		r.queries.DeleteWorkerLabels(ctx, p.DB(), []uuid.UUID{workerID})
 		r.insertLabels(ctx, p, tenantID, namespace, workerID, labels)
+
+		return nil
+	})
+}
+
+// PutWorkerActions replaces a worker's actions.
+func (r *viewController) PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, actions []string) error {
+	return r.inTx(ctx, tenantID, namespace, workerID, func(tx pgx.Tx, p *Pipeline, w *wakeup, _ *sqlcv2.LockWorkerRow) error {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerActionsPut, WorkerHeader{Actions: actions}, nil); err != nil {
+			return err
+		}
+
+		r.queries.TouchWorker(ctx, p.DB(), []sqlcv2.TouchWorkerParams{{
+			EventSequence: w.place.EventSequence,
+			ChunkID:       w.place.ChunkID,
+			ID:            workerID,
+		}})
+
+		// rewritten wholesale: the header is the full set
+		r.queries.DeleteWorkerActions(ctx, p.DB(), []uuid.UUID{workerID})
+
+		rows := make([]sqlcv2.InsertWorkerActionParams, len(actions))
+
+		for i, a := range actions {
+			rows[i] = sqlcv2.InsertWorkerActionParams{TenantID: tenantID, Namespace: namespace, WorkerID: workerID, ActionID: a}
+		}
+
+		if len(rows) > 0 {
+			r.queries.InsertWorkerAction(ctx, p.DB(), rows)
+		}
 
 		return nil
 	})

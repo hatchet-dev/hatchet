@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
 // ViewController projects what users and workers do onto the views. Every write is one pipelined
@@ -32,6 +33,30 @@ type ViewController interface {
 	// that was not created).
 	SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error
 
+	// RegisterWait appends DURABLE_ENTRY_CREATED for a durable task's wait on sleeps and user events
+	// at nodeID, the end of its log, and inserts the wait's conditions, in one batch. A request from
+	// an invocation that is not the current one, or that does not extend the log at its end, returns
+	// an error IsStaleInvocation accepts; nothing was written.
+	RegisterWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID int64, conditions []WaitCondition, at time.Time) error
+	// RearmWait registers again, at nodeID, a wait a replaying invocation found unsatisfied in the
+	// task's log, whose last node is latestNode; the log does not move.
+	// CreateMemo appends a memo entry at nodeID, the next node of the task's log; payload, when
+	// the worker already has the value, satisfies it.
+	CreateMemo(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID int64, key, payload []byte) error
+	// CompleteMemo records the value the worker computed for a memo entry of its current invocation.
+	CompleteMemo(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, invocation int32, nodeID int64, payload []byte) error
+	RearmWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID, latestNode int64, conditions []WaitCondition, at time.Time) error
+	// ReadDurableLog reads a durable task's log, by node, for a replaying invocation.
+	// ReadRunInput reads the input a run was created with.
+	ReadRunInput(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error)
+	// PutWorkerActions replaces a worker's actions.
+	PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, actions []string) error
+	// ListDAGNames lists the names of a tenant's DAGs, in any version that is not deleted.
+	ListDAGNames(ctx context.Context, tenantID uuid.UUID) ([]string, error)
+	// ListTaskEvents reads a task's history from its topic, oldest first.
+	ListTaskEvents(ctx context.Context, tenantID, taskID uuid.UUID) ([]*TaskEvent, error)
+	ReadDurableLog(ctx context.Context, tenantID, taskID uuid.UUID) (map[int64]*DurableLogEntry, error)
+
 	// StartTask appends TASK_STARTED. attempt, when the worker named one, must be the task's
 	// current attempt. A report the task's state refuses (already final, another attempt) returns
 	// an error IsTaskNotActive accepts; nothing was written.
@@ -41,6 +66,9 @@ type ViewController interface {
 	// satisfies the durable log entry waiting on it (DURABLE_ENTRY_SATISFIED on the waiter's
 	// topic, in the same batch). It returns the satisfied entry when the caller delivers it. A
 	// report the task's state refuses returns an error IsTaskNotActive accepts; nothing was written.
+	// FailTask ends a worker's failed attempt (attempt): queued again on the next attempt while
+	// the task has a retry left and the worker did not rule one out, else finalized as FAILED.
+	FailTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts, attempt int32, retryable bool) (*SatisfiedEntry, bool, error)
 	FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error)
 
 	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver, and
@@ -69,6 +97,26 @@ type ViewController interface {
 	// ReadEvent reads one event by primary key, (tenant_namespace_id, topic_id, id), in the first of
 	// chunkIDs that has it, and returns its header and its body.
 	ReadEvent(ctx context.Context, tenantNamespaceID int64, chunkIDs []int64, topicID uuid.UUID, eventID int64) ([]byte, []byte, error)
+
+	// GetRunDetails reads a run, live or finalized, and its tasks: a DAG run's steps, or the run
+	// itself. A run that does not exist is (nil, nil).
+	GetRunDetails(ctx context.Context, runID uuid.UUID) (*RunDetails, error)
+
+	// ListRuns is the API's run list.
+	ListRuns(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunTask, error)
+	// ListWorkflows is the API's workflow list: the latest version of each DAG and standalone task.
+	ListWorkflows(ctx context.Context, tenantID uuid.UUID, name *string, limit, offset int64) ([]*sqlcv2.ListLatestTaskVersionsRow, error)
+
+	// ListWorkers is the API's worker list: every worker of the tenant, or those of ids.
+	ListWorkers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*sqlcv2.ListTenantWorkersRow, error)
+	// FindWorker reads a worker the caller knows by id alone: nil when no v2 worker has it.
+	FindWorker(ctx context.Context, workerID uuid.UUID) (*sqlcv2.ListTenantWorkersRow, uuid.UUID, error)
+
+	// CancelRuns cancels the tenant's live runs among ids, and returns those it cancelled.
+	CancelRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
+	// ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
+	// those it replayed.
+	ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
 
 	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
 	// and labels.

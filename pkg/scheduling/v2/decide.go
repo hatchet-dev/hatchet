@@ -17,8 +17,9 @@ import (
 type decisions struct {
 	repov2.Decisions
 	deliveries map[uuid.UUID][]*repov2.DispatchMessage
-	// wakeAt is the earliest instant a rate limit that turned a task away could admit it, zero for
-	// none: a pass then could decide what this one could not
+	// wakeAt is the earliest instant a rate limit that turned a task away could admit it, a held
+	// sleep ends, or a retried task may run, zero for none: a pass then could decide what this one
+	// could not
 	wakeAt time.Time
 }
 
@@ -33,10 +34,13 @@ func (s *scheduler) pass(now time.Time) decisions {
 	// verdicts first: a worker being downed gets no assignment
 	d.Verdicts = s.verdicts(now)
 	d.Lost, d.Requeues = s.timeouts(now)
+	d.Waits = s.wake(now)
+	nextRetry := s.retryDue(now)
 
 	a := s.admit(now)
 	d.Cancels = s.cancelAll(a.cancelled, now)
 	d.Assignments, d.wakeAt = s.assign(now, a)
+	d.wakeAt = earliest(earliest(d.wakeAt, s.nextSleep()), nextRetry)
 	s.giveBack(a)
 
 	d.deliveries = s.route()

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/services/admin/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
@@ -18,8 +20,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
-	"google.golang.org/protobuf/types/known/timestamppb"
-	"time"
 )
 
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
@@ -28,9 +28,15 @@ var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("t
 // no count here and relies on the gRPC message size; the SDKs chunk at 1000.
 const bulkTriggerMaxWorkflows = 1000
 
-// isV2 reports whether the tenant's calls are served by the v2 engine.
-func (a *AdminServiceImpl) isV2(ctx context.Context, tenant *sqlcv1.Tenant) bool {
-	return a.repov2 != nil && a.repov2.Tenants().IsV2(ctx, tenant.ID)
+// AdminServiceV2 serves the service from the v2 engine: an engine configured for v2 registers it in
+// place of AdminServiceImpl, and the methods it does not override are v1's.
+type AdminServiceV2 struct {
+	*AdminServiceImpl
+}
+
+// WithV2 returns the service the v2 engine registers in place of svc.
+func WithV2(svc AdminService) AdminService {
+	return &AdminServiceV2{svc.(*AdminServiceImpl)}
 }
 
 // v2Trigger is one workflow of a trigger request, resolved: the task to create and, when the request
@@ -601,4 +607,40 @@ func (a *AdminServiceImpl) pauseRateLimitV2(ctx context.Context, tenant *sqlcv1.
 	}
 
 	return &contracts.PauseRateLimitResponse{PausedUntil: timestamppb.New(pausedUntil)}, nil
+}
+
+func (a *AdminServiceV2) TriggerWorkflow(ctx context.Context, req *v1contracts.TriggerWorkflowRequest) (*contracts.TriggerWorkflowResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.triggerWorkflowV2(ctx, tenant, req)
+}
+
+func (a *AdminServiceV2) BulkTriggerWorkflow(ctx context.Context, req *contracts.BulkTriggerWorkflowRequest) (*contracts.BulkTriggerWorkflowResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.bulkTriggerWorkflowV2(ctx, tenant, req)
+}
+
+func (a *AdminServiceV2) PutWorkflow(ctx context.Context, req *contracts.PutWorkflowRequest) (*contracts.WorkflowVersion, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.putWorkflowV2(ctx, tenant, req)
+}
+
+func (a *AdminServiceV2) ScheduleWorkflow(ctx context.Context, req *contracts.ScheduleWorkflowRequest) (*contracts.WorkflowVersion, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.scheduleWorkflowV2(ctx, tenant, req)
+}
+
+func (a *AdminServiceV2) PutRateLimit(ctx context.Context, req *contracts.PutRateLimitRequest) (*contracts.PutRateLimitResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.putRateLimitV2(ctx, tenant, req)
+}
+
+func (a *AdminServiceV2) PauseRateLimit(ctx context.Context, req *contracts.PauseRateLimitRequest) (*contracts.PauseRateLimitResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.pauseRateLimitV2(ctx, tenant, req)
 }

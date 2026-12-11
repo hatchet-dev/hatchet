@@ -13,35 +13,72 @@ import (
 )
 
 const listWaitConditionsByNamespace = `-- name: ListWaitConditionsByNamespace :many
+WITH held AS (
+    SELECT DISTINCT
+        task_id,
+        durable_node_id
+    FROM
+        v2_wait_condition
+    WHERE
+        tenant_id = $1::uuid
+        AND namespace = $2::text
+        AND (kind = 'USER_EVENT' OR (kind = 'SLEEP' AND sleep_until < $3::timestamptz))
+)
 SELECT
-    task_id,
-    durable_node_id,
-    kind,
-    wait_for_task_id
+    w.task_id,
+    w.durable_node_id,
+    w.kind,
+    w.wait_for_task_id,
+    COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag,
+    w.or_group_id,
+    w.readable_data_key,
+    w.expression,
+    w.event_key,
+    w.sleep_until,
+    w.registered_at,
+    w.last_event_id
 FROM
-    v2_wait_condition
+    v2_wait_condition w
+LEFT JOIN
+    v2_active_runs t ON t.id = w.task_id
+LEFT JOIN
+    v2_task_version v ON v.id = t.task_version_id
+LEFT JOIN
+    held h ON h.task_id = w.task_id AND h.durable_node_id = w.durable_node_id
 WHERE
-    tenant_id = $1::uuid
-    AND namespace = $2::text
+    w.tenant_id = $1::uuid
+    AND w.namespace = $2::text
+    AND (w.kind = 'TASK_COMPLETION' OR h.task_id IS NOT NULL)
 ORDER BY
-    id
+    w.id
 `
 
 type ListWaitConditionsByNamespaceParams struct {
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Namespace string    `json:"namespace"`
+	TenantID  uuid.UUID          `json:"tenant_id"`
+	Namespace string             `json:"namespace"`
+	LoadUntil pgtype.Timestamptz `json:"load_until"`
 }
 
 type ListWaitConditionsByNamespaceRow struct {
-	TaskID        uuid.UUID   `json:"task_id"`
-	DurableNodeID pgtype.Int8 `json:"durable_node_id"`
-	Kind          V2WaitKind  `json:"kind"`
-	WaitForTaskID *uuid.UUID  `json:"wait_for_task_id"`
+	TaskID          uuid.UUID          `json:"task_id"`
+	DurableNodeID   pgtype.Int8        `json:"durable_node_id"`
+	Kind            V2WaitKind         `json:"kind"`
+	WaitForTaskID   *uuid.UUID         `json:"wait_for_task_id"`
+	WaiterIsDag     bool               `json:"waiter_is_dag"`
+	OrGroupID       uuid.UUID          `json:"or_group_id"`
+	ReadableDataKey string             `json:"readable_data_key"`
+	Expression      pgtype.Text        `json:"expression"`
+	EventKey        pgtype.Text        `json:"event_key"`
+	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
+	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
+	LastEventID     int64              `json:"last_event_id"`
 }
 
-// The scheduler's snapshot of a namespace: who waits on which task.
+// The scheduler's snapshot of a namespace: who waits on which task, and every condition of the waits
+// it holds in memory: those with an event condition, or a sleep due before load_until. A wait whose
+// sleeps are all later is loaded when the scheduler's horizon reaches it (ListWaitsDue).
 func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, arg ListWaitConditionsByNamespaceParams) ([]*ListWaitConditionsByNamespaceRow, error) {
-	rows, err := db.Query(ctx, listWaitConditionsByNamespace, arg.TenantID, arg.Namespace)
+	rows, err := db.Query(ctx, listWaitConditionsByNamespace, arg.TenantID, arg.Namespace, arg.LoadUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -54,6 +91,105 @@ func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, ar
 			&i.DurableNodeID,
 			&i.Kind,
 			&i.WaitForTaskID,
+			&i.WaiterIsDag,
+			&i.OrGroupID,
+			&i.ReadableDataKey,
+			&i.Expression,
+			&i.EventKey,
+			&i.SleepUntil,
+			&i.RegisteredAt,
+			&i.LastEventID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitsDue = `-- name: ListWaitsDue :many
+WITH due AS (
+    SELECT DISTINCT
+        task_id,
+        durable_node_id
+    FROM
+        v2_wait_condition
+    WHERE
+        tenant_id = $1::uuid
+        AND namespace = $2::text
+        AND kind = 'SLEEP'
+        AND sleep_until >= $3::timestamptz
+        AND sleep_until < $4::timestamptz
+)
+SELECT
+    w.task_id,
+    w.durable_node_id,
+    w.kind,
+    w.or_group_id,
+    w.readable_data_key,
+    w.expression,
+    w.event_key,
+    w.sleep_until,
+    w.registered_at,
+    w.last_event_id
+FROM
+    v2_wait_condition w
+JOIN
+    due d ON d.task_id = w.task_id AND d.durable_node_id = w.durable_node_id
+ORDER BY
+    w.id
+`
+
+type ListWaitsDueParams struct {
+	TenantID  uuid.UUID          `json:"tenant_id"`
+	Namespace string             `json:"namespace"`
+	DueFrom   pgtype.Timestamptz `json:"due_from"`
+	DueUntil  pgtype.Timestamptz `json:"due_until"`
+}
+
+type ListWaitsDueRow struct {
+	TaskID          uuid.UUID          `json:"task_id"`
+	DurableNodeID   pgtype.Int8        `json:"durable_node_id"`
+	Kind            V2WaitKind         `json:"kind"`
+	OrGroupID       uuid.UUID          `json:"or_group_id"`
+	ReadableDataKey string             `json:"readable_data_key"`
+	Expression      pgtype.Text        `json:"expression"`
+	EventKey        pgtype.Text        `json:"event_key"`
+	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
+	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
+	LastEventID     int64              `json:"last_event_id"`
+}
+
+// Every condition of the waits with a sleep due in [due_from, due_until): what a scheduler's horizon moving
+// on brings into memory. Waits with an event condition are in memory already.
+func (q *Queries) ListWaitsDue(ctx context.Context, db DBTX, arg ListWaitsDueParams) ([]*ListWaitsDueRow, error) {
+	rows, err := db.Query(ctx, listWaitsDue,
+		arg.TenantID,
+		arg.Namespace,
+		arg.DueFrom,
+		arg.DueUntil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWaitsDueRow
+	for rows.Next() {
+		var i ListWaitsDueRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.DurableNodeID,
+			&i.Kind,
+			&i.OrGroupID,
+			&i.ReadableDataKey,
+			&i.Expression,
+			&i.EventKey,
+			&i.SleepUntil,
+			&i.RegisteredAt,
+			&i.LastEventID,
 		); err != nil {
 			return nil, err
 		}

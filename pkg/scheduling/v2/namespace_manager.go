@@ -64,7 +64,7 @@ func newNamespaceManager(ns repov2.Namespace, processID uuid.UUID, repo repov2.R
 		repo:      repo,
 		l:         l,
 		opts:      opts,
-		sched:     newScheduler(ns.TenantID, ns.Namespace, ns.ID, opts.AckTimeout, opts.HeartbeatTimeout),
+		sched:     newScheduler(ns.TenantID, ns.Namespace, ns.ID, opts.AckTimeout, opts.HeartbeatTimeout, opts.WaitHorizon),
 		in:        newMailbox[inbound](),
 		onIdle:    onIdle,
 		done:      make(chan struct{}),
@@ -209,6 +209,8 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 	defer span.End()
 
 	now := time.Now()
+	m.extendWaits(ctx, now)
+
 	d := m.sched.pass(now)
 
 	for processID, msgs := range d.deliveries {
@@ -242,6 +244,44 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 	m.warn(written)
 
 	return d.wakeAt
+}
+
+// extendWaits reads the waits the horizon has reached since it was last moved. On failure the
+// horizon stays where it is and the next pass reads again.
+func (m *namespaceManager) extendWaits(ctx context.Context, now time.Time) {
+	from, until, due := m.sched.waitsDue(now)
+
+	if !due {
+		return
+	}
+
+	rows, err := m.repo.Scheduler().ListWaitsDue(ctx, m.ns, from, until)
+
+	if err != nil {
+		if ctx.Err() == nil {
+			m.l.Warn().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: could not read the waits due")
+		}
+
+		return
+	}
+
+	waits := make([]waitRow, 0, len(rows))
+
+	for _, row := range rows {
+		waits = append(waits, waitRow{
+			task:         row.TaskID,
+			node:         row.DurableNodeID.Int64,
+			kind:         row.Kind,
+			orGroupID:    row.OrGroupID,
+			key:          row.ReadableDataKey,
+			expression:   row.Expression.String,
+			eventKey:     row.EventKey.String,
+			sleepUntil:   timePtr(row.SleepUntil),
+			registeredAt: row.RegisteredAt.Time,
+		})
+	}
+
+	m.sched.extendWaits(waits, until)
 }
 
 func (m *namespaceManager) annotate(span trace.Span, d decisions) {

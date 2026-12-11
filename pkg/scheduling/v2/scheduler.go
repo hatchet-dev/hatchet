@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
@@ -21,8 +22,10 @@ type scheduler struct {
 	// tenantNamespaceID is the namespace's surrogate (v2_tenant_namespace.id), on every message pushed
 	tenantNamespaceID int64
 
-	tasks   map[uuid.UUID]*task
-	queues  map[string]*list.List // action id -> queued tasks, by priority then age
+	tasks  map[uuid.UUID]*task
+	queues map[string]*list.List // action id -> queued tasks, by priority then age
+	// backoff are the retried tasks waiting for their retryAt, out of their queues
+	backoff map[uuid.UUID]*task
 	workers map[uuid.UUID]*worker
 	// gone is the pointer of a worker that was downed: the WORKER_DOWN event that removed it. A
 	// WORKER_UP at or below it, delivered later (a wake-up the re-read fills in), is stale and does
@@ -43,6 +46,20 @@ type scheduler struct {
 	// rateLimits are by key
 	rateLimits map[string]*rateLimit
 
+	// waits are the durable waits on sleeps and user events held in memory, by task then node:
+	// every wait with an event condition, and the waits on sleeps alone whose first sleep is due
+	// before waitsUntil. waitHorizon is how far ahead of now waitsUntil is kept, zero to hold every
+	// wait.
+	waits       map[uuid.UUID]map[int64]*wait
+	timers      timers
+	waitsUntil  time.Time
+	waitHorizon time.Duration
+	// ready are the satisfied waits whose DURABLE_ENTRY_SATISFIED has not been read back
+	ready map[waitKey]*wait
+	// waitTombstones are the satisfied waits, by their DURABLE_ENTRY_SATISFIED: a registration
+	// delivered after it must not hold the wait again (see tombstones)
+	waitTombstones map[waitKey]int64
+
 	// ackTimeout is how long an assignment may go without any report from its worker;
 	// heartbeatTimeout how long a worker may go without a heartbeat
 	ackTimeout       time.Duration
@@ -52,7 +69,7 @@ type scheduler struct {
 	pendingTimeout time.Duration
 }
 
-func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64, ackTimeout, heartbeatTimeout time.Duration) *scheduler {
+func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64, ackTimeout, heartbeatTimeout, waitHorizon time.Duration) *scheduler {
 	return &scheduler{
 		tenantID:          tenantID,
 		namespace:         namespace,
@@ -62,12 +79,18 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		pendingTimeout:    ackTimeout,
 		tasks:             make(map[uuid.UUID]*task),
 		queues:            make(map[string]*list.List),
+		backoff:           make(map[uuid.UUID]*task),
 		workers:           make(map[uuid.UUID]*worker),
 		gone:              make(map[uuid.UUID]int64),
 		tombstones:        make(map[uuid.UUID]int64),
 		groups:            make(map[groupKey]*concurrency.Group),
 		bySlot:            make(map[int64]*task),
 		rateLimits:        make(map[string]*rateLimit),
+		waits:             make(map[uuid.UUID]map[int64]*wait),
+		waitsUntil:        time.Unix(1<<62, 0),
+		waitHorizon:       waitHorizon,
+		ready:             make(map[waitKey]*wait),
+		waitTombstones:    make(map[waitKey]int64),
 	}
 }
 
@@ -87,9 +110,38 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 		s.loadRun(row, concurrency[row.ID])
 	}
 
+	s.waitsUntil = snap.WaitsUntil
+
+	var waits []waitRow
+
 	for _, row := range snap.Waits {
-		s.loadWaiter(row)
+		if row.Kind == sqlcv2.V2WaitKindTASKCOMPLETION {
+			s.loadWaiter(row)
+			continue
+		}
+
+		waits = append(waits, waitRow{
+			task:         row.TaskID,
+			node:         row.DurableNodeID.Int64,
+			kind:         row.Kind,
+			orGroupID:    row.OrGroupID,
+			key:          row.ReadableDataKey,
+			expression:   row.Expression.String,
+			eventKey:     row.EventKey.String,
+			sleepUntil:   timePtr(row.SleepUntil),
+			registeredAt: row.RegisteredAt.Time,
+		})
 	}
+
+	s.loadWaits(waits)
+}
+
+func timePtr(t pgtype.Timestamptz) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+
+	return &t.Time
 }
 
 func (s *scheduler) loadRateLimit(row *sqlcv2.ListRateLimitsByNamespaceRow) {
@@ -124,6 +176,11 @@ func concurrencyByTask(rows []*sqlcv2.ListActiveRunConcurrencyRow) map[uuid.UUID
 }
 
 func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrency []repov2.TaskConcurrency) {
+	// a DAG run is orchestrated by the writes of its steps, never assigned
+	if row.ActionID.String == "" {
+		return
+	}
+
 	t := &task{
 		id:             row.ID,
 		actionID:       row.ActionID.String,
@@ -149,7 +206,12 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 
 	if row.Status != sqlcv2.V2RunStatusASSIGNED && row.Status != sqlcv2.V2RunStatusRUNNING {
 		t.bump = true
-		s.enqueue(t)
+
+		if row.RetryAfter.Valid {
+			t.retryAt = row.RetryAfter.Time
+		}
+
+		s.requeue(t)
 
 		return
 	}
@@ -174,7 +236,7 @@ func (s *scheduler) loadWaiter(row *sqlcv2.ListWaitConditionsByNamespaceRow) {
 	}
 
 	if t, ok := s.tasks[*row.WaitForTaskID]; ok {
-		t.waiter = &repov2.Waiter{TaskID: row.TaskID, NodeID: row.DurableNodeID.Int64}
+		t.waiter = &repov2.Waiter{TaskID: row.TaskID, NodeID: row.DurableNodeID.Int64, DAG: row.WaiterIsDag}
 	}
 }
 
@@ -202,6 +264,12 @@ func (s *scheduler) prune(applied int64) {
 			delete(s.tombstones, id)
 		}
 	}
+
+	for k, satisfiedID := range s.waitTombstones {
+		if satisfiedID <= applied {
+			delete(s.waitTombstones, k)
+		}
+	}
 }
 
 // reachable: the worker has an action stream, has been heard from within the heartbeat timeout,
@@ -221,6 +289,7 @@ func (s *scheduler) add(t *task) {
 func (s *scheduler) forget(t *task) {
 	s.release(t)
 	s.dequeue(t)
+	delete(s.backoff, t.id)
 	s.dropSlots(t)
 	s.unconsume(t)
 	delete(s.bySlot, t.createdEventID)
@@ -231,6 +300,36 @@ func (s *scheduler) enqueue(t *task) {
 	t.state = taskQueued
 	s.queueSlots(t)
 	t.elem = insertInOrder(s.queue(t.actionID), t)
+}
+
+// requeue queues the task, or holds it until its retryAt when it has one.
+func (s *scheduler) requeue(t *task) {
+	if t.retryAt.IsZero() {
+		s.enqueue(t)
+		return
+	}
+
+	t.state = taskQueued
+	s.backoff[t.id] = t
+}
+
+// retryDue queues the retried tasks whose retryAt has come, and is the earliest retryAt still
+// ahead, zero for none.
+func (s *scheduler) retryDue(now time.Time) time.Time {
+	var next time.Time
+
+	for _, t := range inOrder(s.backoff, func(*task) bool { return true }) {
+		if now.Before(t.retryAt) {
+			next = earliest(next, t.retryAt)
+			continue
+		}
+
+		delete(s.backoff, t.id)
+		t.retryAt = time.Time{}
+		s.enqueue(t)
+	}
+
+	return next
 }
 
 func (s *scheduler) queue(actionID string) *list.List {

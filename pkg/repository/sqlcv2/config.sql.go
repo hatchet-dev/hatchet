@@ -496,6 +496,190 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 	return &i, err
 }
 
+const listDAGNames = `-- name: ListDAGNames :many
+SELECT DISTINCT
+    name
+FROM
+    v2_task_version
+WHERE
+    tenant_id = $1::uuid
+    AND kind = 'DAG'
+    AND parent_task_version_id IS NULL
+    AND deleted_at IS NULL
+ORDER BY
+    name
+`
+
+// The names of a tenant's DAGs, in any version that is not deleted: each is an action of the DAG
+// operator, which runs every version's runs.
+func (q *Queries) ListDAGNames(ctx context.Context, db DBTX, tenantID uuid.UUID) ([]string, error) {
+	rows, err := db.Query(ctx, listDAGNames, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLatestTaskVersions = `-- name: ListLatestTaskVersions :many
+SELECT
+    id,
+    namespace,
+    name,
+    created_at,
+    updated_at,
+    paused_at
+FROM
+    v2_task_version
+WHERE
+    tenant_id = $1::uuid
+    AND is_latest
+    AND parent_task_version_id IS NULL
+    AND deleted_at IS NULL
+    AND ($2::text IS NULL OR name ILIKE '%' || $2::text || '%')
+ORDER BY
+    name, namespace
+LIMIT $4::bigint
+OFFSET $3::bigint
+`
+
+type ListLatestTaskVersionsParams struct {
+	TenantID   uuid.UUID   `json:"tenant_id"`
+	NameFilter pgtype.Text `json:"name_filter"`
+	Off        int64       `json:"off"`
+	Lim        int64       `json:"lim"`
+}
+
+type ListLatestTaskVersionsRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Namespace string             `json:"namespace"`
+	Name      string             `json:"name"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	PausedAt  pgtype.Timestamptz `json:"paused_at"`
+}
+
+// The API's workflow list: the latest version of each of a tenant's DAGs and standalone tasks, by
+// name, optionally those whose name contains name_filter.
+func (q *Queries) ListLatestTaskVersions(ctx context.Context, db DBTX, arg ListLatestTaskVersionsParams) ([]*ListLatestTaskVersionsRow, error) {
+	rows, err := db.Query(ctx, listLatestTaskVersions,
+		arg.TenantID,
+		arg.NameFilter,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLatestTaskVersionsRow
+	for rows.Next() {
+		var i ListLatestTaskVersionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PausedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStepVersions = `-- name: ListStepVersions :many
+SELECT
+    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
+FROM
+    v2_task_version
+WHERE
+    parent_task_version_id = $1::uuid
+    AND deleted_at IS NULL
+ORDER BY
+    step_readable_id
+`
+
+// The live step rows of a DAG version.
+func (q *Queries) ListStepVersions(ctx context.Context, db DBTX, parentTaskVersionID uuid.UUID) ([]*V2TaskVersion, error) {
+	rows, err := db.Query(ctx, listStepVersions, parentTaskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2TaskVersion
+	for rows.Next() {
+		var i V2TaskVersion
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.Namespace,
+			&i.LastEventID,
+			&i.ChunkRanges,
+			&i.ID,
+			&i.TopicID,
+			&i.Name,
+			&i.Kind,
+			&i.ParentTaskVersionID,
+			&i.StepReadableID,
+			&i.Version,
+			&i.IsLatest,
+			&i.Revision,
+			&i.Checksum,
+			&i.ActionID,
+			&i.Queue,
+			&i.ScheduleTimeout,
+			&i.ExecutionTimeout,
+			&i.Retries,
+			&i.RetryBackoffFactor,
+			&i.RetryMaxBackoff,
+			&i.DefaultPriority,
+			&i.Sticky,
+			&i.BatchMaxSize,
+			&i.BatchMaxInterval,
+			&i.BatchGroupKey,
+			&i.BatchGroupMaxRuns,
+			&i.BatchBroadcastOutput,
+			&i.IdempotencyKeyExpression,
+			&i.IdempotencyKeyTtl,
+			&i.IdempotencyMethod,
+			&i.OnFailureTaskVersionID,
+			&i.EventTriggers,
+			&i.InputSchema,
+			&i.CustomUserData,
+			&i.PausedAt,
+			&i.PausedCronBehavior,
+			&i.PausedScheduledBehavior,
+			&i.PausedQueueTtl,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionConcurrency = `-- name: ListTaskVersionConcurrency :many
 SELECT
     c.position,
@@ -603,6 +787,41 @@ func (q *Queries) ListTaskVersionRateLimits(ctx context.Context, db DBTX, taskVe
 			&i.Duration,
 			&i.DurationExpression,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskVersionStepParents = `-- name: ListTaskVersionStepParents :many
+SELECT
+    step_task_version_id,
+    parent_step_task_version_id
+FROM
+    v2_task_version_step_parent
+WHERE
+    task_version_id = $1::uuid
+`
+
+type ListTaskVersionStepParentsRow struct {
+	StepTaskVersionID       uuid.UUID `json:"step_task_version_id"`
+	ParentStepTaskVersionID uuid.UUID `json:"parent_step_task_version_id"`
+}
+
+func (q *Queries) ListTaskVersionStepParents(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionStepParentsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionStepParents, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionStepParentsRow
+	for rows.Next() {
+		var i ListTaskVersionStepParentsRow
+		if err := rows.Scan(&i.StepTaskVersionID, &i.ParentStepTaskVersionID); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)

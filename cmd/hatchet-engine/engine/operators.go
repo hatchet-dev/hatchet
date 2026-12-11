@@ -7,10 +7,14 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/operator/claimer"
 	"github.com/hatchet-dev/hatchet/internal/operator/hostinproc"
+	"github.com/hatchet-dev/hatchet/internal/operator/hostinprocv2"
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
+	dispatcherv2 "github.com/hatchet-dev/hatchet/internal/services/dispatcher/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
+	"github.com/hatchet-dev/hatchet/pkg/operator"
+	"github.com/hatchet-dev/hatchet/pkg/operator/dagoperator"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -32,7 +36,7 @@ type inprocOperators struct {
 // operator on it for every claimed row, by the row's kind. The stop it returns blocks until
 // every claimed operator is torn down; the caller runs it before the dispatcher drains its
 // workers so the operators' events still have somewhere to go.
-func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl, adminv1Svc adminv1.AdminService, streamsSvc operatorsvc.StreamsBackend) (*inprocOperators, error) {
+func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl, dv2 *dispatcherv2.Dispatcher, adminv1Svc adminv1.AdminService, streamsSvc operatorsvc.StreamsBackend) (*inprocOperators, error) {
 	l := sc.Logger.With().Str("service", "operator-claimer").Logger()
 
 	svc, err := operatorsvc.New(
@@ -65,11 +69,22 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 		return nil, fmt.Errorf("could not create in-process operator host: %w", err)
 	}
 
+	var claimedHost operator.Host = host
+	var claims claimer.Claims = sc.V1.Operators()
+	dagFactory := claimer.DAGFactory(&l, dagoperator.V1Store(sc.V1), d, sc.Runtime.DagOperatorDefaultSlots)
+
+	// the v2 engine's DAG runs are the DAG operator's, on the v2 dispatcher
+	if sc.Runtime.V2Engine {
+		claimedHost = hostinprocv2.New(dv2, &l)
+		claims = hostinprocv2.Claims(claims)
+		dagFactory = claimer.DAGFactory(&l, hostinprocv2.Store(sc.V2, sc.V1.Matches().EvalBoolExpr), dv2, sc.Runtime.DagOperatorDefaultSlots)
+	}
+
 	c, err := claimer.New(
-		claimer.WithHost(host),
-		claimer.WithClaims(sc.V1.Operators()),
+		claimer.WithHost(claimedHost),
+		claimer.WithClaims(claims),
 		claimer.WithDispatcherId(d.DispatcherId()),
-		claimer.WithFactory(sqlcv1.V1OperatorKindDAG, claimer.DAGFactory(&l, sc.V1, d, sc.Runtime.DagOperatorDefaultSlots)),
+		claimer.WithFactory(sqlcv1.V1OperatorKindDAG, dagFactory),
 		claimer.WithLogger(&l),
 	)
 

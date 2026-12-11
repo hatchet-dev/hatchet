@@ -58,6 +58,18 @@ func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (
 	return &i, err
 }
 
+const getWorkerTenant = `-- name: GetWorkerTenant :one
+SELECT tenant_id FROM v2_worker WHERE id = $1::uuid AND deleted_at IS NULL
+`
+
+// The tenant of a worker, for a caller that knows the worker's id alone.
+func (q *Queries) GetWorkerTenant(ctx context.Context, db DBTX, id uuid.UUID) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, getWorkerTenant, id)
+	var tenant_id uuid.UUID
+	err := row.Scan(&tenant_id)
+	return tenant_id, err
+}
+
 const listActiveWorkersByNamespace = `-- name: ListActiveWorkersByNamespace :many
 SELECT
     w.id,
@@ -102,6 +114,113 @@ func (q *Queries) ListActiveWorkersByNamespace(ctx context.Context, db DBTX, arg
 			&i.ProcessID,
 			&i.DurableProcessID,
 			&i.LastEventID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenantWorkers = `-- name: ListTenantWorkers :many
+WITH actions AS (
+    SELECT
+        worker_id,
+        array_agg(action_id ORDER BY action_id)::text[] AS action_ids
+    FROM
+        v2_worker_action
+    WHERE
+        tenant_id = $1::uuid
+    GROUP BY
+        worker_id
+), labels AS (
+    SELECT
+        worker_id,
+        jsonb_agg(jsonb_build_object('key', key, 'value', COALESCE(str_value, int_value::text), 'created_at', created_at) ORDER BY key) AS labels
+    FROM
+        v2_worker_label
+    WHERE
+        tenant_id = $1::uuid
+    GROUP BY
+        worker_id
+)
+SELECT
+    w.id,
+    w.namespace,
+    w.name,
+    w.created_at,
+    w.updated_at,
+    w.is_active,
+    w.language,
+    w.language_version,
+    w.os,
+    w.sdk_version,
+    w.runtime_extra,
+    COALESCE(a.action_ids, '{}')::text[] AS action_ids,
+    COALESCE(l.labels, '[]')::jsonb AS labels
+FROM
+    v2_worker w
+LEFT JOIN
+    actions a ON a.worker_id = w.id
+LEFT JOIN
+    labels l ON l.worker_id = w.id
+WHERE
+    w.tenant_id = $1::uuid
+    AND w.deleted_at IS NULL
+    AND ($2::uuid[] IS NULL OR w.id = ANY($2::uuid[]))
+ORDER BY
+    w.created_at DESC
+`
+
+type ListTenantWorkersParams struct {
+	TenantID  uuid.UUID   `json:"tenant_id"`
+	WorkerIds []uuid.UUID `json:"worker_ids"`
+}
+
+type ListTenantWorkersRow struct {
+	ID              uuid.UUID          `json:"id"`
+	Namespace       string             `json:"namespace"`
+	Name            string             `json:"name"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	IsActive        bool               `json:"is_active"`
+	Language        NullV2WorkerSdks   `json:"language"`
+	LanguageVersion pgtype.Text        `json:"language_version"`
+	Os              pgtype.Text        `json:"os"`
+	SdkVersion      pgtype.Text        `json:"sdk_version"`
+	RuntimeExtra    pgtype.Text        `json:"runtime_extra"`
+	ActionIds       []string           `json:"action_ids"`
+	Labels          []byte             `json:"labels"`
+}
+
+// The API's worker list: a tenant's workers in every namespace, with their actions, newest first.
+// worker_ids narrows it to the given workers.
+func (q *Queries) ListTenantWorkers(ctx context.Context, db DBTX, arg ListTenantWorkersParams) ([]*ListTenantWorkersRow, error) {
+	rows, err := db.Query(ctx, listTenantWorkers, arg.TenantID, arg.WorkerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTenantWorkersRow
+	for rows.Next() {
+		var i ListTenantWorkersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.IsActive,
+			&i.Language,
+			&i.LanguageVersion,
+			&i.Os,
+			&i.SdkVersion,
+			&i.RuntimeExtra,
+			&i.ActionIds,
+			&i.Labels,
 		); err != nil {
 			return nil, err
 		}

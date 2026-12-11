@@ -2261,25 +2261,27 @@ type V2EventFilter struct {
 }
 
 type V2FinalizedRuns struct {
-	TenantID         uuid.UUID                   `json:"tenant_id"`
-	Namespace        string                      `json:"namespace"`
-	LastEventID      int64                       `json:"last_event_id"`
-	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
-	ID               uuid.UUID                   `json:"id"`
-	TaskVersionID    uuid.UUID                   `json:"task_version_id"`
-	Status           V2RunFinalStatus            `json:"status"`
-	RootTaskID       uuid.UUID                   `json:"root_task_id"`
-	ParentTaskID     *uuid.UUID                  `json:"parent_task_id"`
-	ChildIndex       pgtype.Int4                 `json:"child_index"`
-	ChildKey         pgtype.Text                 `json:"child_key"`
-	DisplayName      string                      `json:"display_name"`
-	RetryCount       int32                       `json:"retry_count"`
-	WorkerID         *uuid.UUID                  `json:"worker_id"`
-	StartedAt        pgtype.Timestamptz          `json:"started_at"`
-	FinalizedAt      pgtype.Timestamptz          `json:"finalized_at"`
-	ErrorMessage     pgtype.Text                 `json:"error_message"`
-	CreatedEventID   int64                       `json:"created_event_id"`
-	FinalizedEventID int64                       `json:"finalized_event_id"`
+	TenantID           uuid.UUID                   `json:"tenant_id"`
+	Namespace          string                      `json:"namespace"`
+	LastEventID        int64                       `json:"last_event_id"`
+	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                 uuid.UUID                   `json:"id"`
+	TaskVersionID      uuid.UUID                   `json:"task_version_id"`
+	Status             V2RunFinalStatus            `json:"status"`
+	RootTaskID         uuid.UUID                   `json:"root_task_id"`
+	ParentTaskID       *uuid.UUID                  `json:"parent_task_id"`
+	ChildIndex         pgtype.Int4                 `json:"child_index"`
+	ChildKey           pgtype.Text                 `json:"child_key"`
+	DisplayName        string                      `json:"display_name"`
+	RetryCount         int32                       `json:"retry_count"`
+	WorkerID           *uuid.UUID                  `json:"worker_id"`
+	StartedAt          pgtype.Timestamptz          `json:"started_at"`
+	FinalizedAt        pgtype.Timestamptz          `json:"finalized_at"`
+	ErrorMessage       pgtype.Text                 `json:"error_message"`
+	CreatedEventID     int64                       `json:"created_event_id"`
+	FinalizedEventID   int64                       `json:"finalized_event_id"`
+	TriggeringEventID  *uuid.UUID                  `json:"triggering_event_id"`
+	AdditionalMetadata []byte                      `json:"additional_metadata"`
 }
 
 type V2IdempotencyKey struct {

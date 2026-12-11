@@ -58,7 +58,7 @@ type Factory func(op *sqlcv1.V1Operator) (operator.Operator, operator.OpenOpts, 
 
 // DAGFactory builds DAG operators: the worker's durable slots come from the row's config or
 // the server default.
-func DAGFactory(l *zerolog.Logger, repo repository.Repository, writer operator.TaskEventWriter, defaultSlots int) Factory {
+func DAGFactory(l *zerolog.Logger, store dagoperator.Store, writer operator.TaskEventWriter, defaultSlots int) Factory {
 	return func(op *sqlcv1.V1Operator) (operator.Operator, operator.OpenOpts, error) {
 		slotConfig, err := dagoperator.SlotConfig(op, defaultSlots)
 
@@ -66,7 +66,7 @@ func DAGFactory(l *zerolog.Logger, repo repository.Repository, writer operator.T
 			return nil, operator.OpenOpts{}, fmt.Errorf("could not determine slot config for dag operator: %w", err)
 		}
 
-		dagOp, err := dagoperator.NewDAGOperator(op, l, repo, writer, dagoperator.WithSlots(defaultSlots))
+		dagOp, err := dagoperator.NewDAGOperator(op, l, store, writer, dagoperator.WithSlots(defaultSlots))
 
 		if err != nil {
 			return nil, operator.OpenOpts{}, fmt.Errorf("could not construct dag operator: %w", err)

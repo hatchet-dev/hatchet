@@ -249,6 +249,35 @@ WHERE
     id = @id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
+-- name: GetTaskRetryState :one
+-- What a failed attempt's retry is decided from: the retries the task has had, and its version.
+SELECT
+    retry_count,
+    task_version_id
+FROM
+    v2_active_runs
+WHERE
+    id = @id::uuid
+    AND tenant_id = @tenant_id::uuid;
+
+-- name: UpdateActiveTaskRetried :batchexec
+-- Projection of a retry's TASK_REQUEUED: the task is queued again on its next attempt, held back
+-- until retry_after when it has one.
+UPDATE
+    v2_active_runs
+SET
+    status = 'QUEUED',
+    worker_id = NULL,
+    assigned_at = NULL,
+    started_at = NULL,
+    retry_count = retry_count + 1,
+    retry_after = sqlc.narg('retry_after')::timestamptz,
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+
 -- name: FinalizeTask :batchexec
 -- Projection of the final lifecycle event: the active row moves to the finalized view.
 WITH active AS (
@@ -277,6 +306,8 @@ INSERT INTO v2_finalized_runs (
     error_message,
     created_event_id,
     finalized_event_id,
+    triggering_event_id,
+    additional_metadata,
     last_event_id,
     chunk_ranges
 )
@@ -298,6 +329,8 @@ SELECT
     sqlc.narg('error_message')::text,
     a.created_event_id,
     currval((@event_sequence::text)::regclass),
+    a.triggering_event_id,
+    a.additional_metadata,
     currval((@event_sequence::text)::regclass),
     v2_append_chunk(a.chunk_ranges, @chunk_id::bigint)
 FROM
@@ -318,7 +351,8 @@ SELECT
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     d.invocation_count,
     t.rate_limit_keys,
-    t.rate_limit_units
+    t.rate_limit_units,
+    t.retry_after
 FROM
     v2_active_runs t
 JOIN
@@ -383,13 +417,17 @@ SELECT
     v.name AS version_name,
     t.action_id,
     d.invocation_count,
-    d.latest_node_id
+    d.latest_node_id,
+    t.worker_id,
+    w.process_id AS worker_process_id
 FROM
     v2_active_runs t
 JOIN
     v2_task_version v ON v.id = t.task_version_id
 LEFT JOIN
     v2_durable_log_view d ON d.task_id = t.id
+LEFT JOIN
+    v2_worker w ON w.id = t.worker_id
 WHERE
     t.id = @id::uuid
     AND t.tenant_id = @tenant_id::uuid;
@@ -398,14 +436,19 @@ WHERE
 -- The durable log entry waiting on a task, if any: read when a task is finalized by a process that
 -- did not assign it and so does not hold this in memory.
 SELECT
-    task_id,
-    durable_node_id
+    w.task_id,
+    w.durable_node_id,
+    COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag
 FROM
-    v2_wait_condition
+    v2_wait_condition w
+LEFT JOIN
+    v2_active_runs t ON t.id = w.task_id
+LEFT JOIN
+    v2_task_version v ON v.id = t.task_version_id
 WHERE
-    wait_for_task_id = @wait_for_task_id::uuid
-    AND tenant_id = @tenant_id::uuid
-    AND kind = 'TASK_COMPLETION'
+    w.wait_for_task_id = @wait_for_task_id::uuid
+    AND w.tenant_id = @tenant_id::uuid
+    AND w.kind = 'TASK_COMPLETION'
 LIMIT 1;
 
 -- name: GetChildTask :one
@@ -567,7 +610,8 @@ SELECT
     NULL::text AS error_message,
     t.created_event_id,
     NULL::bigint AS finalized_event_id,
-    t.chunk_ranges
+    t.chunk_ranges,
+    t.retry_count
 FROM
     v2_active_runs t
 WHERE
@@ -584,9 +628,118 @@ SELECT
     f.error_message,
     f.created_event_id,
     f.finalized_event_id,
-    f.chunk_ranges
+    f.chunk_ranges,
+    f.retry_count
 FROM
     v2_finalized_runs f
 WHERE
     f.tenant_id = @tenant_id::uuid
     AND f.id = ANY(@ids::uuid[]);
+
+-- name: GetRunTenant :one
+-- The tenant of a run, live or finalized, for a caller that knows the run's id alone.
+SELECT tenant_id FROM v2_active_runs WHERE id = @id::uuid
+UNION ALL
+SELECT tenant_id FROM v2_finalized_runs WHERE id = @id::uuid
+LIMIT 1;
+
+-- name: ListRunIDs :many
+-- The API's run list: the ids of a tenant's runs created in [id_from, id_until), live or finalized,
+-- newest first. Runs are DAG runs and standalone tasks, or with only_tasks every task but a DAG
+-- run. statuses are v1's (QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED); additional_metadata
+-- must be contained in the run's. task_version_ids are workflow ids: a run matches when its
+-- version, or its DAG's, has the name of one of them, whatever its version.
+WITH candidates AS (
+    SELECT
+        a.id,
+        a.task_version_id,
+        CASE WHEN a.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING' ELSE 'QUEUED' END AS status,
+        a.parent_task_id,
+        a.triggering_event_id,
+        a.additional_metadata,
+        a.worker_id
+    FROM
+        v2_active_runs a
+    WHERE
+        a.tenant_id = @tenant_id::uuid
+        AND a.id >= @id_from::uuid
+        AND a.id < @id_until::uuid
+    UNION ALL
+    SELECT
+        f.id,
+        f.task_version_id,
+        CASE WHEN f.status = 'SKIPPED' THEN 'COMPLETED' ELSE f.status::text END,
+        f.parent_task_id,
+        f.triggering_event_id,
+        f.additional_metadata,
+        f.worker_id
+    FROM
+        v2_finalized_runs f
+    WHERE
+        f.tenant_id = @tenant_id::uuid
+        AND f.id >= @id_from::uuid
+        AND f.id < @id_until::uuid
+)
+SELECT
+    c.id
+FROM
+    candidates c
+JOIN
+    v2_task_version v ON v.id = c.task_version_id
+LEFT JOIN
+    v2_task_version pv ON pv.id = v.parent_task_version_id
+WHERE
+    (CASE WHEN @only_tasks::boolean THEN v.kind <> 'DAG' ELSE v.parent_task_version_id IS NULL END)
+    AND (sqlc.narg('statuses')::text[] IS NULL OR c.status = ANY(sqlc.narg('statuses')::text[]))
+    AND (sqlc.narg('additional_metadata')::jsonb IS NULL OR c.additional_metadata @> sqlc.narg('additional_metadata')::jsonb)
+    AND (sqlc.narg('parent_task_id')::uuid IS NULL OR c.parent_task_id = sqlc.narg('parent_task_id')::uuid)
+    AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR c.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
+    AND (sqlc.narg('worker_id')::uuid IS NULL OR c.worker_id = sqlc.narg('worker_id')::uuid)
+    AND (
+        sqlc.narg('task_version_ids')::uuid[] IS NULL
+        OR COALESCE(pv.name, v.name) IN (SELECT name FROM v2_task_version WHERE id = ANY(sqlc.narg('task_version_ids')::uuid[]))
+    )
+ORDER BY
+    c.id DESC
+LIMIT @lim::bigint
+OFFSET @off::bigint;
+
+-- name: ListLiveChildren :many
+-- The live tasks a run spawned: a DAG run's steps, a durable task's children.
+SELECT
+    id
+FROM
+    v2_active_runs
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND parent_task_id = @parent_task_id::uuid
+ORDER BY
+    id;
+
+-- name: LockFinalRun :batchexec
+-- First statement of a batch that replays a run: locks its finalized row and fails the batch when
+-- the run is not final.
+SELECT
+    v2_lock_final_run(@tenant_id::uuid, @task_id::uuid);
+
+-- name: MoveFinalRun :batchexec
+-- Runs right after the InsertActiveTask of a replayed run's TASK_CREATED: the finalized row goes,
+-- and the active row takes its chunks (the run's earlier events stay readable) and the attempt
+-- its TASK_CREATED starts it on, past every earlier one.
+WITH f AS (
+    DELETE FROM
+        v2_finalized_runs
+    WHERE
+        id = @task_id::uuid
+        AND tenant_id = @tenant_id::uuid
+    RETURNING chunk_ranges
+)
+UPDATE
+    v2_active_runs a
+SET
+    retry_count = @retry_count::integer,
+    chunk_ranges = v2_append_chunk(f.chunk_ranges, @chunk_id::bigint)
+FROM
+    f
+WHERE
+    a.id = @task_id::uuid;

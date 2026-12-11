@@ -141,13 +141,17 @@ SELECT
     v.name AS version_name,
     t.action_id,
     d.invocation_count,
-    d.latest_node_id
+    d.latest_node_id,
+    t.worker_id,
+    w.process_id AS worker_process_id
 FROM
     v2_active_runs t
 JOIN
     v2_task_version v ON v.id = t.task_version_id
 LEFT JOIN
     v2_durable_log_view d ON d.task_id = t.id
+LEFT JOIN
+    v2_worker w ON w.id = t.worker_id
 WHERE
     t.id = $1::uuid
     AND t.tenant_id = $2::uuid
@@ -168,6 +172,8 @@ type GetActiveTaskInfoRow struct {
 	ActionID           pgtype.Text `json:"action_id"`
 	InvocationCount    pgtype.Int4 `json:"invocation_count"`
 	LatestNodeID       pgtype.Int8 `json:"latest_node_id"`
+	WorkerID           *uuid.UUID  `json:"worker_id"`
+	WorkerProcessID    *uuid.UUID  `json:"worker_process_id"`
 }
 
 // What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
@@ -186,6 +192,8 @@ func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveT
 		&i.ActionID,
 		&i.InvocationCount,
 		&i.LatestNodeID,
+		&i.WorkerID,
+		&i.WorkerProcessID,
 	)
 	return &i, err
 }
@@ -240,16 +248,65 @@ func (q *Queries) GetChildTask(ctx context.Context, db DBTX, arg GetChildTaskPar
 	return id, err
 }
 
+const getRunTenant = `-- name: GetRunTenant :one
+SELECT tenant_id FROM v2_active_runs WHERE id = $1::uuid
+UNION ALL
+SELECT tenant_id FROM v2_finalized_runs WHERE id = $1::uuid
+LIMIT 1
+`
+
+// The tenant of a run, live or finalized, for a caller that knows the run's id alone.
+func (q *Queries) GetRunTenant(ctx context.Context, db DBTX, id uuid.UUID) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, getRunTenant, id)
+	var tenant_id uuid.UUID
+	err := row.Scan(&tenant_id)
+	return tenant_id, err
+}
+
+const getTaskRetryState = `-- name: GetTaskRetryState :one
+SELECT
+    retry_count,
+    task_version_id
+FROM
+    v2_active_runs
+WHERE
+    id = $1::uuid
+    AND tenant_id = $2::uuid
+`
+
+type GetTaskRetryStateParams struct {
+	ID       uuid.UUID `json:"id"`
+	TenantID uuid.UUID `json:"tenant_id"`
+}
+
+type GetTaskRetryStateRow struct {
+	RetryCount    int32     `json:"retry_count"`
+	TaskVersionID uuid.UUID `json:"task_version_id"`
+}
+
+// What a failed attempt's retry is decided from: the retries the task has had, and its version.
+func (q *Queries) GetTaskRetryState(ctx context.Context, db DBTX, arg GetTaskRetryStateParams) (*GetTaskRetryStateRow, error) {
+	row := db.QueryRow(ctx, getTaskRetryState, arg.ID, arg.TenantID)
+	var i GetTaskRetryStateRow
+	err := row.Scan(&i.RetryCount, &i.TaskVersionID)
+	return &i, err
+}
+
 const getTaskWaiter = `-- name: GetTaskWaiter :one
 SELECT
-    task_id,
-    durable_node_id
+    w.task_id,
+    w.durable_node_id,
+    COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag
 FROM
-    v2_wait_condition
+    v2_wait_condition w
+LEFT JOIN
+    v2_active_runs t ON t.id = w.task_id
+LEFT JOIN
+    v2_task_version v ON v.id = t.task_version_id
 WHERE
-    wait_for_task_id = $1::uuid
-    AND tenant_id = $2::uuid
-    AND kind = 'TASK_COMPLETION'
+    w.wait_for_task_id = $1::uuid
+    AND w.tenant_id = $2::uuid
+    AND w.kind = 'TASK_COMPLETION'
 LIMIT 1
 `
 
@@ -261,6 +318,7 @@ type GetTaskWaiterParams struct {
 type GetTaskWaiterRow struct {
 	TaskID        uuid.UUID   `json:"task_id"`
 	DurableNodeID pgtype.Int8 `json:"durable_node_id"`
+	WaiterIsDag   bool        `json:"waiter_is_dag"`
 }
 
 // The durable log entry waiting on a task, if any: read when a task is finalized by a process that
@@ -268,7 +326,7 @@ type GetTaskWaiterRow struct {
 func (q *Queries) GetTaskWaiter(ctx context.Context, db DBTX, arg GetTaskWaiterParams) (*GetTaskWaiterRow, error) {
 	row := db.QueryRow(ctx, getTaskWaiter, arg.WaitForTaskID, arg.TenantID)
 	var i GetTaskWaiterRow
-	err := row.Scan(&i.TaskID, &i.DurableNodeID)
+	err := row.Scan(&i.TaskID, &i.DurableNodeID, &i.WaiterIsDag)
 	return &i, err
 }
 
@@ -369,7 +427,8 @@ SELECT
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     d.invocation_count,
     t.rate_limit_keys,
-    t.rate_limit_units
+    t.rate_limit_units,
+    t.retry_after
 FROM
     v2_active_runs t
 JOIN
@@ -389,19 +448,20 @@ type ListActiveRunsByNamespaceParams struct {
 }
 
 type ListActiveRunsByNamespaceRow struct {
-	ID              uuid.UUID   `json:"id"`
-	Status          V2RunStatus `json:"status"`
-	ActionID        pgtype.Text `json:"action_id"`
-	Priority        int32       `json:"priority"`
-	WorkerID        *uuid.UUID  `json:"worker_id"`
-	CreatedEventID  int64       `json:"created_event_id"`
-	LastEventID     int64       `json:"last_event_id"`
-	CreatedChunkID  int64       `json:"created_chunk_id"`
-	Attempt         int32       `json:"attempt"`
-	IsDurable       bool        `json:"is_durable"`
-	InvocationCount pgtype.Int4 `json:"invocation_count"`
-	RateLimitKeys   []string    `json:"rate_limit_keys"`
-	RateLimitUnits  []int32     `json:"rate_limit_units"`
+	ID              uuid.UUID          `json:"id"`
+	Status          V2RunStatus        `json:"status"`
+	ActionID        pgtype.Text        `json:"action_id"`
+	Priority        int32              `json:"priority"`
+	WorkerID        *uuid.UUID         `json:"worker_id"`
+	CreatedEventID  int64              `json:"created_event_id"`
+	LastEventID     int64              `json:"last_event_id"`
+	CreatedChunkID  int64              `json:"created_chunk_id"`
+	Attempt         int32              `json:"attempt"`
+	IsDurable       bool               `json:"is_durable"`
+	InvocationCount pgtype.Int4        `json:"invocation_count"`
+	RateLimitKeys   []string           `json:"rate_limit_keys"`
+	RateLimitUnits  []int32            `json:"rate_limit_units"`
+	RetryAfter      pgtype.Timestamptz `json:"retry_after"`
 }
 
 // The scheduler's snapshot of a namespace: every live run, in creation order.
@@ -428,10 +488,159 @@ func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg Li
 			&i.InvocationCount,
 			&i.RateLimitKeys,
 			&i.RateLimitUnits,
+			&i.RetryAfter,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveChildren = `-- name: ListLiveChildren :many
+SELECT
+    id
+FROM
+    v2_active_runs
+WHERE
+    tenant_id = $1::uuid
+    AND parent_task_id = $2::uuid
+ORDER BY
+    id
+`
+
+type ListLiveChildrenParams struct {
+	TenantID     uuid.UUID `json:"tenant_id"`
+	ParentTaskID uuid.UUID `json:"parent_task_id"`
+}
+
+// The live tasks a run spawned: a DAG run's steps, a durable task's children.
+func (q *Queries) ListLiveChildren(ctx context.Context, db DBTX, arg ListLiveChildrenParams) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, listLiveChildren, arg.TenantID, arg.ParentTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunIDs = `-- name: ListRunIDs :many
+WITH candidates AS (
+    SELECT
+        a.id,
+        a.task_version_id,
+        CASE WHEN a.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING' ELSE 'QUEUED' END AS status,
+        a.parent_task_id,
+        a.triggering_event_id,
+        a.additional_metadata,
+        a.worker_id
+    FROM
+        v2_active_runs a
+    WHERE
+        a.tenant_id = $10::uuid
+        AND a.id >= $11::uuid
+        AND a.id < $12::uuid
+    UNION ALL
+    SELECT
+        f.id,
+        f.task_version_id,
+        CASE WHEN f.status = 'SKIPPED' THEN 'COMPLETED' ELSE f.status::text END,
+        f.parent_task_id,
+        f.triggering_event_id,
+        f.additional_metadata,
+        f.worker_id
+    FROM
+        v2_finalized_runs f
+    WHERE
+        f.tenant_id = $10::uuid
+        AND f.id >= $11::uuid
+        AND f.id < $12::uuid
+)
+SELECT
+    c.id
+FROM
+    candidates c
+JOIN
+    v2_task_version v ON v.id = c.task_version_id
+LEFT JOIN
+    v2_task_version pv ON pv.id = v.parent_task_version_id
+WHERE
+    (CASE WHEN $1::boolean THEN v.kind <> 'DAG' ELSE v.parent_task_version_id IS NULL END)
+    AND ($2::text[] IS NULL OR c.status = ANY($2::text[]))
+    AND ($3::jsonb IS NULL OR c.additional_metadata @> $3::jsonb)
+    AND ($4::uuid IS NULL OR c.parent_task_id = $4::uuid)
+    AND ($5::uuid IS NULL OR c.triggering_event_id = $5::uuid)
+    AND ($6::uuid IS NULL OR c.worker_id = $6::uuid)
+    AND (
+        $7::uuid[] IS NULL
+        OR COALESCE(pv.name, v.name) IN (SELECT name FROM v2_task_version WHERE id = ANY($7::uuid[]))
+    )
+ORDER BY
+    c.id DESC
+LIMIT $9::bigint
+OFFSET $8::bigint
+`
+
+type ListRunIDsParams struct {
+	OnlyTasks          bool        `json:"only_tasks"`
+	Statuses           []string    `json:"statuses"`
+	AdditionalMetadata []byte      `json:"additional_metadata"`
+	ParentTaskID       *uuid.UUID  `json:"parent_task_id"`
+	TriggeringEventID  *uuid.UUID  `json:"triggering_event_id"`
+	WorkerID           *uuid.UUID  `json:"worker_id"`
+	TaskVersionIds     []uuid.UUID `json:"task_version_ids"`
+	Off                int64       `json:"off"`
+	Lim                int64       `json:"lim"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	IDFrom             uuid.UUID   `json:"id_from"`
+	IDUntil            uuid.UUID   `json:"id_until"`
+}
+
+// The API's run list: the ids of a tenant's runs created in [id_from, id_until), live or finalized,
+// newest first. Runs are DAG runs and standalone tasks, or with only_tasks every task but a DAG
+// run. statuses are v1's (QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED); additional_metadata
+// must be contained in the run's. task_version_ids are workflow ids: a run matches when its
+// version, or its DAG's, has the name of one of them, whatever its version.
+func (q *Queries) ListRunIDs(ctx context.Context, db DBTX, arg ListRunIDsParams) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, listRunIDs,
+		arg.OnlyTasks,
+		arg.Statuses,
+		arg.AdditionalMetadata,
+		arg.ParentTaskID,
+		arg.TriggeringEventID,
+		arg.WorkerID,
+		arg.TaskVersionIds,
+		arg.Off,
+		arg.Lim,
+		arg.TenantID,
+		arg.IDFrom,
+		arg.IDUntil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -450,7 +659,8 @@ SELECT
     NULL::text AS error_message,
     t.created_event_id,
     NULL::bigint AS finalized_event_id,
-    t.chunk_ranges
+    t.chunk_ranges,
+    t.retry_count
 FROM
     v2_active_runs t
 WHERE
@@ -467,7 +677,8 @@ SELECT
     f.error_message,
     f.created_event_id,
     f.finalized_event_id,
-    f.chunk_ranges
+    f.chunk_ranges,
+    f.retry_count
 FROM
     v2_finalized_runs f
 WHERE
@@ -491,6 +702,7 @@ type ListRunsRow struct {
 	CreatedEventID   int64                       `json:"created_event_id"`
 	FinalizedEventID pgtype.Int8                 `json:"finalized_event_id"`
 	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	RetryCount       int32                       `json:"retry_count"`
 }
 
 // The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails
@@ -524,6 +736,7 @@ func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]
 			&i.CreatedEventID,
 			&i.FinalizedEventID,
 			&i.ChunkRanges,
+			&i.RetryCount,
 		); err != nil {
 			return nil, err
 		}

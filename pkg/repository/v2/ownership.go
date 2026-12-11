@@ -55,8 +55,11 @@ type SchedulerRepository interface {
 	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
 
 	// LoadSnapshot is the owner's start: the horizon, each namespace's predecessor checkpoint and
-	// the views of the namespaces, in one repeatable-read transaction.
-	LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace) (*PartitionSnapshot, error)
+	// the views of the namespaces, in one repeatable-read transaction. Of the waits on sleeps alone
+	// it reads those with a sleep due before waitsUntil.
+	LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace, waitsUntil time.Time) (*PartitionSnapshot, error)
+	// ListWaitsDue reads every condition of the namespace's waits with a sleep due in [from, until).
+	ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error)
 	// PollNamespaces is one poll of the owner's reader on a partition: the cursor reads of every
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)

@@ -598,6 +598,52 @@ func (b *DeleteWaitConditionsForTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const deleteWorkerActions = `-- name: DeleteWorkerActions :batchexec
+DELETE FROM
+    v2_worker_action
+WHERE
+    worker_id = $1::uuid
+`
+
+type DeleteWorkerActionsBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+func (q *Queries) DeleteWorkerActions(ctx context.Context, db DBTX, workerID []uuid.UUID) *DeleteWorkerActionsBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range workerID {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(deleteWorkerActions, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeleteWorkerActionsBatchResults{br, len(workerID), false}
+}
+
+func (b *DeleteWorkerActionsBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeleteWorkerActionsBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const deleteWorkerLabels = `-- name: DeleteWorkerLabels :batchexec
 DELETE FROM
     v2_worker_label
@@ -673,6 +719,8 @@ INSERT INTO v2_finalized_runs (
     error_message,
     created_event_id,
     finalized_event_id,
+    triggering_event_id,
+    additional_metadata,
     last_event_id,
     chunk_ranges
 )
@@ -694,6 +742,8 @@ SELECT
     $3::text,
     a.created_event_id,
     currval(($4::text)::regclass),
+    a.triggering_event_id,
+    a.additional_metadata,
     currval(($4::text)::regclass),
     v2_append_chunk(a.chunk_ranges, $5::bigint)
 FROM
@@ -1845,6 +1895,107 @@ func (b *InsertWaitConditionBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const insertWaitConditionOf = `-- name: InsertWaitConditionOf :batchexec
+INSERT INTO v2_wait_condition (
+    tenant_id,
+    namespace,
+    task_id,
+    durable_node_id,
+    kind,
+    or_group_id,
+    readable_data_key,
+    expression,
+    event_key,
+    sleep_until,
+    registered_at,
+    last_event_id,
+    chunk_ranges
+) VALUES (
+    $1::uuid,
+    $2::text,
+    $3::uuid,
+    $4::bigint,
+    $5::v2_wait_kind,
+    $6::uuid,
+    $7::text,
+    $8::text,
+    $9::text,
+    $10::timestamptz,
+    $11::timestamptz,
+    currval(($12::text)::regclass),
+    ARRAY[int8range($13::bigint, $13::bigint, '[]')]
+)
+`
+
+type InsertWaitConditionOfBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertWaitConditionOfParams struct {
+	TenantID        uuid.UUID          `json:"tenant_id"`
+	Namespace       string             `json:"namespace"`
+	TaskID          uuid.UUID          `json:"task_id"`
+	DurableNodeID   int64              `json:"durable_node_id"`
+	Kind            V2WaitKind         `json:"kind"`
+	OrGroupID       uuid.UUID          `json:"or_group_id"`
+	ReadableDataKey string             `json:"readable_data_key"`
+	Expression      pgtype.Text        `json:"expression"`
+	EventKey        pgtype.Text        `json:"event_key"`
+	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
+	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
+	EventSequence   string             `json:"event_sequence"`
+	ChunkID         int64              `json:"chunk_id"`
+}
+
+// A condition of a durable task's wait (SLEEP or USER_EVENT), created by the batch that appends the
+// DURABLE_ENTRY_CREATED registering it; the pointer is that event.
+func (q *Queries) InsertWaitConditionOf(ctx context.Context, db DBTX, arg []InsertWaitConditionOfParams) *InsertWaitConditionOfBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.TaskID,
+			a.DurableNodeID,
+			a.Kind,
+			a.OrGroupID,
+			a.ReadableDataKey,
+			a.Expression,
+			a.EventKey,
+			a.SleepUntil,
+			a.RegisteredAt,
+			a.EventSequence,
+			a.ChunkID,
+		}
+		batch.Queue(insertWaitConditionOf, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertWaitConditionOfBatchResults{br, len(arg), false}
+}
+
+func (b *InsertWaitConditionOfBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertWaitConditionOfBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertWorker = `-- name: InsertWorker :batchexec
 INSERT INTO v2_worker (
     id,
@@ -2130,6 +2281,60 @@ func (b *ListTailChunksBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const lockDurableInvocation = `-- name: LockDurableInvocation :batchexec
+SELECT
+    v2_lock_durable_task($1::uuid, $2::uuid, $3::integer, NULL::bigint)
+`
+
+type LockDurableInvocationBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type LockDurableInvocationParams struct {
+	TenantID        uuid.UUID `json:"tenant_id"`
+	TaskID          uuid.UUID `json:"task_id"`
+	InvocationCount int32     `json:"invocation_count"`
+}
+
+// Like LockDurableTask, for a batch that completes an entry of the log rather than extending it:
+// the caller must be the current invocation, wherever the log ends.
+func (q *Queries) LockDurableInvocation(ctx context.Context, db DBTX, arg []LockDurableInvocationParams) *LockDurableInvocationBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.TaskID,
+			a.InvocationCount,
+		}
+		batch.Queue(lockDurableInvocation, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &LockDurableInvocationBatchResults{br, len(arg), false}
+}
+
+func (b *LockDurableInvocationBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *LockDurableInvocationBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const lockDurableLogView = `-- name: LockDurableLogView :batchexec
 SELECT
     task_id
@@ -2242,6 +2447,58 @@ func (b *LockDurableTaskBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *LockDurableTaskBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const lockFinalRun = `-- name: LockFinalRun :batchexec
+SELECT
+    v2_lock_final_run($1::uuid, $2::uuid)
+`
+
+type LockFinalRunBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type LockFinalRunParams struct {
+	TenantID uuid.UUID `json:"tenant_id"`
+	TaskID   uuid.UUID `json:"task_id"`
+}
+
+// First statement of a batch that replays a run: locks its finalized row and fails the batch when
+// the run is not final.
+func (q *Queries) LockFinalRun(ctx context.Context, db DBTX, arg []LockFinalRunParams) *LockFinalRunBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.TaskID,
+		}
+		batch.Queue(lockFinalRun, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &LockFinalRunBatchResults{br, len(arg), false}
+}
+
+func (b *LockFinalRunBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *LockFinalRunBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -2470,6 +2727,78 @@ func (b *MarkAssignmentLostGuardedBatchResults) QueryRow(f func(int, *MarkAssign
 }
 
 func (b *MarkAssignmentLostGuardedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const moveFinalRun = `-- name: MoveFinalRun :batchexec
+WITH f AS (
+    DELETE FROM
+        v2_finalized_runs
+    WHERE
+        id = $3::uuid
+        AND tenant_id = $4::uuid
+    RETURNING chunk_ranges
+)
+UPDATE
+    v2_active_runs a
+SET
+    retry_count = $1::integer,
+    chunk_ranges = v2_append_chunk(f.chunk_ranges, $2::bigint)
+FROM
+    f
+WHERE
+    a.id = $3::uuid
+`
+
+type MoveFinalRunBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type MoveFinalRunParams struct {
+	RetryCount int32     `json:"retry_count"`
+	ChunkID    int64     `json:"chunk_id"`
+	TaskID     uuid.UUID `json:"task_id"`
+	TenantID   uuid.UUID `json:"tenant_id"`
+}
+
+// Runs right after the InsertActiveTask of a replayed run's TASK_CREATED: the finalized row goes,
+// and the active row takes its chunks (the run's earlier events stay readable) and the attempt
+// its TASK_CREATED starts it on, past every earlier one.
+func (q *Queries) MoveFinalRun(ctx context.Context, db DBTX, arg []MoveFinalRunParams) *MoveFinalRunBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.RetryCount,
+			a.ChunkID,
+			a.TaskID,
+			a.TenantID,
+		}
+		batch.Queue(moveFinalRun, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &MoveFinalRunBatchResults{br, len(arg), false}
+}
+
+func (b *MoveFinalRunBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *MoveFinalRunBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -2964,6 +3293,87 @@ func (b *ReleaseIdempotencyKeyBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const reopenDurableLogView = `-- name: ReopenDurableLogView :batchexec
+INSERT INTO v2_durable_log_view (
+    task_id,
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    invocation_count,
+    latest_node_id
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::text,
+    currval(($4::text)::regclass),
+    ARRAY(SELECT int8range(c, c, '[]') FROM unnest($5::bigint[]) AS c),
+    $6::integer,
+    $7::bigint
+) ON CONFLICT (task_id) DO UPDATE SET
+    last_event_id = EXCLUDED.last_event_id,
+    chunk_ranges = EXCLUDED.chunk_ranges,
+    invocation_count = EXCLUDED.invocation_count,
+    latest_node_id = EXCLUDED.latest_node_id
+`
+
+type ReopenDurableLogViewBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReopenDurableLogViewParams struct {
+	TaskID          uuid.UUID `json:"task_id"`
+	TenantID        uuid.UUID `json:"tenant_id"`
+	Namespace       string    `json:"namespace"`
+	EventSequence   string    `json:"event_sequence"`
+	ChunkIds        []int64   `json:"chunk_ids"`
+	InvocationCount int32     `json:"invocation_count"`
+	LatestNodeID    int64     `json:"latest_node_id"`
+}
+
+// A replayed run's log row, right after its TASK_CREATED: the log goes on from where the run left
+// it, at its last invocation and node.
+func (q *Queries) ReopenDurableLogView(ctx context.Context, db DBTX, arg []ReopenDurableLogViewParams) *ReopenDurableLogViewBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TaskID,
+			a.TenantID,
+			a.Namespace,
+			a.EventSequence,
+			a.ChunkIds,
+			a.InvocationCount,
+			a.LatestNodeID,
+		}
+		batch.Queue(reopenDurableLogView, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReopenDurableLogViewBatchResults{br, len(arg), false}
+}
+
+func (b *ReopenDurableLogViewBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ReopenDurableLogViewBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const requeueTaskGuarded = `-- name: RequeueTaskGuarded :batchone
 WITH locked AS (
     SELECT
@@ -3069,6 +3479,120 @@ func (b *RequeueTaskGuardedBatchResults) QueryRow(f func(int, *RequeueTaskGuarde
 }
 
 func (b *RequeueTaskGuardedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const satisfyWaitGuarded = `-- name: SatisfyWaitGuarded :batchone
+WITH locked AS (
+    SELECT
+        task_id
+    FROM
+        v2_durable_log_view
+    WHERE
+        task_id = $2::uuid
+        AND tenant_id = $3::uuid
+    FOR UPDATE
+), satisfied AS (
+    DELETE FROM
+        v2_wait_condition w
+    USING
+        locked
+    WHERE
+        w.task_id = locked.task_id
+        AND w.durable_node_id = $4::bigint
+    RETURNING w.task_id
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        $5::bigint,
+        $2::uuid,
+        $6::smallint,
+        $7::bytea
+    WHERE
+        EXISTS (SELECT 1 FROM satisfied)
+    RETURNING id, inserted_at
+)
+UPDATE
+    v2_durable_log_view d
+SET
+    latest_satisfied_order = d.latest_satisfied_order + 1,
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(d.chunk_ranges, $1::bigint)
+FROM
+    e
+WHERE
+    d.task_id = $2::uuid
+RETURNING e.id, e.inserted_at
+`
+
+type SatisfyWaitGuardedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type SatisfyWaitGuardedParams struct {
+	ChunkID           int64     `json:"chunk_id"`
+	TaskID            uuid.UUID `json:"task_id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	NodeID            int64     `json:"node_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+}
+
+type SatisfyWaitGuardedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// The scheduler's DURABLE_ENTRY_SATISFIED for a wait as one statement: the task's log row is locked
+// first, then the wait's conditions are deleted, and the event is appended and projected only if
+// they were still there. No row: the task is final or the wait was satisfied already, and nothing
+// is written.
+func (q *Queries) SatisfyWaitGuarded(ctx context.Context, db DBTX, arg []SatisfyWaitGuardedParams) *SatisfyWaitGuardedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ChunkID,
+			a.TaskID,
+			a.TenantID,
+			a.NodeID,
+			a.TenantNamespaceID,
+			a.Kind,
+			a.Payload,
+		}
+		batch.Queue(satisfyWaitGuarded, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &SatisfyWaitGuardedBatchResults{br, len(arg), false}
+}
+
+func (b *SatisfyWaitGuardedBatchResults) QueryRow(f func(int, *SatisfyWaitGuardedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i SatisfyWaitGuardedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *SatisfyWaitGuardedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -3309,7 +3833,7 @@ func (b *SetWorkerListenerBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const touchWorkerLabels = `-- name: TouchWorkerLabels :batchexec
+const touchWorker = `-- name: TouchWorker :batchexec
 UPDATE
     v2_worker
 SET
@@ -3321,21 +3845,21 @@ WHERE
     AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
 `
 
-type TouchWorkerLabelsBatchResults struct {
+type TouchWorkerBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type TouchWorkerLabelsParams struct {
+type TouchWorkerParams struct {
 	EventSequence string    `json:"event_sequence"`
 	ChunkID       int64     `json:"chunk_id"`
 	ID            uuid.UUID `json:"id"`
 }
 
-// Projection of WORKER_LABELS_PUT on the parent row: the pointer; the label rows are rewritten by
-// DeleteWorkerLabels and InsertWorkerLabel in the same batch.
-func (q *Queries) TouchWorkerLabels(ctx context.Context, db DBTX, arg []TouchWorkerLabelsParams) *TouchWorkerLabelsBatchResults {
+// Projection of WORKER_LABELS_PUT and WORKER_ACTIONS_PUT on the parent row: the pointer; the label
+// or action rows are rewritten in the same batch.
+func (q *Queries) TouchWorker(ctx context.Context, db DBTX, arg []TouchWorkerParams) *TouchWorkerBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
@@ -3343,13 +3867,13 @@ func (q *Queries) TouchWorkerLabels(ctx context.Context, db DBTX, arg []TouchWor
 			a.ChunkID,
 			a.ID,
 		}
-		batch.Queue(touchWorkerLabels, vals...)
+		batch.Queue(touchWorker, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &TouchWorkerLabelsBatchResults{br, len(arg), false}
+	return &TouchWorkerBatchResults{br, len(arg), false}
 }
 
-func (b *TouchWorkerLabelsBatchResults) Exec(f func(int, error)) {
+func (b *TouchWorkerBatchResults) Exec(f func(int, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
 		if b.closed {
@@ -3365,7 +3889,75 @@ func (b *TouchWorkerLabelsBatchResults) Exec(f func(int, error)) {
 	}
 }
 
-func (b *TouchWorkerLabelsBatchResults) Close() error {
+func (b *TouchWorkerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateActiveTaskRetried = `-- name: UpdateActiveTaskRetried :batchexec
+UPDATE
+    v2_active_runs
+SET
+    status = 'QUEUED',
+    worker_id = NULL,
+    assigned_at = NULL,
+    started_at = NULL,
+    retry_count = retry_count + 1,
+    retry_after = $1::timestamptz,
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+`
+
+type UpdateActiveTaskRetriedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateActiveTaskRetriedParams struct {
+	RetryAfter    pgtype.Timestamptz `json:"retry_after"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	ID            uuid.UUID          `json:"id"`
+}
+
+// Projection of a retry's TASK_REQUEUED: the task is queued again on its next attempt, held back
+// until retry_after when it has one.
+func (q *Queries) UpdateActiveTaskRetried(ctx context.Context, db DBTX, arg []UpdateActiveTaskRetriedParams) *UpdateActiveTaskRetriedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.RetryAfter,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateActiveTaskRetried, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateActiveTaskRetriedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateActiveTaskRetriedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateActiveTaskRetriedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -3503,7 +4095,7 @@ SET
 WHERE
     task_id = $3::uuid
     AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
-RETURNING latest_satisfied_order, invocation_count
+RETURNING latest_satisfied_order, invocation_count, chunk_ranges
 `
 
 type UpdateDurableLogViewEntrySatisfiedBatchResults struct {
@@ -3519,8 +4111,9 @@ type UpdateDurableLogViewEntrySatisfiedParams struct {
 }
 
 type UpdateDurableLogViewEntrySatisfiedRow struct {
-	LatestSatisfiedOrder int64 `json:"latest_satisfied_order"`
-	InvocationCount      int32 `json:"invocation_count"`
+	LatestSatisfiedOrder int64                       `json:"latest_satisfied_order"`
+	InvocationCount      int32                       `json:"invocation_count"`
+	ChunkRanges          []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 }
 
 // Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
@@ -3549,7 +4142,7 @@ func (b *UpdateDurableLogViewEntrySatisfiedBatchResults) QueryRow(f func(int, *U
 			continue
 		}
 		row := b.br.QueryRow()
-		err := row.Scan(&i.LatestSatisfiedOrder, &i.InvocationCount)
+		err := row.Scan(&i.LatestSatisfiedOrder, &i.InvocationCount, &i.ChunkRanges)
 		if f != nil {
 			f(t, &i, err)
 		}

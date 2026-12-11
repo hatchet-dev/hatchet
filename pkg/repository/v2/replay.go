@@ -1,0 +1,358 @@
+package v2
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+)
+
+// replayOf is where a replayed run left off: the chunks its topic was written to, its last
+// invocation and durable log node, and the attempt it goes on with.
+type replayOf struct {
+	chunks          []int64
+	invocationCount int32
+	latestNode      int64
+	attempt         int32
+}
+
+// ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
+// those it replayed. A run gets a new TASK_CREATED with its original input and is queued on its
+// next attempt; a DAG run starts over from its root steps. A DAG step is replayed as its DAG run.
+// A durable task's log is kept: its next invocation replays it. Live runs are left alone.
+func (r *viewController) ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	var replayed []uuid.UUID
+
+	seen := make(map[uuid.UUID]bool, len(ids))
+
+	for _, id := range ids {
+		runID, ok, err := r.replayRun(ctx, tenantID, id, seen)
+
+		if err != nil {
+			return replayed, err
+		}
+
+		if ok {
+			replayed = append(replayed, runID)
+		}
+	}
+
+	return replayed, nil
+}
+
+func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, seen map[uuid.UUID]bool) (uuid.UUID, bool, error) {
+	if seen[id] {
+		return id, false, nil
+	}
+
+	seen[id] = true
+
+	runs, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{id})
+
+	if err != nil || len(runs) == 0 {
+		return id, false, err
+	}
+
+	run := runs[0]
+
+	if run.Final == nil {
+		return id, false, nil
+	}
+
+	place, err := r.partitions.Resolve(ctx, tenantID, run.Namespace)
+
+	if err != nil {
+		return id, false, err
+	}
+
+	events, err := r.topicEvents(ctx, place, run)
+
+	if err != nil {
+		return id, false, err
+	}
+
+	var (
+		created TaskCreatedHeader
+		input   []byte
+		from    = &replayOf{}
+	)
+
+	for chunk := run.Chunks[0]; chunk <= max(place.ChunkID, run.Chunks[len(run.Chunks)-1]); chunk++ {
+		from.chunks = append(from.chunks, chunk)
+	}
+
+	for _, ev := range events {
+		header, err := HeaderOf(ev.Payload)
+
+		if err != nil {
+			return id, false, err
+		}
+
+		switch EventKind(ev.Kind) {
+		case EventKindTaskCreated:
+			created = TaskCreatedHeader{}
+
+			if err := json.Unmarshal(header, &created); err != nil {
+				return id, false, err
+			}
+
+			if input, err = BodyOf(ev.Payload); err != nil {
+				return id, false, err
+			}
+		case EventKindTaskAssigned:
+			var h TaskAssignedHeader
+
+			if err := json.Unmarshal(header, &h); err != nil {
+				return id, false, err
+			}
+
+			from.invocationCount = max(from.invocationCount, h.InvocationCount)
+			from.attempt = max(from.attempt, h.Attempt+1)
+		case EventKindDurableEntryCreated:
+			var h DurableEntryHeader
+
+			if err := json.Unmarshal(header, &h); err != nil {
+				return id, false, err
+			}
+
+			from.latestNode = max(from.latestNode, h.NodeID)
+		}
+	}
+
+	if created.Waiter != nil && created.Waiter.DAG {
+		return r.replayRun(ctx, tenantID, created.Waiter.TaskID, seen)
+	}
+
+	cfg, err := r.configs.Get(ctx, created.TaskVersionID)
+
+	if err != nil {
+		return id, false, fmt.Errorf("could not read the version of %s: %w", id, err)
+	}
+
+	t := &CreateTaskOpts{
+		ID:                  id,
+		Config:              cfg,
+		Input:               input,
+		RootTaskID:          created.RootTaskID,
+		ParentTaskID:        created.ParentTaskID,
+		ChildIndex:          created.ChildIndex,
+		ChildKey:            created.ChildKey,
+		AdditionalMetadata:  created.AdditionalMetadata,
+		DesiredWorkerID:     created.DesiredWorker,
+		DesiredWorkerLabels: created.DesiredWorkerLabels,
+		Priority:            &created.Priority,
+		replay:              from,
+	}
+
+	if created.Trigger != nil {
+		t.TriggeringEventID = &created.Trigger.EventID
+	}
+
+	now := time.Now()
+	p := NewPipeline()
+	w := r.newWakeup(tenantID, place)
+
+	r.queries.LockFinalRun(ctx, p.DB(), []sqlcv2.LockFinalRunParams{{TenantID: tenantID, TaskID: id}})
+
+	if err := r.queueTask(ctx, p, w, tenantID, run.Namespace, place, now, t, nil); err != nil {
+		return id, false, err
+	}
+
+	if err := r.run(ctx, p, w, nil); err != nil {
+		if IsTaskNotFinal(err) {
+			return id, false, nil
+		}
+
+		return id, false, fmt.Errorf("could not replay %s: %w", id, err)
+	}
+
+	return id, true, nil
+}
+
+// topicEvents reads every event of a run's topic, in order: from the chunk of its first event to
+// the partition's current one, since the run's row does not track the chunks its durable log
+// entries were written to.
+func (r *viewController) topicEvents(ctx context.Context, place Placement, run *RunLookup) ([]*sqlcv2.ListTopicEventsRow, error) {
+	var out []*sqlcv2.ListTopicEventsRow
+
+	for chunk := run.Chunks[0]; chunk <= max(place.ChunkID, run.Chunks[len(run.Chunks)-1]); chunk++ {
+		rows, err := r.queries.ListTopicEvents(ctx, sqlcv2.ChunkDB(r.pool, chunk), sqlcv2.ListTopicEventsParams{TenantNamespaceID: place.TenantNamespaceID, TopicID: run.ID})
+
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, rows...)
+	}
+
+	return out, nil
+}
+
+// DurableLogEntry is an entry of a durable task's log as a replaying invocation resolves it.
+type DurableLogEntry struct {
+	NodeID int64
+	Kind   string
+	// ChildID is a spawned run's id, Conditions a wait's
+	ChildID    uuid.UUID
+	Conditions []WaitCondition
+	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), empty for an entry written
+	// before entries had one; SpawnKey a spawn's child key
+	Key, SpawnKey string
+	// Step is a DAG step's readable id
+	Step string
+	// Superseded: the entry was written before the run was last replayed
+	Superseded bool
+	Satisfied  bool
+	// Status and Payload are a satisfied entry's: the result the worker gets, or its error
+	Status  string
+	Payload []byte
+}
+
+// ReadDurableLog reads a durable task's log, by node. A node registered again (a wait re-armed by
+// a replay) keeps its latest conditions.
+func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uuid.UUID) (map[int64]*DurableLogEntry, error) {
+	runs, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{taskID})
+
+	if err != nil {
+		return nil, err
+	}
+
+	if len(runs) == 0 {
+		return nil, fmt.Errorf("task %s not found", taskID)
+	}
+
+	place, err := r.partitions.Resolve(ctx, tenantID, runs[0].Namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	events, err := r.topicEvents(ctx, place, runs[0])
+
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make(map[int64]*DurableLogEntry)
+
+	// a replay appends the run's TASK_CREATED again: what came before belongs to earlier runs
+	var created int
+	runOf := make(map[int64]int)
+
+	for _, ev := range events {
+		kind := EventKind(ev.Kind)
+
+		if kind == EventKindTaskCreated {
+			created++
+		}
+
+		if kind != EventKindDurableEntryCreated && kind != EventKindDurableEntrySatisfied {
+			continue
+		}
+
+		header, err := HeaderOf(ev.Payload)
+
+		if err != nil {
+			return nil, err
+		}
+
+		var h DurableEntryHeader
+
+		if err := json.Unmarshal(header, &h); err != nil {
+			return nil, err
+		}
+
+		if kind == EventKindDurableEntryCreated {
+			e, ok := entries[h.NodeID]
+
+			if !ok {
+				e = &DurableLogEntry{NodeID: h.NodeID}
+				entries[h.NodeID] = e
+			}
+
+			e.Kind, e.Conditions, e.Key, e.SpawnKey, e.Step = cmp.Or(h.Kind, DurableEntryKindRun), h.Conditions, h.Key, h.SpawnKey, h.Step
+			runOf[h.NodeID] = created
+
+			if e.Kind == DurableEntryKindRun {
+				e.ChildID = h.TaskID
+			}
+
+			continue
+		}
+
+		e, ok := entries[h.NodeID]
+
+		if !ok {
+			continue
+		}
+
+		e.Satisfied, e.Status = true, h.Status
+
+		if e.Payload, err = BodyOf(ev.Payload); err != nil {
+			return nil, err
+		}
+
+		// a child's result is its own final event
+		if e.Kind == DurableEntryKindRun {
+			if e.Payload, err = r.finalBody(ctx, tenantID, e.ChildID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	for node, e := range entries {
+		e.Superseded = runOf[node] < created
+	}
+
+	return entries, nil
+}
+
+func (r *viewController) finalBody(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error) {
+	runs, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{runID})
+
+	if err != nil || len(runs) == 0 || runs[0].Final == nil {
+		return nil, err
+	}
+
+	place, err := r.partitions.Resolve(ctx, tenantID, runs[0].Namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	chunks := slices.Clone(runs[0].Chunks)
+	slices.Reverse(chunks)
+
+	_, body, err := r.ReadEvent(ctx, place.TenantNamespaceID, chunks, runID, runs[0].Final.EventID)
+
+	return body, err
+}
+
+// ReadRunInput reads the input a run was created with.
+func (r *viewController) ReadRunInput(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error) {
+	runs, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{runID})
+
+	if err != nil {
+		return nil, err
+	}
+
+	if len(runs) == 0 {
+		return nil, fmt.Errorf("run %s not found", runID)
+	}
+
+	place, err := r.partitions.Resolve(ctx, tenantID, runs[0].Namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	_, input, err := r.ReadEvent(ctx, place.TenantNamespaceID, runs[0].Chunks, runID, runs[0].CreatedEventID)
+
+	return input, err
+}

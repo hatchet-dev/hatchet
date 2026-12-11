@@ -38,6 +38,8 @@ type TaskCreatedHeader struct {
 	// Concurrency is in position order: a task runs once every group has admitted it
 	Concurrency []TaskConcurrency `json:"concurrency,omitempty"`
 	RateLimits  []TaskRateLimit   `json:"rate_limits,omitempty"`
+	// Attempt is the attempt the task starts on: zero, or a replay's next one
+	Attempt int32 `json:"attempt,omitempty"`
 }
 
 // TaskConcurrency is one concurrency strategy of a task, evaluated when the task was created.
@@ -107,11 +109,20 @@ type RequeueReason string
 // RequeueUnacknowledged: no worker reported on the assignment in time.
 const RequeueUnacknowledged RequeueReason = "unacknowledged"
 
+// RequeueRetry: the attempt failed and the task has a retry left.
+const RequeueRetry RequeueReason = "retry"
+
 // TaskRequeuedHeader is the scheduler's TASK_REQUEUED.
 type TaskRequeuedHeader struct {
 	AbandonedAttempt int32         `json:"abandoned_attempt"`
 	Reason           RequeueReason `json:"reason"`
 	At               time.Time     `json:"at"`
+	// a retry's: when the next attempt may be assigned (nil for at once), and the error the
+	// abandoned attempt failed with
+	RetryAt *time.Time `json:"retry_at,omitempty"`
+	Error   *string    `json:"error,omitempty"`
+	// Requested: the worker asked for the delay (retry_after_ms), rather than the version's backoff
+	Requested bool `json:"requested,omitempty"`
 }
 
 // AssignmentLostHeader is the scheduler's TASK_ASSIGNMENT_LOST.
@@ -163,11 +174,46 @@ type userEventHeader struct {
 	Key       string `json:"key"`
 }
 
-type durableEntryHeader struct {
+// The kinds of durable log entry: a spawned run, a wait for sleeps and user events, a memoized value.
+const (
+	DurableEntryKindRun  = "RUN"
+	DurableEntryKindWait = "WAIT"
+	DurableEntryKindMemo = "MEMO"
+)
+
+// DurableEntryHeader is the header of DURABLE_ENTRY_CREATED and DURABLE_ENTRY_SATISFIED. A wait's
+// DURABLE_ENTRY_CREATED carries its conditions, which is how the scheduler learns of them; its
+// DURABLE_ENTRY_SATISFIED carries the wait's result as its body.
+type DurableEntryHeader struct {
 	NodeID          int64     `json:"node_id"`
 	InvocationCount int32     `json:"invocation_count,omitempty"`
 	Kind            string    `json:"kind,omitempty"`
 	TaskID          uuid.UUID `json:"task_id"`
 	Status          string    `json:"status,omitempty"`
 	ChunkID         int64     `json:"chunk_id,omitempty"`
+	// Step is the readable id of a DAG step's entry; Error a DAG step's error once satisfied
+	Step  string  `json:"step,omitempty"`
+	Error *string `json:"error,omitempty"`
+	// Conditions are a wait's, on its DURABLE_ENTRY_CREATED
+	Conditions []WaitCondition `json:"conditions,omitempty"`
+	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), on its
+	// DURABLE_ENTRY_CREATED; SpawnKey a spawn's child key, when it named one
+	Key      string `json:"key,omitempty"`
+	SpawnKey string `json:"spawn_key,omitempty"`
+}
+
+// WaitCondition is one condition of a durable task's wait. Conditions that share an or-group are
+// alternatives; the wait is satisfied once each of its or-groups has a satisfied condition.
+type WaitCondition struct {
+	Kind            sqlcv2.V2WaitKind `json:"kind"`
+	ReadableDataKey string            `json:"readable_data_key"`
+	// Action is what the condition does once satisfied (CREATE for a durable wait)
+	Action     string    `json:"action,omitempty"`
+	OrGroupID  uuid.UUID `json:"or_group_id"`
+	Expression string    `json:"expression,omitempty"`
+	// SleepFor is the duration as the worker wrote it, SleepUntil the instant it ends, fixed when
+	// the wait was registered so that a replay sees the same deadline
+	SleepFor   string     `json:"sleep_for,omitempty"`
+	SleepUntil *time.Time `json:"sleep_until,omitempty"`
+	EventKey   string     `json:"event_key,omitempty"`
 }

@@ -32,10 +32,6 @@ import (
 func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.CancelTasksRequest) (*contracts.CancelTasksResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
-	if a.isV2(ctx, tenant) {
-		return a.cancelTasksV2(ctx, tenant, req)
-	}
-
 	// FIXME-ANALYTICS: Count number of tasks cancelled
 	a.analytics.Count(ctx, analytics.TaskRun, analytics.Cancel)
 
@@ -174,10 +170,6 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 
 func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.ReplayTasksRequest) (*contracts.ReplayTasksResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-
-	if a.isV2(ctx, tenant) {
-		return a.replayTasksV2(ctx, tenant, req)
-	}
 
 	// FIXME-ANALYTICS: Count number of tasks replayed
 	a.analytics.Count(ctx, analytics.TaskRun, analytics.Replay)
@@ -503,10 +495,6 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
-	if a.isV2(ctx, tenant) {
-		return a.triggerWorkflowRunV2(ctx, tenant, req)
-	}
-
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"has_additional_meta", len(req.AdditionalMetadata) > 0,
@@ -590,10 +578,6 @@ func (a *AdminServiceImpl) BranchDurableTask(ctx context.Context, req *contracts
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
-	if a.isV2(ctx, tenant) {
-		return a.branchDurableTaskV2(ctx, tenant, req)
-	}
-
 	taskExternalId, err := uuid.Parse(req.TaskExternalId)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid task_external_id"))
@@ -643,10 +627,6 @@ func (a *AdminServiceImpl) BranchDurableTask(ctx context.Context, req *contracts
 func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.GetRunDetailsRequest) (*contracts.GetRunDetailsResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
-
-	if a.isV2(ctx, tenant) {
-		return a.getRunDetailsV2(ctx, tenant, req)
-	}
 
 	a.analytics.Count(ctx, analytics.WorkflowRun, analytics.Get)
 
@@ -871,10 +851,6 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
-
-	if a.isV2(ctx, tenant) {
-		return a.putWorkflowV2(ctx, tenant, req)
-	}
 
 	a.analytics.Count(ctx, analytics.Workflow, analytics.Create, putWorkflowFeatureFlags(req))
 

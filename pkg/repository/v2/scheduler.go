@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
@@ -34,6 +35,8 @@ type NamespaceSnapshot struct {
 	Runs    []*sqlcv2.ListActiveRunsByNamespaceRow
 	Workers []*NamespaceWorker
 	Waits   []*sqlcv2.ListWaitConditionsByNamespaceRow
+	// WaitsUntil: every wait with a sleep due before it, or with an event condition, is in Waits
+	WaitsUntil time.Time
 	// Concurrency holds the runs' concurrency keys, by run then position
 	Concurrency []*sqlcv2.ListActiveRunConcurrencyRow
 	RateLimits  []*sqlcv2.ListRateLimitsByNamespaceRow
@@ -53,7 +56,7 @@ type PartitionSnapshot struct {
 
 // LoadSnapshot reads the horizon, each namespace's checkpoint and the views of the given namespaces
 // of the partition in one REPEATABLE READ transaction (design 4.4, steps 1 to 4).
-func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace) (*PartitionSnapshot, error) {
+func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace, waitsUntil time.Time) (*PartitionSnapshot, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 
 	if err != nil {
@@ -80,7 +83,7 @@ func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int1
 	}
 
 	for _, ns := range namespaces {
-		state, err := r.loadNamespace(ctx, tx, ns)
+		state, err := r.loadNamespace(ctx, tx, ns, waitsUntil)
 
 		if err != nil {
 			return nil, fmt.Errorf("could not load namespace %s/%s: %w", ns.TenantID, ns.Namespace, err)
@@ -92,7 +95,7 @@ func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int1
 	return snap, tx.Commit(ctx)
 }
 
-func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns Namespace) (*NamespaceSnapshot, error) {
+func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns Namespace, waitsUntil time.Time) (*NamespaceSnapshot, error) {
 	runs, err := r.queries.ListActiveRunsByNamespace(ctx, tx, sqlcv2.ListActiveRunsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
 
 	if err != nil {
@@ -111,7 +114,7 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		return nil, fmt.Errorf("could not list rate limits: %w", err)
 	}
 
-	waits, err := r.queries.ListWaitConditionsByNamespace(ctx, tx, sqlcv2.ListWaitConditionsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+	waits, err := r.queries.ListWaitConditionsByNamespace(ctx, tx, sqlcv2.ListWaitConditionsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace, LoadUntil: pgtype.Timestamptz{Time: waitsUntil, Valid: true}})
 
 	if err != nil {
 		return nil, fmt.Errorf("could not list wait conditions: %w", err)
@@ -153,7 +156,7 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		}
 	}
 
-	state := &NamespaceSnapshot{Runs: runs, Waits: waits, Concurrency: concurrency, RateLimits: limits}
+	state := &NamespaceSnapshot{Runs: runs, Waits: waits, WaitsUntil: waitsUntil, Concurrency: concurrency, RateLimits: limits}
 
 	for _, id := range ids {
 		state.Workers = append(state.Workers, workers[id])
@@ -346,6 +349,15 @@ func eventRowOf(id int64, tenantNamespaceID int64, topicID uuid.UUID, kind int16
 	return EventRow{ID: id, TenantNamespaceID: tenantNamespaceID, TopicID: topicID, Kind: EventKind(kind), InsertedAt: insertedAt, Header: header, ChunkID: chunkID}
 }
 
+func (r *schedulerRepository) ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error) {
+	return r.queries.ListWaitsDue(ctx, r.pool, sqlcv2.ListWaitsDueParams{
+		TenantID:  ns.TenantID,
+		Namespace: ns.Namespace,
+		DueFrom:   pgtype.Timestamptz{Time: from, Valid: true},
+		DueUntil:  pgtype.Timestamptz{Time: until, Valid: true},
+	})
+}
+
 func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error {
 	return r.queries.UpsertNamespaceConsumer(ctx, r.pool, sqlcv2.UpsertNamespaceConsumerParams{TenantID: ns.TenantID, Namespace: ns.Namespace, ProcessID: processID, Role: sqlcv2.V2ConsumerRoleOWNER})
 }
@@ -398,20 +410,25 @@ func (r *schedulerRepository) Push(ctx context.Context, processID, tenantID uuid
 }
 
 func (r *schedulerRepository) push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
-	if r.pubsub == nil || len(msgs) == 0 {
+	pushDispatch(ctx, r.sharedRepository, r.pubsub, processID, tenantID, msgs)
+}
+
+func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubSub, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
+	if pubsub == nil || len(msgs) == 0 {
 		return
 	}
 
 	msg, err := msgqueue.NewTenantMessage(tenantID, msgqueue.MsgIDV2Dispatch, true, false, msgs...)
 
 	if err != nil {
-		r.l.Error().Err(err).Msg("v2 scheduler: could not encode dispatch message")
+		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")
 		return
 	}
 
 	// best effort: a lost assignment is requeued by the acknowledgement timeout, a lost satisfied
-	// entry is replayed when the durable stream reconnects
-	if err := r.pubsub.Pub(ctx, msgqueue.V2DispatchTopic(processID), msg); err != nil {
-		r.l.Warn().Err(err).Str("process_id", processID.String()).Msg("v2 scheduler: could not push to the dispatcher")
+	// entry is replayed when the durable stream reconnects, a lost cancel leaves the worker to
+	// finish an attempt whose report is refused
+	if err := pubsub.Pub(ctx, msgqueue.V2DispatchTopic(processID), msg); err != nil {
+		r.l.Warn().Err(err).Str("process_id", processID.String()).Msg("v2: could not push to the dispatcher")
 	}
 }

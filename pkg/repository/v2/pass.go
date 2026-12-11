@@ -71,17 +71,26 @@ type WorkerDown struct {
 	LastHeartbeatAt time.Time
 }
 
+// WaitSatisfied is the scheduler satisfying a durable task's wait on sleeps and user events: Result
+// is the body of its DURABLE_ENTRY_SATISFIED, what the worker gets.
+type WaitSatisfied struct {
+	TaskID uuid.UUID
+	NodeID int64
+	Result []byte
+}
+
 // Decisions is one pass of a namespace's scheduler, in the order it is written.
 type Decisions struct {
 	Verdicts    []WorkerDown
 	Lost        []Assignment
 	Requeues    []Requeue
+	Waits       []WaitSatisfied
 	Assignments []Assignment
 	Cancels     []Cancel
 }
 
 func (d Decisions) Len() int {
-	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Assignments) + len(d.Cancels)
+	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels)
 }
 
 // onlyAssigns: a pass that only assigns commits without waiting for its WAL flush (design 3.4: the
@@ -124,6 +133,10 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 
 	for _, q := range d.Requeues {
 		ps.requeue(ctx, q)
+	}
+
+	for _, ws := range d.Waits {
+		ps.satisfyWait(ctx, ws)
 	}
 
 	for _, a := range d.Assignments {
@@ -249,7 +262,7 @@ type appendedRow struct {
 // guardedRow is the row type sqlc generates for each guarded statement. They are all appendedRow
 // under another name, and convert to it.
 type guardedRow interface {
-	sqlcv2.AssignTaskGuardedRow | sqlcv2.RequeueTaskGuardedRow | sqlcv2.MarkAssignmentLostGuardedRow | sqlcv2.DeactivateWorkerGuardedRow
+	sqlcv2.AssignTaskGuardedRow | sqlcv2.RequeueTaskGuardedRow | sqlcv2.MarkAssignmentLostGuardedRow | sqlcv2.DeactivateWorkerGuardedRow | sqlcv2.SatisfyWaitGuardedRow
 }
 
 // guard queues the read of a guarded statement: the event it appended, or no row when the guard
@@ -374,6 +387,32 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) {
 		Kind:              int16(ev.kind),
 		Payload:           ev.payload,
 		ChunkID:           ps.Placement.ChunkID,
+	}})
+
+	guard(ps, ev, res.QueryRow)
+}
+
+// satisfyWait writes the wait's DURABLE_ENTRY_SATISFIED, which holds only while its conditions are
+// still there: the task is not final and the wait was not satisfied already. The worker is told
+// once the scheduler has read the event back.
+func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) {
+	payload, err := Frame(DurableEntryHeader{NodeID: ws.NodeID, Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}, ws.Result)
+
+	if err != nil {
+		ps.err = cmp.Or(ps.err, err)
+		return
+	}
+
+	ev := event{topic: ws.TaskID, kind: EventKindDurableEntrySatisfied, payload: payload}
+
+	res := ps.r.queries.SatisfyWaitGuarded(ctx, ps.p.Chunk(ps.Placement.ChunkID), []sqlcv2.SatisfyWaitGuardedParams{{
+		ChunkID:           ps.Placement.ChunkID,
+		TaskID:            ws.TaskID,
+		TenantID:          ps.Namespace.TenantID,
+		NodeID:            ws.NodeID,
+		TenantNamespaceID: ps.Placement.TenantNamespaceID,
+		Kind:              int16(ev.kind),
+		Payload:           ev.payload,
 	}})
 
 	guard(ps, ev, res.QueryRow)

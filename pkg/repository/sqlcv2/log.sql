@@ -71,3 +71,18 @@ WHERE
     tenant_namespace_id = @tenant_namespace_id::bigint
     AND topic_id = @topic_id::uuid
     AND id = @id::bigint;
+
+-- name: ListTopicEvents :many
+-- A topic's events in one chunk, in order: the primary key's range for (tenant_namespace_id, topic_id).
+SELECT
+    id,
+    kind,
+    payload,
+    inserted_at
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = @tenant_namespace_id::bigint
+    AND topic_id = @topic_id::uuid
+ORDER BY
+    id;
