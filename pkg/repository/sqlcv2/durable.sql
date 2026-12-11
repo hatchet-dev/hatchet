@@ -1,16 +1,12 @@
--- name: LockDurableTask :batchexec
--- First statement of a batch that extends a durable task's log: locks its log row and fails the
--- batch unless the caller is the current invocation and extends the log at its end.
+-- name: LockDurableLog :batchone
+-- Locks a durable task's log row for a command's transaction and reads what the command decides on.
+-- Every writer of the task's topic takes this lock (the task's own lifecycle events, after its active
+-- row; a child's DURABLE_ENTRY_SATISFIED), and takes it before its first event id, so the topic's ids
+-- are handed out in commit order. No row: not a durable task, or already final.
 SELECT
-    v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, @latest_node_id::bigint);
-
--- name: LockDurableLogView :batchexec
--- Locks a durable task's log row ahead of an event on its topic, after v2_lock_task when the batch
--- locks the active row too: every writer of the topic takes this lock (the task's own lifecycle
--- events, a child's DURABLE_ENTRY_SATISFIED), so the topic's ids are handed out in commit order. No
--- row (not a durable task, or already final) locks nothing and the batch goes on.
-SELECT
-    task_id
+    invocation_count,
+    latest_node_id,
+    latest_satisfied_order
 FROM
     v2_durable_log_view
 WHERE
@@ -35,7 +31,7 @@ INSERT INTO v2_durable_log_view (
 );
 
 -- name: UpdateDurableLogViewEntryCreated :batchexec
--- Projection of DURABLE_ENTRY_CREATED. LockDurableTask has checked the invocation and the node.
+-- Projection of DURABLE_ENTRY_CREATED.
 UPDATE
     v2_durable_log_view
 SET
@@ -46,8 +42,9 @@ WHERE
     task_id = @task_id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
--- name: UpdateDurableLogViewEntrySatisfied :batchone
--- Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
+-- name: UpdateDurableLogViewEntrySatisfied :batchexec
+-- Projection of DURABLE_ENTRY_SATISFIED; the new latest_satisfied_order is the release order for the
+-- worker.
 UPDATE
     v2_durable_log_view
 SET
@@ -56,8 +53,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     task_id = @task_id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
-RETURNING latest_satisfied_order, invocation_count;
+    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
 -- name: DeleteDurableLogView :batchexec
 DELETE FROM

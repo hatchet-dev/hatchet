@@ -54,20 +54,6 @@ func (w *wakeup) append(ctx context.Context, log EventLog, p *Pipeline, topicID 
 	return nil
 }
 
-// appendWhileWaiting is append through EventLog.AppendWhileWaiting: the event is written only while
-// the waiting task's durable log row exists, and the wake-up carries it only when it was written.
-func (w *wakeup) appendWhileWaiting(ctx context.Context, log EventLog, p *Pipeline, topicID uuid.UUID, kind EventKind, header any, body []byte) error {
-	payload, err := Frame(header, body)
-
-	if err != nil {
-		return err
-	}
-
-	w.events = append(w.events, log.AppendWhileWaiting(ctx, p, w.place, w.tenantID, topicID, kind, payload))
-
-	return nil
-}
-
 // read reads the appended events back, in queue order. Call it after the pipeline is sent and
 // before any result queued after the last event is read.
 func (w *wakeup) read() error {
@@ -101,15 +87,12 @@ func (w *wakeup) publish(ctx context.Context) {
 	}()
 }
 
-// rows is the batch's written events, in id order; a conditional append that inserted nothing is
-// not among them.
+// rows is the batch's events, in id order.
 func (w *wakeup) rows() []EventRow {
-	rows := make([]EventRow, 0, len(w.events))
+	rows := make([]EventRow, len(w.events))
 
-	for _, e := range w.events {
-		if !e.Skipped {
-			rows = append(rows, e.EventRow)
-		}
+	for i, e := range w.events {
+		rows[i] = e.EventRow
 	}
 
 	return rows

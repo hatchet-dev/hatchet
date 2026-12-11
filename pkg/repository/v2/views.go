@@ -8,12 +8,14 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 )
 
-// ViewController projects what users and workers do onto the views. Every write is one pipelined
-// batch (task writes: one implicit transaction; worker writes: inside one explicit transaction
-// that first locks the worker's row) that appends the events through the EventLog and writes the
-// view rows, each row's last_event_id and chunk_ranges with them, then publishes the batch's
-// events as the partition's wake-up once it has committed. The gRPC services depend on this
-// interface only.
+// ViewController projects what users and workers do onto the views. Every write is a pipelined
+// batch that appends the events through the EventLog and writes the view rows, each row's
+// last_event_id and chunk_ranges with them, then publishes the batch's events as the partition's
+// wake-up once it has committed. Creating tasks is one batch in one implicit transaction. A
+// command on existing tasks (start, finalize, spawn) is decided by a pure function (decide.go) on
+// rows it locks and reads first, in an explicit transaction (commandTx); worker writes also run
+// inside one explicit transaction that first locks the worker's row. The gRPC services depend on
+// this interface only.
 type ViewController interface {
 	// CreateTasks appends USER_EVENT_RECEIVED for each event and TASK_CREATED for each task, in
 	// one batch, and projects the views. A task names the event that triggered it, or none when a
@@ -21,7 +23,9 @@ type ViewController interface {
 	CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) error
 
 	// SpawnDurable appends DURABLE_ENTRY_CREATED on the parent for each child, registers the
-	// parent's wait on it, and creates the children as CreateTasks does, in one batch.
+	// parent's wait on it, and creates the children as CreateTasks does, in one transaction. A
+	// parent that is final returns an error IsTaskNotActive accepts, and a superseded invocation or a
+	// log that moved past the first child's node one IsStaleInvocation accepts; nothing was written.
 	SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error
 
 	// StartTask appends TASK_STARTED. attempt, when the worker named one, must be the task's
@@ -31,8 +35,9 @@ type ViewController interface {
 
 	// FinalizeTask appends the final lifecycle event, moves the task to the finalized view and
 	// satisfies the durable log entry waiting on it (DURABLE_ENTRY_SATISFIED on the waiter's
-	// topic, in the same batch). It returns the satisfied entry when the caller delivers it. A
-	// report the task's state refuses returns an error IsTaskNotActive accepts; nothing was written.
+	// topic, in the same transaction; nothing when the waiter is already final). It returns the
+	// satisfied entry when the caller delivers it. A report the task's state refuses returns an error
+	// IsTaskNotActive accepts; nothing was written.
 	FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error)
 
 	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver, and

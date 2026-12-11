@@ -409,7 +409,6 @@ func (d *Dispatcher) finalize(ctx context.Context, tenantID, taskID uuid.UUID, i
 		Status:       status,
 		Payload:      payload,
 		ErrorMessage: errorMessage,
-		IsDurable:    info.isDurable,
 		Attempt:      attempt,
 		Waiter:       info.waiter,
 	}
