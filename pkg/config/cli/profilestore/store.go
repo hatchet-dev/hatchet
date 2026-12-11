@@ -372,6 +372,10 @@ func (s *Store) AddProfile(name string, profile *cli.Profile) error {
 // go through the yaml encoder, meaning time.Time values become unquoted yaml
 // timestamps just like expiresAt.
 func (s *Store) UpsertProfile(name string, profile *cli.Profile, extraFields map[string]any) error {
+	if hasControlChar(name) {
+		return fmt.Errorf("profile name cannot contain newlines or other control characters")
+	}
+
 	// Validate required fields
 	if profile.TenantId == "" {
 		return fmt.Errorf("tenantId is required")
