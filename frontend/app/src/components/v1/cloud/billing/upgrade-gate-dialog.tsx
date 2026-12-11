@@ -264,6 +264,8 @@ const usd = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 
+const compactCount = new Intl.NumberFormat('en-US', { notation: 'compact' });
+
 function formatOverage(
   feature: SubscriptionPlanFeature | undefined,
   fallback: { price: number; units: number } | undefined,
@@ -274,10 +276,12 @@ function formatOverage(
   if (!overage || overage.units <= 0) {
     return undefined;
   }
-  return COPY.compare.overage(
-    usd.format(overage.price),
-    formatCount(overage.units),
-  );
+  let { price, units } = overage;
+  while (price > 0 && price < 1) {
+    price *= 1000;
+    units *= 1000;
+  }
+  return COPY.compare.overage(usd.format(price), compactCount.format(units));
 }
 
 function formatIncluded(feature: SubscriptionPlanFeature | undefined) {
