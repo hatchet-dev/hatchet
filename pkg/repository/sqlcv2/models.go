@@ -157,6 +157,7 @@ type V2ConsumerRole string
 const (
 	V2ConsumerRoleOWNER   V2ConsumerRole = "OWNER"
 	V2ConsumerRoleSTANDBY V2ConsumerRole = "STANDBY"
+	V2ConsumerRoleOLAP    V2ConsumerRole = "OLAP"
 )
 
 func (e *V2ConsumerRole) Scan(src interface{}) error {
@@ -197,7 +198,8 @@ func (ns NullV2ConsumerRole) Value() (driver.Value, error) {
 func (e V2ConsumerRole) Valid() bool {
 	switch e {
 	case V2ConsumerRoleOWNER,
-		V2ConsumerRoleSTANDBY:
+		V2ConsumerRoleSTANDBY,
+		V2ConsumerRoleOLAP:
 		return true
 	}
 	return false
@@ -207,6 +209,7 @@ func AllV2ConsumerRoleValues() []V2ConsumerRole {
 	return []V2ConsumerRole{
 		V2ConsumerRoleOWNER,
 		V2ConsumerRoleSTANDBY,
+		V2ConsumerRoleOLAP,
 	}
 }
 
@@ -915,6 +918,7 @@ const (
 	V2ProcessKindINGEST     V2ProcessKind = "INGEST"
 	V2ProcessKindDISPATCHER V2ProcessKind = "DISPATCHER"
 	V2ProcessKindJOBS       V2ProcessKind = "JOBS"
+	V2ProcessKindOLAP       V2ProcessKind = "OLAP"
 )
 
 func (e *V2ProcessKind) Scan(src interface{}) error {
@@ -957,7 +961,8 @@ func (e V2ProcessKind) Valid() bool {
 	case V2ProcessKindSCHEDULER,
 		V2ProcessKindINGEST,
 		V2ProcessKindDISPATCHER,
-		V2ProcessKindJOBS:
+		V2ProcessKindJOBS,
+		V2ProcessKindOLAP:
 		return true
 	}
 	return false
@@ -969,6 +974,7 @@ func AllV2ProcessKindValues() []V2ProcessKind {
 		V2ProcessKindINGEST,
 		V2ProcessKindDISPATCHER,
 		V2ProcessKindJOBS,
+		V2ProcessKindOLAP,
 	}
 }
 
