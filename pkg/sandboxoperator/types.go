@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,6 +130,23 @@ func (e *Egress) Split() (cidrs, domains []string) {
 		}
 	}
 	return cidrs, domains
+}
+
+// withHost returns the policy with the host of addr added to its allow list.
+// A policy with no allow list already reaches the host or denies it on purpose.
+func (e *Egress) withHost(addr string) *Egress {
+	if e == nil || e.Allow == nil {
+		return e
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.ToLower(host)
+	if host == "" || slices.Contains(e.Allow, host) {
+		return e
+	}
+	return &Egress{Allow: append(slices.Clone(e.Allow), host)}
 }
 
 func (e *Egress) String() string {

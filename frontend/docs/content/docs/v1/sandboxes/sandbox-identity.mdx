@@ -100,25 +100,11 @@ Code in the sandbox uses the Hatchet SDK as usual.
 
 ## Network access
 
-A sandbox with a restrictive [`egress` policy](/v1/sandboxes/using-sandboxes#restricting-network-access) must still be able to reach Hatchet. It only needs the gRPC address of your Hatchet instance, which every Hatchet token carries in its `grpc_broadcast_address` claim.
+A sandbox with a `grant` must be able to reach Hatchet. When its [`egress` policy](/v1/sandboxes/using-sandboxes#restricting-network-access) is an allow list or `'deny-all'`, Hatchet adds the host of its gRPC address to the allow list for you.
 
-The policy is set at `create`, before the sandbox has its token. One way to obtain from the worker's own set API token is as follows:
-
-<UniversalTabs items={["Typescript"]}>
-<Tabs.Tab title="Typescript">
-
-<Snippet
-  src={
-    snippets.typescript_sandbox.sandbox.grant_egress
-      .allow_the_sandbox_to_reach_hatchet
-  }
-/>
-
-</Tabs.Tab>
-</UniversalTabs>
-
-- An `egress` entry is a host without a port, which is why the example drops the port.
-- On some providers a domain entry only matches ports 80 and 443. If your gRPC address uses another port, allow its IP or CIDR instead. See [Providers](/v1/sandboxes/providers) for each provider's limits.
+- A deny list is left as you wrote it, so do not deny the gRPC host there.
+- On some providers a domain entry only matches ports 80 and 443. If your self-hosted gRPC address is a domain on another port, allow its IP or CIDR yourself. See [Providers](/v1/sandboxes/providers) for each provider's limits.
+- On Daytona an allow list holds either CIDRs or domains, so a list of CIDRs fails when the gRPC address is a domain.
 - Add any other host the sandbox needs, such as a package registry.
 
 ## Provider support
