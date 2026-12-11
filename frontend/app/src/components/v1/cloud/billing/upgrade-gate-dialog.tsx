@@ -1,3 +1,4 @@
+import { formatOverageRate } from './overage-formatters';
 import {
   canSelfServePayAsYouGoUpgrade,
   isPayAsYouGoPlanCode,
@@ -257,18 +258,6 @@ function formatCount(value: number) {
   return new Intl.NumberFormat('en-US').format(value);
 }
 
-const usd = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 2,
-});
-
-const compactCount = new Intl.NumberFormat('en-US', {
-  notation: 'compact',
-  maximumSignificantDigits: 21,
-});
-
 function formatOverage(
   feature: SubscriptionPlanFeature | undefined,
   fallback: { price: number; units: number } | undefined,
@@ -279,12 +268,8 @@ function formatOverage(
   if (!overage || overage.units <= 0) {
     return undefined;
   }
-  let { price, units } = overage;
-  while (price > 0 && price < 1) {
-    price *= 1000;
-    units *= 1000;
-  }
-  return COPY.compare.overage(usd.format(price), compactCount.format(units));
+  const rate = formatOverageRate(overage.price, overage.units);
+  return COPY.compare.overage(rate.price, rate.units);
 }
 
 function formatIncluded(feature: SubscriptionPlanFeature | undefined) {
