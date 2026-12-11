@@ -74,13 +74,8 @@ export const useRuns = ({
   const [mountedAt] = useState(Date.now);
   const since = useMemo(
     () =>
-      // hack - when a parentTaskExternalId is provided, we want to show all child tasks regardless
-      // of how long ago they were run
-      parentTaskExternalId
-        ? new Date(mountedAt - 31 * 24 * 60 * 60 * 1000).toISOString()
-        : createdAfter ||
-          new Date(mountedAt - 24 * 60 * 60 * 1000).toISOString(),
-    [createdAfter, mountedAt, parentTaskExternalId],
+      createdAfter || new Date(mountedAt - 24 * 60 * 60 * 1000).toISOString(),
+    [createdAfter, mountedAt],
   );
 
   const filters = {

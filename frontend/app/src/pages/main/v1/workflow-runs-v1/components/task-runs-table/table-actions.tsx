@@ -10,7 +10,10 @@ interface TableActionsProps {
 export const TableActions = ({ onTriggerWorkflow }: TableActionsProps) => {
   const {
     display: { hideTriggerRunButton, hideCancelAndReplayButtons },
+    canActOnFilter,
+    selectedRuns,
   } = useRunsContext();
+  const actionsDisabled = !canActOnFilter && selectedRuns.length === 0;
 
   if (hideTriggerRunButton && hideCancelAndReplayButtons) {
     return null;
@@ -32,14 +35,14 @@ export const TableActions = ({ onTriggerWorkflow }: TableActionsProps) => {
         <>
           <TaskRunActionButton
             actionType="replay"
-            disabled={false}
+            disabled={actionsDisabled}
             showModal
             showLabel
             labelClassName="cq-xl:inline hidden"
           />
           <TaskRunActionButton
             actionType="cancel"
-            disabled={false}
+            disabled={actionsDisabled}
             showModal
             showLabel
             labelClassName="cq-xl:inline hidden"

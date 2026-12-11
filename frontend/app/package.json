@@ -101,6 +101,7 @@
     "@storybook/addon-docs": "^10.6.10",
     "@storybook/addon-vitest": "10.6.10",
     "@storybook/react-vite": "^10.6.10",
+    "@tailwindcss/container-queries": "^0.1.1",
     "@tanstack/eslint-plugin-router": "^1.163.0",
     "@trivago/prettier-plugin-sort-imports": "^6.0.3",
     "@types/dagre": "^0.7.54",
