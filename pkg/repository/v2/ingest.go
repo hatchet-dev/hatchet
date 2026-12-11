@@ -127,10 +127,42 @@ type TaskInfo struct {
 	Attempt            int32
 	IsDurable          bool
 	VersionName        string
-	Waiter             *Waiter
+	// ActionID names the task as the SDKs know it, with VersionName (TaskName)
+	ActionID string
+	Waiter   *Waiter
 	// durable tasks: the current invocation and the last node of its log
 	InvocationCount int32
 	LatestNodeID    int64
+}
+
+// RunLookup is what a run subscription or GetRunDetails learns about a run: where its events are
+// (its namespace, hence its partition, and the chunks of its topic) and its state.
+type RunLookup struct {
+	ID          uuid.UUID
+	Namespace   string
+	DisplayName string
+	// ActionID names the task as the SDKs know it, with DisplayName (TaskName)
+	ActionID string
+	// Status is the row's status as the view spells it (v2_run_status while live, v2_run_final_status
+	// once final).
+	Status string
+	// CreatedEventID is the TASK_CREATED event, in the first of Chunks; its header carries the
+	// additional metadata and its body the input.
+	CreatedEventID int64
+	// Chunks are the chunks the run's topic was written to, in order. An event is read from them by
+	// primary key (ReadEvent), the ones it may be in tried in turn.
+	Chunks []int64
+	// Final is nil while the run is live.
+	Final *FinalRun
+}
+
+// FinalRun is a finalized run as its row has it. The body of the final event (a completed run's
+// output) is not on the row: ReadEvent reads it by primary key, in the last chunk or the one before
+// it (its writer may have held the previous chunk across a roll).
+type FinalRun struct {
+	Status       TaskFinalStatus
+	ErrorMessage *string
+	EventID      int64
 }
 
 // finalEventKinds is the lifecycle event that carries each final status.
@@ -184,8 +216,8 @@ type durableEntryHeader struct {
 	ChunkID         int64     `json:"chunk_id,omitempty"`
 }
 
-// reportHeader is the header of TASK_STARTED and of the final events.
-type reportHeader struct {
+// ReportHeader is the header of TASK_STARTED and of the final events.
+type ReportHeader struct {
 	Attempt         *int32           `json:"attempt,omitempty"`
 	At              time.Time        `json:"at"`
 	Reason          string           `json:"reason,omitempty"`
@@ -494,7 +526,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 		}})
 
 		if spawn.StartedAt != nil {
-			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindTaskStarted, reportHeader{Attempt: spawn.Attempt, At: *spawn.StartedAt}, nil); err != nil {
+			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindTaskStarted, ReportHeader{Attempt: spawn.Attempt, At: *spawn.StartedAt}, nil); err != nil {
 				return nil, err
 			}
 
@@ -747,7 +779,7 @@ func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, name
 	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Attempt: nullInt4(attempt)}})
 	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: taskID, TenantID: tenantID}})
 
-	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, reportHeader{Attempt: attempt, At: time.Now()}, nil); err != nil {
+	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: time.Now()}, nil); err != nil {
 		return err
 	}
 
@@ -794,12 +826,12 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.TaskID, TenantID: tenantID}})
 
 	if opts.StartedAt != nil {
-		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, reportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
+		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
 			return nil, err
 		}
 	}
 
-	header := reportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
+	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
 
 	if opts.Waiter != nil {
 		header.SatisfiedWaiter = &satisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
@@ -924,6 +956,7 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 		Attempt:            row.Attempt,
 		IsDurable:          row.IsDurable,
 		VersionName:        row.VersionName,
+		ActionID:           row.ActionID.String,
 		InvocationCount:    row.InvocationCount.Int32,
 		LatestNodeID:       row.LatestNodeID.Int64,
 	}
@@ -986,4 +1019,71 @@ func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.
 	}
 
 	return id, true, nil
+}
+
+func (r *viewController) LookupRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*RunLookup, error) {
+	rows, err := r.queries.ListRuns(ctx, r.pool, sqlcv2.ListRunsParams{TenantID: tenantID, Ids: ids})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not look up runs: %w", err)
+	}
+
+	res := make([]*RunLookup, 0, len(rows))
+
+	for _, row := range rows {
+		run := &RunLookup{ID: row.ID, Namespace: row.Namespace, DisplayName: row.DisplayName, ActionID: row.ActionID.String, Status: row.Status, CreatedEventID: row.CreatedEventID}
+
+		// every chunk of the ranges, in order; the ranges are canonical [lower, upper)
+		for _, rg := range row.ChunkRanges {
+			for c := rg.Lower.Int64; c < rg.Upper.Int64; c++ {
+				run.Chunks = append(run.Chunks, c)
+			}
+		}
+
+		if row.IsFinal {
+			run.Final = &FinalRun{Status: TaskFinalStatus(row.Status), EventID: row.FinalizedEventID.Int64}
+
+			if row.ErrorMessage.Valid {
+				run.Final.ErrorMessage = &row.ErrorMessage.String
+			}
+		}
+
+		res = append(res, run)
+	}
+
+	return res, nil
+}
+
+func (r *viewController) ReadEvent(ctx context.Context, tenantNamespaceID int64, chunkIDs []int64, topicID uuid.UUID, eventID int64) ([]byte, []byte, error) {
+	for _, chunkID := range chunkIDs {
+		ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, chunkID), sqlcv2.GetEventParams{
+			TenantNamespaceID: tenantNamespaceID,
+			TopicID:           topicID,
+			ID:                eventID,
+		})
+
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+
+			return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, err)
+		}
+
+		header, err := HeaderOf(ev.Payload)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		body, err := BodyOf(ev.Payload)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return header, body, nil
+	}
+
+	return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, pgx.ErrNoRows)
 }

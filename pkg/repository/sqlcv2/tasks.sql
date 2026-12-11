@@ -134,6 +134,7 @@ SELECT
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
+    v.action_id,
     d.invocation_count,
     d.latest_node_id
 FROM
@@ -296,3 +297,49 @@ WHERE
         WHERE partition_id = ANY(@partition_ids::smallint[])
     )
     AND expires_at < NOW();
+
+-- name: ListRuns :many
+-- The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails
+-- looks up, live or finalized, by id within the tenant. A live run names the namespace whose
+-- partition's wake-ups carry its events; a finalized run is answered from its row. Its events are
+-- read by primary key from the chunks of chunk_ranges: TASK_CREATED (created_event_id) is in the
+-- first, the final event (finalized_event_id) in the last, or the one before it when its writer
+-- still held the previous chunk across a roll. A run is in exactly one of the two views
+-- (FinalizeTask moves it in one statement), so one snapshot returns it once. The finalized view is
+-- read by id alone, which prunes to one day partition; it does not copy action_id, which names the
+-- task as the SDKs know it (TaskName), so the version is joined for it.
+SELECT
+    t.id,
+    t.namespace,
+    t.display_name,
+    t.action_id,
+    t.status::text AS status,
+    false AS is_final,
+    NULL::text AS error_message,
+    t.created_event_id,
+    NULL::bigint AS finalized_event_id,
+    t.chunk_ranges
+FROM
+    v2_active_runs t
+WHERE
+    t.tenant_id = @tenant_id::uuid
+    AND t.id = ANY(@ids::uuid[])
+UNION ALL
+SELECT
+    f.id,
+    f.namespace,
+    f.display_name,
+    v.action_id,
+    f.status::text AS status,
+    true AS is_final,
+    f.error_message,
+    f.created_event_id,
+    f.finalized_event_id,
+    f.chunk_ranges
+FROM
+    v2_finalized_runs f
+LEFT JOIN
+    v2_task_version v ON v.id = f.task_version_id
+WHERE
+    f.tenant_id = @tenant_id::uuid
+    AND f.id = ANY(@ids::uuid[]);

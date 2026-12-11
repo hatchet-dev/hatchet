@@ -60,6 +60,15 @@ type ViewController interface {
 	// entry this process has to deliver. The entries' events are already in the log.
 	ReadSatisfiedEntries(ctx context.Context, msgs []*DispatchMessage) ([]*SatisfiedEntry, error)
 
+	// LookupRuns reads the runs of the tenant among ids, live or finalized, in one round trip: what a
+	// run subscription needs to find a run's partition and to answer for a run that is already
+	// final, and what GetRunDetails reports. An id that is no run of the tenant is absent.
+	LookupRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*RunLookup, error)
+
+	// ReadEvent reads one event by primary key, (tenant_namespace_id, topic_id, id), in the first of
+	// chunkIDs that has it, and returns its header and its body.
+	ReadEvent(ctx context.Context, tenantNamespaceID int64, chunkIDs []int64, topicID uuid.UUID, eventID int64) ([]byte, []byte, error)
+
 	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
 	// and labels.
 	RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error)
