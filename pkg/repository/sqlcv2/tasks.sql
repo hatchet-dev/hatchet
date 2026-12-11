@@ -154,16 +154,32 @@ WHERE
     AND kind = 'TASK_COMPLETION'
 LIMIT 1;
 
--- name: GetActiveChildTask :one
--- The live child a parent already spawned under a key, or under an index when the spawn named no
--- key: the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the
--- same way). Only active children are found: there is no index on the finalized view.
+-- name: GetChildTask :one
+-- The child a parent already spawned under a key, or under an index when the spawn named no key:
+-- the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the same
+-- way). Live or finalized: a parent that runs again re-spawns children that have long finished. A
+-- child's id is minted after its parent's, so the finalized view is read from the parent's id on
+-- (UUIDv7 order prunes the earlier day partitions); it has no index on the parent, which a tenant
+-- with many finalized runs a day will feel.
 SELECT
     id
 FROM
     v2_active_runs
 WHERE
     tenant_id = @tenant_id::uuid
+    AND parent_task_id = @parent_task_id::uuid
+    AND (
+        (sqlc.narg('child_key')::text IS NOT NULL AND child_key = sqlc.narg('child_key')::text)
+        OR (sqlc.narg('child_key')::text IS NULL AND child_key IS NULL AND child_index = @child_index::integer)
+    )
+UNION ALL
+SELECT
+    id
+FROM
+    v2_finalized_runs
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND id > @parent_task_id::uuid
     AND parent_task_id = @parent_task_id::uuid
     AND (
         (sqlc.narg('child_key')::text IS NOT NULL AND child_key = sqlc.narg('child_key')::text)

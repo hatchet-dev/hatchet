@@ -662,8 +662,8 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 	return info, nil
 }
 
-func (r *viewController) FindActiveChild(ctx context.Context, tenantID, parentID uuid.UUID, childIndex int32, childKey *string) (uuid.UUID, bool, error) {
-	id, err := r.queries.GetActiveChildTask(ctx, r.pool, sqlcv2.GetActiveChildTaskParams{
+func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, childIndex int32, childKey *string) (uuid.UUID, bool, error) {
+	id, err := r.queries.GetChildTask(ctx, r.pool, sqlcv2.GetChildTaskParams{
 		TenantID:     tenantID,
 		ParentTaskID: parentID,
 		ChildKey:     nullTextPtr(childKey),
