@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"go.opentelemetry.io/otel/trace"
 
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -154,21 +155,7 @@ func (m *namespaceManager) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-m.in.ready:
-			b := m.in.take()
-
-			for _, row := range b.rows {
-				m.sched.apply(row)
-			}
-
-			m.sched.prune(b.applied)
-			m.applied.Store(b.applied)
-
-			if !m.live && b.applied >= m.horizon {
-				m.live = true
-				m.sched.goLive(time.Now())
-				m.l.Info().Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Int64("horizon", m.horizon).Int("tasks", len(m.sched.tasks)).Int("workers", len(m.sched.workers)).Msg("v2 scheduler: namespace live")
-				pass()
-			} else if m.live && (len(b.rows) > 0 || len(m.sched.unrouted) > 0) {
+			if m.applyInbound() {
 				pass()
 			}
 
@@ -183,6 +170,32 @@ func (m *namespaceManager) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// applyInbound applies what the loop was handed and reports whether a pass is due: the loop has
+// just gone live, or it is live and has something new to decide on.
+func (m *namespaceManager) applyInbound() bool {
+	b := m.in.take()
+
+	for _, row := range b.rows {
+		m.sched.apply(row)
+	}
+
+	m.sched.prune(b.applied)
+	m.applied.Store(b.applied)
+
+	if !m.live && b.applied >= m.horizon {
+		m.goLive()
+		return true
+	}
+
+	return m.live && (len(b.rows) > 0 || len(m.sched.unrouted) > 0)
+}
+
+func (m *namespaceManager) goLive() {
+	m.live = true
+	m.sched.goLive(time.Now())
+	m.l.Info().Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Int64("horizon", m.horizon).Int("tasks", len(m.sched.tasks)).Int("workers", len(m.sched.workers)).Msg("v2 scheduler: namespace live")
 }
 
 // pass is one decision cycle (design 3.1): the decisions are made from memory and the instant
@@ -202,15 +215,7 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 		m.repo.Scheduler().Push(ctx, processID, m.ns.TenantID, msgs)
 	}
 
-	telemetry.WithAttributes(span,
-		telemetry.AttributeKV{Key: "tenant.id", Value: m.ns.TenantID},
-		telemetry.AttributeKV{Key: "v2.namespace", Value: m.ns.Namespace},
-		telemetry.AttributeKV{Key: "v2.decisions", Value: len(d.Assignments)},
-		telemetry.AttributeKV{Key: "v2.requeues", Value: len(d.Requeues)},
-		telemetry.AttributeKV{Key: "v2.lost", Value: len(d.Lost)},
-		telemetry.AttributeKV{Key: "v2.verdicts", Value: len(d.Verdicts)},
-		telemetry.AttributeKV{Key: "v2.cancels", Value: len(d.Cancels)},
-	)
+	m.annotate(span, d)
 
 	if d.Len() == 0 {
 		return d.wakeAt
@@ -234,13 +239,29 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 		m.sched.apply(e)
 	}
 
+	m.warn(written)
+
+	return d.wakeAt
+}
+
+func (m *namespaceManager) annotate(span trace.Span, d decisions) {
+	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "tenant.id", Value: m.ns.TenantID},
+		telemetry.AttributeKV{Key: "v2.namespace", Value: m.ns.Namespace},
+		telemetry.AttributeKV{Key: "v2.decisions", Value: len(d.Assignments)},
+		telemetry.AttributeKV{Key: "v2.requeues", Value: len(d.Requeues)},
+		telemetry.AttributeKV{Key: "v2.lost", Value: len(d.Lost)},
+		telemetry.AttributeKV{Key: "v2.verdicts", Value: len(d.Verdicts)},
+		telemetry.AttributeKV{Key: "v2.cancels", Value: len(d.Cancels)},
+	)
+}
+
+func (m *namespaceManager) warn(written []repov2.EventRow) {
 	for _, e := range written {
 		if msg, ok := warnWritten[e.Kind]; ok {
 			m.l.Warn().Str("tenant_id", m.ns.TenantID.String()).Str("topic_id", e.TopicID.String()).Msg(msg)
 		}
 	}
-
-	return d.wakeAt
 }
 
 // warnWritten are the decisions worth a warning once they are written.

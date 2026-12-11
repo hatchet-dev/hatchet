@@ -78,25 +78,41 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	}
 
 	for _, row := range snap.RateLimits {
-		rl := s.rateLimit(row.Key)
-		rl.define(row.LastEventID, row.LimitValue, time.Duration(row.WindowSize.Microseconds)*time.Microsecond)
-		rl.windowStart, rl.value = row.WindowStart.Time, row.Value
-
-		if row.PausedUntil.Valid {
-			rl.pausedUntil = row.PausedUntil.Time
-		}
+		s.loadRateLimit(row)
 	}
 
-	held := make(map[uuid.UUID][]repov2.TaskConcurrency)
+	concurrency := concurrencyByTask(snap.Concurrency)
 
-	for _, row := range snap.Concurrency {
+	for _, row := range snap.Runs {
+		s.loadRun(row, concurrency[row.ID])
+	}
+
+	for _, row := range snap.Waits {
+		s.loadWaiter(row)
+	}
+}
+
+func (s *scheduler) loadRateLimit(row *sqlcv2.ListRateLimitsByNamespaceRow) {
+	rl := s.rateLimit(row.Key)
+	rl.define(row.LastEventID, row.LimitValue, time.Duration(row.WindowSize.Microseconds)*time.Microsecond)
+	rl.windowStart, rl.value = row.WindowStart.Time, row.Value
+
+	if row.PausedUntil.Valid {
+		rl.pausedUntil = row.PausedUntil.Time
+	}
+}
+
+func concurrencyByTask(rows []*sqlcv2.ListActiveRunConcurrencyRow) map[uuid.UUID][]repov2.TaskConcurrency {
+	out := make(map[uuid.UUID][]repov2.TaskConcurrency)
+
+	for _, row := range rows {
 		var shared *string
 
 		if row.SharedStrategyName.Valid {
 			shared = &row.SharedStrategyName.String
 		}
 
-		held[row.TaskID] = append(held[row.TaskID], repov2.TaskConcurrency{
+		out[row.TaskID] = append(out[row.TaskID], repov2.TaskConcurrency{
 			StrategyID: repov2.ConcurrencyStrategyID(row.TaskVersionID, row.Position, shared),
 			Key:        row.Key,
 			Strategy:   row.Strategy,
@@ -104,60 +120,61 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 		})
 	}
 
-	for _, row := range snap.Runs {
-		t := &task{
-			id:             row.ID,
-			actionID:       row.ActionID.String,
-			slotType:       repov2.SlotTypeDefault,
-			priority:       row.Priority,
-			createdChunkID: row.CreatedChunkID,
-			createdEventID: row.CreatedEventID,
-			attempt:        row.Attempt,
-			invocation:     row.InvocationCount.Int32,
-			lastEventID:    row.LastEventID,
-			concurrency:    held[row.ID],
-		}
+	return out
+}
 
-		for i, key := range row.RateLimitKeys {
-			t.rateLimits = append(t.rateLimits, repov2.TaskRateLimit{Key: key, Units: row.RateLimitUnits[i]})
-		}
-
-		if row.IsDurable {
-			t.slotType = repov2.SlotTypeDurable
-		}
-
-		s.tasks[t.id] = t
-		s.track(t)
-
-		if row.Status != sqlcv2.V2RunStatusASSIGNED && row.Status != sqlcv2.V2RunStatusRUNNING {
-			t.bump = true
-			s.enqueue(t)
-
-			continue
-		}
-
-		t.state = taskAssigned
-		t.acked = row.Status == sqlcv2.V2RunStatusRUNNING
-		s.holdSlots(t)
-
-		if row.WorkerID != nil {
-			t.workerID = *row.WorkerID
-			s.hold(t, t.workerID)
-
-			if w, ok := s.workers[t.workerID]; ok {
-				t.processID = w.processID
-			}
-		}
+func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrency []repov2.TaskConcurrency) {
+	t := &task{
+		id:             row.ID,
+		actionID:       row.ActionID.String,
+		slotType:       repov2.SlotTypeDefault,
+		priority:       row.Priority,
+		createdChunkID: row.CreatedChunkID,
+		createdEventID: row.CreatedEventID,
+		attempt:        row.Attempt,
+		invocation:     row.InvocationCount.Int32,
+		lastEventID:    row.LastEventID,
+		concurrency:    concurrency,
 	}
 
-	for _, row := range snap.Waits {
-		if row.WaitForTaskID == nil || !row.DurableNodeID.Valid {
-			continue
-		}
+	for i, key := range row.RateLimitKeys {
+		t.rateLimits = append(t.rateLimits, repov2.TaskRateLimit{Key: key, Units: row.RateLimitUnits[i]})
+	}
 
-		if t, ok := s.tasks[*row.WaitForTaskID]; ok {
-			t.waiter = &repov2.Waiter{TaskID: row.TaskID, NodeID: row.DurableNodeID.Int64}
+	if row.IsDurable {
+		t.slotType = repov2.SlotTypeDurable
+	}
+
+	s.add(t)
+
+	if row.Status != sqlcv2.V2RunStatusASSIGNED && row.Status != sqlcv2.V2RunStatusRUNNING {
+		t.bump = true
+		s.enqueue(t)
+
+		return
+	}
+
+	t.state = taskAssigned
+	t.acked = row.Status == sqlcv2.V2RunStatusRUNNING
+	s.holdSlots(t)
+
+	if row.WorkerID != nil {
+		t.workerID = *row.WorkerID
+		s.hold(t, t.workerID)
+
+		if w, ok := s.workers[t.workerID]; ok {
+			t.processID = w.processID
 		}
+	}
+}
+
+func (s *scheduler) loadWaiter(row *sqlcv2.ListWaitConditionsByNamespaceRow) {
+	if row.WaitForTaskID == nil || !row.DurableNodeID.Valid {
+		return
+	}
+
+	if t, ok := s.tasks[*row.WaitForTaskID]; ok {
+		t.waiter = &repov2.Waiter{TaskID: row.TaskID, NodeID: row.DurableNodeID.Int64}
 	}
 }
 
@@ -194,19 +211,43 @@ func (s *scheduler) reachable(w *worker, now time.Time) bool {
 	return w.processID != uuid.Nil && w.downing == nil && !w.silent(now, s.heartbeatTimeout)
 }
 
+// add holds a new task; it is neither queued nor assigned yet.
+func (s *scheduler) add(t *task) {
+	s.tasks[t.id] = t
+	s.track(t)
+}
+
+// forget drops a task that is final, with everything it holds.
+func (s *scheduler) forget(t *task) {
+	s.release(t)
+	s.dequeue(t)
+	s.dropSlots(t)
+	s.unconsume(t)
+	delete(s.bySlot, t.createdEventID)
+	delete(s.tasks, t.id)
+}
+
 func (s *scheduler) enqueue(t *task) {
-	q, ok := s.queues[t.actionID]
+	t.state = taskQueued
+	s.queueSlots(t)
+	t.elem = insertInOrder(s.queue(t.actionID), t)
+}
+
+func (s *scheduler) queue(actionID string) *list.List {
+	q, ok := s.queues[actionID]
 
 	if !ok {
 		q = list.New()
-		s.queues[t.actionID] = q
+		s.queues[actionID] = q
 	}
 
-	t.state = taskQueued
-	s.queueSlots(t)
+	return q
+}
 
-	// higher priority first, then by TASK_CREATED, whichever order the events were read in; tasks
-	// almost always share one priority and arrive in order, so this is an append
+// insertInOrder puts the task in the queue by priority, then by TASK_CREATED, whichever order the
+// events were read in. Tasks almost always share one priority and arrive in order, so this is an
+// append.
+func insertInOrder(q *list.List, t *task) *list.Element {
 	at := q.Back()
 
 	for at != nil && queuedBefore(t, at.Value.(*task)) {
@@ -214,10 +255,10 @@ func (s *scheduler) enqueue(t *task) {
 	}
 
 	if at == nil {
-		t.elem = q.PushFront(t)
-	} else {
-		t.elem = q.InsertAfter(t, at)
+		return q.PushFront(t)
 	}
+
+	return q.InsertAfter(t, at)
 }
 
 func queuedBefore(a, b *task) bool {
@@ -273,14 +314,7 @@ func (s *scheduler) up(id, processID uuid.UUID, durableProcessID *uuid.UUID, act
 	if !ok {
 		w = &worker{id: id, used: make(map[string]int32)}
 		s.workers[id] = w
-
-		// a worker that comes back still runs what it was given before it left
-		for _, t := range s.tasks {
-			if t.state == taskAssigned && t.workerID == id && t.slotWorker == uuid.Nil {
-				w.used[t.slotType]++
-				t.slotWorker = id
-			}
-		}
+		s.reclaim(w)
 	}
 
 	if processID != uuid.Nil {
@@ -295,6 +329,17 @@ func (s *scheduler) up(id, processID uuid.UUID, durableProcessID *uuid.UUID, act
 	w.setSlots(slots)
 
 	return w
+}
+
+// reclaim counts the slots of a worker that comes back: it still runs what it was given before it
+// left.
+func (s *scheduler) reclaim(w *worker) {
+	for _, t := range s.tasks {
+		if t.state == taskAssigned && t.workerID == w.id && t.slotWorker == uuid.Nil {
+			w.used[t.slotType]++
+			t.slotWorker = w.id
+		}
+	}
 }
 
 // remove takes a downed worker out, with the slot counts it held.

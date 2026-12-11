@@ -42,6 +42,10 @@ func (p *pending) due(now time.Time, timeout time.Duration) bool {
 	return p != nil && !now.Before(p.at.Add(timeout))
 }
 
+func (p *pending) is(kind pendingKind) bool {
+	return p != nil && p.kind == kind
+}
+
 type task struct {
 	id       uuid.UUID
 	actionID string
@@ -85,6 +89,10 @@ type task struct {
 	// the concurrency groups the task runs in, in position order, and the rate limits it consumes
 	concurrency []repov2.TaskConcurrency
 	rateLimits  []repov2.TaskRateLimit
+}
+
+func (t *task) markPending(kind pendingKind, now time.Time) {
+	t.pending = &pending{kind: kind, at: now}
 }
 
 // overdue: assigned, with no report from the worker by the end of the acknowledgement window and no

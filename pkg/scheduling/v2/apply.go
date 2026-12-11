@@ -108,7 +108,7 @@ func onWorker[H any](f func(*scheduler, *worker, H)) handler {
 }
 
 // settle drops what the scheduler had pending for the task, which an event of the task has
-// overtaken: an assignment's slot and units, or a cancel, which puts the task back in its groups.
+// overtaken.
 func (s *scheduler) settle(t *task) {
 	if t.pending == nil {
 		return
@@ -116,14 +116,9 @@ func (s *scheduler) settle(t *task) {
 
 	switch t.pending.kind {
 	case pendingAssign:
-		s.release(t)
-		s.unconsume(t)
+		s.unreserve(t)
 	case pendingCancel:
-		if t.state == taskQueued {
-			s.enqueue(t)
-		} else {
-			s.holdSlots(t)
-		}
+		s.uncancel(t)
 	case pendingRequeue, pendingLost, pendingDown:
 		// these decisions hold nothing until their event is applied
 	}
@@ -153,15 +148,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		rateLimits:     h.RateLimits,
 	}
 
-	// a task that defines a key's limit defines it for every task, the newest such task winning
-	for _, l := range h.RateLimits {
-		if l.Limit != nil {
-			s.rateLimit(l.Key).define(row.ID, *l.Limit, l.Window)
-		}
-	}
-
-	s.tasks[t.id] = t
-	s.track(t)
+	s.defineRateLimits(row.ID, h.RateLimits)
+	s.add(t)
 	s.enqueue(t)
 }
 
@@ -171,22 +159,17 @@ func (s *scheduler) taskFinal(row repov2.EventRow, h repov2.ReportHeader) {
 			return
 		}
 
-		// the final event frees the slot and the entry
-		s.release(t)
-		s.dequeue(t)
-		s.dropSlots(t)
-		s.unconsume(t)
-		delete(s.bySlot, t.createdEventID)
-		delete(s.tasks, t.id)
+		s.forget(t)
 	}
 
 	s.tombstones[row.TopicID] = max(s.tombstones[row.TopicID], row.ID)
+	s.deliverLater(row, h.SatisfiedWaiter)
+}
 
-	// What is left is telling the waiter's worker, when the finalizing process could not do it
-	// itself: routed whether or not the task was known (a child finalized between the
-	// predecessor's checkpoint and the snapshot is not), as long as the waiter still is.
-	sw := h.SatisfiedWaiter
-
+// deliverLater tells the waiter's worker of a task's final event when the finalizing process could
+// not do it itself: whether or not the task was known (a child finalized between the predecessor's
+// checkpoint and the snapshot is not), as long as the waiter still is.
+func (s *scheduler) deliverLater(row repov2.EventRow, sw *repov2.SatisfiedWaiter) {
 	if sw == nil || sw.DeliveredBy != nil {
 		return
 	}
@@ -208,10 +191,7 @@ func (s *scheduler) taskAssigned(t *task, h repov2.TaskAssignedHeader) {
 	t.ackBy = h.At.Add(s.ackTimeout)
 	s.hold(t, t.workerID)
 	s.holdSlots(t)
-
-	for _, u := range h.RateLimits {
-		s.rateLimit(u.Key).admitted(u)
-	}
+	s.countAdmitted(h.RateLimits)
 }
 
 func (s *scheduler) taskStarted(t *task, _ repov2.ReportHeader) {
@@ -272,19 +252,23 @@ func (s *scheduler) workerDown(w *worker, h repov2.WorkerHeader) {
 		return
 	}
 
-	// What the worker was sent through this process and has not acknowledged may have been lost
-	// with its stream, even if a newer listener on another process has replaced it since. What it
-	// has acknowledged stays assigned: taking back a running task is the job of an execution
-	// timeout, which phase 1 does not have.
-	for _, t := range s.tasks {
-		if t.state == taskAssigned && t.workerID == w.id && t.processID == *h.ProcessID && !t.acked {
-			t.suspect = true
-		}
-	}
+	s.suspectSentThrough(w.id, *h.ProcessID)
 
 	// a newer listener on another process already replaced this one
 	if w.processID == *h.ProcessID {
 		s.remove(w)
+	}
+}
+
+// suspectSentThrough doubts the delivery of what the worker was sent through the process and has
+// not acknowledged: it may have been lost with the stream, even if a newer listener on another
+// process has replaced it since. What it has acknowledged stays assigned: taking back a running
+// task is the job of an execution timeout, which phase 1 does not have.
+func (s *scheduler) suspectSentThrough(workerID, processID uuid.UUID) {
+	for _, t := range s.tasks {
+		if t.state == taskAssigned && t.workerID == workerID && t.processID == processID && !t.acked {
+			t.suspect = true
+		}
 	}
 }
 

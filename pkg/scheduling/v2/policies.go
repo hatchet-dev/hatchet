@@ -38,13 +38,31 @@ func createdAt(createdEventID int64) time.Time {
 	return time.Unix(0, createdEventID)
 }
 
-func (s *scheduler) group(t *task, position int) *concurrency.Group {
+func (t *task) groupKey(position int) groupKey {
 	c := t.concurrency[position]
-	k := groupKey{strategyID: c.StrategyID, key: c.Key}
+
+	return groupKey{strategyID: c.StrategyID, key: c.Key}
+}
+
+// positionOf is where the group is among the task's: a shared strategy can sit at another position
+// for another version.
+func (t *task) positionOf(k groupKey) int {
+	for i := range t.concurrency {
+		if t.groupKey(i) == k {
+			return i
+		}
+	}
+
+	return len(t.concurrency) - 1
+}
+
+func (s *scheduler) group(t *task, position int) *concurrency.Group {
+	k := t.groupKey(position)
 
 	g, ok := s.groups[k]
 
 	if !ok {
+		c := t.concurrency[position]
 		g = concurrency.NewGroup(c.Key, enums.V1ConcurrencyStrategy(c.Strategy), c.MaxRuns)
 		s.groups[k] = g
 	}
@@ -85,7 +103,7 @@ func (s *scheduler) holdSlots(t *task) {
 
 func (s *scheduler) dropSlots(t *task) {
 	for i := range t.concurrency {
-		if g, ok := s.groups[groupKey{strategyID: t.concurrency[i].StrategyID, key: t.concurrency[i].Key}]; ok {
+		if g, ok := s.groups[t.groupKey(i)]; ok {
 			g.Remove(t.createdEventID)
 		}
 	}
@@ -108,68 +126,59 @@ type admission struct {
 func (s *scheduler) admit(now time.Time) admission {
 	a := admission{admitted: make(map[*task]bool)}
 
-	// the groups with a task in line, and the tasks put in line by this pass
-	waiting := s.groupsWithQueued()
-	var lined []*task
-
-	for len(waiting) > 0 {
+	for waiting := s.groupsWithQueued(); len(waiting) > 0; {
 		next := make(map[groupKey]bool)
 
 		for _, k := range sortedKeys(waiting) {
 			fill, cancel, _ := s.groups[k].Decide(now)
 
-			for _, sl := range cancel {
-				if t, ok := s.bySlot[sl.TaskID]; ok {
-					a.cancelled = append(a.cancelled, t)
-				}
-			}
+			a.cancelled = append(a.cancelled, s.tasksIn(cancel)...)
 
-			for _, sl := range fill {
-				t, ok := s.bySlot[sl.TaskID]
-
-				if !ok {
-					continue
-				}
-
+			for _, t := range s.tasksIn(fill) {
 				a.filled = append(a.filled, t)
 
-				// a shared strategy can sit at another position for another version
-				at := t.positionOf(k)
-
-				if at+1 == len(t.concurrency) {
+				if after, ok := s.lineUpAfter(t, k); ok {
+					next[after] = true
+				} else {
 					a.admitted[t] = true
-					continue
 				}
-
-				nc := t.concurrency[at+1]
-				s.group(t, at+1).Enqueue(t.slot())
-				next[groupKey{strategyID: nc.StrategyID, key: nc.Key}] = true
-				lined = append(lined, t)
 			}
 		}
 
 		waiting = next
 	}
 
-	// a task left in line at a later group waits at its first one again; giveBack does that for
-	// every task filled and not assigned
-	for _, t := range lined {
-		if !a.admitted[t] {
-			a.filled = append(a.filled, t)
-		}
-	}
-
 	return a
 }
 
-func (t *task) positionOf(k groupKey) int {
-	for i, c := range t.concurrency {
-		if c.StrategyID == k.strategyID && c.Key == k.key {
-			return i
+// allows: the task has no concurrency strategy, or every group of its admitted it.
+func (a admission) allows(t *task) bool {
+	return len(t.concurrency) == 0 || a.admitted[t]
+}
+
+func (s *scheduler) tasksIn(slots []concurrency.Slot) []*task {
+	out := make([]*task, 0, len(slots))
+
+	for _, sl := range slots {
+		if t, ok := s.bySlot[sl.TaskID]; ok {
+			out = append(out, t)
 		}
 	}
 
-	return len(t.concurrency) - 1
+	return out
+}
+
+// lineUpAfter puts the task in line at its group after k, unless k is its last.
+func (s *scheduler) lineUpAfter(t *task, k groupKey) (groupKey, bool) {
+	next := t.positionOf(k) + 1
+
+	if next == len(t.concurrency) {
+		return groupKey{}, false
+	}
+
+	s.group(t, next).Enqueue(t.slot())
+
+	return t.groupKey(next), true
 }
 
 // groupsWithQueued are the groups a task is in line at.
@@ -185,8 +194,8 @@ func (s *scheduler) groupsWithQueued() map[groupKey]bool {
 	return out
 }
 
-// giveBack returns the slots a pass filled for tasks it did not assign: the task waits at its
-// first group again, as though the pass had not run.
+// giveBack returns the slots a pass filled for tasks it did not assign, including those still in
+// line at a later group: the task waits at its first group again, as though the pass had not run.
 func (s *scheduler) giveBack(a admission) {
 	for _, t := range a.filled {
 		if t.pending == nil && t.state == taskQueued {
@@ -213,12 +222,31 @@ func sortedKeys(m map[groupKey]bool) []groupKey {
 	return keys
 }
 
+// cancelAll decides to cancel the tasks the strategies turned away, each once however many of its
+// groups did.
+func (s *scheduler) cancelAll(tasks []*task, now time.Time) []repov2.Cancel {
+	var out []repov2.Cancel
+
+	for _, t := range tasks {
+		if !t.pending.is(pendingCancel) {
+			out = append(out, s.cancel(t, now))
+		}
+	}
+
+	return out
+}
+
 // cancel decides to cancel a task its strategy turned away. It leaves its groups and its queue
 // now; a worker running it keeps its slot until the task's final event.
 func (s *scheduler) cancel(t *task, now time.Time) repov2.Cancel {
+	// the cancel takes the place of an assignment not read back, as if it had timed out
+	if t.pending.is(pendingAssign) {
+		s.unreserve(t)
+	}
+
 	s.dropSlots(t)
 	s.dequeue(t)
-	t.pending = &pending{kind: pendingCancel, at: now}
+	t.markPending(pendingCancel, now)
 
 	c := repov2.Cancel{
 		TaskID:    t.id,
@@ -233,6 +261,15 @@ func (s *scheduler) cancel(t *task, now time.Time) repov2.Cancel {
 	}
 
 	return c
+}
+
+// uncancel puts a task whose cancel was not carried out back in its groups.
+func (s *scheduler) uncancel(t *task) {
+	if t.state == taskQueued {
+		s.enqueue(t)
+	} else {
+		s.holdSlots(t)
+	}
 }
 
 // rateLimit is a key's limit and the window being counted, as the log last recorded them, with
@@ -268,6 +305,23 @@ func (rl *rateLimit) define(eventID int64, limit int32, window time.Duration) {
 	}
 
 	rl.limit, rl.window, rl.defined, rl.definedBy = limit, window, true, eventID
+}
+
+// defineRateLimits applies the limits a task defines: they hold for every task, the newest
+// definition winning.
+func (s *scheduler) defineRateLimits(eventID int64, limits []repov2.TaskRateLimit) {
+	for _, l := range limits {
+		if l.Limit != nil {
+			s.rateLimit(l.Key).define(eventID, *l.Limit, l.Window)
+		}
+	}
+}
+
+// countAdmitted counts the units an assignment read back from the log admitted.
+func (s *scheduler) countAdmitted(units []repov2.AdmittedUnits) {
+	for _, u := range units {
+		s.rateLimit(u.Key).admitted(u)
+	}
 }
 
 // admitted counts units the log says were admitted into a window: a later window starts over, an
@@ -309,6 +363,16 @@ func (rl *rateLimit) current(now time.Time) (start time.Time, used int32) {
 	return start, used
 }
 
+func (rl *rateLimit) room(now time.Time, units int32) bool {
+	if now.Before(rl.pausedUntil) {
+		return false
+	}
+
+	_, used := rl.current(now)
+
+	return used+units <= rl.limit
+}
+
 // blockedUntil is when the key could admit again, for a task it turned away: the end of the pause
 // or of the window.
 func (rl *rateLimit) blockedUntil(now time.Time) time.Time {
@@ -321,41 +385,43 @@ func (rl *rateLimit) blockedUntil(now time.Time) time.Time {
 	return start.Add(rl.window)
 }
 
-// consume takes the units of the task's rate limits if every key has room for them at now, and
-// returns what it took; a key nobody has defined has no room. Otherwise it takes nothing and
-// returns when the key that refused could have room again (zero for an undefined one).
-func (s *scheduler) consume(t *task, now time.Time) ([]repov2.AdmittedUnits, time.Time, bool) {
+// rateLimited: a key of the task's rate limits has no room for its units at now. until is when it
+// could, zero for a key nobody has defined.
+func (s *scheduler) rateLimited(t *task, now time.Time) (until time.Time, limited bool) {
+	for _, l := range t.rateLimits {
+		rl, ok := s.rateLimits[l.Key]
+
+		if !ok || !rl.defined {
+			return time.Time{}, true
+		}
+
+		if !rl.room(now, l.Units) {
+			return rl.blockedUntil(now), true
+		}
+	}
+
+	return time.Time{}, false
+}
+
+// consume takes the units of the task's rate limits in the windows current at now, pending until
+// its assignment is read back.
+func (s *scheduler) consume(t *task, now time.Time) []repov2.AdmittedUnits {
 	if len(t.rateLimits) == 0 {
-		return nil, time.Time{}, true
+		return nil
 	}
 
 	out := make([]repov2.AdmittedUnits, 0, len(t.rateLimits))
 
 	for _, l := range t.rateLimits {
-		rl, ok := s.rateLimits[l.Key]
+		rl := s.rateLimits[l.Key]
+		start, _ := rl.current(now)
+		u := repov2.AdmittedUnits{Key: l.Key, Units: l.Units, WindowStart: start}
 
-		if !ok || !rl.defined {
-			return nil, time.Time{}, false
-		}
-
-		if now.Before(rl.pausedUntil) {
-			return nil, rl.pausedUntil, false
-		}
-
-		start, used := rl.current(now)
-
-		if used+l.Units > rl.limit {
-			return nil, rl.blockedUntil(now), false
-		}
-
-		out = append(out, repov2.AdmittedUnits{Key: l.Key, Units: l.Units, WindowStart: start})
+		rl.pending[t.id] = u
+		out = append(out, u)
 	}
 
-	for _, u := range out {
-		s.rateLimits[u.Key].pending[t.id] = u
-	}
-
-	return out, time.Time{}, true
+	return out
 }
 
 // unconsume drops the units of an assignment that is no longer pending.
