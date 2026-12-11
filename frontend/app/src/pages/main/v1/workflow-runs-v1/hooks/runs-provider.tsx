@@ -198,6 +198,17 @@ export const RunsProvider = ({
     filterActions: filters,
   });
 
+  const [mountedAt] = useState(Date.now);
+  // Child-run tables cover the last 31 days whatever the time range, and the
+  // counts and bulk actions must use the same window as the list.
+  const since = useMemo(
+    () =>
+      parentTaskExternalId
+        ? new Date(mountedAt - 31 * 24 * 60 * 60 * 1000).toISOString()
+        : filters.apiFilters.since,
+    [filters.apiFilters.since, mountedAt, parentTaskExternalId],
+  );
+
   const workflow = workflowId || (filters.apiFilters.workflowIds ?? [])[0];
   const flattenDAGs = filters.apiFilters.flattenDAGs;
 
@@ -217,7 +228,7 @@ export const RunsProvider = ({
   } = useRuns({
     key: tableKey,
     rowSelection,
-    createdAfter: filters.apiFilters.since,
+    createdAfter: since,
     finishedBefore: filters.apiFilters.until,
     statuses: filters.apiFilters.statuses,
     runningFilter: filters.apiFilters.runningFilter,
@@ -239,10 +250,10 @@ export const RunsProvider = ({
         : {
             filter: {
               ...filters.apiFilters,
-              since: filters.apiFilters.since || '',
+              since: since || '',
             },
           },
-    [selectedRuns, filters.apiFilters],
+    [selectedRuns, filters.apiFilters, since],
   );
 
   const {
@@ -257,7 +268,7 @@ export const RunsProvider = ({
     workflowIds:
       filters.apiFilters.workflowIds || (workflow ? [workflow] : undefined),
     parentTaskExternalId,
-    createdAfter: filters.apiFilters.since,
+    createdAfter: since,
     createdBefore: filters.apiFilters.until,
     additionalMetadata: filters.apiFilters.additionalMetadata,
     showQueueMetrics,

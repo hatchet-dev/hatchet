@@ -217,7 +217,10 @@ function TimeRangeBlock() {
 }
 
 function StatusBlock() {
-  const { runStatusCounts } = useRunsContext();
+  const {
+    runStatusCounts,
+    display: { hideCounts },
+  } = useRunsContext();
   const {
     selectedStatuses,
     toggleStatus,
@@ -271,18 +274,22 @@ function StatusBlock() {
                 >
                   {meta.label}
                 </Label>
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {count?.toLocaleString('en-US') ?? '–'}
-                </span>
+                {!hideCounts && (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {count?.toLocaleString('en-US') ?? '–'}
+                  </span>
+                )}
               </div>
-              <div className="mb-1 ml-7 h-0.5 rounded-full bg-muted">
-                <div
-                  className={cn('h-0.5 rounded-full', meta.dot)}
-                  style={{
-                    width: `${Math.max(2, Math.round(((count ?? 0) / maxCount) * 100))}%`,
-                  }}
-                />
-              </div>
+              {!hideCounts && (
+                <div className="mb-1 ml-7 h-0.5 rounded-full bg-muted">
+                  <div
+                    className={cn('h-0.5 rounded-full', meta.dot)}
+                    style={{
+                      width: `${Math.max(2, Math.round(((count ?? 0) / maxCount) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
               {status === V1TaskStatus.RUNNING &&
                 runningSubs.map((sub) => {
                   const subId = `runs-sidebar-running-${sub.value}`;
@@ -304,9 +311,11 @@ function StatusBlock() {
                       >
                         {RUNNING_SUB_LABELS[sub.value]}
                       </Label>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {sub.count?.toLocaleString('en-US') ?? '–'}
-                      </span>
+                      {!hideCounts && (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {sub.count?.toLocaleString('en-US') ?? '–'}
+                        </span>
+                      )}
                     </div>
                   );
                 })}
