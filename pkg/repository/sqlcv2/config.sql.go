@@ -500,42 +500,6 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 	return &i, err
 }
 
-const listDAGNames = `-- name: ListDAGNames :many
-SELECT DISTINCT
-    name
-FROM
-    v2_task_version
-WHERE
-    tenant_id = $1::uuid
-    AND kind = 'DAG'
-    AND parent_task_version_id IS NULL
-    AND deleted_at IS NULL
-ORDER BY
-    name
-`
-
-// The names of a tenant's DAGs, in any version that is not deleted: each is an action of the DAG
-// operator, which runs every version's runs.
-func (q *Queries) ListDAGNames(ctx context.Context, db DBTX, tenantID uuid.UUID) ([]string, error) {
-	rows, err := db.Query(ctx, listDAGNames, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		items = append(items, name)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLatestTaskVersions = `-- name: ListLatestTaskVersions :many
 SELECT
     id,
@@ -743,6 +707,58 @@ func (q *Queries) ListTaskVersionConcurrency(ctx context.Context, db DBTX, taskV
 	return items, nil
 }
 
+const listTaskVersionDesiredWorkerLabels = `-- name: ListTaskVersionDesiredWorkerLabels :many
+SELECT
+    key,
+    str_value,
+    int_value,
+    required,
+    comparator,
+    weight
+FROM
+    v2_task_version_desired_worker_label
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    key
+`
+
+type ListTaskVersionDesiredWorkerLabelsRow struct {
+	Key        string                  `json:"key"`
+	StrValue   pgtype.Text             `json:"str_value"`
+	IntValue   pgtype.Int4             `json:"int_value"`
+	Required   bool                    `json:"required"`
+	Comparator V2WorkerLabelComparator `json:"comparator"`
+	Weight     int32                   `json:"weight"`
+}
+
+func (q *Queries) ListTaskVersionDesiredWorkerLabels(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionDesiredWorkerLabelsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionDesiredWorkerLabels, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionDesiredWorkerLabelsRow
+	for rows.Next() {
+		var i ListTaskVersionDesiredWorkerLabelsRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.StrValue,
+			&i.IntValue,
+			&i.Required,
+			&i.Comparator,
+			&i.Weight,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionRateLimits = `-- name: ListTaskVersionRateLimits :many
 SELECT
     key,
@@ -826,6 +842,64 @@ func (q *Queries) ListTaskVersionStepParents(ctx context.Context, db DBTX, taskV
 	for rows.Next() {
 		var i ListTaskVersionStepParentsRow
 		if err := rows.Scan(&i.StepTaskVersionID, &i.ParentStepTaskVersionID); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskVersionWaitConditions = `-- name: ListTaskVersionWaitConditions :many
+SELECT
+    kind,
+    readable_data_key,
+    action,
+    or_group_id,
+    expression,
+    sleep_duration,
+    event_key,
+    parent_readable_id
+FROM
+    v2_task_version_wait_condition
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    position
+`
+
+type ListTaskVersionWaitConditionsRow struct {
+	Kind             V2TaskVersionWaitKind `json:"kind"`
+	ReadableDataKey  string                `json:"readable_data_key"`
+	Action           V2WaitAction          `json:"action"`
+	OrGroupID        uuid.UUID             `json:"or_group_id"`
+	Expression       pgtype.Text           `json:"expression"`
+	SleepDuration    pgtype.Interval       `json:"sleep_duration"`
+	EventKey         pgtype.Text           `json:"event_key"`
+	ParentReadableID pgtype.Text           `json:"parent_readable_id"`
+}
+
+func (q *Queries) ListTaskVersionWaitConditions(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionWaitConditionsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionWaitConditions, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionWaitConditionsRow
+	for rows.Next() {
+		var i ListTaskVersionWaitConditionsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.ReadableDataKey,
+			&i.Action,
+			&i.OrGroupID,
+			&i.Expression,
+			&i.SleepDuration,
+			&i.EventKey,
+			&i.ParentReadableID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)

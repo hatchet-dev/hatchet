@@ -49,10 +49,6 @@ type ViewController interface {
 	// ReadDurableLog reads a durable task's log, by node, for a replaying invocation.
 	// ReadRunInput reads the input a run was created with.
 	ReadRunInput(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error)
-	// PutWorkerActions replaces a worker's actions.
-	PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, actions []string) error
-	// ListDAGNames lists the names of a tenant's DAGs, in any version that is not deleted.
-	ListDAGNames(ctx context.Context, tenantID uuid.UUID) ([]string, error)
 	// ListTaskEvents reads a task's history from its topic, oldest first.
 	ListTaskEvents(ctx context.Context, tenantID, taskID uuid.UUID) ([]*TaskEvent, error)
 	ReadDurableLog(ctx context.Context, tenantID, taskID uuid.UUID) (map[int64]*DurableLogEntry, error)
@@ -71,6 +67,12 @@ type ViewController interface {
 	// the task has a retry left and the worker did not rule one out, else finalized as FAILED.
 	FailTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts, attempt int32, retryable bool) (*SatisfiedEntry, bool, error)
 	FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error)
+	// RefreshTimeout moves the running attempt's execution deadline on by increment and returns
+	// the new one; ErrNoTimeout when the attempt has none.
+	RefreshTimeout(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt int32, increment time.Duration) (time.Time, error)
+
+	// PutStream publishes a chunk a live task put on its run's stream to the run's subscribers.
+	PutStream(ctx context.Context, tenantID, taskID uuid.UUID, index *int64, createdAt time.Time, payload []byte) error
 
 	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver, and
 	// what a child spawned through the trigger RPCs takes from its parent. A task of another tenant

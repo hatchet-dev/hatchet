@@ -28,17 +28,23 @@ type decisions struct {
 // pending; the decisions take effect when their events are read back.
 func (s *scheduler) pass(now time.Time) decisions {
 	s.expire(now)
+	s.expireDAGs(now)
 
 	var d decisions
 
 	// verdicts first: a worker being downed gets no assignment
 	d.Verdicts = s.verdicts(now)
 	d.Lost, d.Requeues = s.timeouts(now)
+	d.Timeouts = s.timedOut(now)
 	d.Waits = s.wake(now)
 	nextRetry := s.retryDue(now)
 
 	a := s.admit(now)
 	d.Cancels = s.cancelAll(a.cancelled, now)
+
+	// after the strategies: a DAG run with any starts only once its groups admit it
+	dags, stepCancels := s.advanceDAGs(now, a)
+	d.DAGs, d.Cancels = dags, append(d.Cancels, stepCancels...)
 	d.Assignments, d.wakeAt = s.assign(now, a)
 	d.wakeAt = earliest(earliest(d.wakeAt, s.nextSleep()), nextRetry)
 	s.giveBack(a)
@@ -103,6 +109,22 @@ func (s *scheduler) timeouts(now time.Time) (lost []repov2.Assignment, requeues 
 	return lost, requeues
 }
 
+// timedOut fails the assignments that ran past their execution deadline.
+func (s *scheduler) timedOut(now time.Time) []repov2.Timeout {
+	var out []repov2.Timeout
+
+	overrun := func(t *task) bool {
+		return t.state == taskAssigned && t.pending == nil && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
+	}
+
+	for _, t := range inOrder(s.tasks, overrun) {
+		t.markPending(pendingTimeout, now)
+		out = append(out, repov2.Timeout{Assignment: t.current()})
+	}
+
+	return out
+}
+
 // shouldRequeue classifies an overdue assignment (design 5.3). It is requeued when its worker is
 // down or silent, or when its delivery was in doubt already. Otherwise the delivery is only in
 // doubt now: TASK_ASSIGNMENT_LOST is written and the assignment pushed once more.
@@ -126,7 +148,7 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 		}
 
 		// a task with no free slot of its type stays queued; the ones behind it may use another
-		w := pick(workers, t.actionID, t.slotType)
+		w := pick(workers, t)
 
 		if w == nil {
 			continue
@@ -189,14 +211,26 @@ func (s *scheduler) unreserve(t *task) {
 	s.unconsume(t)
 }
 
-// pick is the worker with the most free slots of the type among those that take the action, the
-// first in id order among equals.
-func pick(workers []*worker, actionID, slotType string) *worker {
+// pick is the worker the task ranks highest (affinity.rank) among those that take its action with
+// a free slot of its type, then the one with the most free slots, the first in id order among
+// equals. A worker the task ranks lower runs it only when no higher one has room, as in v1.
+func pick(workers []*worker, t *task) *worker {
 	var best *worker
+	bestRank := 0
 
 	for _, w := range workers {
-		if w.takes(actionID, slotType) && (best == nil || w.free(slotType) > best.free(slotType)) {
-			best = w
+		if !w.takes(t.actionID, t.slotType) {
+			continue
+		}
+
+		rank, ok := t.affinity.rank(w)
+
+		if !ok {
+			continue
+		}
+
+		if best == nil || rank > bestRank || (rank == bestRank && w.free(t.slotType) > best.free(t.slotType)) {
+			best, bestRank = w, rank
 		}
 	}
 

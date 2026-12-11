@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"cmp"
 	"container/heap"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
@@ -28,31 +31,67 @@ func compareWaitKeys(a, b waitKey) int {
 type waitCondition struct {
 	repov2.WaitCondition
 	satisfied bool
+	// event is the user event that satisfied it, for one on a user event
+	event *repov2.WaitEvent
 }
 
-// wait is a durable task's wait on sleeps and user events. It is satisfied once each of its
-// or-groups has a satisfied condition.
+// action is what the condition does once its wait is satisfied: a durable wait's create, or a DAG
+// step's gate's queue, skip or cancel.
+func (c *waitCondition) action() string {
+	return cmp.Or(c.Action, "CREATE")
+}
+
+// wait is a durable task's wait on sleeps and user events, or a DAG step's condition gate. It is
+// satisfied once each or-group of one of its actions has a satisfied condition.
 type wait struct {
 	key        waitKey
 	conditions []*waitCondition
+	// action is what satisfied it, once it is
+	action string
 	// pending is the decision to satisfy it, until its event is read back
 	pending *pending
 }
 
+// waitActions are the actions a wait takes, in the order they win: a gate's whose actions are
+// satisfied at once, then a durable wait's one.
+var waitActions = append(slices.Clone(repov2.GateActions), "CREATE")
+
+// ready: an action of the wait is satisfied, which becomes the wait's.
 func (w *wait) ready() bool {
-	groups := make(map[uuid.UUID]bool)
+	byAction := enumerables.GroupBy(w.conditions, (*waitCondition).action)
 
-	for _, c := range w.conditions {
-		groups[c.OrGroupID] = groups[c.OrGroupID] || c.satisfied
-	}
-
-	for _, ok := range groups {
-		if !ok {
-			return false
+	for _, action := range waitActions {
+		if conds, ok := byAction[action]; ok && everyGroupSatisfied(conds) {
+			w.action = action
+			return true
 		}
 	}
 
-	return len(groups) > 0
+	return false
+}
+
+// everyGroupSatisfied: each or-group of the conditions has a satisfied condition.
+func everyGroupSatisfied(conds []*waitCondition) bool {
+	satisfied := enumerables.ToSet(enumerables.Filter(conds, func(c *waitCondition) bool { return c.satisfied }), orGroupOf)
+
+	return !slices.ContainsFunc(conds, func(c *waitCondition) bool { return !enumerables.HasKey(satisfied, c.OrGroupID) })
+}
+
+func orGroupOf(c *waitCondition) uuid.UUID {
+	return c.OrGroupID
+}
+
+// events are the user events that satisfied conditions of the wait's action.
+func (w *wait) events() []repov2.WaitEvent {
+	matched := enumerables.Filter(w.conditions, func(c *waitCondition) bool {
+		return c.satisfied && c.event != nil && c.action() == w.action
+	})
+
+	if len(matched) == 0 {
+		return nil
+	}
+
+	return enumerables.Map(matched, func(c *waitCondition) repov2.WaitEvent { return *c.event })
 }
 
 // result is what the worker gets, v1's shape: the data of each satisfied condition under its
@@ -61,11 +100,11 @@ func (w *wait) result() []byte {
 	out := make(map[string]map[string][]map[string]any)
 
 	for _, c := range w.conditions {
-		if !c.satisfied || c.Kind != sqlcv2.V2WaitKindSLEEP {
+		if !c.satisfied || c.Kind != sqlcv2.V2WaitKindSLEEP || c.action() != w.action {
 			continue
 		}
 
-		action := cmp.Or(c.Action, "CREATE")
+		action := c.action()
 
 		if out[action] == nil {
 			out[action] = make(map[string][]map[string]any)
@@ -153,10 +192,32 @@ func (s *scheduler) holdWait(w *wait) {
 		if c.SleepUntil != nil {
 			heap.Push(&s.timers, timer{until: *c.SleepUntil, key: w.key, condition: i})
 		}
+
+		if c.Kind == sqlcv2.V2WaitKindUSEREVENT {
+			if s.eventWaits[c.EventKey] == nil {
+				s.eventWaits[c.EventKey] = make(map[waitKey]struct{})
+			}
+
+			s.eventWaits[c.EventKey][w.key] = struct{}{}
+		}
 	}
 }
 
 func (s *scheduler) dropWait(k waitKey) {
+	if w := s.waitOf(k); w != nil {
+		for _, c := range w.conditions {
+			if c.Kind != sqlcv2.V2WaitKindUSEREVENT {
+				continue
+			}
+
+			delete(s.eventWaits[c.EventKey], k)
+
+			if len(s.eventWaits[c.EventKey]) == 0 {
+				delete(s.eventWaits, c.EventKey)
+			}
+		}
+	}
+
 	delete(s.ready, k)
 
 	if nodes, ok := s.waits[k.task]; ok {
@@ -176,12 +237,16 @@ func (s *scheduler) dropWaits(task uuid.UUID) {
 }
 
 func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeader) {
-	if h.Kind != repov2.DurableEntryKindWait {
-		return
-	}
+	if h.DAG {
+		s.dagStepCreated(row, h)
 
-	// a task that is final, or not held, has nobody left to satisfy
-	if _, ok := s.tasks[row.TopicID]; !ok {
+		if h.Kind != repov2.DurableEntryKindWait || s.finished(row.TopicID, row.ID) {
+			return
+		}
+	} else if h.Kind != repov2.DurableEntryKindWait {
+		return
+	} else if _, ok := s.tasks[row.TopicID]; !ok {
+		// a task that is final, or not held, has nobody left to satisfy
 		return
 	}
 
@@ -196,6 +261,10 @@ func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeade
 
 // entrySatisfied reads back a wait's satisfaction: the wait is done, and its worker is told.
 func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHeader) {
+	if h.DAG {
+		s.dagStepSatisfied(row, h)
+	}
+
 	if h.Kind != repov2.DurableEntryKindWait {
 		return
 	}
@@ -204,6 +273,11 @@ func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHea
 
 	s.dropWait(k)
 	s.waitTombstones[k] = max(s.waitTombstones[k], row.ID)
+
+	// a gate's satisfaction moves its run, which has no worker to tell
+	if h.DAG {
+		return
+	}
 	s.unrouted = append(s.unrouted, delivery{
 		Waiter:  repov2.Waiter{TaskID: row.TopicID, NodeID: h.NodeID},
 		byTask:  row.TopicID,
@@ -213,11 +287,42 @@ func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHea
 	})
 }
 
+// userEvent satisfies the conditions on the event's key of every wait held, each registered before
+// it: a wait registered after is not held yet.
+func (s *scheduler) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
+	for _, k := range slices.SortedFunc(maps.Keys(s.eventWaits[h.Key]), compareWaitKeys) {
+		w := s.waitOf(k)
+
+		if w == nil || w.pending != nil {
+			continue
+		}
+
+		for _, c := range w.conditions {
+			if c.Kind != sqlcv2.V2WaitKindUSEREVENT || c.EventKey != h.Key || c.satisfied {
+				continue
+			}
+
+			// the header has the payload when the event was ingested after a wait filtering its key
+			if c.Expression != "" && (h.Payload == nil || !repov2.EventMatches(context.Background(), c.Expression, h.Payload)) {
+				continue
+			}
+
+			c.satisfied = true
+			c.event = &repov2.WaitEvent{Action: c.action(), ReadableDataKey: c.ReadableDataKey, ChunkID: row.ChunkID, TopicID: row.TopicID, EventID: row.ID}
+		}
+
+		if w.ready() {
+			s.ready[k] = w
+		}
+	}
+}
+
 // waitRow is a condition as the database has it.
 type waitRow struct {
 	task         uuid.UUID
 	node         int64
 	kind         sqlcv2.V2WaitKind
+	action       string
 	orGroupID    uuid.UUID
 	key          string
 	expression   string
@@ -242,7 +347,7 @@ func (s *scheduler) loadWaits(rows []waitRow) {
 			order = append(order, k)
 		}
 
-		c := repov2.WaitCondition{Kind: r.kind, ReadableDataKey: r.key, OrGroupID: r.orGroupID, Expression: r.expression, EventKey: r.eventKey, SleepUntil: r.sleepUntil}
+		c := repov2.WaitCondition{Kind: r.kind, Action: r.action, ReadableDataKey: r.key, OrGroupID: r.orGroupID, Expression: r.expression, EventKey: r.eventKey, SleepUntil: r.sleepUntil}
 
 		if r.sleepUntil != nil {
 			// the duration as v1 reports it; the worker's own spelling is in the registering event
@@ -307,7 +412,17 @@ func (s *scheduler) wake(now time.Time) []repov2.WaitSatisfied {
 	for _, k := range keys {
 		w := s.ready[k]
 		w.pending = &pending{kind: pendingSatisfy, at: now}
-		out = append(out, repov2.WaitSatisfied{TaskID: k.task, NodeID: k.node, Result: w.result()})
+		ws := repov2.WaitSatisfied{TaskID: k.task, NodeID: k.node, Result: w.result(), Events: w.events()}
+
+		if run, ok := s.dags[k.task]; ok {
+			ws.DAG, ws.Action = true, w.action
+
+			if g, ok := run.conds[k.node]; ok {
+				ws.Step = g.step
+			}
+		}
+
+		out = append(out, ws)
 	}
 
 	return out

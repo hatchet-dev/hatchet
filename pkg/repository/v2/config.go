@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -34,7 +35,9 @@ type TaskConfig struct {
 	ActionID        string
 	Priority        int32
 	ScheduleTimeout time.Duration
-	Sticky          sqlcv2.V2StickyStrategy
+	// ExecutionTimeout is how long an assignment may run
+	ExecutionTimeout time.Duration
+	Sticky           sqlcv2.V2StickyStrategy
 	// Retries is how many times a failed attempt is retried; a retry waits RetryBackoffFactor^n
 	// seconds, at most RetryMaxBackoff, when there is a factor, else runs at once
 	Retries            int32
@@ -45,6 +48,10 @@ type TaskConfig struct {
 	// Concurrency is in position order, shared strategies resolved
 	Concurrency []ConcurrencyConfig
 	RateLimits  []RateLimitOpts
+	// DesiredLabels are the labels the task wants of its worker, unless its trigger names others
+	DesiredLabels []DesiredLabel
+	// Conditions are a step's wait_for, skip_if and cancel_if conditions, in position order
+	Conditions []WaitConditionOpts
 
 	// DAG only: the steps in readable id order, the on-failure step apart
 	Steps     []*TaskConfig
@@ -96,22 +103,32 @@ func RateLimitWindow(name string) (time.Duration, error) {
 	return 0, fmt.Errorf("unknown rate limit duration %q", name)
 }
 
-// IsDurable: a DAG run is a durable task too, the DAG operator's, whose log holds its steps.
+// IsDurable: a DAG run is a durable task too, whose log holds its steps.
 func (c *TaskConfig) IsDurable() bool {
-	return c.Kind == sqlcv2.V2TaskVersionKindDURABLETASK || c.Kind == sqlcv2.V2TaskVersionKindDAG
+	return c.Kind == sqlcv2.V2TaskVersionKindDURABLETASK || c.isDAG()
 }
 
-// DAGOrchestratorActionID is the action the DAG operator runs a DAG's runs under: v1's
-// (repository.DAGOrchestratorActionId), so the operator registers the same actions on either engine.
-func DAGOrchestratorActionID(name string) string {
-	return strings.ToLower(name + dagOrchestratorActionSuffix)
+func (c *TaskConfig) isDAG() bool {
+	return c.Kind == sqlcv2.V2TaskVersionKindDAG && c.StepReadableID == ""
 }
 
-const dagOrchestratorActionSuffix = "_orchestrator"
+// shape is a DAG version's steps, as its runs' TASK_CREATED carries them.
+func (c *TaskConfig) shape() *DAGShape {
+	if !c.isDAG() {
+		return nil
+	}
 
-// IsDAGRun reports whether a task with the action id is a DAG run.
-func IsDAGRun(actionID string) bool {
-	return strings.HasSuffix(actionID, dagOrchestratorActionSuffix) && !strings.Contains(actionID, ":")
+	s := &DAGShape{Steps: make([]DAGStepShape, len(c.Steps))}
+
+	for i, step := range c.Steps {
+		s.Steps[i] = DAGStepShape{Name: step.StepReadableID, Parents: step.Parents, Conditions: len(step.Conditions) > 0}
+	}
+
+	if c.OnFailure != nil {
+		s.OnFailure = c.OnFailure.StepReadableID
+	}
+
+	return s
 }
 
 func (c *TaskConfig) SlotType() string {
@@ -460,6 +477,22 @@ func (r *configRepository) policies(ctx context.Context, db sqlcv2.DBTX, cfg *Ta
 		cfg.Concurrency = append(cfg.Concurrency, cc)
 	}
 
+	conditions, err := r.queries.ListTaskVersionWaitConditions(ctx, db, cfg.ID)
+
+	if err != nil {
+		return fmt.Errorf("could not read the conditions of %s: %w", cfg.Name, err)
+	}
+
+	cfg.Conditions = enumerables.Map(conditions, waitConditionOpts)
+
+	labels, err := r.queries.ListTaskVersionDesiredWorkerLabels(ctx, db, cfg.ID)
+
+	if err != nil {
+		return fmt.Errorf("could not read the desired worker labels of %s: %w", cfg.Name, err)
+	}
+
+	cfg.DesiredLabels = enumerables.Map(labels, desiredLabel)
+
 	limits, err := r.queries.ListTaskVersionRateLimits(ctx, db, cfg.ID)
 
 	if err != nil {
@@ -501,13 +534,8 @@ func int4Ptr(i pgtype.Int4) *int32 {
 func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	cfg := &TaskConfig{
 		ID: row.ID, Name: row.Name, Kind: row.Kind, Version: row.Version, ActionID: row.ActionID.String,
-		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), Sticky: row.Sticky,
+		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), ExecutionTimeout: fromInterval(row.ExecutionTimeout), Sticky: row.Sticky,
 		Retries: row.Retries,
-	}
-
-	// a DAG version's row has no action of its own: its runs are the DAG operator's
-	if row.Kind == sqlcv2.V2TaskVersionKindDAG && row.ParentTaskVersionID == nil {
-		cfg.ActionID = DAGOrchestratorActionID(row.Name)
 	}
 
 	if row.RetryBackoffFactor.Valid {
@@ -1089,4 +1117,34 @@ func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UU
 	r.remember(r.byEvent, key, configs)
 
 	return configs, nil
+}
+
+func waitConditionOpts(c *sqlcv2.ListTaskVersionWaitConditionsRow) WaitConditionOpts {
+	cond := WaitConditionOpts{
+		Kind:             c.Kind,
+		ReadableDataKey:  c.ReadableDataKey,
+		Action:           c.Action,
+		OrGroupID:        c.OrGroupID,
+		Expression:       textPtr(c.Expression),
+		EventKey:         textPtr(c.EventKey),
+		ParentReadableID: textPtr(c.ParentReadableID),
+	}
+
+	if c.SleepDuration.Valid {
+		d := fromInterval(c.SleepDuration)
+		cond.SleepDuration = &d
+	}
+
+	return cond
+}
+
+func desiredLabel(l *sqlcv2.ListTaskVersionDesiredWorkerLabelsRow) DesiredLabel {
+	return DesiredLabel{
+		Key:        l.Key,
+		StrValue:   textPtr(l.StrValue),
+		IntValue:   int4Ptr(l.IntValue),
+		Required:   l.Required,
+		Weight:     l.Weight,
+		Comparator: string(l.Comparator),
+	}
 }

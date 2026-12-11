@@ -185,7 +185,27 @@ func (i *IngestorImpl) replaySingleEventV2(ctx context.Context, tenant *sqlcv1.T
 }
 
 func (i *IngestorImpl) putStreamEventV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {
-	return nil, errUnimplemented
+	taskID, err := uuid.Parse(req.TaskRunExternalId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("task external run id is not a valid uuid"))
+	}
+
+	createdAt := time.Now()
+
+	if req.CreatedAt != nil {
+		createdAt = req.CreatedAt.AsTime()
+	}
+
+	if err := i.repov2.Views().PutStream(ctx, tenant.ID, taskID, req.EventIndex, createdAt, req.Message); err != nil {
+		if errors.Is(err, repov2.ErrNoStreamTask) {
+			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("task run not found: %s", taskID))
+		}
+
+		return nil, err
+	}
+
+	return &contracts.PutStreamEventResponse{}, nil
 }
 
 func (i *IngestorImpl) putLogV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {

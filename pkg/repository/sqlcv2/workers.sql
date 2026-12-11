@@ -50,12 +50,6 @@ INSERT INTO v2_worker_action (
     @action_id::text
 ) ON CONFLICT DO NOTHING;
 
--- name: DeleteWorkerActions :batchexec
-DELETE FROM
-    v2_worker_action
-WHERE
-    worker_id = @worker_id::uuid;
-
 -- name: UpsertWorkerSlotConfig :batchexec
 INSERT INTO v2_worker_slot_config (
     tenant_id,
@@ -167,9 +161,9 @@ WHERE
     id = @id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
--- name: TouchWorker :batchexec
--- Projection of WORKER_LABELS_PUT and WORKER_ACTIONS_PUT on the parent row: the pointer; the label
--- or action rows are rewritten in the same batch.
+-- name: TouchWorkerLabels :batchexec
+-- Projection of WORKER_LABELS_PUT on the parent row: the pointer; the label rows are rewritten by
+-- DeleteWorkerLabels and InsertWorkerLabel in the same batch.
 UPDATE
     v2_worker
 SET

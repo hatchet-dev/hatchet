@@ -39,6 +39,27 @@ type TaskCreatedHeader struct {
 	RateLimits  []TaskRateLimit   `json:"rate_limits,omitempty"`
 	// Attempt is the attempt the task starts on: zero, or a replay's next one
 	Attempt int32 `json:"attempt,omitempty"`
+	// DAG is a DAG run's shape, which the scheduler runs the DAG by
+	DAG *DAGShape `json:"dag,omitempty"`
+	// LatestNodeID is where a replayed durable task's log goes on from
+	LatestNodeID int64 `json:"latest_node_id,omitempty"`
+	// ExecutionTimeout is how long an assignment may run before it is failed, zero for no limit
+	ExecutionTimeout time.Duration `json:"execution_timeout,omitempty"`
+}
+
+// DAGShape is a DAG version's steps, in the version's order, and its on-failure step.
+type DAGShape struct {
+	Steps     []DAGStepShape `json:"steps"`
+	OnFailure string         `json:"on_failure,omitempty"`
+}
+
+// DAGStepShape is a step: its readable id, and those of the steps it runs after.
+type DAGStepShape struct {
+	Name    string   `json:"name"`
+	Parents []string `json:"parents,omitempty"`
+	// Conditions: the step has wait_for, skip_if or cancel_if conditions, which decide how it is
+	// created once its parents are done
+	Conditions bool `json:"conditions,omitempty"`
 }
 
 // TaskConcurrency is one concurrency strategy of a task, evaluated when the task was created.
@@ -70,6 +91,9 @@ type ReportHeader struct {
 	Reason          string           `json:"reason,omitempty"`
 	Error           *string          `json:"error,omitempty"`
 	SatisfiedWaiter *SatisfiedWaiter `json:"satisfied_waiter,omitempty"`
+	// StepErrors are a failed DAG run's failed steps' errors, by readable id: v1 reports one failed
+	// result per step
+	StepErrors map[string]string `json:"step_errors,omitempty"`
 }
 
 // SatisfiedWaiter is the durable log entry a final event satisfied; DeliveredBy is the process that
@@ -86,9 +110,18 @@ type TaskAssignedHeader struct {
 	Attempt         int32     `json:"attempt"`
 	At              time.Time `json:"at"`
 	InvocationCount int32     `json:"invocation_count,omitempty"`
+	// TimeoutAt is when the assignment is failed for running too long, nil for no limit
+	TimeoutAt *time.Time `json:"timeout_at,omitempty"`
 	// the slots held and the units admitted by this assignment (design 2.3)
 	ConcurrencyHeld []HeldSlot      `json:"concurrency_held"`
 	RateLimits      []AdmittedUnits `json:"rate_limits"`
+}
+
+// TimeoutRefreshedHeader moves the attempt's execution deadline on by Increment.
+type TimeoutRefreshedHeader struct {
+	Attempt   int32         `json:"attempt"`
+	Increment time.Duration `json:"increment"`
+	At        time.Time     `json:"at"`
 }
 
 type HeldSlot struct {
@@ -168,9 +201,13 @@ type RateLimitHeader struct {
 	PausedUntil *time.Time    `json:"paused_until,omitempty"`
 }
 
-type userEventHeader struct {
+// UserEventHeader is a USER_EVENT_RECEIVED's header.
+type UserEventHeader struct {
 	Namespace string `json:"namespace"`
 	Key       string `json:"key"`
+	// Payload is the event's, when a wait has a condition with an expression on its key: the
+	// scheduler reads headers only
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 // The kinds of durable log entry: a spawned run, a wait for sleeps and user events, a memoized value.
@@ -191,8 +228,17 @@ type DurableEntryHeader struct {
 	Status          string    `json:"status,omitempty"`
 	ChunkID         int64     `json:"chunk_id,omitempty"`
 	// Step is the readable id of a DAG step's entry; Error a DAG step's error once satisfied
-	Step  string  `json:"step,omitempty"`
-	Error *string `json:"error,omitempty"`
+	Step string `json:"step,omitempty"`
+	// DAG: the entry is a DAG run's step, on both its events; Skipped: the step was created skipped,
+	// completed with no output
+	DAG     bool `json:"dag,omitempty"`
+	Skipped bool `json:"skipped,omitempty"`
+	// Kept: a step a replay from another step carried over from the run before, on its
+	// DURABLE_ENTRY_CREATED
+	Kept bool `json:"kept,omitempty"`
+	// Action is what a DAG step's condition gate decided once satisfied: QUEUE, SKIP or CANCEL
+	Action string  `json:"action,omitempty"`
+	Error  *string `json:"error,omitempty"`
 	// Conditions are a wait's, on its DURABLE_ENTRY_CREATED
 	Conditions []WaitCondition `json:"conditions,omitempty"`
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), on its

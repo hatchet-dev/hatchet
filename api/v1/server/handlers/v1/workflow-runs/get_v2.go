@@ -1,6 +1,8 @@
 package workflowruns
 
 import (
+	"fmt"
+
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	transformersv2 "github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers/v2"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -45,9 +47,10 @@ func taskSummaryV2(details *repov2.RunDetails, task *repov2.RunTask, includePayl
 	}
 
 	summary := gen.V1TaskSummary{
-		Metadata:              gen.APIResourceMeta{Id: task.ID.String(), CreatedAt: task.CreatedAt, UpdatedAt: task.CreatedAt},
-		TaskExternalId:        task.ID,
-		DisplayName:           task.Name,
+		Metadata:       gen.APIResourceMeta{Id: task.ID.String(), CreatedAt: task.CreatedAt, UpdatedAt: task.CreatedAt},
+		TaskExternalId: task.ID,
+		// v1's task display name: the readable id and the unix second the task was created
+		DisplayName:           fmt.Sprintf("%s-%d", task.Name, task.CreatedAt.Unix()),
 		Status:                enums.V1TaskStatus(task.Status),
 		ErrorMessage:          task.Error,
 		Input:                 transformersv2.Payload(task.Input, includePayloads),
@@ -63,6 +66,8 @@ func taskSummaryV2(details *repov2.RunDetails, task *repov2.RunTask, includePayl
 		ActionId:              &task.Name,
 		WorkflowName:          &details.Run.WorkflowName,
 	}
+
+	summary.StartedAt, summary.FinishedAt, summary.Duration = transformersv2.Timing(task)
 
 	if !includePayloads {
 		restricted := true

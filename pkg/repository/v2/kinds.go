@@ -20,6 +20,8 @@ const (
 	EventKindTaskSkipped        EventKind = 8
 	EventKindTaskRequeued       EventKind = 10
 	EventKindTaskAssignmentLost EventKind = 18
+	// EventKindTaskTimeoutRefreshed moves the current attempt's execution deadline (RefreshTimeout)
+	EventKindTaskTimeoutRefreshed EventKind = 19
 
 	EventKindDurableEntryCreated      EventKind = 30
 	EventKindDurableEntrySatisfied    EventKind = 31

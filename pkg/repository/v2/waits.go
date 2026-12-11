@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -23,10 +24,16 @@ func (r *viewController) RearmWait(ctx context.Context, tenantID uuid.UUID, name
 }
 
 func (r *viewController) registerWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID, latestNode int64, conditions []WaitCondition, at time.Time) error {
+	entry := DurableEntryHeader{NodeID: nodeID, InvocationCount: parent.InvocationCount, Kind: DurableEntryKindWait, TaskID: parent.TaskID, Conditions: conditions, Key: WaitEntryKey(conditions)}
+
+	return r.registerWaitEntry(ctx, tenantID, namespace, parent, latestNode, entry, at)
+}
+
+func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, latestNode int64, entry DurableEntryHeader, at time.Time) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-register-wait")
 	defer span.End()
 
-	if len(conditions) == 0 {
+	if len(entry.Conditions) == 0 {
 		return errors.New("a wait needs at least one condition")
 	}
 
@@ -39,21 +46,20 @@ func (r *viewController) registerWait(ctx context.Context, tenantID uuid.UUID, n
 	p := NewPipeline()
 	w := r.newWakeup(tenantID, place)
 
-	entry := DurableEntryHeader{NodeID: nodeID, InvocationCount: parent.InvocationCount, Kind: DurableEntryKindWait, TaskID: parent.TaskID, Conditions: conditions, Key: WaitEntryKey(conditions)}
-
 	if err := r.appendEntry(ctx, p, w, place, tenantID, parent, latestNode, entry); err != nil {
 		return err
 	}
 
-	rows := make([]sqlcv2.InsertWaitConditionOfParams, 0, len(conditions))
+	rows := make([]sqlcv2.InsertWaitConditionOfParams, 0, len(entry.Conditions))
 
-	for _, c := range conditions {
+	for _, c := range entry.Conditions {
 		row := sqlcv2.InsertWaitConditionOfParams{
 			TenantID:        tenantID,
 			Namespace:       namespace,
 			TaskID:          parent.TaskID,
-			DurableNodeID:   nodeID,
+			DurableNodeID:   entry.NodeID,
 			Kind:            c.Kind,
+			Action:          sqlcv2.V2WaitAction(cmp.Or(c.Action, string(sqlcv2.V2WaitActionCREATE))),
 			OrGroupID:       c.OrGroupID,
 			ReadableDataKey: c.ReadableDataKey,
 			RegisteredAt:    pgtype.Timestamptz{Time: at, Valid: true},

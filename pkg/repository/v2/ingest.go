@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/internal/cel"
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -28,6 +29,25 @@ type UserEvent struct {
 	ID      uuid.UUID
 	Key     string
 	Payload []byte
+}
+
+// expressionKeys are the keys of the events that a wait has a condition with an expression on. It
+// is read ahead of the batch: a wait registered meanwhile gets the event without its payload, and
+// its expression does not match it.
+func (r *viewController) expressionKeys(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent) (map[string]struct{}, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+
+	keys := enumerables.Uniq(enumerables.Map(events, func(e *UserEvent) string { return e.Key }))
+
+	rows, err := r.queries.ListEventKeysWithExpressionWaits(ctx, r.pool, sqlcv2.ListEventKeysWithExpressionWaitsParams{TenantID: tenantID, Namespace: namespace, EventKeys: keys})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read the waits filtering events: %w", err)
+	}
+
+	return enumerables.ToSet(rows, func(k string) string { return k }), nil
 }
 
 // DurableSpawn is the durable task whose request spawns the children of a SpawnDurable batch.
@@ -68,15 +88,19 @@ type CreateTaskOpts struct {
 	// Final creates the task already final, never queued: a DAG step the DAG operator skipped or
 	// cancelled. SpawnDurable only.
 	Final *CreatedFinal
+	// Attempt is the attempt the task starts on: a DAG step's is its DAG run's
+	Attempt int32
 	// replay is set when the task is a finalized run being replayed under its own id
 	replay *replayOf
 }
 
-// CreatedFinal is the final status a task is created with.
+// CreatedFinal is the final status a task is created with. Skipped: a DAG step that did not run,
+// which completes.
 type CreatedFinal struct {
 	Status  TaskFinalStatus
 	Payload []byte
 	Error   *string
+	Skipped bool
 }
 
 // IdempotencyCollision is a task that was not created because another run holds its idempotency
@@ -128,6 +152,28 @@ func (t *CreateTaskOpts) queue() string {
 	return t.Config.ActionID
 }
 
+// desiredLabels are the labels the task wants of its worker: its trigger's, as v1 lets them
+// replace the version's, else the version's.
+func (t *CreateTaskOpts) desiredLabels() ([]byte, error) {
+	var trigger []DesiredLabel
+
+	if len(t.DesiredWorkerLabels) > 0 {
+		if err := json.Unmarshal(t.DesiredWorkerLabels, &trigger); err != nil {
+			return nil, fmt.Errorf("task %s: could not read its desired worker labels: %w", t.Config.Name, err)
+		}
+	}
+
+	if len(trigger) > 0 {
+		return t.DesiredWorkerLabels, nil
+	}
+
+	if len(t.Config.DesiredLabels) == 0 {
+		return nil, nil
+	}
+
+	return json.Marshal(t.Config.DesiredLabels)
+}
+
 func (t *CreateTaskOpts) priority() int32 {
 	if t.Priority != nil {
 		return *t.Priority
@@ -161,6 +207,8 @@ type FinalizeTaskOpts struct {
 	// RetryAfter is the delay a failed attempt's worker asked for its retry (FailTask), in place of
 	// the version's backoff
 	RetryAfter *time.Duration
+	// StepErrors: a failed DAG run's (ReportHeader)
+	StepErrors map[string]string
 }
 
 // TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
@@ -171,7 +219,9 @@ type TaskInfo struct {
 	AdditionalMetadata []byte
 	Attempt            int32
 	IsDurable          bool
-	VersionName        string
+	// IsDAG: a DAG run, which the scheduler drives through its steps and never assigns
+	IsDAG       bool
+	VersionName string
 	// ActionID names the task as the SDKs know it, with VersionName (TaskName)
 	ActionID string
 	Waiter   *Waiter
@@ -204,6 +254,8 @@ type RunLookup struct {
 	Chunks []int64
 	// RetryCount counts the attempts before the current one, retries and replays alike
 	RetryCount int32
+	// StartedAt is nil until the run starts, FinishedAt until it is final
+	StartedAt, FinishedAt *time.Time
 	// Final is nil while the run is live.
 	Final *FinalRun
 }
@@ -557,6 +609,12 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 		return nil, err
 	}
 
+	filtered, err := r.expressionKeys(ctx, tenantID, namespace, events)
+
+	if err != nil {
+		return nil, err
+	}
+
 	now := time.Now()
 	keyed := 0
 
@@ -648,7 +706,13 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
 	for _, event := range events {
-		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key}, event.Payload); err != nil {
+		header := UserEventHeader{Namespace: namespace, Key: event.Key}
+
+		if enumerables.HasKey(filtered, event.Key) && json.Valid(event.Payload) {
+			header.Payload = event.Payload
+		}
+
+		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, header, event.Payload); err != nil {
 			return nil, err
 		}
 	}
@@ -707,6 +771,12 @@ type entryOf struct {
 
 // queueTask queues a task's TASK_CREATED and its projections onto p.
 func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, tenantID uuid.UUID, namespace string, place Placement, now time.Time, t *CreateTaskOpts, entry *entryOf) error {
+	labels, err := t.desiredLabels()
+
+	if err != nil {
+		return err
+	}
+
 	header := TaskCreatedHeader{
 		Namespace:           namespace,
 		TaskVersionID:       t.Config.ID,
@@ -716,13 +786,16 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		SlotType:            t.Config.SlotType(),
 		Sticky:              t.Config.Sticky,
 		DesiredWorker:       t.DesiredWorkerID,
-		DesiredWorkerLabels: t.DesiredWorkerLabels,
+		DesiredWorkerLabels: labels,
 		RootTaskID:          t.RootTaskID,
 		ParentTaskID:        t.ParentTaskID,
 		ChildIndex:          t.ChildIndex,
 		ChildKey:            t.ChildKey,
 		AdditionalMetadata:  t.AdditionalMetadata,
 		IdempotencyKey:      t.idempotencyKey,
+		DAG:                 t.Config.shape(),
+		Attempt:             t.Attempt,
+		ExecutionTimeout:    t.Config.ExecutionTimeout,
 	}
 
 	if t.TriggeringEventID != nil {
@@ -731,6 +804,7 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 
 	if t.replay != nil {
 		header.Attempt = t.replay.attempt
+		header.LatestNodeID = t.replay.latestNode
 	}
 
 	concurrency, limits, err := evalPolicies(t)
@@ -745,6 +819,12 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		header.Waiter = &Waiter{TaskID: entry.TaskID, NodeID: t.NodeID, DAG: entry.DAG}
 
 		created := DurableEntryHeader{NodeID: t.NodeID, InvocationCount: entry.InvocationCount, Kind: DurableEntryKindRun, TaskID: t.ID, Step: t.Config.StepReadableID, Key: t.EntryKey}
+
+		created.DAG = entry.DAG
+
+		if t.Final != nil {
+			created.Skipped = t.Final.Skipped
+		}
 
 		if t.ChildKey != nil {
 			created.SpawnKey = *t.ChildKey
@@ -796,11 +876,12 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		Priority:            t.priority(),
 		Sticky:              t.Config.Sticky,
 		DesiredWorkerID:     t.DesiredWorkerID,
-		DesiredWorkerLabels: t.DesiredWorkerLabels,
+		DesiredWorkerLabels: labels,
 		ScheduleTimeoutAt:   pgtype.Timestamptz{Time: now.Add(t.Config.ScheduleTimeout), Valid: true},
 		TriggeringEventID:   t.TriggeringEventID,
 		AdditionalMetadata:  t.AdditionalMetadata,
 		IdempotencyKey:      nullTextPtr(t.idempotencyKey),
+		RetryCount:          header.Attempt,
 		EventSequence:       place.EventSequence,
 		ChunkID:             place.ChunkID,
 		ConcurrencyKeys:     concurrencyKeys(concurrency),
@@ -1126,7 +1207,7 @@ func (r *viewController) queueFinal(ctx context.Context, p *Pipeline, w *wakeup,
 		}
 	}
 
-	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: cmp.Or(opts.Reason, "worker_report"), Error: opts.ErrorMessage}
+	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: cmp.Or(opts.Reason, "worker_report"), Error: opts.ErrorMessage, StepErrors: opts.StepErrors}
 
 	if opts.Waiter != nil {
 		header.SatisfiedWaiter = &SatisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
@@ -1168,7 +1249,7 @@ func (r *viewController) queueFinal(ctx context.Context, p *Pipeline, w *wakeup,
 	// final event stays its last, and the update below finds no row.
 	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
 
-	entry := DurableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
+	entry := DurableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID, DAG: opts.Waiter.DAG}
 
 	var body []byte
 
@@ -1210,6 +1291,7 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 		AdditionalMetadata: row.AdditionalMetadata,
 		Attempt:            row.Attempt,
 		IsDurable:          row.IsDurable,
+		IsDAG:              row.IsDag,
 		VersionName:        row.VersionName,
 		ActionID:           row.ActionID.String,
 		InvocationCount:    row.InvocationCount.Int32,
@@ -1278,6 +1360,14 @@ func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.
 	return *holder, true, nil
 }
 
+func timestamptzPtr(t pgtype.Timestamptz) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+
+	return &t.Time
+}
+
 func (r *viewController) LookupRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*RunLookup, error) {
 	rows, err := r.queries.ListRuns(ctx, r.pool, sqlcv2.ListRunsParams{TenantID: tenantID, Ids: ids})
 
@@ -1289,6 +1379,7 @@ func (r *viewController) LookupRuns(ctx context.Context, tenantID uuid.UUID, ids
 
 	for _, row := range rows {
 		run := &RunLookup{ID: row.ID, Namespace: row.Namespace, DisplayName: row.DisplayName, ActionID: row.ActionID.String, Status: row.Status, CreatedEventID: row.CreatedEventID, RetryCount: row.RetryCount}
+		run.StartedAt, run.FinishedAt = timestamptzPtr(row.StartedAt), timestamptzPtr(row.FinishedAt)
 
 		// every chunk of the ranges, in order; the ranges are canonical [lower, upper)
 		for _, rg := range row.ChunkRanges {

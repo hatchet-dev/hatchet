@@ -272,6 +272,7 @@ func (m *namespaceManager) extendWaits(ctx context.Context, now time.Time) {
 			task:         row.TaskID,
 			node:         row.DurableNodeID.Int64,
 			kind:         row.Kind,
+			action:       string(row.Action),
 			orGroupID:    row.OrGroupID,
 			key:          row.ReadableDataKey,
 			expression:   row.Expression.String,

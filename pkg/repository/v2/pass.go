@@ -40,6 +40,14 @@ type Assignment struct {
 	// the concurrency slots the assignment holds and the rate-limit units it consumes
 	ConcurrencyHeld []HeldSlot
 	RateLimits      []AdmittedUnits
+	// ExecutionTimeout is how long the assignment may run, zero for no limit
+	ExecutionTimeout time.Duration
+}
+
+// Timeout fails an assignment that ran past its execution deadline, as a worker's failure would:
+// retried while the task has a retry left. The worker running it is told to stop.
+type Timeout struct {
+	Assignment
 }
 
 // Cancel is the scheduler cancelling a task its concurrency strategy turned away: the task is
@@ -77,6 +85,22 @@ type WaitSatisfied struct {
 	TaskID uuid.UUID
 	NodeID int64
 	Result []byte
+	// Events are the user events that satisfied conditions, whose payloads the result gets
+	Events []WaitEvent
+	// DAG: the wait is the condition gate of Step, a step of the DAG run TaskID; Action is what its
+	// conditions decided, QUEUE, SKIP or CANCEL
+	DAG    bool
+	Step   string
+	Action string
+}
+
+// WaitEvent is a user event that satisfied a wait's condition.
+type WaitEvent struct {
+	Action          string
+	ReadableDataKey string
+	ChunkID         int64
+	TopicID         uuid.UUID
+	EventID         int64
 }
 
 // Decisions is one pass of a namespace's scheduler, in the order it is written.
@@ -87,10 +111,12 @@ type Decisions struct {
 	Waits       []WaitSatisfied
 	Assignments []Assignment
 	Cancels     []Cancel
+	Timeouts    []Timeout
+	DAGs        []DAGAdvance
 }
 
 func (d Decisions) Len() int {
-	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels)
+	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels) + len(d.Timeouts) + len(d.DAGs)
 }
 
 // onlyAssigns: a pass that only assigns commits without waiting for its WAL flush (design 3.4: the
@@ -98,7 +124,7 @@ func (d Decisions) Len() int {
 // reassigned under a new attempt). One that requeues, marks a delivery lost or downs a worker
 // waits for the flush.
 func (d Decisions) onlyAssigns() bool {
-	return d.Len()-len(d.Cancels) == len(d.Assignments)
+	return d.Len()-len(d.Cancels)-len(d.Timeouts)-len(d.DAGs) == len(d.Assignments)
 }
 
 // PassContext is where and for whom a pass writes. Now is the instant its decisions were made for:
@@ -149,21 +175,69 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 		ps.then(func() error { return execResult(async.Exec) })
 	}
 
-	// the cancels follow the batch, so a pass refused by the fence cancels nothing
+	// the cancels, timeouts and the DAG runs' writes follow the batch, so a pass refused by the
+	// fence writes none of them
 	events, err := ps.commit(ctx)
 
 	if err != nil {
 		return nil, err
 	}
 
-	return append(events, r.cancel(ctx, pc, d.Cancels)...), nil
+	r.advanceDAGs(ctx, pc, d.DAGs)
+
+	events = append(events, r.cancel(ctx, pc, d.Cancels)...)
+	r.timeOut(ctx, pc, d.Timeouts)
+
+	return events, nil
+}
+
+// timeOut fails each assignment on its own, guarded on its attempt: one the worker has reported on
+// since is refused and the rest go on. Its events reach the scheduler through the wake-up.
+func (r *schedulerRepository) timeOut(ctx context.Context, pc PassContext, timeouts []Timeout) {
+	for _, t := range timeouts {
+		msg := "Task exceeded timeout of " + t.ExecutionTimeout.String()
+		attempt := t.Attempt
+
+		_, _, err := r.views.FailTask(ctx, pc.Namespace.TenantID, pc.Namespace.Namespace, FinalizeTaskOpts{
+			TaskID:       t.TaskID,
+			Status:       TaskFinalStatusFailed,
+			Payload:      []byte(msg),
+			ErrorMessage: &msg,
+			IsDurable:    t.IsDurable,
+			Waiter:       t.Waiter,
+			Attempt:      &attempt,
+			Reason:       "timeout",
+		}, attempt, true)
+
+		if err != nil {
+			if !IsTaskNotActive(err) {
+				r.l.Error().Err(err).Str("task_id", t.TaskID.String()).Msg("v2 scheduler: could not time out task")
+			}
+
+			continue
+		}
+
+		if t.ProcessID == uuid.Nil {
+			continue
+		}
+
+		r.push(ctx, t.ProcessID, pc.Namespace.TenantID, []*DispatchMessage{{
+			Kind:              DispatchMessageCancel,
+			TenantID:          pc.Namespace.TenantID,
+			Namespace:         pc.Namespace.Namespace,
+			TenantNamespaceID: pc.Placement.TenantNamespaceID,
+			TaskID:            t.TaskID,
+			WorkerID:          t.WorkerID,
+			Attempt:           attempt,
+		}})
+	}
 }
 
 // cancel finalizes each task on its own, as a worker's report would: a task that is no longer
 // active on the attempt is refused and the rest go on. A worker running a cancelled task is told
 // once its event has committed.
 func (r *schedulerRepository) cancel(ctx context.Context, pc PassContext, cancels []Cancel) []EventRow {
-	vc := &viewController{sharedRepository: r.sharedRepository, log: r.log, pubsub: r.pubsub}
+	vc := r.views
 
 	var events []EventRow
 
@@ -305,12 +379,20 @@ func (ps *pass) appended(ev event, row appendedRow) EventRow {
 }
 
 func (ps *pass) assign(ctx context.Context, a Assignment) {
+	var timeoutAt *time.Time
+
+	if a.ExecutionTimeout > 0 {
+		at := ps.Now.Add(a.ExecutionTimeout)
+		timeoutAt = &at
+	}
+
 	ev, ok := ps.event(a.TaskID, EventKindTaskAssigned, TaskAssignedHeader{
 		WorkerID:        a.WorkerID,
 		ProcessID:       a.ProcessID,
 		Attempt:         a.Attempt + a.Bump,
 		At:              ps.Now,
 		InvocationCount: a.InvocationCount,
+		TimeoutAt:       timeoutAt,
 		ConcurrencyHeld: nonNil(a.ConcurrencyHeld),
 		RateLimits:      nonNil(a.RateLimits),
 	})
@@ -325,6 +407,7 @@ func (ps *pass) assign(ctx context.Context, a Assignment) {
 		Attempt:           a.Attempt,
 		WorkerID:          a.WorkerID,
 		Bump:              a.Bump,
+		TimeoutAt:         nullTimestamptz(timeoutAt),
 		IsDurable:         a.IsDurable,
 		TenantNamespaceID: ps.Placement.TenantNamespaceID,
 		Kind:              int16(ev.kind),
@@ -396,7 +479,16 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) {
 // still there: the task is not final and the wait was not satisfied already. The worker is told
 // once the scheduler has read the event back.
 func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) {
-	payload, err := Frame(DurableEntryHeader{NodeID: ws.NodeID, Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}, ws.Result)
+	result, err := ps.waitResult(ctx, ws)
+
+	if err != nil {
+		ps.err = cmp.Or(ps.err, err)
+		return
+	}
+
+	header := DurableEntryHeader{NodeID: ws.NodeID, Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID, DAG: ws.DAG, Step: ws.Step, Action: ws.Action}
+
+	payload, err := Frame(header, result)
 
 	if err != nil {
 		ps.err = cmp.Or(ps.err, err)
@@ -416,6 +508,42 @@ func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) {
 	}})
 
 	guard(ps, ev, res.QueryRow)
+}
+
+// waitResult is the wait's result with the payload of each user event that satisfied it, in v1's
+// shape: under the condition's action and readable key.
+func (ps *pass) waitResult(ctx context.Context, ws WaitSatisfied) ([]byte, error) {
+	if len(ws.Events) == 0 {
+		return ws.Result, nil
+	}
+
+	out := make(map[string]map[string][]json.RawMessage)
+
+	if len(ws.Result) > 0 {
+		if err := json.Unmarshal(ws.Result, &out); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, ev := range ws.Events {
+		_, body, err := ps.r.views.ReadEvent(ctx, ps.Placement.TenantNamespaceID, []int64{ev.ChunkID}, ev.TopicID, ev.EventID)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if len(body) == 0 {
+			body = []byte("{}")
+		}
+
+		if out[ev.Action] == nil {
+			out[ev.Action] = make(map[string][]json.RawMessage)
+		}
+
+		out[ev.Action][ev.ReadableDataKey] = append(out[ev.Action][ev.ReadableDataKey], body)
+	}
+
+	return json.Marshal(out)
 }
 
 // workerDown writes the verdict, which holds only while the worker is still UP on the process.

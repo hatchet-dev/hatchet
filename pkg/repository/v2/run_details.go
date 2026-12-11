@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,8 +27,10 @@ type RunDetails struct {
 // RunTask is one task of a run. Status is v1's task status: QUEUED, RUNNING, COMPLETED, FAILED or
 // CANCELLED.
 type RunTask struct {
-	ID            uuid.UUID
-	ParentID      *uuid.UUID
+	ID       uuid.UUID
+	ParentID *uuid.UUID
+	// RootID is the run the task belongs to: a DAG step's DAG run, else the task itself
+	RootID        uuid.UUID
 	TaskVersionID uuid.UUID
 	// Name is the task's name as the SDKs know it; empty for a DAG run
 	Name string
@@ -42,6 +45,8 @@ type RunTask struct {
 	Error              *string
 	AdditionalMetadata []byte
 	CreatedAt          time.Time
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
 	RetryCount         int32
 }
 
@@ -118,6 +123,11 @@ func (r *viewController) GetRunDetails(ctx context.Context, runID uuid.UUID) (*R
 				return nil, err
 			}
 
+			// a step's condition gate is an entry of the run's own
+			if entry.Kind == DurableEntryKindWait {
+				continue
+			}
+
 			stepIDs = append(stepIDs, entry.TaskID)
 		}
 	}
@@ -170,16 +180,24 @@ func (r *viewController) runTask(ctx context.Context, place Placement, run *RunL
 	task := &RunTask{
 		ID:                 run.ID,
 		ParentID:           created.ParentTaskID,
+		RootID:             run.ID,
 		TaskVersionID:      created.TaskVersionID,
 		Name:               TaskName(run.DisplayName, created.ActionID),
 		WorkflowName:       cfg.Name,
 		DisplayName:        run.DisplayName,
-		IsDAG:              IsDAGRun(created.ActionID),
+		IsDAG:              created.DAG != nil,
 		Input:              input,
 		AdditionalMetadata: created.AdditionalMetadata,
 		CreatedAt:          time.Unix(sec, nsec),
 		Status:             "QUEUED",
 		RetryCount:         run.RetryCount,
+		StartedAt:          run.StartedAt,
+		FinishedAt:         run.FinishedAt,
+	}
+
+	// a DAG step is a task of its DAG run; a child a durable task spawned is a run of its own
+	if created.Waiter != nil && created.Waiter.DAG {
+		task.RootID = created.Waiter.TaskID
 	}
 
 	if run.Final == nil {
@@ -298,7 +316,7 @@ func uuidv7At(t time.Time) uuid.UUID {
 	var id uuid.UUID
 
 	ms := max(t.UnixMilli(), 0)
-	id[0], id[1], id[2], id[3], id[4], id[5] = byte(ms>>40), byte(ms>>32), byte(ms>>24), byte(ms>>16), byte(ms>>8), byte(ms)
+	binary.BigEndian.PutUint64(id[:8], uint64(ms)<<16) // nolint: gosec // ms is clamped to 0 or more above
 	id[6] = 0x70
 	id[8] = 0x80
 
@@ -315,8 +333,4 @@ func (r *viewController) ListWorkflows(ctx context.Context, tenantID uuid.UUID, 
 	}
 
 	return r.queries.ListLatestTaskVersions(ctx, r.pool, params)
-}
-
-func (r *viewController) ListDAGNames(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
-	return r.queries.ListDAGNames(ctx, r.pool, tenantID)
 }

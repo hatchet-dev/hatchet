@@ -15,6 +15,8 @@ import (
 	"github.com/google/uuid"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -27,9 +29,6 @@ const durableBranchID = 1
 type durableSession struct {
 	mu     sync.Mutex
 	sendFn func(*contracts.DurableTaskResponse) error
-	// unwrapOutputs: the session takes a child's output as its worker returned it, not under the
-	// child's name (the DAG operator's)
-	unwrapOutputs bool
 }
 
 func (s *durableSession) send(resp *contracts.DurableTaskResponse) error {
@@ -51,11 +50,8 @@ func (d *Dispatcher) DurableTask(
 	receive func() (*contracts.DurableTaskRequest, error),
 	send func(*contracts.DurableTaskResponse) error,
 ) error {
-	return d.serveDurable(ctx, tenantID, &durableSession{sendFn: send}, receive)
-}
+	session := &durableSession{sendFn: send}
 
-// serveDurable reads a durable session's requests until receive ends.
-func (d *Dispatcher) serveDurable(ctx context.Context, tenantID uuid.UUID, session *durableSession, receive func() (*contracts.DurableTaskRequest, error)) error {
 	var registered []uuid.UUID
 
 	defer func() {
@@ -305,6 +301,18 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 			}
 
 			create.DesiredWorkerID = &desired
+		}
+
+		if len(opt.DesiredWorkerLabels) > 0 {
+			rows := make([]*sqlcv1.GetDesiredLabelsRow, 0, len(opt.DesiredWorkerLabels))
+
+			for key, label := range opt.DesiredWorkerLabels {
+				rows = append(rows, v1.ProtoToDesiredWorkerLabel(key, label.StrValue, label.IntValue, label.Required, label.Weight, label.Comparator))
+			}
+
+			if create.DesiredWorkerLabels, err = json.Marshal(rows); err != nil {
+				return true, fmt.Errorf("could not encode desired worker labels: %w", err)
+			}
 		}
 
 		tasks = append(tasks, create)
@@ -815,12 +823,10 @@ func (d *Dispatcher) sendSatisfied(ctx context.Context, e *repov2.SatisfiedEntry
 	}
 
 	if e.Status != "COMPLETED" {
-		msg := entryError(e.Status, e.Payload)
+		msg := string(e.Payload)
 		resp.Payload = nil
 		resp.IsFailure = true
 		resp.ErrorMessage = &msg
-	} else if session.unwrapOutputs {
-		resp.Payload = unwrapStepOutput(e.Payload)
 	}
 
 	err := session.send(&contracts.DurableTaskResponse{

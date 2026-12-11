@@ -22,7 +22,9 @@ type scheduler struct {
 	// tenantNamespaceID is the namespace's surrogate (v2_tenant_namespace.id), on every message pushed
 	tenantNamespaceID int64
 
-	tasks  map[uuid.UUID]*task
+	tasks map[uuid.UUID]*task
+	// dags are the DAG runs, which are never assigned: the scheduler runs them from their topics
+	dags   map[uuid.UUID]*dagRun
 	queues map[string]*list.List // action id -> queued tasks, by priority then age
 	// backoff are the retried tasks waiting for their retryAt, out of their queues
 	backoff map[uuid.UUID]*task
@@ -59,6 +61,8 @@ type scheduler struct {
 	// waitTombstones are the satisfied waits, by their DURABLE_ENTRY_SATISFIED: a registration
 	// delivered after it must not hold the wait again (see tombstones)
 	waitTombstones map[waitKey]int64
+	// eventWaits are the held waits with a condition on each user event key
+	eventWaits map[string]map[waitKey]struct{}
 
 	// ackTimeout is how long an assignment may go without any report from its worker;
 	// heartbeatTimeout how long a worker may go without a heartbeat
@@ -78,6 +82,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		heartbeatTimeout:  heartbeatTimeout,
 		pendingTimeout:    ackTimeout,
 		tasks:             make(map[uuid.UUID]*task),
+		dags:              make(map[uuid.UUID]*dagRun),
 		queues:            make(map[string]*list.List),
 		backoff:           make(map[uuid.UUID]*task),
 		workers:           make(map[uuid.UUID]*worker),
@@ -91,13 +96,16 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		waitHorizon:       waitHorizon,
 		ready:             make(map[waitKey]*wait),
 		waitTombstones:    make(map[waitKey]int64),
+		eventWaits:        make(map[string]map[waitKey]struct{}),
 	}
 }
 
 // load builds the state from the snapshot's views; the pointers come with the rows.
 func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	for _, w := range snap.Workers {
-		s.up(w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots).lastEventID = w.LastEventID
+		up := s.up(w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots)
+		up.setLabels(w.Labels)
+		up.lastEventID = w.LastEventID
 	}
 
 	for _, row := range snap.RateLimits {
@@ -124,6 +132,7 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 			task:         row.TaskID,
 			node:         row.DurableNodeID.Int64,
 			kind:         row.Kind,
+			action:       string(row.Action),
 			orGroupID:    row.OrGroupID,
 			key:          row.ReadableDataKey,
 			expression:   row.Expression.String,
@@ -134,6 +143,11 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	}
 
 	s.loadWaits(waits)
+
+	// a DAG run is its topic's events, applied as the tail applies them
+	for _, row := range snap.DAGEvents {
+		s.apply(row)
+	}
 }
 
 func timePtr(t pgtype.Timestamptz) *time.Time {
@@ -176,8 +190,8 @@ func concurrencyByTask(rows []*sqlcv2.ListActiveRunConcurrencyRow) map[uuid.UUID
 }
 
 func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrency []repov2.TaskConcurrency) {
-	// a DAG run is orchestrated by the writes of its steps, never assigned
-	if row.ActionID.String == "" {
+	// a DAG run is its topic's events, which the snapshot reads for it: it is never assigned
+	if row.IsDag {
 		return
 	}
 
@@ -192,6 +206,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		invocation:     row.InvocationCount.Int32,
 		lastEventID:    row.LastEventID,
 		concurrency:    concurrency,
+		affinity:       newAffinity(row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
 	}
 
 	for i, key := range row.RateLimitKeys {
@@ -200,6 +215,12 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 
 	if row.IsDurable {
 		t.slotType = repov2.SlotTypeDurable
+	}
+
+	t.execTimeout = execTimeout(t.slotType, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
+
+	if row.TimeoutAt.Valid {
+		t.timeoutAt = row.TimeoutAt.Time
 	}
 
 	s.add(t)
@@ -270,6 +291,8 @@ func (s *scheduler) prune(applied int64) {
 			delete(s.waitTombstones, k)
 		}
 	}
+
+	s.pruneDAGs(applied)
 }
 
 // reachable: the worker has an action stream, has been heard from within the heartbeat timeout,

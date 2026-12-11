@@ -145,24 +145,9 @@ type entryRef struct {
 // responses. ctx bounds the handshake; the invocation itself is detached from it and ends on
 // Close.
 func (ss *Session) OpenDurable(ctx context.Context, taskExternalId uuid.UUID, invocation int32) (DurableChannel, error) {
-	register := func(sctx context.Context) (chan<- *v1contracts.DurableTaskRequest, <-chan *v1contracts.DurableTaskResponse, error) {
-		return ss.svc.dispatcher.RegisterDurableTask(WithTenant(sctx, ss.tenant), taskExternalId)
-	}
+	sctx, cancel := context.WithCancel(WithTenant(context.WithoutCancel(ctx), ss.tenant))
 
-	return OpenDurableChannel(ctx, register, ss.workerId, taskExternalId, invocation, &ss.l)
-}
-
-// RegisterDurableFunc serves one durable invocation over channels: the engine reads the requests
-// sent on the first and answers on the second, which it closes when it is done. ctx ends the
-// invocation.
-type RegisterDurableFunc func(ctx context.Context) (chan<- *v1contracts.DurableTaskRequest, <-chan *v1contracts.DurableTaskResponse, error)
-
-// OpenDurableChannel is Session.OpenDurable for any engine that serves durable invocations over
-// channels.
-func OpenDurableChannel(ctx context.Context, register RegisterDurableFunc, workerId, taskExternalId uuid.UUID, invocation int32, l *zerolog.Logger) (DurableChannel, error) {
-	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-
-	reqCh, respCh, err := register(sctx)
+	reqCh, respCh, err := ss.svc.dispatcher.RegisterDurableTask(sctx, taskExternalId)
 
 	if err != nil {
 		cancel()
@@ -175,10 +160,10 @@ func OpenDurableChannel(ctx context.Context, register RegisterDurableFunc, worke
 		ctx:            sctx,
 		cancel:         cancel,
 		closed:         make(chan struct{}),
-		l:              l.With().Str("task_external_id", taskExternalId.String()).Int32("invocation", invocation).Logger(),
+		l:              ss.l.With().Str("task_external_id", taskExternalId.String()).Int32("invocation", invocation).Logger(),
 		taskExternalId: taskExternalId.String(),
 		invocation:     invocation,
-		workerId:       workerId.String(),
+		workerId:       ss.workerId.String(),
 		held:           make(map[entryRef][]*v1contracts.DurableTaskResponse),
 		wanted:         make(map[entryRef]struct{}),
 		delivered:      make(map[entryRef]struct{}),
@@ -186,14 +171,14 @@ func OpenDurableChannel(ctx context.Context, register RegisterDurableFunc, worke
 		recvLoopDone:   make(chan struct{}),
 	}
 
-	registerWorker := &v1contracts.DurableTaskRequest{
+	register := &v1contracts.DurableTaskRequest{
 		Message: &v1contracts.DurableTaskRequest_RegisterWorker{
 			RegisterWorker: &v1contracts.DurableTaskRequestRegisterWorker{WorkerId: ch.workerId},
 		},
 	}
 
 	select {
-	case reqCh <- registerWorker:
+	case reqCh <- register:
 	case <-ctx.Done():
 		ch.abandon()
 		return nil, fmt.Errorf("durable session interrupted before the register worker request was sent: %w", ctx.Err())

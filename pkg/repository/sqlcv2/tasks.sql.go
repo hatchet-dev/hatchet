@@ -141,7 +141,8 @@ SELECT
     t.root_task_id,
     t.additional_metadata,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
-    v.is_durable,
+    (v.kind = 'DURABLE_TASK' OR (v.kind = 'DAG' AND v.parent_task_version_id IS NULL))::boolean AS is_durable,
+    (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
     v.name AS version_name,
     t.action_id,
     d.invocation_count,
@@ -174,6 +175,7 @@ type GetActiveTaskInfoRow struct {
 	AdditionalMetadata []byte      `json:"additional_metadata"`
 	Attempt            int32       `json:"attempt"`
 	IsDurable          bool        `json:"is_durable"`
+	IsDag              bool        `json:"is_dag"`
 	VersionName        string      `json:"version_name"`
 	ActionID           pgtype.Text `json:"action_id"`
 	InvocationCount    pgtype.Int4 `json:"invocation_count"`
@@ -194,6 +196,7 @@ func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveT
 		&i.AdditionalMetadata,
 		&i.Attempt,
 		&i.IsDurable,
+		&i.IsDag,
 		&i.VersionName,
 		&i.ActionID,
 		&i.InvocationCount,
@@ -411,7 +414,18 @@ SELECT
     d.invocation_count,
     t.rate_limit_keys,
     t.rate_limit_units,
-    t.retry_after
+    t.retry_after,
+    t.timeout_at,
+    v.execution_timeout,
+    t.sticky,
+    t.desired_worker_id,
+    t.desired_worker_labels,
+    (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
+    (CASE WHEN v.kind = 'DAG' AND v.parent_task_version_id IS NULL THEN ARRAY(
+        SELECT DISTINCT generate_series(lower(r), upper(r) - 1) AS chunk_id
+        FROM unnest(t.chunk_ranges || COALESCE(d.chunk_ranges, '{}')) r
+        ORDER BY chunk_id
+    ) END)::bigint[] AS dag_chunk_ids
 FROM
     v2_active_runs t
 JOIN
@@ -431,23 +445,31 @@ type ListActiveRunsByNamespaceParams struct {
 }
 
 type ListActiveRunsByNamespaceRow struct {
-	ID              uuid.UUID          `json:"id"`
-	Status          V2RunStatus        `json:"status"`
-	ActionID        pgtype.Text        `json:"action_id"`
-	Priority        int32              `json:"priority"`
-	WorkerID        *uuid.UUID         `json:"worker_id"`
-	CreatedEventID  int64              `json:"created_event_id"`
-	LastEventID     int64              `json:"last_event_id"`
-	CreatedChunkID  int64              `json:"created_chunk_id"`
-	Attempt         int32              `json:"attempt"`
-	IsDurable       bool               `json:"is_durable"`
-	InvocationCount pgtype.Int4        `json:"invocation_count"`
-	RateLimitKeys   []string           `json:"rate_limit_keys"`
-	RateLimitUnits  []int32            `json:"rate_limit_units"`
-	RetryAfter      pgtype.Timestamptz `json:"retry_after"`
+	ID                  uuid.UUID          `json:"id"`
+	Status              V2RunStatus        `json:"status"`
+	ActionID            pgtype.Text        `json:"action_id"`
+	Priority            int32              `json:"priority"`
+	WorkerID            *uuid.UUID         `json:"worker_id"`
+	CreatedEventID      int64              `json:"created_event_id"`
+	LastEventID         int64              `json:"last_event_id"`
+	CreatedChunkID      int64              `json:"created_chunk_id"`
+	Attempt             int32              `json:"attempt"`
+	IsDurable           bool               `json:"is_durable"`
+	InvocationCount     pgtype.Int4        `json:"invocation_count"`
+	RateLimitKeys       []string           `json:"rate_limit_keys"`
+	RateLimitUnits      []int32            `json:"rate_limit_units"`
+	RetryAfter          pgtype.Timestamptz `json:"retry_after"`
+	TimeoutAt           pgtype.Timestamptz `json:"timeout_at"`
+	ExecutionTimeout    pgtype.Interval    `json:"execution_timeout"`
+	Sticky              V2StickyStrategy   `json:"sticky"`
+	DesiredWorkerID     *uuid.UUID         `json:"desired_worker_id"`
+	DesiredWorkerLabels []byte             `json:"desired_worker_labels"`
+	IsDag               bool               `json:"is_dag"`
+	DagChunkIds         []int64            `json:"dag_chunk_ids"`
 }
 
-// The scheduler's snapshot of a namespace: every live run, in creation order.
+// The scheduler's snapshot of a namespace: every live run, in creation order. A DAG run comes with
+// the chunks its events are in, which the scheduler rebuilds it from.
 func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg ListActiveRunsByNamespaceParams) ([]*ListActiveRunsByNamespaceRow, error) {
 	rows, err := db.Query(ctx, listActiveRunsByNamespace, arg.TenantID, arg.Namespace)
 	if err != nil {
@@ -472,6 +494,13 @@ func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg Li
 			&i.RateLimitKeys,
 			&i.RateLimitUnits,
 			&i.RetryAfter,
+			&i.TimeoutAt,
+			&i.ExecutionTimeout,
+			&i.Sticky,
+			&i.DesiredWorkerID,
+			&i.DesiredWorkerLabels,
+			&i.IsDag,
+			&i.DagChunkIds,
 		); err != nil {
 			return nil, err
 		}
@@ -643,7 +672,9 @@ SELECT
     t.created_event_id,
     NULL::bigint AS finalized_event_id,
     t.chunk_ranges,
-    t.retry_count
+    t.retry_count,
+    t.started_at,
+    NULL::timestamptz AS finished_at
 FROM
     v2_active_runs t
 WHERE
@@ -661,7 +692,9 @@ SELECT
     f.created_event_id,
     f.finalized_event_id,
     f.chunk_ranges,
-    f.retry_count
+    f.retry_count,
+    f.started_at,
+    f.finalized_at AS finished_at
 FROM
     v2_finalized_runs f
 WHERE
@@ -686,6 +719,8 @@ type ListRunsRow struct {
 	FinalizedEventID pgtype.Int8                 `json:"finalized_event_id"`
 	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
 	RetryCount       int32                       `json:"retry_count"`
+	StartedAt        pgtype.Timestamptz          `json:"started_at"`
+	FinishedAt       pgtype.Timestamptz          `json:"finished_at"`
 }
 
 // The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails
@@ -720,6 +755,8 @@ func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]
 			&i.FinalizedEventID,
 			&i.ChunkRanges,
 			&i.RetryCount,
+			&i.StartedAt,
+			&i.FinishedAt,
 		); err != nil {
 			return nil, err
 		}

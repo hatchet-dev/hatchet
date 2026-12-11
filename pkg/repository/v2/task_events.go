@@ -76,7 +76,7 @@ func (r *viewController) ListTaskEvents(ctx context.Context, tenantID, taskID uu
 
 		ev := &TaskEvent{ID: row.ID, TaskID: taskID, At: row.InsertedAt.Time, RetryCount: attempt}
 
-		switch EventKind(row.Kind) {
+		switch EventKind(row.Kind) { // nolint: exhaustive // the task's lifecycle events; the rest are not shown
 		case EventKindTaskCreated:
 			var h TaskCreatedHeader
 
@@ -108,7 +108,7 @@ func (r *viewController) ListTaskEvents(ctx context.Context, tenantID, taskID uu
 
 			ev.Type, ev.Message, ev.Error = TaskEventFailed, "Task failed.", h.Error
 
-			switch EventKind(row.Kind) {
+			switch EventKind(row.Kind) { // nolint: exhaustive // only the final kinds reach here; FAILED is the default above
 			case EventKindTaskCancelled:
 				ev.Type, ev.Message = TaskEventCancelled, "Task was cancelled."
 			case EventKindTaskSkipped:

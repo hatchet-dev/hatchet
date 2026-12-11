@@ -29,6 +29,10 @@ import (
 // runBackstopInterval is how often a session re-reads its open runs.
 const runBackstopInterval = time.Second
 
+// streamDrain is how long a stream session holds a run's final event: the run's chunks come on
+// their own subject, so the last of them may arrive just after it, and the hangup ends the stream.
+const streamDrain = 250 * time.Millisecond
+
 // partitionLinger is how long a partition's subscription outlives its last watch: a client that
 // runs tasks one after the other would otherwise subscribe and unsubscribe once per run.
 const partitionLinger = 30 * time.Second
@@ -45,7 +49,8 @@ type runWatcher struct {
 }
 
 type partitionSubscription struct {
-	refs        int
+	refs int
+	// unsubscribe drops the partition's wake-up and stream subscriptions
 	unsubscribe func() error
 	// idleSince is when the last watch left; the linger is measured from it
 	idleSince time.Time
@@ -69,16 +74,24 @@ func (w *runWatcher) watch(topicID uuid.UUID, partitionID int16, s *runSession) 
 	p, ok := w.partitions[partitionID]
 
 	if !ok {
-		unsubscribe, err := w.d.pubsub.Sub(msgqueue.V2PartitionTopic(partitionID), func(msg *msgqueue.Message) error {
+		handle := func(msg *msgqueue.Message) error {
 			w.handle(msg)
 			return nil
-		})
+		}
+
+		unsubscribeWakeups, err := w.d.pubsub.Sub(msgqueue.V2PartitionTopic(partitionID), handle)
 
 		if err != nil {
 			return fmt.Errorf("could not subscribe to partition %d: %w", partitionID, err)
 		}
 
-		p = &partitionSubscription{unsubscribe: unsubscribe}
+		unsubscribeStreams, err := w.d.pubsub.Sub(msgqueue.V2StreamTopic(partitionID), handle)
+
+		if err != nil {
+			return errors.Join(fmt.Errorf("could not subscribe to the streams of partition %d: %w", partitionID, err), unsubscribeWakeups())
+		}
+
+		p = &partitionSubscription{unsubscribe: func() error { return errors.Join(unsubscribeWakeups(), unsubscribeStreams()) }}
 		w.partitions[partitionID] = p
 	}
 
@@ -164,6 +177,11 @@ func mayReadRuns(ctx context.Context) bool {
 // handle is one wake-up: its rows go to the sessions watching their topics. A session's channel
 // that is full drops the row; its backstop recovers a final event, as it does a lost wake-up.
 func (w *runWatcher) handle(msg *msgqueue.Message) {
+	if msg.ID == msgqueue.MsgIDV2Stream {
+		w.handleChunks(msg)
+		return
+	}
+
 	if msg.ID != msgqueue.MsgIDV2Events {
 		return
 	}
@@ -196,6 +214,34 @@ func (w *runWatcher) handle(msg *msgqueue.Message) {
 	}
 }
 
+// handleChunks hands each chunk to the stream sessions watching its run. A session's channel that is
+// full drops the chunk, which nothing recovers.
+func (w *runWatcher) handleChunks(msg *msgqueue.Message) {
+	for _, payload := range msg.Payloads {
+		var chunk repov2.StreamChunk
+
+		if err := json.Unmarshal(payload, &chunk); err != nil {
+			w.d.l.Error().Err(err).Msg("v2 dispatcher: dropping undecodable stream chunk")
+			continue
+		}
+
+		w.mu.Lock()
+
+		for s := range w.topics[chunk.RunID] {
+			if !s.streams || s.tenantID != msg.TenantID {
+				continue
+			}
+
+			select {
+			case s.chunks <- chunk:
+			default:
+			}
+		}
+
+		w.mu.Unlock()
+	}
+}
+
 // runSession is one subscription stream: the runs it is waiting on, keyed by run id (the task's
 // id, which is also its topic). Its loop (serve) is the one goroutine that touches its runs, so
 // a run is answered exactly once, whichever of the wake-up and the backstop comes first.
@@ -205,6 +251,9 @@ type runSession struct {
 	// events is the watcher's hand-off; sized for a burst of wake-ups between two turns of the loop
 	events chan repov2.EventRow
 	open   map[uuid.UUID]*openRun
+	// streams: the session hands out its runs' stream chunks, which come on chunks
+	streams bool
+	chunks  chan repov2.StreamChunk
 }
 
 // openRun is a run the session waits on. Until the run is found (the client may subscribe before
@@ -237,14 +286,18 @@ type runEvent struct {
 	// reports a cancelled task); output is a completed run's body
 	errorMessage *string
 	output       []byte
+	// stepErrors are a failed DAG run's, by step
+	stepErrors map[string]string
+	// chunk is set for a stream chunk of the run, in place of a lifecycle event
+	chunk *repov2.StreamChunk
 }
 
 func (e *runEvent) final() bool {
-	return e.kind != repov2.EventKindTaskStarted
+	return e.chunk == nil && e.kind != repov2.EventKindTaskStarted
 }
 
 func (w *runWatcher) newSession(tenantID uuid.UUID) *runSession {
-	return &runSession{w: w, tenantID: tenantID, events: make(chan repov2.EventRow, 256), open: make(map[uuid.UUID]*openRun)}
+	return &runSession{w: w, tenantID: tenantID, events: make(chan repov2.EventRow, 256), open: make(map[uuid.UUID]*openRun), chunks: make(chan repov2.StreamChunk, 1024)}
 }
 
 // serve runs the session until ctx ends: requests are the client's run ids (nil when the session
@@ -255,12 +308,25 @@ func (s *runSession) serve(ctx context.Context, requests <-chan uuid.UUID, emit 
 	ticker := time.NewTicker(runBackstopInterval)
 	defer ticker.Stop()
 
+	// held are the final events of a stream session, handed out once drain fires
+	var (
+		held  []*runEvent
+		drain <-chan time.Time
+	)
+
 	for {
 		var events []*runEvent
+
+		// release: events are the held final events, handed out now
+		release := false
 
 		select {
 		case <-ctx.Done():
 			return nil
+		case chunk := <-s.chunks:
+			events = append(events, &runEvent{runID: chunk.RunID, chunk: &chunk})
+		case <-drain:
+			events, held, drain, release = held, nil, nil, true
 		case id := <-requests:
 			ev, _, err := s.add(ctx, id)
 
@@ -299,6 +365,18 @@ func (s *runSession) serve(ctx context.Context, requests <-chan uuid.UUID, emit 
 		}
 
 		for _, ev := range events {
+			if ev.final() && s.streams && !release {
+				if !slices.ContainsFunc(held, func(h *runEvent) bool { return h.runID == ev.runID }) {
+					held = append(held, ev)
+				}
+
+				if drain == nil {
+					drain = time.After(streamDrain)
+				}
+
+				continue
+			}
+
 			if ev.final() {
 				s.forget(ev.runID)
 			}
@@ -518,13 +596,22 @@ func (s *runSession) fromFinal(ctx context.Context, r *openRun, run *repov2.RunL
 		}
 
 		if r.taskName == "" && run.Final.Status == repov2.TaskFinalStatusFailed {
-			out, err := s.dagStepErrors(ctx, run.ID)
+			chunks := slices.Clone(run.Chunks)
+			slices.Reverse(chunks)
+
+			header, _, err := s.w.d.repo.Views().ReadEvent(ctx, r.place.TenantNamespaceID, chunks, run.ID, run.Final.EventID)
 
 			if err != nil {
 				return nil, err
 			}
 
-			ev.output = out
+			var final repov2.ReportHeader
+
+			if err := json.Unmarshal(header, &final); err != nil {
+				return nil, err
+			}
+
+			ev.stepErrors = final.StepErrors
 		}
 	default:
 		return nil, fmt.Errorf("unknown final status %s", run.Final.Status)
@@ -571,15 +658,7 @@ func (s *runSession) fromRow(ctx context.Context, row repov2.EventRow) (*runEven
 			ev.errorMessage = new(string)
 		}
 
-		if r.taskName == "" && row.Kind == repov2.EventKindTaskFailed {
-			out, err := s.dagStepErrors(ctx, row.TopicID)
-
-			if err != nil {
-				return nil, err
-			}
-
-			ev.output = out
-		}
+		ev.stepErrors = header.StepErrors
 
 		return ev, nil
 	}
@@ -599,28 +678,4 @@ func (s *runSession) fromRow(ctx context.Context, row repov2.EventRow) (*runEven
 	ev.output = repov2.UnwrapOutput(output, r.taskName, r.displayName)
 
 	return ev, nil
-}
-
-// dagStepErrors are the errors of a failed DAG run's steps, {readable id: error}: v1 reports one
-// failed result per step. The run's own error is the first of them only.
-func (s *runSession) dagStepErrors(ctx context.Context, runID uuid.UUID) ([]byte, error) {
-	log, err := s.w.d.repo.Views().ReadDurableLog(ctx, s.tenantID, runID)
-
-	if err != nil {
-		return nil, err
-	}
-
-	errs := make(map[string]string)
-
-	for _, e := range log {
-		if e.Kind == repov2.DurableEntryKindRun && !e.Superseded && e.Step != "" && e.Satisfied && e.Status == string(repov2.TaskFinalStatusFailed) {
-			errs[e.Step] = string(e.Payload)
-		}
-	}
-
-	if len(errs) == 0 {
-		return nil, nil
-	}
-
-	return json.Marshal(errs)
 }

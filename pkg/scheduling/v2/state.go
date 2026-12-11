@@ -26,6 +26,8 @@ const (
 	pendingDown
 	pendingCancel
 	pendingSatisfy
+	pendingDAG
+	pendingTimeout
 )
 
 // pending is a decision the scheduler has made and not yet read back from the log. While it is
@@ -75,6 +77,10 @@ type task struct {
 	// while assigned and not acked: when the assignment is given up on unless a worker has
 	// reported by then. Zero until the loop is live.
 	ackBy time.Time
+	// execTimeout is how long an assignment may run, zero for no limit; timeoutAt is the current
+	// assignment's deadline, zero for none
+	execTimeout time.Duration
+	timeoutAt   time.Time
 	// suspect: the delivery of the current assignment may have been lost (the worker's stream
 	// dropped, the assignment was found unacknowledged on takeover, or TASK_ASSIGNMENT_LOST was
 	// written for it)
@@ -92,6 +98,11 @@ type task struct {
 	// the concurrency groups the task runs in, in position order, and the rate limits it consumes
 	concurrency []repov2.TaskConcurrency
 	rateLimits  []repov2.TaskRateLimit
+	// affinity is which workers the task may run on, and which it prefers
+	affinity affinity
+	// dag is set on a DAG run's gate: the run's place in its concurrency groups, never queued for
+	// a worker. Held from the run's first steps to its final event.
+	dag *dagRun
 }
 
 func (t *task) markPending(kind pendingKind, now time.Time) {
@@ -107,15 +118,16 @@ func (t *task) overdue(now time.Time) bool {
 // current is the task's assignment as the log last recorded it.
 func (t *task) current() repov2.Assignment {
 	return repov2.Assignment{
-		TaskID:          t.id,
-		WorkerID:        t.workerID,
-		ProcessID:       t.processID,
-		Attempt:         t.attempt,
-		IsDurable:       t.slotType == repov2.SlotTypeDurable,
-		InvocationCount: t.invocation,
-		CreatedChunkID:  t.createdChunkID,
-		CreatedEventID:  t.createdEventID,
-		Waiter:          t.waiter,
+		TaskID:           t.id,
+		WorkerID:         t.workerID,
+		ProcessID:        t.processID,
+		Attempt:          t.attempt,
+		IsDurable:        t.slotType == repov2.SlotTypeDurable,
+		InvocationCount:  t.invocation,
+		CreatedChunkID:   t.createdChunkID,
+		CreatedEventID:   t.createdEventID,
+		Waiter:           t.waiter,
+		ExecutionTimeout: t.execTimeout,
 	}
 }
 
@@ -142,9 +154,11 @@ type worker struct {
 	processID        uuid.UUID
 	durableProcessID *uuid.UUID
 	actions          map[string]struct{}
-	max              map[string]int32
-	used             map[string]int32
-	lastEventID      int64
+	// labels are by key
+	labels      map[string]repov2.WorkerLabel
+	max         map[string]int32
+	used        map[string]int32
+	lastEventID int64
 	// lastHeartbeatAt is the latest inserted_at of the worker's UP and HEARTBEAT events while it is
 	// UP, seeded with the instant the loop went live (design 2.2.1)
 	lastHeartbeatAt time.Time

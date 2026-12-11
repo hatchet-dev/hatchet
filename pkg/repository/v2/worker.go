@@ -30,6 +30,17 @@ type WorkerLabel struct {
 	IntValue *int32  `json:"int_value,omitempty"`
 }
 
+// DesiredLabel is a label a task wants of its worker, in the JSON v1 stores for a run's labels
+// (sqlcv1.GetDesiredLabelsRow). Comparator is a v2_worker_label_comparator.
+type DesiredLabel struct {
+	Key        string  `json:"key"`
+	StrValue   *string `json:"strValue"`
+	IntValue   *int32  `json:"intValue"`
+	Required   bool    `json:"required"`
+	Weight     int32   `json:"weight"`
+	Comparator string  `json:"comparator"`
+}
+
 // WorkerSDK is what the worker's SDK says about itself at registration.
 type WorkerSDK struct {
 	Language        string `json:"language,omitempty"`
@@ -451,7 +462,7 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 			return err
 		}
 
-		r.queries.TouchWorker(ctx, p.DB(), []sqlcv2.TouchWorkerParams{{
+		r.queries.TouchWorkerLabels(ctx, p.DB(), []sqlcv2.TouchWorkerLabelsParams{{
 			EventSequence: w.place.EventSequence,
 			ChunkID:       w.place.ChunkID,
 			ID:            workerID,
@@ -460,36 +471,6 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 		// rewritten wholesale: the header is the full set
 		r.queries.DeleteWorkerLabels(ctx, p.DB(), []uuid.UUID{workerID})
 		r.insertLabels(ctx, p, tenantID, namespace, workerID, labels)
-
-		return nil
-	})
-}
-
-// PutWorkerActions replaces a worker's actions.
-func (r *viewController) PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, actions []string) error {
-	return r.inTx(ctx, tenantID, namespace, workerID, func(tx pgx.Tx, p *Pipeline, w *wakeup, _ *sqlcv2.LockWorkerRow) error {
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerActionsPut, WorkerHeader{Actions: actions}, nil); err != nil {
-			return err
-		}
-
-		r.queries.TouchWorker(ctx, p.DB(), []sqlcv2.TouchWorkerParams{{
-			EventSequence: w.place.EventSequence,
-			ChunkID:       w.place.ChunkID,
-			ID:            workerID,
-		}})
-
-		// rewritten wholesale: the header is the full set
-		r.queries.DeleteWorkerActions(ctx, p.DB(), []uuid.UUID{workerID})
-
-		rows := make([]sqlcv2.InsertWorkerActionParams, len(actions))
-
-		for i, a := range actions {
-			rows[i] = sqlcv2.InsertWorkerActionParams{TenantID: tenantID, Namespace: namespace, WorkerID: workerID, ActionID: a}
-		}
-
-		if len(rows) > 0 {
-			r.queries.InsertWorkerAction(ctx, p.DB(), rows)
-		}
 
 		return nil
 	})

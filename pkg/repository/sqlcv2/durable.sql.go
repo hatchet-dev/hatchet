@@ -12,6 +12,47 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const listEventKeysWithExpressionWaits = `-- name: ListEventKeysWithExpressionWaits :many
+SELECT DISTINCT
+    event_key::text AS event_key
+FROM
+    v2_wait_condition
+WHERE
+    tenant_id = $1::uuid
+    AND namespace = $2::text
+    AND kind = 'USER_EVENT'
+    AND event_key = ANY($3::text[])
+    AND expression IS NOT NULL
+`
+
+type ListEventKeysWithExpressionWaitsParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	EventKeys []string  `json:"event_keys"`
+}
+
+// The keys among event_keys that a wait has a condition with an expression on: an event of one of
+// them carries its payload to the scheduler, which evaluates the expression over it.
+func (q *Queries) ListEventKeysWithExpressionWaits(ctx context.Context, db DBTX, arg ListEventKeysWithExpressionWaitsParams) ([]string, error) {
+	rows, err := db.Query(ctx, listEventKeysWithExpressionWaits, arg.TenantID, arg.Namespace, arg.EventKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var event_key string
+		if err := rows.Scan(&event_key); err != nil {
+			return nil, err
+		}
+		items = append(items, event_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWaitConditionsByNamespace = `-- name: ListWaitConditionsByNamespace :many
 WITH held AS (
     SELECT DISTINCT
@@ -30,6 +71,7 @@ SELECT
     w.kind,
     w.wait_for_task_id,
     COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag,
+    w.action,
     w.or_group_id,
     w.readable_data_key,
     w.expression,
@@ -65,6 +107,7 @@ type ListWaitConditionsByNamespaceRow struct {
 	Kind            V2WaitKind         `json:"kind"`
 	WaitForTaskID   *uuid.UUID         `json:"wait_for_task_id"`
 	WaiterIsDag     bool               `json:"waiter_is_dag"`
+	Action          V2WaitAction       `json:"action"`
 	OrGroupID       uuid.UUID          `json:"or_group_id"`
 	ReadableDataKey string             `json:"readable_data_key"`
 	Expression      pgtype.Text        `json:"expression"`
@@ -92,6 +135,7 @@ func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, ar
 			&i.Kind,
 			&i.WaitForTaskID,
 			&i.WaiterIsDag,
+			&i.Action,
 			&i.OrGroupID,
 			&i.ReadableDataKey,
 			&i.Expression,
@@ -128,6 +172,7 @@ SELECT
     w.task_id,
     w.durable_node_id,
     w.kind,
+    w.action,
     w.or_group_id,
     w.readable_data_key,
     w.expression,
@@ -154,6 +199,7 @@ type ListWaitsDueRow struct {
 	TaskID          uuid.UUID          `json:"task_id"`
 	DurableNodeID   pgtype.Int8        `json:"durable_node_id"`
 	Kind            V2WaitKind         `json:"kind"`
+	Action          V2WaitAction       `json:"action"`
 	OrGroupID       uuid.UUID          `json:"or_group_id"`
 	ReadableDataKey string             `json:"readable_data_key"`
 	Expression      pgtype.Text        `json:"expression"`
@@ -183,6 +229,7 @@ func (q *Queries) ListWaitsDue(ctx context.Context, db DBTX, arg ListWaitsDuePar
 			&i.TaskID,
 			&i.DurableNodeID,
 			&i.Kind,
+			&i.Action,
 			&i.OrGroupID,
 			&i.ReadableDataKey,
 			&i.Expression,

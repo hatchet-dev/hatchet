@@ -47,26 +47,26 @@ func (r *viewController) cancelRun(ctx context.Context, tenantID, id uuid.UUID) 
 		return false, err
 	}
 
-	if IsDAGRun(info.ActionID) {
+	if info.IsDAG {
 		steps, err := r.queries.ListLiveChildren(ctx, r.pool, sqlcv2.ListLiveChildrenParams{TenantID: tenantID, ParentTaskID: id})
 
 		if err != nil {
 			return false, err
 		}
 
-		any := false
+		cancelled := false
 
 		for _, step := range steps {
 			ok, err := r.cancelRun(ctx, tenantID, step)
 
 			if err != nil {
-				return any, err
+				return cancelled, err
 			}
 
-			any = any || ok
+			cancelled = cancelled || ok
 		}
 
-		if any {
+		if cancelled {
 			return true, nil
 		}
 	}

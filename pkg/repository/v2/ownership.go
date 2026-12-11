@@ -102,12 +102,14 @@ type SchedulerRepository interface {
 
 type schedulerRepository struct {
 	*sharedRepository
-	log    EventLog
+	log EventLog
+	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
+	views  *viewController
 	pubsub msgqueue.PubSub
 }
 
-func newSchedulerRepository(shared *sharedRepository, log EventLog, pubsub msgqueue.PubSub) SchedulerRepository {
-	return &schedulerRepository{sharedRepository: shared, log: log, pubsub: pubsub}
+func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
+	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub}
 }
 
 func (r *schedulerRepository) HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error {

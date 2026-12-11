@@ -325,3 +325,38 @@ func TestFinalTaskLeavesBackoff(t *testing.T) {
 	require.Empty(t, s.backoff)
 	require.Empty(t, s.pass(t0.Add(time.Hour)).Assignments)
 }
+
+func TestRunningTaskIsTimedOutAtItsDeadline(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(workerUp(1, workerID(1), 1, "a"))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "execution_timeout": 5 * time.Second}))
+
+	d := s.pass(t0)
+	require.Len(t, d.Assignments, 1)
+	require.Equal(t, 5*time.Second, d.Assignments[0].ExecutionTimeout)
+
+	deadline := t0.Add(5 * time.Second)
+	s.apply(row(3, taskID(1), repov2.EventKindTaskAssigned, map[string]any{"worker_id": workerID(1), "process_id": processA, "attempt": 0, "at": t0, "timeout_at": deadline}))
+	s.apply(row(4, taskID(1), repov2.EventKindTaskStarted, map[string]any{"attempt": 0, "at": t0}))
+
+	require.Empty(t, s.pass(deadline.Add(-time.Second)).Timeouts)
+
+	// a refresh of another attempt moves nothing; one of the current attempt moves the deadline
+	s.apply(row(5, taskID(1), repov2.EventKindTaskTimeoutRefreshed, map[string]any{"attempt": 1, "increment": 10 * time.Second, "at": t0}))
+	s.apply(row(6, taskID(1), repov2.EventKindTaskTimeoutRefreshed, map[string]any{"attempt": 0, "increment": 10 * time.Second, "at": t0}))
+	require.Empty(t, s.pass(deadline).Timeouts)
+
+	d = s.pass(deadline.Add(10 * time.Second))
+	require.Len(t, d.Timeouts, 1)
+	require.Equal(t, int32(0), d.Timeouts[0].Attempt)
+
+	// pending until its event is read
+	require.Empty(t, s.pass(deadline.Add(11*time.Second)).Timeouts)
+}
+
+func TestDurableTaskHasNoExecutionTimeout(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(row(1, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDurable, "execution_timeout": 5 * time.Second}))
+
+	require.Zero(t, s.tasks[taskID(1)].execTimeout)
+}

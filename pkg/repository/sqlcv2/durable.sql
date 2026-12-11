@@ -158,6 +158,7 @@ SELECT
     w.kind,
     w.wait_for_task_id,
     COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag,
+    w.action,
     w.or_group_id,
     w.readable_data_key,
     w.expression,
@@ -200,6 +201,7 @@ SELECT
     w.task_id,
     w.durable_node_id,
     w.kind,
+    w.action,
     w.or_group_id,
     w.readable_data_key,
     w.expression,
@@ -223,6 +225,7 @@ INSERT INTO v2_wait_condition (
     task_id,
     durable_node_id,
     kind,
+    action,
     or_group_id,
     readable_data_key,
     expression,
@@ -237,6 +240,7 @@ INSERT INTO v2_wait_condition (
     @task_id::uuid,
     @durable_node_id::bigint,
     @kind::v2_wait_kind,
+    @action::v2_wait_action,
     @or_group_id::uuid,
     @readable_data_key::text,
     sqlc.narg('expression')::text,
@@ -307,3 +311,17 @@ FROM
     v2_durable_task
 WHERE
     task_id = @task_id::uuid;
+
+-- name: ListEventKeysWithExpressionWaits :many
+-- The keys among event_keys that a wait has a condition with an expression on: an event of one of
+-- them carries its payload to the scheduler, which evaluates the expression over it.
+SELECT DISTINCT
+    event_key::text AS event_key
+FROM
+    v2_wait_condition
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND kind = 'USER_EVENT'
+    AND event_key = ANY(@event_keys::text[])
+    AND expression IS NOT NULL;

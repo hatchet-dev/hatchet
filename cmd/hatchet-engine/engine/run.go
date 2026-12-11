@@ -28,7 +28,6 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/partition"
 	schedulerv1 "github.com/hatchet-dev/hatchet/internal/services/scheduler/v1"
 	schedulerv2 "github.com/hatchet-dev/hatchet/internal/services/scheduler/v2"
-	"github.com/hatchet-dev/hatchet/internal/services/shared/directwrite"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1/v1connect"
 	streamssvc "github.com/hatchet-dev/hatchet/internal/services/streams"
 	"github.com/hatchet-dev/hatchet/internal/services/ticker"
@@ -549,7 +548,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		// the operators this dispatcher claims are hosted in process, on the local
 		// dispatcher, from here; the v0 engine serves no durable streams
-		operators, err := startOperatorClaimer(sc, d, dv2, adminv1Svc, nil)
+		operators, err := startOperatorClaimer(sc, d, adminv1Svc, nil)
 
 		if err != nil {
 			return fmt.Errorf("could not start operator claimer: %w", err)
@@ -1191,7 +1190,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		// the operators this dispatcher claims are hosted in process, on the local
 		// dispatcher and streams service, from here
-		operators, err := startOperatorClaimer(sc, d, dv2, adminv1Svc, streamsSvc)
+		operators, err := startOperatorClaimer(sc, d, adminv1Svc, streamsSvc)
 
 		if err != nil {
 			return fmt.Errorf("could not start operator claimer: %w", err)

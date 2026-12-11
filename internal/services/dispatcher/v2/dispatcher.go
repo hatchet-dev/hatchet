@@ -21,7 +21,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
@@ -458,9 +457,6 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		WorkflowId:        &versionID,
 		WorkflowVersionId: &versionID,
 	}
-
-	sec, nsec := row.ID.Time().UnixTime()
-	action.TaskInsertedAt = timestamppb.New(time.Unix(sec, nsec))
 
 	if msg.IsDurable && msg.InvocationCount != nil {
 		count := *msg.InvocationCount

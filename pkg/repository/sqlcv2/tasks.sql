@@ -31,6 +31,7 @@ INSERT INTO v2_active_runs (
     triggering_event_id,
     additional_metadata,
     idempotency_key,
+    retry_count,
     created_event_id,
     last_event_id,
     chunk_ranges
@@ -59,6 +60,7 @@ INSERT INTO v2_active_runs (
     sqlc.narg('triggering_event_id')::uuid,
     sqlc.narg('additional_metadata')::jsonb,
     sqlc.narg('idempotency_key')::text,
+    @retry_count::integer,
     currval((@event_sequence::text)::regclass),
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
@@ -118,6 +120,7 @@ SET
     status = 'ASSIGNED',
     worker_id = @worker_id::uuid,
     assigned_at = e.inserted_at,
+    timeout_at = sqlc.narg('timeout_at')::timestamptz,
     internal_retry_count = t.internal_retry_count + @bump::integer,
     last_event_id = e.id,
     chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
@@ -255,6 +258,20 @@ WHERE
         ELSE false
     END;
 
+-- name: UpdateActiveTaskTimeoutRefreshed :batchone
+-- Projection of TASK_TIMEOUT_REFRESHED: the attempt's deadline moves by the increment. Runs after
+-- LockTask, which holds the task to the attempt.
+UPDATE
+    v2_active_runs
+SET
+    timeout_at = timeout_at + make_interval(secs => @increment_seconds::float8),
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND timeout_at IS NOT NULL
+RETURNING timeout_at;
+
 -- name: GetTaskRetryState :one
 -- What a failed attempt's retry is decided from: the retries the task has had, and its version.
 SELECT
@@ -343,7 +360,8 @@ FROM
     active a;
 
 -- name: ListActiveRunsByNamespace :many
--- The scheduler's snapshot of a namespace: every live run, in creation order.
+-- The scheduler's snapshot of a namespace: every live run, in creation order. A DAG run comes with
+-- the chunks its events are in, which the scheduler rebuilds it from.
 SELECT
     t.id,
     t.status,
@@ -358,7 +376,18 @@ SELECT
     d.invocation_count,
     t.rate_limit_keys,
     t.rate_limit_units,
-    t.retry_after
+    t.retry_after,
+    t.timeout_at,
+    v.execution_timeout,
+    t.sticky,
+    t.desired_worker_id,
+    t.desired_worker_labels,
+    (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
+    (CASE WHEN v.kind = 'DAG' AND v.parent_task_version_id IS NULL THEN ARRAY(
+        SELECT DISTINCT generate_series(lower(r), upper(r) - 1) AS chunk_id
+        FROM unnest(t.chunk_ranges || COALESCE(d.chunk_ranges, '{}')) r
+        ORDER BY chunk_id
+    ) END)::bigint[] AS dag_chunk_ids
 FROM
     v2_active_runs t
 JOIN
@@ -419,7 +448,8 @@ SELECT
     t.root_task_id,
     t.additional_metadata,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
-    v.is_durable,
+    (v.kind = 'DURABLE_TASK' OR (v.kind = 'DAG' AND v.parent_task_version_id IS NULL))::boolean AS is_durable,
+    (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
     v.name AS version_name,
     t.action_id,
     d.invocation_count,
@@ -621,7 +651,9 @@ SELECT
     t.created_event_id,
     NULL::bigint AS finalized_event_id,
     t.chunk_ranges,
-    t.retry_count
+    t.retry_count,
+    t.started_at,
+    NULL::timestamptz AS finished_at
 FROM
     v2_active_runs t
 JOIN
@@ -641,7 +673,9 @@ SELECT
     f.created_event_id,
     f.finalized_event_id,
     f.chunk_ranges,
-    f.retry_count
+    f.retry_count,
+    f.started_at,
+    f.finalized_at AS finished_at
 FROM
     v2_finalized_runs f
 JOIN

@@ -1,6 +1,8 @@
 package v2
 
 import (
+	"time"
+
 	"encoding/json"
 
 	"github.com/google/uuid"
@@ -35,12 +37,13 @@ func RunSummary(tenantID uuid.UUID, run *repov2.RunTask, includePayloads bool) g
 		WorkflowId:            run.TaskVersionID,
 		WorkflowVersionId:     &run.TaskVersionID,
 		WorkflowName:          &run.WorkflowName,
-		WorkflowRunExternalId: run.ID,
+		WorkflowRunExternalId: run.RootID,
 		ParentTaskExternalId:  run.ParentID,
 	}
 
 	retries, attempt := int(run.RetryCount), int(run.RetryCount)+1
 	summary.RetryCount, summary.Attempt = &retries, &attempt
+	summary.StartedAt, summary.FinishedAt, summary.Duration = Timing(run)
 
 	if run.Name != "" {
 		summary.ActionId = &run.Name
@@ -52,6 +55,16 @@ func RunSummary(tenantID uuid.UUID, run *repov2.RunTask, includePayloads bool) g
 	}
 
 	return summary
+}
+
+// Timing is a run's start and end, and the milliseconds between them once it has both.
+func Timing(run *repov2.RunTask) (startedAt, finishedAt *time.Time, duration *int) {
+	if run.StartedAt != nil && run.FinishedAt != nil {
+		d := int(run.FinishedAt.Sub(*run.StartedAt).Milliseconds())
+		duration = &d
+	}
+
+	return run.StartedAt, run.FinishedAt, duration
 }
 
 func Payload(body []byte, include bool) openapi.NonNullableJSON {

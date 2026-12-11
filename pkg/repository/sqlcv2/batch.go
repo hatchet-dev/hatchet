@@ -20,7 +20,7 @@ var (
 
 const assertPartitionOwner = `-- name: AssertPartitionOwner :batchexec
 SELECT
-    v2_assert_partition_owner($1::smallint, $2::uuid, $3::bigint)
+    v2_assert_partition_owner($1::smallint, $2::uuid)
 `
 
 type AssertPartitionOwnerBatchResults struct {
@@ -32,18 +32,15 @@ type AssertPartitionOwnerBatchResults struct {
 type AssertPartitionOwnerParams struct {
 	PartitionID int16     `json:"partition_id"`
 	ProcessID   uuid.UUID `json:"process_id"`
-	Generation  int64     `json:"generation"`
 }
 
-// Fencing: aborts the batch it rides in when the process no longer holds the partition under the
-// generation its claim gave it.
+// Fencing: aborts the batch it rides in when the process no longer owns the partition.
 func (q *Queries) AssertPartitionOwner(ctx context.Context, db DBTX, arg []AssertPartitionOwnerParams) *AssertPartitionOwnerBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
 			a.PartitionID,
 			a.ProcessID,
-			a.Generation,
 		}
 		batch.Queue(assertPartitionOwner, vals...)
 	}
@@ -79,10 +76,10 @@ WITH locked AS (
     FROM
         v2_active_runs
     WHERE
-        id = $4::uuid
-        AND tenant_id = $5::uuid
+        id = $5::uuid
+        AND tenant_id = $6::uuid
         AND status = 'QUEUED'
-        AND retry_count + internal_retry_count = $6::integer
+        AND retry_count + internal_retry_count = $7::integer
     FOR UPDATE
 ), e AS (
     INSERT INTO v2_stream_event (
@@ -92,10 +89,10 @@ WITH locked AS (
         payload
     )
     SELECT
-        $7::bigint,
+        $8::bigint,
         locked.id,
-        $8::smallint,
-        $9::bytea
+        $9::smallint,
+        $10::bytea
     FROM
         locked
     RETURNING id, inserted_at
@@ -105,12 +102,12 @@ WITH locked AS (
     SET
         invocation_count = d.invocation_count + 1,
         last_event_id = e.id,
-        chunk_ranges = v2_append_chunk(d.chunk_ranges, $3::bigint)
+        chunk_ranges = v2_append_chunk(d.chunk_ranges, $4::bigint)
     FROM
         e
     WHERE
-        d.task_id = $4::uuid
-        AND $10::boolean
+        d.task_id = $5::uuid
+        AND $11::boolean
 )
 UPDATE
     v2_active_runs t
@@ -118,13 +115,14 @@ SET
     status = 'ASSIGNED',
     worker_id = $1::uuid,
     assigned_at = e.inserted_at,
-    internal_retry_count = t.internal_retry_count + $2::integer,
+    timeout_at = $2::timestamptz,
+    internal_retry_count = t.internal_retry_count + $3::integer,
     last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(t.chunk_ranges, $3::bigint)
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, $4::bigint)
 FROM
     e
 WHERE
-    t.id = $4::uuid
+    t.id = $5::uuid
 RETURNING e.id, e.inserted_at
 `
 
@@ -135,16 +133,17 @@ type AssignTaskGuardedBatchResults struct {
 }
 
 type AssignTaskGuardedParams struct {
-	WorkerID          uuid.UUID `json:"worker_id"`
-	Bump              int32     `json:"bump"`
-	ChunkID           int64     `json:"chunk_id"`
-	ID                uuid.UUID `json:"id"`
-	TenantID          uuid.UUID `json:"tenant_id"`
-	Attempt           int32     `json:"attempt"`
-	TenantNamespaceID int64     `json:"tenant_namespace_id"`
-	Kind              int16     `json:"kind"`
-	Payload           []byte    `json:"payload"`
-	IsDurable         bool      `json:"is_durable"`
+	WorkerID          uuid.UUID          `json:"worker_id"`
+	TimeoutAt         pgtype.Timestamptz `json:"timeout_at"`
+	Bump              int32              `json:"bump"`
+	ChunkID           int64              `json:"chunk_id"`
+	ID                uuid.UUID          `json:"id"`
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	Attempt           int32              `json:"attempt"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	Kind              int16              `json:"kind"`
+	Payload           []byte             `json:"payload"`
+	IsDurable         bool               `json:"is_durable"`
 }
 
 type AssignTaskGuardedRow struct {
@@ -165,6 +164,7 @@ func (q *Queries) AssignTaskGuarded(ctx context.Context, db DBTX, arg []AssignTa
 	for _, a := range arg {
 		vals := []interface{}{
 			a.WorkerID,
+			a.TimeoutAt,
 			a.Bump,
 			a.ChunkID,
 			a.ID,
@@ -601,52 +601,6 @@ func (b *DeleteWaitConditionsForTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const deleteWorkerActions = `-- name: DeleteWorkerActions :batchexec
-DELETE FROM
-    v2_worker_action
-WHERE
-    worker_id = $1::uuid
-`
-
-type DeleteWorkerActionsBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-func (q *Queries) DeleteWorkerActions(ctx context.Context, db DBTX, workerID []uuid.UUID) *DeleteWorkerActionsBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range workerID {
-		vals := []interface{}{
-			a,
-		}
-		batch.Queue(deleteWorkerActions, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &DeleteWorkerActionsBatchResults{br, len(workerID), false}
-}
-
-func (b *DeleteWorkerActionsBatchResults) Exec(f func(int, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		if b.closed {
-			if f != nil {
-				f(t, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		_, err := b.br.Exec()
-		if f != nil {
-			f(t, err)
-		}
-	}
-}
-
-func (b *DeleteWorkerActionsBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
 const deleteWorkerLabels = `-- name: DeleteWorkerLabels :batchexec
 DELETE FROM
     v2_worker_label
@@ -1017,6 +971,7 @@ INSERT INTO v2_active_runs (
     triggering_event_id,
     additional_metadata,
     idempotency_key,
+    retry_count,
     created_event_id,
     last_event_id,
     chunk_ranges
@@ -1045,9 +1000,10 @@ INSERT INTO v2_active_runs (
     $21::uuid,
     $22::jsonb,
     $23::text,
-    currval(($24::text)::regclass),
-    currval(($24::text)::regclass),
-    int8multirange(int8range($25::bigint, $25::bigint, '[]'))
+    $24::integer,
+    currval(($25::text)::regclass),
+    currval(($25::text)::regclass),
+    ARRAY[int8range($26::bigint, $26::bigint, '[]')]
 )
 `
 
@@ -1081,6 +1037,7 @@ type InsertActiveTaskParams struct {
 	TriggeringEventID   *uuid.UUID         `json:"triggering_event_id"`
 	AdditionalMetadata  []byte             `json:"additional_metadata"`
 	IdempotencyKey      pgtype.Text        `json:"idempotency_key"`
+	RetryCount          int32              `json:"retry_count"`
 	EventSequence       string             `json:"event_sequence"`
 	ChunkID             int64              `json:"chunk_id"`
 }
@@ -1113,6 +1070,7 @@ func (q *Queries) InsertActiveTask(ctx context.Context, db DBTX, arg []InsertAct
 			a.TriggeringEventID,
 			a.AdditionalMetadata,
 			a.IdempotencyKey,
+			a.RetryCount,
 			a.EventSequence,
 			a.ChunkID,
 		}
@@ -1226,7 +1184,7 @@ INSERT INTO v2_durable_task (
     $2::uuid,
     $3::bigint,
     currval(($4::text)::regclass),
-    int8multirange(int8range($5::bigint, $5::bigint, '[]'))
+    ARRAY[int8range($5::bigint, $5::bigint, '[]')]
 )
 `
 
@@ -1356,90 +1314,6 @@ func (b *InsertEventBatchResults) QueryRow(f func(int, *InsertEventRow, error)) 
 }
 
 func (b *InsertEventBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
-const insertEventWhileAssigned = `-- name: InsertEventWhileAssigned :batchone
-INSERT INTO v2_stream_event (
-    tenant_namespace_id,
-    topic_id,
-    kind,
-    payload
-)
-SELECT
-    $1::bigint,
-    $2::uuid,
-    $3::smallint,
-    $4::bytea
-WHERE EXISTS (
-    SELECT 1
-    FROM v2_active_runs
-    WHERE
-        id = $2::uuid
-        AND tenant_id = $5::uuid
-        AND status = 'ASSIGNED'
-)
-RETURNING id, inserted_at
-`
-
-type InsertEventWhileAssignedBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-type InsertEventWhileAssignedParams struct {
-	TenantNamespaceID int64     `json:"tenant_namespace_id"`
-	TopicID           uuid.UUID `json:"topic_id"`
-	Kind              int16     `json:"kind"`
-	Payload           []byte    `json:"payload"`
-	TenantID          uuid.UUID `json:"tenant_id"`
-}
-
-type InsertEventWhileAssignedRow struct {
-	ID         int64              `json:"id"`
-	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
-}
-
-// TASK_STARTED on a task's topic, written only while the task's active row is ASSIGNED (LockTask
-// holds it, earlier in the batch). A task has one start: a second report of it, or one that a later
-// request of the worker carries, inserts nothing, and the batch goes on with no row to read back.
-func (q *Queries) InsertEventWhileAssigned(ctx context.Context, db DBTX, arg []InsertEventWhileAssignedParams) *InsertEventWhileAssignedBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range arg {
-		vals := []interface{}{
-			a.TenantNamespaceID,
-			a.TopicID,
-			a.Kind,
-			a.Payload,
-			a.TenantID,
-		}
-		batch.Queue(insertEventWhileAssigned, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &InsertEventWhileAssignedBatchResults{br, len(arg), false}
-}
-
-func (b *InsertEventWhileAssignedBatchResults) QueryRow(f func(int, *InsertEventWhileAssignedRow, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		var i InsertEventWhileAssignedRow
-		if b.closed {
-			if f != nil {
-				f(t, nil, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		row := b.br.QueryRow()
-		err := row.Scan(&i.ID, &i.InsertedAt)
-		if f != nil {
-			f(t, &i, err)
-		}
-	}
-}
-
-func (b *InsertEventWhileAssignedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -1929,7 +1803,7 @@ INSERT INTO v2_wait_condition (
     $6::text,
     $7::uuid,
     currval(($8::text)::regclass),
-    int8multirange(int8range($9::bigint, $9::bigint, '[]'))
+    ARRAY[int8range($9::bigint, $9::bigint, '[]')]
 )
 `
 
@@ -2001,6 +1875,7 @@ INSERT INTO v2_wait_condition (
     task_id,
     durable_node_id,
     kind,
+    action,
     or_group_id,
     readable_data_key,
     expression,
@@ -2015,14 +1890,15 @@ INSERT INTO v2_wait_condition (
     $3::uuid,
     $4::bigint,
     $5::v2_wait_kind,
-    $6::uuid,
-    $7::text,
+    $6::v2_wait_action,
+    $7::uuid,
     $8::text,
     $9::text,
-    $10::timestamptz,
+    $10::text,
     $11::timestamptz,
-    currval(($12::text)::regclass),
-    ARRAY[int8range($13::bigint, $13::bigint, '[]')]
+    $12::timestamptz,
+    currval(($13::text)::regclass),
+    ARRAY[int8range($14::bigint, $14::bigint, '[]')]
 )
 `
 
@@ -2038,6 +1914,7 @@ type InsertWaitConditionOfParams struct {
 	TaskID          uuid.UUID          `json:"task_id"`
 	DurableNodeID   int64              `json:"durable_node_id"`
 	Kind            V2WaitKind         `json:"kind"`
+	Action          V2WaitAction       `json:"action"`
 	OrGroupID       uuid.UUID          `json:"or_group_id"`
 	ReadableDataKey string             `json:"readable_data_key"`
 	Expression      pgtype.Text        `json:"expression"`
@@ -2059,6 +1936,7 @@ func (q *Queries) InsertWaitConditionOf(ctx context.Context, db DBTX, arg []Inse
 			a.TaskID,
 			a.DurableNodeID,
 			a.Kind,
+			a.Action,
 			a.OrGroupID,
 			a.ReadableDataKey,
 			a.Expression,
@@ -2115,7 +1993,7 @@ INSERT INTO v2_worker (
     $6::integer,
     false,
     currval(($7::text)::regclass),
-    int8multirange(int8range($8::bigint, $8::bigint, '[]'))
+    ARRAY[int8range($8::bigint, $8::bigint, '[]')]
 )
 `
 
@@ -3932,7 +3810,7 @@ func (b *SetWorkerListenerBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const touchWorker = `-- name: TouchWorker :batchexec
+const touchWorkerLabels = `-- name: TouchWorkerLabels :batchexec
 UPDATE
     v2_worker
 SET
@@ -3944,21 +3822,21 @@ WHERE
     AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
 `
 
-type TouchWorkerBatchResults struct {
+type TouchWorkerLabelsBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type TouchWorkerParams struct {
+type TouchWorkerLabelsParams struct {
 	EventSequence string    `json:"event_sequence"`
 	ChunkID       int64     `json:"chunk_id"`
 	ID            uuid.UUID `json:"id"`
 }
 
-// Projection of WORKER_LABELS_PUT and WORKER_ACTIONS_PUT on the parent row: the pointer; the label
-// or action rows are rewritten in the same batch.
-func (q *Queries) TouchWorker(ctx context.Context, db DBTX, arg []TouchWorkerParams) *TouchWorkerBatchResults {
+// Projection of WORKER_LABELS_PUT on the parent row: the pointer; the label rows are rewritten by
+// DeleteWorkerLabels and InsertWorkerLabel in the same batch.
+func (q *Queries) TouchWorkerLabels(ctx context.Context, db DBTX, arg []TouchWorkerLabelsParams) *TouchWorkerLabelsBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
@@ -3966,13 +3844,13 @@ func (q *Queries) TouchWorker(ctx context.Context, db DBTX, arg []TouchWorkerPar
 			a.ChunkID,
 			a.ID,
 		}
-		batch.Queue(touchWorker, vals...)
+		batch.Queue(touchWorkerLabels, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &TouchWorkerBatchResults{br, len(arg), false}
+	return &TouchWorkerLabelsBatchResults{br, len(arg), false}
 }
 
-func (b *TouchWorkerBatchResults) Exec(f func(int, error)) {
+func (b *TouchWorkerLabelsBatchResults) Exec(f func(int, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
 		if b.closed {
@@ -3988,7 +3866,7 @@ func (b *TouchWorkerBatchResults) Exec(f func(int, error)) {
 	}
 }
 
-func (b *TouchWorkerBatchResults) Close() error {
+func (b *TouchWorkerLabelsBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -4066,15 +3944,12 @@ UPDATE
     v2_active_runs
 SET
     status = 'RUNNING',
-    started_at = $1::timestamptz,
-    last_event_id = currval(($2::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+    started_at = now(),
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
 WHERE
-    id = $4::uuid
-    AND CASE
-        WHEN status = 'ASSIGNED' THEN COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
-        ELSE false
-    END
+    id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
 `
 
 type UpdateActiveTaskStartedBatchResults struct {
@@ -4084,21 +3959,16 @@ type UpdateActiveTaskStartedBatchResults struct {
 }
 
 type UpdateActiveTaskStartedParams struct {
-	StartedAt     pgtype.Timestamptz `json:"started_at"`
-	EventSequence string             `json:"event_sequence"`
-	ChunkID       int64              `json:"chunk_id"`
-	ID            uuid.UUID          `json:"id"`
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
 }
 
-// Projection of TASK_STARTED, right after InsertEventWhileAssigned in the same batch: it applies
-// exactly when that insert did, to the row that is still ASSIGNED. started_at is the time in the
-// event's header. The CASE keeps currval from being evaluated when nothing was inserted: the
-// session may not have taken an id from the sequence yet.
+// Projection of TASK_STARTED.
 func (q *Queries) UpdateActiveTaskStarted(ctx context.Context, db DBTX, arg []UpdateActiveTaskStartedParams) *UpdateActiveTaskStartedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.StartedAt,
 			a.EventSequence,
 			a.ChunkID,
 			a.ID,
@@ -4130,7 +4000,73 @@ func (b *UpdateActiveTaskStartedBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const updateDurableTaskEntryCreated = `-- name: UpdateDurableTaskEntryCreated :batchexec
+const updateActiveTaskTimeoutRefreshed = `-- name: UpdateActiveTaskTimeoutRefreshed :batchone
+UPDATE
+    v2_active_runs
+SET
+    timeout_at = timeout_at + make_interval(secs => $1::float8),
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+    AND timeout_at IS NOT NULL
+RETURNING timeout_at
+`
+
+type UpdateActiveTaskTimeoutRefreshedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateActiveTaskTimeoutRefreshedParams struct {
+	IncrementSeconds float64   `json:"increment_seconds"`
+	EventSequence    string    `json:"event_sequence"`
+	ChunkID          int64     `json:"chunk_id"`
+	ID               uuid.UUID `json:"id"`
+}
+
+// Projection of TASK_TIMEOUT_REFRESHED: the attempt's deadline moves by the increment. Runs after
+// LockTask, which holds the task to the attempt.
+func (q *Queries) UpdateActiveTaskTimeoutRefreshed(ctx context.Context, db DBTX, arg []UpdateActiveTaskTimeoutRefreshedParams) *UpdateActiveTaskTimeoutRefreshedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.IncrementSeconds,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateActiveTaskTimeoutRefreshed, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateActiveTaskTimeoutRefreshedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateActiveTaskTimeoutRefreshedBatchResults) QueryRow(f func(int, pgtype.Timestamptz, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var timeout_at pgtype.Timestamptz
+		if b.closed {
+			if f != nil {
+				f(t, timeout_at, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&timeout_at)
+		if f != nil {
+			f(t, timeout_at, err)
+		}
+	}
+}
+
+func (b *UpdateActiveTaskTimeoutRefreshedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateDurableLogViewEntryCreated = `-- name: UpdateDurableLogViewEntryCreated :batchexec
 UPDATE
     v2_durable_task
 SET

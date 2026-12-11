@@ -300,7 +300,7 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		return nil, fmt.Errorf("could not decode the run's header: %w", err)
 	}
 
-	if repov2.IsDAGRun(created.ActionID) {
+	if created.DAG != nil {
 		return a.getDAGRunDetailsV2(ctx, run.ID, input, created)
 	}
 
@@ -377,12 +377,26 @@ func (a *AdminServiceImpl) getDAGRunDetailsV2(ctx context.Context, runID uuid.UU
 		Done:               details.Run.Status != "QUEUED" && details.Run.Status != "RUNNING",
 	}
 
+	// a completed run's output has each step's as the run's result shows it, a skipped step's
+	// {"skipped": true} where its task's own is empty
+	var outputs map[string]json.RawMessage
+
+	if details.Run.Status == "COMPLETED" {
+		_ = json.Unmarshal(details.Run.Output, &outputs)
+	}
+
 	for _, task := range details.Tasks {
+		output := task.Output
+
+		if out, ok := outputs[task.Name]; ok {
+			output = out
+		}
+
 		res.TaskRuns[task.Name] = &contracts.TaskRunDetail{
 			ExternalId: task.ID.String(),
 			ReadableId: task.Name,
 			Status:     statuses[task.Status],
-			Output:     task.Output,
+			Output:     output,
 			Error:      task.Error,
 		}
 	}
@@ -391,7 +405,7 @@ func (a *AdminServiceImpl) getDAGRunDetailsV2(ctx context.Context, runID uuid.UU
 }
 
 // putWorkflowV2 registers a definition for a tenant on the v2 engine: a single task is one
-// v2_task_version row, a DAG is a row of its own plus one row per step and the DAG's shape. The row written is the one
+// v2_task_version row, a DAG is a root row with one child row per step. The row written is the one
 // of req.Version, or the latest when the request names none.
 func (a *AdminServiceImpl) putWorkflowV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
 	opts, err := putTaskConfigOpts(req)
@@ -404,20 +418,6 @@ func (a *AdminServiceImpl) putWorkflowV2(ctx context.Context, tenant *sqlcv1.Ten
 
 	if err != nil {
 		return nil, fmt.Errorf("could not register task config: %w", err)
-	}
-
-	// a DAG's runs are the DAG operator's: the tenant's operator row is what a dispatcher claims to
-	// host it, as v1 creates it
-	if opts.Kind == sqlcv2.V2TaskVersionKindDAG {
-		_, err := a.repo.Operators().UpsertOperator(ctx, tenant.ID, v1.UpsertOperatorOpts{
-			Name:           "default",
-			Kind:           sqlcv1.V1OperatorKindDAG,
-			LeasingManager: sqlcv1.V1OperatorLeasingManagerDISPATCHER,
-		})
-
-		if err != nil {
-			return nil, fmt.Errorf("could not create the DAG operator: %w", err)
-		}
 	}
 
 	return &contracts.CreateWorkflowVersionResponse{
@@ -463,6 +463,7 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 
 	opts := &repov2.PutTaskConfigOpts{
 		Name:            req.Name,
+		Kind:            sqlcv2.V2TaskVersionKindDAG,
 		Checksum:        digest.SHA512.FromBytes(requestBytes).String(),
 		DefaultPriority: 1,
 		Sticky:          sqlcv2.V2StickyStrategyNONE,
@@ -515,9 +516,12 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 		return nil, err
 	}
 
-	// a single task is one definition; anything else is a DAG whose steps are definitions of their own
-	if len(req.Tasks) == 1 && req.OnFailureTask == nil {
+	// a single task is its own root row; anything else is a DAG with step rows. A task with
+	// conditions is a DAG's only step: the run waits on them before the task is created.
+	if len(req.Tasks) == 1 && req.OnFailureTask == nil && !hasConditions(req.Tasks[0]) {
 		task := req.Tasks[0]
+
+		opts.Kind = taskKind(task)
 
 		if opts.TaskConfigOpts, err = taskConfigOpts(task, append(concurrency, task.Concurrency...), opts); err != nil {
 			return nil, err
@@ -537,7 +541,7 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 			return nil, err
 		}
 
-		opts.Steps = append(opts.Steps, repov2.StepOpts{ReadableID: task.ReadableId, Parents: task.Parents, TaskConfigOpts: taskOpts})
+		opts.Steps = append(opts.Steps, repov2.StepOpts{ReadableID: task.ReadableId, Kind: taskKind(task), Parents: task.Parents, TaskConfigOpts: taskOpts})
 	}
 
 	if req.OnFailureTask != nil {
@@ -551,7 +555,7 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 			return nil, err
 		}
 
-		opts.OnFailure = &repov2.StepOpts{ReadableID: req.OnFailureTask.ReadableId, TaskConfigOpts: taskOpts}
+		opts.OnFailure = &repov2.StepOpts{ReadableID: req.OnFailureTask.ReadableId, Kind: taskKind(req.OnFailureTask), TaskConfigOpts: taskOpts}
 	}
 
 	return opts, nil
@@ -614,6 +618,14 @@ func validateTasks(tasks []*contracts.CreateTaskOpts) (map[string]bool, error) {
 	return readableIDs, nil
 }
 
+func taskKind(task *contracts.CreateTaskOpts) sqlcv2.V2TaskVersionKind {
+	if task.IsDurable {
+		return sqlcv2.V2TaskVersionKindDURABLETASK
+	}
+
+	return sqlcv2.V2TaskVersionKindTASK
+}
+
 // taskConfigOpts maps one task of the request to its row's execution columns and policy rows;
 // concurrency is the task's strategies in position order.
 func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Concurrency, put *repov2.PutTaskConfigOpts) (repov2.TaskConfigOpts, error) {
@@ -625,7 +637,6 @@ func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Con
 
 	opts := repov2.TaskConfigOpts{
 		ActionID:         action.String(),
-		IsDurable:        task.IsDurable,
 		ScheduleTimeout:  5 * time.Minute,
 		ExecutionTimeout: 60 * time.Second,
 		Retries:          task.Retries,
@@ -785,6 +796,12 @@ func concurrencyOpts(concurrency []*contracts.Concurrency, put *repov2.PutTaskCo
 
 // waitConditionOpts maps the task's conditions to wait condition rows: user events, then sleeps,
 // then parent overrides, as the v1 handler orders them.
+func hasConditions(task *contracts.CreateTaskOpts) bool {
+	c := task.Conditions
+
+	return c != nil && len(c.SleepConditions)+len(c.UserEventConditions)+len(c.ParentOverrideConditions) > 0
+}
+
 func waitConditionOpts(task *contracts.CreateTaskOpts) ([]repov2.WaitConditionOpts, error) {
 	if task.Conditions == nil {
 		return nil, nil

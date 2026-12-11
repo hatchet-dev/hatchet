@@ -228,6 +228,11 @@ func (s *scheduler) cancelAll(tasks []*task, now time.Time) []repov2.Cancel {
 	var out []repov2.Cancel
 
 	for _, t := range tasks {
+		if t.dag != nil {
+			s.cancelDAG(t.dag)
+			continue
+		}
+
 		if !t.pending.is(pendingCancel) {
 			out = append(out, s.cancel(t, now))
 		}

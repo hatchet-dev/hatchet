@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -25,14 +27,15 @@ type replayOf struct {
 // ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
 // those it replayed. A run gets a new TASK_CREATED with its original input and is queued on its
 // next attempt; a DAG run starts over from its root steps. A DAG step is replayed as its DAG run.
-// A durable task's log is kept: its next invocation replays it. Live runs are left alone.
+// A step replayed alone keeps the outputs of the steps that are neither it nor after it. A durable
+// task's log is kept: its next invocation replays it. Live runs are left alone.
 func (r *viewController) ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
 	var replayed []uuid.UUID
 
 	seen := make(map[uuid.UUID]bool, len(ids))
 
 	for _, id := range ids {
-		runID, ok, err := r.replayRun(ctx, tenantID, id, seen)
+		runID, ok, err := r.replayRun(ctx, tenantID, id, uuid.Nil, seen)
 
 		if err != nil {
 			return replayed, err
@@ -46,7 +49,8 @@ func (r *viewController) ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids
 	return replayed, nil
 }
 
-func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, seen map[uuid.UUID]bool) (uuid.UUID, bool, error) {
+// replayRun replays the run; fromStep, for a DAG run, is the task of the step it is replayed from.
+func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep uuid.UUID, seen map[uuid.UUID]bool) (uuid.UUID, bool, error) {
 	if seen[id] {
 		return id, false, nil
 	}
@@ -81,6 +85,8 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, 
 		created TaskCreatedHeader
 		input   []byte
 		from    = &replayOf{}
+		// the DAG steps of the run's latest run, by node
+		steps = make(map[int64]*keptStep)
 	)
 
 	for chunk := run.Chunks[0]; chunk <= max(place.ChunkID, run.Chunks[len(run.Chunks)-1]); chunk++ {
@@ -94,7 +100,7 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, 
 			return id, false, err
 		}
 
-		switch EventKind(ev.Kind) {
+		switch EventKind(ev.Kind) { // nolint: exhaustive // the events that rebuild a run; the rest are no part of it
 		case EventKindTaskCreated:
 			created = TaskCreatedHeader{}
 
@@ -105,6 +111,8 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, 
 			if input, err = BodyOf(ev.Payload); err != nil {
 				return id, false, err
 			}
+
+			clear(steps)
 		case EventKindTaskAssigned:
 			var h TaskAssignedHeader
 
@@ -122,17 +130,51 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, 
 			}
 
 			from.latestNode = max(from.latestNode, h.NodeID)
+
+			if h.DAG && h.Kind != DurableEntryKindWait {
+				steps[h.NodeID] = &keptStep{entry: h}
+			}
+		case EventKindDurableEntrySatisfied:
+			var h DurableEntryHeader
+
+			if err := json.Unmarshal(header, &h); err != nil {
+				return id, false, err
+			}
+
+			if step, ok := steps[h.NodeID]; ok && h.DAG {
+				step.satisfied = &h
+
+				if step.body, err = BodyOf(ev.Payload); err != nil {
+					return id, false, err
+				}
+			}
 		}
 	}
 
 	if created.Waiter != nil && created.Waiter.DAG {
-		return r.replayRun(ctx, tenantID, created.Waiter.TaskID, seen)
+		return r.replayRun(ctx, tenantID, created.Waiter.TaskID, id, seen)
 	}
 
 	cfg, err := r.configs.Get(ctx, created.TaskVersionID)
 
 	if err != nil {
 		return id, false, fmt.Errorf("could not read the version of %s: %w", id, err)
+	}
+
+	var kept []*keptStep
+
+	if created.DAG != nil {
+		// a DAG run is never assigned: its attempt goes on from its TASK_CREATED's, and its steps
+		// run on it
+		from.attempt = created.Attempt + 1
+
+		// a step of an earlier run of it is replayed as the whole run
+		for _, step := range steps {
+			if step.entry.TaskID == fromStep {
+				kept = keptSteps(cfg, step.entry.Step, steps)
+				from.latestNode += int64(len(kept))
+			}
+		}
 	}
 
 	t := &CreateTaskOpts{
@@ -164,6 +206,23 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, 
 		return id, false, err
 	}
 
+	// the kept steps' entries go on the new run, after its TASK_CREATED, under the nodes the log
+	// view was reopened up to
+	for i, step := range kept {
+		node := from.latestNode - int64(len(kept)) + int64(i) + 1
+		createdEntry, satisfiedEntry := step.entry, *step.satisfied
+		createdEntry.NodeID, satisfiedEntry.NodeID = node, node
+		createdEntry.Kept = true
+
+		if err := w.append(ctx, r.log, p, id, EventKindDurableEntryCreated, createdEntry, nil); err != nil {
+			return id, false, err
+		}
+
+		if err := w.append(ctx, r.log, p, id, EventKindDurableEntrySatisfied, satisfiedEntry, step.body); err != nil {
+			return id, false, err
+		}
+	}
+
 	if err := r.run(ctx, p, w, nil); err != nil {
 		if IsTaskNotFinal(err) {
 			return id, false, nil
@@ -173,6 +232,38 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id uuid.UUID, 
 	}
 
 	return id, true, nil
+}
+
+// keptStep is a DAG step's entry, as a replay from another step carries it over.
+type keptStep struct {
+	entry     DurableEntryHeader
+	satisfied *DurableEntryHeader
+	body      []byte
+}
+
+// keptSteps are the steps a replay from fromStep keeps: those that completed and are neither
+// fromStep nor after it. The on-failure step runs again if the run fails again.
+func keptSteps(cfg *TaskConfig, fromStep string, steps map[int64]*keptStep) []*keptStep {
+	rerun := map[string]bool{fromStep: true}
+
+	for marked := true; marked; {
+		marked = false
+
+		for _, step := range cfg.Steps {
+			if !rerun[step.StepReadableID] && slices.ContainsFunc(step.Parents, func(parent string) bool { return rerun[parent] }) {
+				rerun[step.StepReadableID], marked = true, true
+			}
+		}
+	}
+
+	inOrder := enumerables.Map(slices.Sorted(maps.Keys(steps)), func(node int64) *keptStep { return steps[node] })
+
+	return enumerables.Filter(inOrder, func(step *keptStep) bool {
+		completed := step.satisfied != nil && step.satisfied.Status == string(TaskFinalStatusCompleted)
+		onFailure := cfg.OnFailure != nil && step.entry.Step == cfg.OnFailure.StepReadableID
+
+		return completed && !onFailure && !rerun[step.entry.Step]
+	})
 }
 
 // topicEvents reads every event of a run's topic, in order: from the chunk of its first event to
@@ -204,8 +295,9 @@ type DurableLogEntry struct {
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), empty for an entry written
 	// before entries had one; SpawnKey a spawn's child key
 	Key, SpawnKey string
-	// Step is a DAG step's readable id
-	Step string
+	// Step is a DAG step's readable id; Skipped: the step was created skipped
+	Step    string
+	Skipped bool
 	// Superseded: the entry was written before the run was last replayed
 	Superseded bool
 	Satisfied  bool
@@ -276,7 +368,7 @@ func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uu
 				entries[h.NodeID] = e
 			}
 
-			e.Kind, e.Conditions, e.Key, e.SpawnKey, e.Step = cmp.Or(h.Kind, DurableEntryKindRun), h.Conditions, h.Key, h.SpawnKey, h.Step
+			e.Kind, e.Conditions, e.Key, e.SpawnKey, e.Step, e.Skipped = cmp.Or(h.Kind, DurableEntryKindRun), h.Conditions, h.Key, h.SpawnKey, h.Step, h.Skipped
 			runOf[h.NodeID] = created
 
 			if e.Kind == DurableEntryKindRun {

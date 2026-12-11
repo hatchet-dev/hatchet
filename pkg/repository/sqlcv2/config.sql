@@ -549,6 +549,38 @@ WHERE
 ORDER BY
     c.position;
 
+-- name: ListTaskVersionWaitConditions :many
+SELECT
+    kind,
+    readable_data_key,
+    action,
+    or_group_id,
+    expression,
+    sleep_duration,
+    event_key,
+    parent_readable_id
+FROM
+    v2_task_version_wait_condition
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    position;
+
+-- name: ListTaskVersionDesiredWorkerLabels :many
+SELECT
+    key,
+    str_value,
+    int_value,
+    required,
+    comparator,
+    weight
+FROM
+    v2_task_version_desired_worker_label
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    key;
+
 -- name: ListTaskVersionRateLimits :many
 SELECT
     key,
@@ -588,19 +620,3 @@ ORDER BY
     name, namespace
 LIMIT @lim::bigint
 OFFSET @off::bigint;
-
-
--- name: ListDAGNames :many
--- The names of a tenant's DAGs, in any version that is not deleted: each is an action of the DAG
--- operator, which runs every version's runs.
-SELECT DISTINCT
-    name
-FROM
-    v2_task_version
-WHERE
-    tenant_id = @tenant_id::uuid
-    AND kind = 'DAG'
-    AND parent_task_version_id IS NULL
-    AND deleted_at IS NULL
-ORDER BY
-    name;

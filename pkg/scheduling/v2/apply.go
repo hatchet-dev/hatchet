@@ -14,8 +14,7 @@ import (
 type handler func(*scheduler, repov2.EventRow)
 
 // handlers is the state machine: what each kind of event does to the state. A kind missing here
-// (WORKER_REGISTERED, WORKER_LABELS_PUT, WORKER_DELETED, USER_EVENT_RECEIVED) is nothing to the
-// scheduler yet; of the durable entries it reads those of waits.
+// (WORKER_REGISTERED, WORKER_DELETED) is nothing to the scheduler yet.
 var handlers = map[repov2.EventKind]handler{
 	repov2.EventKindTaskCreated:   on((*scheduler).taskCreated),
 	repov2.EventKindTaskCompleted: on((*scheduler).taskFinal),
@@ -28,14 +27,19 @@ var handlers = map[repov2.EventKind]handler{
 	repov2.EventKindTaskRequeued:       onTask((*scheduler).taskRequeued),
 	repov2.EventKindTaskAssignmentLost: onTask((*scheduler).assignmentLost),
 
+	repov2.EventKindTaskTimeoutRefreshed: onTask((*scheduler).timeoutRefreshed),
+
 	repov2.EventKindWorkerUp:         on((*scheduler).workerUp),
 	repov2.EventKindWorkerHeartbeat:  on((*scheduler).workerHeartbeat),
 	repov2.EventKindWorkerDown:       onWorker((*scheduler).workerDown),
 	repov2.EventKindWorkerSlotsPut:   onWorker((*scheduler).workerSlotsPut),
 	repov2.EventKindWorkerActionsPut: onWorker((*scheduler).workerActionsPut),
+	repov2.EventKindWorkerLabelsPut:  onWorker((*scheduler).workerLabelsPut),
 
 	repov2.EventKindDurableEntryCreated:   on((*scheduler).entryCreated),
 	repov2.EventKindDurableEntrySatisfied: on((*scheduler).entrySatisfied),
+
+	repov2.EventKindUserEventReceived: on((*scheduler).userEvent),
 
 	repov2.EventKindRateLimitPut:    on((*scheduler).rateLimitPut),
 	repov2.EventKindRateLimitPaused: on((*scheduler).rateLimitPaused),
@@ -122,8 +126,10 @@ func (s *scheduler) settle(t *task) {
 		s.unreserve(t)
 	case pendingCancel:
 		s.uncancel(t)
-	case pendingRequeue, pendingLost, pendingDown:
+	case pendingRequeue, pendingLost, pendingDown, pendingTimeout:
 		// these decisions hold nothing until their event is applied
+	case pendingSatisfy, pendingDAG:
+		// a wait's and a DAG run's, never a task's
 	}
 
 	t.pending = nil
@@ -143,7 +149,12 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		delete(s.tombstones, row.TopicID)
 	}
 
-	// a DAG run is orchestrated by the writes of its steps, never assigned
+	if h.DAG != nil {
+		s.dagCreated(row, h)
+		return
+	}
+
+	// created final: nothing to assign
 	if h.Queue == "" {
 		return
 	}
@@ -160,6 +171,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		concurrency:    h.Concurrency,
 		rateLimits:     h.RateLimits,
 		attempt:        h.Attempt,
+		execTimeout:    execTimeout(cmp.Or(h.SlotType, repov2.SlotTypeDefault), h.ExecutionTimeout),
+		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
 	}
 
 	s.defineRateLimits(row.ID, h.RateLimits)
@@ -177,6 +190,7 @@ func (s *scheduler) taskFinal(row repov2.EventRow, h repov2.ReportHeader) {
 	}
 
 	s.dropWaits(row.TopicID)
+	s.dagFinal(row)
 	s.tombstones[row.TopicID] = max(s.tombstones[row.TopicID], row.ID)
 	s.deliverLater(row, h.SatisfiedWaiter)
 }
@@ -204,6 +218,12 @@ func (s *scheduler) taskAssigned(t *task, h repov2.TaskAssignedHeader) {
 	t.attempt, t.invocation = h.Attempt, h.InvocationCount
 	t.acked, t.suspect, t.bump = false, false, false
 	t.ackBy = h.At.Add(s.ackTimeout)
+	t.timeoutAt = time.Time{}
+
+	if h.TimeoutAt != nil {
+		t.timeoutAt = *h.TimeoutAt
+	}
+
 	s.hold(t, t.workerID)
 	s.holdSlots(t)
 	s.countAdmitted(h.RateLimits)
@@ -220,7 +240,7 @@ func (s *scheduler) taskRequeued(t *task, h repov2.TaskRequeuedHeader) {
 	t.attempt = h.AbandonedAttempt + 1
 	t.workerID, t.processID = uuid.Nil, uuid.Nil
 	t.acked, t.suspect = false, false
-	t.ackBy = time.Time{}
+	t.ackBy, t.timeoutAt = time.Time{}, time.Time{}
 	t.retryAt = time.Time{}
 
 	if h.RetryAt != nil {
@@ -228,6 +248,24 @@ func (s *scheduler) taskRequeued(t *task, h repov2.TaskRequeuedHeader) {
 	}
 
 	s.requeue(t)
+}
+
+// timeoutRefreshed moves the current assignment's deadline as the row's projection does: by the
+// increment, from the deadline it had.
+func (s *scheduler) timeoutRefreshed(t *task, h repov2.TimeoutRefreshedHeader) {
+	if t.state == taskAssigned && t.attempt == h.Attempt && !t.timeoutAt.IsZero() {
+		t.timeoutAt = t.timeoutAt.Add(h.Increment)
+	}
+}
+
+// execTimeout is the deadline a task's assignments run under. A durable task is held by its
+// worker while it waits, which its execution timeout does not count, so it has none.
+func execTimeout(slotType string, d time.Duration) time.Duration {
+	if slotType == repov2.SlotTypeDurable {
+		return 0
+	}
+
+	return d
 }
 
 func (s *scheduler) assignmentLost(t *task, h repov2.AssignmentLostHeader) {
@@ -253,6 +291,7 @@ func (s *scheduler) workerUp(row repov2.EventRow, h repov2.WorkerHeader) {
 	}
 
 	w := s.up(row.TopicID, processID, h.DurableProcessID, h.Actions, h.Slots)
+	w.setLabels(h.Labels)
 	w.lastEventID = row.ID
 	w.downing = nil
 	w.heard(row.InsertedAt)
@@ -295,6 +334,10 @@ func (s *scheduler) suspectSentThrough(workerID, processID uuid.UUID) {
 
 func (s *scheduler) workerSlotsPut(w *worker, h repov2.WorkerHeader) {
 	w.setSlots(h.Slots)
+}
+
+func (s *scheduler) workerLabelsPut(w *worker, h repov2.WorkerHeader) {
+	w.setLabels(h.Labels)
 }
 
 func (s *scheduler) workerActionsPut(w *worker, h repov2.WorkerHeader) {

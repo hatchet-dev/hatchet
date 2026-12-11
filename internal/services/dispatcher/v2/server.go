@@ -528,9 +528,9 @@ var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("t
 // SubscribeToWorkflowEvents streams a run's lifecycle events as v1's WorkflowEvents: TASK_STARTED is
 // a STEP_RUN STARTED, a final event a STEP_RUN COMPLETED / FAILED / CANCELLED carrying the output or
 // the error, followed by the WORKFLOW_RUN event of the same type with hangup set, which ends the
-// stream. A run that is already final at subscribe time gets the hangup event alone, as v1. In
-// phase 1 a run is one task, so resource_id is the run id; stream events (put_stream) and the
-// additional-metadata subscription are not served yet (streams are a later branch).
+// stream. A run that is already final at subscribe time gets the hangup event alone, as v1. The
+// chunks the run's tasks put (put_stream) are STREAM events, from when the subscription is made: a
+// chunk is not kept for a later subscriber. The additional-metadata subscription is not served yet.
 func (d *Dispatcher) SubscribeToWorkflowEvents(ctx context.Context, tenantID uuid.UUID, request *contracts.SubscribeToWorkflowEventsRequest, send func(*contracts.WorkflowEvent) error) error {
 	if request.WorkflowRunId == nil {
 		if request.AdditionalMetaKey != nil && request.AdditionalMetaValue != nil {
@@ -554,6 +554,7 @@ func (d *Dispatcher) SubscribeToWorkflowEvents(ctx context.Context, tenantID uui
 	defer cancel()
 
 	s := d.runs.newSession(tenantID)
+	s.streams = true
 	defer s.end()
 
 	// as v1: the run may not be visible yet right after its trigger, so it is looked for a few times
@@ -601,6 +602,18 @@ func (d *Dispatcher) SubscribeToWorkflowEvents(ctx context.Context, tenantID uui
 	}
 
 	return s.serve(ctx, nil, func(ev *runEvent) error {
+		if c := ev.chunk; c != nil {
+			return send(&contracts.WorkflowEvent{
+				WorkflowRunId:  c.RunID.String(),
+				ResourceType:   contracts.ResourceType_RESOURCE_TYPE_STEP_RUN,
+				ResourceId:     c.TaskID.String(),
+				EventType:      contracts.ResourceEventType_RESOURCE_EVENT_TYPE_STREAM,
+				EventTimestamp: timestamppb.New(c.CreatedAt),
+				EventPayload:   string(c.Payload),
+				EventIndex:     c.Index,
+			})
+		}
+
 		event := &contracts.WorkflowEvent{
 			WorkflowRunId:  ev.runID.String(),
 			ResourceType:   contracts.ResourceType_RESOURCE_TYPE_STEP_RUN,
@@ -703,20 +716,18 @@ func (d *Dispatcher) SubscribeToWorkflowRuns(ctx context.Context, tenantID uuid.
 		results := []*contracts.StepRunResult{result}
 
 		switch {
-		case ev.kind == repov2.EventKindTaskFailed && ev.taskName == "" && len(ev.output) > 0:
-			// a failed DAG run's body is {step: error}: one failed result per step, as v1 sends
-			var steps map[string]string
-
-			if err := json.Unmarshal(ev.output, &steps); err != nil {
-				return err
-			}
-
+		case ev.kind == repov2.EventKindTaskFailed && len(ev.stepErrors) > 0:
+			// a failed DAG run: one failed result per step, as v1 sends
 			results = results[:0]
 
-			for _, name := range slices.Sorted(maps.Keys(steps)) {
-				stepErr := steps[name]
+			for _, name := range slices.Sorted(maps.Keys(ev.stepErrors)) {
+				stepErr := ev.stepErrors[name]
 				results = append(results, &contracts.StepRunResult{TaskRunExternalId: id, TaskName: name, JobRunId: id, Error: &stepErr})
 			}
+		case ev.kind == repov2.EventKindTaskCancelled:
+			// set and empty: what the SDKs read as a cancelled run
+			empty := ""
+			result.Error = &empty
 		case ev.kind != repov2.EventKindTaskCompleted:
 			result.Error = ev.errorMessage
 		case ev.taskName == "":
@@ -760,7 +771,38 @@ func (d *Dispatcher) PutOverridesData(ctx context.Context, tenantID uuid.UUID, r
 }
 
 func (d *Dispatcher) RefreshTimeout(ctx context.Context, tenantID uuid.UUID, request *contracts.RefreshTimeoutRequest) (*contracts.RefreshTimeoutResponse, error) {
-	return nil, errUnimplemented
+	taskID, err := uuid.Parse(request.TaskRunExternalId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid task external run id %s", request.TaskRunExternalId))
+	}
+
+	increment, err := time.ParseDuration(request.IncrementTimeoutBy)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid increment timeout by %s: %w", request.IncrementTimeoutBy, err))
+	}
+
+	info, err := d.taskInfo(ctx, tenantID, taskID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("task %s is not running", taskID))
+	} else if err != nil {
+		return nil, err
+	}
+
+	timeoutAt, err := d.repo.Views().RefreshTimeout(ctx, tenantID, info.namespace, taskID, info.attempt, increment)
+
+	switch {
+	case repov2.IsTaskNotActive(err):
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("task %s is not running", taskID))
+	case errors.Is(err, repov2.ErrNoTimeout):
+		return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+	case err != nil:
+		return nil, err
+	}
+
+	return &contracts.RefreshTimeoutResponse{TimeoutAt: timestamppb.New(timeoutAt)}, nil
 }
 
 func (d *Dispatcher) ReleaseSlot(ctx context.Context, tenantID uuid.UUID, req *contracts.ReleaseSlotRequest) (*contracts.ReleaseSlotResponse, error) {

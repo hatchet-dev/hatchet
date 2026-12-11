@@ -48,12 +48,14 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 	configs := newConfigRepository(shared)
 	shared.configs = configs.(*configRepository)
 
+	views := newViewController(shared, log, partitions, wakeups)
+
 	return &repositoryImpl{
 		tenants:    tenants,
 		configs:    configs,
-		scheduler:  newSchedulerRepository(shared, log, wakeups),
+		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
 		partitions: partitions,
-		views:      newViewController(shared, log, partitions, wakeups),
+		views:      views,
 	}
 }
 
