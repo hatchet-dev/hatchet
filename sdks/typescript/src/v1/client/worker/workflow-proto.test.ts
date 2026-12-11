@@ -104,6 +104,25 @@ function fixtureWorkflow() {
 }
 
 describe('workflowToProto', () => {
+  it('lets tasks disable the workflow retry default', () => {
+    const workflow = CreateWorkflow({ name: 'retry-overrides', taskDefaults: { retries: 2 } });
+    const fn = async () => ({});
+    workflow.task({ name: 'inherit', fn });
+    workflow.task({ name: 'once', retries: 0, fn });
+    workflow.onSuccess({ retries: 0, fn });
+    workflow.onFailure({ retries: 0, fn });
+
+    const request = workflowToProto(workflow);
+    expect(
+      Object.fromEntries(request.tasks.map((task) => [task.readableId, task.retries]))
+    ).toEqual({
+      inherit: 2,
+      once: 0,
+      [ON_SUCCESS_TASK_NAME]: 0,
+    });
+    expect(request.onFailureTask?.retries).toBe(0);
+  });
+
   it('builds the registration request for a workflow with parents, conditions and triggers', () => {
     const request = workflowToProto(fixtureWorkflow(), { namespace: NAMESPACE });
 
