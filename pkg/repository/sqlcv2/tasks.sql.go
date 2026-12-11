@@ -12,9 +12,47 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getActiveChildTask = `-- name: GetActiveChildTask :one
+SELECT
+    id
+FROM
+    v2_active_runs
+WHERE
+    tenant_id = $1::uuid
+    AND parent_task_id = $2::uuid
+    AND (
+        ($3::text IS NOT NULL AND child_key = $3::text)
+        OR ($3::text IS NULL AND child_key IS NULL AND child_index = $4::integer)
+    )
+LIMIT 1
+`
+
+type GetActiveChildTaskParams struct {
+	TenantID     uuid.UUID   `json:"tenant_id"`
+	ParentTaskID uuid.UUID   `json:"parent_task_id"`
+	ChildKey     pgtype.Text `json:"child_key"`
+	ChildIndex   int32       `json:"child_index"`
+}
+
+// The live child a parent already spawned under a key, or under an index when the spawn named no
+// key: the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the
+// same way). Only active children are found: there is no index on the finalized view.
+func (q *Queries) GetActiveChildTask(ctx context.Context, db DBTX, arg GetActiveChildTaskParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, getActiveChildTask,
+		arg.TenantID,
+		arg.ParentTaskID,
+		arg.ChildKey,
+		arg.ChildIndex,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getActiveTaskInfo = `-- name: GetActiveTaskInfo :one
 SELECT
     t.namespace,
+    t.root_task_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
@@ -38,6 +76,7 @@ type GetActiveTaskInfoParams struct {
 
 type GetActiveTaskInfoRow struct {
 	Namespace       string      `json:"namespace"`
+	RootTaskID      uuid.UUID   `json:"root_task_id"`
 	Attempt         int32       `json:"attempt"`
 	IsDurable       bool        `json:"is_durable"`
 	VersionName     string      `json:"version_name"`
@@ -45,12 +84,14 @@ type GetActiveTaskInfoRow struct {
 	LatestNodeID    pgtype.Int8 `json:"latest_node_id"`
 }
 
-// What the ingestion layer needs to route a worker's event for a task it did not assign itself.
+// What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
+// what a child spawned through the trigger RPCs takes from its parent (root_task_id, the durable log).
 func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveTaskInfoParams) (*GetActiveTaskInfoRow, error) {
 	row := db.QueryRow(ctx, getActiveTaskInfo, arg.ID, arg.TenantID)
 	var i GetActiveTaskInfoRow
 	err := row.Scan(
 		&i.Namespace,
+		&i.RootTaskID,
 		&i.Attempt,
 		&i.IsDurable,
 		&i.VersionName,

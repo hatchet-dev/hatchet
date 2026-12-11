@@ -120,9 +120,11 @@ FROM
     active a;
 
 -- name: GetActiveTaskInfo :one
--- What the ingestion layer needs to route a worker's event for a task it did not assign itself.
+-- What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
+-- what a child spawned through the trigger RPCs takes from its parent (root_task_id, the durable log).
 SELECT
     t.namespace,
+    t.root_task_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
@@ -150,4 +152,21 @@ WHERE
     wait_for_task_id = @wait_for_task_id::uuid
     AND tenant_id = @tenant_id::uuid
     AND kind = 'TASK_COMPLETION'
+LIMIT 1;
+
+-- name: GetActiveChildTask :one
+-- The live child a parent already spawned under a key, or under an index when the spawn named no
+-- key: the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the
+-- same way). Only active children are found: there is no index on the finalized view.
+SELECT
+    id
+FROM
+    v2_active_runs
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND parent_task_id = @parent_task_id::uuid
+    AND (
+        (sqlc.narg('child_key')::text IS NOT NULL AND child_key = sqlc.narg('child_key')::text)
+        OR (sqlc.narg('child_key')::text IS NULL AND child_key IS NULL AND child_index = @child_index::integer)
+    )
 LIMIT 1;
