@@ -47,7 +47,7 @@ func (s scheduleStub) CreateCronWorkflow(_ context.Context, _ uuid.UUID, opts *r
 
 type repositoryStub struct {
 	repository.Repository
-	schedules scheduleStub
+	schedules repository.WorkflowScheduleRepository
 }
 
 func (repositoryStub) Workflows() repository.WorkflowRepository { return workflowStub{} }
