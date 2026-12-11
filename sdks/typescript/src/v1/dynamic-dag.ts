@@ -4,7 +4,7 @@
  * @module DynamicDag
  */
 import HatchetError from '@util/errors/hatchet-error';
-import { CreateWorkflowVersionRequest } from '@hatchet/protoc/v1/workflows';
+import { CreateWorkflowVersionRequest, DynamicDag } from '@hatchet/protoc/v1/workflows';
 import { applyNamespace } from '@hatchet/util/apply-namespace';
 import { IHatchetClient } from './client/client.interface';
 import { workflowToProto } from './client/worker/workflow-proto';
@@ -36,11 +36,13 @@ export type DynamicDagTask<I extends InputType> = {
 
 /**
  * A DAG of standalone tasks that workers have already registered, built at runtime. Create it
- * once with `create`, save `toJson`, and rebuild it later with `hatchet.dynamicDagFromJson` to run,
- * schedule, or list runs of it like any other workflow. Every run's input is passed to each task,
- * and a run's result is each task's output keyed by task name (see `getTaskOutput`).
+ * once with `create`, then either save the created DAG's `workflowId` and fetch it later with
+ * `hatchet.getDynamicDag`, or save `toJson` and rebuild it later without calling Hatchet with
+ * `hatchet.dynamicDagFromJson`. Either way it can be run, scheduled, or have its runs listed like any
+ * other workflow. Every run's input is passed to each task, and a run's result is each task's output
+ * keyed by task name (see `getTaskOutput`).
  *
- * Create these with `hatchet.dynamicDag` or `hatchet.dynamicDagFromJson`.
+ * Create these with `hatchet.dynamicDag`, `hatchet.getDynamicDag`, or `hatchet.dynamicDagFromJson`.
  */
 export class DynamicDagDeclaration<
   I extends InputType = UnknownInputType,
@@ -48,12 +50,16 @@ export class DynamicDagDeclaration<
   /** The request this DAG is created from, and that Hatchet stores it as. */
   readonly request: CreateWorkflowVersionRequest;
 
+  /** The DAG's workflow id, which is undefined until the DAG has been created. */
+  readonly workflowId: string | undefined;
+
   private readonly standaloneTasks: StandaloneTask<I>[];
 
   constructor(
     request: CreateWorkflowVersionRequest,
     standaloneTasks: StandaloneTask<I>[],
-    client: IHatchetClient
+    client: IHatchetClient,
+    workflowId?: string
   ) {
     if (standaloneTasks.length === 0) {
       throw new HatchetError('a dynamic dag must have at least one task');
@@ -73,29 +79,39 @@ export class DynamicDagDeclaration<
 
     this.request = request;
     this.standaloneTasks = standaloneTasks;
+    this.workflowId = workflowId;
   }
 
   /**
-   * Register this DAG with Hatchet so it can be run, unless a dynamic DAG with its name already
-   * exists. Every task must already be registered by a worker.
-   * @returns The DAG Hatchet has stored under this name, which is this one unless it already existed.
+   * Register this DAG with Hatchet so it can be run. Every task must already be registered by a
+   * worker. Throws if a workflow with this DAG's name already exists.
+   * @returns The DAG as Hatchet stored it, whose `workflowId` or `toJson` can be saved to rebuild it later.
    */
   async create(): Promise<DynamicDagDeclaration<I>> {
     const client = this.client!;
     const response = await client.admin.createDynamicDag(this.request);
 
-    if (!response.dag) {
-      throw new HatchetError(`Hatchet returned no dag for dynamic dag ${this.request.name}`);
-    }
-
-    return dynamicDagFromRequest(response.dag, this.standaloneTasks, client);
+    return new DynamicDagDeclaration(
+      this.request,
+      this.standaloneTasks,
+      client,
+      response.workflowId
+    );
   }
 
   /**
-   * Serialize this DAG so it can be saved and rebuilt later with `hatchet.dynamicDagFromJson`.
+   * Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamicDagFromJson`.
+   * @returns The DAG and its `workflowId` as JSON.
+   * @throws If the DAG has not been created.
    */
   toJson(): string {
-    return JSON.stringify(CreateWorkflowVersionRequest.toJSON(this.request));
+    if (!this.workflowId) {
+      throw new HatchetError('only a created dynamic dag can be serialized');
+    }
+
+    return JSON.stringify(
+      DynamicDag.toJSON({ dag: this.request, workflowId: this.workflowId, workflowVersionId: '' })
+    );
   }
 
   /**
@@ -157,24 +173,26 @@ export function dynamicDagFromJson<I extends InputType>(
   tasks: StandaloneTask<I>[],
   client: IHatchetClient
 ): DynamicDagDeclaration<I> {
-  return dynamicDagFromRequest(
-    CreateWorkflowVersionRequest.fromJSON(JSON.parse(dagJson)),
-    tasks,
-    client
-  );
+  return dynamicDagFromProto(DynamicDag.fromJSON(JSON.parse(dagJson)), tasks, client);
 }
 
-function dynamicDagFromRequest<I extends InputType>(
-  request: CreateWorkflowVersionRequest,
+export function dynamicDagFromProto<I extends InputType>(
+  response: DynamicDag,
   tasks: StandaloneTask<I>[],
   client: IHatchetClient
 ): DynamicDagDeclaration<I> {
+  const { dag } = response;
+
+  if (!dag) {
+    throw new HatchetError(`Hatchet returned no dag for dynamic dag ${response.workflowId}`);
+  }
+
   const { namespace } = client.admin.config;
   const taskByAction = new Map(
     tasks.map((task) => [workflowToProto(task, { namespace }).tasks[0].action, task])
   );
 
-  const dagTasks = request.tasks.map((task) => {
+  const dagTasks = dag.tasks.map((task) => {
     const standalone = taskByAction.get(task.action);
 
     if (!standalone) {
@@ -186,5 +204,5 @@ function dynamicDagFromRequest<I extends InputType>(
     return standalone;
   });
 
-  return new DynamicDagDeclaration(request, dagTasks, client);
+  return new DynamicDagDeclaration(dag, dagTasks, client, response.workflowId);
 }

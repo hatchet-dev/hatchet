@@ -5,6 +5,13 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-10
+
+### Added
+
+- `hatchet.dynamic_dag` and `DynamicDagTask`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and conditions. `create` registers the DAG with Hatchet, raising if a workflow with its name already exists, and returns the DAG with its `workflow_id` set. Save either that `workflow_id`, to fetch the DAG later with `hatchet.get_dynamic_dag`, or `to_json`, to rebuild it later without calling Hatchet with `hatchet.dynamic_dag_from_json`, then run, schedule, or list runs of it like any other workflow. `get_task_output` returns one task's typed output from a run's result. Requires an engine that supports `CreateDynamicDag` and `GetDynamicDag`.
+- `ctx.task_output`, `ctx.was_skipped`, and `ParentCondition` accept a standalone task, which refers to that task in a dynamic DAG.
+
 ## [2.0.3] - 2026-12-08
 
 ### Changed
@@ -156,8 +163,6 @@ V2 removes everything that was deprecated in V1 and tightens the types that were
 - `hatchet.batch_task` accepts `on_events`, `on_crons`, `cron_input`, and `default_additional_metadata`, matching the other standalone task decorators.
 - `hatchet.tenant`, a client for reading details about the current tenant.
 - `Standalone`, the class returned by the `hatchet.task`, `hatchet.durable_task`, and `hatchet.batch_task` decorators, is exported from `hatchet_sdk`.
-- `hatchet.dynamic_dag` and `DynamicDagTask`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and conditions. `create` registers the DAG with Hatchet unless a dynamic DAG with its name already exists, and returns the DAG Hatchet has stored under the name. `to_json` serializes a DAG for saving, and `hatchet.dynamic_dag_from_json` rebuilds it from the saved JSON and the standalone tasks, to run, schedule, or list runs of it like any other workflow. `get_task_output` returns one task's typed output from a run's result. Requires an engine that supports `CreateDynamicDag`.
-- `ctx.task_output`, `ctx.was_skipped`, and `ParentCondition` accept a standalone task, which refers to that task in a dynamic DAG.
 
 ### Deprecated
 

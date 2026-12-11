@@ -49,6 +49,7 @@ import {
   DynamicDagTask,
   StandaloneTask,
   dynamicDagFromJson,
+  dynamicDagFromProto,
   dynamicDagFromTasks,
 } from '../dynamic-dag';
 import type { LegacyWorkflow } from '../../legacy/legacy-transformer';
@@ -461,7 +462,8 @@ export class HatchetClient<
 
   /**
    * Defines a DAG of standalone tasks that workers have already registered. Call `create` on the
-   * result to register it, and save `toJson` to rebuild it later with `dynamicDagFromJson`.
+   * result to register it, then save the created DAG's `workflowId` to fetch it later with
+   * `getDynamicDag`, or its `toJson` to rebuild it later with `dynamicDagFromJson`.
    * @template I The input type of the DAG. Every task must take this input, since each run's input is passed to every task.
    * @param options.name The name of the DAG.
    * @param options.tasks The standalone tasks in the DAG, each with its parents and conditions.
@@ -475,8 +477,22 @@ export class HatchetClient<
   }
 
   /**
-   * Rebuilds a DynamicDagDeclaration from the output of its `toJson`, to run, schedule, or list
-   * runs of it. This does not call Hatchet; the DAG must have been created already.
+   * Fetches a DynamicDagDeclaration by the `workflowId` of the DAG `create` returned, to run,
+   * schedule, or list runs of it.
+   * @param workflowId The `workflowId` of the created DAG.
+   * @param options.tasks The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list.
+   * @returns The DynamicDagDeclaration.
+   */
+  async getDynamicDag<I extends InputType>(
+    workflowId: string,
+    options: { tasks: StandaloneTask<I>[] }
+  ): Promise<DynamicDagDeclaration<I>> {
+    return dynamicDagFromProto(await this.admin.getDynamicDag(workflowId), options.tasks, this);
+  }
+
+  /**
+   * Rebuilds a created DynamicDagDeclaration from the output of its `toJson`, without calling
+   * Hatchet, to run, schedule, or list runs of it.
    * @param dagJson The output of `DynamicDagDeclaration.toJson`.
    * @param options.tasks The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list.
    * @returns The DynamicDagDeclaration.

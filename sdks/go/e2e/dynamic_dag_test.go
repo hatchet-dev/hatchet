@@ -5,6 +5,7 @@ package e2e
 import (
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	hatchet "github.com/hatchet-dev/hatchet/sdks/go"
@@ -13,7 +14,7 @@ import (
 func TestDynamicDag(t *testing.T) {
 	ctx := newTestContext(t)
 
-	dag, err := sharedClient.NewDynamicDag("dynamic-dag", []hatchet.DynamicDagTask{
+	dag, err := sharedClient.NewDynamicDag("dynamic-dag-"+uuid.NewString(), []hatchet.DynamicDagTask{
 		{Task: testDynamicDagGreet},
 		{Task: testDynamicDagShout, Parents: []*hatchet.StandaloneTask{testDynamicDagGreet}},
 		{
@@ -27,22 +28,28 @@ func TestDynamicDag(t *testing.T) {
 	created, err := dag.Create(ctx)
 	require.NoError(t, err)
 
+	_, err = dag.Create(ctx)
+	require.Error(t, err)
+
+	tasks := []*hatchet.StandaloneTask{testDynamicDagGreet, testDynamicDagShout, testDynamicDagSkipped}
+
+	fetched, err := sharedClient.GetDynamicDag(ctx, created.GetWorkflowId(), tasks)
+	require.NoError(t, err)
+	require.Equal(t, created.GetWorkflowId(), fetched.GetWorkflowId())
+	require.Equal(t, created.GetName(), fetched.GetName())
+
 	saved, err := created.ToJSON()
 	require.NoError(t, err)
 
-	rebuilt, err := sharedClient.NewDynamicDagFromJSON(saved, []*hatchet.StandaloneTask{
-		testDynamicDagGreet,
-		testDynamicDagShout,
-		testDynamicDagSkipped,
-	})
-	require.NoError(t, err)
-
-	result, err := rebuilt.Run(ctx, DynamicDagInput{Name: "Hatchet"})
+	rebuilt, err := sharedClient.NewDynamicDagFromJSON(saved, tasks)
 	require.NoError(t, err)
 
 	rebuiltJSON, err := rebuilt.ToJSON()
 	require.NoError(t, err)
 	require.Equal(t, string(saved), string(rebuiltJSON))
+
+	result, err := rebuilt.Run(ctx, DynamicDagInput{Name: "Hatchet"})
+	require.NoError(t, err)
 
 	greetResult, err := rebuilt.GetTaskOutput(result, testDynamicDagGreet)
 	require.NoError(t, err)

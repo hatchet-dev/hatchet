@@ -495,10 +495,15 @@ export interface CreateTaskRateLimit {
   duration?: RateLimitDuration | undefined;
 }
 
-export interface CreateDynamicDagResponse {
+export interface DynamicDag {
   dag: CreateWorkflowVersionRequest | undefined;
   workflowId: string;
   workflowVersionId: string;
+}
+
+export interface GetDynamicDagRequest {
+  /** (required) the workflow id returned by CreateDynamicDag */
+  workflowId: string;
 }
 
 /** CreateWorkflowVersionResponse represents the response after creating a workflow version. */
@@ -3373,15 +3378,12 @@ export const CreateTaskRateLimit: MessageFns<CreateTaskRateLimit> = {
   },
 };
 
-function createBaseCreateDynamicDagResponse(): CreateDynamicDagResponse {
+function createBaseDynamicDag(): DynamicDag {
   return { dag: undefined, workflowId: '', workflowVersionId: '' };
 }
 
-export const CreateDynamicDagResponse: MessageFns<CreateDynamicDagResponse> = {
-  encode(
-    message: CreateDynamicDagResponse,
-    writer: BinaryWriter = new BinaryWriter()
-  ): BinaryWriter {
+export const DynamicDag: MessageFns<DynamicDag> = {
+  encode(message: DynamicDag, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
     if (message.dag !== undefined) {
       CreateWorkflowVersionRequest.encode(message.dag, writer.uint32(10).fork()).join();
     }
@@ -3394,10 +3396,10 @@ export const CreateDynamicDagResponse: MessageFns<CreateDynamicDagResponse> = {
     return writer;
   },
 
-  decode(input: BinaryReader | Uint8Array, length?: number): CreateDynamicDagResponse {
+  decode(input: BinaryReader | Uint8Array, length?: number): DynamicDag {
     const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
     const end = length === undefined ? reader.len : reader.pos + length;
-    const message = createBaseCreateDynamicDagResponse();
+    const message = createBaseDynamicDag();
     while (reader.pos < end) {
       const tag = reader.uint32();
       switch (tag >>> 3) {
@@ -3434,7 +3436,7 @@ export const CreateDynamicDagResponse: MessageFns<CreateDynamicDagResponse> = {
     return message;
   },
 
-  fromJSON(object: any): CreateDynamicDagResponse {
+  fromJSON(object: any): DynamicDag {
     return {
       dag: isSet(object.dag) ? CreateWorkflowVersionRequest.fromJSON(object.dag) : undefined,
       workflowId: isSet(object.workflowId)
@@ -3450,7 +3452,7 @@ export const CreateDynamicDagResponse: MessageFns<CreateDynamicDagResponse> = {
     };
   },
 
-  toJSON(message: CreateDynamicDagResponse): unknown {
+  toJSON(message: DynamicDag): unknown {
     const obj: any = {};
     if (message.dag !== undefined) {
       obj.dag = CreateWorkflowVersionRequest.toJSON(message.dag);
@@ -3464,17 +3466,81 @@ export const CreateDynamicDagResponse: MessageFns<CreateDynamicDagResponse> = {
     return obj;
   },
 
-  create(base?: DeepPartial<CreateDynamicDagResponse>): CreateDynamicDagResponse {
-    return CreateDynamicDagResponse.fromPartial(base ?? {});
+  create(base?: DeepPartial<DynamicDag>): DynamicDag {
+    return DynamicDag.fromPartial(base ?? {});
   },
-  fromPartial(object: DeepPartial<CreateDynamicDagResponse>): CreateDynamicDagResponse {
-    const message = createBaseCreateDynamicDagResponse();
+  fromPartial(object: DeepPartial<DynamicDag>): DynamicDag {
+    const message = createBaseDynamicDag();
     message.dag =
       object.dag !== undefined && object.dag !== null
         ? CreateWorkflowVersionRequest.fromPartial(object.dag)
         : undefined;
     message.workflowId = object.workflowId ?? '';
     message.workflowVersionId = object.workflowVersionId ?? '';
+    return message;
+  },
+};
+
+function createBaseGetDynamicDagRequest(): GetDynamicDagRequest {
+  return { workflowId: '' };
+}
+
+export const GetDynamicDagRequest: MessageFns<GetDynamicDagRequest> = {
+  encode(message: GetDynamicDagRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.workflowId !== '') {
+      writer.uint32(10).string(message.workflowId);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetDynamicDagRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseGetDynamicDagRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.workflowId = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): GetDynamicDagRequest {
+    return {
+      workflowId: isSet(object.workflowId)
+        ? globalThis.String(object.workflowId)
+        : isSet(object.workflow_id)
+          ? globalThis.String(object.workflow_id)
+          : '',
+    };
+  },
+
+  toJSON(message: GetDynamicDagRequest): unknown {
+    const obj: any = {};
+    if (message.workflowId !== '') {
+      obj.workflowId = message.workflowId;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<GetDynamicDagRequest>): GetDynamicDagRequest {
+    return GetDynamicDagRequest.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<GetDynamicDagRequest>): GetDynamicDagRequest {
+    const message = createBaseGetDynamicDagRequest();
+    message.workflowId = object.workflowId ?? '';
     return message;
   },
 };
@@ -4080,7 +4146,15 @@ export const AdminServiceDefinition = {
       name: 'CreateDynamicDag',
       requestType: CreateWorkflowVersionRequest as typeof CreateWorkflowVersionRequest,
       requestStream: false,
-      responseType: CreateDynamicDagResponse as typeof CreateDynamicDagResponse,
+      responseType: DynamicDag as typeof DynamicDag,
+      responseStream: false,
+      options: {},
+    },
+    getDynamicDag: {
+      name: 'GetDynamicDag',
+      requestType: GetDynamicDagRequest as typeof GetDynamicDagRequest,
+      requestStream: false,
+      responseType: DynamicDag as typeof DynamicDag,
       responseStream: false,
       options: {},
     },
@@ -4135,7 +4209,11 @@ export interface AdminServiceImplementation<CallContextExt = {}> {
   createDynamicDag(
     request: CreateWorkflowVersionRequest,
     context: CallContext & CallContextExt
-  ): Promise<DeepPartial<CreateDynamicDagResponse>>;
+  ): Promise<DeepPartial<DynamicDag>>;
+  getDynamicDag(
+    request: GetDynamicDagRequest,
+    context: CallContext & CallContextExt
+  ): Promise<DeepPartial<DynamicDag>>;
   cancelTasks(
     request: CancelTasksRequest,
     context: CallContext & CallContextExt
@@ -4166,7 +4244,11 @@ export interface AdminServiceClient<CallOptionsExt = {}> {
   createDynamicDag(
     request: DeepPartial<CreateWorkflowVersionRequest>,
     options?: CallOptions & CallOptionsExt
-  ): Promise<CreateDynamicDagResponse>;
+  ): Promise<DynamicDag>;
+  getDynamicDag(
+    request: DeepPartial<GetDynamicDagRequest>,
+    options?: CallOptions & CallOptionsExt
+  ): Promise<DynamicDag>;
   cancelTasks(
     request: DeepPartial<CancelTasksRequest>,
     options?: CallOptions & CallOptionsExt

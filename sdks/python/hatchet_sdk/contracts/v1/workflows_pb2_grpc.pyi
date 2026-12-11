@@ -34,7 +34,8 @@ class AdminServiceStub:
     @_typing.overload
     def __new__(cls, channel: _aio.Channel) -> AdminServiceAsyncStub: ...
     PutWorkflow: _grpc.UnaryUnaryMultiCallable[_workflows_pb2.CreateWorkflowVersionRequest, _workflows_pb2.CreateWorkflowVersionResponse]
-    CreateDynamicDag: _grpc.UnaryUnaryMultiCallable[_workflows_pb2.CreateWorkflowVersionRequest, _workflows_pb2.CreateDynamicDagResponse]
+    CreateDynamicDag: _grpc.UnaryUnaryMultiCallable[_workflows_pb2.CreateWorkflowVersionRequest, _workflows_pb2.DynamicDag]
+    GetDynamicDag: _grpc.UnaryUnaryMultiCallable[_workflows_pb2.GetDynamicDagRequest, _workflows_pb2.DynamicDag]
     CancelTasks: _grpc.UnaryUnaryMultiCallable[_workflows_pb2.CancelTasksRequest, _workflows_pb2.CancelTasksResponse]
     ReplayTasks: _grpc.UnaryUnaryMultiCallable[_workflows_pb2.ReplayTasksRequest, _workflows_pb2.ReplayTasksResponse]
     TriggerWorkflowRun: _grpc.UnaryUnaryMultiCallable[_workflows_pb2.TriggerWorkflowRunRequest, _workflows_pb2.TriggerWorkflowRunResponse]
@@ -47,7 +48,8 @@ class AdminServiceAsyncStub(AdminServiceStub):
 
     def __init__(self, channel: _aio.Channel) -> None: ...
     PutWorkflow: _aio.UnaryUnaryMultiCallable[_workflows_pb2.CreateWorkflowVersionRequest, _workflows_pb2.CreateWorkflowVersionResponse]  # type: ignore[assignment]
-    CreateDynamicDag: _aio.UnaryUnaryMultiCallable[_workflows_pb2.CreateWorkflowVersionRequest, _workflows_pb2.CreateDynamicDagResponse]  # type: ignore[assignment]
+    CreateDynamicDag: _aio.UnaryUnaryMultiCallable[_workflows_pb2.CreateWorkflowVersionRequest, _workflows_pb2.DynamicDag]  # type: ignore[assignment]
+    GetDynamicDag: _aio.UnaryUnaryMultiCallable[_workflows_pb2.GetDynamicDagRequest, _workflows_pb2.DynamicDag]  # type: ignore[assignment]
     CancelTasks: _aio.UnaryUnaryMultiCallable[_workflows_pb2.CancelTasksRequest, _workflows_pb2.CancelTasksResponse]  # type: ignore[assignment]
     ReplayTasks: _aio.UnaryUnaryMultiCallable[_workflows_pb2.ReplayTasksRequest, _workflows_pb2.ReplayTasksResponse]  # type: ignore[assignment]
     TriggerWorkflowRun: _aio.UnaryUnaryMultiCallable[_workflows_pb2.TriggerWorkflowRunRequest, _workflows_pb2.TriggerWorkflowRunResponse]  # type: ignore[assignment]
@@ -69,7 +71,14 @@ class AdminServiceServicer(metaclass=_abc_1.ABCMeta):
         self,
         request: _workflows_pb2.CreateWorkflowVersionRequest,
         context: _ServicerContext,
-    ) -> _typing.Union[_workflows_pb2.CreateDynamicDagResponse, _abc.Awaitable[_workflows_pb2.CreateDynamicDagResponse]]: ...
+    ) -> _typing.Union[_workflows_pb2.DynamicDag, _abc.Awaitable[_workflows_pb2.DynamicDag]]: ...
+
+    @_abc_1.abstractmethod
+    def GetDynamicDag(
+        self,
+        request: _workflows_pb2.GetDynamicDagRequest,
+        context: _ServicerContext,
+    ) -> _typing.Union[_workflows_pb2.DynamicDag, _abc.Awaitable[_workflows_pb2.DynamicDag]]: ...
 
     @_abc_1.abstractmethod
     def CancelTasks(

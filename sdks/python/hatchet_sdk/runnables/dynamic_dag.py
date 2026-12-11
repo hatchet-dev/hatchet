@@ -14,6 +14,9 @@ from hatchet_sdk.contracts.v1.workflows_pb2 import (
     CreateTaskOpts,
     CreateWorkflowVersionRequest,
 )
+from hatchet_sdk.contracts.v1.workflows_pb2 import (
+    DynamicDag as DynamicDagProto,
+)
 from hatchet_sdk.runnables.types import R, TWorkflowInput, WorkflowConfig
 from hatchet_sdk.runnables.workflow import Standalone, Workflow
 
@@ -51,10 +54,12 @@ class DynamicDagTask(Generic[TWorkflowInput]):
 class DynamicDag(Workflow[TWorkflowInput]):
     """
     A DAG of standalone tasks that are already registered, built at runtime. Create it once with
-    `create`, save `to_json`, and rebuild it later with `hatchet.dynamic_dag_from_json` to run,
-    schedule, or list runs of it like any other workflow. Every run's input is passed to each task.
+    `create`, then either save the created DAG's `workflow_id` and fetch it later with
+    `hatchet.get_dynamic_dag`, or save `to_json` and rebuild it later without calling Hatchet with
+    `hatchet.dynamic_dag_from_json`. Either way it can be run, scheduled, or have its runs listed like
+    any other workflow. Every run's input is passed to each task.
 
-    Create these with `hatchet.dynamic_dag` or `hatchet.dynamic_dag_from_json`.
+    Create these with `hatchet.dynamic_dag`, `hatchet.get_dynamic_dag`, or `hatchet.dynamic_dag_from_json`.
     """
 
     def __init__(
@@ -62,6 +67,7 @@ class DynamicDag(Workflow[TWorkflowInput]):
         request: CreateWorkflowVersionRequest,
         tasks: Sequence[Standalone[TWorkflowInput, Any]],
         client: "Hatchet",
+        workflow_id: str | None = None,
     ) -> None:
         if not tasks:
             raise ValueError("a dynamic dag must have at least one task")
@@ -84,43 +90,61 @@ class DynamicDag(Workflow[TWorkflowInput]):
 
         self._request = request
         self._standalone_tasks = list(tasks)
+        self.workflow_id = workflow_id
+        """The DAG's workflow id, which is `None` until the DAG has been created."""
 
     def _to_proto(self) -> CreateWorkflowVersionRequest:
         return self._request
 
     def create(self) -> "DynamicDag[TWorkflowInput]":
         """
-        Register this DAG with Hatchet so it can be run, unless a dynamic DAG with its name already
-        exists. Every task must already be registered by a worker.
+        Register this DAG with Hatchet so it can be run.
 
-        :returns: The DAG Hatchet has stored under this name, which is this one unless it already existed.
+        Every task must already be registered by a worker. Raises if a workflow with this DAG's name already exists.
+
+        :returns: The DAG as Hatchet stored it, whose `workflow_id` or `to_json` can be saved to rebuild it later.
         """
         response = self._client._admin_client.create_dynamic_dag(self._request)
 
-        return dynamic_dag_from_request(
-            response.dag, self._standalone_tasks, self._client
+        return DynamicDag(
+            self._request,
+            self._standalone_tasks,
+            self._client,
+            workflow_id=response.workflow_id,
         )
 
     async def aio_create(self) -> "DynamicDag[TWorkflowInput]":
         """
-        Register this DAG with Hatchet so it can be run, unless a dynamic DAG with its name already
-        exists. Every task must already be registered by a worker.
+        Register this DAG with Hatchet so it can be run.
 
-        :returns: The DAG Hatchet has stored under this name, which is this one unless it already existed.
+        Every task must already be registered by a worker. Raises if a workflow with this DAG's name already exists.
+
+        :returns: The DAG as Hatchet stored it, whose `workflow_id` or `to_json` can be saved to rebuild it later.
         """
         response = await self._client._admin_client.aio_create_dynamic_dag(
             self._request
         )
 
-        return dynamic_dag_from_request(
-            response.dag, self._standalone_tasks, self._client
+        return DynamicDag(
+            self._request,
+            self._standalone_tasks,
+            self._client,
+            workflow_id=response.workflow_id,
         )
 
     def to_json(self) -> str:
         """
-        Serialize this DAG so it can be saved and rebuilt later with `hatchet.dynamic_dag_from_json`.
+        Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamic_dag_from_json`.
+
+        :returns: The DAG and its `workflow_id` as JSON.
+        :raises ValueError: If the DAG has not been created.
         """
-        return json_format.MessageToJson(self._request)
+        if self.workflow_id is None:
+            raise ValueError("only a created dynamic dag can be serialized")
+
+        return json_format.MessageToJson(
+            DynamicDagProto(dag=self._request, workflow_id=self.workflow_id)
+        )
 
     def get_task_output(
         self, result: dict[str, Any], task: Standalone[TWorkflowInput, R]
@@ -181,25 +205,15 @@ def dynamic_dag_from_tasks(
     return DynamicDag(request, [t.task for t in tasks], client)
 
 
-def dynamic_dag_from_json(
-    dag_json: str | bytes,
-    tasks: Sequence[Standalone[TWorkflowInput, Any]],
-    client: "Hatchet",
-) -> "DynamicDag[TWorkflowInput]":
-    return dynamic_dag_from_request(
-        json_format.Parse(dag_json, CreateWorkflowVersionRequest()), tasks, client
-    )
-
-
-def dynamic_dag_from_request(
-    request: CreateWorkflowVersionRequest,
+def dynamic_dag_from_proto(
+    proto: DynamicDagProto,
     tasks: Sequence[Standalone[TWorkflowInput, Any]],
     client: "Hatchet",
 ) -> "DynamicDag[TWorkflowInput]":
     action_to_task = {t._create_action_name(t._task): t for t in tasks}
     dag_tasks: list[Standalone[TWorkflowInput, Any]] = []
 
-    for task in request.tasks:
+    for task in proto.dag.tasks:
         standalone = action_to_task.get(task.action)
 
         if standalone is None:
@@ -209,4 +223,4 @@ def dynamic_dag_from_request(
 
         dag_tasks.append(standalone)
 
-    return DynamicDag(request, dag_tasks, client)
+    return DynamicDag(proto.dag, dag_tasks, client, workflow_id=proto.workflow_id)

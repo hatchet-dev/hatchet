@@ -999,25 +999,26 @@ Fields:
 
 ### DynamicDag
 
-DynamicDag is a DAG of standalone tasks that workers have already registered, built at runtime. Create it once with Create, save ToJSON, and rebuild it later with Client.NewDynamicDagFromJSON to run it like any other workflow. Every run's input is passed to each task, so every task must accept the same input type.
+DynamicDag is a DAG of standalone tasks that workers have already registered, built at runtime. Create it once with Create, then either save GetWorkflowId and fetch it later with Client.GetDynamicDag, or save ToJSON and rebuild it later without calling Hatchet with Client.NewDynamicDagFromJSON. Either way it runs like any other workflow. Every run's input is passed to each task, so every task must accept the same input type.
 
 Methods:
 
-| Name            | Description                                                                                                 |
-| --------------- | ----------------------------------------------------------------------------------------------------------- |
-| `Create`        | Create registers this DAG with Hatchet so it can be run, unless a dynamic DAG with its name already exists. |
-| `GetName`       | GetName returns the DAG's name, including the namespace if the client has one.                              |
-| `GetTaskOutput` | GetTaskOutput returns one task's output from the result of a run of this DAG.                               |
-| `Run`           | Run executes the DAG with the provided input and waits for completion.                                      |
-| `RunMany`       | RunMany executes multiple runs of the DAG with different inputs.                                            |
-| `RunNoWait`     | RunNoWait executes the DAG with the provided input without waiting for completion.                          |
-| `ToJSON`        | ToJSON serializes this DAG so it can be saved and rebuilt later with Client.NewDynamicDagFromJSON.          |
+| Name            | Description                                                                                                |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Create`        | Create registers this DAG with Hatchet so it can be run.                                                   |
+| `GetName`       | GetName returns the DAG's name, including the namespace if the client has one.                             |
+| `GetTaskOutput` | GetTaskOutput returns one task's output from the result of a run of this DAG.                              |
+| `GetWorkflowId` | GetWorkflowId returns the DAG's workflow id, which is empty until the DAG has been created.                |
+| `Run`           | Run executes the DAG with the provided input and waits for completion.                                     |
+| `RunMany`       | RunMany executes multiple runs of the DAG with different inputs.                                           |
+| `RunNoWait`     | RunNoWait executes the DAG with the provided input without waiting for completion.                         |
+| `ToJSON`        | ToJSON serializes this created DAG so it can be saved and rebuilt later with Client.NewDynamicDagFromJSON. |
 
 #### Functions
 
 ##### `Create`
 
-Create registers this DAG with Hatchet so it can be run, unless a dynamic DAG with its name already exists. Every task must already be registered by a worker. Returns the DAG Hatchet has stored under this name, which is this one unless it already existed.
+Create registers this DAG with Hatchet so it can be run. Every task must already be registered by a worker. Returns an error if a workflow with this DAG's name already exists. Returns the DAG as Hatchet stored it, whose GetWorkflowId or ToJSON can be saved to rebuild it later.
 
 ```go
 func (d *DynamicDag) Create(ctx context.Context) (*DynamicDag, error)
@@ -1071,6 +1072,20 @@ Returns:
 | ------------- |
 | `*TaskResult` |
 | `error`       |
+
+##### `GetWorkflowId`
+
+GetWorkflowId returns the DAG's workflow id, which is empty until the DAG has been created.
+
+```go
+func (d *DynamicDag) GetWorkflowId() string
+```
+
+Returns:
+
+| Type     |
+| -------- |
+| `string` |
 
 ##### `Run`
 
@@ -1142,7 +1157,7 @@ Returns:
 
 ##### `ToJSON`
 
-ToJSON serializes this DAG so it can be saved and rebuilt later with Client.NewDynamicDagFromJSON.
+ToJSON serializes this created DAG so it can be saved and rebuilt later with Client.NewDynamicDagFromJSON. Returns an error if the DAG has not been created.
 
 ```go
 func (d *DynamicDag) ToJSON() ([]byte, error)

@@ -988,3 +988,123 @@ Returns:
 | Type | Description             |
 | ---- | ----------------------- |
 | `R`  | The output of the task. |
+
+## DynamicDag
+
+Bases: `Workflow[TWorkflowInput]`
+
+A DAG of standalone tasks that are already registered, built at runtime. Create it once with
+`create`, then either save the created DAG's `workflow_id` and fetch it later with
+`hatchet.get_dynamic_dag`, or save `to_json` and rebuild it later without calling Hatchet with
+`hatchet.dynamic_dag_from_json`. Either way it can be run, scheduled, or have its runs listed like
+any other workflow. Every run's input is passed to each task.
+
+Create these with `hatchet.dynamic_dag`, `hatchet.get_dynamic_dag`, or `hatchet.dynamic_dag_from_json`.
+
+Methods:
+
+| Name              | Description                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `create`          | Register this DAG with Hatchet so it can be run.                                                      |
+| `aio_create`      | Register this DAG with Hatchet so it can be run.                                                      |
+| `to_json`         | Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamic_dag_from_json`. |
+| `get_task_output` | Get one task's output from the result of a run of this DAG.                                           |
+
+### Attributes
+
+#### `workflow_id = workflow_id` `instance-attribute`
+
+The DAG's workflow id, which is `None` until the DAG has been created.
+
+### Functions
+
+#### `create`
+
+Register this DAG with Hatchet so it can be run.
+
+Every task must already be registered by a worker. Raises if a workflow with this DAG's name already exists.
+
+Returns:
+
+| Type                         | Description                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `DynamicDag[TWorkflowInput]` | The DAG as Hatchet stored it, whose `workflow_id` or `to_json` can be saved to rebuild it later. |
+
+#### `aio_create`
+
+Register this DAG with Hatchet so it can be run.
+
+Every task must already be registered by a worker. Raises if a workflow with this DAG's name already exists.
+
+Returns:
+
+| Type                         | Description                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `DynamicDag[TWorkflowInput]` | The DAG as Hatchet stored it, whose `workflow_id` or `to_json` can be saved to rebuild it later. |
+
+#### `to_json`
+
+Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamic_dag_from_json`.
+
+Returns:
+
+| Type  | Description                            |
+| ----- | -------------------------------------- |
+| `str` | The DAG and its `workflow_id` as JSON. |
+
+Raises:
+
+| Type         | Description                      |
+| ------------ | -------------------------------- |
+| `ValueError` | If the DAG has not been created. |
+
+#### `get_task_output`
+
+Get one task's output from the result of a run of this DAG.
+
+Parameters:
+
+| Name     | Type                            | Description                                                         | Default    |
+| -------- | ------------------------------- | ------------------------------------------------------------------- | ---------- |
+| `result` | `dict[str, Any]`                | The result of a run of this DAG, as returned by `run` or `aio_run`. | _required_ |
+| `task`   | `Standalone[TWorkflowInput, R]` | The standalone task whose output to get.                            | _required_ |
+
+Returns:
+
+| Type | Description                                           |
+| ---- | ----------------------------------------------------- |
+| `R`  | The task's output, validated against its return type. |
+
+Raises:
+
+| Type         | Description                     |
+| ------------ | ------------------------------- |
+| `ValueError` | If the task is not in this DAG. |
+
+## DynamicDagTask
+
+Bases: `Generic[TWorkflowInput]`
+
+A standalone task in a dynamic DAG, with the standalone tasks it runs after and its conditions.
+
+Parameters:
+
+| Name        | Type                                            | Description                                                                 | Default    |
+| ----------- | ----------------------------------------------- | --------------------------------------------------------------------------- | ---------- |
+| `task`      | `Standalone[TWorkflowInput, Any]`               | The standalone task to run.                                                 | _required_ |
+| `parents`   | `list[Standalone[TWorkflowInput, Any]] \| None` | The standalone tasks in the same DAG that must finish before this one runs. | `None`     |
+| `wait_for`  | `list[Condition \| OrGroup] \| None`            | Conditions that must be met before the task runs.                           | `None`     |
+| `skip_if`   | `list[Condition \| OrGroup] \| None`            | Conditions that skip the task.                                              | `None`     |
+| `cancel_if` | `list[Condition \| OrGroup] \| None`            | Conditions that cancel the task.                                            | `None`     |
+
+### Attributes
+
+#### `cancel_if = flatten_conditions(cancel_if or [])` `instance-attribute`
+
+#### `parents = parents or []` `instance-attribute`
+
+#### `skip_if = flatten_conditions(skip_if or [])` `instance-attribute`
+
+#### `task = task` `instance-attribute`
+
+#### `wait_for = flatten_conditions(wait_for or [])` `instance-attribute`

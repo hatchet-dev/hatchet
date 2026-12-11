@@ -43,6 +43,7 @@ module Hatchet
     def task: (name: String, **untyped opts) { (Hash[String, untyped], Context) -> untyped } -> Task
     def durable_task: (name: String, ?eviction_policy: EvictionPolicy?, **untyped opts) { (Hash[String, untyped], DurableContext) -> untyped } -> Task
     def dynamic_dag: (name: String, tasks: Array[DynamicDagTask]) -> DynamicDag
+    def get_dynamic_dag: (String workflow_id, tasks: Array[Task]) -> DynamicDag
     def dynamic_dag_from_json: (String dag_json, tasks: Array[Task]) -> DynamicDag
     def worker: (String name, **untyped opts) -> Worker
 

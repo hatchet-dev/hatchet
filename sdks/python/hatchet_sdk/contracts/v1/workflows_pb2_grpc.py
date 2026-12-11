@@ -43,7 +43,12 @@ class AdminServiceStub(object):
         self.CreateDynamicDag = channel.unary_unary(
                 '/v1.AdminService/CreateDynamicDag',
                 request_serializer=v1_dot_workflows__pb2.CreateWorkflowVersionRequest.SerializeToString,
-                response_deserializer=v1_dot_workflows__pb2.CreateDynamicDagResponse.FromString,
+                response_deserializer=v1_dot_workflows__pb2.DynamicDag.FromString,
+                _registered_method=True)
+        self.GetDynamicDag = channel.unary_unary(
+                '/v1.AdminService/GetDynamicDag',
+                request_serializer=v1_dot_workflows__pb2.GetDynamicDagRequest.SerializeToString,
+                response_deserializer=v1_dot_workflows__pb2.DynamicDag.FromString,
                 _registered_method=True)
         self.CancelTasks = channel.unary_unary(
                 '/v1.AdminService/CancelTasks',
@@ -83,6 +88,12 @@ class AdminServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def CreateDynamicDag(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetDynamicDag(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -129,7 +140,12 @@ def add_AdminServiceServicer_to_server(servicer, server):
             'CreateDynamicDag': grpc.unary_unary_rpc_method_handler(
                     servicer.CreateDynamicDag,
                     request_deserializer=v1_dot_workflows__pb2.CreateWorkflowVersionRequest.FromString,
-                    response_serializer=v1_dot_workflows__pb2.CreateDynamicDagResponse.SerializeToString,
+                    response_serializer=v1_dot_workflows__pb2.DynamicDag.SerializeToString,
+            ),
+            'GetDynamicDag': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetDynamicDag,
+                    request_deserializer=v1_dot_workflows__pb2.GetDynamicDagRequest.FromString,
+                    response_serializer=v1_dot_workflows__pb2.DynamicDag.SerializeToString,
             ),
             'CancelTasks': grpc.unary_unary_rpc_method_handler(
                     servicer.CancelTasks,
@@ -211,7 +227,34 @@ class AdminService(object):
             target,
             '/v1.AdminService/CreateDynamicDag',
             v1_dot_workflows__pb2.CreateWorkflowVersionRequest.SerializeToString,
-            v1_dot_workflows__pb2.CreateDynamicDagResponse.FromString,
+            v1_dot_workflows__pb2.DynamicDag.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetDynamicDag(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/v1.AdminService/GetDynamicDag',
+            v1_dot_workflows__pb2.GetDynamicDagRequest.SerializeToString,
+            v1_dot_workflows__pb2.DynamicDag.FromString,
             options,
             channel_credentials,
             insecure,

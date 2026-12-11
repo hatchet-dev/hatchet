@@ -406,7 +406,8 @@ A TaskWorkflowDeclaration instance with inferred types
 ##### `dynamicDag()`
 
 Defines a DAG of standalone tasks that workers have already registered. Call `create` on the
-result to register it, and save `toJson` to rebuild it later with `dynamicDagFromJson`.
+result to register it, then save the created DAG's `workflowId` to fetch it later with
+`getDynamicDag`, or its `toJson` to rebuild it later with `dynamicDagFromJson`.
 
 Parameters
 
@@ -426,8 +427,8 @@ The DynamicDagDeclaration, which can be created, run, scheduled, and so on.
 
 ##### `dynamicDagFromJson()`
 
-Rebuilds a DynamicDagDeclaration from the output of its `toJson`, to run, schedule, or list
-runs of it. This does not call Hatchet; the DAG must have been created already.
+Rebuilds a created DynamicDagDeclaration from the output of its `toJson`, without calling
+Hatchet, to run, schedule, or list runs of it.
 
 Parameters
 
@@ -440,6 +441,27 @@ Parameters
 Returns
 
 `DynamicDagDeclaration`\<`I`\>
+
+The DynamicDagDeclaration.
+
+<a id="getdynamicdag"></a>
+
+##### `getDynamicDag()`
+
+Fetches a DynamicDagDeclaration by the `workflowId` of the DAG `create` returned, to run,
+schedule, or list runs of it.
+
+Parameters
+
+| Parameter       | Type                                      | Description                                                                                |
+| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `workflowId`    | `string`                                  | The `workflowId` of the created DAG.                                                       |
+| `options`       | \{ `tasks`: `StandaloneTask`\<`I`\>[]; \} | -                                                                                          |
+| `options.tasks` | `StandaloneTask`\<`I`\>[]                 | The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list. |
+
+Returns
+
+`Promise`\<`DynamicDagDeclaration`\<`I`\>\>
 
 The DynamicDagDeclaration.
 

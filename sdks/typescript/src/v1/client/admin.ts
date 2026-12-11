@@ -86,14 +86,27 @@ export class AdminClient {
   }
 
   /**
-   * Creates a dynamic DAG out of tasks that workers have already registered, unless a dynamic DAG
+   * Creates a dynamic DAG out of tasks that workers have already registered. Throws if a workflow
    * with the same name already exists.
    * @param dag the DAG to create
-   * @returns the DAG Hatchet has stored under the name, with its workflow and workflow version ids
+   * @returns the DAG as Hatchet stored it, with its workflow and workflow version ids
    */
   async createDynamicDag(dag: CreateWorkflowVersionRequest) {
     try {
       return await retrier(async () => this.adminGrpc.createDynamicDag(dag), this.logger);
+    } catch (e: any) {
+      throw new HatchetError(e.message, { cause: e });
+    }
+  }
+
+  /**
+   * Gets a dynamic DAG by its workflow id.
+   * @param workflowId the workflow id returned when the DAG was created
+   * @returns the DAG, with its workflow and workflow version ids
+   */
+  async getDynamicDag(workflowId: string) {
+    try {
+      return await retrier(async () => this.adminGrpc.getDynamicDag({ workflowId }), this.logger);
     } catch (e: any) {
       throw new HatchetError(e.message, { cause: e });
     }

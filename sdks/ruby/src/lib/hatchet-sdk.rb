@@ -299,7 +299,8 @@ module Hatchet
     end
 
     # Define a DAG of standalone tasks that are already registered by a worker. Call +create+ on
-    # the result to register it, and save +to_json+ to rebuild it later with {#dynamic_dag_from_json}.
+    # the result to register it, then save its +workflow_id+ to fetch it later with {#get_dynamic_dag},
+    # or its +to_json+ to rebuild it later with {#dynamic_dag_from_json}.
     #
     # @param name [String] The name of the DAG
     # @param tasks [Array<DynamicDagTask>] The standalone tasks in the DAG, each with its parents and conditions. Each run's input is passed to every task
@@ -315,8 +316,18 @@ module Hatchet
       DynamicDag.from_tasks(name: name, tasks: tasks, client: self)
     end
 
-    # Rebuild a {DynamicDag} from the output of its +to_json+, to run, schedule, or list runs of it.
-    # This does not call Hatchet; the DAG must have been created already.
+    # Fetch a created {DynamicDag} by its +workflow_id+, to run, schedule, or list runs of it.
+    #
+    # @param workflow_id [String] The +workflow_id+ of the created DAG
+    # @param tasks [Array<Task>] The standalone tasks the DAG runs
+    # @return [Hatchet::DynamicDag]
+    # @raise [ArgumentError] If the DAG runs a task that is not in +tasks+
+    def get_dynamic_dag(workflow_id, tasks:)
+      DynamicDag.from_proto(admin_grpc.get_dynamic_dag(workflow_id), tasks: tasks, client: self)
+    end
+
+    # Rebuild a created {DynamicDag} from the output of its +to_json+, without calling Hatchet, to
+    # run, schedule, or list runs of it.
     #
     # @param dag_json [String] The output of {DynamicDag#to_json}
     # @param tasks [Array<Task>] The standalone tasks the DAG runs

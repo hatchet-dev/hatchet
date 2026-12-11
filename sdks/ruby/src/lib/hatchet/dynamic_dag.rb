@@ -36,21 +36,28 @@ module Hatchet
   end
 
   # A DAG of standalone tasks that are already registered, built at runtime. Create it once with
-  # {#create}, save {#to_json}, and rebuild it later with {Client#dynamic_dag_from_json} to run,
-  # schedule, or list runs of it like any other workflow. Every run's input is passed to each task.
+  # {#create}, then either save {#workflow_id} and fetch it later with {Client#get_dynamic_dag}, or
+  # save {#to_json} and rebuild it later without calling Hatchet with {Client#dynamic_dag_from_json}.
+  # Either way it can be run, scheduled, or have its runs listed like any other workflow. Every run's
+  # input is passed to each task.
   #
-  # Create these with {Client#dynamic_dag} or {Client#dynamic_dag_from_json}.
+  # Create these with {Client#dynamic_dag}, {Client#get_dynamic_dag}, or {Client#dynamic_dag_from_json}.
   class DynamicDag < Workflow
+    # @return [String, nil] The DAG's workflow id, which is nil until the DAG has been created
+    attr_reader :workflow_id
+
     # @param request [V1::CreateWorkflowVersionRequest] The DAG's registration request
     # @param tasks [Array<Task>] The standalone tasks the DAG runs
     # @param client [Hatchet::Client] The client
-    def initialize(request:, tasks:, client:)
+    # @param workflow_id [String, nil] The DAG's workflow id, once it has been created
+    def initialize(request:, tasks:, client:, workflow_id: nil)
       raise ArgumentError, "a dynamic dag must have at least one task" if tasks.empty?
 
       super(name: request.name.delete_prefix(client.config.namespace), client: client)
 
       @request = request
       @standalone_tasks = tasks
+      @workflow_id = workflow_id
     end
 
     # @param name [String] The name of the DAG
@@ -86,18 +93,18 @@ module Hatchet
     # @param client [Hatchet::Client] The client
     # @return [DynamicDag]
     def self.from_json(dag_json, tasks:, client:)
-      from_request(::V1::CreateWorkflowVersionRequest.decode_json(dag_json), tasks: tasks, client: client)
+      from_proto(::V1::DynamicDag.decode_json(dag_json), tasks: tasks, client: client)
     end
 
-    # @param request [V1::CreateWorkflowVersionRequest] The DAG's registration request
+    # @param proto [V1::DynamicDag] A created DAG and its workflow id
     # @param tasks [Array<Task>] The standalone tasks the DAG runs
     # @param client [Hatchet::Client] The client
     # @return [DynamicDag]
     # @raise [ArgumentError] If the DAG runs a task that is not in +tasks+
-    def self.from_request(request, tasks:, client:)
+    def self.from_proto(proto, tasks:, client:)
       task_by_action_name = tasks.to_h { |t| [action_name_of_standalone_task(t, client.config), t] }
 
-      dag_tasks = request.tasks.map do |task_proto|
+      dag_tasks = proto.dag.tasks.map do |task_proto|
         task_by_action_name.fetch(task_proto.action) do
           raise ArgumentError,
                 "the dynamic dag runs task #{task_proto.readable_id.inspect} (action #{task_proto.action.inspect}), " \
@@ -105,7 +112,7 @@ module Hatchet
         end
       end
 
-      new(request: request, tasks: dag_tasks, client: client)
+      new(request: proto.dag, tasks: dag_tasks, client: client, workflow_id: proto.workflow_id)
     end
 
     # The action name a standalone task registers with on the worker; see {Workflow#to_proto}.
@@ -123,21 +130,24 @@ module Hatchet
       @request
     end
 
-    # Register this DAG with Hatchet so it can be run, unless a dynamic DAG with its name already
-    # exists. Every task must already be registered by a worker.
+    # Register this DAG with Hatchet so it can be run. Every task must already be registered by a
+    # worker. Raises if a workflow with this DAG's name already exists.
     #
-    # @return [DynamicDag] The DAG Hatchet has stored under this name, which is this one unless it already existed
+    # @return [DynamicDag] The DAG as Hatchet stored it, whose {#workflow_id} or {#to_json} can be saved to rebuild it later
     def create
       response = client.admin_grpc.create_dynamic_dag(@request)
 
-      DynamicDag.from_request(response.dag, tasks: @standalone_tasks, client: client)
+      DynamicDag.new(request: @request, tasks: @standalone_tasks, client: client, workflow_id: response.workflow_id)
     end
 
-    # Serialize this DAG so it can be saved and rebuilt later with {Client#dynamic_dag_from_json}.
+    # Serialize this created DAG so it can be saved and rebuilt later with {Client#dynamic_dag_from_json}.
     #
-    # @return [String]
+    # @return [String] The DAG and its workflow id as JSON
+    # @raise [ArgumentError] If the DAG has not been created
     def to_json(*)
-      ::V1::CreateWorkflowVersionRequest.encode_json(@request)
+      raise ArgumentError, "only a created dynamic dag can be serialized" if @workflow_id.nil?
+
+      ::V1::DynamicDag.encode_json(::V1::DynamicDag.new(dag: @request, workflow_id: @workflow_id))
     end
 
     # Get one task's output from the result of a run of this DAG.

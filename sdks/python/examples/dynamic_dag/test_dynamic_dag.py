@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import pytest
 
 from examples.dynamic_dag.worker import (
@@ -12,7 +14,7 @@ from hatchet_sdk import DynamicDagTask, Hatchet, ParentCondition
 @pytest.mark.asyncio(loop_scope="session")
 async def test_dynamic_dag(hatchet: Hatchet) -> None:
     dag = hatchet.dynamic_dag(
-        name="dynamic-dag",
+        name=f"dynamic-dag-{uuid4()}",
         tasks=[
             DynamicDagTask(dynamic_dag_greet),
             DynamicDagTask(dynamic_dag_shout, parents=[dynamic_dag_greet]),
@@ -29,15 +31,21 @@ async def test_dynamic_dag(hatchet: Hatchet) -> None:
     )
     created = await dag.aio_create()
 
-    saved = created.to_json()
+    with pytest.raises(Exception, match="already exists"):
+        await dag.aio_create()
 
-    rebuilt = hatchet.dynamic_dag_from_json(
-        saved,
-        tasks=[dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped],
-    )
+    assert created.workflow_id is not None
+
+    tasks = [dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped]
+    fetched = await hatchet.aio_get_dynamic_dag(created.workflow_id, tasks=tasks)
+    rebuilt = hatchet.dynamic_dag_from_json(created.to_json(), tasks=tasks)
+
+    assert fetched.workflow_id == created.workflow_id
+    assert fetched.name == created.name
+    assert rebuilt.to_json() == created.to_json()
+
     result = await rebuilt.aio_run(DynamicDagInput(name="Hatchet"))
 
-    assert saved == rebuilt.to_json()
     assert rebuilt.get_task_output(result, dynamic_dag_greet).message == (
         "Hello, Hatchet!"
     )

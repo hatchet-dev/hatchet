@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 from datetime import timedelta
 from typing import Any, Concatenate, Literal, ParamSpec, cast, overload
 
+from google.protobuf import json_format
 from pydantic import TypeAdapter
 
 from hatchet_sdk import Context, DurableContext
@@ -12,6 +13,7 @@ from hatchet_sdk.clients.dispatcher.dispatcher import DispatcherClient
 from hatchet_sdk.clients.listeners.run_event_listener import RunEventListenerClient
 from hatchet_sdk.clients.listeners.workflow_listener import PooledWorkflowRunListener
 from hatchet_sdk.config import ClientConfig, EmbeddedHatchetConfig
+from hatchet_sdk.contracts.v1.workflows_pb2 import DynamicDag as DynamicDagProto
 from hatchet_sdk.embedded import resolve_embedded_connection
 from hatchet_sdk.features.cel import CELClient
 from hatchet_sdk.features.cron import CronClient
@@ -33,7 +35,7 @@ from hatchet_sdk.runnables.contextvars import ctx_hatchet_context
 from hatchet_sdk.runnables.dynamic_dag import (
     DynamicDag,
     DynamicDagTask,
-    dynamic_dag_from_json,
+    dynamic_dag_from_proto,
     dynamic_dag_from_tasks,
 )
 from hatchet_sdk.runnables.eviction import (
@@ -477,8 +479,9 @@ class Hatchet:
         tasks: Sequence[DynamicDagTask[TWorkflowInput]],
     ) -> DynamicDag[TWorkflowInput]:
         """
-        Define a DAG of standalone tasks that are already registered by a worker. Call `create` on the
-        result to register it, and save `to_json` to rebuild it later with `dynamic_dag_from_json`.
+        Define a DAG of standalone tasks that are already registered by a worker.
+
+        Call `create` on the result to register it, then save the created DAG's `workflow_id` to fetch it later with `get_dynamic_dag`, or its `to_json` to rebuild it later with `dynamic_dag_from_json`.
 
         :param name: The name of the DAG.
 
@@ -488,6 +491,44 @@ class Hatchet:
         """
         return dynamic_dag_from_tasks(name, tasks, self)
 
+    def get_dynamic_dag(
+        self,
+        workflow_id: str,
+        *,
+        tasks: Sequence[Standalone[TWorkflowInput, Any]],
+    ) -> DynamicDag[TWorkflowInput]:
+        """
+        Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
+
+        :param workflow_id: The `workflow_id` of the created DAG.
+
+        :param tasks: The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list.
+
+        :returns: The `DynamicDag`.
+        """
+        return dynamic_dag_from_proto(
+            self._admin_client.get_dynamic_dag(workflow_id), tasks, self
+        )
+
+    async def aio_get_dynamic_dag(
+        self,
+        workflow_id: str,
+        *,
+        tasks: Sequence[Standalone[TWorkflowInput, Any]],
+    ) -> DynamicDag[TWorkflowInput]:
+        """
+        Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
+
+        :param workflow_id: The `workflow_id` of the created DAG.
+
+        :param tasks: The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list.
+
+        :returns: The `DynamicDag`.
+        """
+        return await asyncio.to_thread(
+            lambda: self.get_dynamic_dag(workflow_id, tasks=tasks)
+        )
+
     def dynamic_dag_from_json(
         self,
         dag_json: str | bytes,
@@ -495,8 +536,7 @@ class Hatchet:
         tasks: Sequence[Standalone[TWorkflowInput, Any]],
     ) -> DynamicDag[TWorkflowInput]:
         """
-        Rebuild a `DynamicDag` from the output of its `to_json`, to run, schedule, or list runs of it.
-        This does not call Hatchet; the DAG must have been created already.
+        Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it.
 
         :param dag_json: The output of `DynamicDag.to_json`.
 
@@ -504,7 +544,9 @@ class Hatchet:
 
         :returns: The `DynamicDag`.
         """
-        return dynamic_dag_from_json(dag_json, tasks, self)
+        return dynamic_dag_from_proto(
+            json_format.Parse(dag_json, DynamicDagProto()), tasks, self
+        )
 
     @overload
     def task(

@@ -5,9 +5,9 @@ import { dynamicDagGreet, dynamicDagShout, dynamicDagSkipped } from './workflow'
 describe('dynamic-dag-e2e', () => {
   const hatchet = makeE2EClient();
 
-  it('creates, saves, rebuilds, and runs a dynamic DAG', async () => {
+  it('creates, fetches, rebuilds, and runs a dynamic DAG', async () => {
     const dag = hatchet.dynamicDag({
-      name: 'dynamic-dag',
+      name: `dynamic-dag-${crypto.randomUUID()}`,
       tasks: [
         { task: dynamicDagGreet },
         { task: dynamicDagShout, parents: [dynamicDagGreet] },
@@ -20,14 +20,19 @@ describe('dynamic-dag-e2e', () => {
     });
     const created = await dag.create();
 
-    const saved = created.toJson();
+    await expect(dag.create()).rejects.toThrow('already exists');
 
-    const rebuilt = hatchet.dynamicDagFromJson(saved, {
-      tasks: [dynamicDagGreet, dynamicDagShout, dynamicDagSkipped],
-    });
+    const tasks = [dynamicDagGreet, dynamicDagShout, dynamicDagSkipped];
+
+    const fetched = await hatchet.getDynamicDag(created.workflowId!, { tasks });
+    expect(fetched.workflowId).toEqual(created.workflowId);
+    expect(fetched.name).toEqual(created.name);
+
+    const rebuilt = hatchet.dynamicDagFromJson(created.toJson(), { tasks });
+    expect(rebuilt.toJson()).toEqual(created.toJson());
+
     const result = await rebuilt.run({ name: 'Hatchet' });
 
-    expect(rebuilt.toJson()).toEqual(saved);
     expect(rebuilt.getTaskOutput(result, dynamicDagGreet).message).toBe('Hello, Hatchet!');
     expect(rebuilt.getTaskOutput(result, dynamicDagShout).message).toBe('HELLO, HATCHET!');
     expect(result[dynamicDagSkipped.name]).toEqual({ skipped: true });

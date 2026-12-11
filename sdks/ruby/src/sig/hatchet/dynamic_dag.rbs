@@ -16,11 +16,13 @@ module Hatchet
   end
 
   class DynamicDag < Workflow
-    def initialize: (request: untyped, tasks: Array[Task], client: Client) -> void
+    attr_reader workflow_id: String?
+
+    def initialize: (request: untyped, tasks: Array[Task], client: Client, ?workflow_id: String?) -> void
 
     def self.from_tasks: (name: String, tasks: Array[DynamicDagTask], client: Client) -> DynamicDag
     def self.from_json: (String dag_json, tasks: Array[Task], client: Client) -> DynamicDag
-    def self.from_request: (untyped request, tasks: Array[Task], client: Client) -> DynamicDag
+    def self.from_proto: (untyped proto, tasks: Array[Task], client: Client) -> DynamicDag
     def self.action_name_of_standalone_task: (Task task, Config config) -> String
 
     def create: () -> DynamicDag
