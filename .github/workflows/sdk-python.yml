@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - main
+      # - py-1.x
     paths:
       - "sdks/python/**"
 
@@ -207,6 +208,7 @@ jobs:
     runs-on: ubicloud-standard-4
     needs: [lint, test]
     if: github.ref == 'refs/heads/main'
+    # if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/py-1.x'
     steps:
       - name: Update CA certificates
         # Runner images predate Ubuntu's ca-certificates fix for the compromised eMudhra CAs (USN-8944-1); drop this step once they ship 20260816ubuntu0.* or later.
