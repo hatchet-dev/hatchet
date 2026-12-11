@@ -5,6 +5,20 @@ import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import type { PropsWithChildren } from 'react';
 import React, { useCallback, useEffect, useMemo } from 'react';
 
+declare global {
+  interface Window {
+    Pylon?: (command: string, ...args: unknown[]) => void;
+    pylon?: {
+      chat_settings: {
+        app_id: string;
+        email: string;
+        name?: string;
+        email_hash?: string;
+      };
+    };
+  }
+}
+
 interface SupportChatProps {
   user?: User;
 }
@@ -13,7 +27,7 @@ export const usePylon = () => {
   const { meta } = useApiMeta();
 
   const show = useCallback(() => {
-    (window as any).Pylon?.('show');
+    window.Pylon?.('show');
   }, []);
 
   return {
@@ -55,7 +69,7 @@ const SupportChat: React.FC<PropsWithChildren & SupportChatProps> = ({
       return;
     }
 
-    (window as any).Pylon?.('setTheme', currentlyVisibleTheme);
+    window.Pylon?.('setTheme', currentlyVisibleTheme);
   }, [APP_ID, currentlyVisibleTheme]);
 
   useEffect(() => {
@@ -63,7 +77,7 @@ const SupportChat: React.FC<PropsWithChildren & SupportChatProps> = ({
       return;
     }
 
-    (window as any).pylon = {
+    window.pylon = {
       chat_settings: {
         app_id: APP_ID,
         email: user.email,
@@ -71,9 +85,9 @@ const SupportChat: React.FC<PropsWithChildren & SupportChatProps> = ({
         email_hash: user.emailHash,
       },
     };
-    (window as any).Pylon('hideChatBubble');
+    window.Pylon?.('hideChatBubble');
 
-    (window as any).Pylon('setNewIssueCustomFields', {
+    window.Pylon?.('setNewIssueCustomFields', {
       user_id: user.metadata.id,
       tenant_name: tenant?.name,
       tenant_slug: tenant?.slug,

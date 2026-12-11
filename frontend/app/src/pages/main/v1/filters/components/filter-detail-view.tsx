@@ -15,6 +15,7 @@ import { Label } from '@/components/v1/ui/label';
 import { Textarea } from '@/components/v1/ui/textarea';
 import useCanWrite from '@/hooks/use-can-write';
 import { useSidePanel } from '@/hooks/use-side-panel';
+import { parseJsonObject } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Trash2Icon, EditIcon, SaveIcon, XIcon } from 'lucide-react';
 import { useCallback, useState } from 'react';
@@ -71,11 +72,11 @@ export function FilterDetailView({ filterId }: FilterDetailViewProps) {
       }
 
       try {
-        let payloadObj;
+        let payloadObj: object | undefined;
         if (data.payload !== undefined) {
           try {
             const payloadText = data.payload.trim() || '{}';
-            payloadObj = JSON.parse(payloadText);
+            payloadObj = parseJsonObject(payloadText);
             setPayloadError(null);
           } catch (error) {
             if (error instanceof SyntaxError) {

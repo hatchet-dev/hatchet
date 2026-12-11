@@ -11,6 +11,7 @@ import queryClient from '@/query-client';
 import { useQuery } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { useState } from 'react';
+import { z } from 'zod';
 
 export const leaveMfa = (path: string) =>
   window.location.assign(`${config.BASE_PATH.replace(/\/$/, '')}${path}`);
@@ -48,6 +49,11 @@ export const EXPIRED_MESSAGE = "That code didn't work or has expired.";
 
 // Codes come from the control plane. The message strings stay as a fallback
 // for a control plane that has not started sending codes yet.
+const errorBodySchema = z.object({
+  code: z.string().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+});
+
 const rejectedCode = 'mfa_invalid';
 const rejectedProof = 'invalid or expired MFA verification';
 
@@ -134,11 +140,13 @@ export function useMfa() {
       if (error_ instanceof PasskeyCancelled) {
         return false;
       }
-      const data = isAxiosError(error_) ? error_.response?.data : undefined;
-      const code = typeof data?.code === 'string' ? data.code : undefined;
+      const body = errorBodySchema.safeParse(
+        isAxiosError<unknown>(error_) ? error_.response?.data : undefined,
+      );
+      const code = body.success ? body.data.code : undefined;
       const message =
-        typeof data?.message === 'string'
-          ? data.message
+        body.success && body.data.message !== undefined
+          ? body.data.message
           : error_ instanceof Error
             ? error_.message
             : undefined;

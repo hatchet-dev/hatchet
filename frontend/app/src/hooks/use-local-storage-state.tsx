@@ -4,6 +4,11 @@ const LOCAL_STORAGE_EVENT = 'hatchet:local-storage';
 
 type SetStateValue<T> = T | ((prev: T) => T);
 
+function readStored<T>(raw: string): T {
+  // oxlint-disable-next-line typescript/no-unsafe-return -- only this hook writes these keys, with values of the caller's type
+  return JSON.parse(raw);
+}
+
 export function useLocalStorageState<T>(
   key: string,
   defaultValue: T,
@@ -11,7 +16,7 @@ export function useLocalStorageState<T>(
   const readStoredValue = (): T => {
     try {
       const item = window.localStorage.getItem(key);
-      return item ? JSON.parse(item) : defaultValue;
+      return item ? readStored<T>(item) : defaultValue;
     } catch {
       return defaultValue;
     }
@@ -54,7 +59,7 @@ export function useLocalStorageState<T>(
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === key && e.newValue) {
         try {
-          setState(JSON.parse(e.newValue));
+          setState(readStored<T>(e.newValue));
         } catch (error) {
           console.warn(
             `Error parsing localStorage change for key "${key}":`,

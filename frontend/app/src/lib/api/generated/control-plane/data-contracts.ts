@@ -168,28 +168,39 @@ export interface APIControlPlaneMetadata {
 }
 
 import type { APIMetaAuth } from '@/lib/api/generated/data-contracts';
+export type { APIMetaAuth };
 
 import type { APIMetaPosthog } from '@/lib/api/generated/data-contracts';
+export type { APIMetaPosthog };
 
 import type { APIErrors } from '@/lib/api/generated/data-contracts';
+export type { APIErrors };
 
 import type { APIError } from '@/lib/api/generated/data-contracts';
+export type { APIError };
 
 import type { PaginationResponse } from '@/lib/api/generated/data-contracts';
+export type { PaginationResponse };
 
 import type { APIResourceMeta } from '@/lib/api/generated/data-contracts';
+export type { APIResourceMeta };
 
 export type ListAPIMetaIntegration = APIMetaIntegration[];
 
 import type { APIMetaIntegration } from '@/lib/api/generated/data-contracts';
+export type { APIMetaIntegration };
 
 import type { User } from '@/lib/api/generated/data-contracts';
+export type { User };
 
 import type { UserLoginRequest } from '@/lib/api/generated/data-contracts';
+export type { UserLoginRequest };
 
 import type { UserChangePasswordRequest } from '@/lib/api/generated/data-contracts';
+export type { UserChangePasswordRequest };
 
 import type { UserRegisterRequest } from '@/lib/api/generated/data-contracts';
+export type { UserRegisterRequest };
 
 export interface MagicLinkRequest {
   /**
@@ -546,14 +557,19 @@ export interface TenantTransferMemberPreviewList {
 }
 
 import type { TenantMemberRole } from '@/lib/api/generated/data-contracts';
+export type { TenantMemberRole };
 
 import type { UserTenantPublic } from '@/lib/api/generated/data-contracts';
+export type { UserTenantPublic };
 
 import type { TenantMember } from '@/lib/api/generated/data-contracts';
+export type { TenantMember };
 
 import type { TenantMemberList } from '@/lib/api/generated/data-contracts';
+export type { TenantMemberList };
 
 import type { UpdateTenantMemberRequest } from '@/lib/api/generated/data-contracts';
+export type { UpdateTenantMemberRequest };
 
 export interface UpdateTenantNameRequest {
   /**
@@ -570,18 +586,25 @@ export interface TenantName {
 }
 
 import type { TenantInvite } from '@/lib/api/generated/data-contracts';
+export type { TenantInvite };
 
 import type { TenantInviteList } from '@/lib/api/generated/data-contracts';
+export type { TenantInviteList };
 
 import type { CreateTenantInviteRequest } from '@/lib/api/generated/data-contracts';
+export type { CreateTenantInviteRequest };
 
 import type { UpdateTenantInviteRequest } from '@/lib/api/generated/data-contracts';
+export type { UpdateTenantInviteRequest };
 
 import type { AcceptInviteRequest as AcceptTenantInviteRequest } from '@/lib/api/generated/data-contracts';
+export type { AcceptTenantInviteRequest };
 
 import type { RejectInviteRequest as RejectTenantInviteRequest } from '@/lib/api/generated/data-contracts';
+export type { RejectTenantInviteRequest };
 
 import type { UserTenantMembershipsList } from '@/lib/api/generated/data-contracts';
+export type { UserTenantMembershipsList };
 
 export interface TenantExchangeToken {
   /** The signed exchange token for the tenant */

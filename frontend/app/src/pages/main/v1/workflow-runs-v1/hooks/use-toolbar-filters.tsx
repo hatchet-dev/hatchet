@@ -20,6 +20,7 @@ import {
   V1RunningFilter,
   V1TaskStatus,
 } from '@/lib/api';
+import { isTimeWindowPreset } from '@/lib/utils/retention';
 import { useMemo, useState } from 'react';
 
 export const workflowRunStatusFilters: FilterOption[] = [
@@ -71,9 +72,9 @@ export const useToolbarFilters = ({
 
   const timeRangeConfig: TimeRangeConfig = {
     onTimeWindowChange: (value: string) => {
-      if (value !== 'custom') {
-        filterActions.setTimeWindow(value as any);
-      } else {
+      if (isTimeWindowPreset(value)) {
+        filterActions.setTimeWindow(value);
+      } else if (value === 'custom') {
         filterActions.setCustomTimeRange({
           start:
             filterActions.apiFilters.since ||

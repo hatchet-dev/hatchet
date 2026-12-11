@@ -49,7 +49,7 @@ export function SocialAuthButton({
 }: {
   provider: SocialAuthProvider;
   ssoExpanded: boolean;
-  setSsoExpanded: any;
+  setSsoExpanded: (expanded: boolean) => void;
 }) {
   const cfg = PROVIDER_CONFIG[provider];
   const { isControlPlaneEnabled } = useControlPlane();
@@ -149,7 +149,7 @@ export function SocialAuthButtons({
 }: {
   providers: SocialAuthProvider[];
   ssoExpanded: boolean;
-  setSsoExpanded: any;
+  setSsoExpanded: (expanded: boolean) => void;
 }) {
   if (providers.length === 0) {
     return null;

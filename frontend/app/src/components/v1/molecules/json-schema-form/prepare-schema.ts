@@ -151,7 +151,7 @@ function seedStringDefaults(node: SchemaNode): SchemaNode {
     }
     // '' is not an allowed value of an enum (e.g. a list of Literals), so
     // those start on their first allowed value instead
-    const seeded =
+    const seeded: unknown =
       'const' in child
         ? child.const
         : Array.isArray(child.enum) && child.enum.length > 0

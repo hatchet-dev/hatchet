@@ -35,7 +35,12 @@ export default function JsonSchemaForm({
   }, [onChange]);
 
   const [formData] = useState(() =>
-    getDefaultFormState(validator, rjsfSchema, initialValue, rjsfSchema),
+    getDefaultFormState<unknown>(
+      validator,
+      rjsfSchema,
+      initialValue,
+      rjsfSchema,
+    ),
   );
 
   // the form displays schema defaults, so report that value rather than
