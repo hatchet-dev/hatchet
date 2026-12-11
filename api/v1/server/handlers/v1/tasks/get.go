@@ -18,6 +18,10 @@ import (
 func (t *TasksService) V1TaskGet(ctx echo.Context, request gen.V1TaskGetRequestObject) (gen.V1TaskGetResponseObject, error) {
 	taskInterface := ctx.Get("task")
 
+	if run := v2Task(ctx); run != nil {
+		return t.getV2(ctx, run)
+	}
+
 	if taskInterface == nil {
 		return gen.V1TaskGet404JSONResponse{
 			Errors: []gen.APIError{

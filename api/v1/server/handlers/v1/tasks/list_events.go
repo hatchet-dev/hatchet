@@ -12,6 +12,11 @@ import (
 func (t *TasksService) V1TaskEventList(ctx echo.Context, request gen.V1TaskEventListRequestObject) (gen.V1TaskEventListResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if run := v2Task(ctx); run != nil {
+		return t.eventsV2(ctx, run)
+	}
+
 	task := ctx.Get("task").(*sqlcv1.V1TasksOlap)
 
 	taskRunEvents, err := t.config.V1.OLAP().ListTaskRunEvents(ctx.Request().Context(), tenantId, task.ID, task.InsertedAt, request.Params.Limit, request.Params.Offset)

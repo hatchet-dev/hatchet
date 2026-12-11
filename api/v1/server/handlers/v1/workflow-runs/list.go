@@ -362,6 +362,10 @@ func (t *V1WorkflowRunsService) V1WorkflowRunList(ctx echo.Context, request gen.
 	canViewPayloads := authz.CanViewPayloads(ctx)
 	includePayloads := canViewPayloads && request.Params.IncludePayloads != nil && *request.Params.IncludePayloads
 
+	if t.isV2(spanContext, tenantId) {
+		return t.listV2(spanContext, request, tenantId, includePayloads, canViewPayloads)
+	}
+
 	var res gen.V1WorkflowRunListResponseObject
 
 	if request.Params.OnlyTasks {
@@ -395,7 +399,13 @@ func (t *V1WorkflowRunsService) V1WorkflowRunCountGet(ctx echo.Context, request 
 		return gen.V1WorkflowRunCountGet400JSONResponse(apierrors.NewAPIErrors(err.Error())), nil
 	}
 
-	count, err := t.countWorkflowRunsOrTasks(spanContext, tenantId, filters, request.Params.OnlyTasks, useGinIndex)
+	var count int
+
+	if t.isV2(spanContext, tenantId) {
+		count, err = t.countV2(spanContext, tenantId, filters, request.Params.OnlyTasks)
+	} else {
+		count, err = t.countWorkflowRunsOrTasks(spanContext, tenantId, filters, request.Params.OnlyTasks, useGinIndex)
+	}
 
 	if err != nil {
 		return nil, err
@@ -438,6 +448,10 @@ func (t *V1WorkflowRunsService) V1WorkflowRunDisplayNamesList(ctx echo.Context, 
 
 	externalIds := request.Params.ExternalIds
 
+	if t.isV2(ctx.Request().Context(), tenant.ID) {
+		return t.displayNamesV2(ctx.Request().Context(), tenant.ID, externalIds)
+	}
+
 	displayNames, err := t.config.V1.OLAP().ListWorkflowRunDisplayNames(
 		ctx.Request().Context(),
 		tenant.ID,
@@ -460,6 +474,10 @@ func (t *V1WorkflowRunsService) V1WorkflowRunExternalIdsList(ctx echo.Context, r
 	tenantId := tenant.ID
 	spanCtx, span := telemetry.NewSpan(ctx.Request().Context(), "v1-workflow-runs-list-external-ids")
 	defer span.End()
+
+	if t.isV2(spanCtx, tenantId) {
+		return t.externalIDsV2(spanCtx, tenantId, request)
+	}
 
 	statuses, err := olapStatuses(request.Params.Statuses, request.Params.RunningFilter)
 	if err != nil {

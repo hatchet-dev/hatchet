@@ -9,6 +9,10 @@ import (
 )
 
 func (t *V1WorkflowRunsService) V1WorkflowRunGetStatus(ctx echo.Context, request gen.V1WorkflowRunGetStatusRequestObject) (gen.V1WorkflowRunGetStatusResponseObject, error) {
+	if run := v2Run(ctx); run != nil {
+		return gen.V1WorkflowRunGetStatus200JSONResponse(enums.V1ReadableStatusOlap(run.Status)), nil
+	}
+
 	maybeWorkflowRun := ctx.Get("v1-workflow-run").(*v1.V1WorkflowRunPopulator)
 
 	status := maybeWorkflowRun.WorkflowRun.ReadableStatus

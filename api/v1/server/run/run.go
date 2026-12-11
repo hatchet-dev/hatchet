@@ -666,6 +666,12 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid task id")
 		}
 
+		// a v2 tenant's task is a core view row (05b-olap-core.md): one primary-key probe,
+		// taken only while some tenant is on v2
+		if run, tenantID, err := v2RunGetter(ctx, config, taskID); err != nil || run != nil {
+			return run, tenantID, err
+		}
+
 		task, err := config.V1.OLAP().ReadTaskRun(ctx, taskID)
 
 		if err != nil {
@@ -691,6 +697,10 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		var tenantId uuid.UUID
 		if err := tenantId.Scan(parentId); err != nil {
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid tenant id")
+		}
+
+		if run, tenantID, err := v2RunGetter(ctx, config, taskID); err != nil || run != nil {
+			return run, tenantID, err
 		}
 
 		// lookup here to see if the task is a dag orchestrator
@@ -728,6 +738,10 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		var workflowRunID uuid.UUID
 		if err := workflowRunID.Scan(id); err != nil {
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid workflow run id")
+		}
+
+		if run, tenantID, err := v2RunGetter(context.Background(), config, workflowRunID); err != nil || run != nil {
+			return run, tenantID, err
 		}
 
 		workflowRun, err := t.config.V1.OLAP().ReadWorkflowRun(context.Background(), workflowRunID)
@@ -776,6 +790,21 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 
 		if err != nil {
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid tenant id")
+		}
+
+		// a v2 tenant's event: its OLAP row as the locator, its body from the log
+		if config.V2 != nil && config.V2.Tenants().IsV2(context.Background(), parentIdUuid) {
+			ev, err := config.V2.OLAP().GetEvent(context.Background(), parentIdUuid, idUuid, true)
+
+			if err != nil {
+				return nil, "", err
+			}
+
+			if ev == nil {
+				return nil, "", echo.NewHTTPError(http.StatusNotFound, "event not found")
+			}
+
+			return ev, ev.TenantID.String(), nil
 		}
 
 		event, err := t.config.V1.OLAP().GetEventWithPayload(
@@ -955,4 +984,25 @@ func accessLogLevel(status int) zerolog.Level {
 	default:
 		return zerolog.InfoLevel
 	}
+}
+
+// v2RunGetter is the populator's v2 path for a task or workflow run id (05b-olap-core.md): the run
+// from the core views when some tenant is on v2 and the row's tenant is one of them; (nil, "", nil)
+// otherwise, and the v1 lookup follows.
+func v2RunGetter(ctx context.Context, config *server.ServerConfig, id uuid.UUID) (interface{}, string, error) {
+	if config.V2 == nil || !config.V2.Tenants().Any(ctx) {
+		return nil, "", nil
+	}
+
+	run, err := config.V2.OLAP().GetRun(ctx, id, false)
+
+	if err != nil {
+		return nil, "", err
+	}
+
+	if run == nil || !config.V2.Tenants().IsV2(ctx, run.TenantID) {
+		return nil, "", nil
+	}
+
+	return run, run.TenantID.String(), nil
 }
