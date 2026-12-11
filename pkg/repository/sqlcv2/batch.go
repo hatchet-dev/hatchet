@@ -574,6 +574,7 @@ INSERT INTO v2_active_runs (
     priority,
     sticky,
     desired_worker_id,
+    desired_worker_labels,
     schedule_timeout_at,
     triggering_event_id,
     additional_metadata,
@@ -596,12 +597,13 @@ INSERT INTO v2_active_runs (
     $12::integer,
     $13::v2_sticky_strategy,
     $14::uuid,
-    $15::timestamptz,
-    $16::uuid,
-    $17::jsonb,
-    currval(($18::text)::regclass),
-    currval(($18::text)::regclass),
-    ARRAY[int8range($19::bigint, $19::bigint, '[]')]
+    $15::jsonb,
+    $16::timestamptz,
+    $17::uuid,
+    $18::jsonb,
+    currval(($19::text)::regclass),
+    currval(($19::text)::regclass),
+    ARRAY[int8range($20::bigint, $20::bigint, '[]')]
 )
 `
 
@@ -612,25 +614,26 @@ type InsertActiveTaskBatchResults struct {
 }
 
 type InsertActiveTaskParams struct {
-	ID                 uuid.UUID          `json:"id"`
-	TenantID           uuid.UUID          `json:"tenant_id"`
-	Namespace          string             `json:"namespace"`
-	TaskVersionID      uuid.UUID          `json:"task_version_id"`
-	RootTaskID         uuid.UUID          `json:"root_task_id"`
-	ParentTaskID       *uuid.UUID         `json:"parent_task_id"`
-	ChildIndex         pgtype.Int4        `json:"child_index"`
-	ChildKey           pgtype.Text        `json:"child_key"`
-	DisplayName        string             `json:"display_name"`
-	ActionID           string             `json:"action_id"`
-	Queue              string             `json:"queue"`
-	Priority           int32              `json:"priority"`
-	Sticky             V2StickyStrategy   `json:"sticky"`
-	DesiredWorkerID    *uuid.UUID         `json:"desired_worker_id"`
-	ScheduleTimeoutAt  pgtype.Timestamptz `json:"schedule_timeout_at"`
-	TriggeringEventID  *uuid.UUID         `json:"triggering_event_id"`
-	AdditionalMetadata []byte             `json:"additional_metadata"`
-	EventSequence      string             `json:"event_sequence"`
-	ChunkID            int64              `json:"chunk_id"`
+	ID                  uuid.UUID          `json:"id"`
+	TenantID            uuid.UUID          `json:"tenant_id"`
+	Namespace           string             `json:"namespace"`
+	TaskVersionID       uuid.UUID          `json:"task_version_id"`
+	RootTaskID          uuid.UUID          `json:"root_task_id"`
+	ParentTaskID        *uuid.UUID         `json:"parent_task_id"`
+	ChildIndex          pgtype.Int4        `json:"child_index"`
+	ChildKey            pgtype.Text        `json:"child_key"`
+	DisplayName         string             `json:"display_name"`
+	ActionID            string             `json:"action_id"`
+	Queue               string             `json:"queue"`
+	Priority            int32              `json:"priority"`
+	Sticky              V2StickyStrategy   `json:"sticky"`
+	DesiredWorkerID     *uuid.UUID         `json:"desired_worker_id"`
+	DesiredWorkerLabels []byte             `json:"desired_worker_labels"`
+	ScheduleTimeoutAt   pgtype.Timestamptz `json:"schedule_timeout_at"`
+	TriggeringEventID   *uuid.UUID         `json:"triggering_event_id"`
+	AdditionalMetadata  []byte             `json:"additional_metadata"`
+	EventSequence       string             `json:"event_sequence"`
+	ChunkID             int64              `json:"chunk_id"`
 }
 
 // Projection of TASK_CREATED. Runs right after the InsertEvent for the same topic in the same batch.
@@ -652,6 +655,7 @@ func (q *Queries) InsertActiveTask(ctx context.Context, db DBTX, arg []InsertAct
 			a.Priority,
 			a.Sticky,
 			a.DesiredWorkerID,
+			a.DesiredWorkerLabels,
 			a.ScheduleTimeoutAt,
 			a.TriggeringEventID,
 			a.AdditionalMetadata,
