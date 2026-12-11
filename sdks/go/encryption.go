@@ -145,12 +145,13 @@ func decryptRunOutputsByTaskName(outputsByTaskName any, payloadEncryptor *Payloa
 			continue
 		}
 
-		decryptedOutput, err := encryption.DecryptPayloadIfEncrypted(decodedOutput, payloadEncryptor)
+		serializedDecryptedOutput, err := encryption.SerializePayloadDecryptingIfEncrypted(decodedOutput, payloadEncryptor)
 		if err != nil {
 			return nil, err
 		}
 
-		decryptedOutputsByTaskName[taskName] = decryptedOutput
+		decryptedOutput := string(serializedDecryptedOutput)
+		decryptedOutputsByTaskName[taskName] = &decryptedOutput
 	}
 
 	return decryptedOutputsByTaskName, nil
