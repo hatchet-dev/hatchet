@@ -593,12 +593,14 @@ func idempotencyOpts(i *contracts.IdempotencyConfig) (*repov2.IdempotencyOpts, e
 		return nil, errors.New("a CEL expression is required for idempotency")
 	}
 
-	opts := &repov2.IdempotencyOpts{KeyExpression: i.Expression, Method: sqlcv2.V2IdempotencyMethodTTL}
-
-	if i.TtlMs > 0 {
-		ttl := time.Duration(i.TtlMs) * time.Millisecond
-		opts.KeyTTL = &ttl
+	// v1 requires the TTL under both methods (IdempotencyConfig.TTLMs, min=1): without one a TTL
+	// key would never lapse
+	if i.TtlMs <= 0 {
+		return nil, errors.New("a positive TTL is required for idempotency")
 	}
+
+	ttl := time.Duration(i.TtlMs) * time.Millisecond
+	opts := &repov2.IdempotencyOpts{KeyExpression: i.Expression, KeyTTL: &ttl, Method: sqlcv2.V2IdempotencyMethodTTL}
 
 	if i.Method != nil {
 		opts.Method = sqlcv2.V2IdempotencyMethod(i.Method.String())
