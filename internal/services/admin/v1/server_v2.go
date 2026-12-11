@@ -8,14 +8,18 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/opencontainers/go-digest"
 	"google.golang.org/protobuf/proto"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
 // isV2 reports whether the tenant's calls are served by the v2 engine.
@@ -33,8 +37,66 @@ func (a *AdminServiceImpl) replayTasksV2(ctx context.Context, tenant *sqlcv1.Ten
 	return nil, errUnimplemented
 }
 
+// triggerWorkflowRunV2 creates one run of a task version by name for a tenant on the v2 engine: no
+// user event is pushed, TASK_CREATED carries no trigger. The request has no parent fields (children
+// are spawned through WorkflowService/TriggerWorkflow); desired_worker_labels have no column on a v2
+// run and are not carried. Validation is the v1 handler's.
 func (a *AdminServiceImpl) triggerWorkflowRunV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.TriggerWorkflowRunRequest) (*contracts.TriggerWorkflowRunResponse, error) {
-	return nil, errUnimplemented
+	ctx, span := telemetry.NewSpan(ctx, "v2-trigger-workflow-run")
+	defer span.End()
+
+	if err := v1.ValidateJSONB(req.Input, "payload"); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+	}
+
+	if err := v1.ValidateJSONB(req.AdditionalMetadata, "additionalMetadata"); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+	}
+
+	if req.Priority != nil && (*req.Priority < 1 || *req.Priority > 3) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("priority must be between 1 and 3, got %d", *req.Priority))
+	}
+
+	if _, err := runtoken.Authorize(ctx, a.repo, tenant.ID, req.WorkflowName, false); err != nil {
+		return nil, err
+	}
+
+	namespace := repov2.DefaultNamespace
+
+	cfg, err := a.repov2.Configs().GetLatest(ctx, tenant.ID, namespace, req.WorkflowName)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("workflow names not found: %s", req.WorkflowName))
+		}
+
+		return nil, fmt.Errorf("could not resolve workflow %s: %w", req.WorkflowName, err)
+	}
+
+	taskID, err := uuid.NewV7()
+
+	if err != nil {
+		return nil, err
+	}
+
+	task := repov2.CreateTaskOpts{
+		ID:                 taskID,
+		Config:             cfg,
+		Input:              req.Input,
+		RootTaskID:         taskID,
+		AdditionalMetadata: req.AdditionalMetadata,
+		Priority:           req.Priority,
+	}
+
+	if err := a.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, nil, []repov2.CreateTaskOpts{task}); err != nil {
+		if errors.Is(err, repov2.ErrNamespaceNotPlaced) {
+			return nil, connect.NewError(connect.CodeUnavailable, err)
+		}
+
+		return nil, fmt.Errorf("could not trigger workflow: %w", err)
+	}
+
+	return &contracts.TriggerWorkflowRunResponse{ExternalId: taskID.String()}, nil
 }
 
 func (a *AdminServiceImpl) branchDurableTaskV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.BranchDurableTaskRequest) (*contracts.BranchDurableTaskResponse, error) {
