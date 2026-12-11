@@ -236,6 +236,10 @@ func NewIngestor(fs ...IngestorOptFunc) (Ingestor, error) {
 }
 
 func (i *IngestorImpl) IngestEvent(ctx context.Context, tenant *sqlcv1.Tenant, key string, data []byte, metadata []byte, priority *int32, scope, triggeringWebhookName *string) (*sqlcv1.Event, error) {
+	if i.isV2(ctx, tenant) {
+		return i.ingestEventV2(ctx, tenant, key, data, metadata, triggeringWebhookName)
+	}
+
 	return i.ingestEventV1(ctx, tenant, key, data, metadata, priority, scope, triggeringWebhookName)
 }
 

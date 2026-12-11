@@ -164,6 +164,8 @@ type userEventHeader struct {
 	Namespace          string          `json:"namespace"`
 	Key                string          `json:"key"`
 	AdditionalMetadata json.RawMessage `json:"additional_metadata,omitempty"`
+	// TriggeringWebhookName is set for an event an incoming webhook received (v1_event.triggering_webhook_name)
+	TriggeringWebhookName *string `json:"triggering_webhook_name,omitempty"`
 }
 
 type durableEntryHeader struct {
