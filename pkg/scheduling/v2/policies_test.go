@@ -53,6 +53,15 @@ func limited(eventID int64, task uuid.UUID, uses ...use) repov2.EventRow {
 	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "priority": 1, "rate_limits": ls})
 }
 
+// gatedAndLimited is a task in one concurrency group that consumes one rate limit.
+func gatedAndLimited(eventID int64, task uuid.UUID, k key, u use) repov2.EventRow {
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{
+		"action_id": "a", "priority": 1,
+		"concurrency": []map[string]any{{"strategy_id": k.strategy, "key": k.key, "strategy": k.kind, "max_runs": k.maxRuns}},
+		"rate_limits": []map[string]any{{"key": u.key, "units": u.units}},
+	})
+}
+
 func completed(eventID int64, task uuid.UUID) repov2.EventRow {
 	return row(eventID, task, repov2.EventKindTaskCompleted, map[string]any{})
 }
@@ -291,6 +300,33 @@ func TestCancelNotReadBackPutsTheTaskBackInItsGroup(t *testing.T) {
 	require.Equal(t, []uuid.UUID{taskID(2)}, assignedTasks(s.pass(t0.Add(s.pendingTimeout))))
 }
 
+func TestCancelOfAPendingAssignmentGivesBackItsSlotAndUnits(t *testing.T) {
+	s := withWorker()
+	s.apply(ratePut(5, "rl", 10, time.Hour))
+
+	k := key{strategy: "s", key: "k", kind: "CANCEL_IN_PROGRESS", maxRuns: 1}
+	u := use{key: "rl", units: 1}
+
+	// the first task's assignment is decided, and its write fails: nothing is read back
+	s.apply(gatedAndLimited(10, taskID(1), k, u))
+	first := s.pass(t0).Assignments[0]
+
+	s.apply(gatedAndLimited(11, taskID(2), k, u))
+	d := s.pass(t0)
+	require.Equal(t, []uuid.UUID{taskID(1)}, cancelledTasks(d))
+	require.Equal(t, []uuid.UUID{taskID(2)}, assignedTasks(d))
+
+	// only the second task's assignment holds a worker slot and units
+	require.Equal(t, int32(1), s.workers[workerID(1)].used[repov2.SlotTypeDefault])
+	_, used := s.rateLimits["rl"].current(t0)
+	require.Equal(t, int32(1), used)
+
+	// the first assignment was written after all: its event counts its unit once, in the same window
+	s.apply(assignedWith(20, first, t0))
+	_, used = s.rateLimits["rl"].current(t0)
+	require.Equal(t, int32(2), used)
+}
+
 func TestPendingAssignmentNotReadBackGivesItsSlotBack(t *testing.T) {
 	s := withWorker()
 	k := key{strategy: "s", key: "k", kind: "GROUP_ROUND_ROBIN", maxRuns: 1}
@@ -437,16 +473,10 @@ func TestRateLimitedTaskHoldsItsGroupSlot(t *testing.T) {
 	s.apply(ratePut(5, "rl", 1, time.Minute))
 
 	k := key{strategy: "s", key: "k", kind: "GROUP_ROUND_ROBIN", maxRuns: 2}
-	both := func(eventID int64, task uuid.UUID) repov2.EventRow {
-		return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{
-			"action_id": "a", "priority": 1,
-			"concurrency": []map[string]any{{"strategy_id": k.strategy, "key": k.key, "strategy": k.kind, "max_runs": k.maxRuns}},
-			"rate_limits": []map[string]any{{"key": "rl", "units": 1}},
-		})
-	}
+	u := use{key: "rl", units: 1}
 
-	s.apply(both(10, taskID(1)))
-	s.apply(both(11, taskID(2)))
+	s.apply(gatedAndLimited(10, taskID(1), k, u))
+	s.apply(gatedAndLimited(11, taskID(2), k, u))
 	s.apply(gated(12, taskID(3), k))
 
 	// the group admits the two oldest; the rate limit turns the second away, and the task behind
