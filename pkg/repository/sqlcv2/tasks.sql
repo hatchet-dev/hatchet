@@ -134,7 +134,7 @@ SELECT
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
-    v.action_id,
+    t.action_id,
     d.invocation_count,
     d.latest_node_id
 FROM
@@ -306,8 +306,10 @@ WHERE
 -- first, the final event (finalized_event_id) in the last, or the one before it when its writer
 -- still held the previous chunk across a roll. A run is in exactly one of the two views
 -- (FinalizeTask moves it in one statement), so one snapshot returns it once. The finalized view is
--- read by id alone, which prunes to one day partition; it does not copy action_id, which names the
--- task as the SDKs know it (TaskName), so the version is joined for it.
+-- read by id alone, which prunes to one day partition. action_id, which names the task as the SDKs
+-- know it (TaskName), is the active row's snapshot; the finalized row does not copy it and the
+-- version row is rewritten in place by a registration, so a finalized run's reader takes it from
+-- the TASK_CREATED header.
 SELECT
     t.id,
     t.namespace,
@@ -329,7 +331,7 @@ SELECT
     f.id,
     f.namespace,
     f.display_name,
-    v.action_id,
+    NULL::text AS action_id,
     f.status::text AS status,
     true AS is_final,
     f.error_message,
@@ -338,8 +340,6 @@ SELECT
     f.chunk_ranges
 FROM
     v2_finalized_runs f
-LEFT JOIN
-    v2_task_version v ON v.id = f.task_version_id
 WHERE
     f.tenant_id = @tenant_id::uuid
     AND f.id = ANY(@ids::uuid[]);
