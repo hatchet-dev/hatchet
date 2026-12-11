@@ -59,8 +59,25 @@ func (p *Pipeline) Len() int {
 // first nextval, so a tail reader's transaction horizon always covers the ids the batch took (tail
 // POC A.5). Batches that lock a row first get this for free.
 func (p *Pipeline) AssignTransactionID() {
+	p.queueRaw("SELECT pg_current_xact_id()")
+}
+
+// Begin queues BEGIN as the first statement: the transaction then outlives the round trip, so the
+// connection can read in one batch and write in the next one (commandTx).
+func (p *Pipeline) Begin() {
+	p.queueRaw("BEGIN")
+}
+
+// Commit queues COMMIT as the last statement of the batch that ends a transaction Begin opened.
+// When a statement before it fails, the rest of the batch is skipped, COMMIT with it, and the
+// transaction is left aborted for the caller to roll back.
+func (p *Pipeline) Commit() {
+	p.queueRaw("COMMIT")
+}
+
+func (p *Pipeline) queueRaw(sql string) {
 	b := &pgx.Batch{}
-	b.Queue("SELECT pg_current_xact_id()")
+	b.Queue(sql)
 	p.DB().SendBatch(context.Background(), b)
 }
 

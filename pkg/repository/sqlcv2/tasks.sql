@@ -1,8 +1,14 @@
--- name: LockTask :batchexec
--- First statement of a batch that writes a lifecycle event of an existing task: locks the task's
--- active row and fails the batch when the task is not active or not in one of the statuses.
+-- name: LockActiveRun :batchone
+-- Locks a task's active row for a command's transaction and reads what the command decides on. No
+-- row: the task is final, or not the tenant's.
 SELECT
-    v2_lock_task(@tenant_id::uuid, @task_id::uuid, (sqlc.narg('statuses')::text[])::v2_run_status[], sqlc.narg('attempt')::integer);
+    (retry_count + internal_retry_count)::integer AS attempt
+FROM
+    v2_active_runs
+WHERE
+    id = @task_id::uuid
+    AND tenant_id = @tenant_id::uuid
+FOR UPDATE;
 
 -- name: InsertActiveTask :batchexec
 -- Projection of TASK_CREATED. Runs right after the InsertEvent for the same topic in the same batch.
@@ -60,7 +66,7 @@ UPDATE
     v2_active_runs
 SET
     status = 'RUNNING',
-    started_at = now(),
+    started_at = @started_at::timestamptz,
     last_event_id = currval((@event_sequence::text)::regclass),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
@@ -112,7 +118,7 @@ SELECT
     a.retry_count,
     a.worker_id,
     COALESCE(a.started_at, sqlc.narg('started_at')::timestamptz),
-    now(),
+    @finalized_at::timestamptz,
     sqlc.narg('error_message')::text,
     a.created_event_id,
     currval((@event_sequence::text)::regclass),

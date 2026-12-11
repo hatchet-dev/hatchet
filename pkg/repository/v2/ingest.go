@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -68,8 +67,7 @@ type FinalizeTaskOpts struct {
 	Status       TaskFinalStatus
 	Payload      []byte
 	ErrorMessage *string
-	IsDurable    bool
-	// Waiter is the durable log entry waiting on the task, satisfied in the same batch.
+	// Waiter is the durable log entry waiting on the task, satisfied in the same transaction.
 	Waiter *Waiter
 	// Attempt, when the worker named one, must be the task's current attempt.
 	Attempt *int32
@@ -169,10 +167,15 @@ func nullTimestamptz(t *time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
-// run sends a batch whose only reads are its events, reads them back, closes the pipeline and
-// publishes the wake-up once the batch has committed.
+// run sends a batch whose only reads are its events, in its own implicit transaction, reads them
+// back, closes the pipeline and publishes the wake-up once the batch has committed.
 func (r *viewController) run(ctx context.Context, p *Pipeline, w *wakeup) error {
-	if err := p.Send(ctx, r.pool); err != nil {
+	return r.runOn(ctx, r.pool, p, w)
+}
+
+// runOn is run on db, which may be a connection inside a transaction the batch commits.
+func (r *viewController) runOn(ctx context.Context, db sqlcv2.DBTX, p *Pipeline, w *wakeup) error {
+	if err := p.Send(ctx, db); err != nil {
 		return err
 	}
 
@@ -193,23 +196,12 @@ func (r *viewController) run(ctx context.Context, p *Pipeline, w *wakeup) error 
 	return nil
 }
 
+// CreateTasks writes only new rows, so it reads nothing first: one round trip.
 func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) error {
 	if len(events) == 0 && len(tasks) == 0 {
 		return errors.New("nothing to create")
 	}
 
-	return r.createTasks(ctx, tenantID, namespace, events, nil, tasks)
-}
-
-func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error {
-	if len(tasks) == 0 {
-		return errors.New("nothing to spawn")
-	}
-
-	return r.createTasks(ctx, tenantID, namespace, nil, &parent, tasks)
-}
-
-func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-create-tasks")
 	defer span.End()
 
@@ -221,138 +213,12 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 	p := NewPipeline()
 	w := r.newWakeup(tenantID, place)
-	now := time.Now()
 
-	if spawn == nil {
-		// no row to lock ahead of the first event: assign the xid first
-		p.AssignTransactionID()
-	} else {
-		if spawn.StartedAt != nil {
-			// the active row before the durable log row: the order every writer locks them in
-			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: spawn.TaskID, Attempt: nullInt4(spawn.Attempt)}})
-		}
+	// no row to lock ahead of the first event: assign the xid first
+	p.AssignTransactionID()
 
-		// the parent's log row: the current invocation, extending the log at its end. Locked before
-		// any event of the parent's topic takes an id.
-		r.queries.LockDurableTask(ctx, p.DB(), []sqlcv2.LockDurableTaskParams{{
-			TenantID:        tenantID,
-			TaskID:          spawn.TaskID,
-			InvocationCount: spawn.InvocationCount,
-			LatestNodeID:    tasks[0].NodeID - 1,
-		}})
-
-		if spawn.StartedAt != nil {
-			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindTaskStarted, reportHeader{Attempt: spawn.Attempt, At: *spawn.StartedAt}, nil); err != nil {
-				return err
-			}
-
-			r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
-				EventSequence: place.EventSequence,
-				ChunkID:       place.ChunkID,
-				ID:            spawn.TaskID,
-			}})
-		}
-	}
-
-	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
-	for _, event := range events {
-		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key}, event.Payload); err != nil {
-			return err
-		}
-	}
-
-	for i := range tasks {
-		t := &tasks[i]
-		header := taskCreatedHeader{
-			Namespace:           namespace,
-			TaskVersionID:       t.Config.ID,
-			Revision:            t.Config.Revision,
-			ActionID:            t.Config.ActionID,
-			Queue:               t.Config.ActionID,
-			Priority:            t.priority(),
-			SlotType:            t.Config.SlotType(),
-			Sticky:              t.Config.Sticky,
-			DesiredWorker:       t.DesiredWorkerID,
-			DesiredWorkerLabels: t.DesiredWorkerLabels,
-			RootTaskID:          t.RootTaskID,
-			ParentTaskID:        t.ParentTaskID,
-			ChildIndex:          t.ChildIndex,
-			ChildKey:            t.ChildKey,
-			AdditionalMetadata:  t.AdditionalMetadata,
-		}
-
-		if t.TriggeringEventID != nil {
-			header.Trigger = &taskTrigger{EventID: *t.TriggeringEventID}
-		}
-
-		if spawn != nil {
-			header.Waiter = &Waiter{TaskID: spawn.TaskID, NodeID: t.NodeID}
-
-			entry := durableEntryHeader{NodeID: t.NodeID, InvocationCount: spawn.InvocationCount, Kind: "RUN", TaskID: t.ID}
-
-			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindDurableEntryCreated, entry, nil); err != nil {
-				return err
-			}
-
-			r.queries.UpdateDurableLogViewEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntryCreatedParams{{
-				NodeID:        t.NodeID,
-				EventSequence: place.EventSequence,
-				ChunkID:       place.ChunkID,
-				TaskID:        spawn.TaskID,
-			}})
-
-			// the parent's TASK_COMPLETION wait on the child, registered by the DURABLE_ENTRY_CREATED
-			// just appended: its pointer is that event, so it goes in before the child's TASK_CREATED
-			// takes the next id
-			r.queries.InsertWaitCondition(ctx, p.DB(), []sqlcv2.InsertWaitConditionParams{{
-				TenantID:        tenantID,
-				Namespace:       namespace,
-				TaskID:          spawn.TaskID,
-				DurableNodeID:   t.NodeID,
-				OrGroupID:       t.ID,
-				ReadableDataKey: t.Config.Name,
-				WaitForTaskID:   t.ID,
-				EventSequence:   place.EventSequence,
-				ChunkID:         place.ChunkID,
-			}})
-		}
-
-		if err := w.append(ctx, r.log, p, t.ID, EventKindTaskCreated, header, t.Input); err != nil {
-			return err
-		}
-
-		r.queries.InsertActiveTask(ctx, p.DB(), []sqlcv2.InsertActiveTaskParams{{
-			ID:                  t.ID,
-			TenantID:            tenantID,
-			Namespace:           namespace,
-			TaskVersionID:       t.Config.ID,
-			RootTaskID:          t.RootTaskID,
-			ParentTaskID:        t.ParentTaskID,
-			ChildIndex:          nullInt4(t.ChildIndex),
-			ChildKey:            nullTextPtr(t.ChildKey),
-			DisplayName:         t.Config.Name,
-			ActionID:            t.Config.ActionID,
-			Queue:               t.Config.ActionID,
-			Priority:            t.priority(),
-			Sticky:              t.Config.Sticky,
-			DesiredWorkerID:     t.DesiredWorkerID,
-			DesiredWorkerLabels: t.DesiredWorkerLabels,
-			ScheduleTimeoutAt:   pgtype.Timestamptz{Time: now.Add(t.Config.ScheduleTimeout), Valid: true},
-			TriggeringEventID:   t.TriggeringEventID,
-			AdditionalMetadata:  t.AdditionalMetadata,
-			EventSequence:       place.EventSequence,
-			ChunkID:             place.ChunkID,
-		}})
-
-		if t.Config.IsDurable() {
-			r.queries.InsertDurableLogView(ctx, p.DB(), []sqlcv2.InsertDurableLogViewParams{{
-				TaskID:        t.ID,
-				TenantID:      tenantID,
-				Namespace:     namespace,
-				EventSequence: place.EventSequence,
-				ChunkID:       place.ChunkID,
-			}})
-		}
+	if err := r.queueAppends(ctx, p, w, target{tenantID: tenantID, namespace: namespace, place: place}, decideCreate(namespace, events, tasks, time.Now())); err != nil {
+		return err
 	}
 
 	telemetry.WithAttributes(span,
@@ -363,6 +229,51 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 	if err := r.run(ctx, p, w); err != nil {
 		return fmt.Errorf("could not create tasks: %w", err)
+	}
+
+	return nil
+}
+
+func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error {
+	if len(tasks) == 0 {
+		return errors.New("nothing to spawn")
+	}
+
+	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-spawn-durable")
+	defer span.End()
+
+	tx, err := r.beginCommand(ctx, tenantID, namespace)
+
+	if err != nil {
+		return err
+	}
+
+	defer tx.end(ctx)
+
+	var (
+		run *activeRun
+		log *durableLog
+	)
+
+	if parent.StartedAt != nil {
+		// the active row before the durable log row: the order every writer locks them in
+		tx.lockRun(ctx, parent.TaskID, &run)
+	}
+
+	tx.lockDurableLog(ctx, parent.TaskID, &log)
+
+	if err := tx.read(ctx); err != nil {
+		return err
+	}
+
+	ops, err := decideSpawn(namespace, parent, tasks, run, log, time.Now())
+
+	if err != nil {
+		return err
+	}
+
+	if err := tx.write(ctx, ops); err != nil {
+		return fmt.Errorf("could not spawn children of %s: %w", parent.TaskID, err)
 	}
 
 	return nil
@@ -466,177 +377,80 @@ func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, name
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-start-task")
 	defer span.End()
 
-	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
+	tx, err := r.beginCommand(ctx, tenantID, namespace)
 
 	if err != nil {
 		return err
 	}
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
+	defer tx.end(ctx)
 
-	// the active row, then the durable log row (a durable task's; nothing for a plain one): the
-	// order every writer of a task's topic locks them in
-	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Attempt: nullInt4(attempt)}})
-	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: taskID, TenantID: tenantID}})
+	var run *activeRun
 
-	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, reportHeader{Attempt: attempt, At: time.Now()}, nil); err != nil {
+	// the active row, then the durable log row (a durable task's, locked only to order the topic's
+	// writers; nothing for a plain task): the order every writer of a task's topic locks them in
+	tx.lockRun(ctx, taskID, &run)
+	tx.lockDurableLog(ctx, taskID, nil)
+
+	if err := tx.read(ctx); err != nil {
 		return err
 	}
 
-	r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-		ID:            taskID,
-	}})
+	ops, err := decideStart(taskID, attempt, run, time.Now())
 
-	// a refused lock (the task finished before its start was recorded, or the attempt is not the
-	// worker's) comes back as is: IsTaskNotActive
-	return r.run(ctx, p, w)
+	if err != nil {
+		return err
+	}
+
+	return tx.write(ctx, ops)
 }
 
 func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-finalize-task")
 	defer span.End()
 
-	// a NUL in the worker's error message is rejected by a text column and would fail the whole
-	// batch (v1 strips it too since #5774)
-	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
-		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
-		opts.ErrorMessage = &msg
-	}
-
-	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
+	tx, err := r.beginCommand(ctx, tenantID, namespace)
 
 	if err != nil {
 		return nil, err
 	}
 
-	kind, ok := finalEventKinds[opts.Status]
+	defer tx.end(ctx)
 
-	if !ok {
-		return nil, fmt.Errorf("no event kind for final status %s", opts.Status)
-	}
+	var (
+		run         *activeRun
+		own, waiter *durableLog
+	)
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
-
-	// a task is finalized once: a second attempt finds no active row and the batch fails whole.
-	// The active row, then the task's own durable log row when it has one, then the waiter's.
-	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: opts.TaskID, Attempt: nullInt4(opts.Attempt)}})
-	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.TaskID, TenantID: tenantID}})
-
-	if opts.StartedAt != nil {
-		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, reportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
-			return nil, err
-		}
-	}
-
-	header := reportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
+	// the active row, then the task's own durable log row, then the waiter's: a child's rows before
+	// its parent's, the order every writer locks them in
+	tx.lockRun(ctx, opts.TaskID, &run)
+	tx.lockDurableLog(ctx, opts.TaskID, &own)
 
 	if opts.Waiter != nil {
-		header.SatisfiedWaiter = &satisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
+		tx.lockDurableLog(ctx, opts.Waiter.TaskID, &waiter)
 	}
 
-	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
+	if err := tx.read(ctx); err != nil {
 		return nil, err
 	}
 
-	r.queries.FinalizeTask(ctx, p.DB(), []sqlcv2.FinalizeTaskParams{{
-		ID:            opts.TaskID,
-		Status:        sqlcv2.V2RunFinalStatus(opts.Status),
-		StartedAt:     nullTimestamptz(opts.StartedAt),
-		ErrorMessage:  nullTextPtr(opts.ErrorMessage),
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-	}})
+	ops, satisfied, err := decideFinalize(opts, run, own, waiter, time.Now(), tx.t.place.ChunkID)
 
-	if opts.IsDurable {
-		// the durable log row before its wait conditions: the order every writer locks them in
-		r.queries.DeleteDurableLogView(ctx, p.DB(), []uuid.UUID{opts.TaskID})
-		r.queries.DeleteWaitConditionsForTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
-	}
-
-	var satisfied *sqlcv2.UpdateDurableLogViewEntrySatisfiedBatchResults
-
-	if opts.Waiter != nil {
-		// The task's end satisfies the entry of the task that waits on it. Both events commit
-		// together, so there is no state in which the child is final and the parent's entry is
-		// not. The waiter's row is locked before its event takes an id, so two children ending at
-		// once satisfy its entries in commit order. The entry references the task that satisfied
-		// it; the body is not copied. A waiter that is already final (the dispatcher still holds
-		// the waiter from the assignment) has no row: nothing is appended to its topic, so its
-		// final event stays its last, and the update below finds no row.
-		r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
-
-		entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
-
-		if err := w.appendWhileWaiting(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
-			return nil, err
-		}
-
-		satisfied = r.queries.UpdateDurableLogViewEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntrySatisfiedParams{{
-			EventSequence: place.EventSequence,
-			ChunkID:       place.ChunkID,
-			TaskID:        opts.Waiter.TaskID,
-		}})
-
-		r.queries.DeleteWaitCondition(ctx, p.DB(), []sqlcv2.DeleteWaitConditionParams{{
-			TaskID:        opts.Waiter.TaskID,
-			DurableNodeID: opts.Waiter.NodeID,
-			WaitForTaskID: opts.TaskID,
-		}})
-	}
-
-	if err := p.Send(ctx, r.pool); err != nil {
+	if err != nil {
 		return nil, err
 	}
 
-	var res *SatisfiedEntry
-
-	// in queue order: the events come before the satisfied update
-	readErr := w.read()
-
-	if satisfied != nil {
-		satisfied.QueryRow(func(_ int, row *sqlcv2.UpdateDurableLogViewEntrySatisfiedRow, err error) {
-			if err != nil {
-				// no row: the waiting task is already final and nobody is left to tell
-				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
-					readErr = err
-				}
-
-				return
-			}
-
-			res = &SatisfiedEntry{
-				Waiter:          *opts.Waiter,
-				TenantID:        tenantID,
-				InvocationCount: row.InvocationCount,
-				SatisfiedOrder:  row.LatestSatisfiedOrder,
-				Status:          string(opts.Status),
-				Payload:         opts.Payload,
-				Trace:           telemetry.GetCarrier(ctx),
-			}
-		})
-	}
-
-	if err := p.Close(); err != nil {
-		// a refused lock (already final, or not the worker's attempt) comes back as is: IsTaskNotActive
+	if err := tx.write(ctx, ops); err != nil {
 		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
 	}
 
-	if readErr != nil {
-		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, readErr)
+	if satisfied != nil {
+		satisfied.TenantID = tenantID
+		satisfied.Trace = telemetry.GetCarrier(ctx)
 	}
 
-	w.publish(ctx)
-
-	if opts.DeliveredBy == nil {
-		// routed by the scheduler
-		return nil, nil
-	}
-
-	return res, nil
+	return satisfied, nil
 }
 
 func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error) {
