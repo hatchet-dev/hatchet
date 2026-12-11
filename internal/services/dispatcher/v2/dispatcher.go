@@ -417,7 +417,9 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		action.DurableTaskInvocationCount = &count
 	}
 
-	if len(row.AdditionalMetadata) > 0 {
+	// a row without metadata rides in the message as JSON null; the SDKs take an unset field as
+	// none and a literal null as a bad value
+	if len(row.AdditionalMetadata) > 0 && string(row.AdditionalMetadata) != "null" {
 		meta := string(row.AdditionalMetadata)
 		action.AdditionalMetadata = &meta
 	}
