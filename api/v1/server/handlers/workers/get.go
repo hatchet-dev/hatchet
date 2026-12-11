@@ -14,6 +14,10 @@ import (
 func (t *WorkerService) WorkerGet(ctx echo.Context, request gen.WorkerGetRequestObject) (gen.WorkerGetResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 
+	if w := v2Worker(ctx); w != nil {
+		return t.getV2(w)
+	}
+
 	return t.workerGetV1(ctx, tenant, request)
 }
 

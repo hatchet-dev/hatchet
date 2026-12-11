@@ -39,6 +39,10 @@ func (t *WorkflowService) WorkflowList(ctx echo.Context, request gen.WorkflowLis
 		offset = 0
 	}
 
+	if t.isV2(ctx.Request().Context(), tenantId) {
+		return t.listV2(ctx, tenantId, name, limit, offset)
+	}
+
 	listOpts := &v1.ListWorkflowsOpts{
 		Limit:  &limit,
 		Offset: &offset,

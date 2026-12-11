@@ -1461,3 +1461,100 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 func (r *olapRepository) ListEventKeys(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
 	return r.queries.ListOLAPEventKeys(ctx, r.pool, tenantID)
 }
+
+// Workers (the API's list and get from the core worker tables; not OLAP rows, read here because the
+// OLAP repository is the API's read model of a v2 tenant).
+
+func (r *olapRepository) ListWorkers(ctx context.Context, tenantID uuid.UUID, opts ListWorkersOpts) ([]*WorkerRow, int64, error) {
+	if opts.Limit <= 0 {
+		opts.Limit = 1
+	}
+
+	if opts.Offset < 0 {
+		opts.Offset = 0
+	}
+
+	rows, err := r.queries.ListWorkersForAPI(ctx, r.pool, sqlcv2.ListWorkersForAPIParams{
+		TenantID:         tenantID,
+		IncludeOperators: opts.IncludeOperators,
+		Statuses:         nullStrings(opts.Statuses),
+		LabelKeys:        nullStrings(opts.LabelKeys),
+		LabelValues:      nullStrings(opts.LabelValues),
+		RowLimit:         opts.Limit,
+		RowOffset:        opts.Offset,
+	})
+
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not list workers: %w", err)
+	}
+
+	out := make([]*WorkerRow, 0, len(rows))
+	var total int64
+
+	for _, row := range rows {
+		total = row.Total
+		w, err := workerOf(&sqlcv2.GetWorkerForAPIRow{
+			ID: row.ID, TenantID: row.TenantID, Namespace: row.Namespace, Name: row.Name, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			ProcessID: row.ProcessID, OperatorID: row.OperatorID, Language: row.Language, LanguageVersion: row.LanguageVersion, Os: row.Os,
+			RuntimeExtra: row.RuntimeExtra, SdkVersion: row.SdkVersion, Active: row.Active, Actions: row.Actions, Labels: row.Labels, Slots: row.Slots,
+		})
+
+		if err != nil {
+			return nil, 0, err
+		}
+
+		out = append(out, w)
+	}
+
+	return out, total, nil
+}
+
+func (r *olapRepository) GetWorker(ctx context.Context, id uuid.UUID) (*WorkerRow, error) {
+	row, err := r.queries.GetWorkerForAPI(ctx, r.pool, id)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read worker %s: %w", id, err)
+	}
+
+	return workerOf(row)
+}
+
+func workerOf(row *sqlcv2.GetWorkerForAPIRow) (*WorkerRow, error) {
+	w := &WorkerRow{
+		ID:         row.ID,
+		TenantID:   row.TenantID,
+		Namespace:  row.Namespace,
+		Name:       row.Name,
+		CreatedAt:  row.CreatedAt.Time,
+		UpdatedAt:  row.UpdatedAt.Time,
+		ProcessID:  row.ProcessID,
+		OperatorID: row.OperatorID,
+		Active:     row.Active,
+		SDK: WorkerSDK{
+			LanguageVersion: row.LanguageVersion.String,
+			Version:         row.SdkVersion.String,
+			OS:              row.Os.String,
+		},
+		Actions: row.Actions,
+		Labels:  []WorkerLabelRow{},
+		Slots:   map[string]int32{},
+	}
+
+	if row.Language.Valid {
+		w.SDK.Language = string(row.Language.V2WorkerSdks)
+	}
+
+	if err := json.Unmarshal(row.Labels, &w.Labels); err != nil {
+		return nil, fmt.Errorf("worker %s: bad labels: %w", row.ID, err)
+	}
+
+	if err := json.Unmarshal(row.Slots, &w.Slots); err != nil {
+		return nil, fmt.Errorf("worker %s: bad slots: %w", row.ID, err)
+	}
+
+	return w, nil
+}

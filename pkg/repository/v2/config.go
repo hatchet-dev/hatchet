@@ -225,6 +225,12 @@ type ConfigRepository interface {
 	// DescribeVersions is what the OLAP writer projects of the given versions, by id; a version
 	// that does not exist has no entry.
 	DescribeVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error)
+	// ListLatest is the API's workflow list: the tenant's root definitions as their latest version,
+	// newest first, name as a substring search, with the total before the page.
+	ListLatest(ctx context.Context, tenantID uuid.UUID, name string, limit, offset int64) ([]*sqlcv2.V2TaskVersion, int64, error)
+	// GetVersion is the version row by id alone (the populator learns the tenant from it), nil
+	// when there is none.
+	GetVersion(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error)
 }
 
 // TaskVersionInfo is the part of a v2_task_version row the OLAP projection needs.
@@ -965,6 +971,41 @@ func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, 
 	}
 
 	return cfg, nil
+}
+
+func (r *configRepository) ListLatest(ctx context.Context, tenantID uuid.UUID, name string, limit, offset int64) ([]*sqlcv2.V2TaskVersion, int64, error) {
+	params := sqlcv2.ListLatestTaskVersionsParams{TenantID: tenantID, RowLimit: limit, RowOffset: offset}
+
+	if name != "" {
+		params.Name = pgtype.Text{String: name, Valid: true}
+	}
+
+	rows, err := r.queries.ListLatestTaskVersions(ctx, r.pool, params)
+
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not list task versions: %w", err)
+	}
+
+	out := make([]*sqlcv2.V2TaskVersion, 0, len(rows))
+	var total int64
+
+	for _, row := range rows {
+		v := row.V2TaskVersion
+		out = append(out, &v)
+		total = row.Total
+	}
+
+	return out, total, nil
+}
+
+func (r *configRepository) GetVersion(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error) {
+	row, err := r.queries.GetTaskVersionByID(ctx, r.pool, id)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	return row, err
 }
 
 func (r *configRepository) DescribeVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error) {

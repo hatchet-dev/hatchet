@@ -491,6 +491,20 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid workflow id")
 		}
 
+		// a v2 tenant's workflow is its root task version row (05b-olap-core.md): one primary-key
+		// probe, taken only while some tenant is on v2
+		if config.V2 != nil && config.V2.Tenants().Any(context.Background()) {
+			v, err := config.V2.Configs().GetVersion(context.Background(), idUuid)
+
+			if err != nil {
+				return nil, "", err
+			}
+
+			if v != nil && config.V2.Tenants().IsV2(context.Background(), v.TenantID) {
+				return v, v.TenantID.String(), nil
+			}
+		}
+
 		workflow, err := config.V1.Workflows().GetWorkflowById(context.Background(), idUuid)
 
 		if err != nil {
@@ -640,6 +654,20 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 
 		if err != nil {
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid worker id")
+		}
+
+		// a v2 tenant's worker is a v2_worker row (05b-olap-core.md): one primary-key probe, taken
+		// only while some tenant is on v2
+		if config.V2 != nil && config.V2.Tenants().Any(ctx) {
+			w, err := config.V2.OLAP().GetWorker(ctx, idUuid)
+
+			if err != nil {
+				return nil, "", err
+			}
+
+			if w != nil && config.V2.Tenants().IsV2(ctx, w.TenantID) {
+				return w, w.TenantID.String(), nil
+			}
 		}
 
 		worker, err := config.V1.Workers().GetWorkerById(ctx, idUuid)

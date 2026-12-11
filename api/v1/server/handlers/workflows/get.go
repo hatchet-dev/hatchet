@@ -11,6 +11,11 @@ import (
 func (t *WorkflowService) WorkflowGet(ctx echo.Context, request gen.WorkflowGetRequestObject) (gen.WorkflowGetResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if v := v2Workflow(ctx); v != nil {
+		return t.getV2(v)
+	}
+
 	workflow := ctx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
 
 	if workflow == nil || workflow.WorkflowVersionId == nil {

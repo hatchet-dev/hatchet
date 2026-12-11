@@ -67,6 +67,53 @@ type OLAPRepository interface {
 	// ListEvents is the events list, the tail merged in, with the runs each event triggered.
 	ListEvents(ctx context.Context, tenantID uuid.UUID, opts ListEventsOpts) ([]*Event, int64, error)
 	ListEventKeys(ctx context.Context, tenantID uuid.UUID) ([]string, error)
+
+	// ListWorkers is the API's worker list from the core worker tables (v2_worker and its children,
+	// liveness from v2_process), newest first, with the total before the page.
+	ListWorkers(ctx context.Context, tenantID uuid.UUID, opts ListWorkersOpts) ([]*WorkerRow, int64, error)
+	// GetWorker is one worker by id alone (the populator learns the tenant from the row), nil when
+	// there is none.
+	GetWorker(ctx context.Context, id uuid.UUID) (*WorkerRow, error)
+}
+
+// ListWorkersOpts are v1's worker list filters (ListWorkersOpts in pkg/repository).
+type ListWorkersOpts struct {
+	// Statuses is ACTIVE / INACTIVE / PAUSED as the API spells them; PAUSED matches no v2 worker
+	Statuses []string
+	// LabelKeys and LabelValues pair up: a worker matches when it carries every pair
+	LabelKeys, LabelValues []string
+	IncludeOperators       bool
+	Limit, Offset          int64
+}
+
+// WorkerRow is one worker as the API reads it.
+type WorkerRow struct {
+	ID         uuid.UUID
+	TenantID   uuid.UUID
+	Namespace  string
+	Name       string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	ProcessID  *uuid.UUID
+	OperatorID *uuid.UUID
+	// Active is UP on a live dispatcher process (v1's ACTIVE; everything else is INACTIVE)
+	Active bool
+	SDK    WorkerSDK
+	// Actions is the worker's action ids, sorted
+	Actions []string
+	Labels  []WorkerLabelRow
+	// Slots is max_units by slot type; the units in use are the scheduler's in-memory state and are
+	// not reported
+	Slots map[string]int32
+}
+
+// WorkerLabelRow is one v2_worker_label row as the list folds it in.
+type WorkerLabelRow struct {
+	Key       string    `json:"key"`
+	StrValue  *string   `json:"str_value"`
+	IntValue  *int32    `json:"int_value"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // RunRow is one run as the API reads it: an OLAP row, a core view row or a tail projection.

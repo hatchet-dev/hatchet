@@ -568,3 +568,24 @@ FROM
     v2_task_version v
 WHERE
     v.id = ANY(@ids::uuid[]);
+
+-- name: ListLatestTaskVersions :many
+-- The API's workflow list (05b-olap-core.md, REST reads): the tenant's root definitions, each as
+-- its latest version, newest first. name is v1's substring search (ListWorkflows: iLIKE).
+SELECT
+    sqlc.embed(v),
+    count(*) OVER () AS total
+FROM
+    v2_task_version v
+WHERE
+    v.tenant_id = @tenant_id::uuid
+    AND v.parent_task_version_id IS NULL
+    AND v.is_latest
+    AND v.deleted_at IS NULL
+    AND (sqlc.narg('name')::text IS NULL OR v.name ILIKE concat('%', sqlc.narg('name')::text, '%'))
+ORDER BY
+    v.created_at DESC, v.id
+LIMIT
+    @row_limit::bigint
+OFFSET
+    @row_offset::bigint;

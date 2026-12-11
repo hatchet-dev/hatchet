@@ -58,6 +58,80 @@ func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (
 	return &i, err
 }
 
+const getWorkerForAPI = `-- name: GetWorkerForAPI :one
+SELECT
+    w.id,
+    w.tenant_id,
+    w.namespace,
+    w.name,
+    w.created_at,
+    w.updated_at,
+    w.process_id,
+    w.operator_id,
+    w.language,
+    w.language_version,
+    w.os,
+    w.runtime_extra,
+    w.sdk_version,
+    COALESCE(w.is_active AND p.expires_at > now(), false)::boolean AS active,
+    COALESCE((SELECT array_agg(a.action_id ORDER BY a.action_id) FROM v2_worker_action a WHERE a.worker_id = w.id), '{}')::text[] AS actions,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('key', l.key, 'str_value', l.str_value, 'int_value', l.int_value, 'created_at', l.created_at, 'updated_at', l.updated_at) ORDER BY l.id) FROM v2_worker_label l WHERE l.worker_id = w.id), '[]')::jsonb AS labels,
+    COALESCE((SELECT jsonb_object_agg(s.slot_type, s.max_units) FROM v2_worker_slot_config s WHERE s.worker_id = w.id), '{}')::jsonb AS slots
+FROM
+    v2_worker w
+LEFT JOIN
+    v2_process p ON p.process_id = w.process_id
+WHERE
+    w.id = $1::uuid
+    AND w.deleted_at IS NULL
+`
+
+type GetWorkerForAPIRow struct {
+	ID              uuid.UUID          `json:"id"`
+	TenantID        uuid.UUID          `json:"tenant_id"`
+	Namespace       string             `json:"namespace"`
+	Name            string             `json:"name"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	ProcessID       *uuid.UUID         `json:"process_id"`
+	OperatorID      *uuid.UUID         `json:"operator_id"`
+	Language        NullV2WorkerSdks   `json:"language"`
+	LanguageVersion pgtype.Text        `json:"language_version"`
+	Os              pgtype.Text        `json:"os"`
+	RuntimeExtra    pgtype.Text        `json:"runtime_extra"`
+	SdkVersion      pgtype.Text        `json:"sdk_version"`
+	Active          bool               `json:"active"`
+	Actions         []string           `json:"actions"`
+	Labels          []byte             `json:"labels"`
+	Slots           []byte             `json:"slots"`
+}
+
+// One worker as the list above shapes it, by id alone: the populator learns the tenant from the row.
+func (q *Queries) GetWorkerForAPI(ctx context.Context, db DBTX, id uuid.UUID) (*GetWorkerForAPIRow, error) {
+	row := db.QueryRow(ctx, getWorkerForAPI, id)
+	var i GetWorkerForAPIRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.Namespace,
+		&i.Name,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ProcessID,
+		&i.OperatorID,
+		&i.Language,
+		&i.LanguageVersion,
+		&i.Os,
+		&i.RuntimeExtra,
+		&i.SdkVersion,
+		&i.Active,
+		&i.Actions,
+		&i.Labels,
+		&i.Slots,
+	)
+	return &i, err
+}
+
 const listActiveWorkersByNamespace = `-- name: ListActiveWorkersByNamespace :many
 SELECT
     w.id,
@@ -243,6 +317,149 @@ func (q *Queries) ListWorkerSlotConfigs(ctx context.Context, db DBTX, arg ListWo
 	for rows.Next() {
 		var i ListWorkerSlotConfigsRow
 		if err := rows.Scan(&i.WorkerID, &i.SlotType, &i.MaxUnits); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWorkersForAPI = `-- name: ListWorkersForAPI :many
+SELECT
+    w.id,
+    w.tenant_id,
+    w.namespace,
+    w.name,
+    w.created_at,
+    w.updated_at,
+    w.process_id,
+    w.operator_id,
+    w.language,
+    w.language_version,
+    w.os,
+    w.runtime_extra,
+    w.sdk_version,
+    COALESCE(w.is_active AND p.expires_at > now(), false)::boolean AS active,
+    COALESCE((SELECT array_agg(a.action_id ORDER BY a.action_id) FROM v2_worker_action a WHERE a.worker_id = w.id), '{}')::text[] AS actions,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('key', l.key, 'str_value', l.str_value, 'int_value', l.int_value, 'created_at', l.created_at, 'updated_at', l.updated_at) ORDER BY l.id) FROM v2_worker_label l WHERE l.worker_id = w.id), '[]')::jsonb AS labels,
+    COALESCE((SELECT jsonb_object_agg(s.slot_type, s.max_units) FROM v2_worker_slot_config s WHERE s.worker_id = w.id), '{}')::jsonb AS slots,
+    count(*) OVER () AS total
+FROM
+    v2_worker w
+LEFT JOIN
+    v2_process p ON p.process_id = w.process_id
+WHERE
+    w.tenant_id = $1::uuid
+    AND w.deleted_at IS NULL
+    AND (w.is_active OR w.updated_at > now() - INTERVAL '24 hours')
+    AND ($2::boolean OR w.operator_id IS NULL)
+    AND (
+        $3::text[] IS NULL
+        OR (CASE WHEN COALESCE(w.is_active AND p.expires_at > now(), false) THEN 'ACTIVE' ELSE 'INACTIVE' END) = ANY($3::text[])
+    )
+    AND (
+        $4::text[] IS NULL
+        OR (
+            SELECT bool_and(
+                EXISTS (
+                    SELECT 1
+                    FROM v2_worker_label l
+                    WHERE
+                        l.worker_id = w.id
+                        AND l.key = lf.k
+                        AND (l.str_value = lf.v OR l.int_value::text = lf.v)
+                )
+            )
+            FROM (
+                SELECT
+                    unnest($4::text[]) AS k,
+                    unnest($5::text[]) AS v
+            ) AS lf
+        )
+    )
+ORDER BY
+    w.created_at DESC, w.id
+LIMIT
+    $7::bigint
+OFFSET
+    $6::bigint
+`
+
+type ListWorkersForAPIParams struct {
+	TenantID         uuid.UUID `json:"tenant_id"`
+	IncludeOperators bool      `json:"include_operators"`
+	Statuses         []string  `json:"statuses"`
+	LabelKeys        []string  `json:"label_keys"`
+	LabelValues      []string  `json:"label_values"`
+	RowOffset        int64     `json:"row_offset"`
+	RowLimit         int64     `json:"row_limit"`
+}
+
+type ListWorkersForAPIRow struct {
+	ID              uuid.UUID          `json:"id"`
+	TenantID        uuid.UUID          `json:"tenant_id"`
+	Namespace       string             `json:"namespace"`
+	Name            string             `json:"name"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	ProcessID       *uuid.UUID         `json:"process_id"`
+	OperatorID      *uuid.UUID         `json:"operator_id"`
+	Language        NullV2WorkerSdks   `json:"language"`
+	LanguageVersion pgtype.Text        `json:"language_version"`
+	Os              pgtype.Text        `json:"os"`
+	RuntimeExtra    pgtype.Text        `json:"runtime_extra"`
+	SdkVersion      pgtype.Text        `json:"sdk_version"`
+	Active          bool               `json:"active"`
+	Actions         []string           `json:"actions"`
+	Labels          []byte             `json:"labels"`
+	Slots           []byte             `json:"slots"`
+	Total           int64              `json:"total"`
+}
+
+// The API's worker list (05b-olap-core.md, REST reads): the tenant's workers with their actions,
+// labels and slot limits folded in, newest first. A worker is ACTIVE while it is UP on a live
+// dispatcher process and INACTIVE otherwise (there is no pause state on the row); a worker down for
+// more than a day is left out, as v1 leaves out a worker whose last heartbeat is a day old.
+func (q *Queries) ListWorkersForAPI(ctx context.Context, db DBTX, arg ListWorkersForAPIParams) ([]*ListWorkersForAPIRow, error) {
+	rows, err := db.Query(ctx, listWorkersForAPI,
+		arg.TenantID,
+		arg.IncludeOperators,
+		arg.Statuses,
+		arg.LabelKeys,
+		arg.LabelValues,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListWorkersForAPIRow
+	for rows.Next() {
+		var i ListWorkersForAPIRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.Namespace,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ProcessID,
+			&i.OperatorID,
+			&i.Language,
+			&i.LanguageVersion,
+			&i.Os,
+			&i.RuntimeExtra,
+			&i.SdkVersion,
+			&i.Active,
+			&i.Actions,
+			&i.Labels,
+			&i.Slots,
+			&i.Total,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)

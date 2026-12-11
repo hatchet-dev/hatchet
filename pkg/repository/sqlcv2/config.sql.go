@@ -496,6 +496,109 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 	return &i, err
 }
 
+const listLatestTaskVersions = `-- name: ListLatestTaskVersions :many
+SELECT
+    v.tenant_id, v.namespace, v.last_event_id, v.chunk_ranges, v.id, v.topic_id, v.name, v.kind, v.parent_task_version_id, v.step_readable_id, v.version, v.is_latest, v.revision, v.checksum, v.action_id, v.queue, v.schedule_timeout, v.execution_timeout, v.retries, v.retry_backoff_factor, v.retry_max_backoff, v.default_priority, v.sticky, v.batch_max_size, v.batch_max_interval, v.batch_group_key, v.batch_group_max_runs, v.batch_broadcast_output, v.idempotency_key_expression, v.idempotency_key_ttl, v.idempotency_method, v.on_failure_task_version_id, v.event_triggers, v.input_schema, v.custom_user_data, v.paused_at, v.paused_cron_behavior, v.paused_scheduled_behavior, v.paused_queue_ttl, v.created_at, v.updated_at, v.deleted_at,
+    count(*) OVER () AS total
+FROM
+    v2_task_version v
+WHERE
+    v.tenant_id = $1::uuid
+    AND v.parent_task_version_id IS NULL
+    AND v.is_latest
+    AND v.deleted_at IS NULL
+    AND ($2::text IS NULL OR v.name ILIKE concat('%', $2::text, '%'))
+ORDER BY
+    v.created_at DESC, v.id
+LIMIT
+    $4::bigint
+OFFSET
+    $3::bigint
+`
+
+type ListLatestTaskVersionsParams struct {
+	TenantID  uuid.UUID   `json:"tenant_id"`
+	Name      pgtype.Text `json:"name"`
+	RowOffset int64       `json:"row_offset"`
+	RowLimit  int64       `json:"row_limit"`
+}
+
+type ListLatestTaskVersionsRow struct {
+	V2TaskVersion V2TaskVersion `json:"v2_task_version"`
+	Total         int64         `json:"total"`
+}
+
+// The API's workflow list (05b-olap-core.md, REST reads): the tenant's root definitions, each as
+// its latest version, newest first. name is v1's substring search (ListWorkflows: iLIKE).
+func (q *Queries) ListLatestTaskVersions(ctx context.Context, db DBTX, arg ListLatestTaskVersionsParams) ([]*ListLatestTaskVersionsRow, error) {
+	rows, err := db.Query(ctx, listLatestTaskVersions,
+		arg.TenantID,
+		arg.Name,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLatestTaskVersionsRow
+	for rows.Next() {
+		var i ListLatestTaskVersionsRow
+		if err := rows.Scan(
+			&i.V2TaskVersion.TenantID,
+			&i.V2TaskVersion.Namespace,
+			&i.V2TaskVersion.LastEventID,
+			&i.V2TaskVersion.ChunkRanges,
+			&i.V2TaskVersion.ID,
+			&i.V2TaskVersion.TopicID,
+			&i.V2TaskVersion.Name,
+			&i.V2TaskVersion.Kind,
+			&i.V2TaskVersion.ParentTaskVersionID,
+			&i.V2TaskVersion.StepReadableID,
+			&i.V2TaskVersion.Version,
+			&i.V2TaskVersion.IsLatest,
+			&i.V2TaskVersion.Revision,
+			&i.V2TaskVersion.Checksum,
+			&i.V2TaskVersion.ActionID,
+			&i.V2TaskVersion.Queue,
+			&i.V2TaskVersion.ScheduleTimeout,
+			&i.V2TaskVersion.ExecutionTimeout,
+			&i.V2TaskVersion.Retries,
+			&i.V2TaskVersion.RetryBackoffFactor,
+			&i.V2TaskVersion.RetryMaxBackoff,
+			&i.V2TaskVersion.DefaultPriority,
+			&i.V2TaskVersion.Sticky,
+			&i.V2TaskVersion.BatchMaxSize,
+			&i.V2TaskVersion.BatchMaxInterval,
+			&i.V2TaskVersion.BatchGroupKey,
+			&i.V2TaskVersion.BatchGroupMaxRuns,
+			&i.V2TaskVersion.BatchBroadcastOutput,
+			&i.V2TaskVersion.IdempotencyKeyExpression,
+			&i.V2TaskVersion.IdempotencyKeyTtl,
+			&i.V2TaskVersion.IdempotencyMethod,
+			&i.V2TaskVersion.OnFailureTaskVersionID,
+			&i.V2TaskVersion.EventTriggers,
+			&i.V2TaskVersion.InputSchema,
+			&i.V2TaskVersion.CustomUserData,
+			&i.V2TaskVersion.PausedAt,
+			&i.V2TaskVersion.PausedCronBehavior,
+			&i.V2TaskVersion.PausedScheduledBehavior,
+			&i.V2TaskVersion.PausedQueueTtl,
+			&i.V2TaskVersion.CreatedAt,
+			&i.V2TaskVersion.UpdatedAt,
+			&i.V2TaskVersion.DeletedAt,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionConcurrency = `-- name: ListTaskVersionConcurrency :many
 SELECT
     c.position,
