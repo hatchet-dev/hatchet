@@ -22,6 +22,7 @@ INSERT INTO v2_active_runs (
     priority,
     sticky,
     desired_worker_id,
+    desired_worker_labels,
     schedule_timeout_at,
     triggering_event_id,
     additional_metadata,
@@ -44,6 +45,7 @@ INSERT INTO v2_active_runs (
     @priority::integer,
     @sticky::v2_sticky_strategy,
     sqlc.narg('desired_worker_id')::uuid,
+    sqlc.narg('desired_worker_labels')::jsonb,
     @schedule_timeout_at::timestamptz,
     sqlc.narg('triggering_event_id')::uuid,
     sqlc.narg('additional_metadata')::jsonb,
@@ -121,10 +123,12 @@ FROM
 
 -- name: GetActiveTaskInfo :one
 -- What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
--- what a child spawned through the trigger RPCs takes from its parent (root_task_id, the durable log).
+-- what a child spawned through the trigger RPCs takes from its parent (its run, its metadata, the
+-- durable log).
 SELECT
     t.namespace,
     t.root_task_id,
+    t.additional_metadata,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
@@ -155,12 +159,13 @@ WHERE
 LIMIT 1;
 
 -- name: GetChildTask :one
--- The child a parent already spawned under a key, or under an index when the spawn named no key:
--- the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the same
--- way). Live or finalized: a parent that runs again re-spawns children that have long finished. A
--- child's id is minted after its parent's, so the finalized view is read from the parent's id on
--- (UUIDv7 order prunes the earlier day partitions); it has no index on the parent, which a tenant
--- with many finalized runs a day will feel.
+-- The child a parent already spawned under a spawn key: the child's key, or its index in decimal
+-- when the spawn named no key, exactly v1's identity (pkg/repository/ids.go, childSpawnKey); a spawn
+-- that named no index reserved no identity. The trigger RPCs return it instead of creating a second
+-- child. Live or finalized: a parent that runs again re-spawns children that have long finished.
+-- The finalized view is read from id_from on, a UUIDv7 an hour before the parent's, which prunes the
+-- earlier day partitions and tolerates clock skew between the engines that minted the two ids; it
+-- has no index on the parent, which a tenant with many finalized runs a day will feel.
 SELECT
     id
 FROM
@@ -168,10 +173,8 @@ FROM
 WHERE
     tenant_id = @tenant_id::uuid
     AND parent_task_id = @parent_task_id::uuid
-    AND (
-        (sqlc.narg('child_key')::text IS NOT NULL AND child_key = sqlc.narg('child_key')::text)
-        OR (sqlc.narg('child_key')::text IS NULL AND child_key IS NULL AND child_index = @child_index::integer)
-    )
+    AND child_index IS NOT NULL
+    AND COALESCE(child_key, child_index::text) = @spawn_key::text
 UNION ALL
 SELECT
     id
@@ -179,10 +182,8 @@ FROM
     v2_finalized_runs
 WHERE
     tenant_id = @tenant_id::uuid
-    AND id > @parent_task_id::uuid
+    AND id >= @id_from::uuid
     AND parent_task_id = @parent_task_id::uuid
-    AND (
-        (sqlc.narg('child_key')::text IS NOT NULL AND child_key = sqlc.narg('child_key')::text)
-        OR (sqlc.narg('child_key')::text IS NULL AND child_key IS NULL AND child_index = @child_index::integer)
-    )
+    AND child_index IS NOT NULL
+    AND COALESCE(child_key, child_index::text) = @spawn_key::text
 LIMIT 1;

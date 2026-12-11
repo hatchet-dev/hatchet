@@ -40,9 +40,9 @@ type ViewController interface {
 	// is not found.
 	GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error)
 
-	// FindChild reads the child, live or finalized, the parent already spawned under childKey, or
-	// under childIndex when childKey is nil: the trigger RPCs return it instead of creating a second one.
-	FindChild(ctx context.Context, tenantID, parentID uuid.UUID, childIndex int32, childKey *string) (uuid.UUID, bool, error)
+	// FindChild reads the child, live or finalized, the parent already spawned under spawnKey
+	// (SpawnKey): the trigger RPCs return it instead of creating a second one.
+	FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error)
 
 	// ReadInput reads a task's input from the log, for an assignment whose message did not carry
 	// it: the TASK_CREATED event by primary key, (tenant_namespace_id, task id, created_event_id), in the

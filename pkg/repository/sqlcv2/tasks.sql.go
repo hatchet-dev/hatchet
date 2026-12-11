@@ -16,6 +16,7 @@ const getActiveTaskInfo = `-- name: GetActiveTaskInfo :one
 SELECT
     t.namespace,
     t.root_task_id,
+    t.additional_metadata,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
@@ -38,23 +39,26 @@ type GetActiveTaskInfoParams struct {
 }
 
 type GetActiveTaskInfoRow struct {
-	Namespace       string      `json:"namespace"`
-	RootTaskID      uuid.UUID   `json:"root_task_id"`
-	Attempt         int32       `json:"attempt"`
-	IsDurable       bool        `json:"is_durable"`
-	VersionName     string      `json:"version_name"`
-	InvocationCount pgtype.Int4 `json:"invocation_count"`
-	LatestNodeID    pgtype.Int8 `json:"latest_node_id"`
+	Namespace          string      `json:"namespace"`
+	RootTaskID         uuid.UUID   `json:"root_task_id"`
+	AdditionalMetadata []byte      `json:"additional_metadata"`
+	Attempt            int32       `json:"attempt"`
+	IsDurable          bool        `json:"is_durable"`
+	VersionName        string      `json:"version_name"`
+	InvocationCount    pgtype.Int4 `json:"invocation_count"`
+	LatestNodeID       pgtype.Int8 `json:"latest_node_id"`
 }
 
 // What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
-// what a child spawned through the trigger RPCs takes from its parent (root_task_id, the durable log).
+// what a child spawned through the trigger RPCs takes from its parent (its run, its metadata, the
+// durable log).
 func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveTaskInfoParams) (*GetActiveTaskInfoRow, error) {
 	row := db.QueryRow(ctx, getActiveTaskInfo, arg.ID, arg.TenantID)
 	var i GetActiveTaskInfoRow
 	err := row.Scan(
 		&i.Namespace,
 		&i.RootTaskID,
+		&i.AdditionalMetadata,
 		&i.Attempt,
 		&i.IsDurable,
 		&i.VersionName,
@@ -72,10 +76,8 @@ FROM
 WHERE
     tenant_id = $1::uuid
     AND parent_task_id = $2::uuid
-    AND (
-        ($3::text IS NOT NULL AND child_key = $3::text)
-        OR ($3::text IS NULL AND child_key IS NULL AND child_index = $4::integer)
-    )
+    AND child_index IS NOT NULL
+    AND COALESCE(child_key, child_index::text) = $3::text
 UNION ALL
 SELECT
     id
@@ -83,34 +85,33 @@ FROM
     v2_finalized_runs
 WHERE
     tenant_id = $1::uuid
-    AND id > $2::uuid
+    AND id >= $4::uuid
     AND parent_task_id = $2::uuid
-    AND (
-        ($3::text IS NOT NULL AND child_key = $3::text)
-        OR ($3::text IS NULL AND child_key IS NULL AND child_index = $4::integer)
-    )
+    AND child_index IS NOT NULL
+    AND COALESCE(child_key, child_index::text) = $3::text
 LIMIT 1
 `
 
 type GetChildTaskParams struct {
-	TenantID     uuid.UUID   `json:"tenant_id"`
-	ParentTaskID uuid.UUID   `json:"parent_task_id"`
-	ChildKey     pgtype.Text `json:"child_key"`
-	ChildIndex   int32       `json:"child_index"`
+	TenantID     uuid.UUID `json:"tenant_id"`
+	ParentTaskID uuid.UUID `json:"parent_task_id"`
+	SpawnKey     string    `json:"spawn_key"`
+	IDFrom       uuid.UUID `json:"id_from"`
 }
 
-// The child a parent already spawned under a key, or under an index when the spawn named no key:
-// the trigger RPCs return it instead of creating a second child (v1's child dedupe, keyed the same
-// way). Live or finalized: a parent that runs again re-spawns children that have long finished. A
-// child's id is minted after its parent's, so the finalized view is read from the parent's id on
-// (UUIDv7 order prunes the earlier day partitions); it has no index on the parent, which a tenant
-// with many finalized runs a day will feel.
+// The child a parent already spawned under a spawn key: the child's key, or its index in decimal
+// when the spawn named no key, exactly v1's identity (pkg/repository/ids.go, childSpawnKey); a spawn
+// that named no index reserved no identity. The trigger RPCs return it instead of creating a second
+// child. Live or finalized: a parent that runs again re-spawns children that have long finished.
+// The finalized view is read from id_from on, a UUIDv7 an hour before the parent's, which prunes the
+// earlier day partitions and tolerates clock skew between the engines that minted the two ids; it
+// has no index on the parent, which a tenant with many finalized runs a day will feel.
 func (q *Queries) GetChildTask(ctx context.Context, db DBTX, arg GetChildTaskParams) (uuid.UUID, error) {
 	row := db.QueryRow(ctx, getChildTask,
 		arg.TenantID,
 		arg.ParentTaskID,
-		arg.ChildKey,
-		arg.ChildIndex,
+		arg.SpawnKey,
+		arg.IDFrom,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

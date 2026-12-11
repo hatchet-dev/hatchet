@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,8 @@ type CreateTaskOpts struct {
 	TriggeringEventID  *uuid.UUID
 	AdditionalMetadata []byte
 	DesiredWorkerID    *uuid.UUID
+	// DesiredWorkerLabels is the JSON v1 stores for a run's labels ([]sqlcv1.GetDesiredLabelsRow).
+	DesiredWorkerLabels []byte
 	// Priority overrides the version's default when the trigger named one (1 to 3, as v1).
 	Priority *int32
 	// NodeID is the entry of the parent's durable log this task is (SpawnDurable only).
@@ -82,12 +85,13 @@ type FinalizeTaskOpts struct {
 // TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
 // RPCs takes from its parent.
 type TaskInfo struct {
-	Namespace   string
-	RootTaskID  uuid.UUID
-	Attempt     int32
-	IsDurable   bool
-	VersionName string
-	Waiter      *Waiter
+	Namespace          string
+	RootTaskID         uuid.UUID
+	AdditionalMetadata []byte
+	Attempt            int32
+	IsDurable          bool
+	VersionName        string
+	Waiter             *Waiter
 	// durable tasks: the current invocation and the last node of its log
 	InvocationCount int32
 	LatestNodeID    int64
@@ -106,22 +110,23 @@ var finalEventKinds = map[TaskFinalStatus]EventKind{
 // version, so the views can be rebuilt from the log (the finalized row does not copy
 // additional_metadata: it is read from here through created_event_id).
 type taskCreatedHeader struct {
-	Namespace          string                  `json:"namespace"`
-	TaskVersionID      uuid.UUID               `json:"task_version_id"`
-	Revision           int64                   `json:"revision"`
-	ActionID           string                  `json:"action_id"`
-	Queue              string                  `json:"queue"`
-	Priority           int32                   `json:"priority"`
-	SlotType           string                  `json:"slot_type"`
-	Sticky             sqlcv2.V2StickyStrategy `json:"sticky"`
-	DesiredWorker      *uuid.UUID              `json:"desired_worker_id,omitempty"`
-	RootTaskID         uuid.UUID               `json:"root_task_id"`
-	ParentTaskID       *uuid.UUID              `json:"parent_task_id,omitempty"`
-	ChildIndex         *int32                  `json:"child_index,omitempty"`
-	ChildKey           *string                 `json:"child_key,omitempty"`
-	AdditionalMetadata json.RawMessage         `json:"additional_metadata,omitempty"`
-	Waiter             *Waiter                 `json:"waiter,omitempty"`
-	Trigger            *taskTrigger            `json:"trigger,omitempty"`
+	Namespace           string                  `json:"namespace"`
+	TaskVersionID       uuid.UUID               `json:"task_version_id"`
+	Revision            int64                   `json:"revision"`
+	ActionID            string                  `json:"action_id"`
+	Queue               string                  `json:"queue"`
+	Priority            int32                   `json:"priority"`
+	SlotType            string                  `json:"slot_type"`
+	Sticky              sqlcv2.V2StickyStrategy `json:"sticky"`
+	DesiredWorker       *uuid.UUID              `json:"desired_worker_id,omitempty"`
+	DesiredWorkerLabels json.RawMessage         `json:"desired_worker_labels,omitempty"`
+	RootTaskID          uuid.UUID               `json:"root_task_id"`
+	ParentTaskID        *uuid.UUID              `json:"parent_task_id,omitempty"`
+	ChildIndex          *int32                  `json:"child_index,omitempty"`
+	ChildKey            *string                 `json:"child_key,omitempty"`
+	AdditionalMetadata  json.RawMessage         `json:"additional_metadata,omitempty"`
+	Waiter              *Waiter                 `json:"waiter,omitempty"`
+	Trigger             *taskTrigger            `json:"trigger,omitempty"`
 }
 
 type taskTrigger struct {
@@ -259,20 +264,21 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 	for i := range tasks {
 		t := &tasks[i]
 		header := taskCreatedHeader{
-			Namespace:          namespace,
-			TaskVersionID:      t.Config.ID,
-			Revision:           t.Config.Revision,
-			ActionID:           t.Config.ActionID,
-			Queue:              t.Config.ActionID,
-			Priority:           t.priority(),
-			SlotType:           t.Config.SlotType(),
-			Sticky:             t.Config.Sticky,
-			DesiredWorker:      t.DesiredWorkerID,
-			RootTaskID:         t.RootTaskID,
-			ParentTaskID:       t.ParentTaskID,
-			ChildIndex:         t.ChildIndex,
-			ChildKey:           t.ChildKey,
-			AdditionalMetadata: t.AdditionalMetadata,
+			Namespace:           namespace,
+			TaskVersionID:       t.Config.ID,
+			Revision:            t.Config.Revision,
+			ActionID:            t.Config.ActionID,
+			Queue:               t.Config.ActionID,
+			Priority:            t.priority(),
+			SlotType:            t.Config.SlotType(),
+			Sticky:              t.Config.Sticky,
+			DesiredWorker:       t.DesiredWorkerID,
+			DesiredWorkerLabels: t.DesiredWorkerLabels,
+			RootTaskID:          t.RootTaskID,
+			ParentTaskID:        t.ParentTaskID,
+			ChildIndex:          t.ChildIndex,
+			ChildKey:            t.ChildKey,
+			AdditionalMetadata:  t.AdditionalMetadata,
 		}
 
 		if t.TriggeringEventID != nil {
@@ -316,25 +322,26 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 		}
 
 		r.queries.InsertActiveTask(ctx, p.DB(), []sqlcv2.InsertActiveTaskParams{{
-			ID:                 t.ID,
-			TenantID:           tenantID,
-			Namespace:          namespace,
-			TaskVersionID:      t.Config.ID,
-			RootTaskID:         t.RootTaskID,
-			ParentTaskID:       t.ParentTaskID,
-			ChildIndex:         nullInt4(t.ChildIndex),
-			ChildKey:           nullTextPtr(t.ChildKey),
-			DisplayName:        t.Config.Name,
-			ActionID:           t.Config.ActionID,
-			Queue:              t.Config.ActionID,
-			Priority:           t.priority(),
-			Sticky:             t.Config.Sticky,
-			DesiredWorkerID:    t.DesiredWorkerID,
-			ScheduleTimeoutAt:  pgtype.Timestamptz{Time: now.Add(t.Config.ScheduleTimeout), Valid: true},
-			TriggeringEventID:  t.TriggeringEventID,
-			AdditionalMetadata: t.AdditionalMetadata,
-			EventSequence:      place.EventSequence,
-			ChunkID:            place.ChunkID,
+			ID:                  t.ID,
+			TenantID:            tenantID,
+			Namespace:           namespace,
+			TaskVersionID:       t.Config.ID,
+			RootTaskID:          t.RootTaskID,
+			ParentTaskID:        t.ParentTaskID,
+			ChildIndex:          nullInt4(t.ChildIndex),
+			ChildKey:            nullTextPtr(t.ChildKey),
+			DisplayName:         t.Config.Name,
+			ActionID:            t.Config.ActionID,
+			Queue:               t.Config.ActionID,
+			Priority:            t.priority(),
+			Sticky:              t.Config.Sticky,
+			DesiredWorkerID:     t.DesiredWorkerID,
+			DesiredWorkerLabels: t.DesiredWorkerLabels,
+			ScheduleTimeoutAt:   pgtype.Timestamptz{Time: now.Add(t.Config.ScheduleTimeout), Valid: true},
+			TriggeringEventID:   t.TriggeringEventID,
+			AdditionalMetadata:  t.AdditionalMetadata,
+			EventSequence:       place.EventSequence,
+			ChunkID:             place.ChunkID,
 		}})
 
 		if t.Config.IsDurable() {
@@ -640,13 +647,14 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 	}
 
 	info := &TaskInfo{
-		Namespace:       row.Namespace,
-		RootTaskID:      row.RootTaskID,
-		Attempt:         row.Attempt,
-		IsDurable:       row.IsDurable,
-		VersionName:     row.VersionName,
-		InvocationCount: row.InvocationCount.Int32,
-		LatestNodeID:    row.LatestNodeID.Int64,
+		Namespace:          row.Namespace,
+		RootTaskID:         row.RootTaskID,
+		AdditionalMetadata: row.AdditionalMetadata,
+		Attempt:            row.Attempt,
+		IsDurable:          row.IsDurable,
+		VersionName:        row.VersionName,
+		InvocationCount:    row.InvocationCount.Int32,
+		LatestNodeID:       row.LatestNodeID.Int64,
 	}
 
 	waiter, err := r.queries.GetTaskWaiter(ctx, r.pool, sqlcv2.GetTaskWaiterParams{WaitForTaskID: taskID, TenantID: tenantID})
@@ -662,12 +670,40 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 	return info, nil
 }
 
-func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, childIndex int32, childKey *string) (uuid.UUID, bool, error) {
+// SpawnKey is v1's identity of a child spawn under its parent (pkg/repository/ids.go,
+// childSpawnKey): the key when the spawn named one, else the index in decimal.
+func SpawnKey(childIndex int32, childKey *string) string {
+	if childKey != nil {
+		return *childKey
+	}
+
+	return strconv.Itoa(int(childIndex))
+}
+
+// uuidv7Before is the smallest UUIDv7 whose timestamp is d before id's.
+func uuidv7Before(id uuid.UUID, d time.Duration) uuid.UUID {
+	ms := int64(id[0])<<40 | int64(id[1])<<32 | int64(id[2])<<24 | int64(id[3])<<16 | int64(id[4])<<8 | int64(id[5])
+	ms -= d.Milliseconds()
+
+	if ms < 0 {
+		ms = 0
+	}
+
+	var from uuid.UUID
+
+	from[0], from[1], from[2], from[3], from[4], from[5] = byte(ms>>40), byte(ms>>32), byte(ms>>24), byte(ms>>16), byte(ms>>8), byte(ms)
+	from[6] = 0x70
+	from[8] = 0x80
+
+	return from
+}
+
+func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
 	id, err := r.queries.GetChildTask(ctx, r.pool, sqlcv2.GetChildTaskParams{
 		TenantID:     tenantID,
 		ParentTaskID: parentID,
-		ChildKey:     nullTextPtr(childKey),
-		ChildIndex:   childIndex,
+		SpawnKey:     spawnKey,
+		IDFrom:       uuidv7Before(parentID, time.Hour),
 	})
 
 	if err != nil {

@@ -2,8 +2,10 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -36,6 +38,8 @@ type v2Trigger struct {
 	task     repov2.CreateTaskOpts
 	parentID uuid.UUID
 	parent   *repov2.TaskInfo
+	// spawnKey is the child's identity under its parent when the request named an index
+	spawnKey string
 	existing *uuid.UUID
 }
 
@@ -85,6 +89,9 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 
 	triggers := make([]*v2Trigger, 0, len(req.Workflows))
 
+	// two items spawning the same child of the same parent are one child, as two requests would be
+	spawns := make(map[string]*v2Trigger)
+
 	for _, workflow := range req.Workflows {
 		if _, err := runtoken.Authorize(ctx, a.repov1, tenant.ID, workflow.Name, workflow.ParentId != nil || workflow.ParentTaskRunExternalId != nil); err != nil {
 			return nil, err
@@ -94,6 +101,22 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 
 		if err != nil {
 			return nil, err
+		}
+
+		if t.spawnKey != "" {
+			key := t.parentID.String() + "/" + t.spawnKey
+
+			if first, seen := spawns[key]; seen {
+				id := first.task.ID
+
+				if first.existing != nil {
+					id = *first.existing
+				}
+
+				t.existing = &id
+			} else {
+				spawns[key] = t
+			}
 		}
 
 		triggers = append(triggers, t)
@@ -113,8 +136,8 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 }
 
 // newV2Trigger validates one workflow of a trigger request as v1 does (pkg/repository/trigger.go,
-// NewTriggerTaskData) and resolves its version and, when named, its parent. desired_worker_labels
-// and parent_id (the parent's run) have no column on a v2 run and are not carried.
+// NewTriggerTaskData) and resolves its version and, when named, its parent. parent_id (the parent's
+// run) is not carried: v1 links the child through the parent task alone.
 func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID, req *v1contracts.TriggerWorkflowRequest) (*v2Trigger, error) {
 	input := []byte(req.Input)
 
@@ -124,7 +147,7 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 
 	var additionalMeta []byte
 
-	if req.AdditionalMetadata != nil {
+	if req.AdditionalMetadata != nil && *req.AdditionalMetadata != "" {
 		additionalMeta = []byte(*req.AdditionalMetadata)
 
 		if err := v1.ValidateJSONB(additionalMeta, "additionalMetadata"); err != nil {
@@ -148,19 +171,27 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 		desiredWorkerID = &workerID
 	}
 
+	labels, err := desiredWorkerLabelsJSON(req.DesiredWorkerLabels)
+
+	if err != nil {
+		return nil, err
+	}
+
 	taskID, err := uuid.NewV7()
 
 	if err != nil {
 		return nil, err
 	}
 
+	// a child is a run of its own: it is its own root, as v1 gives a child its own workflow run
 	t := &v2Trigger{task: repov2.CreateTaskOpts{
-		ID:                 taskID,
-		Input:              input,
-		RootTaskID:         taskID,
-		AdditionalMetadata: additionalMeta,
-		DesiredWorkerID:    desiredWorkerID,
-		Priority:           req.Priority,
+		ID:                  taskID,
+		Input:               input,
+		RootTaskID:          taskID,
+		AdditionalMetadata:  additionalMeta,
+		DesiredWorkerID:     desiredWorkerID,
+		DesiredWorkerLabels: labels,
+		Priority:            req.Priority,
 	}}
 
 	namespace := repov2.DefaultNamespace
@@ -168,6 +199,24 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 	if req.ParentTaskRunExternalId != nil {
 		if t.parentID, err = uuid.Parse(*req.ParentTaskRunExternalId); err != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: parentStepRunId must be a valid UUID: %s", err))
+		}
+
+		// v1 dedupes a spawn that names an index, by key when it has one, else by index: a spawn the
+		// parent already made is answered before anything else is required of the parent (a repeat
+		// of a spawn whose response was lost must find its child even after the parent ended)
+		if req.ChildIndex != nil {
+			t.spawnKey = repov2.SpawnKey(*req.ChildIndex, req.ChildKey)
+
+			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, t.spawnKey)
+
+			if err != nil {
+				return nil, fmt.Errorf("could not look up child task: %w", err)
+			}
+
+			if found {
+				t.existing = &existing
+				return t, nil
+			}
 		}
 
 		// the parent is read by (tenant, id): another tenant's task is not found
@@ -182,23 +231,10 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 		}
 
 		namespace = t.parent.Namespace
-		t.task.RootTaskID = t.parent.RootTaskID
 		t.task.ParentTaskID = &t.parentID
 		t.task.ChildIndex = req.ChildIndex
 		t.task.ChildKey = req.ChildKey
-
-		// v1 dedupes a spawn that names an index: by key when it has one, else by index
-		if req.ChildIndex != nil {
-			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, *req.ChildIndex, req.ChildKey)
-
-			if err != nil {
-				return nil, fmt.Errorf("could not look up child task: %w", err)
-			}
-
-			if found {
-				t.existing = &existing
-			}
-		}
+		t.task.AdditionalMetadata = inheritParentMetadata(additionalMeta, t.parent.AdditionalMetadata, t.parent.RootTaskID, t.parentID)
 	}
 
 	t.task.Config, err = a.repov2.Configs().GetLatest(ctx, tenantID, namespace, req.Name)
@@ -212,6 +248,68 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 	}
 
 	return t, nil
+}
+
+// desiredWorkerLabelsJSON is the JSON v1 stores for a run's desired labels (pkg/repository/trigger.go,
+// ProtoToDesiredWorkerLabel), nil when the request names none.
+func desiredWorkerLabelsJSON(labels map[string]*v1contracts.DesiredWorkerLabels) ([]byte, error) {
+	if len(labels) == 0 {
+		return nil, nil
+	}
+
+	rows := make([]*sqlcv1.GetDesiredLabelsRow, 0, len(labels))
+
+	for key, label := range labels {
+		rows = append(rows, v1.ProtoToDesiredWorkerLabel(key, label.StrValue, label.IntValue, label.Required, label.Weight, label.Comparator))
+	}
+
+	out, err := json.Marshal(rows)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not encode desired worker labels: %w", err)
+	}
+
+	return out, nil
+}
+
+// inheritParentMetadata is v1's injectParentIDs (pkg/repository/trigger.go): the child's metadata
+// seeded with the parent's custom keys, the child's own keys winning, plus the parent's run and
+// task ids under the hatchet__ keys workflow code reads.
+func inheritParentMetadata(additionalMetadata, parentAdditionalMetadata []byte, parentRunID, parentTaskID uuid.UUID) []byte {
+	meta := make(map[string]interface{})
+
+	if len(parentAdditionalMetadata) > 0 {
+		parentMeta := make(map[string]interface{})
+
+		if err := json.Unmarshal(parentAdditionalMetadata, &parentMeta); err == nil {
+			for k, v := range parentMeta {
+				if !strings.HasPrefix(k, "hatchet__") {
+					meta[k] = v
+				}
+			}
+		}
+	}
+
+	if len(additionalMetadata) > 0 {
+		childMeta := make(map[string]interface{})
+
+		if err := json.Unmarshal(additionalMetadata, &childMeta); err == nil {
+			for k, v := range childMeta {
+				meta[k] = v
+			}
+		}
+	}
+
+	meta["hatchet__parent_workflow_run_id"] = parentRunID.String()
+	meta["hatchet__parent_step_run_id"] = parentTaskID.String()
+
+	out, err := json.Marshal(meta)
+
+	if err != nil {
+		return additionalMetadata
+	}
+
+	return out
 }
 
 // createV2 writes the triggers that resolved to a new task: those without a durable parent as one

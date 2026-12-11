@@ -106,7 +106,8 @@ func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, names
 
 	var additionalMeta []byte
 
-	if req.AdditionalMetadata != nil {
+	// an empty metadata string is no metadata, not an empty JSON document
+	if req.AdditionalMetadata != nil && *req.AdditionalMetadata != "" {
 		additionalMeta = []byte(*req.AdditionalMetadata)
 
 		if err := v1.ValidateJSONB(additionalMeta, "additionalMetadata"); err != nil {
