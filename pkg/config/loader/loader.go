@@ -633,6 +633,13 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		return nil, nil, fmt.Errorf("could not create v2 pool: %w", err)
 	}
 
+	// the pool outlives this function through cleanup; a failure before cleanup exists closes it
+	defer func() {
+		if err != nil {
+			v2Pool.Close()
+		}
+	}()
+
 	// the v2 repository, which the API's ingestor needs for the REST event paths of a v2 tenant
 	var v2Repo repov2.Repository
 
