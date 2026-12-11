@@ -558,27 +558,112 @@ pre.shiki > code > span::before {
 }
 
 .runs-layout-inner {
+  position: relative;
   display: flex;
-  flex-direction: column;
   height: 100%;
   gap: 0.75rem;
 }
 
-.runs-filter-sidebar {
+.runs-filter-rail {
   flex: 0 0 auto;
-  max-height: 40%;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  width: 2.25rem;
+  padding: 0.5rem 0;
   border: 1px solid hsl(var(--border));
   border-radius: 0.5rem;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+  transition:
+    background-color 150ms ease-out,
+    color 150ms ease-out;
+}
+
+.runs-filter-rail:hover,
+.runs-filter-rail[data-open='true'] {
+  background-color: hsl(var(--muted));
+  color: hsl(var(--foreground));
+}
+
+.runs-filter-rail:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.runs-filter-rail-content {
+  position: sticky;
+  top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.runs-filter-sidebar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3rem;
+  z-index: 30;
+  width: 252px;
+  max-width: calc(100% - 3rem);
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateX(-12px);
+  transition:
+    opacity 150ms ease-out,
+    transform 150ms ease-out,
+    visibility 0s linear 150ms;
+}
+
+.runs-filter-sidebar[data-open='true'] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 150ms ease-out,
+    transform 150ms ease-out;
+}
+
+.runs-filter-panel {
+  position: sticky;
+  top: 0;
+  height: min(100%, 100dvh);
+  overflow-y: auto;
+  pointer-events: auto;
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.5rem;
+  box-shadow:
+    0 10px 15px -3px rgb(0 0 0 / 0.25),
+    0 4px 6px -4px rgb(0 0 0 / 0.25);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .runs-filter-sidebar {
+    transform: none;
+  }
 }
 
 @container (min-width: 900px) {
-  .runs-layout-inner {
-    flex-direction: row;
+  .runs-filter-rail,
+  .runs-filter-close {
+    display: none;
   }
 
   .runs-filter-sidebar {
-    width: 252px;
-    max-height: none;
+    position: static;
+    flex: 0 0 auto;
+    pointer-events: auto;
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+
+  .runs-filter-panel {
+    position: static;
+    height: 100%;
+    box-shadow: none;
   }
 }

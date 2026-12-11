@@ -26,8 +26,21 @@ import {
   TIME_WINDOW_PRESETS,
 } from '@/lib/utils/retention';
 import { Cross2Icon } from '@radix-ui/react-icons';
-import { Lock, Search } from 'lucide-react';
-import { startTransition, useMemo, useState } from 'react';
+import {
+  ListFilter,
+  Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+} from 'lucide-react';
+import {
+  startTransition,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 const RUN_STATUS_META: Record<V1TaskStatus, { label: string; dot: string }> = {
   [V1TaskStatus.COMPLETED]: { label: 'Succeeded', dot: 'bg-green-500' },
@@ -584,6 +597,12 @@ export function RunsFilterSidebar() {
     toolbarFilters,
     display: { hiddenFilters = [], hideDateFilter },
   } = useRunsContext();
+  const [open, setOpen] = useState(false);
+  const ToggleIcon = open ? PanelLeftClose : PanelLeftOpen;
+  const drawerId = useId();
+  const pointerInsideRef = useRef(false);
+  const railRef = useRef<HTMLButtonElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const visible = useMemo(() => {
     const ids = new Set(
@@ -594,25 +613,137 @@ export function RunsFilterSidebar() {
     return (id: string) => ids.has(id);
   }, [toolbarFilters, hiddenFilters]);
 
+  const { apiFilters } = filters;
+  const showTimeRange = visible(createdAtKey) && !hideDateFilter;
+  const activeCount =
+    (showTimeRange && (filters.isCustomTimeRange || filters.timeWindow !== '1d')
+      ? 1
+      : 0) +
+    (visible(statusKey)
+      ? ((apiFilters.statuses?.length ?? STATUS_ORDER.length) <
+        STATUS_ORDER.length
+          ? 1
+          : 0) + (apiFilters.runningFilter ? 1 : 0)
+      : 0) +
+    (visible(workflowKey) ? (apiFilters.workflowIds?.length ?? 0) : 0) +
+    (visible(additionalMetadataKey)
+      ? (apiFilters.additionalMetadata?.length ?? 0)
+      : 0) +
+    (visible(idempotencyKeyKey)
+      ? (apiFilters.idempotencyKeys?.length ?? 0)
+      : 0) +
+    (visible(flattenDAGsKey) && apiFilters.flattenDAGs ? 1 : 0);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    // The pointerdown that opened the drawer set this before the listener
+    // below existed to reset it.
+    pointerInsideRef.current = false;
+    closeButtonRef.current?.focus();
+
+    // React pointer events bubble through portals, so popovers opened from the
+    // drawer (date pickers, selects) set this flag even though their DOM sits
+    // outside it.
+    const onPointerDown = () => {
+      if (!pointerInsideRef.current) {
+        setOpen(false);
+      }
+      pointerInsideRef.current = false;
+    };
+    // Radix layers preventDefault the Escape that dismisses them, so it
+    // doesn't also close the drawer.
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        setOpen(false);
+        railRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const closeAndFocusRail = () => {
+    setOpen(false);
+    railRef.current?.focus();
+  };
+
+  const markPointerInside = () => {
+    pointerInsideRef.current = true;
+  };
+
   return (
-    <aside aria-label="Filters" className="runs-filter-sidebar bg-background">
-      <div className="flex items-center justify-between border-b px-3.5 py-2.5">
-        <h2 className="text-[13px] font-semibold">Filters</h2>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 px-2 text-xs"
-          onClick={filters.resetFilters}
+    <>
+      <button
+        ref={railRef}
+        type="button"
+        className="runs-filter-rail bg-background"
+        data-open={open}
+        aria-label={
+          activeCount > 0 ? `Filters (${activeCount} active)` : 'Filters'
+        }
+        aria-expanded={open}
+        aria-controls={drawerId}
+        onPointerDownCapture={markPointerInside}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span className="runs-filter-rail-content">
+          <ToggleIcon className="size-4" />
+          <span className="h-px w-4 bg-border" />
+          <ListFilter className="size-4 text-muted-foreground" />
+          {activeCount > 0 && (
+            <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] text-primary-foreground">
+              {activeCount}
+            </span>
+          )}
+        </span>
+      </button>
+      <aside
+        id={drawerId}
+        aria-label="Filters"
+        data-open={open}
+        className="runs-filter-sidebar"
+      >
+        <div
+          className="runs-filter-panel bg-background"
+          onPointerDownCapture={markPointerInside}
         >
-          Reset
-        </Button>
-      </div>
-      {visible(createdAtKey) && !hideDateFilter && <TimeRangeBlock />}
-      {visible(statusKey) && <StatusBlock />}
-      {visible(workflowKey) && <WorkflowBlock />}
-      {visible(additionalMetadataKey) && <MetadataBlock />}
-      {visible(idempotencyKeyKey) && <IdempotencyKeyBlock />}
-      {visible(flattenDAGsKey) && <FlattenDAGsBlock />}
-    </aside>
+          <div className="flex items-center justify-between border-b px-3.5 py-2.5">
+            <h2 className="text-[13px] font-semibold">Filters</h2>
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={filters.resetFilters}
+              >
+                Reset
+              </Button>
+              <Button
+                ref={closeButtonRef}
+                variant="icon"
+                size="xs"
+                className="runs-filter-close"
+                aria-label="Close filters"
+                onClick={closeAndFocusRail}
+              >
+                <PanelLeftClose className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+          {showTimeRange && <TimeRangeBlock />}
+          {visible(statusKey) && <StatusBlock />}
+          {visible(workflowKey) && <WorkflowBlock />}
+          {visible(additionalMetadataKey) && <MetadataBlock />}
+          {visible(idempotencyKeyKey) && <IdempotencyKeyBlock />}
+          {visible(flattenDAGsKey) && <FlattenDAGsBlock />}
+        </div>
+      </aside>
+    </>
   );
 }
