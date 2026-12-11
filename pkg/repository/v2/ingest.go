@@ -141,7 +141,9 @@ type RunLookup struct {
 	ID          uuid.UUID
 	Namespace   string
 	DisplayName string
-	// ActionID names the task as the SDKs know it, with DisplayName (TaskName)
+	// ActionID names the task as the SDKs know it, with DisplayName (TaskName): the active row's
+	// snapshot while the run is live, empty once it is final (the finalized row does not copy it;
+	// read the TASK_CREATED header)
 	ActionID string
 	// Status is the row's status as the view spells it (v2_run_status while live, v2_run_final_status
 	// once final).
@@ -174,10 +176,12 @@ var finalEventKinds = map[TaskFinalStatus]EventKind{
 
 // The headers of the events this file appends (event-sourced scheduler design, 2.1 and 2.4).
 
-// taskCreatedHeader carries every column of the task's active row that is not derived from its
+// TaskCreatedHeader carries every column of the task's active row that is not derived from its
 // version, so the views can be rebuilt from the log (the finalized row does not copy
-// additional_metadata: it is read from here through created_event_id).
-type taskCreatedHeader struct {
+// additional_metadata: it is read from here through created_event_id). Exported for the readers of
+// a finalized run (the run subscriptions, GetRunDetails), which take the task's action id and
+// metadata from here: the version row is rewritten in place by a registration, the header is not.
+type TaskCreatedHeader struct {
 	Namespace           string                  `json:"namespace"`
 	TaskVersionID       uuid.UUID               `json:"task_version_id"`
 	Revision            int64                   `json:"revision"`
@@ -547,7 +551,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 	for i := range tasks {
 		t := &tasks[i]
-		header := taskCreatedHeader{
+		header := TaskCreatedHeader{
 			Namespace:           namespace,
 			TaskVersionID:       t.Config.ID,
 			Revision:            t.Config.Revision,

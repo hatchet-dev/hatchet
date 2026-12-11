@@ -188,15 +188,14 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		return nil, fmt.Errorf("could not read the run's input: %w", err)
 	}
 
-	var created struct {
-		AdditionalMetadata json.RawMessage `json:"additional_metadata"`
-	}
+	var created repov2.TaskCreatedHeader
 
 	if err := json.Unmarshal(header, &created); err != nil {
 		return nil, fmt.Errorf("could not decode the run's header: %w", err)
 	}
 
-	name := repov2.TaskName(run.DisplayName, run.ActionID)
+	// the action id of the header, not of the version row, which a registration rewrites in place
+	name := repov2.TaskName(run.DisplayName, created.ActionID)
 	status := contracts.RunStatus_QUEUED
 	detail := &contracts.TaskRunDetail{ExternalId: run.ID.String(), ReadableId: name}
 
@@ -232,7 +231,7 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 
 	return &contracts.GetRunDetailsResponse{
 		Input:              input,
-		AdditionalMetadata: created.AdditionalMetadata,
+		AdditionalMetadata: []byte(created.AdditionalMetadata),
 		TaskRuns:           map[string]*contracts.TaskRunDetail{name: detail},
 		Status:             status,
 		Done:               run.Final != nil,

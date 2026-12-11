@@ -47,6 +47,8 @@ type runWatcher struct {
 type partitionSubscription struct {
 	refs        int
 	unsubscribe func() error
+	// idleSince is when the last watch left; the linger is measured from it
+	idleSince time.Time
 }
 
 func newRunWatcher(d *Dispatcher) *runWatcher {
@@ -128,17 +130,23 @@ func (w *runWatcher) unwatch(topicID uuid.UUID, partitionID int16, s *runSession
 		return
 	}
 
+	p.idleSince = time.Now()
+
 	time.AfterFunc(partitionLinger, func() {
 		w.mu.Lock()
-		defer w.mu.Unlock()
 
-		// a watch came back meanwhile, or the subscription was already replaced
-		if w.partitions[partitionID] != p || p.refs > 0 {
+		// a watch came back meanwhile (and may have left again more recently, which set its own
+		// timer), or the subscription was already replaced
+		if w.partitions[partitionID] != p || p.refs > 0 || time.Since(p.idleSince) < partitionLinger {
+			w.mu.Unlock()
 			return
 		}
 
 		delete(w.partitions, partitionID)
+		w.mu.Unlock()
 
+		// outside the lock: a backend's unsubscribe may wait for a delivery in flight, which
+		// takes the lock in handle
 		if err := p.unsubscribe(); err != nil {
 			w.d.l.Error().Err(err).Int16("partition_id", partitionID).Msg("v2 dispatcher: could not unsubscribe from partition wake-ups")
 		}
@@ -205,10 +213,14 @@ type runSession struct {
 type openRun struct {
 	displayName string
 	// taskName is the name the SDKs know the task by (repov2.TaskName), under which its output is
-	// stored
+	// stored; empty until known (a run first seen final names it in its TASK_CREATED header)
 	taskName string
-	placed   bool
-	place    repov2.Placement
+	// placed: the run's namespace is resolved, so its events can be read and its rows recognized
+	placed bool
+	place  repov2.Placement
+	// watched: its topic is registered with the watcher. Best effort, apart from placed: a run is
+	// answered from the finalized view whether or not its wake-ups can reach the session
+	watched bool
 	// started is set once TASK_STARTED was handed out: the worker may report a start more than
 	// once, the stream says it once (as v1's does)
 	started bool
@@ -321,7 +333,12 @@ func (s *runSession) add(ctx context.Context, id uuid.UUID) (*runEvent, bool, er
 	}
 
 	if err := s.place(ctx, r, runs[0]); err != nil {
-		return nil, true, err
+		if !r.placed || runs[0].Final == nil {
+			return nil, true, err
+		}
+
+		// not watched, but final: answered all the same
+		s.w.d.l.Warn().Err(err).Str("run_id", id.String()).Msg("v2 dispatcher: could not watch run")
 	}
 
 	if runs[0].Final != nil {
@@ -346,26 +363,35 @@ func (s *runSession) add(ctx context.Context, id uuid.UUID) (*runEvent, bool, er
 	return ev, true, err
 }
 
-// place resolves the run's namespace to its partition and watches its topic there.
+// place resolves the run's namespace to its partition and watches its topic there. A watch that
+// cannot be made (no pub/sub, a failed subscribe) is retried by the backstop, which answers a final
+// run without it.
 func (s *runSession) place(ctx context.Context, r *openRun, run *repov2.RunLookup) error {
-	if r.placed {
+	if !r.placed {
+		place, err := s.w.d.repo.Partitions().Resolve(ctx, s.tenantID, run.Namespace)
+
+		if err != nil {
+			return err
+		}
+
+		r.displayName = run.DisplayName
+		r.placed = true
+		r.place = place
+	}
+
+	if r.taskName == "" && run.ActionID != "" {
+		r.taskName = repov2.TaskName(run.DisplayName, run.ActionID)
+	}
+
+	if r.watched || run.Final != nil {
 		return nil
 	}
 
-	place, err := s.w.d.repo.Partitions().Resolve(ctx, s.tenantID, run.Namespace)
-
-	if err != nil {
+	if err := s.w.watch(run.ID, r.place.PartitionID, s); err != nil {
 		return err
 	}
 
-	if err := s.w.watch(run.ID, place.PartitionID, s); err != nil {
-		return err
-	}
-
-	r.displayName = run.DisplayName
-	r.taskName = repov2.TaskName(run.DisplayName, run.ActionID)
-	r.placed = true
-	r.place = place
+	r.watched = true
 
 	return nil
 }
@@ -380,7 +406,7 @@ func (s *runSession) forget(id uuid.UUID) {
 
 	delete(s.open, id)
 
-	if r.placed {
+	if r.watched {
 		s.w.unwatch(id, r.place.PartitionID, s)
 	}
 }
@@ -418,7 +444,10 @@ func (s *runSession) backstop(ctx context.Context) ([]*runEvent, error) {
 
 		if err := s.place(ctx, r, run); err != nil {
 			s.w.d.l.Warn().Err(err).Str("run_id", run.ID.String()).Msg("v2 dispatcher: could not subscribe to run")
-			continue
+
+			if !r.placed {
+				continue
+			}
 		}
 
 		if run.Final == nil {
@@ -439,7 +468,25 @@ func (s *runSession) backstop(ctx context.Context) ([]*runEvent, error) {
 }
 
 // fromFinal is the final event of a finalized run, its output read from the log when it completed.
+// A run the session never saw live takes its task name from its TASK_CREATED header (the finalized
+// row does not copy the action id, and the version row may have been rewritten since).
 func (s *runSession) fromFinal(ctx context.Context, r *openRun, run *repov2.RunLookup) (*runEvent, error) {
+	if r.taskName == "" {
+		header, _, err := s.w.d.repo.Views().ReadEvent(ctx, r.place.TenantNamespaceID, run.Chunks, run.ID, run.CreatedEventID)
+
+		if err != nil {
+			return nil, err
+		}
+
+		var created repov2.TaskCreatedHeader
+
+		if err := json.Unmarshal(header, &created); err != nil {
+			return nil, err
+		}
+
+		r.taskName = repov2.TaskName(run.DisplayName, created.ActionID)
+	}
+
 	ev := &runEvent{runID: run.ID, taskName: r.taskName}
 
 	switch run.Final.Status {

@@ -10,10 +10,14 @@ import (
 // is the user-facing (namespaced) name and whose action id the SDKs build as
 // "<version name>:<task name>" (Python _create_action_name, Go's workflow registration); the row
 // keeps no readable id of its own, so the name is the action id without that prefix, and the
-// version name when the action id has another shape.
+// version name when the action id has another shape. The prefix is matched without regard to case:
+// the Python SDK lowercases the action's service name but registers the version under the name as
+// written.
 func TaskName(displayName, actionID string) string {
-	if name, ok := strings.CutPrefix(actionID, displayName+":"); ok && name != "" {
-		return name
+	n := len(displayName)
+
+	if len(actionID) > n+1 && actionID[n] == ':' && strings.EqualFold(actionID[:n], displayName) {
+		return actionID[n+1:]
 	}
 
 	return displayName
