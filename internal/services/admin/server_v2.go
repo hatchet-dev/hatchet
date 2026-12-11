@@ -69,7 +69,7 @@ func (a *AdminServiceImpl) triggerWorkflowV2(ctx context.Context, tenant *sqlcv1
 		return nil, err
 	}
 
-	collisions, err := a.createV2(ctx, tenant.ID, []*v2Trigger{t})
+	collisions, _, err := a.createV2(ctx, tenant.ID, []*v2Trigger{t})
 
 	if err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 		triggers = append(triggers, t)
 	}
 
-	collisions, err := a.createV2(ctx, tenant.ID, triggers)
+	collisions, dropped, err := a.createV2(ctx, tenant.ID, triggers)
 
 	if err != nil {
 		return nil, err
@@ -157,13 +157,15 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 	}
 
 	// v1's answer when any key is held (server_v1.go): AlreadyExists, the runs that were created
-	// and the collisions in the detail
+	// and the collisions in the detail. An item answered with another item's run (the same child
+	// of the same parent twice) follows that item's outcome. A child of a durable parent whose
+	// spawn was refused was not created and is in neither list.
 	if len(collisions) > 0 {
-		collided := make(map[uuid.UUID]struct{}, len(collisions))
+		collided := make(map[uuid.UUID]uuid.UUID, len(collisions))
 		collisionErrs := make([]*v1contracts.IdempotencyCollisionError, 0, len(collisions))
 
 		for _, collision := range collisions {
-			collided[collision.TaskID] = struct{}{}
+			collided[collision.TaskID] = collision.ExistingTaskID
 			collisionErrs = append(collisionErrs, &v1contracts.IdempotencyCollisionError{
 				ExistingRunExternalId:  collision.ExistingTaskID.String(),
 				CollidingRunExternalId: collision.TaskID.String(),
@@ -173,9 +175,28 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 		successfullyTriggeredRunIds := make([]string, 0, len(triggers))
 
 		for i, t := range triggers {
-			if _, isCollision := collided[t.task.ID]; !isCollision {
-				successfullyTriggeredRunIds = append(successfullyTriggeredRunIds, runIDs[i])
+			resolved := t.task.ID
+
+			if t.existing != nil {
+				resolved = *t.existing
 			}
+
+			if existing, isCollision := collided[resolved]; isCollision {
+				if resolved != t.task.ID {
+					collisionErrs = append(collisionErrs, &v1contracts.IdempotencyCollisionError{
+						ExistingRunExternalId:  existing.String(),
+						CollidingRunExternalId: t.task.ID.String(),
+					})
+				}
+
+				continue
+			}
+
+			if _, wasDropped := dropped[resolved]; wasDropped {
+				continue
+			}
+
+			successfullyTriggeredRunIds = append(successfullyTriggeredRunIds, runIDs[i])
 		}
 
 		detail, detailErr := connect.NewErrorDetail(
@@ -378,9 +399,10 @@ func inheritParentMetadata(additionalMetadata, parentAdditionalMetadata []byte, 
 // createV2 writes the triggers that resolved to a new task: those without a durable parent as one
 // batch per namespace, those under a durable parent as one SpawnDurable batch per parent, which
 // extends the parent's log at its end. Batches go in the order their first trigger appears. It
-// returns the triggers whose idempotency key another run holds; a durable parent's batch with one
-// writes none of its children (SpawnDurable).
-func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, triggers []*v2Trigger) ([]repov2.IdempotencyCollision, error) {
+// returns the triggers whose idempotency key another run holds and, since a durable parent's batch
+// with one writes none of its children (SpawnDurable), the tasks of such a batch that were dropped
+// without colliding.
+func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, triggers []*v2Trigger) ([]repov2.IdempotencyCollision, map[uuid.UUID]struct{}, error) {
 	type batch struct {
 		namespace string
 		parentID  uuid.UUID
@@ -431,6 +453,8 @@ func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, tri
 
 	var collisions []repov2.IdempotencyCollision
 
+	dropped := make(map[uuid.UUID]struct{})
+
 	for _, b := range batches {
 		var err error
 
@@ -439,6 +463,19 @@ func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, tri
 
 			if err = a.spawnDurableV2(ctx, tenantID, b.parentID, b.parent, b.tasks); errors.As(err, &collisionErr) {
 				collisions = append(collisions, collisionErr.Collisions...)
+
+				collided := make(map[uuid.UUID]struct{}, len(collisionErr.Collisions))
+
+				for _, c := range collisionErr.Collisions {
+					collided[c.TaskID] = struct{}{}
+				}
+
+				for _, t := range b.tasks {
+					if _, ok := collided[t.ID]; !ok {
+						dropped[t.ID] = struct{}{}
+					}
+				}
+
 				err = nil
 			}
 		} else {
@@ -449,11 +486,11 @@ func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, tri
 		}
 
 		if err != nil {
-			return nil, a.v2WriteError(err)
+			return nil, nil, a.v2WriteError(err)
 		}
 	}
 
-	return collisions, nil
+	return collisions, dropped, nil
 }
 
 // spawnDurableV2 extends a durable parent's log with one entry per child. The parent's row is read
@@ -494,7 +531,7 @@ func (a *AdminServiceImpl) v2WriteError(err error) error {
 		return connect.NewError(connect.CodeUnavailable, err)
 	}
 
-	if errors.Is(err, repov2.ErrIdempotencyKeyExpression) {
+	if errors.Is(err, repov2.ErrIdempotencyKeyExpression) || errors.Is(err, repov2.ErrIdempotencyKeyShared) {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
 

@@ -195,39 +195,17 @@ LIMIT 1;
 -- CreateTasks transaction whose tasks carry a key, ahead of the batch that appends TASK_CREATED. A
 -- key with no row, or whose row has expired, goes to the task that asks for it; a held key stays
 -- with its holder. Every key comes back with its holder, so a task that lost learns the run that
--- holds it. The pointer columns are placeholders until UpdateIdempotencyKeyClaimed sets them from
--- the claiming task's TASK_CREATED, in the same transaction; a row is never visible without them.
+-- holds it. Unlike v1, expiry is read off the conflicting row itself (the version the conflict
+-- waited for, which a snapshot CTE could not see), so an expired row committed after this
+-- statement's snapshot is reclaimed too; the caller passes distinct keys in sorted order, so two
+-- batches asking for the same keys lock them in one order. The pointer columns are placeholders
+-- until UpdateIdempotencyKeyClaimed sets them from the claiming task's TASK_CREATED, in the same
+-- transaction; a row is never visible without them.
 WITH inputs AS (
     SELECT
         UNNEST(@keys::text[]) AS key,
         UNNEST(@expires_ats::timestamptz[]) AS expires_at,
         UNNEST(@task_ids::uuid[]) AS task_id
-), locked_existing_keys AS (
-    SELECT
-        tenant_id,
-        namespace,
-        key,
-        expires_at
-    FROM
-        v2_idempotency_key
-    WHERE
-        tenant_id = @tenant_id::uuid
-        AND namespace = @namespace::text
-        AND key IN (
-            SELECT key
-            FROM inputs
-        )
-    ORDER BY tenant_id, namespace, expires_at, key
-    FOR UPDATE
-), claimable_keys AS (
-    SELECT
-        tenant_id,
-        namespace,
-        key
-    FROM
-        locked_existing_keys
-    WHERE
-        expires_at <= NOW()
 ), claims AS (
     INSERT INTO v2_idempotency_key (
         tenant_id,
@@ -251,15 +229,15 @@ WITH inputs AS (
     ON CONFLICT (tenant_id, namespace, key) DO UPDATE
     SET
         expires_at = CASE
-            WHEN (v2_idempotency_key.tenant_id, v2_idempotency_key.namespace, v2_idempotency_key.key) IN (SELECT tenant_id, namespace, key FROM claimable_keys) THEN EXCLUDED.expires_at
+            WHEN v2_idempotency_key.expires_at <= NOW() THEN EXCLUDED.expires_at
             ELSE v2_idempotency_key.expires_at
         END,
         claimed_by_task_id = CASE
-            WHEN (v2_idempotency_key.tenant_id, v2_idempotency_key.namespace, v2_idempotency_key.key) IN (SELECT tenant_id, namespace, key FROM claimable_keys) THEN EXCLUDED.claimed_by_task_id
+            WHEN v2_idempotency_key.expires_at <= NOW() THEN EXCLUDED.claimed_by_task_id
             ELSE v2_idempotency_key.claimed_by_task_id
         END,
         created_at = CASE
-            WHEN (v2_idempotency_key.tenant_id, v2_idempotency_key.namespace, v2_idempotency_key.key) IN (SELECT tenant_id, namespace, key FROM claimable_keys) THEN NOW()
+            WHEN v2_idempotency_key.expires_at <= NOW() THEN NOW()
             ELSE v2_idempotency_key.created_at
         END
     RETURNING key, claimed_by_task_id

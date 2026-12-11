@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,7 @@ type CreateTaskOpts struct {
 // IdempotencyCollision is a task that was not created because another run holds its idempotency
 // key (v1's IdempotencyCollision, pkg/repository/idempotency.go).
 type IdempotencyCollision struct {
+	Key            string
 	TaskID         uuid.UUID
 	ExistingTaskID uuid.UUID
 }
@@ -84,6 +86,10 @@ func (e *IdempotencyCollisionError) Error() string {
 // ErrIdempotencyKeyExpression: a version's idempotency key expression could not be evaluated over
 // a task's input (v1 creates the run already failed; v2 refuses the write).
 var ErrIdempotencyKeyExpression = errors.New("could not evaluate idempotency key expression")
+
+// ErrIdempotencyKeyShared: two children of one durable spawn evaluate to the same key. The spawn
+// writes nothing when a child is refused, so the second child would name a run that does not exist.
+var ErrIdempotencyKeyShared = errors.New("children of one durable spawn share an idempotency key")
 
 func (t *CreateTaskOpts) priority() int32 {
 	if t.Priority != nil {
@@ -306,13 +312,29 @@ func idempotencyExpiry(ttl *time.Duration, now time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: now.Add(*ttl), Valid: true}
 }
 
+// expiresLater reports whether a comes after b (infinity after everything finite).
+func expiresLater(a, b pgtype.Timestamptz) bool {
+	if a.InfinityModifier != b.InfinityModifier {
+		return a.InfinityModifier == pgtype.Infinity
+	}
+
+	return a.Time.After(b.Time)
+}
+
 // claimIdempotencyKeys claims, in tx, the keys of the tasks that carry one, as v1's preflight does
-// (pkg/repository/trigger.go): one round trip, ahead of the batch. The first task of the batch
-// with a key asks for it; every later task with the same key collides with whoever holds it, that
-// first task or an earlier run. It returns the tasks to create, in order, and the collisions.
+// (pkg/repository/trigger.go): one round trip, ahead of the batch. Of the tasks of the batch that
+// share a key, the one whose claim would expire last asks for it (v1's ROW_NUMBER over
+// expires_at); the others collide with whoever holds it, that task or an earlier run. Keys go to
+// the query in sorted order, so two batches asking for the same keys lock them in one order. It
+// returns the tasks to create, in order, and the collisions.
 func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
-	params := sqlcv2.ClaimIdempotencyKeysParams{TenantID: tenantID, Namespace: namespace}
-	asked := make(map[string]struct{})
+	type candidate struct {
+		task      *CreateTaskOpts
+		expiresAt pgtype.Timestamptz
+	}
+
+	candidates := make(map[string]*candidate)
+	keys := make([]string, 0)
 
 	for i := range tasks {
 		t := &tasks[i]
@@ -321,14 +343,25 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 			continue
 		}
 
-		if _, dup := asked[*t.idempotencyKey]; dup {
-			continue
-		}
+		expiresAt := idempotencyExpiry(t.Config.Idempotency.KeyTTL, now)
 
-		asked[*t.idempotencyKey] = struct{}{}
-		params.Keys = append(params.Keys, *t.idempotencyKey)
-		params.ExpiresAts = append(params.ExpiresAts, idempotencyExpiry(t.Config.Idempotency.KeyTTL, now))
-		params.TaskIds = append(params.TaskIds, t.ID)
+		if c, asked := candidates[*t.idempotencyKey]; !asked {
+			candidates[*t.idempotencyKey] = &candidate{task: t, expiresAt: expiresAt}
+			keys = append(keys, *t.idempotencyKey)
+		} else if expiresLater(expiresAt, c.expiresAt) {
+			c.task, c.expiresAt = t, expiresAt
+		}
+	}
+
+	sort.Strings(keys)
+
+	params := sqlcv2.ClaimIdempotencyKeysParams{TenantID: tenantID, Namespace: namespace}
+
+	for _, key := range keys {
+		c := candidates[key]
+		params.Keys = append(params.Keys, key)
+		params.ExpiresAts = append(params.ExpiresAts, c.expiresAt)
+		params.TaskIds = append(params.TaskIds, c.task.ID)
 	}
 
 	rows, err := r.queries.ClaimIdempotencyKeys(ctx, tx, params)
@@ -364,7 +397,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 		if holder == t.ID {
 			winners = append(winners, t)
 		} else {
-			collisions = append(collisions, IdempotencyCollision{TaskID: t.ID, ExistingTaskID: holder})
+			collisions = append(collisions, IdempotencyCollision{Key: *t.idempotencyKey, TaskID: t.ID, ExistingTaskID: holder})
 		}
 	}
 
@@ -420,8 +453,21 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 		}
 
 		// a durable spawn's ack has no place for a child that was not created: the spawn fails
-		// whole, and the rollback gives the claims back
+		// whole, and the rollback gives the claims back. A collision with a sibling of the same
+		// spawn names a run the rollback removes, so it is refused as such.
 		if spawn != nil && len(collisions) > 0 {
+			siblings := make(map[uuid.UUID]struct{}, len(tasks))
+
+			for _, t := range tasks {
+				siblings[t.ID] = struct{}{}
+			}
+
+			for _, c := range collisions {
+				if _, ok := siblings[c.ExistingTaskID]; ok {
+					return nil, fmt.Errorf("%w: %q", ErrIdempotencyKeyShared, c.Key)
+				}
+			}
+
 			return nil, &IdempotencyCollisionError{Collisions: collisions}
 		}
 	}
