@@ -190,6 +190,8 @@ type Event struct {
 	AdditionalMetadata []byte
 	LogID              int64
 	ChunkID            int64
+	// TriggeringWebhookName is read from the header in the log (the OLAP row has no column for it)
+	TriggeringWebhookName *string
 	// Payload is filled when asked
 	Payload []byte
 	// Runs are the runs the event triggered (id and status), from the OLAP rows and the tail
@@ -895,14 +897,15 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 			}
 
 			t.events[row.TopicID] = &Event{
-				ID:                 row.TopicID,
-				TenantID:           t.ns.TenantID,
-				Namespace:          t.ns.Namespace,
-				TenantNamespaceID:  t.ns.ID,
-				Key:                h.Key,
-				AdditionalMetadata: h.AdditionalMetadata,
-				LogID:              row.ID,
-				ChunkID:            row.ChunkID,
+				ID:                    row.TopicID,
+				TenantID:              t.ns.TenantID,
+				Namespace:             t.ns.Namespace,
+				TenantNamespaceID:     t.ns.ID,
+				Key:                   h.Key,
+				AdditionalMetadata:    h.AdditionalMetadata,
+				TriggeringWebhookName: h.TriggeringWebhookName,
+				LogID:                 row.ID,
+				ChunkID:               row.ChunkID,
 			}
 		case row.Kind == EventKindTaskCreated:
 			h := created[row.ID]

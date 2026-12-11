@@ -1261,10 +1261,8 @@ func (r *olapRepository) fillEvents(ctx context.Context, tx pgx.Tx, tenantID uui
 		byID[*row.TriggeringEventID].Runs = append(byID[*row.TriggeringEventID].Runs, TriggeredRun{ID: row.ID, Status: row.Status})
 	}
 
-	if !payload {
-		return nil
-	}
-
+	// the header of every listed event, by primary key, one pipelined probe each: the webhook name
+	// lives there and nowhere else; the body rides along when asked
 	var chunks []int64
 
 	for _, ev := range events {
@@ -1311,7 +1309,17 @@ func (r *olapRepository) fillEvents(ctx context.Context, tx pgx.Tx, tenantID uui
 				return
 			}
 
-			probed[i].Payload, _ = BodyOf(row.Payload)
+			if hdr, err := HeaderOf(row.Payload); err == nil {
+				var h userEventHeader
+
+				if json.Unmarshal(hdr, &h) == nil {
+					probed[i].TriggeringWebhookName = h.TriggeringWebhookName
+				}
+			}
+
+			if payload {
+				probed[i].Payload, _ = BodyOf(row.Payload)
+			}
 		})
 	}
 

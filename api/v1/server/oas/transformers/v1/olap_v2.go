@@ -262,11 +262,12 @@ func V2EventToGen(ev *repov2.Event, opts ...PayloadOption) gen.V1Event {
 			UpdatedAt: seenAt,
 			Id:        ev.ID.String(),
 		},
-		TenantId:           ev.TenantID.String(),
-		WorkflowRunSummary: summary,
-		SeenAt:             &seenAt,
-		TriggeredRuns:      &triggered,
-		AdditionalMetadata: &additionalMetadata,
+		TenantId:              ev.TenantID.String(),
+		WorkflowRunSummary:    summary,
+		SeenAt:                &seenAt,
+		TriggeredRuns:         &triggered,
+		AdditionalMetadata:    &additionalMetadata,
+		TriggeringWebhookName: ev.TriggeringWebhookName,
 	}
 
 	if o.includePayloads {
