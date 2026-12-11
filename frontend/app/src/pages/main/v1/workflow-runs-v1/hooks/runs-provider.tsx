@@ -91,6 +91,7 @@ type RunsContextType = {
   isActionModalOpen: boolean;
   selectedActionType: ActionType | null;
   actionModalParams: BaseTaskRunActionParams;
+  canActOnFilter: boolean;
   display: DisplayProps;
   pagination: PaginationState;
   columnVisibility: VisibilityState;
@@ -200,7 +201,7 @@ export const RunsProvider = ({
 
   const [mountedAt] = useState(Date.now);
   // Child-run tables cover the last 31 days whatever the time range, and the
-  // counts and bulk actions must use the same window as the list.
+  // counts must use the same window as the list.
   const since = useMemo(
     () =>
       parentTaskExternalId
@@ -243,6 +244,12 @@ export const RunsProvider = ({
     onlyTasks: !!workerId || flattenDAGs,
   });
 
+  // The cancel and replay filter has no parent, worker or event field, so in
+  // tables scoped by one of them an empty selection would act on the whole
+  // tenant.
+  const canActOnFilter =
+    !parentTaskExternalId && !workerId && !triggeringEventExternalId;
+
   const actionModalParams = useMemo(
     () =>
       selectedRuns.length > 0
@@ -250,10 +257,10 @@ export const RunsProvider = ({
         : {
             filter: {
               ...filters.apiFilters,
-              since: since || '',
+              since: filters.apiFilters.since || '',
             },
           },
-    [selectedRuns, filters.apiFilters, since],
+    [selectedRuns, filters.apiFilters],
   );
 
   const {
@@ -293,6 +300,7 @@ export const RunsProvider = ({
       queueMetrics,
       isActionModalOpen,
       actionModalParams,
+      canActOnFilter,
       selectedActionType,
       pagination,
       columnVisibility,
@@ -343,6 +351,7 @@ export const RunsProvider = ({
       effectiveHideTriggerRunButton,
       hiddenFilters,
       actionModalParams,
+      canActOnFilter,
       selectedActionType,
       setIsActionModalOpen,
       setSelectedActionType,
