@@ -12,6 +12,147 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimIdempotencyKeys = `-- name: ClaimIdempotencyKeys :many
+WITH inputs AS (
+    SELECT
+        UNNEST($1::text[]) AS key,
+        UNNEST($2::timestamptz[]) AS expires_at,
+        UNNEST($3::uuid[]) AS task_id
+), locked_existing_keys AS (
+    SELECT
+        tenant_id,
+        namespace,
+        key,
+        expires_at
+    FROM
+        v2_idempotency_key
+    WHERE
+        tenant_id = $4::uuid
+        AND namespace = $5::text
+        AND key IN (
+            SELECT key
+            FROM inputs
+        )
+    ORDER BY tenant_id, namespace, expires_at, key
+    FOR UPDATE
+), claimable_keys AS (
+    SELECT
+        tenant_id,
+        namespace,
+        key
+    FROM
+        locked_existing_keys
+    WHERE
+        expires_at <= NOW()
+), claims AS (
+    INSERT INTO v2_idempotency_key (
+        tenant_id,
+        namespace,
+        last_event_id,
+        chunk_ranges,
+        key,
+        expires_at,
+        claimed_by_task_id
+    )
+    SELECT
+        $4::uuid,
+        $5::text,
+        0,
+        '{}'::int8range[],
+        key,
+        expires_at,
+        task_id
+    FROM
+        inputs
+    ON CONFLICT (tenant_id, namespace, key) DO UPDATE
+    SET
+        expires_at = CASE
+            WHEN (v2_idempotency_key.tenant_id, v2_idempotency_key.namespace, v2_idempotency_key.key) IN (SELECT tenant_id, namespace, key FROM claimable_keys) THEN EXCLUDED.expires_at
+            ELSE v2_idempotency_key.expires_at
+        END,
+        claimed_by_task_id = CASE
+            WHEN (v2_idempotency_key.tenant_id, v2_idempotency_key.namespace, v2_idempotency_key.key) IN (SELECT tenant_id, namespace, key FROM claimable_keys) THEN EXCLUDED.claimed_by_task_id
+            ELSE v2_idempotency_key.claimed_by_task_id
+        END,
+        created_at = CASE
+            WHEN (v2_idempotency_key.tenant_id, v2_idempotency_key.namespace, v2_idempotency_key.key) IN (SELECT tenant_id, namespace, key FROM claimable_keys) THEN NOW()
+            ELSE v2_idempotency_key.created_at
+        END
+    RETURNING key, claimed_by_task_id
+)
+SELECT
+    i.key::text AS key,
+    c.claimed_by_task_id
+FROM
+    inputs i
+LEFT JOIN
+    claims c USING (key)
+`
+
+type ClaimIdempotencyKeysParams struct {
+	Keys       []string             `json:"keys"`
+	ExpiresAts []pgtype.Timestamptz `json:"expires_ats"`
+	TaskIds    []uuid.UUID          `json:"task_ids"`
+	TenantID   uuid.UUID            `json:"tenant_id"`
+	Namespace  string               `json:"namespace"`
+}
+
+type ClaimIdempotencyKeysRow struct {
+	Key             string     `json:"key"`
+	ClaimedByTaskID *uuid.UUID `json:"claimed_by_task_id"`
+}
+
+// v1's ClaimIdempotencyKeys (sqlcv1/idempotency-keys.sql) on the v2 row: the first round trip of a
+// CreateTasks transaction whose tasks carry a key, ahead of the batch that appends TASK_CREATED. A
+// key with no row, or whose row has expired, goes to the task that asks for it; a held key stays
+// with its holder. Every key comes back with its holder, so a task that lost learns the run that
+// holds it. The pointer columns are placeholders until UpdateIdempotencyKeyClaimed sets them from
+// the claiming task's TASK_CREATED, in the same transaction; a row is never visible without them.
+func (q *Queries) ClaimIdempotencyKeys(ctx context.Context, db DBTX, arg ClaimIdempotencyKeysParams) ([]*ClaimIdempotencyKeysRow, error) {
+	rows, err := db.Query(ctx, claimIdempotencyKeys,
+		arg.Keys,
+		arg.ExpiresAts,
+		arg.TaskIds,
+		arg.TenantID,
+		arg.Namespace,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ClaimIdempotencyKeysRow
+	for rows.Next() {
+		var i ClaimIdempotencyKeysRow
+		if err := rows.Scan(&i.Key, &i.ClaimedByTaskID); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const evictExpiredIdempotencyKeys = `-- name: EvictExpiredIdempotencyKeys :exec
+DELETE FROM
+    v2_idempotency_key
+WHERE
+    tenant_id IN (
+        SELECT tenant_id
+        FROM v2_tenant_namespace
+        WHERE partition_id = ANY($1::smallint[])
+    )
+    AND expires_at < NOW()
+`
+
+// v1's CleanUpExpiredIdempotencyKeys, for the tenants whose namespaces sit on the partitions a
+// roller tick owns, through v2_idempotency_key_expires_at_idx.
+func (q *Queries) EvictExpiredIdempotencyKeys(ctx context.Context, db DBTX, partitionIds []int16) error {
+	_, err := db.Exec(ctx, evictExpiredIdempotencyKeys, partitionIds)
+	return err
+}
+
 const getActiveTaskInfo = `-- name: GetActiveTaskInfo :one
 SELECT
     t.namespace,

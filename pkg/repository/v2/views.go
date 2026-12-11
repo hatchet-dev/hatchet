@@ -17,11 +17,18 @@ import (
 type ViewController interface {
 	// CreateTasks appends USER_EVENT_RECEIVED for each event and TASK_CREATED for each task, in
 	// one batch, and projects the views. A task names the event that triggered it, or none when a
-	// trigger RPC created it (a standalone run, or a child of a task that is not durable).
-	CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) error
+	// trigger RPC created it (a standalone run, or a child of a task that is not durable). A task
+	// whose version has an idempotency key expression claims its key first (one transaction with
+	// the batch): a task whose key another run holds is not created and comes back as a collision
+	// naming that run; the events and the other tasks are written. An expression that does not
+	// evaluate over the task's input fails the call with ErrIdempotencyKeyExpression.
+	CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) ([]IdempotencyCollision, error)
 
 	// SpawnDurable appends DURABLE_ENTRY_CREATED on the parent for each child, registers the
-	// parent's wait on it, and creates the children as CreateTasks does, in one batch.
+	// parent's wait on it, and creates the children as CreateTasks does, in one batch. A child
+	// whose idempotency key another run holds fails the spawn whole with an
+	// *IdempotencyCollisionError: nothing is written (the parent's log has no entry for a child
+	// that was not created).
 	SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error
 
 	// StartTask appends TASK_STARTED. attempt, when the worker named one, must be the task's

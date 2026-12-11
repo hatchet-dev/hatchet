@@ -45,7 +45,9 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
 	)
 
-	if err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, []*repov2.UserEvent{event}, tasks); err != nil {
+	// a task whose idempotency key is held is not created and nothing says so, as v1 (the event is
+	// recorded either way)
+	if _, err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, []*repov2.UserEvent{event}, tasks); err != nil {
 		return nil, v2WriteError(err)
 	}
 
@@ -89,7 +91,7 @@ func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, re
 		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
 	)
 
-	if err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, events, tasks); err != nil {
+	if _, err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, events, tasks); err != nil {
 		return nil, v2WriteError(err)
 	}
 
@@ -163,6 +165,10 @@ func v2EventResponse(tenantID uuid.UUID, event *repov2.UserEvent, req *contracts
 func v2WriteError(err error) error {
 	if errors.Is(err, repov2.ErrNamespaceNotPlaced) {
 		return connect.NewError(connect.CodeUnavailable, err)
+	}
+
+	if errors.Is(err, repov2.ErrIdempotencyKeyExpression) {
+		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	return err

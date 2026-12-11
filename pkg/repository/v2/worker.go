@@ -127,7 +127,7 @@ func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID,
 
 	r.insertLabels(ctx, p, tenantID, namespace, id, opts.Labels)
 
-	if err := r.run(ctx, p, w); err != nil {
+	if err := r.run(ctx, p, w, nil); err != nil {
 		return uuid.Nil, fmt.Errorf("could not register worker: %w", err)
 	}
 
@@ -191,7 +191,7 @@ func (r *viewController) Heartbeat(ctx context.Context, tenantID uuid.UUID, name
 		ID:            workerID,
 	}})
 
-	return r.run(ctx, p, w)
+	return r.run(ctx, p, w, nil)
 }
 
 // lockWorker locks the worker's row inside tx and returns it. ErrNoRows when the worker is not
