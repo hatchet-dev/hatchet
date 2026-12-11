@@ -120,7 +120,7 @@
 -- -----------------------------------------------------------------------------------------------------
 
 -- Declared ahead of the functions because v2_heartbeat_process takes it as a parameter type.
-CREATE TYPE v2_process_kind AS ENUM ('SCHEDULER', 'INGEST', 'DISPATCHER', 'JOBS');
+CREATE TYPE v2_process_kind AS ENUM ('SCHEDULER', 'INGEST', 'DISPATCHER', 'JOBS', 'OLAP');
 
 -- v2_uuid7_lower_bound returns the smallest UUIDv7 whose embedded timestamp is ts: 48 bits of
 -- milliseconds, version nibble 7, the lowest valid variant bits (10xx), then zeros. Used as the
@@ -652,7 +652,7 @@ $$;
 -- consumer inserts it with its role when it starts tailing); the position only moves forward. Fenced
 -- by the row's role: an OWNER row is written only by the current owner of the namespace's partition
 -- (so a stale owner's late checkpoint is refused, as its decisions are by v2_assert_partition_owner);
--- a STANDBY row only by a live v2_process. Written on the consumer's tick; a takeover starts its tail
+-- a STANDBY or OLAP row only by a live v2_process. Written on the consumer's tick; a takeover starts its tail
 -- read at the predecessor's position instead of at the oldest view row.
 CREATE OR REPLACE FUNCTION v2_checkpoint_namespace(p_tenant_id uuid, p_namespace text, p_process_id uuid, p_event_id bigint) RETURNS void
     LANGUAGE plpgsql AS
@@ -671,6 +671,9 @@ BEGIN
                 WHERE tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace AND p.owner_process_id = p_process_id
             )
             WHEN 'STANDBY' THEN EXISTS (
+                SELECT 1 FROM v2_process pr WHERE pr.process_id = p_process_id AND pr.expires_at > now()
+            )
+            WHEN 'OLAP' THEN EXISTS (
                 SELECT 1 FROM v2_process pr WHERE pr.process_id = p_process_id AND pr.expires_at > now()
             )
           END;
@@ -830,7 +833,8 @@ ALTER TABLE v2_tenant_namespace SET (fillfactor = 80);
 
 -- OWNER    the process that owns the namespace's partition and schedules it
 -- STANDBY  a process that applies the namespace's events and decides nothing
-CREATE TYPE v2_consumer_role AS ENUM ('OWNER', 'STANDBY');
+-- OLAP     the controllers' OLAP writer: projects the namespace's events into the v1 OLAP tables
+CREATE TYPE v2_consumer_role AS ENUM ('OWNER', 'STANDBY', 'OLAP');
 
 -- One row per (namespace, process) that reads the namespace's events: the consumer's role and the
 -- position it has applied (v2_checkpoint_namespace). These rows are the cursors. The partition owner
