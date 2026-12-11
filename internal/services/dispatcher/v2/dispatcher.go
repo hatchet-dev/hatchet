@@ -39,10 +39,12 @@ const (
 // worker's events and durable requests for it need no read.
 type inflightTask struct {
 	// the tenant the task belongs to: an entry is only ever handed to that tenant's requests
-	tenantID    uuid.UUID
-	namespace   string
-	versionName string
-	isDurable   bool
+	tenantID  uuid.UUID
+	namespace string
+	// taskName is the task's name as the SDKs know it (repov2.TaskName): the key its output is
+	// stored under
+	taskName  string
+	isDurable bool
 	// attempt is the assignment this entry is for; a report from another attempt is not applied
 	// to it
 	attempt int32
@@ -125,12 +127,18 @@ type Dispatcher struct {
 
 	// durable task streams, by the tasks seen on them
 	durableByTask syncx.Map[uuid.UUID, *durableSession]
+
+	// runs serves the run subscriptions off the partition wake-ups
+	runs *runWatcher
 }
 
 // New builds the dispatcher. pubsub carries the scheduler's pushes to this process; nil means
 // no assignment can reach it.
 func New(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger) *Dispatcher {
-	return &Dispatcher{repo: repo, pubsub: pubsub, l: l, processID: uuid.New(), startLinger: DefaultStartLinger}
+	d := &Dispatcher{repo: repo, pubsub: pubsub, l: l, processID: uuid.New(), startLinger: DefaultStartLinger}
+	d.runs = newRunWatcher(d)
+
+	return d
 }
 
 // SetStartLinger overrides how long start reports are held back; zero writes them at once.
@@ -342,13 +350,13 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 	}
 
 	t := &inflightTask{
-		tenantID:    msg.TenantID,
-		namespace:   msg.Namespace,
-		versionName: msg.Task.DisplayName,
-		isDurable:   msg.IsDurable,
-		attempt:     msg.Attempt,
-		trace:       msg.Trace,
-		waiter:      msg.Waiter,
+		tenantID:  msg.TenantID,
+		namespace: msg.Namespace,
+		taskName:  repov2.TaskName(msg.Task.DisplayName, msg.Task.ActionID),
+		isDurable: msg.IsDurable,
+		attempt:   msg.Attempt,
+		trace:     msg.Trace,
+		waiter:    msg.Waiter,
 	}
 
 	if msg.InvocationCount != nil {

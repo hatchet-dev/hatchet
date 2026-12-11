@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
@@ -237,7 +239,7 @@ func (d *Dispatcher) taskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (
 	t := &inflightTask{
 		tenantID:        tenantID,
 		namespace:       info.Namespace,
-		versionName:     info.VersionName,
+		taskName:        repov2.TaskName(info.VersionName, info.ActionID),
 		isDurable:       info.IsDurable,
 		attempt:         info.Attempt,
 		waiter:          info.Waiter,
@@ -328,7 +330,7 @@ func (d *Dispatcher) SendStepActionEvent(ctx context.Context, tenantID uuid.UUID
 		err = d.start(ctx, tenantID, taskID, info, attempt)
 	case completed:
 		// the log stores the output under the task's name, which is the shape a waiting parent reads
-		err = d.finalize(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusCompleted, wrapOutput(info.versionName, request.EventPayload), nil)
+		err = d.finalize(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusCompleted, wrapOutput(info.taskName, request.EventPayload), nil)
 	default:
 		msg := request.EventPayload
 		err = d.finalize(ctx, tenantID, taskID, info, attempt, repov2.TaskFinalStatusFailed, []byte(request.EventPayload), &msg)
@@ -475,12 +477,196 @@ func wrapOutput(name, output string) []byte {
 
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
 
+// SubscribeToWorkflowEvents streams a run's lifecycle events as v1's WorkflowEvents: TASK_STARTED is
+// a STEP_RUN STARTED, a final event a STEP_RUN COMPLETED / FAILED / CANCELLED carrying the output or
+// the error, followed by the WORKFLOW_RUN event of the same type with hangup set, which ends the
+// stream. A run that is already final at subscribe time gets the hangup event alone, as v1. In
+// phase 1 a run is one task, so resource_id is the run id; stream events (put_stream) and the
+// additional-metadata subscription are not served yet (streams are a later branch).
 func (d *Dispatcher) SubscribeToWorkflowEvents(ctx context.Context, tenantID uuid.UUID, request *contracts.SubscribeToWorkflowEventsRequest, send func(*contracts.WorkflowEvent) error) error {
-	return errUnimplemented
+	if request.WorkflowRunId == nil {
+		if request.AdditionalMetaKey != nil && request.AdditionalMetaValue != nil {
+			return errUnimplemented
+		}
+
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("either workflow run id or additional meta key-value must be provided"))
+	}
+
+	runID, err := uuid.Parse(*request.WorkflowRunId)
+
+	if err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid workflow run id %s: %v", *request.WorkflowRunId, err))
+	}
+
+	if !mayReadRuns(ctx) {
+		return connect.NewError(connect.CodePermissionDenied, fmt.Errorf("run token may not subscribe to run %s", runID))
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	s := d.runs.newSession(tenantID)
+	defer s.end()
+
+	// as v1: the run may not be visible yet right after its trigger, so it is looked for a few times
+	var final *runEvent
+
+	found := false
+
+	for retries := 0; retries < 10 && !found; retries++ {
+		final, found, err = s.add(ctx, runID)
+
+		if err != nil {
+			return err
+		}
+
+		if found {
+			break
+		}
+
+		s.forget(runID)
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
+	}
+
+	if !found {
+		return connect.NewError(connect.CodeNotFound, fmt.Errorf("workflow run %s not found", runID))
+	}
+
+	hangup := func(ev *runEvent) error {
+		return send(&contracts.WorkflowEvent{
+			WorkflowRunId:  ev.runID.String(),
+			ResourceType:   contracts.ResourceType_RESOURCE_TYPE_WORKFLOW_RUN,
+			ResourceId:     ev.runID.String(),
+			EventType:      resourceEventTypes[ev.kind],
+			EventTimestamp: timestamppb.Now(),
+			Hangup:         true,
+		})
+	}
+
+	if final != nil {
+		return hangup(final)
+	}
+
+	return s.serve(ctx, nil, func(ev *runEvent) error {
+		event := &contracts.WorkflowEvent{
+			WorkflowRunId:  ev.runID.String(),
+			ResourceType:   contracts.ResourceType_RESOURCE_TYPE_STEP_RUN,
+			ResourceId:     ev.runID.String(),
+			EventType:      resourceEventTypes[ev.kind],
+			EventTimestamp: timestamppb.Now(),
+			RetryCount:     ev.attempt,
+		}
+
+		if ev.kind == repov2.EventKindTaskCompleted {
+			event.EventPayload = string(ev.output)
+		} else if ev.final() {
+			event.EventPayload = *ev.errorMessage
+		}
+
+		if err := send(event); err != nil {
+			return err
+		}
+
+		if !ev.final() {
+			return nil
+		}
+
+		if err := hangup(ev); err != nil {
+			return err
+		}
+
+		// the stream ends with the hangup
+		cancel()
+
+		return nil
+	})
 }
 
+// resourceEventTypes maps the lifecycle events the run subscriptions hand out to v1's event types;
+// an event of any other kind is not one.
+var resourceEventTypes = map[repov2.EventKind]contracts.ResourceEventType{
+	repov2.EventKindTaskStarted:   contracts.ResourceEventType_RESOURCE_EVENT_TYPE_STARTED,
+	repov2.EventKindTaskCompleted: contracts.ResourceEventType_RESOURCE_EVENT_TYPE_COMPLETED,
+	repov2.EventKindTaskFailed:    contracts.ResourceEventType_RESOURCE_EVENT_TYPE_FAILED,
+	repov2.EventKindTaskCancelled: contracts.ResourceEventType_RESOURCE_EVENT_TYPE_CANCELLED,
+}
+
+// SubscribeToWorkflowRuns answers each run id the client sends with one WorkflowRunEvent once the
+// run is final, as v1 does: the client's half of the stream is read on its own goroutine until it
+// hangs up, which ends the session. In phase 1 a v2 run is one task, so results has one entry:
+// task_name is the task's name as the SDKs know it (repov2.TaskName, v1's step readable id) and
+// task_run_external_id the run id (v1 sends one entry per step of a DAG run). A completed run carries its output, a failed run its error, a cancelled run an
+// error that is set but empty (v1's shape, which the SDKs read as cancelled). An id that is no run
+// is kept and looked up every tick, as v1 polls for it; v1's 3 MB results cap is not applied.
 func (d *Dispatcher) SubscribeToWorkflowRuns(ctx context.Context, tenantID uuid.UUID, receive func() (*contracts.SubscribeToWorkflowRunsRequest, error), send func(*contracts.WorkflowRunEvent) error) error {
-	return errUnimplemented
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	requests := make(chan uuid.UUID, 64)
+
+	go func() {
+		defer cancel()
+
+		for {
+			req, err := receive()
+
+			if err != nil {
+				if !errors.Is(err, io.EOF) && connect.CodeOf(err) != connect.CodeCanceled && ctx.Err() == nil {
+					d.l.Error().Err(err).Msg("v2 dispatcher: could not receive from the run subscription")
+				}
+
+				return
+			}
+
+			runID, err := uuid.Parse(req.WorkflowRunId)
+
+			if err != nil {
+				d.l.Warn().Err(err).Msg("v2 dispatcher: invalid workflow run id")
+				continue
+			}
+
+			if !mayReadRuns(ctx) {
+				d.l.Warn().Str("run_id", runID.String()).Msg("v2 dispatcher: run token may not subscribe to run")
+				continue
+			}
+
+			select {
+			case requests <- runID:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	s := d.runs.newSession(tenantID)
+
+	return s.serve(ctx, requests, func(ev *runEvent) error {
+		if !ev.final() {
+			return nil
+		}
+
+		id := ev.runID.String()
+		result := &contracts.StepRunResult{TaskRunExternalId: id, TaskName: ev.taskName, JobRunId: id}
+
+		if ev.kind == repov2.EventKindTaskCompleted {
+			output := string(ev.output)
+			result.Output = &output
+		} else {
+			result.Error = ev.errorMessage
+		}
+
+		return send(&contracts.WorkflowRunEvent{
+			WorkflowRunId:  id,
+			EventType:      contracts.WorkflowRunEventType_WORKFLOW_RUN_EVENT_TYPE_FINISHED,
+			EventTimestamp: timestamppb.Now(),
+			Results:        []*contracts.StepRunResult{result},
+		})
+	})
 }
 
 func (d *Dispatcher) SendBatchActionEvent(ctx context.Context, tenantID uuid.UUID, request *contracts.BatchActionEvent) (*contracts.ActionEventResponse, error) {

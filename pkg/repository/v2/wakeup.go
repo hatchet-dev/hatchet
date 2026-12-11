@@ -14,7 +14,9 @@ import (
 // EventRow is an event as a cursor read of the log returns it: the row without its body. The
 // wake-up a writer publishes after its batch commits carries the batch's rows in this shape, and
 // the scheduler applies them exactly as it applies rows it read from the log itself, routing each
-// by its TenantNamespaceID. There is no tenant on the row: the tenant is the namespace's.
+// by its TenantNamespaceID. There is no tenant on the row: the tenant is the namespace's. ChunkID
+// is the chunk the row was written to: a reader that wants the body (the run subscriptions, for a
+// completed run's output) reads it there by primary key, with no lookup of the chunk.
 type EventRow struct {
 	ID                int64           `json:"id"`
 	TenantNamespaceID int64           `json:"tenant_namespace_id"`
@@ -22,6 +24,7 @@ type EventRow struct {
 	Kind              EventKind       `json:"kind"`
 	InsertedAt        time.Time       `json:"inserted_at"`
 	Header            json.RawMessage `json:"header"`
+	ChunkID           int64           `json:"chunk_id"`
 }
 
 // wakeup is the message one write batch publishes once it has committed: the events the batch

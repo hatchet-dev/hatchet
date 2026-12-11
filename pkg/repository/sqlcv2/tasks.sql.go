@@ -139,6 +139,7 @@ SELECT
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     v.name AS version_name,
+    v.action_id,
     d.invocation_count,
     d.latest_node_id
 FROM
@@ -164,6 +165,7 @@ type GetActiveTaskInfoRow struct {
 	Attempt            int32       `json:"attempt"`
 	IsDurable          bool        `json:"is_durable"`
 	VersionName        string      `json:"version_name"`
+	ActionID           pgtype.Text `json:"action_id"`
 	InvocationCount    pgtype.Int4 `json:"invocation_count"`
 	LatestNodeID       pgtype.Int8 `json:"latest_node_id"`
 }
@@ -181,6 +183,7 @@ func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveT
 		&i.Attempt,
 		&i.IsDurable,
 		&i.VersionName,
+		&i.ActionID,
 		&i.InvocationCount,
 		&i.LatestNodeID,
 	)
@@ -267,4 +270,100 @@ func (q *Queries) GetTaskWaiter(ctx context.Context, db DBTX, arg GetTaskWaiterP
 	var i GetTaskWaiterRow
 	err := row.Scan(&i.TaskID, &i.DurableNodeID)
 	return &i, err
+}
+
+const listRuns = `-- name: ListRuns :many
+SELECT
+    t.id,
+    t.namespace,
+    t.display_name,
+    t.action_id,
+    t.status::text AS status,
+    false AS is_final,
+    NULL::text AS error_message,
+    t.created_event_id,
+    NULL::bigint AS finalized_event_id,
+    t.chunk_ranges
+FROM
+    v2_active_runs t
+WHERE
+    t.tenant_id = $1::uuid
+    AND t.id = ANY($2::uuid[])
+UNION ALL
+SELECT
+    f.id,
+    f.namespace,
+    f.display_name,
+    v.action_id,
+    f.status::text AS status,
+    true AS is_final,
+    f.error_message,
+    f.created_event_id,
+    f.finalized_event_id,
+    f.chunk_ranges
+FROM
+    v2_finalized_runs f
+LEFT JOIN
+    v2_task_version v ON v.id = f.task_version_id
+WHERE
+    f.tenant_id = $1::uuid
+    AND f.id = ANY($2::uuid[])
+`
+
+type ListRunsParams struct {
+	TenantID uuid.UUID   `json:"tenant_id"`
+	Ids      []uuid.UUID `json:"ids"`
+}
+
+type ListRunsRow struct {
+	ID               uuid.UUID                   `json:"id"`
+	Namespace        string                      `json:"namespace"`
+	DisplayName      string                      `json:"display_name"`
+	ActionID         pgtype.Text                 `json:"action_id"`
+	Status           string                      `json:"status"`
+	IsFinal          bool                        `json:"is_final"`
+	ErrorMessage     pgtype.Text                 `json:"error_message"`
+	CreatedEventID   int64                       `json:"created_event_id"`
+	FinalizedEventID pgtype.Int8                 `json:"finalized_event_id"`
+	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+}
+
+// The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails
+// looks up, live or finalized, by id within the tenant. A live run names the namespace whose
+// partition's wake-ups carry its events; a finalized run is answered from its row. Its events are
+// read by primary key from the chunks of chunk_ranges: TASK_CREATED (created_event_id) is in the
+// first, the final event (finalized_event_id) in the last, or the one before it when its writer
+// still held the previous chunk across a roll. A run is in exactly one of the two views
+// (FinalizeTask moves it in one statement), so one snapshot returns it once. The finalized view is
+// read by id alone, which prunes to one day partition; it does not copy action_id, which names the
+// task as the SDKs know it (TaskName), so the version is joined for it.
+func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]*ListRunsRow, error) {
+	rows, err := db.Query(ctx, listRuns, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListRunsRow
+	for rows.Next() {
+		var i ListRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.DisplayName,
+			&i.ActionID,
+			&i.Status,
+			&i.IsFinal,
+			&i.ErrorMessage,
+			&i.CreatedEventID,
+			&i.FinalizedEventID,
+			&i.ChunkRanges,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

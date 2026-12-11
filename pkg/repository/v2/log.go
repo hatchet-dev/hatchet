@@ -122,5 +122,5 @@ func newAppendedEvent(place Placement, topicID uuid.UUID, kind EventKind, payloa
 	// a payload that is not framed has no header for the wake-up to carry
 	header, _ := HeaderOf(payload)
 
-	return &AppendedEvent{EventRow: EventRow{TenantNamespaceID: place.TenantNamespaceID, TopicID: topicID, Kind: kind, Header: header}}
+	return &AppendedEvent{EventRow: EventRow{TenantNamespaceID: place.TenantNamespaceID, TopicID: topicID, Kind: kind, Header: header, ChunkID: place.ChunkID}}
 }
