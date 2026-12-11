@@ -104,6 +104,7 @@ WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
     AND tp.partition_id = ANY($1::smallint[])
+    AND c.role <> 'OLAP'
     AND NOT EXISTS (
         SELECT 1
         FROM v2_process p
@@ -114,9 +115,36 @@ WHERE
 `
 
 // The rows of processes that are gone, on the partitions this process owns: a takeover has read
-// its predecessor's position by the time its owner runs this.
+// its predecessor's position by the time its owner runs this. OLAP rows are left to the OLAP
+// writers (DeleteDeadOLAPNamespaceConsumers): their successor may start later than this tick.
 func (q *Queries) DeleteDeadNamespaceConsumers(ctx context.Context, db DBTX, partitionIds []int16) error {
 	_, err := db.Exec(ctx, deleteDeadNamespaceConsumers, partitionIds)
+	return err
+}
+
+const deleteDeadOLAPNamespaceConsumers = `-- name: DeleteDeadOLAPNamespaceConsumers :exec
+DELETE FROM
+    v2_namespace_consumer c
+USING
+    v2_tenant_namespace tp
+WHERE
+    tp.tenant_id = c.tenant_id
+    AND tp.namespace = c.namespace
+    AND tp.id = ANY($1::bigint[])
+    AND c.role = 'OLAP'
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v2_process p
+        WHERE
+            p.process_id = c.process_id
+            AND p.expires_at > now()
+    )
+`
+
+// The OLAP rows of processes that are gone, for the namespaces this writer follows: it has read
+// their positions by the time it runs this.
+func (q *Queries) DeleteDeadOLAPNamespaceConsumers(ctx context.Context, db DBTX, tenantNamespaceIds []int64) error {
+	_, err := db.Exec(ctx, deleteDeadOLAPNamespaceConsumers, tenantNamespaceIds)
 	return err
 }
 
@@ -195,6 +223,40 @@ type HeartbeatProcessParams struct {
 func (q *Queries) HeartbeatProcess(ctx context.Context, db DBTX, arg HeartbeatProcessParams) error {
 	_, err := db.Exec(ctx, heartbeatProcess, arg.ProcessID, arg.Kind, arg.Ttl)
 	return err
+}
+
+const listLiveProcessesOfKind = `-- name: ListLiveProcessesOfKind :many
+SELECT
+    process_id
+FROM
+    v2_process
+WHERE
+    kind = $1::v2_process_kind
+    AND expires_at > now()
+ORDER BY
+    process_id
+`
+
+// The live processes of one kind, in process id order: the OLAP writers divide the namespaces
+// between themselves by their position in this list.
+func (q *Queries) ListLiveProcessesOfKind(ctx context.Context, db DBTX, kind V2ProcessKind) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, listLiveProcessesOfKind, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var process_id uuid.UUID
+		if err := rows.Scan(&process_id); err != nil {
+			return nil, err
+		}
+		items = append(items, process_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listNamespaceStarts = `-- name: ListNamespaceStarts :many
@@ -288,6 +350,49 @@ func (q *Queries) ListNamespacesOnPartitions(ctx context.Context, db DBTX, parti
 	return items, nil
 }
 
+const listOLAPNamespaceStarts = `-- name: ListOLAPNamespaceStarts :many
+SELECT
+    tp.id AS tenant_namespace_id,
+    max(c.applied_event_id)::bigint AS applied_event_id
+FROM
+    v2_namespace_consumer c
+JOIN
+    v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
+WHERE
+    tp.partition_id = $1::smallint
+    AND c.role = 'OLAP'
+    AND c.applied_event_id IS NOT NULL
+GROUP BY
+    tp.id
+`
+
+type ListOLAPNamespaceStartsRow struct {
+	TenantNamespaceID pgtype.Int8 `json:"tenant_namespace_id"`
+	AppliedEventID    int64       `json:"applied_event_id"`
+}
+
+// Where an OLAP writer starts each namespace's cursor on a partition: the position the
+// namespace's OLAP rows hold (a predecessor's, live or dead). ListNamespaceStarts for role OLAP.
+func (q *Queries) ListOLAPNamespaceStarts(ctx context.Context, db DBTX, partitionID int16) ([]*ListOLAPNamespaceStartsRow, error) {
+	rows, err := db.Query(ctx, listOLAPNamespaceStarts, partitionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListOLAPNamespaceStartsRow
+	for rows.Next() {
+		var i ListOLAPNamespaceStartsRow
+		if err := rows.Scan(&i.TenantNamespaceID, &i.AppliedEventID); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnedPartitions = `-- name: ListOwnedPartitions :many
 SELECT
     id,
@@ -355,6 +460,54 @@ func (q *Queries) ListPartitions(ctx context.Context, db DBTX) ([]*ListPartition
 			return nil, err
 		}
 		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRetainedChunksFrom = `-- name: ListRetainedChunksFrom :many
+SELECT
+    c.id
+FROM
+    v2_stream_chunk c
+WHERE
+    c.partition_id = $1::smallint
+    AND c.state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
+    AND c.id >= COALESCE((
+        SELECT max(o.id)
+        FROM v2_stream_chunk o
+        WHERE
+            o.partition_id = $1::smallint
+            AND o.state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
+            AND o.first_event_id <= $2::bigint
+    ), 0)
+ORDER BY
+    c.id
+`
+
+type ListRetainedChunksFromParams struct {
+	PartitionID int16 `json:"partition_id"`
+	AfterID     int64 `json:"after_id"`
+}
+
+// The partition's chunks whose Postgres copy may hold an event with id above @after_id: the last
+// chunk activated at or below it and every later one still in Postgres. An OLAP writer starting
+// from a checkpoint reads these, not only the open and closing ones: what it missed may be sealed.
+func (q *Queries) ListRetainedChunksFrom(ctx context.Context, db DBTX, arg ListRetainedChunksFromParams) ([]int64, error) {
+	rows, err := db.Query(ctx, listRetainedChunksFrom, arg.PartitionID, arg.AfterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -440,6 +593,26 @@ func (q *Queries) ListUnplacedTenants(ctx context.Context, db DBTX, namespace st
 		return nil, err
 	}
 	return items, nil
+}
+
+const oldestRetainedEventID = `-- name: OldestRetainedEventID :one
+SELECT
+    COALESCE(min(first_event_id), 0)::bigint AS oldest
+FROM
+    v2_stream_chunk
+WHERE
+    partition_id = $1::smallint
+    AND state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
+    AND first_event_id IS NOT NULL
+`
+
+// The position below which the partition's log is no longer in Postgres: where a consumer with no
+// checkpoint starts, so that it projects everything still retained.
+func (q *Queries) OldestRetainedEventID(ctx context.Context, db DBTX, partitionID int16) (int64, error) {
+	row := db.QueryRow(ctx, oldestRetainedEventID, partitionID)
+	var oldest int64
+	err := row.Scan(&oldest)
+	return oldest, err
 }
 
 const releasePartitions = `-- name: ReleasePartitions :one

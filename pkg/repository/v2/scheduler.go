@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -47,6 +48,9 @@ type NamespaceSnapshot struct {
 type PartitionSnapshot struct {
 	Horizon int64
 	Starts  map[int64]int64
+	// Oldest is the position below which the partition's log is no longer in Postgres (the OLAP
+	// writer's start for a namespace with no checkpoint); not read by the scheduler
+	Oldest int64
 	// Namespaces by v2_tenant_namespace.id
 	Namespaces map[int64]*NamespaceSnapshot
 }
@@ -64,9 +68,8 @@ func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int1
 
 	snap := &PartitionSnapshot{Starts: make(map[int64]int64, len(namespaces)), Namespaces: make(map[int64]*NamespaceSnapshot, len(namespaces))}
 
-	// the sequence name is derived from the partition id, never from input
-	if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT last_value FROM %s", sqlcv2.EventSequenceName(partitionID))).Scan(&snap.Horizon); err != nil {
-		return nil, fmt.Errorf("could not read event sequence of partition %d: %w", partitionID, err)
+	if snap.Horizon, err = readHorizon(ctx, tx, partitionID); err != nil {
+		return nil, err
 	}
 
 	starts, err := r.queries.ListNamespaceStarts(ctx, tx, partitionID)
@@ -90,6 +93,57 @@ func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int1
 	}
 
 	return snap, tx.Commit(ctx)
+}
+
+// readHorizon reads the partition sequence's last_value inside tx: every committed event of the
+// partition with a greater id was in flight at the snapshot.
+func readHorizon(ctx context.Context, tx pgx.Tx, partitionID int16) (int64, error) {
+	var horizon int64
+
+	// the sequence name is derived from the partition id, never from input
+	if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT last_value FROM %s", sqlcv2.EventSequenceName(partitionID))).Scan(&horizon); err != nil {
+		return 0, fmt.Errorf("could not read event sequence of partition %d: %w", partitionID, err)
+	}
+
+	return horizon, nil
+}
+
+// LoadFollowerStart is LoadSnapshot for an OLAP writer: the horizon and the position the
+// namespaces' OLAP rows hold on the partition, no views (the writer has no memory to rebuild).
+func (r *schedulerRepository) LoadFollowerStart(ctx context.Context, partitionID int16) (*PartitionSnapshot, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+
+	if err != nil {
+		return nil, err
+	}
+
+	defer tx.Rollback(ctx) // nolint:errcheck
+
+	snap := &PartitionSnapshot{Starts: make(map[int64]int64)}
+
+	if snap.Horizon, err = readHorizon(ctx, tx, partitionID); err != nil {
+		return nil, err
+	}
+
+	starts, err := r.queries.ListOLAPNamespaceStarts(ctx, tx, partitionID)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read the OLAP checkpoints of partition %d: %w", partitionID, err)
+	}
+
+	for _, row := range starts {
+		snap.Starts[row.TenantNamespaceID.Int64] = row.AppliedEventID
+	}
+
+	if snap.Oldest, err = r.queries.OldestRetainedEventID(ctx, tx, partitionID); err != nil {
+		return nil, fmt.Errorf("could not read the oldest retained position of partition %d: %w", partitionID, err)
+	}
+
+	return snap, tx.Commit(ctx)
+}
+
+func (r *schedulerRepository) ListRetainedChunks(ctx context.Context, partitionID int16, afterID int64) ([]int64, error) {
+	return r.queries.ListRetainedChunksFrom(ctx, r.pool, sqlcv2.ListRetainedChunksFromParams{PartitionID: partitionID, AfterID: afterID})
 }
 
 func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns Namespace) (*NamespaceSnapshot, error) {
@@ -346,8 +400,8 @@ func eventRowOf(id int64, tenantNamespaceID int64, topicID uuid.UUID, kind int16
 	return EventRow{ID: id, TenantNamespaceID: tenantNamespaceID, TopicID: topicID, Kind: EventKind(kind), InsertedAt: insertedAt, Header: header, ChunkID: chunkID}
 }
 
-func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error {
-	return r.queries.UpsertNamespaceConsumer(ctx, r.pool, sqlcv2.UpsertNamespaceConsumerParams{TenantID: ns.TenantID, Namespace: ns.Namespace, ProcessID: processID, Role: sqlcv2.V2ConsumerRoleOWNER})
+func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID, role sqlcv2.V2ConsumerRole) error {
+	return r.queries.UpsertNamespaceConsumer(ctx, r.pool, sqlcv2.UpsertNamespaceConsumerParams{TenantID: ns.TenantID, Namespace: ns.Namespace, ProcessID: processID, Role: role})
 }
 
 // NamespacePosition is a namespace's applied position, what its consumer row is checkpointed to.
@@ -389,6 +443,76 @@ func (r *schedulerRepository) DeleteDeadConsumers(ctx context.Context, partition
 
 func (r *schedulerRepository) DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error {
 	return r.queries.DeleteNamespaceConsumers(ctx, r.pool, sqlcv2.DeleteNamespaceConsumersParams{PartitionIds: partitionIDs, ProcessID: processID})
+}
+
+func (r *schedulerRepository) ListLiveProcesses(ctx context.Context, kind sqlcv2.V2ProcessKind) ([]uuid.UUID, error) {
+	return r.queries.ListLiveProcessesOfKind(ctx, r.pool, kind)
+}
+
+func (r *schedulerRepository) DeleteDeadOLAPConsumers(ctx context.Context, tenantNamespaceIDs []int64) error {
+	return r.queries.DeleteDeadOLAPNamespaceConsumers(ctx, r.pool, tenantNamespaceIDs)
+}
+
+// EventRef locates one event: its primary key and the chunk table it is in.
+type EventRef struct {
+	TenantNamespaceID int64
+	TopicID           uuid.UUID
+	ID                int64
+	ChunkID           int64
+}
+
+// ReadEventBodies reads the bodies of the events in one batch, by event id. An event that is not
+// found (its chunk is gone) has no entry.
+func (r *schedulerRepository) ReadEventBodies(ctx context.Context, refs []EventRef) (map[int64][]byte, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+
+	p := NewPipeline()
+	results := make([]*sqlcv2.GetEventPayloadBatchResults, len(refs))
+
+	for i, ref := range refs {
+		results[i] = r.queries.GetEventPayload(ctx, p.Chunk(ref.ChunkID), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: ref.TenantNamespaceID, TopicID: ref.TopicID, ID: ref.ID}})
+	}
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return nil, err
+	}
+
+	bodies := make(map[int64][]byte, len(refs))
+
+	var readErr error
+
+	for i, res := range results {
+		res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+			if err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
+					readErr = err
+				}
+
+				return
+			}
+
+			body, err := BodyOf(row.Payload)
+
+			if err != nil && readErr == nil {
+				readErr = fmt.Errorf("event %d: %w", refs[i].ID, err)
+				return
+			}
+
+			bodies[refs[i].ID] = body
+		})
+	}
+
+	if err := p.Close(); err != nil {
+		return nil, err
+	}
+
+	if readErr != nil {
+		return nil, readErr
+	}
+
+	return bodies, nil
 }
 
 // Push sends dispatch messages to the process holding the worker streams they are for; the

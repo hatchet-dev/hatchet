@@ -16,6 +16,7 @@ import (
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	metricscontroller "github.com/hatchet-dev/hatchet/internal/services/controllers/metrics"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap"
+	olapv2 "github.com/hatchet-dev/hatchet/internal/services/controllers/olap/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/retention"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
@@ -907,6 +908,34 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			cleanup.Add(
 				cleanupOlap,
 				"olap controller",
+			)
+
+			// the v2 OLAP writer projects v2 tenants' event logs into the v2 OLAP read tables
+			// (05b-olap-core.md); it follows nothing until a tenant opts in to v2
+			olapV2, err := olapv2.New(
+				olapv2.WithRepositoryV2(sc.V2),
+				olapv2.WithPubSub(sc.PubSubV1),
+				olapv2.WithLogger(sc.Logger),
+				olapv2.WithFollowerOpts(schedulingv2.FollowerOpts{
+					Interval:     sc.Runtime.V2OwnershipInterval,
+					TailInterval: sc.Runtime.V2OLAPTailInterval,
+					TailPage:     sc.Runtime.V2TailPage,
+				}),
+			)
+
+			if err != nil {
+				return fmt.Errorf("could not create olap controller (v2): %w", err)
+			}
+
+			cleanupOlapV2, err := olapV2.Start()
+
+			if err != nil {
+				return fmt.Errorf("could not start olap controller (v2): %w", err)
+			}
+
+			cleanup.Add(
+				cleanupOlapV2,
+				"olap controller (v2)",
 			)
 		}
 

@@ -6,6 +6,7 @@ sql:
       - config.sql
       - durable.sql
       - log.sql
+      - olap.sql
       - partitions.sql
       - rate_limits.sql
       - tail.sql

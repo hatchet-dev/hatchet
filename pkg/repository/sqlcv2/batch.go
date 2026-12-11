@@ -1320,6 +1320,197 @@ func (b *InsertEventWhileWaitingBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const insertOLAPEvent = `-- name: InsertOLAPEvent :batchexec
+INSERT INTO v2_olap_event (
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    id,
+    tenant_namespace_id,
+    key,
+    additional_metadata
+) VALUES (
+    $1::uuid,
+    $2::text,
+    $3::bigint,
+    ARRAY[int8range($4::bigint, $4::bigint, '[]')],
+    $5::uuid,
+    $6::bigint,
+    $7::text,
+    $8::jsonb
+) ON CONFLICT (id) DO NOTHING
+`
+
+type InsertOLAPEventBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertOLAPEventParams struct {
+	TenantID           uuid.UUID `json:"tenant_id"`
+	Namespace          string    `json:"namespace"`
+	EventID            int64     `json:"event_id"`
+	ChunkID            int64     `json:"chunk_id"`
+	ID                 uuid.UUID `json:"id"`
+	TenantNamespaceID  int64     `json:"tenant_namespace_id"`
+	Key                string    `json:"key"`
+	AdditionalMetadata []byte    `json:"additional_metadata"`
+}
+
+// Projection of USER_EVENT_RECEIVED: the row is the locator of the body (last_event_id in chunk_id).
+func (q *Queries) InsertOLAPEvent(ctx context.Context, db DBTX, arg []InsertOLAPEventParams) *InsertOLAPEventBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.EventID,
+			a.ChunkID,
+			a.ID,
+			a.TenantNamespaceID,
+			a.Key,
+			a.AdditionalMetadata,
+		}
+		batch.Queue(insertOLAPEvent, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertOLAPEventBatchResults{br, len(arg), false}
+}
+
+func (b *InsertOLAPEventBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertOLAPEventBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertOLAPRun = `-- name: InsertOLAPRun :batchexec
+
+INSERT INTO v2_olap_run (
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    id,
+    task_version_id,
+    kind,
+    status,
+    root_task_id,
+    parent_task_id,
+    display_name,
+    triggering_event_id,
+    additional_metadata,
+    tenant_namespace_id,
+    created_event_id
+) VALUES (
+    $1::uuid,
+    $2::text,
+    $3::bigint,
+    ARRAY[int8range($4::bigint, $4::bigint, '[]')],
+    $5::uuid,
+    $6::uuid,
+    $7::v2_task_version_kind,
+    'QUEUED',
+    $8::uuid,
+    $9::uuid,
+    $10::text,
+    $11::uuid,
+    $12::jsonb,
+    $13::bigint,
+    $3::bigint
+) ON CONFLICT (id) DO NOTHING
+`
+
+type InsertOLAPRunBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertOLAPRunParams struct {
+	TenantID           uuid.UUID         `json:"tenant_id"`
+	Namespace          string            `json:"namespace"`
+	EventID            int64             `json:"event_id"`
+	ChunkID            int64             `json:"chunk_id"`
+	ID                 uuid.UUID         `json:"id"`
+	TaskVersionID      uuid.UUID         `json:"task_version_id"`
+	Kind               V2TaskVersionKind `json:"kind"`
+	RootTaskID         uuid.UUID         `json:"root_task_id"`
+	ParentTaskID       *uuid.UUID        `json:"parent_task_id"`
+	DisplayName        string            `json:"display_name"`
+	TriggeringEventID  *uuid.UUID        `json:"triggering_event_id"`
+	AdditionalMetadata []byte            `json:"additional_metadata"`
+	TenantNamespaceID  int64             `json:"tenant_namespace_id"`
+}
+
+// The OLAP read tables of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
+// controllers' OLAP process, one pipelined batch per namespace batch of the follower, and the reads
+// of the LIST endpoints that sqlc can express. Every write is guarded by the row's pointer
+// (last_event_id below the event applied), so a batch replayed after a crash is a no-op; the list
+// statements over the not-yet-projected tail of the log are hand-written in pkg/repository/v2/olap.go
+// because the chunk tables they read are named at run time.
+// Projection of TASK_CREATED. The conflict is a replay.
+func (q *Queries) InsertOLAPRun(ctx context.Context, db DBTX, arg []InsertOLAPRunParams) *InsertOLAPRunBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.EventID,
+			a.ChunkID,
+			a.ID,
+			a.TaskVersionID,
+			a.Kind,
+			a.RootTaskID,
+			a.ParentTaskID,
+			a.DisplayName,
+			a.TriggeringEventID,
+			a.AdditionalMetadata,
+			a.TenantNamespaceID,
+		}
+		batch.Queue(insertOLAPRun, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertOLAPRunBatchResults{br, len(arg), false}
+}
+
+func (b *InsertOLAPRunBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertOLAPRunBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertTaskVersionConcurrency = `-- name: InsertTaskVersionConcurrency :batchexec
 INSERT INTO v2_task_version_concurrency (
     task_version_id,
@@ -2905,6 +3096,94 @@ func (b *ReadNewNamespaceEventsBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const readTopicEvents = `-- name: ReadTopicEvents :batchmany
+SELECT
+    id,
+    kind,
+    inserted_at,
+    payload
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND topic_id = $2::uuid
+ORDER BY
+    id
+`
+
+type ReadTopicEventsBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReadTopicEventsParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+}
+
+type ReadTopicEventsRow struct {
+	ID         int64              `json:"id"`
+	Kind       int16              `json:"kind"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+	Payload    []byte             `json:"payload"`
+}
+
+// A topic's events in one chunk, in order: the task's timeline (rewritten to the chunk's table).
+func (q *Queries) ReadTopicEvents(ctx context.Context, db DBTX, arg []ReadTopicEventsParams) *ReadTopicEventsBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+		}
+		batch.Queue(readTopicEvents, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReadTopicEventsBatchResults{br, len(arg), false}
+}
+
+func (b *ReadTopicEventsBatchResults) Query(f func(int, []*ReadTopicEventsRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*ReadTopicEventsRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i ReadTopicEventsRow
+				if err := rows.Scan(
+					&i.ID,
+					&i.Kind,
+					&i.InsertedAt,
+					&i.Payload,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *ReadTopicEventsBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :batchexec
 DELETE FROM
     v2_idempotency_key k
@@ -3626,6 +3905,275 @@ func (b *UpdateIdempotencyKeyClaimedBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateOLAPRunAssigned = `-- name: UpdateOLAPRunAssigned :batchexec
+UPDATE
+    v2_olap_run
+SET
+    status = 'RUNNING',
+    worker_id = $1::uuid,
+    retry_count = $2::integer,
+    last_event_id = $3::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
+WHERE
+    id = $5::uuid
+    AND last_event_id < $3::bigint
+`
+
+type UpdateOLAPRunAssignedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateOLAPRunAssignedParams struct {
+	WorkerID uuid.UUID `json:"worker_id"`
+	Attempt  int32     `json:"attempt"`
+	EventID  int64     `json:"event_id"`
+	ChunkID  int64     `json:"chunk_id"`
+	ID       uuid.UUID `json:"id"`
+}
+
+// Projection of TASK_ASSIGNED: the task is on its way to a worker (v1 reads ASSIGNED as RUNNING).
+func (q *Queries) UpdateOLAPRunAssigned(ctx context.Context, db DBTX, arg []UpdateOLAPRunAssignedParams) *UpdateOLAPRunAssignedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.WorkerID,
+			a.Attempt,
+			a.EventID,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateOLAPRunAssigned, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateOLAPRunAssignedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateOLAPRunAssignedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateOLAPRunAssignedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateOLAPRunFinal = `-- name: UpdateOLAPRunFinal :batchexec
+UPDATE
+    v2_olap_run
+SET
+    status = $1::v2_olap_run_status,
+    finished_at = $2::timestamptz,
+    error_message = $3::text,
+    retry_count = COALESCE($4::integer, retry_count),
+    finalized_event_id = $5::bigint,
+    last_event_id = $5::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, $6::bigint)
+WHERE
+    id = $7::uuid
+    AND last_event_id < $5::bigint
+`
+
+type UpdateOLAPRunFinalBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateOLAPRunFinalParams struct {
+	Status       V2OlapRunStatus    `json:"status"`
+	At           pgtype.Timestamptz `json:"at"`
+	ErrorMessage pgtype.Text        `json:"error_message"`
+	Attempt      pgtype.Int4        `json:"attempt"`
+	EventID      int64              `json:"event_id"`
+	ChunkID      int64              `json:"chunk_id"`
+	ID           uuid.UUID          `json:"id"`
+}
+
+// Projection of TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED and TASK_SKIPPED: the final event is
+// where the output is.
+func (q *Queries) UpdateOLAPRunFinal(ctx context.Context, db DBTX, arg []UpdateOLAPRunFinalParams) *UpdateOLAPRunFinalBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Status,
+			a.At,
+			a.ErrorMessage,
+			a.Attempt,
+			a.EventID,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateOLAPRunFinal, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateOLAPRunFinalBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateOLAPRunFinalBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateOLAPRunFinalBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateOLAPRunRequeued = `-- name: UpdateOLAPRunRequeued :batchexec
+UPDATE
+    v2_olap_run
+SET
+    status = 'QUEUED',
+    worker_id = NULL,
+    retry_count = $1::integer,
+    last_event_id = $2::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+    AND last_event_id < $2::bigint
+`
+
+type UpdateOLAPRunRequeuedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateOLAPRunRequeuedParams struct {
+	Attempt int32     `json:"attempt"`
+	EventID int64     `json:"event_id"`
+	ChunkID int64     `json:"chunk_id"`
+	ID      uuid.UUID `json:"id"`
+}
+
+// Projection of TASK_REQUEUED: back in the queue on the next attempt, no worker.
+func (q *Queries) UpdateOLAPRunRequeued(ctx context.Context, db DBTX, arg []UpdateOLAPRunRequeuedParams) *UpdateOLAPRunRequeuedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Attempt,
+			a.EventID,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateOLAPRunRequeued, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateOLAPRunRequeuedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateOLAPRunRequeuedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateOLAPRunRequeuedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateOLAPRunStarted = `-- name: UpdateOLAPRunStarted :batchexec
+UPDATE
+    v2_olap_run
+SET
+    status = 'RUNNING',
+    started_at = COALESCE(started_at, $1::timestamptz),
+    retry_count = COALESCE($2::integer, retry_count),
+    last_event_id = $3::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
+WHERE
+    id = $5::uuid
+    AND last_event_id < $3::bigint
+`
+
+type UpdateOLAPRunStartedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateOLAPRunStartedParams struct {
+	At      pgtype.Timestamptz `json:"at"`
+	Attempt pgtype.Int4        `json:"attempt"`
+	EventID int64              `json:"event_id"`
+	ChunkID int64              `json:"chunk_id"`
+	ID      uuid.UUID          `json:"id"`
+}
+
+// Projection of TASK_STARTED. A report that names no attempt is on the task's current one.
+func (q *Queries) UpdateOLAPRunStarted(ctx context.Context, db DBTX, arg []UpdateOLAPRunStartedParams) *UpdateOLAPRunStartedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.At,
+			a.Attempt,
+			a.EventID,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateOLAPRunStarted, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateOLAPRunStartedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateOLAPRunStartedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateOLAPRunStartedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

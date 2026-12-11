@@ -1,0 +1,429 @@
+-- The OLAP read tables of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
+-- controllers' OLAP process, one pipelined batch per namespace batch of the follower, and the reads
+-- of the LIST endpoints that sqlc can express. Every write is guarded by the row's pointer
+-- (last_event_id below the event applied), so a batch replayed after a crash is a no-op; the list
+-- statements over the not-yet-projected tail of the log are hand-written in pkg/repository/v2/olap.go
+-- because the chunk tables they read are named at run time.
+
+-- name: InsertOLAPRun :batchexec
+-- Projection of TASK_CREATED. The conflict is a replay.
+INSERT INTO v2_olap_run (
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    id,
+    task_version_id,
+    kind,
+    status,
+    root_task_id,
+    parent_task_id,
+    display_name,
+    triggering_event_id,
+    additional_metadata,
+    tenant_namespace_id,
+    created_event_id
+) VALUES (
+    @tenant_id::uuid,
+    @namespace::text,
+    @event_id::bigint,
+    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')],
+    @id::uuid,
+    @task_version_id::uuid,
+    @kind::v2_task_version_kind,
+    'QUEUED',
+    @root_task_id::uuid,
+    sqlc.narg('parent_task_id')::uuid,
+    @display_name::text,
+    sqlc.narg('triggering_event_id')::uuid,
+    sqlc.narg('additional_metadata')::jsonb,
+    @tenant_namespace_id::bigint,
+    @event_id::bigint
+) ON CONFLICT (id) DO NOTHING;
+
+-- name: UpdateOLAPRunAssigned :batchexec
+-- Projection of TASK_ASSIGNED: the task is on its way to a worker (v1 reads ASSIGNED as RUNNING).
+UPDATE
+    v2_olap_run
+SET
+    status = 'RUNNING',
+    worker_id = @worker_id::uuid,
+    retry_count = @attempt::integer,
+    last_event_id = @event_id::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND last_event_id < @event_id::bigint;
+
+-- name: UpdateOLAPRunStarted :batchexec
+-- Projection of TASK_STARTED. A report that names no attempt is on the task's current one.
+UPDATE
+    v2_olap_run
+SET
+    status = 'RUNNING',
+    started_at = COALESCE(started_at, @at::timestamptz),
+    retry_count = COALESCE(sqlc.narg('attempt')::integer, retry_count),
+    last_event_id = @event_id::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND last_event_id < @event_id::bigint;
+
+-- name: UpdateOLAPRunFinal :batchexec
+-- Projection of TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED and TASK_SKIPPED: the final event is
+-- where the output is.
+UPDATE
+    v2_olap_run
+SET
+    status = @status::v2_olap_run_status,
+    finished_at = @at::timestamptz,
+    error_message = sqlc.narg('error_message')::text,
+    retry_count = COALESCE(sqlc.narg('attempt')::integer, retry_count),
+    finalized_event_id = @event_id::bigint,
+    last_event_id = @event_id::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND last_event_id < @event_id::bigint;
+
+-- name: UpdateOLAPRunRequeued :batchexec
+-- Projection of TASK_REQUEUED: back in the queue on the next attempt, no worker.
+UPDATE
+    v2_olap_run
+SET
+    status = 'QUEUED',
+    worker_id = NULL,
+    retry_count = @attempt::integer,
+    last_event_id = @event_id::bigint,
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND last_event_id < @event_id::bigint;
+
+-- name: InsertOLAPEvent :batchexec
+-- Projection of USER_EVENT_RECEIVED: the row is the locator of the body (last_event_id in chunk_id).
+INSERT INTO v2_olap_event (
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    id,
+    tenant_namespace_id,
+    key,
+    additional_metadata
+) VALUES (
+    @tenant_id::uuid,
+    @namespace::text,
+    @event_id::bigint,
+    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')],
+    @id::uuid,
+    @tenant_namespace_id::bigint,
+    @key::text,
+    sqlc.narg('additional_metadata')::jsonb
+) ON CONFLICT (id) DO NOTHING;
+
+-- name: ListExistingOLAPRuns :many
+-- Which of a batch's tasks already have a row: a lifecycle event of a task without one waits for its
+-- TASK_CREATED (or predates this writer's start and is dropped).
+SELECT
+    id
+FROM
+    v2_olap_run
+WHERE
+    id = ANY(@ids::uuid[]);
+
+-- name: CreateOLAPPartitions :exec
+-- The day partitions of both tables, beside the finalized view's; v2_olap_run's rows are updated a
+-- few times each, so its partitions keep room for the updates.
+SELECT
+    create_v2_uuid7_range_partition('v2_olap_run', @target_date::date, 70),
+    create_v2_uuid7_range_partition('v2_olap_event', @target_date::date);
+
+-- name: ListTenantNamespaces :many
+-- The namespaces of a tenant: a list over the tenant unions each namespace's tail.
+SELECT
+    id,
+    namespace,
+    partition_id
+FROM
+    v2_tenant_namespace
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND state = 'ACTIVE';
+
+-- name: GetOLAPCursor :one
+-- The OLAP writer's position for a namespace: every committed event at or below it is in the OLAP
+-- tables. Several rows can exist for a moment (a dead predecessor's and the live writer's), each a
+-- position that holds. 0 when no writer has checkpointed yet: the whole retained log is the tail.
+SELECT
+    COALESCE(max(applied_event_id), 0)::bigint AS cursor
+FROM
+    v2_namespace_consumer
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND role = 'OLAP';
+
+-- name: GetRun :one
+-- A run by id from the core views: the active row, else the finalized one (one day partition).
+-- status is the view's own enum as text; the caller maps it to the API's.
+SELECT
+    id,
+    tenant_id,
+    namespace,
+    task_version_id,
+    status::text AS status,
+    root_task_id,
+    parent_task_id,
+    display_name,
+    retry_count,
+    worker_id,
+    started_at,
+    NULL::timestamptz AS finished_at,
+    NULL::text AS error_message,
+    created_event_id,
+    NULL::bigint AS finalized_event_id,
+    last_event_id,
+    chunk_ranges,
+    additional_metadata,
+    FALSE AS finalized
+FROM
+    v2_active_runs
+WHERE
+    id = @id::uuid
+UNION ALL
+SELECT
+    id,
+    tenant_id,
+    namespace,
+    task_version_id,
+    status::text AS status,
+    root_task_id,
+    parent_task_id,
+    display_name,
+    retry_count,
+    worker_id,
+    started_at,
+    finalized_at AS finished_at,
+    error_message,
+    created_event_id,
+    finalized_event_id,
+    last_event_id,
+    chunk_ranges,
+    NULL::jsonb AS additional_metadata,
+    TRUE AS finalized
+FROM
+    v2_finalized_runs
+WHERE
+    id = @id::uuid
+LIMIT 1;
+
+-- name: ReadTopicEvents :batchmany
+-- A topic's events in one chunk, in order: the task's timeline (rewritten to the chunk's table).
+SELECT
+    id,
+    kind,
+    inserted_at,
+    payload
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = @tenant_namespace_id::bigint
+    AND topic_id = @topic_id::uuid
+ORDER BY
+    id;
+
+-- name: ListOLAPRunsByIDs :many
+-- Rows by id: the display names endpoint, and the rows of the tail's topics a list merges.
+SELECT
+    *
+FROM
+    v2_olap_run
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND id = ANY(@ids::uuid[]);
+
+-- name: ListOLAPRuns :many
+-- The runs list (05b-olap-core.md, LIST paths). since / until are id bounds; every optional filter is
+-- a nullable argument; the ids of the tail's topics are excluded here and merged by the caller, which
+-- is why the page is offset + limit rows deep, and why the total counts the same set.
+SELECT
+    sqlc.embed(r),
+    count(*) OVER () AS total
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_id = @tenant_id::uuid
+    AND r.id >= @id_from::uuid
+    AND r.id < @id_to::uuid
+    AND (
+        (@only_tasks::boolean AND r.kind <> 'DAG')
+        OR (NOT @only_tasks::boolean AND r.root_task_id = r.id)
+    )
+    AND (sqlc.narg('statuses')::v2_olap_run_status[] IS NULL OR r.status = ANY(sqlc.narg('statuses')::v2_olap_run_status[]))
+    AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
+    AND (sqlc.narg('worker_id')::uuid IS NULL OR r.worker_id = sqlc.narg('worker_id')::uuid)
+    AND (sqlc.narg('parent_task_id')::uuid IS NULL OR r.parent_task_id = sqlc.narg('parent_task_id')::uuid)
+    AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR r.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
+    AND (sqlc.narg('metadata_all')::jsonb IS NULL OR r.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
+    AND (sqlc.narg('metadata_any')::jsonb[] IS NULL OR r.additional_metadata @> ANY(sqlc.narg('metadata_any')::jsonb[]))
+    AND NOT (r.id = ANY(@exclude_ids::uuid[]))
+ORDER BY
+    r.id DESC
+LIMIT
+    @row_limit::bigint
+OFFSET
+    @row_offset::bigint;
+
+-- name: ListOLAPRunIDs :many
+-- The external ids list: the same filters, every id, newest first (v1 has no limit here either).
+SELECT
+    r.id
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_id = @tenant_id::uuid
+    AND r.id >= @id_from::uuid
+    AND r.id < @id_to::uuid
+    AND r.root_task_id = r.id
+    AND (sqlc.narg('statuses')::v2_olap_run_status[] IS NULL OR r.status = ANY(sqlc.narg('statuses')::v2_olap_run_status[]))
+    AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
+    AND (sqlc.narg('metadata_all')::jsonb IS NULL OR r.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
+    AND NOT (r.id = ANY(@exclude_ids::uuid[]))
+ORDER BY
+    r.id DESC;
+
+-- name: CountOLAPRunsByStatus :many
+-- The status metrics: counts by status over a window, the tail's topics excluded and merged by the caller.
+SELECT
+    r.status,
+    count(*) AS count
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_id = @tenant_id::uuid
+    AND r.id >= @id_from::uuid
+    AND r.id < @id_to::uuid
+    AND r.kind <> 'DAG'
+    AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
+    AND NOT (r.id = ANY(@exclude_ids::uuid[]))
+GROUP BY
+    r.status;
+
+-- name: CountOLAPRunPoints :many
+-- The point metrics: finished runs per bucket by outcome, bucketed on the creation time the id
+-- carries (v1 buckets on inserted_at too).
+SELECT
+    to_timestamp(floor(extract(epoch FROM v2_uuid7_timestamp(r.id)) / @bucket_seconds::bigint) * @bucket_seconds::bigint) AS bucket,
+    count(*) FILTER (WHERE r.status = 'COMPLETED') AS succeeded,
+    count(*) FILTER (WHERE r.status = 'FAILED') AS failed
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_id = @tenant_id::uuid
+    AND r.id >= @id_from::uuid
+    AND r.id < @id_to::uuid
+    AND r.kind <> 'DAG'
+GROUP BY
+    bucket
+ORDER BY
+    bucket;
+
+-- name: ListOLAPChildren :many
+-- A parent's children, oldest first: a DAG run's tasks, the children a fan-out parent nests.
+SELECT
+    *
+FROM
+    v2_olap_run
+WHERE
+    parent_task_id = ANY(@parent_task_ids::uuid[])
+    AND tenant_id = @tenant_id::uuid
+ORDER BY
+    id;
+
+-- name: ListOLAPRunsByTriggeringEvents :many
+-- The runs the given events triggered: the events list's status summary and triggered runs.
+SELECT
+    id,
+    triggering_event_id,
+    status
+FROM
+    v2_olap_run
+WHERE
+    triggering_event_id = ANY(@event_ids::uuid[])
+    AND tenant_id = @tenant_id::uuid
+ORDER BY
+    id;
+
+-- name: GetOLAPEvent :one
+SELECT
+    *
+FROM
+    v2_olap_event
+WHERE
+    id = @id::uuid;
+
+-- name: ListOLAPEvents :many
+-- The events list; keys, ids and metadata are optional filters, the tail's events are merged by the caller.
+SELECT
+    sqlc.embed(e),
+    count(*) OVER () AS total
+FROM
+    v2_olap_event e
+WHERE
+    e.tenant_id = @tenant_id::uuid
+    AND e.id >= @id_from::uuid
+    AND e.id < @id_to::uuid
+    AND (sqlc.narg('keys')::text[] IS NULL OR e.key = ANY(sqlc.narg('keys')::text[]))
+    AND (sqlc.narg('event_ids')::uuid[] IS NULL OR e.id = ANY(sqlc.narg('event_ids')::uuid[]))
+    AND (sqlc.narg('metadata_all')::jsonb IS NULL OR e.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
+    AND (
+        sqlc.narg('run_task_version_ids')::uuid[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.task_version_id = ANY(sqlc.narg('run_task_version_ids')::uuid[])
+        )
+    )
+    AND (
+        sqlc.narg('run_statuses')::v2_olap_run_status[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.status = ANY(sqlc.narg('run_statuses')::v2_olap_run_status[])
+        )
+    )
+    AND NOT (e.id = ANY(@exclude_ids::uuid[]))
+ORDER BY
+    e.id DESC
+LIMIT
+    @row_limit::bigint;
+
+-- name: ListOLAPEventKeys :many
+SELECT DISTINCT
+    key
+FROM
+    v2_olap_event
+WHERE
+    tenant_id = @tenant_id::uuid
+ORDER BY
+    key;
+
+-- name: ListStepParents :many
+-- The shape of a DAG version: every step row and its parents, for the run details' shape.
+SELECT
+    s.id AS step_task_version_id,
+    s.step_readable_id,
+    s.name,
+    (
+        SELECT array_remove(array_agg(sp.parent_step_task_version_id), NULL)
+        FROM v2_task_version_step_parent sp
+        WHERE sp.task_version_id = @task_version_id::uuid AND sp.step_task_version_id = s.id
+    )::uuid[] AS parent_step_task_version_ids
+FROM
+    v2_task_version s
+WHERE
+    s.parent_task_version_id = @task_version_id::uuid
+    AND s.deleted_at IS NULL
+ORDER BY
+    s.created_at;

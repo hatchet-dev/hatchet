@@ -222,6 +222,25 @@ type ConfigRepository interface {
 	GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error)
 	Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error)
 	ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error)
+	// DescribeVersions is what the OLAP writer projects of the given versions, by id; a version
+	// that does not exist has no entry.
+	DescribeVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error)
+}
+
+// TaskVersionInfo is the part of a v2_task_version row the OLAP projection needs.
+type TaskVersionInfo struct {
+	ID uuid.UUID
+	// Revision is the row's at the read; a registration that changes the row bumps it
+	Revision         int64
+	Name             string
+	Kind             sqlcv2.V2TaskVersionKind
+	ParentID         *uuid.UUID
+	StepReadableID   *string
+	ActionID         string
+	ScheduleTimeout  time.Duration
+	ExecutionTimeout time.Duration
+	// Steps is how many step versions a DAG has
+	Steps int32
 }
 
 // configCacheTTL bounds how stale a cached task version can be on the hot path. A registration
@@ -946,6 +965,33 @@ func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, 
 	}
 
 	return cfg, nil
+}
+
+func (r *configRepository) DescribeVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error) {
+	rows, err := r.queries.ListTaskVersionsByIDs(ctx, r.pool, ids)
+
+	if err != nil {
+		return nil, err
+	}
+
+	infos := make(map[uuid.UUID]*TaskVersionInfo, len(rows))
+
+	for _, row := range rows {
+		infos[row.ID] = &TaskVersionInfo{
+			ID:               row.ID,
+			Revision:         row.Revision,
+			Name:             row.Name,
+			Kind:             row.Kind,
+			ParentID:         row.ParentTaskVersionID,
+			StepReadableID:   textPtr(row.StepReadableID),
+			ActionID:         row.ActionID.String,
+			ScheduleTimeout:  fromInterval(row.ScheduleTimeout),
+			ExecutionTimeout: fromInterval(row.ExecutionTimeout),
+			Steps:            row.Steps,
+		}
+	}
+
+	return infos, nil
 }
 
 func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error) {

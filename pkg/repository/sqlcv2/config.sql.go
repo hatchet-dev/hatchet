@@ -613,6 +613,74 @@ func (q *Queries) ListTaskVersionRateLimits(ctx context.Context, db DBTX, taskVe
 	return items, nil
 }
 
+const listTaskVersionsByIDs = `-- name: ListTaskVersionsByIDs :many
+SELECT
+    v.id,
+    v.revision,
+    v.name,
+    v.kind,
+    v.parent_task_version_id,
+    v.step_readable_id,
+    v.action_id,
+    v.schedule_timeout,
+    v.execution_timeout,
+    (
+        SELECT count(*)
+        FROM v2_task_version s
+        WHERE s.parent_task_version_id = v.id AND s.deleted_at IS NULL
+    )::integer AS steps
+FROM
+    v2_task_version v
+WHERE
+    v.id = ANY($1::uuid[])
+`
+
+type ListTaskVersionsByIDsRow struct {
+	ID                  uuid.UUID         `json:"id"`
+	Revision            int64             `json:"revision"`
+	Name                string            `json:"name"`
+	Kind                V2TaskVersionKind `json:"kind"`
+	ParentTaskVersionID *uuid.UUID        `json:"parent_task_version_id"`
+	StepReadableID      pgtype.Text       `json:"step_readable_id"`
+	ActionID            pgtype.Text       `json:"action_id"`
+	ScheduleTimeout     pgtype.Interval   `json:"schedule_timeout"`
+	ExecutionTimeout    pgtype.Interval   `json:"execution_timeout"`
+	Steps               int32             `json:"steps"`
+}
+
+// What the OLAP writer projects of a version: its name, kind and place in a DAG, and how many
+// steps a DAG has.
+func (q *Queries) ListTaskVersionsByIDs(ctx context.Context, db DBTX, ids []uuid.UUID) ([]*ListTaskVersionsByIDsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionsByIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionsByIDsRow
+	for rows.Next() {
+		var i ListTaskVersionsByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Revision,
+			&i.Name,
+			&i.Kind,
+			&i.ParentTaskVersionID,
+			&i.StepReadableID,
+			&i.ActionID,
+			&i.ScheduleTimeout,
+			&i.ExecutionTimeout,
+			&i.Steps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionsForEventKey = `-- name: ListTaskVersionsForEventKey :many
 SELECT
     c.tenant_id, c.namespace, c.last_event_id, c.chunk_ranges, c.id, c.topic_id, c.name, c.kind, c.parent_task_version_id, c.step_readable_id, c.version, c.is_latest, c.revision, c.checksum, c.action_id, c.queue, c.schedule_timeout, c.execution_timeout, c.retries, c.retry_backoff_factor, c.retry_max_backoff, c.default_priority, c.sticky, c.batch_max_size, c.batch_max_interval, c.batch_group_key, c.batch_group_max_runs, c.batch_broadcast_output, c.idempotency_key_expression, c.idempotency_key_ttl, c.idempotency_method, c.on_failure_task_version_id, c.event_triggers, c.input_schema, c.custom_user_data, c.paused_at, c.paused_cron_behavior, c.paused_scheduled_behavior, c.paused_queue_ttl, c.created_at, c.updated_at, c.deleted_at

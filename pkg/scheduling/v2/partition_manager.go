@@ -13,6 +13,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -462,7 +463,7 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 // registerConsumer inserts the process's OWNER row for the loop's namespace; a failure is retried
 // at the checkpoint, which needs the row.
 func (p *partitionManager) registerConsumer(ctx context.Context, m *namespaceManager) {
-	if err := p.repo.Scheduler().RegisterConsumer(ctx, m.ns, p.processID); err != nil {
+	if err := p.repo.Scheduler().RegisterConsumer(ctx, m.ns, p.processID, sqlcv2.V2ConsumerRoleOWNER); err != nil {
 		p.l.Error().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: could not register as the namespace's consumer")
 		return
 	}

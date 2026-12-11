@@ -53,6 +53,8 @@ type SchedulerRepository interface {
 	// PlaceTenants places the default namespace of every v2 tenant that has none yet.
 	PlaceTenants(ctx context.Context) error
 	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
+	// ListAllNamespaces is every active namespace on every partition.
+	ListAllNamespaces(ctx context.Context) ([]Namespace, error)
 
 	// LoadSnapshot is the owner's start: the horizon, each namespace's predecessor checkpoint and
 	// the views of the namespaces, in one repeatable-read transaction.
@@ -61,14 +63,27 @@ type SchedulerRepository interface {
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
 
-	// RegisterConsumer inserts the process's OWNER row for the namespace; Checkpoint moves each
-	// namespace's row to its own applied position (ErrNotOwner when the function refuses one);
-	// DeleteDeadConsumers removes the rows of expired processes on the partitions, and
-	// DeleteConsumers the process's own rows on the partitions it releases.
-	RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error
+	// RegisterConsumer inserts the process's row of the given role for the namespace; Checkpoint
+	// moves each namespace's row to its own applied position (ErrNotOwner when the function
+	// refuses one); DeleteDeadConsumers removes the OWNER and STANDBY rows of expired processes on
+	// the partitions, and DeleteConsumers the process's own rows on the partitions it releases.
+	RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID, role sqlcv2.V2ConsumerRole) error
 	Checkpoint(ctx context.Context, positions []NamespacePosition, processID uuid.UUID) error
 	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
 	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
+
+	// The OLAP writer's side of the consumer model (05-olap.md): ListLiveProcesses is the live
+	// processes of a kind in id order, which the writers divide the namespaces by; LoadFollowerStart
+	// is the horizon, the oldest retained position and each namespace's OLAP checkpoint on a
+	// partition, in one repeatable-read transaction; ListRetainedChunks is the chunks whose Postgres
+	// copy may hold an event above a position; DeleteDeadOLAPConsumers removes the OLAP rows of
+	// expired processes for the namespaces this writer has checkpointed; ReadEventBodies reads the
+	// bodies of the given events by primary key, in one batch.
+	ListLiveProcesses(ctx context.Context, kind sqlcv2.V2ProcessKind) ([]uuid.UUID, error)
+	LoadFollowerStart(ctx context.Context, partitionID int16) (*PartitionSnapshot, error)
+	ListRetainedChunks(ctx context.Context, partitionID int16, afterID int64) ([]int64, error)
+	DeleteDeadOLAPConsumers(ctx context.Context, tenantNamespaceIDs []int64) error
+	ReadEventBodies(ctx context.Context, refs []EventRef) (map[int64][]byte, error)
 
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
 	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
@@ -180,6 +195,26 @@ func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs [
 
 	for i, row := range rows {
 		res[i] = Namespace{ID: row.ID.Int64, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
+	}
+
+	return res, nil
+}
+
+func (r *schedulerRepository) ListAllNamespaces(ctx context.Context) ([]Namespace, error) {
+	rows, err := r.queries.ListTenantPartitions(ctx, r.pool)
+
+	if err != nil {
+		return nil, err
+	}
+
+	res := make([]Namespace, 0, len(rows))
+
+	for _, row := range rows {
+		if row.State != sqlcv2.V2NamespaceStateACTIVE {
+			continue
+		}
+
+		res = append(res, Namespace{ID: row.ID.Int64, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID})
 	}
 
 	return res, nil
@@ -324,6 +359,11 @@ func (r *schedulerRepository) EnsureFinalizedPartitions(ctx context.Context) err
 
 		if _, err := r.queries.CreateFinalizedPartition(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
 			return fmt.Errorf("could not create finalized view partition for %s: %w", day.Format(time.DateOnly), err)
+		}
+
+		// the OLAP read tables' partitions (05b-olap-core.md) live by the same calendar
+		if err := r.queries.CreateOLAPPartitions(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
+			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day.Format(time.DateOnly), err)
 		}
 	}
 

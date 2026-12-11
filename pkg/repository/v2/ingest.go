@@ -22,9 +22,10 @@ import (
 
 // UserEvent is an event pushed by a client. It is a topic of its own in the log.
 type UserEvent struct {
-	ID      uuid.UUID
-	Key     string
-	Payload []byte
+	ID                 uuid.UUID
+	Key                string
+	Payload            []byte
+	AdditionalMetadata []byte
 }
 
 // DurableSpawn is the durable task whose request spawns the children of a SpawnDurable batch.
@@ -487,7 +488,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 
 	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
 	for _, event := range events {
-		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key}, event.Payload); err != nil {
+		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key, AdditionalMetadata: event.AdditionalMetadata}, event.Payload); err != nil {
 			return nil, err
 		}
 	}

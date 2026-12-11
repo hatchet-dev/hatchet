@@ -545,3 +545,26 @@ WHERE
     task_version_id = @task_version_id::uuid
 ORDER BY
     key;
+
+-- name: ListTaskVersionsByIDs :many
+-- What the OLAP writer projects of a version: its name, kind and place in a DAG, and how many
+-- steps a DAG has.
+SELECT
+    v.id,
+    v.revision,
+    v.name,
+    v.kind,
+    v.parent_task_version_id,
+    v.step_readable_id,
+    v.action_id,
+    v.schedule_timeout,
+    v.execution_timeout,
+    (
+        SELECT count(*)
+        FROM v2_task_version s
+        WHERE s.parent_task_version_id = v.id AND s.deleted_at IS NULL
+    )::integer AS steps
+FROM
+    v2_task_version v
+WHERE
+    v.id = ANY(@ids::uuid[]);

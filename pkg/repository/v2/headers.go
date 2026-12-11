@@ -158,9 +158,12 @@ type RateLimitHeader struct {
 	PausedUntil *time.Time    `json:"paused_until,omitempty"`
 }
 
+// userEventHeader is the header of USER_EVENT_RECEIVED; the body is the event's payload. The
+// metadata is here because the event's OLAP row (05b-olap-core.md) is projected from the header.
 type userEventHeader struct {
-	Namespace string `json:"namespace"`
-	Key       string `json:"key"`
+	Namespace          string          `json:"namespace"`
+	Key                string          `json:"key"`
+	AdditionalMetadata json.RawMessage `json:"additional_metadata,omitempty"`
 }
 
 type durableEntryHeader struct {

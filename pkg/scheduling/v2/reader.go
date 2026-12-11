@@ -109,6 +109,30 @@ func (r *reader) add(tenantNamespaceID, start, horizon int64) {
 	r.order = append(r.order, tenantNamespaceID)
 }
 
+// remove forgets a namespace: its cursor is gone, the next poll does not read it.
+func (r *reader) remove(tenantNamespaceID int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.ns, tenantNamespaceID)
+	r.order = slices.DeleteFunc(r.order, func(id int64) bool { return id == tenantNamespaceID })
+}
+
+// extend adds chunk tables to the next polls' reads: the ones a cursor added below the current list
+// may still have rows in. retain drops them again once no window needs them.
+func (r *reader) extend(chunks []int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for _, id := range chunks {
+		if !slices.Contains(r.chunks, id) {
+			r.chunks = append(r.chunks, id)
+		}
+	}
+
+	slices.Sort(r.chunks)
+}
+
 // allLive reports whether every namespace has reached its horizon.
 func (r *reader) allLive() bool {
 	r.mu.Lock()

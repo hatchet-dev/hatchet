@@ -17,6 +17,8 @@ type Repository interface {
 	Scheduler() SchedulerRepository
 	Partitions() *PartitionCache
 	Views() ViewController
+	// OLAP is the API's read model of v2 tenants and the writer that keeps it (05b-olap-core.md).
+	OLAP() OLAPRepository
 }
 
 type sharedRepository struct {
@@ -32,6 +34,7 @@ type repositoryImpl struct {
 	scheduler  SchedulerRepository
 	partitions *PartitionCache
 	views      ViewController
+	olap       OLAPRepository
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
@@ -43,13 +46,15 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)
 	log := newEventLog(shared)
+	configs := newConfigRepository(shared)
 
 	return &repositoryImpl{
 		tenants:    tenants,
-		configs:    newConfigRepository(shared),
+		configs:    configs,
 		scheduler:  newSchedulerRepository(shared, log, wakeups),
 		partitions: partitions,
 		views:      newViewController(shared, log, partitions, wakeups),
+		olap:       newOLAPRepository(shared, configs, partitions),
 	}
 }
 
@@ -58,3 +63,4 @@ func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
 func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
+func (r *repositoryImpl) OLAP() OLAPRepository           { return r.olap }

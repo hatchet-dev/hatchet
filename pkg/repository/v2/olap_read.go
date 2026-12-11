@@ -1,0 +1,1232 @@
+package v2
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+)
+
+// The read side of the OLAP repository (05b-olap-core.md): GETs from the core views and the log,
+// LISTs as the union of the OLAP rows and the namespace's tail, all the reads of one list inside one
+// REPEATABLE READ snapshot so the cursor, the OLAP rows and the tail agree.
+
+// GET paths.
+
+func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool) (*RunRow, error) {
+	row, err := r.queries.GetRun(ctx, r.pool, id)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("could not read run %s: %w", id, err)
+	}
+
+	place, err := r.partitions.Resolve(ctx, row.TenantID, row.Namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	versions, err := r.describeVersions(ctx, []uuid.UUID{row.TaskVersionID})
+
+	if err != nil {
+		return nil, err
+	}
+
+	kind := sqlcv2.V2TaskVersionKindTASK
+
+	if v, ok := versions[row.TaskVersionID]; ok {
+		kind = v.Kind
+	}
+
+	run := &RunRow{
+		ID:                 row.ID,
+		TenantID:           row.TenantID,
+		Namespace:          row.Namespace,
+		TenantNamespaceID:  place.TenantNamespaceID,
+		TaskVersionID:      row.TaskVersionID,
+		Kind:               kind,
+		Status:             coreStatus(row.Status, row.Finalized),
+		RootTaskID:         row.RootTaskID,
+		ParentTaskID:       row.ParentTaskID,
+		DisplayName:        row.DisplayName,
+		WorkerID:           row.WorkerID,
+		RetryCount:         row.RetryCount,
+		AdditionalMetadata: row.AdditionalMetadata,
+		StartedAt:          timePtr(row.StartedAt),
+		FinishedAt:         timePtr(row.FinishedAt),
+		ErrorMessage:       textPtr(row.ErrorMessage),
+		CreatedEventID:     row.CreatedEventID,
+		FinalizedEventID:   int8Ptr(row.FinalizedEventID),
+		LastEventID:        row.LastEventID,
+		ChunkRanges:        row.ChunkRanges,
+	}
+
+	// the TASK_CREATED event: the trigger always, the metadata of a finalized run (not on its row),
+	// the input when asked
+	chunks := run.chunks()
+
+	if len(chunks) == 0 {
+		return run, nil
+	}
+
+	created, err := r.readEvent(ctx, run.TenantNamespaceID, run.ID, run.CreatedEventID, chunks[:1])
+
+	if err != nil {
+		return nil, err
+	}
+
+	if created != nil {
+		var h TaskCreatedHeader
+
+		if hb, err := HeaderOf(created.Payload); err == nil && json.Unmarshal(hb, &h) == nil {
+			if h.Trigger != nil {
+				run.TriggeringEventID = &h.Trigger.EventID
+			}
+
+			if run.AdditionalMetadata == nil {
+				run.AdditionalMetadata = h.AdditionalMetadata
+			}
+		}
+
+		if payloads {
+			run.Input, _ = BodyOf(created.Payload)
+		}
+	}
+
+	if payloads && run.FinalizedEventID != nil {
+		final, err := r.readEvent(ctx, run.TenantNamespaceID, run.ID, *run.FinalizedEventID, chunks)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if final != nil {
+			run.Output, _ = BodyOf(final.Payload)
+		}
+	}
+
+	return run, nil
+}
+
+// coreStatus maps a view row's status to the API's five.
+func coreStatus(status string, finalized bool) sqlcv2.V2OlapRunStatus {
+	if finalized {
+		if status == string(sqlcv2.V2RunFinalStatusSKIPPED) {
+			return sqlcv2.V2OlapRunStatusCOMPLETED
+		}
+
+		return sqlcv2.V2OlapRunStatus(status)
+	}
+
+	if s := sqlcv2.V2RunStatus(status); s == sqlcv2.V2RunStatusASSIGNED || s == sqlcv2.V2RunStatusRUNNING {
+		return sqlcv2.V2OlapRunStatusRUNNING
+	}
+
+	return sqlcv2.V2OlapRunStatusQUEUED
+}
+
+// readEvent probes the chunks for one event of a topic by primary key; nil when no chunk has it
+// (the chunk is gone).
+func (r *olapRepository) readEvent(ctx context.Context, tenantNamespaceID int64, topicID uuid.UUID, eventID int64, chunks []int64) (*sqlcv2.GetEventRow, error) {
+	for i := len(chunks) - 1; i >= 0; i-- {
+		ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, chunks[i]), sqlcv2.GetEventParams{TenantNamespaceID: tenantNamespaceID, TopicID: topicID, ID: eventID})
+
+		if err == nil {
+			return ev, nil
+		}
+
+		if !errors.Is(err, pgx.ErrNoRows) && !isMissingTable(err) {
+			return nil, fmt.Errorf("could not read event %d of %s: %w", eventID, topicID, err)
+		}
+	}
+
+	return nil, nil
+}
+
+// isMissingTable: the chunk table was dropped between the ranges read and the probe.
+func isMissingTable(err error) bool {
+	var pgErr interface{ SQLState() string }
+
+	return errors.As(err, &pgErr) && pgErr.SQLState() == "42P01"
+}
+
+func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input, output bool) error {
+	type probe struct {
+		row    *RunRow
+		output bool
+		res    *sqlcv2.GetEventPayloadBatchResults
+	}
+
+	p := NewPipeline()
+	var probes []probe
+
+	for _, row := range rows {
+		chunks := row.chunks()
+
+		if len(chunks) == 0 {
+			continue
+		}
+
+		if input {
+			probes = append(probes, probe{row: row, res: r.queries.GetEventPayload(ctx, p.Chunk(chunks[0]), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: row.TenantNamespaceID, TopicID: row.ID, ID: row.CreatedEventID}})})
+		}
+
+		if output && row.FinalizedEventID != nil {
+			// the final event is in the last chunk the topic wrote to
+			probes = append(probes, probe{row: row, output: true, res: r.queries.GetEventPayload(ctx, p.Chunk(chunks[len(chunks)-1]), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: row.TenantNamespaceID, TopicID: row.ID, ID: *row.FinalizedEventID}})})
+		}
+	}
+
+	if len(probes) == 0 {
+		return nil
+	}
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return err
+	}
+
+	var readErr error
+
+	for _, pr := range probes {
+		pr.res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+			if err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
+					readErr = err
+				}
+
+				return
+			}
+
+			body, err := BodyOf(row.Payload)
+
+			if err != nil {
+				return
+			}
+
+			if pr.output {
+				pr.row.Output = body
+			} else {
+				pr.row.Input = body
+			}
+		})
+	}
+
+	if err := p.Close(); err != nil {
+		return err
+	}
+
+	return readErr
+}
+
+func (r *olapRepository) ListTaskEvents(ctx context.Context, run *RunRow, payloads bool) ([]*TaskEvent, error) {
+	chunks := run.chunks()
+
+	if len(chunks) == 0 {
+		return nil, nil
+	}
+
+	p := NewPipeline()
+	results := make([]*sqlcv2.ReadTopicEventsBatchResults, len(chunks))
+
+	for i, chunkID := range chunks {
+		results[i] = r.queries.ReadTopicEvents(ctx, p.Chunk(chunkID), []sqlcv2.ReadTopicEventsParams{{TenantNamespaceID: run.TenantNamespaceID, TopicID: run.ID}})
+	}
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return nil, err
+	}
+
+	var out []*TaskEvent
+	var readErr error
+
+	for i, res := range results {
+		res.Query(func(_ int, items []*sqlcv2.ReadTopicEventsRow, err error) {
+			if err != nil {
+				if readErr == nil && !isMissingTable(err) {
+					readErr = err
+				}
+
+				return
+			}
+
+			for _, it := range items {
+				if ev := taskEventOf(run.ID, it, chunks[i], payloads); ev != nil {
+					out = append(out, ev)
+				}
+			}
+		})
+	}
+
+	if err := p.Close(); err != nil && readErr == nil {
+		readErr = err
+	}
+
+	if readErr != nil {
+		return nil, readErr
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+
+	return out, nil
+}
+
+// timelineKinds are the kinds of a task's topic the timeline shows.
+var timelineKinds = []EventKind{
+	EventKindTaskCreated, EventKindTaskAssigned, EventKindTaskStarted, EventKindTaskCompleted, EventKindTaskFailed,
+	EventKindTaskCancelled, EventKindTaskSkipped, EventKindTaskRequeued, EventKindTaskAssignmentLost,
+}
+
+// taskEventOf is one log row of a task's topic as a timeline event; nil for the kinds the timeline
+// does not show.
+func taskEventOf(taskID uuid.UUID, row *sqlcv2.ReadTopicEventsRow, chunkID int64, payloads bool) *TaskEvent {
+	kind := EventKind(row.Kind)
+
+	if !slices.Contains(timelineKinds, kind) {
+		return nil
+	}
+
+	ev := &TaskEvent{ID: row.ID, TaskID: taskID, Kind: kind, Timestamp: row.InsertedAt.Time, InsertedAt: row.InsertedAt.Time, ChunkID: chunkID}
+	hb, err := HeaderOf(row.Payload)
+
+	if err != nil {
+		return ev
+	}
+
+	switch {
+	case kind == EventKindTaskAssigned:
+		var h TaskAssignedHeader
+
+		if json.Unmarshal(hb, &h) == nil {
+			w, a := h.WorkerID, h.Attempt
+			ev.WorkerID, ev.Attempt = &w, &a
+			ev.Timestamp = reportTime(h.At, row.InsertedAt.Time)
+			ev.Message = fmt.Sprintf("Assigned to worker %s", h.WorkerID)
+		}
+	case kind == EventKindTaskStarted, kind == EventKindTaskCompleted, kind == EventKindTaskFailed, kind == EventKindTaskCancelled, kind == EventKindTaskSkipped:
+		var h ReportHeader
+
+		if json.Unmarshal(hb, &h) == nil {
+			ev.Attempt = h.Attempt
+			ev.Error = h.Error
+			ev.Timestamp = reportTime(h.At, row.InsertedAt.Time)
+			ev.Message = h.Reason
+
+			if kind == EventKindTaskCompleted && payloads {
+				ev.Output, _ = BodyOf(row.Payload)
+			}
+		}
+	case kind == EventKindTaskRequeued:
+		var h TaskRequeuedHeader
+
+		if json.Unmarshal(hb, &h) == nil {
+			a := h.AbandonedAttempt
+			ev.Attempt = &a
+			ev.Timestamp = reportTime(h.At, row.InsertedAt.Time)
+			ev.Message = fmt.Sprintf("Requeued: %s", h.Reason)
+		}
+	case kind == EventKindTaskAssignmentLost:
+		var h AssignmentLostHeader
+
+		if json.Unmarshal(hb, &h) == nil {
+			w, a := h.WorkerID, h.Attempt
+			ev.WorkerID, ev.Attempt = &w, &a
+			ev.Timestamp = reportTime(h.At, row.InsertedAt.Time)
+			ev.Message = "Assignment not acknowledged, sent again"
+		}
+	}
+
+	return ev
+}
+
+func (r *olapRepository) GetShape(ctx context.Context, taskVersionID uuid.UUID) ([]*ShapeStep, error) {
+	rows, err := r.queries.ListStepParents(ctx, r.pool, taskVersionID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]*ShapeStep, 0, len(rows))
+
+	for _, row := range rows {
+		out = append(out, &ShapeStep{TaskVersionID: row.StepTaskVersionID, ReadableID: row.StepReadableID.String, Name: row.Name, ParentIDs: row.ParentStepTaskVersionIds})
+	}
+
+	return out, nil
+}
+
+// LIST paths.
+
+// withTails runs fn inside one REPEATABLE READ read-only transaction with the tails of every
+// namespace of the tenant read first, so the OLAP reads of fn see the snapshot the cursors came from.
+func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn func(tx pgx.Tx, tails []*tail) error) error {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+
+	if err != nil {
+		return err
+	}
+
+	defer tx.Rollback(ctx) // nolint:errcheck
+
+	namespaces, err := r.queries.ListTenantNamespaces(ctx, tx, tenantID)
+
+	if err != nil {
+		return fmt.Errorf("could not list the tenant's namespaces: %w", err)
+	}
+
+	tails := make([]*tail, 0, len(namespaces))
+
+	for _, ns := range namespaces {
+		t, err := r.readTail(ctx, tx, Namespace{ID: ns.ID.Int64, TenantID: tenantID, Namespace: ns.Namespace, PartitionID: ns.PartitionID})
+
+		if err != nil {
+			return err
+		}
+
+		tails = append(tails, t)
+	}
+
+	if err := fn(tx, tails); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+// tailTopicIDs is every task topic any tail touches.
+func tailTopicIDs(tails []*tail) []uuid.UUID {
+	var ids []uuid.UUID
+
+	for _, t := range tails {
+		ids = append(ids, t.ids()...)
+	}
+
+	if ids == nil {
+		ids = []uuid.UUID{}
+	}
+
+	return ids
+}
+
+// mergeTails is every row the tails contribute given the table rows of their topics.
+func mergeTails(tails []*tail, table map[uuid.UUID]*RunRow) []*RunRow {
+	var out []*RunRow
+
+	for _, t := range tails {
+		out = append(out, t.merged(table)...)
+	}
+
+	return out
+}
+
+// bounds is the id window of a since / until filter.
+func bounds(since time.Time, until *time.Time) (uuid.UUID, uuid.UUID) {
+	to := uuid.Max
+
+	if until != nil {
+		to = uuidv7LowerBound(until.Add(time.Millisecond))
+	}
+
+	return uuidv7LowerBound(since), to
+}
+
+// matches is the list filter in Go, for the tail's rows (the SQL applies the same to the table's).
+func (o ListRunsOpts) matches(row *RunRow) bool {
+	from, to := bounds(o.Since, o.Until)
+
+	if compareUUID(row.ID, from) < 0 || compareUUID(row.ID, to) >= 0 {
+		return false
+	}
+
+	if o.OnlyTasks {
+		if row.Kind == sqlcv2.V2TaskVersionKindDAG {
+			return false
+		}
+	} else if row.RootTaskID != row.ID {
+		return false
+	}
+
+	if len(o.Statuses) > 0 && !slices.Contains(o.Statuses, row.Status) {
+		return false
+	}
+
+	if len(o.TaskVersionIDs) > 0 && !slices.Contains(o.TaskVersionIDs, row.TaskVersionID) {
+		return false
+	}
+
+	if o.WorkerID != nil && (row.WorkerID == nil || *row.WorkerID != *o.WorkerID) {
+		return false
+	}
+
+	if o.ParentTaskID != nil && (row.ParentTaskID == nil || *row.ParentTaskID != *o.ParentTaskID) {
+		return false
+	}
+
+	if o.TriggeringEventID != nil && (row.TriggeringEventID == nil || *row.TriggeringEventID != *o.TriggeringEventID) {
+		return false
+	}
+
+	return metadataMatches(row.AdditionalMetadata, o.AdditionalMetadata, o.AdditionalMetadataAny)
+}
+
+// metadataMatches is jsonb @> for the flat key:value filters: every pair (or any, for the OR form)
+// must be a top-level key whose value is the string, or whose text form is it.
+func metadataMatches(metadata []byte, filters map[string]string, anyOf bool) bool {
+	if len(filters) == 0 {
+		return true
+	}
+
+	var doc map[string]json.RawMessage
+
+	if json.Unmarshal(metadata, &doc) != nil {
+		return false
+	}
+
+	for k, v := range filters {
+		raw, ok := doc[k]
+		match := false
+
+		if ok {
+			var s string
+
+			if json.Unmarshal(raw, &s) == nil {
+				match = s == v
+			} else {
+				match = string(raw) == v
+			}
+		}
+
+		if anyOf && match {
+			return true
+		}
+
+		if !anyOf && !match {
+			return false
+		}
+	}
+
+	return !anyOf
+}
+
+func compareUUID(a, b uuid.UUID) int {
+	return slices.Compare(a[:], b[:])
+}
+
+// metadataArgs is the filters as the SQL takes them: one document for the AND form, one per pair
+// for the OR form.
+func metadataArgs(filters map[string]string, anyOf bool) ([]byte, [][]byte) {
+	if len(filters) == 0 {
+		return nil, nil
+	}
+
+	if anyOf && len(filters) > 1 {
+		docs := make([][]byte, 0, len(filters))
+
+		for k, v := range filters {
+			d, _ := json.Marshal(map[string]string{k: v})
+			docs = append(docs, d)
+		}
+
+		return nil, docs
+	}
+
+	d, _ := json.Marshal(filters)
+
+	return d, nil
+}
+
+func nullStatuses(s []sqlcv2.V2OlapRunStatus) []sqlcv2.V2OlapRunStatus {
+	if len(s) == 0 {
+		return nil
+	}
+
+	return s
+}
+
+func nullUUIDs(s []uuid.UUID) []uuid.UUID {
+	if len(s) == 0 {
+		return nil
+	}
+
+	return s
+}
+
+// ListRuns merges the tail by mechanic A (apply in a rolled-back transaction) when the tail is within
+// readApplyMax events, else by mechanic B (in Go); opts.Mechanic forces one.
+func (r *olapRepository) ListRuns(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunRow, int64, error) {
+	if opts.Mechanic == ListMechanicMerge {
+		return r.listRunsMerge(ctx, tenantID, opts)
+	}
+
+	rows, total, applied, err := r.listRunsApply(ctx, tenantID, opts)
+
+	if err != nil || applied {
+		return rows, total, err
+	}
+
+	return r.listRunsMerge(ctx, tenantID, opts)
+}
+
+// listRunsApply is mechanic A: one READ COMMITTED read-write transaction that applies every
+// namespace's tail with the writer's statements, lists, and rolls back. applied is false when a tail
+// is deeper than readApplyMax and nothing was done (unless opts.Mechanic forces it).
+func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) (out []*RunRow, total int64, applied bool, err error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	// never committed: the writer is the only committer of the OLAP tables
+	defer tx.Rollback(ctx) // nolint:errcheck
+
+	namespaces, err := r.queries.ListTenantNamespaces(ctx, tx, tenantID)
+
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("could not list the tenant's namespaces: %w", err)
+	}
+
+	p := NewPipeline()
+
+	for _, ns := range namespaces {
+		n := Namespace{ID: ns.ID.Int64, TenantID: tenantID, Namespace: ns.Namespace, PartitionID: ns.PartitionID}
+		t, err := r.readTail(ctx, tx, n)
+
+		if err != nil {
+			return nil, 0, false, err
+		}
+
+		if len(t.rows) > readApplyMax && opts.Mechanic != ListMechanicApply {
+			return nil, 0, false, nil
+		}
+
+		if err := r.queueBatch(ctx, tx, p, n, t.rows, false); err != nil {
+			return nil, 0, false, err
+		}
+	}
+
+	if p.Len() > 0 {
+		if err := p.Send(ctx, tx); err != nil {
+			return nil, 0, false, err
+		}
+
+		if err := p.Close(); err != nil {
+			return nil, 0, false, fmt.Errorf("could not apply the tail: %w", err)
+		}
+	}
+
+	from, to := bounds(opts.Since, opts.Until)
+	all, anyOf := metadataArgs(opts.AdditionalMetadata, opts.AdditionalMetadataAny)
+
+	rows, err := r.queries.ListOLAPRuns(ctx, tx, sqlcv2.ListOLAPRunsParams{
+		TenantID:          tenantID,
+		IDFrom:            from,
+		IDTo:              to,
+		OnlyTasks:         opts.OnlyTasks,
+		Statuses:          nullStatuses(opts.Statuses),
+		TaskVersionIds:    nullUUIDs(opts.TaskVersionIDs),
+		WorkerID:          opts.WorkerID,
+		ParentTaskID:      opts.ParentTaskID,
+		TriggeringEventID: opts.TriggeringEventID,
+		MetadataAll:       all,
+		MetadataAny:       anyOf,
+		ExcludeIds:        []uuid.UUID{},
+		RowLimit:          opts.Limit,
+		RowOffset:         opts.Offset,
+	})
+
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("could not list runs: %w", err)
+	}
+
+	out = make([]*RunRow, 0, len(rows))
+
+	for _, row := range rows {
+		total = row.Total
+		out = append(out, rowOf(&row.V2OlapRun))
+	}
+
+	return out, total, true, nil
+}
+
+// listRunsMerge is mechanic B: the table's page without the tail's topics, the tail laid over its
+// topics' rows in Go, filter, sort and page in Go.
+func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunRow, int64, error) {
+	var (
+		out   []*RunRow
+		total int64
+	)
+
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		from, to := bounds(opts.Since, opts.Until)
+		all, anyOf := metadataArgs(opts.AdditionalMetadata, opts.AdditionalMetadataAny)
+		exclude := tailTopicIDs(tails)
+
+		// the table's page, offset + limit deep because the tail's rows interleave anywhere above it
+		rows, err := r.queries.ListOLAPRuns(ctx, tx, sqlcv2.ListOLAPRunsParams{
+			TenantID:          tenantID,
+			IDFrom:            from,
+			IDTo:              to,
+			OnlyTasks:         opts.OnlyTasks,
+			Statuses:          nullStatuses(opts.Statuses),
+			TaskVersionIds:    nullUUIDs(opts.TaskVersionIDs),
+			WorkerID:          opts.WorkerID,
+			ParentTaskID:      opts.ParentTaskID,
+			TriggeringEventID: opts.TriggeringEventID,
+			MetadataAll:       all,
+			MetadataAny:       anyOf,
+			ExcludeIds:        exclude,
+			RowLimit:          opts.Offset + opts.Limit,
+			RowOffset:         0,
+		})
+
+		if err != nil {
+			return fmt.Errorf("could not list runs: %w", err)
+		}
+
+		merged := make([]*RunRow, 0, len(rows))
+
+		for _, row := range rows {
+			total = row.Total
+			merged = append(merged, rowOf(&row.V2OlapRun))
+		}
+
+		// the tail's topics: their table rows with the tail laid over, and the rows created in the tail
+		tailRows, err := r.tailRows(ctx, tx, tenantID, tails, exclude)
+
+		if err != nil {
+			return err
+		}
+
+		for _, row := range tailRows {
+			if opts.matches(row) {
+				merged = append(merged, row)
+				total++
+			}
+		}
+
+		sort.Slice(merged, func(i, j int) bool { return compareUUID(merged[i].ID, merged[j].ID) > 0 })
+
+		if int(opts.Offset) < len(merged) {
+			merged = merged[opts.Offset:]
+		} else {
+			merged = nil
+		}
+
+		if int(opts.Limit) < len(merged) {
+			merged = merged[:opts.Limit]
+		}
+
+		out = merged
+
+		return nil
+	})
+
+	return out, total, err
+}
+
+// tailRows is every row the tails contribute: the table rows of their topics (read by id inside tx)
+// with the tail laid over, plus the rows created in the tail without a table row.
+func (r *olapRepository) tailRows(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tails []*tail, ids []uuid.UUID) ([]*RunRow, error) {
+	table := make(map[uuid.UUID]*RunRow)
+
+	if len(ids) > 0 {
+		rows, err := r.queries.ListOLAPRunsByIDs(ctx, tx, sqlcv2.ListOLAPRunsByIDsParams{TenantID: tenantID, Ids: ids})
+
+		if err != nil {
+			return nil, fmt.Errorf("could not read the tail's rows: %w", err)
+		}
+
+		for _, row := range rows {
+			table[row.ID] = rowOf(row)
+		}
+	}
+
+	return mergeTails(tails, table), nil
+}
+
+func (r *olapRepository) ListRunIDs(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		from, to := bounds(opts.Since, opts.Until)
+		all, _ := metadataArgs(opts.AdditionalMetadata, false)
+		exclude := tailTopicIDs(tails)
+
+		ids, err := r.queries.ListOLAPRunIDs(ctx, tx, sqlcv2.ListOLAPRunIDsParams{
+			TenantID:       tenantID,
+			IDFrom:         from,
+			IDTo:           to,
+			Statuses:       nullStatuses(opts.Statuses),
+			TaskVersionIds: nullUUIDs(opts.TaskVersionIDs),
+			MetadataAll:    all,
+			ExcludeIds:     exclude,
+		})
+
+		if err != nil {
+			return fmt.Errorf("could not list run ids: %w", err)
+		}
+
+		tailRows, err := r.tailRows(ctx, tx, tenantID, tails, exclude)
+
+		if err != nil {
+			return err
+		}
+
+		opts.OnlyTasks = false
+
+		for _, row := range tailRows {
+			if opts.matches(row) {
+				ids = append(ids, row.ID)
+			}
+		}
+
+		sort.Slice(ids, func(i, j int) bool { return compareUUID(ids[i], ids[j]) > 0 })
+		out = ids
+
+		return nil
+	})
+
+	return out, err
+}
+
+func (r *olapRepository) ListRunsByIDs(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*RunRow, error) {
+	var out []*RunRow
+
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		rows, err := r.queries.ListOLAPRunsByIDs(ctx, tx, sqlcv2.ListOLAPRunsByIDsParams{TenantID: tenantID, Ids: ids})
+
+		if err != nil {
+			return err
+		}
+
+		table := make(map[uuid.UUID]*RunRow, len(rows))
+
+		for _, row := range rows {
+			table[row.ID] = rowOf(row)
+		}
+
+		for _, t := range tails {
+			for id, tt := range t.topics {
+				if slices.Contains(ids, id) {
+					if row := tt.apply(table[id]); row != nil {
+						table[id] = row
+					}
+				}
+			}
+		}
+
+		for _, id := range ids {
+			if row, ok := table[id]; ok {
+				out = append(out, row)
+			}
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+func (r *olapRepository) ListChildren(ctx context.Context, tenantID uuid.UUID, parentIDs []uuid.UUID) ([]*RunRow, error) {
+	var out []*RunRow
+
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		rows, err := r.queries.ListOLAPChildren(ctx, tx, sqlcv2.ListOLAPChildrenParams{ParentTaskIds: parentIDs, TenantID: tenantID})
+
+		if err != nil {
+			return fmt.Errorf("could not list children: %w", err)
+		}
+
+		table := make(map[uuid.UUID]*RunRow, len(rows))
+
+		for _, row := range rows {
+			table[row.ID] = rowOf(row)
+		}
+
+		// a tail topic's table row that is not a child was not read above: read the rest by id
+		exclude := tailTopicIDs(tails)
+		var missing []uuid.UUID
+
+		for _, id := range exclude {
+			if _, ok := table[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+
+		if len(missing) > 0 {
+			more, err := r.queries.ListOLAPRunsByIDs(ctx, tx, sqlcv2.ListOLAPRunsByIDsParams{TenantID: tenantID, Ids: missing})
+
+			if err != nil {
+				return err
+			}
+
+			for _, row := range more {
+				table[row.ID] = rowOf(row)
+			}
+		}
+
+		for _, row := range mergeTails(tails, table) {
+			table[row.ID] = row
+		}
+
+		for _, row := range table {
+			if row.ParentTaskID != nil && slices.Contains(parentIDs, *row.ParentTaskID) {
+				out = append(out, row)
+			}
+		}
+
+		sort.Slice(out, func(i, j int) bool { return compareUUID(out[i].ID, out[j].ID) < 0 })
+
+		return nil
+	})
+
+	return out, err
+}
+
+func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) (map[sqlcv2.V2OlapRunStatus]int64, error) {
+	counts := make(map[sqlcv2.V2OlapRunStatus]int64)
+
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		from, to := bounds(opts.Since, opts.Until)
+		exclude := tailTopicIDs(tails)
+
+		rows, err := r.queries.CountOLAPRunsByStatus(ctx, tx, sqlcv2.CountOLAPRunsByStatusParams{
+			TenantID:       tenantID,
+			IDFrom:         from,
+			IDTo:           to,
+			TaskVersionIds: nullUUIDs(opts.TaskVersionIDs),
+			ExcludeIds:     exclude,
+		})
+
+		if err != nil {
+			return fmt.Errorf("could not count runs: %w", err)
+		}
+
+		for _, row := range rows {
+			counts[row.Status] = row.Count
+		}
+
+		tailRows, err := r.tailRows(ctx, tx, tenantID, tails, exclude)
+
+		if err != nil {
+			return err
+		}
+
+		opts.OnlyTasks = true
+		opts.Statuses = nil
+
+		for _, row := range tailRows {
+			if opts.matches(row) {
+				counts[row.Status]++
+			}
+		}
+
+		return nil
+	})
+
+	return counts, err
+}
+
+func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, since, until time.Time, bucket time.Duration) ([]*Point, error) {
+	from, to := bounds(since, &until)
+
+	rows, err := r.queries.CountOLAPRunPoints(ctx, r.pool, sqlcv2.CountOLAPRunPointsParams{
+		BucketSeconds: int64(bucket / time.Second),
+		TenantID:      tenantID,
+		IDFrom:        from,
+		IDTo:          to,
+	})
+
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]*Point, 0, len(rows))
+
+	for _, row := range rows {
+		var t time.Time
+
+		if ts, ok := row.Bucket.(time.Time); ok {
+			t = ts
+		}
+
+		out = append(out, &Point{Time: t, Succeeded: row.Succeeded, Failed: row.Failed})
+	}
+
+	return out, nil
+}
+
+// Events.
+
+func eventOf(e *sqlcv2.V2OlapEvent) *Event {
+	ev := &Event{ID: e.ID, TenantID: e.TenantID, Namespace: e.Namespace, TenantNamespaceID: e.TenantNamespaceID, Key: e.Key, AdditionalMetadata: e.AdditionalMetadata, LogID: e.LastEventID}
+
+	if chunks := chunksOf(e.ChunkRanges); len(chunks) > 0 {
+		ev.ChunkID = chunks[0]
+	}
+
+	return ev
+}
+
+func (r *olapRepository) GetEvent(ctx context.Context, tenantID, id uuid.UUID, payload bool) (*Event, error) {
+	row, err := r.queries.GetOLAPEvent(ctx, r.pool, id)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	if row.TenantID != tenantID {
+		return nil, nil
+	}
+
+	ev := eventOf(row)
+
+	err = r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		return r.fillEvents(ctx, tx, tenantID, tails, []*Event{ev}, payload)
+	})
+
+	if err != nil {
+		return nil, err
+	}
+
+	return ev, nil
+}
+
+// fillEvents adds the triggered runs (table and tail) and, when asked, the bodies of the events.
+func (r *olapRepository) fillEvents(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tails []*tail, events []*Event, payload bool) error {
+	if len(events) == 0 {
+		return nil
+	}
+
+	ids := make([]uuid.UUID, 0, len(events))
+	byID := make(map[uuid.UUID]*Event, len(events))
+
+	for _, ev := range events {
+		ids = append(ids, ev.ID)
+		byID[ev.ID] = ev
+		ev.Runs = []TriggeredRun{}
+	}
+
+	rows, err := r.queries.ListOLAPRunsByTriggeringEvents(ctx, tx, sqlcv2.ListOLAPRunsByTriggeringEventsParams{EventIds: ids, TenantID: tenantID})
+
+	if err != nil {
+		return fmt.Errorf("could not list the events' runs: %w", err)
+	}
+
+	runs := make(map[uuid.UUID]*RunRow, len(rows))
+
+	for _, row := range rows {
+		runs[row.ID] = &RunRow{ID: row.ID, TriggeringEventID: row.TriggeringEventID, Status: row.Status, LastEventID: 0}
+	}
+
+	// the tail: created rows with one of the events as trigger, and status changes of the rows above.
+	// A table row read here carries no pointer, so a tail state always applies to it (the tail is
+	// newer than any table row of the same snapshot or it would be at or below the cursor).
+	for _, t := range tails {
+		for id, tt := range t.topics {
+			if row, ok := runs[id]; ok {
+				if tt.status != nil {
+					row.Status = *tt.status
+				}
+			} else if tt.created != nil && tt.created.TriggeringEventID != nil {
+				if _, ok := byID[*tt.created.TriggeringEventID]; ok {
+					runs[id] = tt.apply(nil)
+				}
+			}
+		}
+	}
+
+	runIDs := make([]uuid.UUID, 0, len(runs))
+
+	for id := range runs {
+		runIDs = append(runIDs, id)
+	}
+
+	sort.Slice(runIDs, func(i, j int) bool { return compareUUID(runIDs[i], runIDs[j]) < 0 })
+
+	for _, id := range runIDs {
+		row := runs[id]
+		byID[*row.TriggeringEventID].Runs = append(byID[*row.TriggeringEventID].Runs, TriggeredRun{ID: row.ID, Status: row.Status})
+	}
+
+	if !payload {
+		return nil
+	}
+
+	p := NewPipeline()
+	results := make([]*sqlcv2.GetEventPayloadBatchResults, len(events))
+
+	for i, ev := range events {
+		results[i] = r.queries.GetEventPayload(ctx, p.Chunk(ev.ChunkID), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: ev.TenantNamespaceID, TopicID: ev.ID, ID: ev.LogID}})
+	}
+
+	if err := p.Send(ctx, tx); err != nil {
+		return err
+	}
+
+	var readErr error
+
+	for i, res := range results {
+		res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+			if err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) && !isMissingTable(err) && readErr == nil {
+					readErr = err
+				}
+
+				return
+			}
+
+			events[i].Payload, _ = BodyOf(row.Payload)
+		})
+	}
+
+	if err := p.Close(); err != nil && readErr == nil {
+		readErr = err
+	}
+
+	return readErr
+}
+
+// matches is the events filter in Go, for the tail's events; the run-based filters look at the
+// runs the tail created for the event.
+func (o ListEventsOpts) matches(ev *Event, tails []*tail) bool {
+	from, to := bounds(o.Since, o.Until)
+
+	if compareUUID(ev.ID, from) < 0 || compareUUID(ev.ID, to) >= 0 {
+		return false
+	}
+
+	if len(o.Keys) > 0 && !slices.Contains(o.Keys, ev.Key) {
+		return false
+	}
+
+	if len(o.EventIDs) > 0 && !slices.Contains(o.EventIDs, ev.ID) {
+		return false
+	}
+
+	if !metadataMatches(ev.AdditionalMetadata, o.AdditionalMetadata, false) {
+		return false
+	}
+
+	if len(o.RunTaskVersionIDs) == 0 && len(o.RunStatuses) == 0 {
+		return true
+	}
+
+	versionOK, statusOK := len(o.RunTaskVersionIDs) == 0, len(o.RunStatuses) == 0
+
+	for _, t := range tails {
+		for _, tt := range t.topics {
+			if tt.created == nil || tt.created.TriggeringEventID == nil || *tt.created.TriggeringEventID != ev.ID {
+				continue
+			}
+
+			row := tt.apply(nil)
+
+			if slices.Contains(o.RunTaskVersionIDs, row.TaskVersionID) {
+				versionOK = true
+			}
+
+			if slices.Contains(o.RunStatuses, row.Status) {
+				statusOK = true
+			}
+		}
+	}
+
+	return versionOK && statusOK
+}
+
+func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opts ListEventsOpts) ([]*Event, int64, error) {
+	var (
+		out   []*Event
+		total int64
+	)
+
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		from, to := bounds(opts.Since, opts.Until)
+		all, _ := metadataArgs(opts.AdditionalMetadata, false)
+		exclude := []uuid.UUID{}
+
+		for _, t := range tails {
+			for id := range t.events {
+				exclude = append(exclude, id)
+			}
+		}
+
+		var keys []string
+
+		if len(opts.Keys) > 0 {
+			keys = opts.Keys
+		}
+
+		rows, err := r.queries.ListOLAPEvents(ctx, tx, sqlcv2.ListOLAPEventsParams{
+			TenantID:          tenantID,
+			IDFrom:            from,
+			IDTo:              to,
+			Keys:              keys,
+			EventIds:          nullUUIDs(opts.EventIDs),
+			MetadataAll:       all,
+			RunTaskVersionIds: nullUUIDs(opts.RunTaskVersionIDs),
+			RunStatuses:       nullStatuses(opts.RunStatuses),
+			ExcludeIds:        exclude,
+			RowLimit:          opts.Offset + opts.Limit,
+		})
+
+		if err != nil {
+			return fmt.Errorf("could not list events: %w", err)
+		}
+
+		merged := make([]*Event, 0, len(rows))
+
+		for _, row := range rows {
+			total = row.Total
+			merged = append(merged, eventOf(&row.V2OlapEvent))
+		}
+
+		for _, t := range tails {
+			for _, ev := range t.events {
+				if opts.matches(ev, tails) {
+					merged = append(merged, ev)
+					total++
+				}
+			}
+		}
+
+		sort.Slice(merged, func(i, j int) bool { return compareUUID(merged[i].ID, merged[j].ID) > 0 })
+
+		if int(opts.Offset) < len(merged) {
+			merged = merged[opts.Offset:]
+		} else {
+			merged = nil
+		}
+
+		if int(opts.Limit) < len(merged) {
+			merged = merged[:opts.Limit]
+		}
+
+		out = merged
+
+		return r.fillEvents(ctx, tx, tenantID, tails, out, opts.Payloads)
+	})
+
+	return out, total, err
+}
+
+func (r *olapRepository) ListEventKeys(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
+	return r.queries.ListOLAPEventKeys(ctx, r.pool, tenantID)
+}

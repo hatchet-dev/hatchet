@@ -148,7 +148,7 @@ func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, names
 		})
 	}
 
-	return &repov2.UserEvent{ID: eventID, Key: req.Key, Payload: payload}, tasks, nil
+	return &repov2.UserEvent{ID: eventID, Key: req.Key, Payload: payload, AdditionalMetadata: additionalMeta}, tasks, nil
 }
 
 func v2EventResponse(tenantID uuid.UUID, event *repov2.UserEvent, req *contracts.PushEventRequest) *contracts.Event {
