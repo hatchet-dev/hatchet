@@ -1,0 +1,1093 @@
+package v2
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/hatchet-dev/hatchet/internal/cel"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+	"github.com/hatchet-dev/hatchet/pkg/telemetry"
+)
+
+// UserEvent is an event pushed by a client. It is a topic of its own in the log.
+type UserEvent struct {
+	ID      uuid.UUID
+	Key     string
+	Payload []byte
+}
+
+// DurableSpawn is the durable task whose request spawns the children of a SpawnDurable batch.
+type DurableSpawn struct {
+	TaskID          uuid.UUID
+	InvocationCount int32
+	// StartedAt is set when the parent's start report has not been written yet (it is being
+	// held back, see the dispatcher's start linger): TASK_STARTED is appended to the parent's
+	// topic in this batch, which is also the worker's acknowledgement of the assignment.
+	StartedAt *time.Time
+	// Attempt is the attempt the parent's worker was given; with StartedAt.
+	Attempt *int32
+}
+
+type CreateTaskOpts struct {
+	ID                 uuid.UUID
+	Config             *TaskConfig
+	Input              []byte
+	RootTaskID         uuid.UUID
+	ParentTaskID       *uuid.UUID
+	ChildIndex         *int32
+	ChildKey           *string
+	TriggeringEventID  *uuid.UUID
+	AdditionalMetadata []byte
+	DesiredWorkerID    *uuid.UUID
+	// DesiredWorkerLabels is the JSON v1 stores for a run's labels ([]sqlcv1.GetDesiredLabelsRow).
+	DesiredWorkerLabels []byte
+	// Priority overrides the version's default when the trigger named one (1 to 3, as v1).
+	Priority *int32
+	// NodeID is the entry of the parent's durable log this task is (SpawnDurable only).
+	NodeID int64
+	// idempotencyKey is the version's expression evaluated over the input, set by createTasks.
+	idempotencyKey *string
+}
+
+// IdempotencyCollision is a task that was not created because another run holds its idempotency
+// key (v1's IdempotencyCollision, pkg/repository/idempotency.go).
+type IdempotencyCollision struct {
+	Key            string
+	TaskID         uuid.UUID
+	ExistingTaskID uuid.UUID
+}
+
+// IdempotencyCollisionError is what SpawnDurable returns when a child's key is held: nothing was
+// written.
+type IdempotencyCollisionError struct {
+	Collisions []IdempotencyCollision
+}
+
+func (e *IdempotencyCollisionError) Error() string {
+	existing := make([]string, len(e.Collisions))
+
+	for i, c := range e.Collisions {
+		existing[i] = c.ExistingTaskID.String()
+	}
+
+	return fmt.Sprintf("idempotency key collision: existing run %s", strings.Join(existing, ", "))
+}
+
+// ErrIdempotencyKeyExpression: a version's idempotency key expression could not be evaluated over
+// a task's input (v1 creates the run already failed; v2 refuses the write).
+var ErrIdempotencyKeyExpression = errors.New("could not evaluate idempotency key expression")
+
+// ErrIdempotencyKeyShared: two children of one durable spawn evaluate to the same key. The spawn
+// writes nothing when a child is refused, so the second child would name a run that does not exist.
+var ErrIdempotencyKeyShared = errors.New("children of one durable spawn share an idempotency key")
+
+func (t *CreateTaskOpts) priority() int32 {
+	if t.Priority != nil {
+		return *t.Priority
+	}
+
+	return t.Config.Priority
+}
+
+type FinalizeTaskOpts struct {
+	TaskID       uuid.UUID
+	Status       TaskFinalStatus
+	Payload      []byte
+	ErrorMessage *string
+	IsDurable    bool
+	// Waiter is the durable log entry waiting on the task, satisfied in the same batch.
+	Waiter *Waiter
+	// Attempt, when the worker named one, must be the task's current attempt.
+	Attempt *int32
+	// StartedAt is set when the worker's start report has not been written yet (it arrived just
+	// ahead of this one and was held back for it): TASK_STARTED is appended in this batch,
+	// ahead of the final event.
+	StartedAt *time.Time
+	// DeliveredBy is the caller's process when it holds the waiting task's durable stream and
+	// delivers the satisfied entry itself; nil hands the delivery to the scheduler to route.
+	DeliveredBy *uuid.UUID
+}
+
+// TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
+// RPCs takes from its parent.
+type TaskInfo struct {
+	Namespace          string
+	RootTaskID         uuid.UUID
+	AdditionalMetadata []byte
+	Attempt            int32
+	IsDurable          bool
+	VersionName        string
+	// ActionID names the task as the SDKs know it, with VersionName (TaskName)
+	ActionID string
+	Waiter   *Waiter
+	// durable tasks: the current invocation and the last node of its log
+	InvocationCount int32
+	LatestNodeID    int64
+}
+
+// RunLookup is what a run subscription or GetRunDetails learns about a run: where its events are
+// (its namespace, hence its partition, and the chunks of its topic) and its state.
+type RunLookup struct {
+	ID          uuid.UUID
+	Namespace   string
+	DisplayName string
+	// ActionID names the task as the SDKs know it, with DisplayName (TaskName): the active row's
+	// snapshot while the run is live, empty once it is final (the finalized row does not copy it;
+	// read the TASK_CREATED header)
+	ActionID string
+	// Status is the row's status as the view spells it (v2_run_status while live, v2_run_final_status
+	// once final).
+	Status string
+	// CreatedEventID is the TASK_CREATED event, in the first of Chunks; its header carries the
+	// additional metadata and its body the input.
+	CreatedEventID int64
+	// Chunks are the chunks the run's topic was written to, in order. An event is read from them by
+	// primary key (ReadEvent), the ones it may be in tried in turn.
+	Chunks []int64
+	// Final is nil while the run is live.
+	Final *FinalRun
+}
+
+// FinalRun is a finalized run as its row has it. The body of the final event (a completed run's
+// output) is not on the row: ReadEvent reads it by primary key, in the last chunk or the one before
+// it (its writer may have held the previous chunk across a roll).
+type FinalRun struct {
+	Status       TaskFinalStatus
+	ErrorMessage *string
+	EventID      int64
+}
+
+// finalEventKinds is the lifecycle event that carries each final status.
+var finalEventKinds = map[TaskFinalStatus]EventKind{
+	TaskFinalStatusCompleted: EventKindTaskCompleted,
+	TaskFinalStatusFailed:    EventKindTaskFailed,
+	TaskFinalStatusCancelled: EventKindTaskCancelled,
+}
+
+// The headers of the events this file appends (event-sourced scheduler design, 2.1 and 2.4).
+
+// TaskCreatedHeader carries every column of the task's active row that is not derived from its
+// version, so the views can be rebuilt from the log (the finalized row does not copy
+// additional_metadata: it is read from here through created_event_id). Exported for the readers of
+// a finalized run (the run subscriptions, GetRunDetails), which take the task's action id and
+// metadata from here: the version row is rewritten in place by a registration, the header is not.
+type TaskCreatedHeader struct {
+	Namespace           string                  `json:"namespace"`
+	TaskVersionID       uuid.UUID               `json:"task_version_id"`
+	Revision            int64                   `json:"revision"`
+	ActionID            string                  `json:"action_id"`
+	Queue               string                  `json:"queue"`
+	Priority            int32                   `json:"priority"`
+	SlotType            string                  `json:"slot_type"`
+	Sticky              sqlcv2.V2StickyStrategy `json:"sticky"`
+	DesiredWorker       *uuid.UUID              `json:"desired_worker_id,omitempty"`
+	DesiredWorkerLabels json.RawMessage         `json:"desired_worker_labels,omitempty"`
+	RootTaskID          uuid.UUID               `json:"root_task_id"`
+	ParentTaskID        *uuid.UUID              `json:"parent_task_id,omitempty"`
+	ChildIndex          *int32                  `json:"child_index,omitempty"`
+	ChildKey            *string                 `json:"child_key,omitempty"`
+	AdditionalMetadata  json.RawMessage         `json:"additional_metadata,omitempty"`
+	IdempotencyKey      *string                 `json:"idempotency_key,omitempty"`
+	Waiter              *Waiter                 `json:"waiter,omitempty"`
+	Trigger             *taskTrigger            `json:"trigger,omitempty"`
+}
+
+type taskTrigger struct {
+	EventID uuid.UUID `json:"event_id"`
+}
+
+type userEventHeader struct {
+	Namespace string `json:"namespace"`
+	Key       string `json:"key"`
+}
+
+type durableEntryHeader struct {
+	NodeID          int64     `json:"node_id"`
+	InvocationCount int32     `json:"invocation_count,omitempty"`
+	Kind            string    `json:"kind,omitempty"`
+	TaskID          uuid.UUID `json:"task_id"`
+	Status          string    `json:"status,omitempty"`
+	ChunkID         int64     `json:"chunk_id,omitempty"`
+}
+
+// ReportHeader is the header of TASK_STARTED and of the final events.
+type ReportHeader struct {
+	Attempt         *int32           `json:"attempt,omitempty"`
+	At              time.Time        `json:"at"`
+	Reason          string           `json:"reason,omitempty"`
+	Error           *string          `json:"error,omitempty"`
+	SatisfiedWaiter *satisfiedWaiter `json:"satisfied_waiter,omitempty"`
+}
+
+type satisfiedWaiter struct {
+	Waiter
+	DeliveredBy *uuid.UUID `json:"delivered_by,omitempty"`
+}
+
+func nullTimestamptz(t *time.Time) pgtype.Timestamptz {
+	if t == nil {
+		return pgtype.Timestamptz{}
+	}
+
+	return pgtype.Timestamptz{Time: *t, Valid: true}
+}
+
+// run sends a batch whose only reads are its events, reads them back, closes the pipeline and
+// publishes the wake-up once the batch has committed: on its own, or as the last statements of tx
+// when the caller opened one.
+func (r *viewController) run(ctx context.Context, p *Pipeline, w *wakeup, tx pgx.Tx) error {
+	var db sqlcv2.DBTX = r.pool
+
+	if tx != nil {
+		db = tx
+	}
+
+	if err := p.Send(ctx, db); err != nil {
+		return err
+	}
+
+	readErr := w.read()
+
+	if err := p.Close(); err != nil {
+		return err
+	}
+
+	if tx != nil {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+
+	if readErr != nil {
+		// committed, but the events could not be read back: the scheduler's tail finds them
+		r.l.Error().Err(readErr).Msg("v2 ingest: batch committed but its events could not be read back")
+		return nil
+	}
+
+	w.publish(ctx)
+
+	return nil
+}
+
+func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) ([]IdempotencyCollision, error) {
+	if len(events) == 0 && len(tasks) == 0 {
+		return nil, errors.New("nothing to create")
+	}
+
+	return r.createTasks(ctx, tenantID, namespace, events, nil, tasks)
+}
+
+func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error {
+	if len(tasks) == 0 {
+		return errors.New("nothing to spawn")
+	}
+
+	_, err := r.createTasks(ctx, tenantID, namespace, nil, &parent, tasks)
+
+	return err
+}
+
+const internalIdempotencyKeyPrefix = "hatchet_internal_"
+
+// evalIdempotencyKey is v1's (pkg/repository/trigger.go): the version's CEL expression over the
+// task's input and additional metadata, in the environment idempotency keys get (no run id yet).
+func (r *viewController) evalIdempotencyKey(t *CreateTaskOpts) (string, error) {
+	inputData := make(map[string]any)
+
+	if len(t.Input) > 0 {
+		if err := json.Unmarshal(t.Input, &inputData); err != nil {
+			return "", fmt.Errorf("%w: could not unmarshal input: %w", ErrIdempotencyKeyExpression, err)
+		}
+	}
+
+	additionalMetadata := make(map[string]any)
+
+	if len(t.AdditionalMetadata) > 0 {
+		if err := json.Unmarshal(t.AdditionalMetadata, &additionalMetadata); err != nil {
+			return "", fmt.Errorf("%w: could not unmarshal additional metadata: %w", ErrIdempotencyKeyExpression, err)
+		}
+	}
+
+	key, err := r.celParser.ParseAndEvalIdempotencyKey(
+		t.Config.Idempotency.KeyExpression,
+		cel.NewInput(
+			cel.WithInput(inputData),
+			cel.WithAdditionalMetadata(additionalMetadata),
+		),
+	)
+
+	if err != nil {
+		return "", fmt.Errorf("%w %q: %w", ErrIdempotencyKeyExpression, t.Config.Idempotency.KeyExpression, err)
+	}
+
+	if strings.HasPrefix(key, internalIdempotencyKeyPrefix) {
+		return "", fmt.Errorf("%w: idempotency key %q uses reserved prefix %q", ErrIdempotencyKeyExpression, key, internalIdempotencyKeyPrefix)
+	}
+
+	return key, nil
+}
+
+// idempotencyExpiry is when a claim lapses: the version's TTL from now under both methods (STATUS
+// releases the key earlier, at the final status; the TTL caps it, as v1), never for a STATUS
+// version without one.
+func idempotencyExpiry(ttl *time.Duration, now time.Time) pgtype.Timestamptz {
+	if ttl == nil {
+		return pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+	}
+
+	return pgtype.Timestamptz{Time: now.Add(*ttl), Valid: true}
+}
+
+// expiresLater reports whether a comes after b (infinity after everything finite).
+func expiresLater(a, b pgtype.Timestamptz) bool {
+	if a.InfinityModifier != b.InfinityModifier {
+		return a.InfinityModifier == pgtype.Infinity
+	}
+
+	return a.Time.After(b.Time)
+}
+
+// claimIdempotencyKeys claims, in tx, the keys of the tasks that carry one, as v1's preflight does
+// (pkg/repository/trigger.go): one round trip, ahead of the batch. Of the tasks of the batch that
+// share a key, the one whose claim would expire last asks for it (v1's ROW_NUMBER over
+// expires_at); the others collide with whoever holds it, that task or an earlier run. Keys go to
+// the query in sorted order, so two batches asking for the same keys lock them in one order. It
+// returns the tasks to create, in order, and the collisions.
+func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+	type candidate struct {
+		task      *CreateTaskOpts
+		expiresAt pgtype.Timestamptz
+	}
+
+	candidates := make(map[string]*candidate)
+	keys := make([]string, 0)
+
+	for i := range tasks {
+		t := &tasks[i]
+
+		if t.idempotencyKey == nil {
+			continue
+		}
+
+		expiresAt := idempotencyExpiry(t.Config.Idempotency.KeyTTL, now)
+
+		if c, asked := candidates[*t.idempotencyKey]; !asked {
+			candidates[*t.idempotencyKey] = &candidate{task: t, expiresAt: expiresAt}
+			keys = append(keys, *t.idempotencyKey)
+		} else if expiresLater(expiresAt, c.expiresAt) {
+			c.task, c.expiresAt = t, expiresAt
+		}
+	}
+
+	sort.Strings(keys)
+
+	params := sqlcv2.ClaimIdempotencyKeysParams{TenantID: tenantID, Namespace: namespace}
+
+	for _, key := range keys {
+		c := candidates[key]
+		params.Keys = append(params.Keys, key)
+		params.ExpiresAts = append(params.ExpiresAts, c.expiresAt)
+		params.TaskIds = append(params.TaskIds, c.task.ID)
+	}
+
+	rows, err := r.queries.ClaimIdempotencyKeys(ctx, tx, params)
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not claim idempotency keys: %w", err)
+	}
+
+	holders := make(map[string]uuid.UUID, len(rows))
+
+	for _, row := range rows {
+		if row.ClaimedByTaskID != nil {
+			holders[row.Key] = *row.ClaimedByTaskID
+		}
+	}
+
+	winners := make([]CreateTaskOpts, 0, len(tasks))
+
+	var collisions []IdempotencyCollision
+
+	for _, t := range tasks {
+		if t.idempotencyKey == nil {
+			winners = append(winners, t)
+			continue
+		}
+
+		holder, ok := holders[*t.idempotencyKey]
+
+		if !ok {
+			return nil, nil, fmt.Errorf("idempotency key %q was neither claimed nor held", *t.idempotencyKey)
+		}
+
+		if holder == t.ID {
+			winners = append(winners, t)
+		} else {
+			collisions = append(collisions, IdempotencyCollision{Key: *t.idempotencyKey, TaskID: t.ID, ExistingTaskID: holder})
+		}
+	}
+
+	return winners, collisions, nil
+}
+
+func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) ([]IdempotencyCollision, error) {
+	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-create-tasks")
+	defer span.End()
+
+	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	keyed := 0
+
+	for i := range tasks {
+		t := &tasks[i]
+
+		if t.Config.Idempotency == nil {
+			continue
+		}
+
+		key, err := r.evalIdempotencyKey(t)
+
+		if err != nil {
+			return nil, err
+		}
+
+		t.idempotencyKey = &key
+		keyed++
+	}
+
+	// a batch with keys to claim is an explicit transaction: the claim is its first round trip
+	// (which also assigns the xid), the events and the views its second
+	var (
+		tx         pgx.Tx
+		collisions []IdempotencyCollision
+	)
+
+	if keyed > 0 {
+		if tx, err = r.pool.Begin(ctx); err != nil {
+			return nil, err
+		}
+
+		defer tx.Rollback(ctx) // nolint:errcheck
+
+		if tasks, collisions, err = r.claimIdempotencyKeys(ctx, tx, tenantID, namespace, tasks, now); err != nil {
+			return nil, err
+		}
+
+		// a durable spawn's ack has no place for a child that was not created: the spawn fails
+		// whole, and the rollback gives the claims back. A collision with a sibling of the same
+		// spawn names a run the rollback removes, so it is refused as such.
+		if spawn != nil && len(collisions) > 0 {
+			siblings := make(map[uuid.UUID]struct{}, len(tasks))
+
+			for _, t := range tasks {
+				siblings[t.ID] = struct{}{}
+			}
+
+			for _, c := range collisions {
+				if _, ok := siblings[c.ExistingTaskID]; ok {
+					return nil, fmt.Errorf("%w: %q", ErrIdempotencyKeyShared, c.Key)
+				}
+			}
+
+			return nil, &IdempotencyCollisionError{Collisions: collisions}
+		}
+	}
+
+	p := NewPipeline()
+	w := r.newWakeup(tenantID, place)
+
+	if spawn == nil {
+		// no row to lock ahead of the first event: assign the xid first
+		p.AssignTransactionID()
+	} else {
+		if spawn.StartedAt != nil {
+			// the active row before the durable log row: the order every writer locks them in
+			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: spawn.TaskID, Attempt: nullInt4(spawn.Attempt)}})
+		}
+
+		// the parent's log row: the current invocation, extending the log at its end. Locked before
+		// any event of the parent's topic takes an id.
+		r.queries.LockDurableTask(ctx, p.DB(), []sqlcv2.LockDurableTaskParams{{
+			TenantID:        tenantID,
+			TaskID:          spawn.TaskID,
+			InvocationCount: spawn.InvocationCount,
+			LatestNodeID:    tasks[0].NodeID - 1,
+		}})
+
+		if spawn.StartedAt != nil {
+			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindTaskStarted, ReportHeader{Attempt: spawn.Attempt, At: *spawn.StartedAt}, nil); err != nil {
+				return nil, err
+			}
+
+			r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
+				EventSequence: place.EventSequence,
+				ChunkID:       place.ChunkID,
+				ID:            spawn.TaskID,
+			}})
+		}
+	}
+
+	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
+	for _, event := range events {
+		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, userEventHeader{Namespace: namespace, Key: event.Key}, event.Payload); err != nil {
+			return nil, err
+		}
+	}
+
+	for i := range tasks {
+		t := &tasks[i]
+		header := TaskCreatedHeader{
+			Namespace:           namespace,
+			TaskVersionID:       t.Config.ID,
+			Revision:            t.Config.Revision,
+			ActionID:            t.Config.ActionID,
+			Queue:               t.Config.ActionID,
+			Priority:            t.priority(),
+			SlotType:            t.Config.SlotType(),
+			Sticky:              t.Config.Sticky,
+			DesiredWorker:       t.DesiredWorkerID,
+			DesiredWorkerLabels: t.DesiredWorkerLabels,
+			RootTaskID:          t.RootTaskID,
+			ParentTaskID:        t.ParentTaskID,
+			ChildIndex:          t.ChildIndex,
+			ChildKey:            t.ChildKey,
+			AdditionalMetadata:  t.AdditionalMetadata,
+			IdempotencyKey:      t.idempotencyKey,
+		}
+
+		if t.TriggeringEventID != nil {
+			header.Trigger = &taskTrigger{EventID: *t.TriggeringEventID}
+		}
+
+		if spawn != nil {
+			header.Waiter = &Waiter{TaskID: spawn.TaskID, NodeID: t.NodeID}
+
+			entry := durableEntryHeader{NodeID: t.NodeID, InvocationCount: spawn.InvocationCount, Kind: "RUN", TaskID: t.ID}
+
+			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindDurableEntryCreated, entry, nil); err != nil {
+				return nil, err
+			}
+
+			r.queries.UpdateDurableLogViewEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntryCreatedParams{{
+				NodeID:        t.NodeID,
+				EventSequence: place.EventSequence,
+				ChunkID:       place.ChunkID,
+				TaskID:        spawn.TaskID,
+			}})
+
+			// the parent's TASK_COMPLETION wait on the child, registered by the DURABLE_ENTRY_CREATED
+			// just appended: its pointer is that event, so it goes in before the child's TASK_CREATED
+			// takes the next id
+			r.queries.InsertWaitCondition(ctx, p.DB(), []sqlcv2.InsertWaitConditionParams{{
+				TenantID:        tenantID,
+				Namespace:       namespace,
+				TaskID:          spawn.TaskID,
+				DurableNodeID:   t.NodeID,
+				OrGroupID:       t.ID,
+				ReadableDataKey: t.Config.Name,
+				WaitForTaskID:   t.ID,
+				EventSequence:   place.EventSequence,
+				ChunkID:         place.ChunkID,
+			}})
+		}
+
+		if err := w.append(ctx, r.log, p, t.ID, EventKindTaskCreated, header, t.Input); err != nil {
+			return nil, err
+		}
+
+		r.queries.InsertActiveTask(ctx, p.DB(), []sqlcv2.InsertActiveTaskParams{{
+			ID:                  t.ID,
+			TenantID:            tenantID,
+			Namespace:           namespace,
+			TaskVersionID:       t.Config.ID,
+			RootTaskID:          t.RootTaskID,
+			ParentTaskID:        t.ParentTaskID,
+			ChildIndex:          nullInt4(t.ChildIndex),
+			ChildKey:            nullTextPtr(t.ChildKey),
+			DisplayName:         t.Config.Name,
+			ActionID:            t.Config.ActionID,
+			Queue:               t.Config.ActionID,
+			Priority:            t.priority(),
+			Sticky:              t.Config.Sticky,
+			DesiredWorkerID:     t.DesiredWorkerID,
+			DesiredWorkerLabels: t.DesiredWorkerLabels,
+			ScheduleTimeoutAt:   pgtype.Timestamptz{Time: now.Add(t.Config.ScheduleTimeout), Valid: true},
+			TriggeringEventID:   t.TriggeringEventID,
+			AdditionalMetadata:  t.AdditionalMetadata,
+			IdempotencyKey:      nullTextPtr(t.idempotencyKey),
+			EventSequence:       place.EventSequence,
+			ChunkID:             place.ChunkID,
+		}})
+
+		if t.idempotencyKey != nil {
+			// the key row's pointer is the TASK_CREATED that claimed it
+			r.queries.UpdateIdempotencyKeyClaimed(ctx, p.DB(), []sqlcv2.UpdateIdempotencyKeyClaimedParams{{
+				EventSequence: place.EventSequence,
+				ChunkID:       place.ChunkID,
+				TenantID:      tenantID,
+				Namespace:     namespace,
+				Key:           *t.idempotencyKey,
+				TaskID:        t.ID,
+			}})
+		}
+
+		if t.Config.IsDurable() {
+			r.queries.InsertDurableLogView(ctx, p.DB(), []sqlcv2.InsertDurableLogViewParams{{
+				TaskID:        t.ID,
+				TenantID:      tenantID,
+				Namespace:     namespace,
+				EventSequence: place.EventSequence,
+				ChunkID:       place.ChunkID,
+			}})
+		}
+	}
+
+	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "v2.events", Value: len(events)},
+		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
+		telemetry.AttributeKV{Key: "v2.idempotency_collisions", Value: len(collisions)},
+		telemetry.AttributeKV{Key: "v2.statements", Value: p.Len()},
+	)
+
+	if err := r.run(ctx, p, w, tx); err != nil {
+		return nil, fmt.Errorf("could not create tasks: %w", err)
+	}
+
+	return collisions, nil
+}
+
+func (r *viewController) ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error) {
+	ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, msg.CreatedChunkID), sqlcv2.GetEventParams{
+		TenantNamespaceID: msg.TenantNamespaceID,
+		TopicID:           msg.TaskID,
+		ID:                msg.CreatedEventID,
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read the input of task %s: %w", msg.TaskID, err)
+	}
+
+	return BodyOf(ev.Payload)
+}
+
+func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*DispatchMessage) ([]*SatisfiedEntry, error) {
+	type queued struct {
+		msg        *DispatchMessage
+		invocation *sqlcv2.GetDurableInvocationBatchResults
+		payload    *sqlcv2.GetEventPayloadBatchResults
+	}
+
+	p := NewPipeline()
+	qs := make([]queued, 0, len(msgs))
+
+	for _, msg := range msgs {
+		qs = append(qs, queued{
+			msg:        msg,
+			invocation: r.queries.GetDurableInvocation(ctx, p.DB(), []uuid.UUID{msg.TaskID}),
+			payload: r.queries.GetEventPayload(ctx, p.Chunk(msg.SatisfiedChunkID), []sqlcv2.GetEventPayloadParams{{
+				TenantNamespaceID: msg.TenantNamespaceID,
+				TopicID:           msg.SatisfiedByTask,
+				ID:                msg.SatisfiedEventID,
+			}}),
+		})
+	}
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return nil, err
+	}
+
+	res := make([]*SatisfiedEntry, 0, len(qs))
+
+	var readErr error
+
+	for _, q := range qs {
+		e := &SatisfiedEntry{
+			Waiter:   Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID},
+			TenantID: q.msg.TenantID,
+			Status:   q.msg.SatisfiedStatus,
+			Trace:    q.msg.Trace,
+		}
+
+		found := false
+
+		q.invocation.QueryRow(func(_ int, row *sqlcv2.GetDurableInvocationRow, err error) {
+			if err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
+					readErr = err
+				}
+
+				return
+			}
+
+			found = true
+			e.InvocationCount = row.InvocationCount
+		})
+
+		q.payload.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+			if err == nil {
+				e.Payload, err = BodyOf(row.Payload)
+			}
+
+			if err != nil && readErr == nil {
+				readErr = fmt.Errorf("could not read the output of task %s: %w", q.msg.SatisfiedByTask, err)
+			}
+		})
+
+		// no durable log row: the waiting task is already final
+		if found {
+			res = append(res, e)
+		}
+	}
+
+	if err := p.Close(); err != nil {
+		return nil, err
+	}
+
+	if readErr != nil {
+		return nil, readErr
+	}
+
+	return res, nil
+}
+
+func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error {
+	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-start-task")
+	defer span.End()
+
+	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
+
+	if err != nil {
+		return err
+	}
+
+	p := NewPipeline()
+	w := r.newWakeup(tenantID, place)
+
+	// the active row, then the durable log row (a durable task's; nothing for a plain one): the
+	// order every writer of a task's topic locks them in
+	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Attempt: nullInt4(attempt)}})
+	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: taskID, TenantID: tenantID}})
+
+	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: time.Now()}, nil); err != nil {
+		return err
+	}
+
+	r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
+		EventSequence: place.EventSequence,
+		ChunkID:       place.ChunkID,
+		ID:            taskID,
+	}})
+
+	// a refused lock (the task finished before its start was recorded, or the attempt is not the
+	// worker's) comes back as is: IsTaskNotActive
+	return r.run(ctx, p, w, nil)
+}
+
+func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error) {
+	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-finalize-task")
+	defer span.End()
+
+	// a NUL in the worker's error message is rejected by a text column and would fail the whole
+	// batch (v1 strips it too since #5774)
+	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
+		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
+		opts.ErrorMessage = &msg
+	}
+
+	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	kind, ok := finalEventKinds[opts.Status]
+
+	if !ok {
+		return nil, fmt.Errorf("no event kind for final status %s", opts.Status)
+	}
+
+	p := NewPipeline()
+	w := r.newWakeup(tenantID, place)
+
+	// a task is finalized once: a second attempt finds no active row and the batch fails whole.
+	// The active row, then the task's own durable log row when it has one, then the waiter's.
+	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: opts.TaskID, Attempt: nullInt4(opts.Attempt)}})
+	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.TaskID, TenantID: tenantID}})
+
+	if opts.StartedAt != nil {
+		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
+			return nil, err
+		}
+	}
+
+	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
+
+	if opts.Waiter != nil {
+		header.SatisfiedWaiter = &satisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
+	}
+
+	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
+		return nil, err
+	}
+
+	// a key claimed under the STATUS method is released by the final status (v1's
+	// ReleaseIdempotencyKeys): while the active row, which holds the key, is still there
+	r.queries.ReleaseIdempotencyKey(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+
+	r.queries.FinalizeTask(ctx, p.DB(), []sqlcv2.FinalizeTaskParams{{
+		ID:            opts.TaskID,
+		Status:        sqlcv2.V2RunFinalStatus(opts.Status),
+		StartedAt:     nullTimestamptz(opts.StartedAt),
+		ErrorMessage:  nullTextPtr(opts.ErrorMessage),
+		EventSequence: place.EventSequence,
+		ChunkID:       place.ChunkID,
+	}})
+
+	if opts.IsDurable {
+		// the durable log row before its wait conditions: the order every writer locks them in
+		r.queries.DeleteDurableLogView(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+		r.queries.DeleteWaitConditionsForTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+	}
+
+	var satisfied *sqlcv2.UpdateDurableLogViewEntrySatisfiedBatchResults
+
+	if opts.Waiter != nil {
+		// The task's end satisfies the entry of the task that waits on it. Both events commit
+		// together, so there is no state in which the child is final and the parent's entry is
+		// not. The waiter's row is locked before its event takes an id, so two children ending at
+		// once satisfy its entries in commit order. The entry references the task that satisfied
+		// it; the body is not copied. A waiter that is already final (the dispatcher still holds
+		// the waiter from the assignment) has no row: nothing is appended to its topic, so its
+		// final event stays its last, and the update below finds no row.
+		r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
+
+		entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
+
+		if err := w.appendWhileWaiting(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
+			return nil, err
+		}
+
+		satisfied = r.queries.UpdateDurableLogViewEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntrySatisfiedParams{{
+			EventSequence: place.EventSequence,
+			ChunkID:       place.ChunkID,
+			TaskID:        opts.Waiter.TaskID,
+		}})
+
+		r.queries.DeleteWaitCondition(ctx, p.DB(), []sqlcv2.DeleteWaitConditionParams{{
+			TaskID:        opts.Waiter.TaskID,
+			DurableNodeID: opts.Waiter.NodeID,
+			WaitForTaskID: opts.TaskID,
+		}})
+	}
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return nil, err
+	}
+
+	var res *SatisfiedEntry
+
+	// in queue order: the events come before the satisfied update
+	readErr := w.read()
+
+	if satisfied != nil {
+		satisfied.QueryRow(func(_ int, row *sqlcv2.UpdateDurableLogViewEntrySatisfiedRow, err error) {
+			if err != nil {
+				// no row: the waiting task is already final and nobody is left to tell
+				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
+					readErr = err
+				}
+
+				return
+			}
+
+			res = &SatisfiedEntry{
+				Waiter:          *opts.Waiter,
+				TenantID:        tenantID,
+				InvocationCount: row.InvocationCount,
+				SatisfiedOrder:  row.LatestSatisfiedOrder,
+				Status:          string(opts.Status),
+				Payload:         opts.Payload,
+				Trace:           telemetry.GetCarrier(ctx),
+			}
+		})
+	}
+
+	if err := p.Close(); err != nil {
+		// a refused lock (already final, or not the worker's attempt) comes back as is: IsTaskNotActive
+		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
+	}
+
+	if readErr != nil {
+		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, readErr)
+	}
+
+	w.publish(ctx)
+
+	if opts.DeliveredBy == nil {
+		// routed by the scheduler
+		return nil, nil
+	}
+
+	return res, nil
+}
+
+func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error) {
+	row, err := r.queries.GetActiveTaskInfo(ctx, r.pool, sqlcv2.GetActiveTaskInfoParams{ID: taskID, TenantID: tenantID})
+
+	if err != nil {
+		return nil, err
+	}
+
+	info := &TaskInfo{
+		Namespace:          row.Namespace,
+		RootTaskID:         row.RootTaskID,
+		AdditionalMetadata: row.AdditionalMetadata,
+		Attempt:            row.Attempt,
+		IsDurable:          row.IsDurable,
+		VersionName:        row.VersionName,
+		ActionID:           row.ActionID.String,
+		InvocationCount:    row.InvocationCount.Int32,
+		LatestNodeID:       row.LatestNodeID.Int64,
+	}
+
+	waiter, err := r.queries.GetTaskWaiter(ctx, r.pool, sqlcv2.GetTaskWaiterParams{WaitForTaskID: taskID, TenantID: tenantID})
+
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+
+	if err == nil && waiter.DurableNodeID.Valid {
+		info.Waiter = &Waiter{TaskID: waiter.TaskID, NodeID: waiter.DurableNodeID.Int64}
+	}
+
+	return info, nil
+}
+
+// SpawnKey is v1's identity of a child spawn under its parent (pkg/repository/ids.go,
+// childSpawnKey): the key when the spawn named one, else the index in decimal.
+func SpawnKey(childIndex int32, childKey *string) string {
+	if childKey != nil {
+		return *childKey
+	}
+
+	return strconv.Itoa(int(childIndex))
+}
+
+// uuidv7Before is the smallest UUIDv7 whose timestamp is d before id's.
+func uuidv7Before(id uuid.UUID, d time.Duration) uuid.UUID {
+	ms := int64(id[0])<<40 | int64(id[1])<<32 | int64(id[2])<<24 | int64(id[3])<<16 | int64(id[4])<<8 | int64(id[5])
+	ms -= d.Milliseconds()
+
+	if ms < 0 {
+		ms = 0
+	}
+
+	var from uuid.UUID
+
+	from[0], from[1], from[2], from[3], from[4], from[5] = byte(ms>>40), byte(ms>>32), byte(ms>>24), byte(ms>>16), byte(ms>>8), byte(ms)
+	from[6] = 0x70
+	from[8] = 0x80
+
+	return from
+}
+
+func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
+	id, err := r.queries.GetChildTask(ctx, r.pool, sqlcv2.GetChildTaskParams{
+		TenantID:     tenantID,
+		ParentTaskID: parentID,
+		SpawnKey:     spawnKey,
+		IDFrom:       uuidv7Before(parentID, time.Hour),
+	})
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, false, nil
+		}
+
+		return uuid.Nil, false, err
+	}
+
+	return id, true, nil
+}
+
+func (r *viewController) LookupRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*RunLookup, error) {
+	rows, err := r.queries.ListRuns(ctx, r.pool, sqlcv2.ListRunsParams{TenantID: tenantID, Ids: ids})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not look up runs: %w", err)
+	}
+
+	res := make([]*RunLookup, 0, len(rows))
+
+	for _, row := range rows {
+		run := &RunLookup{ID: row.ID, Namespace: row.Namespace, DisplayName: row.DisplayName, ActionID: row.ActionID.String, Status: row.Status, CreatedEventID: row.CreatedEventID}
+
+		// every chunk of the ranges, in order; the ranges are canonical [lower, upper)
+		for _, rg := range row.ChunkRanges {
+			for c := rg.Lower.Int64; c < rg.Upper.Int64; c++ {
+				run.Chunks = append(run.Chunks, c)
+			}
+		}
+
+		if row.IsFinal {
+			run.Final = &FinalRun{Status: TaskFinalStatus(row.Status), EventID: row.FinalizedEventID.Int64}
+
+			if row.ErrorMessage.Valid {
+				run.Final.ErrorMessage = &row.ErrorMessage.String
+			}
+		}
+
+		res = append(res, run)
+	}
+
+	return res, nil
+}
+
+func (r *viewController) ReadEvent(ctx context.Context, tenantNamespaceID int64, chunkIDs []int64, topicID uuid.UUID, eventID int64) ([]byte, []byte, error) {
+	for _, chunkID := range chunkIDs {
+		ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, chunkID), sqlcv2.GetEventParams{
+			TenantNamespaceID: tenantNamespaceID,
+			TopicID:           topicID,
+			ID:                eventID,
+		})
+
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+
+			return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, err)
+		}
+
+		header, err := HeaderOf(ev.Payload)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		body, err := BodyOf(ev.Payload)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return header, body, nil
+	}
+
+	return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, pgx.ErrNoRows)
+}

@@ -2,20 +2,27 @@ package v1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/opencontainers/go-digest"
 	"google.golang.org/protobuf/proto"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
+	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
 // isV2 reports whether the tenant's calls are served by the v2 engine.
@@ -33,16 +40,202 @@ func (a *AdminServiceImpl) replayTasksV2(ctx context.Context, tenant *sqlcv1.Ten
 	return nil, errUnimplemented
 }
 
+// triggerWorkflowRunV2 creates one run of a task version by name for a tenant on the v2 engine: no
+// user event is pushed, TASK_CREATED carries no trigger. The request has no parent fields (children
+// are spawned through WorkflowService/TriggerWorkflow). Validation is the v1 handler's.
 func (a *AdminServiceImpl) triggerWorkflowRunV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.TriggerWorkflowRunRequest) (*contracts.TriggerWorkflowRunResponse, error) {
-	return nil, errUnimplemented
+	ctx, span := telemetry.NewSpan(ctx, "v2-trigger-workflow-run")
+	defer span.End()
+
+	if err := v1.ValidateJSONB(req.Input, "payload"); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+	}
+
+	if err := v1.ValidateJSONB(req.AdditionalMetadata, "additionalMetadata"); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+	}
+
+	if req.Priority != nil && (*req.Priority < 1 || *req.Priority > 3) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("priority must be between 1 and 3, got %d", *req.Priority))
+	}
+
+	if _, err := runtoken.Authorize(ctx, a.repo, tenant.ID, req.WorkflowName, false); err != nil {
+		return nil, err
+	}
+
+	namespace := repov2.DefaultNamespace
+
+	cfg, err := a.repov2.Configs().GetLatest(ctx, tenant.ID, namespace, req.WorkflowName)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("workflow names not found: %s", req.WorkflowName))
+		}
+
+		return nil, fmt.Errorf("could not resolve workflow %s: %w", req.WorkflowName, err)
+	}
+
+	taskID, err := uuid.NewV7()
+
+	if err != nil {
+		return nil, err
+	}
+
+	task := repov2.CreateTaskOpts{
+		ID:         taskID,
+		Config:     cfg,
+		Input:      req.Input,
+		RootTaskID: taskID,
+		Priority:   req.Priority,
+	}
+
+	// an empty metadata string is no metadata, not an empty JSON document
+	if len(req.AdditionalMetadata) > 0 {
+		task.AdditionalMetadata = req.AdditionalMetadata
+	}
+
+	if len(req.DesiredWorkerLabels) > 0 {
+		rows := make([]*sqlcv1.GetDesiredLabelsRow, 0, len(req.DesiredWorkerLabels))
+
+		for key, label := range req.DesiredWorkerLabels {
+			rows = append(rows, v1.ProtoToDesiredWorkerLabel(key, label.StrValue, label.IntValue, label.Required, label.Weight, label.Comparator))
+		}
+
+		if task.DesiredWorkerLabels, err = json.Marshal(rows); err != nil {
+			return nil, fmt.Errorf("could not encode desired worker labels: %w", err)
+		}
+	}
+
+	collisions, err := a.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, nil, []repov2.CreateTaskOpts{task})
+
+	if err != nil {
+		if errors.Is(err, repov2.ErrNamespaceNotPlaced) {
+			return nil, connect.NewError(connect.CodeUnavailable, err)
+		}
+
+		if errors.Is(err, repov2.ErrIdempotencyKeyExpression) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+
+		return nil, fmt.Errorf("could not trigger workflow: %w", err)
+	}
+
+	// v1's answer to a held key (server.go): AlreadyExists, the holder's run in the detail
+	for _, collision := range collisions {
+		if collision.TaskID == taskID {
+			detail, err := connect.NewErrorDetail(
+				&contracts.IdempotencyCollisionError{
+					ExistingRunExternalId: collision.ExistingTaskID.String(),
+				},
+			)
+
+			if err != nil {
+				return nil, fmt.Errorf("failed to build idempotency collision error: %w", err)
+			}
+
+			collisionErr := connect.NewError(connect.CodeAlreadyExists, errors.New("idempotency key collision"))
+			collisionErr.AddDetail(detail)
+
+			return nil, collisionErr
+		}
+	}
+
+	return &contracts.TriggerWorkflowRunResponse{ExternalId: taskID.String()}, nil
 }
 
 func (a *AdminServiceImpl) branchDurableTaskV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.BranchDurableTaskRequest) (*contracts.BranchDurableTaskResponse, error) {
 	return nil, errUnimplemented
 }
 
+// getRunDetailsV2 is GetRunDetails for a v2 run, which the Python SDK's run() and result() poll
+// once a second. In phase 1 a run is one task, so task_runs has one entry, keyed by the task's name
+// as the SDKs know it (repov2.TaskName, v1's step readable id). The input and the additional metadata are the TASK_CREATED
+// event's body and header, a completed run's output the body of its final event, each read by
+// primary key; the row statuses of a live run fold into the proto's QUEUED or RUNNING. A run token
+// is refused: v1 admits one through the run's auth context, which v2 runs do not carry yet.
 func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.GetRunDetailsRequest) (*contracts.GetRunDetailsResponse, error) {
-	return nil, errUnimplemented
+	runID, err := uuid.Parse(req.ExternalId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
+	}
+
+	if principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal); ok && principal.Kind == pkgauthz.RunToken {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("this run token did not trigger that run"))
+	}
+
+	runs, err := a.repov2.Views().LookupRuns(ctx, tenant.ID, []uuid.UUID{runID})
+
+	if err != nil {
+		return nil, err
+	}
+
+	if len(runs) == 0 {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("workflow run not found"))
+	}
+
+	run := runs[0]
+
+	place, err := a.repov2.Partitions().Resolve(ctx, tenant.ID, run.Namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	header, input, err := a.repov2.Views().ReadEvent(ctx, place.TenantNamespaceID, run.Chunks, run.ID, run.CreatedEventID)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read the run's input: %w", err)
+	}
+
+	var created repov2.TaskCreatedHeader
+
+	if err := json.Unmarshal(header, &created); err != nil {
+		return nil, fmt.Errorf("could not decode the run's header: %w", err)
+	}
+
+	// the action id of the header, not of the version row, which a registration rewrites in place
+	name := repov2.TaskName(run.DisplayName, created.ActionID)
+	status := contracts.RunStatus_QUEUED
+	detail := &contracts.TaskRunDetail{ExternalId: run.ID.String(), ReadableId: name}
+
+	switch {
+	case run.Final != nil:
+		switch run.Final.Status {
+		case repov2.TaskFinalStatusCompleted:
+			status = contracts.RunStatus_COMPLETED
+
+			// the final event is in the last chunk, or the one before it
+			chunks := slices.Clone(run.Chunks)
+			slices.Reverse(chunks)
+
+			_, output, err := a.repov2.Views().ReadEvent(ctx, place.TenantNamespaceID, chunks, run.ID, run.Final.EventID)
+
+			if err != nil {
+				return nil, fmt.Errorf("could not read the run's output: %w", err)
+			}
+
+			detail.Output = repov2.UnwrapOutput(output, name, run.DisplayName)
+		case repov2.TaskFinalStatusFailed:
+			status = contracts.RunStatus_FAILED
+			detail.Error = run.Final.ErrorMessage
+		case repov2.TaskFinalStatusCancelled:
+			status = contracts.RunStatus_CANCELLED
+			detail.Error = run.Final.ErrorMessage
+		}
+	case run.Status == string(sqlcv2.V2RunStatusASSIGNED), run.Status == string(sqlcv2.V2RunStatusRUNNING):
+		status = contracts.RunStatus_RUNNING
+	}
+
+	detail.Status = status
+
+	return &contracts.GetRunDetailsResponse{
+		Input:              input,
+		AdditionalMetadata: []byte(created.AdditionalMetadata),
+		TaskRuns:           map[string]*contracts.TaskRunDetail{name: detail},
+		Status:             status,
+		Done:               run.Final != nil,
+	}, nil
 }
 
 // putWorkflowV2 registers a definition for a tenant on the v2 engine: a single task is one
@@ -489,12 +682,14 @@ func idempotencyOpts(i *contracts.IdempotencyConfig) (*repov2.IdempotencyOpts, e
 		return nil, errors.New("a CEL expression is required for idempotency")
 	}
 
-	opts := &repov2.IdempotencyOpts{KeyExpression: i.Expression, Method: sqlcv2.V2IdempotencyMethodTTL}
-
-	if i.TtlMs > 0 {
-		ttl := time.Duration(i.TtlMs) * time.Millisecond
-		opts.KeyTTL = &ttl
+	// v1 requires the TTL under both methods (IdempotencyConfig.TTLMs, min=1): without one a TTL
+	// key would never lapse
+	if i.TtlMs <= 0 {
+		return nil, errors.New("a positive TTL is required for idempotency")
 	}
+
+	ttl := time.Duration(i.TtlMs) * time.Millisecond
+	opts := &repov2.IdempotencyOpts{KeyExpression: i.Expression, KeyTTL: &ttl, Method: sqlcv2.V2IdempotencyMethodTTL}
 
 	if i.Method != nil {
 		opts.Method = sqlcv2.V2IdempotencyMethod(i.Method.String())

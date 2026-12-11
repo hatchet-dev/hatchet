@@ -548,6 +548,11 @@ func (s *DispatcherImpl) RestoreEvictedTask(ctx context.Context, req *contracts.
 
 func (s *DispatcherImpl) SubscribeToWorkflowEvents(ctx context.Context, request *contracts.SubscribeToWorkflowEventsRequest, connectStream *connect.ServerStream[contracts.WorkflowEvent]) error {
 	if tenant, ok := ctx.Value("tenant").(*sqlcv1.Tenant); ok && s.isV2(ctx, tenant) {
+		// registered as the v1 session is, so that shutdown cancels it
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer s.streamSessions.Register(cancel)()
+
 		return s.v2.SubscribeToWorkflowEvents(ctx, tenant.ID, request, connectStream.Send)
 	}
 
@@ -660,6 +665,11 @@ func calculateResultsSize(results []*contracts.StepRunResult) (totalSize int, si
 
 func (s *DispatcherImpl) SubscribeToWorkflowRuns(ctx context.Context, connectStream *connect.BidiStream[contracts.SubscribeToWorkflowRunsRequest, contracts.WorkflowRunEvent]) error {
 	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		// registered as the v1 session is, so that shutdown cancels it
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		defer s.streamSessions.Register(cancel)()
+
 		return s.v2.SubscribeToWorkflowRuns(ctx, tenant.ID, connectStream.Receive, connectStream.Send)
 	}
 

@@ -14,14 +14,22 @@ import (
 
 // Placement is where a namespace's events go right now.
 type Placement struct {
-	PartitionID   int16
-	ChunkID       int64
-	EventSequence string
+	PartitionID int16
+	// TenantNamespaceID is the namespace's surrogate (v2_tenant_namespace.id); every event carries it.
+	TenantNamespaceID int64
+	ChunkID           int64
+	EventSequence     string
 }
 
 type namespaceKey struct {
 	tenantID  uuid.UUID
 	namespace string
+}
+
+// namespacePlacement is what the cache keeps per namespace: its partition and its surrogate.
+type namespacePlacement struct {
+	partitionID       int16
+	tenantNamespaceID int64
 }
 
 // PartitionCache is a process's read-only copy of namespace placement and of each partition's
@@ -35,7 +43,7 @@ type PartitionCache struct {
 	running atomic.Bool
 
 	mu         sync.RWMutex
-	namespaces map[namespaceKey]int16
+	namespaces map[namespaceKey]namespacePlacement
 	active     map[int16]int64
 
 	refreshMu   sync.Mutex
@@ -46,7 +54,7 @@ func newPartitionCache(shared *sharedRepository, tenants TenantRepository) *Part
 	return &PartitionCache{
 		shared:     shared,
 		tenants:    tenants,
-		namespaces: make(map[namespaceKey]int16),
+		namespaces: make(map[namespaceKey]namespacePlacement),
 		active:     make(map[int16]int64),
 	}
 }
@@ -101,14 +109,14 @@ func (c *PartitionCache) Refresh(ctx context.Context) error {
 		active[p.ID] = p.ActiveChunkID
 	}
 
-	namespaces := make(map[namespaceKey]int16, len(placements))
+	namespaces := make(map[namespaceKey]namespacePlacement, len(placements))
 
 	for _, p := range placements {
 		if p.State != sqlcv2.V2NamespaceStateACTIVE {
 			continue
 		}
 
-		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = p.PartitionID
+		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID.Int64}
 	}
 
 	c.mu.Lock()
@@ -151,17 +159,17 @@ func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	partitionID, ok := c.namespaces[namespaceKey{tenantID: tenantID, namespace: namespace}]
+	ns, ok := c.namespaces[namespaceKey{tenantID: tenantID, namespace: namespace}]
 
 	if !ok {
 		return Placement{}, false
 	}
 
-	chunkID, ok := c.active[partitionID]
+	chunkID, ok := c.active[ns.partitionID]
 
 	if !ok {
 		return Placement{}, false
 	}
 
-	return Placement{PartitionID: partitionID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(partitionID)}, true
+	return Placement{PartitionID: ns.partitionID, TenantNamespaceID: ns.tenantNamespaceID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(ns.partitionID)}, true
 }
