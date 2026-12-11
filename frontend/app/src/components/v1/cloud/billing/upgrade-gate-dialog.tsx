@@ -264,7 +264,10 @@ const usd = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 
-const compactCount = new Intl.NumberFormat('en-US', { notation: 'compact' });
+const compactCount = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumSignificantDigits: 21,
+});
 
 function formatOverage(
   feature: SubscriptionPlanFeature | undefined,
