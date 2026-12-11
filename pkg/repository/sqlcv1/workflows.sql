@@ -133,7 +133,8 @@ INSERT INTO "WorkflowVersion" (
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
     "idempotencyMethod",
-    "requiresAuth"
+    "requiresAuth",
+    "isDynamicDag"
 ) VALUES (
     @id::uuid,
     coalesce(sqlc.narg('createdAt')::timestamp, CURRENT_TIMESTAMP),
@@ -154,7 +155,8 @@ INSERT INTO "WorkflowVersion" (
     sqlc.narg('idempotencyKeyExpression')::text,
     sqlc.narg('idempotencyKeyTtlMs')::bigint,
     sqlc.narg('idempotencyMethod')::idempotency_method,
-    @requiresAuth::boolean
+    @requiresAuth::boolean,
+    @isDynamicDag::boolean
 ) RETURNING *;
 
 -- name: CreateJob :one
@@ -371,6 +373,110 @@ SELECT
 -- The conflict handling is only here because of that trigger.
 ON CONFLICT (tenant_id, step_id, slot_type) DO UPDATE
     SET units = EXCLUDED.units, updated_at = CURRENT_TIMESTAMP;
+
+-- name: ListLatestStepsByActionIds :many
+WITH latest_workflow_versions AS (
+    SELECT DISTINCT ON (wv."workflowId")
+        wv."id",
+        wv."workflowId",
+        wv."createWorkflowVersionOpts"
+    FROM "Workflow" w
+    JOIN "WorkflowVersion" wv ON wv."workflowId" = w."id"
+    WHERE
+        w."tenantId" = @tenantId::uuid
+        AND w."deletedAt" IS NULL
+        AND wv."deletedAt" IS NULL
+        AND NOT wv."isDynamicDag"
+    ORDER BY wv."workflowId", wv."order" DESC
+)
+
+SELECT
+    s."id",
+    s."actionId",
+    (
+        SELECT COUNT(*)
+        FROM "Job" version_job
+        JOIN "Step" version_step ON version_step."jobId" = version_job."id"
+        WHERE version_job."workflowVersionId" = lwv."id"
+    ) AS "versionStepCount",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_concurrency sc
+        WHERE
+            sc.workflow_id = lwv."workflowId"
+            AND sc.workflow_version_id = lwv."id"
+            AND sc.step_id = s."id"
+    ) AS "hasConcurrency",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_batch_config bc
+        WHERE bc.step_id = s."id"
+    ) AS "hasBatchConfig",
+    lwv."createWorkflowVersionOpts" AS "registeredWorkflowVersionOpts"
+FROM latest_workflow_versions lwv
+JOIN "Job" j ON j."workflowVersionId" = lwv."id"
+JOIN "Step" s ON s."jobId" = j."id"
+WHERE s."actionId" = ANY(@actionIds::text[]);
+
+-- name: CopyStepConfig :exec
+WITH source_step AS (
+    SELECT *
+    FROM "Step"
+    WHERE "id" = @sourceStepId::uuid AND "tenantId" = @tenantId::uuid
+), copied_step AS (
+    INSERT INTO "Step" (
+        "id",
+        "readableId",
+        "tenantId",
+        "jobId",
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    )
+    SELECT
+        @stepId::uuid,
+        @readableId::text,
+        "tenantId",
+        @jobId::uuid,
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    FROM source_step
+    RETURNING "id"
+), copied_desired_worker_labels AS (
+    INSERT INTO "StepDesiredWorkerLabel" ("stepId", "key", "strValue", "intValue", "required", "comparator", "weight")
+    SELECT copied_step."id", l."key", l."strValue", l."intValue", l."required", l."comparator", l."weight"
+    FROM "StepDesiredWorkerLabel" l, copied_step
+    WHERE l."stepId" = @sourceStepId::uuid
+), copied_rate_limits AS (
+    INSERT INTO "StepRateLimit" ("units", "stepId", "rateLimitKey", "tenantId", "kind")
+    SELECT rl."units", copied_step."id", rl."rateLimitKey", rl."tenantId", rl."kind"
+    FROM "StepRateLimit" rl, copied_step
+    WHERE rl."stepId" = @sourceStepId::uuid
+), copied_expressions AS (
+    INSERT INTO "StepExpression" ("key", "stepId", "expression", "kind")
+    SELECT e."key", copied_step."id", e."expression", e."kind"
+    FROM "StepExpression" e, copied_step
+    WHERE e."stepId" = @sourceStepId::uuid
+)
+INSERT INTO v1_step_slot_request (tenant_id, step_id, slot_type, units)
+SELECT sr.tenant_id, copied_step."id", sr.slot_type, sr.units
+FROM v1_step_slot_request sr, copied_step
+WHERE sr.tenant_id = @tenantId::uuid AND sr.step_id = @sourceStepId::uuid;
 
 -- name: AddStepParents :exec
 INSERT INTO "_StepOrder" ("A", "B")

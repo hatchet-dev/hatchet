@@ -23,6 +23,8 @@ const _ = grpc.SupportPackageIsVersion7
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type AdminServiceClient interface {
 	PutWorkflow(ctx context.Context, in *CreateWorkflowVersionRequest, opts ...grpc.CallOption) (*CreateWorkflowVersionResponse, error)
+	CreateDynamicDag(ctx context.Context, in *CreateWorkflowVersionRequest, opts ...grpc.CallOption) (*DynamicDag, error)
+	GetDynamicDag(ctx context.Context, in *GetDynamicDagRequest, opts ...grpc.CallOption) (*DynamicDag, error)
 	CancelTasks(ctx context.Context, in *CancelTasksRequest, opts ...grpc.CallOption) (*CancelTasksResponse, error)
 	ReplayTasks(ctx context.Context, in *ReplayTasksRequest, opts ...grpc.CallOption) (*ReplayTasksResponse, error)
 	TriggerWorkflowRun(ctx context.Context, in *TriggerWorkflowRunRequest, opts ...grpc.CallOption) (*TriggerWorkflowRunResponse, error)
@@ -41,6 +43,24 @@ func NewAdminServiceClient(cc grpc.ClientConnInterface) AdminServiceClient {
 func (c *adminServiceClient) PutWorkflow(ctx context.Context, in *CreateWorkflowVersionRequest, opts ...grpc.CallOption) (*CreateWorkflowVersionResponse, error) {
 	out := new(CreateWorkflowVersionResponse)
 	err := c.cc.Invoke(ctx, "/v1.AdminService/PutWorkflow", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) CreateDynamicDag(ctx context.Context, in *CreateWorkflowVersionRequest, opts ...grpc.CallOption) (*DynamicDag, error) {
+	out := new(DynamicDag)
+	err := c.cc.Invoke(ctx, "/v1.AdminService/CreateDynamicDag", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) GetDynamicDag(ctx context.Context, in *GetDynamicDagRequest, opts ...grpc.CallOption) (*DynamicDag, error) {
+	out := new(DynamicDag)
+	err := c.cc.Invoke(ctx, "/v1.AdminService/GetDynamicDag", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +117,8 @@ func (c *adminServiceClient) BranchDurableTask(ctx context.Context, in *BranchDu
 // for forward compatibility
 type AdminServiceServer interface {
 	PutWorkflow(context.Context, *CreateWorkflowVersionRequest) (*CreateWorkflowVersionResponse, error)
+	CreateDynamicDag(context.Context, *CreateWorkflowVersionRequest) (*DynamicDag, error)
+	GetDynamicDag(context.Context, *GetDynamicDagRequest) (*DynamicDag, error)
 	CancelTasks(context.Context, *CancelTasksRequest) (*CancelTasksResponse, error)
 	ReplayTasks(context.Context, *ReplayTasksRequest) (*ReplayTasksResponse, error)
 	TriggerWorkflowRun(context.Context, *TriggerWorkflowRunRequest) (*TriggerWorkflowRunResponse, error)
@@ -111,6 +133,12 @@ type UnimplementedAdminServiceServer struct {
 
 func (UnimplementedAdminServiceServer) PutWorkflow(context.Context, *CreateWorkflowVersionRequest) (*CreateWorkflowVersionResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PutWorkflow not implemented")
+}
+func (UnimplementedAdminServiceServer) CreateDynamicDag(context.Context, *CreateWorkflowVersionRequest) (*DynamicDag, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CreateDynamicDag not implemented")
+}
+func (UnimplementedAdminServiceServer) GetDynamicDag(context.Context, *GetDynamicDagRequest) (*DynamicDag, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetDynamicDag not implemented")
 }
 func (UnimplementedAdminServiceServer) CancelTasks(context.Context, *CancelTasksRequest) (*CancelTasksResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CancelTasks not implemented")
@@ -154,6 +182,42 @@ func _AdminService_PutWorkflow_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AdminServiceServer).PutWorkflow(ctx, req.(*CreateWorkflowVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_CreateDynamicDag_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateWorkflowVersionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).CreateDynamicDag(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/v1.AdminService/CreateDynamicDag",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).CreateDynamicDag(ctx, req.(*CreateWorkflowVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_GetDynamicDag_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetDynamicDagRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).GetDynamicDag(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/v1.AdminService/GetDynamicDag",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).GetDynamicDag(ctx, req.(*GetDynamicDagRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -258,6 +322,14 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "PutWorkflow",
 			Handler:    _AdminService_PutWorkflow_Handler,
+		},
+		{
+			MethodName: "CreateDynamicDag",
+			Handler:    _AdminService_CreateDynamicDag_Handler,
+		},
+		{
+			MethodName: "GetDynamicDag",
+			Handler:    _AdminService_GetDynamicDag_Handler,
 		},
 		{
 			MethodName: "CancelTasks",

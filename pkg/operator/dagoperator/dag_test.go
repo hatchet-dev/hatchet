@@ -12,6 +12,7 @@ import (
 
 	internalcel "github.com/hatchet-dev/hatchet/internal/cel"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
@@ -549,8 +550,8 @@ func TestDag_SkipConditionOnParentOutput(t *testing.T) {
 
 		b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 			{
-				Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-				Action:           sqlcv1.V1MatchConditionActionSKIP,
+				Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+				Action:           enums.V1MatchConditionActionSKIP,
 				OrGroupID:        uuid.New(),
 				Expression:       sqlchelpers.TextFromStr("output.shouldSkip == true"),
 				ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -602,8 +603,8 @@ func TestDag_EmptyParentOutputEvaluatesConditionsAgainstEmptyObject(t *testing.T
 
 			b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 				{
-					Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-					Action:           sqlcv1.V1MatchConditionActionSKIP,
+					Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+					Action:           enums.V1MatchConditionActionSKIP,
 					OrGroupID:        uuid.New(),
 					Expression:       sqlchelpers.TextFromStr("!has(output.flag)"),
 					ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -637,8 +638,8 @@ func TestDag_ConditionEvalErrorCountsAsNotMatched(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionCANCEL,
 			OrGroupID:        uuid.New(),
 			Expression:       sqlchelpers.TextFromStr("output.flag == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -669,8 +670,8 @@ func TestDag_CancelConditionOnParentOutput(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionCANCEL,
 			OrGroupID:        uuid.New(),
 			Expression:       sqlchelpers.TextFromStr("output.shouldCancel == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -708,8 +709,8 @@ func TestDag_SleepWaitCondition(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "sleep-1",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -771,15 +772,15 @@ func TestDag_SkipOrGroupAcrossParents(t *testing.T) {
 	orGroup := uuid.New()
 	c.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionSKIP,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionSKIP,
 			OrGroupID:        orGroup,
 			Expression:       sqlchelpers.TextFromStr("output.shouldSkip == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
 		},
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionSKIP,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionSKIP,
 			OrGroupID:        orGroup,
 			Expression:       sqlchelpers.TextFromStr("output.shouldSkip == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("b"),
@@ -966,8 +967,8 @@ func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "event-1",
 			EventKey:        sqlchelpers.TextFromStr("some:event"),
@@ -975,8 +976,8 @@ func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
 	}
 	c.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "sleep-1",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -1146,8 +1147,8 @@ func TestDag_ReadyStepIsTriggeredBeforeLaterStepRegistersWaitCondition(t *testin
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "event-1",
 			EventKey:        sqlchelpers.TextFromStr("some:event"),
@@ -1248,15 +1249,15 @@ func TestDag_SleepSkipWatch(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			EventKey:        sqlchelpers.TextFromStr("go"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionSKIP,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionSKIP,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "skip-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -1283,15 +1284,15 @@ func TestDag_UserEventCancelWatch(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionCANCEL,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "cancel-on",
 			EventKey:        sqlchelpers.TextFromStr("cancel"),
@@ -1318,22 +1319,22 @@ func TestDag_CancelWatchWithSkipWatchRegistered(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			EventKey:        sqlchelpers.TextFromStr("go"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionSKIP,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionSKIP,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "skip-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionCANCEL,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "cancel-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -1362,15 +1363,15 @@ func TestDag_CancelBeatsSkipParentOverride(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionSKIP,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionSKIP,
 			OrGroupID:        uuid.New(),
 			Expression:       sqlchelpers.TextFromStr("output.flag == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
 		},
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionCANCEL,
 			OrGroupID:        uuid.New(),
 			Expression:       sqlchelpers.TextFromStr("output.flag == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -1410,15 +1411,15 @@ func TestDag_MultipleSkipGroupsAllRequired(t *testing.T) {
 
 		c.stepConditions = []*sqlcv1.V1StepMatchCondition{
 			{
-				Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-				Action:           sqlcv1.V1MatchConditionActionSKIP,
+				Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+				Action:           enums.V1MatchConditionActionSKIP,
 				OrGroupID:        uuid.New(),
 				Expression:       sqlchelpers.TextFromStr("output.skip == true"),
 				ParentReadableID: sqlchelpers.TextFromStr("a"),
 			},
 			{
-				Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-				Action:           sqlcv1.V1MatchConditionActionSKIP,
+				Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+				Action:           enums.V1MatchConditionActionSKIP,
 				OrGroupID:        uuid.New(),
 				Expression:       sqlchelpers.TextFromStr("output.skip == true"),
 				ParentReadableID: sqlchelpers.TextFromStr("b"),
@@ -1663,15 +1664,15 @@ func TestDag_EntryCompletedRacesAheadOfWaitForAck(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			EventKey:        sqlchelpers.TextFromStr("go"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionSKIP,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionSKIP,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "skip-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),

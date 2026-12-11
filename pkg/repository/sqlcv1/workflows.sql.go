@@ -35,6 +35,86 @@ func (q *Queries) AddStepParents(ctx context.Context, db DBTX, arg AddStepParent
 	return err
 }
 
+const copyStepConfig = `-- name: CopyStepConfig :exec
+WITH source_step AS (
+    SELECT id, "createdAt", "updatedAt", "deletedAt", "readableId", "tenantId", "jobId", "actionId", timeout, "customUserData", retries, "retryBackoffFactor", "retryMaxBackoff", "scheduleTimeout", "isDurable", "isDagOrchestrator", "maxReassignmentsAllowed"
+    FROM "Step"
+    WHERE "id" = $2::uuid AND "tenantId" = $1::uuid
+), copied_step AS (
+    INSERT INTO "Step" (
+        "id",
+        "readableId",
+        "tenantId",
+        "jobId",
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    )
+    SELECT
+        $3::uuid,
+        $4::text,
+        "tenantId",
+        $5::uuid,
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    FROM source_step
+    RETURNING "id"
+), copied_desired_worker_labels AS (
+    INSERT INTO "StepDesiredWorkerLabel" ("stepId", "key", "strValue", "intValue", "required", "comparator", "weight")
+    SELECT copied_step."id", l."key", l."strValue", l."intValue", l."required", l."comparator", l."weight"
+    FROM "StepDesiredWorkerLabel" l, copied_step
+    WHERE l."stepId" = $2::uuid
+), copied_rate_limits AS (
+    INSERT INTO "StepRateLimit" ("units", "stepId", "rateLimitKey", "tenantId", "kind")
+    SELECT rl."units", copied_step."id", rl."rateLimitKey", rl."tenantId", rl."kind"
+    FROM "StepRateLimit" rl, copied_step
+    WHERE rl."stepId" = $2::uuid
+), copied_expressions AS (
+    INSERT INTO "StepExpression" ("key", "stepId", "expression", "kind")
+    SELECT e."key", copied_step."id", e."expression", e."kind"
+    FROM "StepExpression" e, copied_step
+    WHERE e."stepId" = $2::uuid
+)
+INSERT INTO v1_step_slot_request (tenant_id, step_id, slot_type, units)
+SELECT sr.tenant_id, copied_step."id", sr.slot_type, sr.units
+FROM v1_step_slot_request sr, copied_step
+WHERE sr.tenant_id = $1::uuid AND sr.step_id = $2::uuid
+`
+
+type CopyStepConfigParams struct {
+	Tenantid     uuid.UUID `json:"tenantid"`
+	Sourcestepid uuid.UUID `json:"sourcestepid"`
+	Stepid       uuid.UUID `json:"stepid"`
+	Readableid   string    `json:"readableid"`
+	Jobid        uuid.UUID `json:"jobid"`
+}
+
+func (q *Queries) CopyStepConfig(ctx context.Context, db DBTX, arg CopyStepConfigParams) error {
+	_, err := db.Exec(ctx, copyStepConfig,
+		arg.Tenantid,
+		arg.Sourcestepid,
+		arg.Stepid,
+		arg.Readableid,
+		arg.Jobid,
+	)
+	return err
+}
+
 const countWorkflows = `-- name: CountWorkflows :one
 SELECT COUNT(w.*)
 FROM "Workflow" w
@@ -432,16 +512,16 @@ VALUES (
 `
 
 type CreateStepMatchConditionParams struct {
-	Tenantid         uuid.UUID                `json:"tenantid"`
-	Stepid           uuid.UUID                `json:"stepid"`
-	Readabledatakey  string                   `json:"readabledatakey"`
-	Action           V1MatchConditionAction   `json:"action"`
-	Orgroupid        uuid.UUID                `json:"orgroupid"`
-	Expression       pgtype.Text              `json:"expression"`
-	Kind             V1StepMatchConditionKind `json:"kind"`
-	SleepDuration    pgtype.Text              `json:"sleepDuration"`
-	EventKey         pgtype.Text              `json:"eventKey"`
-	ParentReadableId pgtype.Text              `json:"parentReadableId"`
+	Tenantid         uuid.UUID                      `json:"tenantid"`
+	Stepid           uuid.UUID                      `json:"stepid"`
+	Readabledatakey  string                         `json:"readabledatakey"`
+	Action           enums.V1MatchConditionAction   `json:"action"`
+	Orgroupid        uuid.UUID                      `json:"orgroupid"`
+	Expression       pgtype.Text                    `json:"expression"`
+	Kind             enums.V1StepMatchConditionKind `json:"kind"`
+	SleepDuration    pgtype.Text                    `json:"sleepDuration"`
+	EventKey         pgtype.Text                    `json:"eventKey"`
+	ParentReadableId pgtype.Text                    `json:"parentReadableId"`
 }
 
 func (q *Queries) CreateStepMatchCondition(ctx context.Context, db DBTX, arg CreateStepMatchConditionParams) (*V1StepMatchCondition, error) {
@@ -1012,7 +1092,8 @@ INSERT INTO "WorkflowVersion" (
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
     "idempotencyMethod",
-    "requiresAuth"
+    "requiresAuth",
+    "isDynamicDag"
 ) VALUES (
     $1::uuid,
     coalesce($2::timestamp, CURRENT_TIMESTAMP),
@@ -1033,8 +1114,9 @@ INSERT INTO "WorkflowVersion" (
     $15::text,
     $16::bigint,
     $17::idempotency_method,
-    $18::boolean
-) RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth"
+    $18::boolean,
+    $19::boolean
+) RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth", "isDynamicDag"
 `
 
 type CreateWorkflowVersionParams struct {
@@ -1056,6 +1138,7 @@ type CreateWorkflowVersionParams struct {
 	IdempotencyKeyTtlMs       pgtype.Int8           `json:"idempotencyKeyTtlMs"`
 	IdempotencyMethod         NullIdempotencyMethod `json:"idempotencyMethod"`
 	Requiresauth              bool                  `json:"requiresauth"`
+	Isdynamicdag              bool                  `json:"isdynamicdag"`
 }
 
 func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg CreateWorkflowVersionParams) (*WorkflowVersion, error) {
@@ -1078,6 +1161,7 @@ func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg Create
 		arg.IdempotencyKeyTtlMs,
 		arg.IdempotencyMethod,
 		arg.Requiresauth,
+		arg.Isdynamicdag,
 	)
 	var i WorkflowVersion
 	err := row.Scan(
@@ -1102,6 +1186,7 @@ func (q *Queries) CreateWorkflowVersion(ctx context.Context, db DBTX, arg Create
 		&i.IsUsingDagOperator,
 		&i.DagShape,
 		&i.RequiresAuth,
+		&i.IsDynamicDag,
 	)
 	return &i, err
 }
@@ -1364,7 +1449,7 @@ func (q *Queries) GetWorkflowShape(ctx context.Context, db DBTX, workflowversion
 
 const getWorkflowVersionById = `-- name: GetWorkflowVersionById :one
 SELECT
-    wv.id, wv."createdAt", wv."updatedAt", wv."deletedAt", wv.version, wv."order", wv."workflowId", wv.checksum, wv."scheduleTimeout", wv."onFailureJobId", wv.sticky, wv.kind, wv."defaultPriority", wv."createWorkflowVersionOpts", wv."inputJsonSchema", wv."idempotencyKeyExpression", wv."idempotencyKeyTtlMs", wv."idempotencyMethod", wv."isUsingDagOperator", wv."dagShape", wv."requiresAuth",
+    wv.id, wv."createdAt", wv."updatedAt", wv."deletedAt", wv.version, wv."order", wv."workflowId", wv.checksum, wv."scheduleTimeout", wv."onFailureJobId", wv.sticky, wv.kind, wv."defaultPriority", wv."createWorkflowVersionOpts", wv."inputJsonSchema", wv."idempotencyKeyExpression", wv."idempotencyKeyTtlMs", wv."idempotencyMethod", wv."isUsingDagOperator", wv."dagShape", wv."requiresAuth", wv."isDynamicDag",
     w.id, w."createdAt", w."updatedAt", w."deletedAt", w."tenantId", w.name, w.description, w."isPaused", w."pausedWorkflowCronRunQueueBehavior", w."pausedWorkflowScheduledRunQueueBehavior", w."pausedWorkflowQueueTTL"
 FROM
     "WorkflowVersion" as wv
@@ -1411,6 +1496,7 @@ func (q *Queries) GetWorkflowVersionById(ctx context.Context, db DBTX, arg GetWo
 		&i.WorkflowVersion.IsUsingDagOperator,
 		&i.WorkflowVersion.DagShape,
 		&i.WorkflowVersion.RequiresAuth,
+		&i.WorkflowVersion.IsDynamicDag,
 		&i.Workflow.ID,
 		&i.Workflow.CreatedAt,
 		&i.Workflow.UpdatedAt,
@@ -1502,7 +1588,7 @@ func (q *Queries) GetWorkflowVersionEventTriggerRefs(ctx context.Context, db DBT
 
 const getWorkflowVersionForEngine = `-- name: GetWorkflowVersionForEngine :many
 SELECT
-    workflowversions.id, workflowversions."createdAt", workflowversions."updatedAt", workflowversions."deletedAt", workflowversions.version, workflowversions."order", workflowversions."workflowId", workflowversions.checksum, workflowversions."scheduleTimeout", workflowversions."onFailureJobId", workflowversions.sticky, workflowversions.kind, workflowversions."defaultPriority", workflowversions."createWorkflowVersionOpts", workflowversions."inputJsonSchema", workflowversions."idempotencyKeyExpression", workflowversions."idempotencyKeyTtlMs", workflowversions."idempotencyMethod", workflowversions."isUsingDagOperator", workflowversions."dagShape", workflowversions."requiresAuth",
+    workflowversions.id, workflowversions."createdAt", workflowversions."updatedAt", workflowversions."deletedAt", workflowversions.version, workflowversions."order", workflowversions."workflowId", workflowversions.checksum, workflowversions."scheduleTimeout", workflowversions."onFailureJobId", workflowversions.sticky, workflowversions.kind, workflowversions."defaultPriority", workflowversions."createWorkflowVersionOpts", workflowversions."inputJsonSchema", workflowversions."idempotencyKeyExpression", workflowversions."idempotencyKeyTtlMs", workflowversions."idempotencyMethod", workflowversions."isUsingDagOperator", workflowversions."dagShape", workflowversions."requiresAuth", workflowversions."isDynamicDag",
     w."name" as "workflowName",
     wc."limitStrategy" as "concurrencyLimitStrategy",
     wc."maxRuns" as "concurrencyMaxRuns",
@@ -1566,6 +1652,7 @@ func (q *Queries) GetWorkflowVersionForEngine(ctx context.Context, db DBTX, arg 
 			&i.WorkflowVersion.IsUsingDagOperator,
 			&i.WorkflowVersion.DagShape,
 			&i.WorkflowVersion.RequiresAuth,
+			&i.WorkflowVersion.IsDynamicDag,
 			&i.WorkflowName,
 			&i.ConcurrencyLimitStrategy,
 			&i.ConcurrencyMaxRuns,
@@ -1632,7 +1719,7 @@ const linkOnFailureJob = `-- name: LinkOnFailureJob :one
 UPDATE "WorkflowVersion"
 SET "onFailureJobId" = $1::uuid
 WHERE "id" = $2::uuid
-RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth"
+RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth", "isDynamicDag"
 `
 
 type LinkOnFailureJobParams struct {
@@ -1665,8 +1752,95 @@ func (q *Queries) LinkOnFailureJob(ctx context.Context, db DBTX, arg LinkOnFailu
 		&i.IsUsingDagOperator,
 		&i.DagShape,
 		&i.RequiresAuth,
+		&i.IsDynamicDag,
 	)
 	return &i, err
+}
+
+const listLatestStepsByActionIds = `-- name: ListLatestStepsByActionIds :many
+WITH latest_workflow_versions AS (
+    SELECT DISTINCT ON (wv."workflowId")
+        wv."id",
+        wv."workflowId",
+        wv."createWorkflowVersionOpts"
+    FROM "Workflow" w
+    JOIN "WorkflowVersion" wv ON wv."workflowId" = w."id"
+    WHERE
+        w."tenantId" = $2::uuid
+        AND w."deletedAt" IS NULL
+        AND wv."deletedAt" IS NULL
+        AND NOT wv."isDynamicDag"
+    ORDER BY wv."workflowId", wv."order" DESC
+)
+
+SELECT
+    s."id",
+    s."actionId",
+    (
+        SELECT COUNT(*)
+        FROM "Job" version_job
+        JOIN "Step" version_step ON version_step."jobId" = version_job."id"
+        WHERE version_job."workflowVersionId" = lwv."id"
+    ) AS "versionStepCount",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_concurrency sc
+        WHERE
+            sc.workflow_id = lwv."workflowId"
+            AND sc.workflow_version_id = lwv."id"
+            AND sc.step_id = s."id"
+    ) AS "hasConcurrency",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_batch_config bc
+        WHERE bc.step_id = s."id"
+    ) AS "hasBatchConfig",
+    lwv."createWorkflowVersionOpts" AS "registeredWorkflowVersionOpts"
+FROM latest_workflow_versions lwv
+JOIN "Job" j ON j."workflowVersionId" = lwv."id"
+JOIN "Step" s ON s."jobId" = j."id"
+WHERE s."actionId" = ANY($1::text[])
+`
+
+type ListLatestStepsByActionIdsParams struct {
+	Actionids []string  `json:"actionids"`
+	Tenantid  uuid.UUID `json:"tenantid"`
+}
+
+type ListLatestStepsByActionIdsRow struct {
+	ID                            uuid.UUID `json:"id"`
+	ActionId                      string    `json:"actionId"`
+	VersionStepCount              int64     `json:"versionStepCount"`
+	HasConcurrency                bool      `json:"hasConcurrency"`
+	HasBatchConfig                bool      `json:"hasBatchConfig"`
+	RegisteredWorkflowVersionOpts []byte    `json:"registeredWorkflowVersionOpts"`
+}
+
+func (q *Queries) ListLatestStepsByActionIds(ctx context.Context, db DBTX, arg ListLatestStepsByActionIdsParams) ([]*ListLatestStepsByActionIdsRow, error) {
+	rows, err := db.Query(ctx, listLatestStepsByActionIds, arg.Actionids, arg.Tenantid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLatestStepsByActionIdsRow
+	for rows.Next() {
+		var i ListLatestStepsByActionIdsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActionId,
+			&i.VersionStepCount,
+			&i.HasConcurrency,
+			&i.HasBatchConfig,
+			&i.RegisteredWorkflowVersionOpts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listStepExpressions = `-- name: ListStepExpressions :many
@@ -2069,7 +2243,7 @@ func (q *Queries) ListWorkflowNamesByIds(ctx context.Context, db DBTX, ids []uui
 }
 
 const listWorkflowVersionsByIds = `-- name: ListWorkflowVersionsByIds :many
-SELECT id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth"
+SELECT id, "createdAt", "updatedAt", "deletedAt", version, "order", "workflowId", checksum, "scheduleTimeout", "onFailureJobId", sticky, kind, "defaultPriority", "createWorkflowVersionOpts", "inputJsonSchema", "idempotencyKeyExpression", "idempotencyKeyTtlMs", "idempotencyMethod", "isUsingDagOperator", "dagShape", "requiresAuth", "isDynamicDag"
 FROM "WorkflowVersion"
 WHERE
     "id" = ANY($1::uuid[])
@@ -2107,6 +2281,7 @@ func (q *Queries) ListWorkflowVersionsByIds(ctx context.Context, db DBTX, ids []
 			&i.IsUsingDagOperator,
 			&i.DagShape,
 			&i.RequiresAuth,
+			&i.IsDynamicDag,
 		); err != nil {
 			return nil, err
 		}

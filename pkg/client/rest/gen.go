@@ -1652,6 +1652,17 @@ type V1ConcurrencyTotals struct {
 	RunningCount int64 `json:"runningCount"`
 }
 
+// V1CreateDynamicDagRequest defines model for V1CreateDynamicDagRequest.
+type V1CreateDynamicDagRequest struct {
+	// InputJsonSchema The JSON schema for the DAG's input.
+	InputJsonSchema *map[string]interface{} `json:"inputJsonSchema,omitempty"`
+
+	// Name The name of the DAG. Creating a DAG with a name that is already taken by any workflow fails.
+	Name          string             `json:"name"`
+	OnFailureTask *V1DynamicDagTask  `json:"onFailureTask,omitempty"`
+	Tasks         []V1DynamicDagTask `json:"tasks"`
+}
+
 // V1CreateFilterRequest defines model for V1CreateFilterRequest.
 type V1CreateFilterRequest struct {
 	// Expression The expression for the filter
@@ -1881,6 +1892,79 @@ type V1DurableWaitCondition struct {
 
 // V1DurableWaitConditionKind defines model for V1DurableWaitConditionKind.
 type V1DurableWaitConditionKind string
+
+// V1DynamicDag defines model for V1DynamicDag.
+type V1DynamicDag struct {
+	InputJsonSchema   *map[string]interface{} `json:"inputJsonSchema,omitempty"`
+	Name              string                  `json:"name"`
+	OnFailureTask     *V1DynamicDagTask       `json:"onFailureTask,omitempty"`
+	Tasks             []V1DynamicDagTask      `json:"tasks"`
+	WorkflowId        openapi_types.UUID      `json:"workflowId"`
+	WorkflowVersionId openapi_types.UUID      `json:"workflowVersionId"`
+}
+
+// V1DynamicDagConditionAction defines model for V1DynamicDagConditionAction.
+type V1DynamicDagConditionAction = enums.V1MatchConditionAction
+
+// V1DynamicDagParentOverrideCondition defines model for V1DynamicDagParentOverrideCondition.
+type V1DynamicDagParentOverrideCondition struct {
+	Action V1DynamicDagConditionAction `json:"action"`
+
+	// Expression A CEL expression evaluated against the parent's output.
+	Expression *string `json:"expression,omitempty"`
+
+	// OrGroupId Conditions that share an or group id are combined with OR; groups are combined with AND.
+	OrGroupId openapi_types.UUID `json:"orGroupId"`
+
+	// ParentReadableId The readable id of the parent task whose output the expression reads.
+	ParentReadableId string `json:"parentReadableId"`
+	ReadableDataKey  string `json:"readableDataKey"`
+}
+
+// V1DynamicDagSleepCondition defines model for V1DynamicDagSleepCondition.
+type V1DynamicDagSleepCondition struct {
+	Action V1DynamicDagConditionAction `json:"action"`
+
+	// OrGroupId Conditions that share an or group id are combined with OR; groups are combined with AND.
+	OrGroupId       openapi_types.UUID `json:"orGroupId"`
+	ReadableDataKey string             `json:"readableDataKey"`
+
+	// SleepFor A duration string, e.g. "10s" or "5m".
+	SleepFor string `json:"sleepFor"`
+}
+
+// V1DynamicDagTask defines model for V1DynamicDagTask.
+type V1DynamicDagTask struct {
+	// Action The action id of a registered standalone task. The task's configuration (retries, timeouts, rate limits, worker labels, and so on) is copied from that standalone task.
+	Action     string                      `json:"action"`
+	Conditions *V1DynamicDagTaskConditions `json:"conditions,omitempty"`
+
+	// Parents The readable ids of this task's parents. A task with no parents is a root task.
+	Parents *[]string `json:"parents,omitempty"`
+
+	// ReadableId The name of the task within the DAG.
+	ReadableId string `json:"readableId"`
+}
+
+// V1DynamicDagTaskConditions defines model for V1DynamicDagTaskConditions.
+type V1DynamicDagTaskConditions struct {
+	ParentOverrideConditions *[]V1DynamicDagParentOverrideCondition `json:"parentOverrideConditions,omitempty"`
+	SleepConditions          *[]V1DynamicDagSleepCondition          `json:"sleepConditions,omitempty"`
+	UserEventConditions      *[]V1DynamicDagUserEventCondition      `json:"userEventConditions,omitempty"`
+}
+
+// V1DynamicDagUserEventCondition defines model for V1DynamicDagUserEventCondition.
+type V1DynamicDagUserEventCondition struct {
+	Action V1DynamicDagConditionAction `json:"action"`
+
+	// Expression A CEL expression evaluated against the event payload.
+	Expression *string `json:"expression,omitempty"`
+
+	// OrGroupId Conditions that share an or group id are combined with OR; groups are combined with AND.
+	OrGroupId       openapi_types.UUID `json:"orGroupId"`
+	ReadableDataKey string             `json:"readableDataKey"`
+	UserEventKey    string             `json:"userEventKey"`
+}
 
 // V1Event defines model for V1Event.
 type V1Event struct {
@@ -3872,6 +3956,9 @@ type V1CelDebugJSONRequestBody = V1CELDebugRequest
 // V1DurableTaskBranchJSONRequestBody defines body for V1DurableTaskBranch for application/json ContentType.
 type V1DurableTaskBranchJSONRequestBody = V1BranchDurableTaskRequest
 
+// V1DynamicDagCreateJSONRequestBody defines body for V1DynamicDagCreate for application/json ContentType.
+type V1DynamicDagCreateJSONRequestBody = V1CreateDynamicDagRequest
+
 // V1FilterCreateJSONRequestBody defines body for V1FilterCreate for application/json ContentType.
 type V1FilterCreateJSONRequestBody = V1CreateFilterRequest
 
@@ -4326,6 +4413,14 @@ type ClientInterface interface {
 
 	// V1DurableTaskEventLogList request
 	V1DurableTaskEventLogList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1DynamicDagCreateWithBody request with any body
+	V1DynamicDagCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	V1DynamicDagCreate(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1DynamicDagGet request
+	V1DynamicDagGet(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// V1EventList request
 	V1EventList(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -5253,6 +5348,42 @@ func (c *Client) V1DurableTaskBranch(ctx context.Context, tenant openapi_types.U
 
 func (c *Client) V1DurableTaskEventLogList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1DurableTaskEventLogListRequest(c.Server, tenant, durableTask, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1DynamicDagCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1DynamicDagCreateRequestWithBody(c.Server, tenant, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1DynamicDagCreate(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1DynamicDagCreateRequest(c.Server, tenant, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1DynamicDagGet(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1DynamicDagGetRequest(c.Server, tenant, dynamicDag)
 	if err != nil {
 		return nil, err
 	}
@@ -8894,6 +9025,94 @@ func NewV1DurableTaskEventLogListRequest(server string, tenant openapi_types.UUI
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1DynamicDagCreateRequest calls the generic V1DynamicDagCreate builder with application/json body
+func NewV1DynamicDagCreateRequest(server string, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewV1DynamicDagCreateRequestWithBody(server, tenant, "application/json", bodyReader)
+}
+
+// NewV1DynamicDagCreateRequestWithBody generates requests for V1DynamicDagCreate with any type of body
+func NewV1DynamicDagCreateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/dynamic-dags", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1DynamicDagGetRequest generates requests for V1DynamicDagGet
+func NewV1DynamicDagGetRequest(server string, tenant openapi_types.UUID, dynamicDag openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "dynamic-dag", runtime.ParamLocationPath, dynamicDag)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/dynamic-dags/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -17108,6 +17327,14 @@ type ClientWithResponsesInterface interface {
 	// V1DurableTaskEventLogListWithResponse request
 	V1DurableTaskEventLogListWithResponse(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*V1DurableTaskEventLogListResponse, error)
 
+	// V1DynamicDagCreateWithBodyWithResponse request with any body
+	V1DynamicDagCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error)
+
+	V1DynamicDagCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error)
+
+	// V1DynamicDagGetWithResponse request
+	V1DynamicDagGetWithResponse(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1DynamicDagGetResponse, error)
+
 	// V1EventListWithResponse request
 	V1EventListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*V1EventListResponse, error)
 
@@ -18403,6 +18630,55 @@ func (r V1DurableTaskEventLogListResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r V1DurableTaskEventLogListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1DynamicDagCreateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1DynamicDag
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1DynamicDagCreateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1DynamicDagCreateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1DynamicDagGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1DynamicDag
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1DynamicDagGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1DynamicDagGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -22105,6 +22381,32 @@ func (c *ClientWithResponses) V1DurableTaskEventLogListWithResponse(ctx context.
 	return ParseV1DurableTaskEventLogListResponse(rsp)
 }
 
+// V1DynamicDagCreateWithBodyWithResponse request with arbitrary body returning *V1DynamicDagCreateResponse
+func (c *ClientWithResponses) V1DynamicDagCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error) {
+	rsp, err := c.V1DynamicDagCreateWithBody(ctx, tenant, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1DynamicDagCreateResponse(rsp)
+}
+
+func (c *ClientWithResponses) V1DynamicDagCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error) {
+	rsp, err := c.V1DynamicDagCreate(ctx, tenant, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1DynamicDagCreateResponse(rsp)
+}
+
+// V1DynamicDagGetWithResponse request returning *V1DynamicDagGetResponse
+func (c *ClientWithResponses) V1DynamicDagGetWithResponse(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1DynamicDagGetResponse, error) {
+	rsp, err := c.V1DynamicDagGet(ctx, tenant, dynamicDag, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1DynamicDagGetResponse(rsp)
+}
+
 // V1EventListWithResponse request returning *V1EventListResponse
 func (c *ClientWithResponses) V1EventListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*V1EventListResponse, error) {
 	rsp, err := c.V1EventList(ctx, tenant, params, reqEditors...)
@@ -25139,6 +25441,93 @@ func ParseV1DurableTaskEventLogListResponse(rsp *http.Response) (*V1DurableTaskE
 			return nil, err
 		}
 		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1DynamicDagCreateResponse parses an HTTP response from a V1DynamicDagCreateWithResponse call
+func ParseV1DynamicDagCreateResponse(rsp *http.Response) (*V1DynamicDagCreateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1DynamicDagCreateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1DynamicDag
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1DynamicDagGetResponse parses an HTTP response from a V1DynamicDagGetWithResponse call
+func ParseV1DynamicDagGetResponse(rsp *http.Response) (*V1DynamicDagGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1DynamicDagGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1DynamicDag
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 

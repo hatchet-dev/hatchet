@@ -1,0 +1,158 @@
+V1DynamicDagConditionAction:
+  type: string
+  enum:
+    - CREATE
+    - QUEUE
+    - CANCEL
+    - SKIP
+  x-go-type: enums.V1MatchConditionAction
+  x-go-type-import:
+    path: github.com/hatchet-dev/hatchet/pkg/enums
+
+V1DynamicDagParentOverrideCondition:
+  properties:
+    readableDataKey:
+      type: string
+    action:
+      $ref: "#/V1DynamicDagConditionAction"
+    orGroupId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      description: Conditions that share an or group id are combined with OR; groups are combined with AND.
+    expression:
+      type: string
+      description: A CEL expression evaluated against the parent's output.
+    parentReadableId:
+      type: string
+      description: The readable id of the parent task whose output the expression reads.
+  required:
+    - readableDataKey
+    - action
+    - orGroupId
+    - parentReadableId
+
+V1DynamicDagSleepCondition:
+  properties:
+    readableDataKey:
+      type: string
+    action:
+      $ref: "#/V1DynamicDagConditionAction"
+    orGroupId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      description: Conditions that share an or group id are combined with OR; groups are combined with AND.
+    sleepFor:
+      type: string
+      description: A duration string, e.g. "10s" or "5m".
+  required:
+    - readableDataKey
+    - action
+    - orGroupId
+    - sleepFor
+
+V1DynamicDagUserEventCondition:
+  properties:
+    readableDataKey:
+      type: string
+    action:
+      $ref: "#/V1DynamicDagConditionAction"
+    orGroupId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      description: Conditions that share an or group id are combined with OR; groups are combined with AND.
+    expression:
+      type: string
+      description: A CEL expression evaluated against the event payload.
+    userEventKey:
+      type: string
+  required:
+    - readableDataKey
+    - action
+    - orGroupId
+    - userEventKey
+
+V1DynamicDagTaskConditions:
+  properties:
+    parentOverrideConditions:
+      type: array
+      items:
+        $ref: "#/V1DynamicDagParentOverrideCondition"
+    sleepConditions:
+      type: array
+      items:
+        $ref: "#/V1DynamicDagSleepCondition"
+    userEventConditions:
+      type: array
+      items:
+        $ref: "#/V1DynamicDagUserEventCondition"
+
+V1DynamicDagTask:
+  properties:
+    readableId:
+      type: string
+      description: The name of the task within the DAG.
+    action:
+      type: string
+      description: The action id of a registered standalone task. The task's configuration (retries, timeouts, rate limits, worker labels, and so on) is copied from that standalone task.
+    parents:
+      type: array
+      items:
+        type: string
+      description: The readable ids of this task's parents. A task with no parents is a root task.
+    conditions:
+      $ref: "#/V1DynamicDagTaskConditions"
+  required:
+    - readableId
+    - action
+
+V1CreateDynamicDagRequest:
+  properties:
+    name:
+      type: string
+      description: The name of the DAG. Creating a DAG with a name that is already taken by any workflow fails.
+    tasks:
+      type: array
+      items:
+        $ref: "#/V1DynamicDagTask"
+    onFailureTask:
+      $ref: "#/V1DynamicDagTask"
+    inputJsonSchema:
+      type: object
+      description: The JSON schema for the DAG's input.
+  required:
+    - name
+    - tasks
+
+V1DynamicDag:
+  properties:
+    workflowId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+    workflowVersionId:
+      type: string
+      format: uuid
+      minLength: 36
+      maxLength: 36
+    name:
+      type: string
+    tasks:
+      type: array
+      items:
+        $ref: "#/V1DynamicDagTask"
+    onFailureTask:
+      $ref: "#/V1DynamicDagTask"
+    inputJsonSchema:
+      type: object
+  required:
+    - workflowId
+    - workflowVersionId
+    - name
+    - tasks

@@ -62,6 +62,7 @@ roles:
       - SnsUpdate
       - EventUpdateReplay
       - V1DurableTaskBranch
+      - V1DynamicDagCreate
       - V1WebhookCreate
       - V1FilterCreate
       - WorkflowScheduledBulkDelete
@@ -118,6 +119,7 @@ roles:
       - V1WebhookGet
       - V1ServerlessEndpointList
       - V1ServerlessEndpointGet
+      - V1DynamicDagGet
       - V1ServerlessEndpointEventList
       - V1SandboxProviderList
       - V1SandboxProviderGet

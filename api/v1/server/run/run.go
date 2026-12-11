@@ -35,6 +35,7 @@ import (
 	celv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/cel"
 	concurrencyv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/concurrency"
 	durabletasksv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/durable-tasks"
+	dynamicdagsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/dynamic-dags"
 	eventsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/events"
 	featureflagsv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/feature-flags"
 	filtersv1 "github.com/hatchet-dev/hatchet/api/v1/server/handlers/v1/filters"
@@ -96,6 +97,7 @@ type apiService struct {
 	*observability.V1ObservabilityService
 	*featureflagsv1.V1FeatureFlagsService
 	*durabletasksv1.DurableTasksService
+	*dynamicdagsv1.V1DynamicDagsService
 	*streamsv1.V1StreamsService
 }
 
@@ -129,6 +131,7 @@ func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *ap
 		V1ObservabilityService: observability.NewV1ObservabilityService(config),
 		V1FeatureFlagsService:  featureflagsv1.NewV1FeatureFlagsService(config),
 		DurableTasksService:    durabletasksv1.NewDurableTasksService(config),
+		V1DynamicDagsService:   dynamicdagsv1.NewV1DynamicDagsService(config),
 		V1StreamsService:       streamsv1.NewV1StreamsService(config, usage),
 	}
 }

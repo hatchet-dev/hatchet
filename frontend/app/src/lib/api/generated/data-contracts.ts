@@ -373,6 +373,13 @@ export enum V1DurableEventLogKind {
   MEMO = "MEMO",
 }
 
+export enum V1DynamicDagConditionAction {
+  CREATE = "CREATE",
+  QUEUE = "QUEUE",
+  CANCEL = "CANCEL",
+  SKIP = "SKIP",
+}
+
 export enum V1RunningFilter {
   ALL = "ALL",
   EVICTED = "EVICTED",
@@ -842,6 +849,95 @@ export interface V1WorkflowRunDetails {
   shape: WorkflowRunShapeForWorkflowRunDetails;
   tasks: V1TaskSummary[];
   workflowConfig?: object;
+}
+
+export interface V1DynamicDagParentOverrideCondition {
+  readableDataKey: string;
+  action: V1DynamicDagConditionAction;
+  /**
+   * Conditions that share an or group id are combined with OR; groups are combined with AND.
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  orGroupId: string;
+  /** A CEL expression evaluated against the parent's output. */
+  expression?: string;
+  /** The readable id of the parent task whose output the expression reads. */
+  parentReadableId: string;
+}
+
+export interface V1DynamicDagSleepCondition {
+  readableDataKey: string;
+  action: V1DynamicDagConditionAction;
+  /**
+   * Conditions that share an or group id are combined with OR; groups are combined with AND.
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  orGroupId: string;
+  /** A duration string, e.g. "10s" or "5m". */
+  sleepFor: string;
+}
+
+export interface V1DynamicDagUserEventCondition {
+  readableDataKey: string;
+  action: V1DynamicDagConditionAction;
+  /**
+   * Conditions that share an or group id are combined with OR; groups are combined with AND.
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  orGroupId: string;
+  /** A CEL expression evaluated against the event payload. */
+  expression?: string;
+  userEventKey: string;
+}
+
+export interface V1DynamicDagTaskConditions {
+  parentOverrideConditions?: V1DynamicDagParentOverrideCondition[];
+  sleepConditions?: V1DynamicDagSleepCondition[];
+  userEventConditions?: V1DynamicDagUserEventCondition[];
+}
+
+export interface V1DynamicDagTask {
+  /** The name of the task within the DAG. */
+  readableId: string;
+  /** The action id of a registered standalone task. The task's configuration (retries, timeouts, rate limits, worker labels, and so on) is copied from that standalone task. */
+  action: string;
+  /** The readable ids of this task's parents. A task with no parents is a root task. */
+  parents?: string[];
+  conditions?: V1DynamicDagTaskConditions;
+}
+
+export interface V1CreateDynamicDagRequest {
+  /** The name of the DAG. Creating a DAG with a name that is already taken by any workflow fails. */
+  name: string;
+  tasks: V1DynamicDagTask[];
+  onFailureTask?: V1DynamicDagTask;
+  /** The JSON schema for the DAG's input. */
+  inputJsonSchema?: object;
+}
+
+export interface V1DynamicDag {
+  /**
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  workflowId: string;
+  /**
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  workflowVersionId: string;
+  name: string;
+  tasks: V1DynamicDagTask[];
+  onFailureTask?: V1DynamicDagTask;
+  inputJsonSchema?: object;
 }
 
 export interface V1BranchDurableTaskRequest {

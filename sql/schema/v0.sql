@@ -1143,6 +1143,7 @@ CREATE TABLE
         "isUsingDagOperator" BOOLEAN NOT NULL DEFAULT false,
         "dagShape" JSONB,
         "requiresAuth" BOOLEAN NOT NULL DEFAULT false,
+        "isDynamicDag" BOOLEAN NOT NULL DEFAULT false,
         CONSTRAINT "WorkflowVersion_pkey" PRIMARY KEY ("id")
     );
 
