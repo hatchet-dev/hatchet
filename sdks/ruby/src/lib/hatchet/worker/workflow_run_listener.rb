@@ -117,7 +117,10 @@ module Hatchet
       event.results.each do |step_result|
         next unless step_result.output && !step_result.output.empty?
 
-        result[step_result.task_name] = JSON.parse(step_result.output)
+        result[step_result.task_name] = PayloadEncryptor.decrypt_payload_if_encrypted(
+          JSON.parse(step_result.output),
+          @config.payload_encryptor,
+        )
       end
       result
     end

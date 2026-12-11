@@ -23,6 +23,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/worker/condition"
 	"github.com/hatchet-dev/hatchet/sdks/go/features"
 	"github.com/hatchet-dev/hatchet/sdks/go/internal"
+	"github.com/hatchet-dev/hatchet/sdks/go/internal/encryption"
 	hatchetotel "github.com/hatchet-dev/hatchet/sdks/go/opentelemetry"
 )
 
@@ -185,7 +186,7 @@ func WithTriggerContext(ctx context.Context) RunOptFunc {
 }
 
 // convertInputToType converts input (typically map[string]interface{}) to the expected struct type
-func convertInputToType(input any, expectedType reflect.Type) reflect.Value {
+func convertInputToType(input any, expectedType reflect.Type, hideValuesInErrors bool) reflect.Value {
 	if input == nil {
 		return reflect.Zero(expectedType)
 	}
@@ -210,6 +211,10 @@ func convertInputToType(input any, expectedType reflect.Type) reflect.Value {
 		// Unmarshal JSON into the new instance
 		err = json.Unmarshal(jsonData, result.Interface())
 		if err != nil {
+			if hideValuesInErrors {
+				panic(fmt.Errorf(encryption.HiddenDecodeErrorMessageFormat, err))
+			}
+
 			panic(err)
 		}
 
@@ -224,6 +229,11 @@ func convertInputToType(input any, expectedType reflect.Type) reflect.Value {
 type Workflow struct {
 	declaration internal.WorkflowDeclaration[any, any]
 	v0Client    v0Client.Client
+
+	// clientPayloadEncryptor decrypts the results of runs. inputPayloadEncryptor is nil unless the
+	// workflow sets WithEncryptedPayloads.
+	clientPayloadEncryptor *PayloadEncryptor
+	inputPayloadEncryptor  *PayloadEncryptor
 }
 
 // GetName returns the resolved workflow name (including namespace if applicable).
@@ -275,6 +285,7 @@ type workflowConfig struct {
 	cronInput       *string
 	defaultFilters  []types.DefaultFilter
 	idempotency     *IdempotencyConfig
+	encryptPayloads bool
 }
 
 // WithWorkflowCron configures the workflow to run on a cron schedule.
@@ -371,11 +382,25 @@ func validateConcurrency(ownerKind, ownerName string, concurrency []*types.Concu
 }
 
 // newWorkflow creates a new workflow definition.
-func newWorkflow(name string, v0Client v0Client.Client, options ...WorkflowOption) *Workflow {
+func newWorkflow(name string, v0Client v0Client.Client, clientPayloadEncryptor *PayloadEncryptor, options ...WorkflowOption) *Workflow {
 	config := &workflowConfig{}
 
 	for _, opt := range options {
 		opt(config)
+	}
+
+	var inputPayloadEncryptor *PayloadEncryptor
+	if config.encryptPayloads {
+		if clientPayloadEncryptor == nil {
+			panic("`" + name + "` sets WithEncryptedPayloads, but no payload encryptor is set on the client (hatchet.WithPayloadEncryptor).")
+		}
+
+		if config.cronInput != nil {
+			panic("`" + name + "` sets WithEncryptedPayloads, so it cannot set WithWorkflowCronInput, which is registered with the workflow and " +
+				"would create a new workflow version every time a worker starts. Create the cron with Crons().Create and pass the input there.")
+		}
+
+		inputPayloadEncryptor = clientPayloadEncryptor
 	}
 
 	concurrencyPtrs := make([]*types.Concurrency, len(config.concurrency))
@@ -415,11 +440,13 @@ func newWorkflow(name string, v0Client v0Client.Client, options ...WorkflowOptio
 		}
 	}
 
-	declaration := internal.NewWorkflowDeclaration[any, any](createOpts, v0Client)
+	declaration := internal.NewWorkflowDeclaration[any, any](createOpts, v0Client, inputPayloadEncryptor)
 
 	return &Workflow{
-		declaration: declaration,
-		v0Client:    v0Client,
+		declaration:            declaration,
+		v0Client:               v0Client,
+		clientPayloadEncryptor: clientPayloadEncryptor,
+		inputPayloadEncryptor:  inputPayloadEncryptor,
 	}
 }
 
@@ -656,7 +683,7 @@ func (w *Workflow) NewTask(name string, fn any, options ...TaskOption) *Task {
 	wrapper := func(ctx Context, input any) (any, error) {
 		// Convert the input to the expected type
 		expectedInputType := fnType.In(1)
-		convertedInput := convertInputToType(input, expectedInputType)
+		convertedInput := convertInputToType(input, expectedInputType, w.inputPayloadEncryptor != nil)
 
 		// For durable tasks, we need to pass the context as the expected type
 		var contextArg reflect.Value
@@ -814,7 +841,7 @@ func (w *Workflow) NewBatchTask(name string, fn any, batch BatchConfig, options 
 
 		convertedMap := reflect.MakeMapWithSize(fnType.In(1), len(inputMap))
 		for id, raw := range inputMap {
-			convertedMap.SetMapIndex(reflect.ValueOf(id), convertInputToType(raw, elemType))
+			convertedMap.SetMapIndex(reflect.ValueOf(id), convertInputToType(raw, elemType, w.inputPayloadEncryptor != nil))
 		}
 
 		args := []reflect.Value{
@@ -930,7 +957,7 @@ func (w *Workflow) OnFailure(fn any) {
 	wrapper := func(ctx Context, input any) (any, error) {
 		// Convert the input to the expected type
 		expectedInputType := fnType.In(1)
-		convertedInput := convertInputToType(input, expectedInputType)
+		convertedInput := convertInputToType(input, expectedInputType, w.inputPayloadEncryptor != nil)
 
 		// For durable tasks, we need to pass the context as the expected type
 		var contextArg reflect.Value
@@ -1025,6 +1052,12 @@ func (w *Workflow) RunNoWait(ctx context.Context, input any, opts ...RunOptFunc)
 // runWorkflowInternal contains the shared logic for Run and RunNoWait.
 // It uses the original ctx for HatchetContext detection and otelCtx for trace propagation.
 func (w *Workflow) runWorkflowInternal(ctx context.Context, otelCtx context.Context, span trace.Span, input any, opts ...RunOptFunc) (*WorkflowRunRef, error) {
+	input, err := w.encryptInput(input)
+	if err != nil {
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+
 	runOpts := &runOpts{}
 	for _, opt := range opts {
 		opt(runOpts)
@@ -1054,11 +1087,10 @@ func (w *Workflow) runWorkflowInternal(ctx context.Context, otelCtx context.Cont
 	}
 
 	var v0Workflow *v0Client.Workflow
-	var err error
 
 	hCtx, ok := ctx.(Context)
 	if ok {
-		durableRef, handled, durableErr := runDurableChildWorkflowIfSupported(ctx, w.declaration.Name(), input, runOpts)
+		durableRef, handled, durableErr := runDurableChildWorkflowIfSupported(ctx, w.declaration.Name(), input, runOpts, w.clientPayloadEncryptor)
 		if handled {
 			if durableErr != nil {
 				span.SetStatus(codes.Error, durableErr.Error())
@@ -1096,7 +1128,24 @@ func (w *Workflow) runWorkflowInternal(ctx context.Context, otelCtx context.Cont
 
 	span.SetAttributes(attribute.String(hatchetotel.AttrChildWorkflowRunID, v0Workflow.RunId()))
 
-	return &WorkflowRunRef{RunId: v0Workflow.RunId(), v0Workflow: v0Workflow}, nil
+	return &WorkflowRunRef{RunId: v0Workflow.RunId(), v0Workflow: v0Workflow, payloadEncryptor: w.clientPayloadEncryptor}, nil
+}
+
+func (w *Workflow) encryptInput(input any) (any, error) {
+	if w.inputPayloadEncryptor == nil || input == nil {
+		return input, nil
+	}
+
+	serializedInput, err := json.Marshal(input)
+	if err != nil {
+		return nil, fmt.Errorf("could not serialize input: %w", err)
+	}
+
+	if string(serializedInput) == "null" || string(serializedInput) == "{}" {
+		return input, nil
+	}
+
+	return w.inputPayloadEncryptor.Encrypt(serializedInput)
 }
 
 // RunMany executes multiple workflow instances with different inputs. The returned results are in the same order as the inputs.
@@ -1117,7 +1166,19 @@ func (w *Workflow) RunMany(ctx context.Context, inputs []RunManyOpt) ([]Workflow
 	)
 	defer span.End()
 
-	if durableRefs, handled, err := runManyDurableChildWorkflows(originalCtx, otelCtx, w.declaration.Name(), inputs); handled {
+	encryptedInputs := make([]RunManyOpt, len(inputs))
+	for i, input := range inputs {
+		encryptedInput, err := w.encryptInput(input.Input)
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+			return nil, err
+		}
+
+		encryptedInputs[i] = RunManyOpt{Input: encryptedInput, Opts: input.Opts}
+	}
+	inputs = encryptedInputs
+
+	if durableRefs, handled, err := runManyDurableChildWorkflows(originalCtx, otelCtx, w.declaration.Name(), inputs, w.clientPayloadEncryptor); handled {
 		if err != nil {
 			span.SetStatus(codes.Error, err.Error())
 			return durableRefs, err
@@ -1127,7 +1188,7 @@ func (w *Workflow) RunMany(ctx context.Context, inputs []RunManyOpt) ([]Workflow
 		return durableRefs, nil
 	}
 
-	workflowRefs, err := runManyBulk(originalCtx, otelCtx, w.v0Client, w.declaration.Name(), inputs)
+	workflowRefs, err := runManyBulk(originalCtx, otelCtx, w.v0Client, w.declaration.Name(), inputs, w.clientPayloadEncryptor)
 	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return workflowRefs, err
@@ -1137,12 +1198,12 @@ func (w *Workflow) RunMany(ctx context.Context, inputs []RunManyOpt) ([]Workflow
 	return workflowRefs, nil
 }
 
-func runManyBulk(ctx context.Context, otelCtx context.Context, v0 v0Client.Client, workflowName string, inputs []RunManyOpt) ([]WorkflowRunRef, error) {
+func runManyBulk(ctx context.Context, otelCtx context.Context, v0 v0Client.Client, workflowName string, inputs []RunManyOpt, payloadEncryptor *PayloadEncryptor) ([]WorkflowRunRef, error) {
 	runs, err := triggerRunMany(ctx, otelCtx, v0, workflowName, inputs)
 
 	refs := make([]WorkflowRunRef, len(runs))
 	for i, run := range runs {
-		refs[i] = WorkflowRunRef{RunId: run.RunId(), v0Workflow: run}
+		refs[i] = WorkflowRunRef{RunId: run.RunId(), v0Workflow: run, payloadEncryptor: payloadEncryptor}
 	}
 
 	if err != nil {

@@ -10,6 +10,10 @@ module Hatchet
     end
   end
 
+  # Raised when a task receives an encrypted payload it may not decrypt, or when a client
+  # without a +payload_encryptor+ waits for the result of a run with encrypted payloads
+  class PayloadDecryptionError < NonRetryableError; end
+
   # Raised to retry a task after a delay of its choosing. The retry counts against the task's retries.
   class RetryAfterError < Error
     # @return [Numeric] Seconds to wait before the next attempt

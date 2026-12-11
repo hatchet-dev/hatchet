@@ -152,7 +152,12 @@ describe('Context on a ContextRuntime', () => {
   it('still accepts a client and worker', () => {
     const logger = { error: jest.fn() };
     const client = { config: { logger: () => logger, log_level: 'INFO', namespace: 'ns_' } } as any;
-    const worker = { workerId: 'w', labels: { a: 1 }, workflow_registry: [{ name: 'x' }] } as any;
+    const worker = {
+      workerId: 'w',
+      labels: { a: 1 },
+      workflow_registry: [{ name: 'x' }],
+      encrypted_action_set: new Set(),
+    } as any;
 
     const ctx = new Context(action(), client, worker);
 

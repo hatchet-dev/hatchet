@@ -54,6 +54,7 @@ module Hatchet
     # @param priority [Integer, nil] Priority
     # @param filter_payload [Hash, nil] Filter payload
     # @param worker_context [Object, nil] Worker context for worker-level operations
+    # @param payload_encryptor [PayloadEncryptor, nil] The workflow's encryptor, which decrypts parent outputs
     def initialize(
       workflow_run_id:,
       step_run_id:,
@@ -68,7 +69,8 @@ module Hatchet
       priority: nil,
       filter_payload: nil,
       worker_context: nil,
-      worker_id: nil
+      worker_id: nil,
+      payload_encryptor: nil
     )
       @workflow_run_id = workflow_run_id
       @step_run_id = step_run_id
@@ -85,6 +87,7 @@ module Hatchet
       @priority = priority
       @filter_payload = filter_payload
       @worker_context = worker_context
+      @payload_encryptor = payload_encryptor
       @exit_flag = false
       @cancelled = false
     end
@@ -100,7 +103,7 @@ module Hatchet
             else task_ref.respond_to?(:name) ? task_ref.name.to_s : task_ref.to_s
             end
 
-      @parent_outputs[key] || @parent_outputs[key.to_sym]
+      PayloadEncryptor.decrypt_payload_if_encrypted(@parent_outputs[key] || @parent_outputs[key.to_sym], @payload_encryptor)
     end
 
     # Check if a parent task was skipped

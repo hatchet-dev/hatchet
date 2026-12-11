@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "time"
 
 module Hatchet
@@ -49,8 +50,9 @@ module Hatchet
       # @param priority [Integer, nil] Event priority
       # @param scope [String, nil] The scope for event filtering
       # @param namespace [String, nil] Override namespace for this event
+      # @param encrypt_payload [Boolean] Whether to encrypt the payload with the client's +payload_encryptor+ before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event
       # @return [Object] The gRPC response containing the created event details
-      # @raise [ArgumentError] If required parameters are missing
+      # @raise [ArgumentError] If required parameters are missing, or if +encrypt_payload+ is set and no +payload_encryptor+ is configured
       # @raise [Hatchet::Error] If the API request fails or returns an error
       # @example Creating a simple event
       #   response = hatchet.events.create(
@@ -59,10 +61,10 @@ module Hatchet
       #     additional_metadata: { ip_address: "192.168.1.1" }
       #   )
       # @since 0.1.0
-      def create(key:, data:, additional_metadata: nil, priority: nil, scope: nil, namespace: nil)
+      def create(key:, data:, additional_metadata: nil, priority: nil, scope: nil, namespace: nil, encrypt_payload: false)
         @event_grpc.push(
           key: key,
-          payload: data,
+          payload: encrypt_payload ? encrypt_event_payload(key, data) : data,
           additional_metadata: additional_metadata,
           priority: priority,
           scope: scope,
@@ -77,6 +79,7 @@ module Hatchet
       # @param additional_metadata [Hash, nil] Additional metadata for the event
       # @param namespace [String, nil] Override namespace for this event
       # @param priority [Integer, nil] Event priority
+      # @param encrypt_payload [Boolean] Whether to encrypt the payload with the client's +payload_encryptor+ before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event
       # @return [Object] The gRPC response containing the created event details
       # @raise [Hatchet::Error] If the API request fails or returns an error
       # @example Push a simple event
@@ -85,19 +88,21 @@ module Hatchet
       #     { user_id: 456, email: "user@example.com" },
       #     additional_metadata: { source: "web" }
       #   )
-      def push(event_key, payload, additional_metadata: nil, namespace: nil, priority: nil)
+      def push(event_key, payload, additional_metadata: nil, namespace: nil, priority: nil, encrypt_payload: false)
         create(
           key: event_key,
           data: payload,
           additional_metadata: additional_metadata,
           priority: priority,
           namespace: namespace,
+          encrypt_payload: encrypt_payload,
         )
       end
 
       # Create events in bulk
       #
-      # @param events [Array<Hash>] Array of event hashes, each containing :key, :data, and optionally :additional_metadata and :priority
+      # @param events [Array<Hash>] Array of event hashes, each containing :key, :data, and optionally :additional_metadata, :priority,
+      #   and :encrypt_payload (whether to encrypt that event's payload with the client's +payload_encryptor+)
       # @param namespace [String, nil] Override namespace for all events
       # @return [Object] The gRPC response containing the created events
       # @raise [Hatchet::Error] If the API request fails or returns an error
@@ -109,9 +114,11 @@ module Hatchet
       #   response = hatchet.events.bulk_push(events_data)
       def bulk_push(events, namespace: nil)
         grpc_events = events.map do |event|
+          payload = event[:data] || {}
+
           {
             key: event[:key],
-            payload: event[:data] || {},
+            payload: event[:encrypt_payload] ? encrypt_event_payload(event[:key], payload) : payload,
             additional_metadata: event[:additional_metadata],
             priority: event[:priority],
           }
@@ -228,6 +235,15 @@ module Hatchet
       end
 
       private
+
+      def encrypt_event_payload(event_key, payload)
+        if @config.payload_encryptor.nil?
+          raise ArgumentError,
+                "The `#{event_key}` event sets `encrypt_payload: true`, but no `payload_encryptor` is set on the client config."
+        end
+
+        @config.payload_encryptor.encrypt(JSON.generate(payload))
+      end
 
       # Apply namespace to event key
       #

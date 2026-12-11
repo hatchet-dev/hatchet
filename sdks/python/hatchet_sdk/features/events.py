@@ -175,6 +175,7 @@ class EventClient(BaseRestClient):
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         scope: str | None = None,
+        encrypt_payload: bool = False,
     ) -> PushEventRequest:
         namespace = self._namespace
         namespaced_key = self.client_config.apply_namespace(key, namespace)
@@ -189,6 +190,18 @@ class EventClient(BaseRestClient):
             payload_str = json.dumps(payload)
         except (TypeError, ValueError) as e:
             raise ValueError("Error encoding payload") from e
+
+        if encrypt_payload:
+            if self.client_config.payload_encryptor is None:
+                raise ValueError(
+                    f"The `{key}` event sets `encrypt_payload=True`, but no `payload_encryptor` is set on the client config."
+                )
+
+            payload_str = json.dumps(
+                self.client_config.payload_encryptor.encrypt(
+                    payload_str.encode("utf-8")
+                )
+            )
 
         return PushEventRequest(
             key=namespaced_key,
@@ -207,6 +220,7 @@ class EventClient(BaseRestClient):
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         scope: str | None = None,
+        encrypt_payload: bool = False,
     ) -> Event:
         """
         Push an event to Hatchet, triggering any workflows that listen for its key.
@@ -216,6 +230,7 @@ class EventClient(BaseRestClient):
         :param additional_metadata: Additional metadata to attach to the event and to the runs it triggers.
         :param priority: The priority to give the runs triggered by the event.
         :param scope: The scope of the event, used to match it against event filters.
+        :param encrypt_payload: Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event.
         :return: The event that was pushed.
         """
         request = self._prepare_push_event_request(
@@ -224,6 +239,7 @@ class EventClient(BaseRestClient):
             additional_metadata=additional_metadata,
             priority=priority,
             scope=scope,
+            encrypt_payload=encrypt_payload,
         )
 
         response = await self._retrying_aio_push_event(
@@ -248,6 +264,7 @@ class EventClient(BaseRestClient):
         additional_metadata: JSONSerializableMapping | None = None,
         priority: Priority | None = None,
         scope: str | None = None,
+        encrypt_payload: bool = False,
     ) -> Event:
         """
         Push an event to Hatchet, triggering any workflows that listen for its key.
@@ -257,6 +274,7 @@ class EventClient(BaseRestClient):
         :param additional_metadata: Additional metadata to attach to the event and to the runs it triggers.
         :param priority: The priority to give the runs triggered by the event.
         :param scope: The scope of the event, used to match it against event filters.
+        :param encrypt_payload: Whether to encrypt the payload with the client's `payload_encryptor` before sending it to Hatchet. Event filters and the expressions of durable event waits cannot reference the payload of an encrypted event.
         :return: The event that was pushed.
         """
 
@@ -269,6 +287,7 @@ class EventClient(BaseRestClient):
             additional_metadata=additional_metadata,
             priority=priority,
             scope=scope,
+            encrypt_payload=encrypt_payload,
         )
 
         response = push_event(
@@ -295,6 +314,7 @@ class EventClient(BaseRestClient):
                     additional_metadata=event.additional_metadata,
                     priority=event.priority,
                     scope=event.scope,
+                    encrypt_payload=event.encrypt_payload,
                 )
                 for event in events
             ]
@@ -332,6 +352,7 @@ class EventClient(BaseRestClient):
                     additional_metadata=event.additional_metadata,
                     priority=event.priority,
                     scope=event.scope,
+                    encrypt_payload=event.encrypt_payload,
                 )
                 for event in events
             ]

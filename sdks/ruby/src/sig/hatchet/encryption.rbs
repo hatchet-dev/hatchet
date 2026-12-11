@@ -1,0 +1,38 @@
+module Hatchet
+  class DataKey
+    attr_reader key_id: String
+    attr_reader plaintext: String
+    attr_reader wrapped: String
+
+    def initialize: (key_id: String, plaintext: String, wrapped: String) -> void
+    def inspect: () -> String
+    def to_s: () -> String
+  end
+
+  class KeyProvider
+    def generate_data_key: () -> DataKey
+    def unwrap_data_key: (String key_id, String wrapped) -> String
+  end
+
+  class PayloadEncryptor
+    ENCRYPTED_PAYLOAD_KEY: String
+    ENCRYPTED_PAYLOAD_VERSION: Integer
+    ENCRYPTED_PAYLOAD_ALGORITHM: String
+    AES_GCM_NONCE_LENGTH_BYTES: Integer
+    AES_GCM_AUTH_TAG_LENGTH_BYTES: Integer
+    MAX_CACHED_UNWRAPPED_DATA_KEYS: Integer
+
+    def self.encrypted_payload?: (untyped payload) -> bool
+    def self.decrypt_payload_if_encrypted: (untyped payload, PayloadEncryptor? payload_encryptor) -> untyped
+
+    def initialize: (KeyProvider key_provider, ?data_key_refresh_interval_seconds: Numeric, ?logger: Logger) -> void
+    def encrypt: (String serialized_payload) -> Hash[String, Hash[String, untyped]]
+    def decrypt: (Hash[String, untyped] encrypted_payload) -> String
+
+    private
+
+    def current_data_key: () -> DataKey
+    def unwrap_data_key: (String key_id, String wrapped) -> String
+    def monotonic_now: () -> Float
+  end
+end

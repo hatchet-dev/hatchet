@@ -31,6 +31,8 @@ type Client struct {
 
 	embeddedShutdown func(context.Context) error
 
+	payloadEncryptor *PayloadEncryptor
+
 	// Feature clients (lazy loaded)
 	metrics    *features.MetricsClient
 	rateLimits *features.RateLimitsClient
@@ -132,9 +134,15 @@ func NewClient(opts ...ClientOpt) (*Client, error) {
 		return nil, err
 	}
 
+	var payloadEncryptor *PayloadEncryptor
+	if encryptor, ok := probe.PayloadEncryptor.(clientPayloadEncryptor); ok {
+		payloadEncryptor = encryptor.PayloadEncryptor
+	}
+
 	return &Client{
 		legacyClient:     legacyClient,
 		embeddedShutdown: shutdown,
+		payloadEncryptor: payloadEncryptor,
 	}, nil
 }
 
@@ -700,7 +708,7 @@ func (w *Worker) StartBlocking(ctx context.Context) error {
 // NewWorkflow creates a new workflow definition.
 // Workflows can be configured with triggers, events, and other options.
 func (c *Client) NewWorkflow(name string, options ...WorkflowOption) *Workflow {
-	return newWorkflow(name, c.legacyClient, options...)
+	return newWorkflow(name, c.legacyClient, c.payloadEncryptor, options...)
 }
 
 // StandaloneTask represents a single task that runs independently without a workflow wrapper.
@@ -924,9 +932,10 @@ func (st *StandaloneTask) OnFailure(fn any) {
 
 // WorkflowRunRef is a type that represents a reference to a workflow run.
 type WorkflowRunRef struct {
-	RunId      string
-	v0Workflow *v0Client.Workflow
-	resultFn   func() (*WorkflowResult, error)
+	RunId            string
+	v0Workflow       *v0Client.Workflow
+	resultFn         func() (*WorkflowResult, error)
+	payloadEncryptor *PayloadEncryptor
 }
 
 // Result blocks until the workflow run completes and returns its result.
@@ -967,7 +976,12 @@ func (wr *WorkflowRunRef) resultWithContext(ctx context.Context) (*WorkflowResul
 		return nil, err
 	}
 
-	return &WorkflowResult{result: workflowResult, RunId: wr.RunId}, nil
+	decryptedWorkflowResult, err := decryptRunOutputsByTaskName(workflowResult, wr.payloadEncryptor)
+	if err != nil {
+		return nil, err
+	}
+
+	return &WorkflowResult{result: decryptedWorkflowResult, RunId: wr.RunId}, nil
 }
 
 // WorkflowResult wraps workflow execution results and provides type-safe conversion methods.
@@ -1161,7 +1175,7 @@ func (c *Client) runWorkflowInternal(ctx context.Context, otelCtx context.Contex
 			durableWorkflowName = fmt.Sprintf("%s%s", ns, durableWorkflowName)
 		}
 
-		durableRef, handled, durableErr := runDurableChildWorkflowIfSupported(ctx, durableWorkflowName, input, runOpts)
+		durableRef, handled, durableErr := runDurableChildWorkflowIfSupported(ctx, durableWorkflowName, input, runOpts, c.payloadEncryptor)
 		if handled {
 			if durableErr != nil {
 				span.SetStatus(codes.Error, durableErr.Error())
@@ -1191,7 +1205,7 @@ func (c *Client) runWorkflowInternal(ctx context.Context, otelCtx context.Contex
 
 	span.SetAttributes(attribute.String(hatchetotel.AttrChildWorkflowRunID, v0Workflow.RunId()))
 
-	return &WorkflowRunRef{RunId: v0Workflow.RunId(), v0Workflow: v0Workflow}, nil
+	return &WorkflowRunRef{RunId: v0Workflow.RunId(), v0Workflow: v0Workflow, payloadEncryptor: c.payloadEncryptor}, nil
 }
 
 // RunManyOpt is a type that represents the options for running multiple instances of a workflow with different inputs and options.
@@ -1225,7 +1239,7 @@ func (c *Client) RunMany(ctx context.Context, workflowName string, inputs []RunM
 			durableWorkflowName = fmt.Sprintf("%s%s", ns, durableWorkflowName)
 		}
 
-		if durableRefs, handled, err := runManyDurableChildWorkflows(originalCtx, otelCtx, durableWorkflowName, inputs); handled {
+		if durableRefs, handled, err := runManyDurableChildWorkflows(originalCtx, otelCtx, durableWorkflowName, inputs, c.payloadEncryptor); handled {
 			if err != nil {
 				span.SetStatus(codes.Error, err.Error())
 				return durableRefs, err
@@ -1236,7 +1250,7 @@ func (c *Client) RunMany(ctx context.Context, workflowName string, inputs []RunM
 		}
 	}
 
-	workflowRefs, err := runManyBulk(originalCtx, otelCtx, c.legacyClient, workflowName, inputs)
+	workflowRefs, err := runManyBulk(originalCtx, otelCtx, c.legacyClient, workflowName, inputs, c.payloadEncryptor)
 	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return workflowRefs, err

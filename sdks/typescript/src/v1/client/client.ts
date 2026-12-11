@@ -155,6 +155,7 @@ export class HatchetClient<
       const clientConfig = {
         ...valid,
         logger: logConstructor,
+        payload_encryptor: config?.payload_encryptor,
       };
 
       this._config = clientConfig;
@@ -467,7 +468,11 @@ export class HatchetClient<
     options: RunOpts = {}
   ): Promise<WorkflowRunRef<O>> {
     const name = getWorkflowName(workflow);
-    return this.admin.runWorkflow<I, O>(name, input, options);
+    const inputToSend =
+      workflow instanceof BaseWorkflowDeclaration
+        ? await workflow.encryptInputIfEnabled(input, this.config.payload_encryptor)
+        : input;
+    return this.admin.runWorkflow<unknown, O>(name, inputToSend, options);
   }
 
   /**

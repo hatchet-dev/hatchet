@@ -1,7 +1,8 @@
 {
   "pages": [
     "index",
-    "audit-logs"
+    "audit-logs",
+    "payload-encryption"
   ],
   "title": "Security",
   "defaultOpen": false

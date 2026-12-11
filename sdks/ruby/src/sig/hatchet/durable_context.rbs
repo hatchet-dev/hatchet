@@ -11,6 +11,7 @@ module Hatchet
 
     private
 
+    def decrypt_wait_for_matches: (Hash[String, untyped] wait_result) -> Hash[String, untyped]
     def v1_dispatcher_stub: () -> untyped
     def listen_for_event: (String signal_key) -> untyped
     def build_durable_conditions: (String key, untyped condition) -> untyped

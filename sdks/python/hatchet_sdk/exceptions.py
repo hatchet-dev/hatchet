@@ -279,3 +279,7 @@ class IllegalTaskOutputError(Exception):
 
 class LifespanSetupError(Exception):
     pass
+
+
+class PayloadDecryptionError(NonRetryableError):
+    pass

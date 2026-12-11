@@ -25,6 +25,7 @@ module Hatchet
   require_relative "hatchet/features/streams"
 
   require_relative "hatchet/exceptions"
+  require_relative "hatchet/encryption"
   require_relative "hatchet/engine_version"
   require_relative "hatchet/eviction_policy"
   require_relative "hatchet/concurrency"
@@ -107,6 +108,8 @@ module Hatchet
     # @option options [String] :namespace Namespace prefix for resource names (default: "")
     # @option options [Logger] :logger Custom logger instance
     # @option options [Hash] :worker_preset_labels Default labels applied to all workers
+    # @option options [PayloadEncryptor] :payload_encryptor Encrypts the inputs and outputs of workflows declared with
+    #   +encrypt_payloads: true+, and decrypts them in tasks and when waiting for a run's result
     #
     # @raise [Error] if token or configuration is missing or invalid
     def initialize(**options)
@@ -222,6 +225,7 @@ module Hatchet
     # @option opts [Array<DefaultFilter>] :default_filters ([]) A list of filters to create when the workflow is created
     # @option opts [Symbol, nil] :sticky (nil) A sticky strategy for the workflow, either +:soft+ or +:hard+
     # @option opts [TTLBasedIdempotencyConfig, StatusBasedIdempotencyConfig, nil] :idempotency (nil) An idempotency configuration for the workflow
+    # @option opts [Boolean] :encrypt_payloads (false) Whether to encrypt the inputs and outputs of this workflow with the client's +payload_encryptor+ before sending them to Hatchet. Expressions evaluated by the engine (concurrency keys, idempotency keys, conditions, and filters) cannot reference the input, payload, or parent outputs of an encrypted workflow
     # @return [Hatchet::Workflow] The created workflow object, which can be used to declare tasks, run the workflow, and so on
     #
     # @example
@@ -240,6 +244,7 @@ module Hatchet
     # @option opts [Array<String>] :on_events ([]) A list of event triggers for the task - events which cause the task to be run
     # @option opts [Array<DefaultFilter>] :default_filters ([]) A list of filters to create when the task is created
     # @option opts [TTLBasedIdempotencyConfig, StatusBasedIdempotencyConfig, nil] :idempotency (nil) An idempotency configuration for the task
+    # @option opts [Boolean] :encrypt_payloads (false) Whether to encrypt the inputs and outputs of this task with the client's +payload_encryptor+ before sending them to Hatchet. Expressions evaluated by the engine (concurrency keys, idempotency keys, conditions, and filters) cannot reference the input, payload, or parent outputs of an encrypted task
     # @param opts [Hash] Any other keyword arguments (+retries:+, +execution_timeout:+, +concurrency:+, and so on) are forwarded to the task declaration - see {Workflow#task} for the full list
     # @yield [input, ctx] The task execution block
     # @return [Hatchet::Task] The created task object, which can be run, scheduled, and registered on a worker
@@ -250,7 +255,8 @@ module Hatchet
       wf = Workflow.new(name: name, client: self,
                         on_events: opts.delete(:on_events) || [],
                         default_filters: opts.delete(:default_filters) || [],
-                        idempotency: opts.delete(:idempotency),)
+                        idempotency: opts.delete(:idempotency),
+                        encrypt_payloads: opts.delete(:encrypt_payloads) || false,)
       wf.task(name, **opts, &block)
     end
 
@@ -287,13 +293,15 @@ module Hatchet
     #   durable task. Defaults to {Hatchet::DEFAULT_DURABLE_TASK_EVICTION_POLICY}
     #   (15-minute TTL, capacity-eviction enabled). Pass ``nil`` to disable
     #   eviction entirely for this task.
+    # @option opts [Boolean] :encrypt_payloads (false) Whether to encrypt the inputs and outputs of this task with the client's +payload_encryptor+ before sending them to Hatchet. Expressions evaluated by the engine (concurrency keys, idempotency keys, conditions, and filters) cannot reference the input, payload, or parent outputs of an encrypted task
     # @param opts [Hash] Any other keyword arguments (+retries:+, +execution_timeout:+, and so on) are forwarded to the task declaration - see {Workflow#task} for the full list
     # @yield [input, ctx] The task execution block
     # @return [Hatchet::Task] The created durable task object
     def durable_task(name:, eviction_policy: Hatchet::DEFAULT_DURABLE_TASK_EVICTION_POLICY, **opts, &block)
       wf = Workflow.new(name: name, client: self,
                         on_events: opts.delete(:on_events) || [],
-                        default_filters: opts.delete(:default_filters) || [],)
+                        default_filters: opts.delete(:default_filters) || [],
+                        encrypt_payloads: opts.delete(:encrypt_payloads) || false,)
       wf.durable_task(name, eviction_policy: eviction_policy, **opts, &block)
     end
 
@@ -408,7 +416,11 @@ module Hatchet
       # Merge user options with context vars for parent-child linking
       opts = build_trigger_options(options)
 
-      run_id = @client.admin_grpc.trigger_workflow(name, input: input, options: opts)
+      run_id = @client.admin_grpc.trigger_workflow(
+        name,
+        input: encrypt_input_if_payloads_encrypted(workflow_or_task, input),
+        options: opts,
+      )
       WorkflowRunRef.new(
         workflow_run_id: run_id,
         client: @client,
@@ -456,7 +468,7 @@ module Hatchet
 
       # Build trigger items with context vars for parent-child linking
       trigger_items = items.map do |item|
-        input = item[:input] || {}
+        input = encrypt_input_if_payloads_encrypted(workflow_or_task, item[:input] || {})
         opts = build_trigger_options(item[:options])
         { input: input, options: opts }
       end
@@ -481,10 +493,22 @@ module Hatchet
     def schedule_workflow(workflow, time, input: {}, options: nil)
       name = workflow.respond_to?(:name) ? workflow.name : workflow.to_s
       opts = build_trigger_options(options)
-      @client.admin_grpc.schedule_workflow(name, run_at: time, input: input, options: opts)
+      @client.admin_grpc.schedule_workflow(
+        name,
+        run_at: time,
+        input: encrypt_input_if_payloads_encrypted(workflow, input),
+        options: opts,
+      )
     end
 
     private
+
+    def encrypt_input_if_payloads_encrypted(workflow_or_task, input)
+      workflow = workflow_or_task.is_a?(Task) ? workflow_or_task.workflow : workflow_or_task
+      return input unless workflow.is_a?(Workflow)
+
+      workflow.encrypt_input_if_payloads_encrypted(input)
+    end
 
     def build_trigger_options(user_options)
       # Merge user options with context vars for parent-child linking

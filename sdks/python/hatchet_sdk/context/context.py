@@ -30,7 +30,14 @@ from hatchet_sdk.conditions import (
     raise_for_duplicate_readable_data_keys,
 )
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
-from hatchet_sdk.exceptions import TaskRunError
+from hatchet_sdk.encryption import (
+    SERIALIZED_ENCRYPTED_PAYLOAD_PREFIX,
+    PayloadEncryptor,
+    decrypt_payload_if_encrypted,
+    decrypt_run_output,
+    validate_payload,
+)
+from hatchet_sdk.exceptions import NonRetryableError, TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
 from hatchet_sdk.runnables.types import (
@@ -126,18 +133,24 @@ def _build_condition_meta(
 
 
 def _parse_single_result(
-    key: str, condition: Condition, match_data: dict[str, Any]
+    key: str,
+    condition: Condition,
+    match_data: dict[str, Any],
+    payload_encryptor: PayloadEncryptor | None,
 ) -> SleepResult | EventWaitResult[Any]:
     if isinstance(condition, SleepCondition):
         return SleepResult(
             duration=expr_to_timedelta(match_data.get("sleep_duration", ""))
         )
-    return EventWaitResult(key=key, payload=match_data)
+    return EventWaitResult(
+        key=key, payload=decrypt_payload_if_encrypted(match_data, payload_encryptor)
+    )
 
 
 def _parse_wait_for_payload(
     payload: dict[str, Any],
     meta: _ConditionMeta,
+    payload_encryptor: PayloadEncryptor | None,
 ) -> list[SleepResult | EventWaitResult[Any] | OrGroupResult]:
     results: list[SleepResult | EventWaitResult[Any] | OrGroupResult] = []
     seen_or_groups: set[str] = set()
@@ -148,7 +161,7 @@ def _parse_wait_for_payload(
             continue
 
         for match_data in matches:
-            inner = _parse_single_result(key, condition, match_data)
+            inner = _parse_single_result(key, condition, match_data, payload_encryptor)
             group_id = condition._base.or_group_id
 
             if group_id in meta.or_group_ids:
@@ -188,6 +201,7 @@ class Context:
         task_name: str,
         workflow_name: str,
         worker_labels: list[WorkerLabel],
+        payload_encryptor: PayloadEncryptor | None,
     ) -> None:
 
         self._data = action.action_payload
@@ -213,6 +227,7 @@ class Context:
         self._workflow_name = workflow_name
         self._task_name = task_name
         self._worker_labels = worker_labels
+        self._payload_encryptor = payload_encryptor
         self._on_slot_released: Callable[[], object] = lambda: None
 
     @property
@@ -258,20 +273,23 @@ class Context:
         :return: The output of the parent task, validated against the task's validators.
         :raises ValueError: If the task was skipped or if the task output for the task is not found.
         """
-        from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
 
         if self.was_skipped(task):
             raise ValueError(f"{task.name} was skipped")
 
         try:
-            parent_task_output = cast("R", self._data.parents[task.name])
+            parent_task_output = self._data.parents[task.name]
         except KeyError as e:
             raise ValueError(f"Task output for '{task.name}' not found") from e
 
         return cast(
             "R",
-            task._validators.task_output.validate_python(
-                parent_task_output, context=HATCHET_PYDANTIC_SENTINEL
+            validate_payload(
+                task._validators.task_output,
+                decrypt_payload_if_encrypted(
+                    parent_task_output, self._payload_encryptor
+                ),
+                hide_input_values_in_errors=task._workflow._config.encrypt_payloads,
             ),
         )
 
@@ -643,6 +661,7 @@ class DurableContext(Context):
         task_name: str,
         workflow_name: str,
         worker_labels: list[WorkerLabel],
+        payload_encryptor: PayloadEncryptor | None,
         durable_eviction_manager: DurableEvictionManager | None = None,
     ) -> None:
         super().__init__(
@@ -658,6 +677,7 @@ class DurableContext(Context):
             task_name,
             workflow_name,
             worker_labels,
+            payload_encryptor,
         )
 
         self._wait_index = 0
@@ -739,7 +759,9 @@ class DurableContext(Context):
                 invocation_count=self.invocation_count,
             )
 
-        return _parse_wait_for_payload(callback_result.payload or {}, meta)
+        return _parse_wait_for_payload(
+            callback_result.payload or {}, meta, self._payload_encryptor
+        )
 
     async def aio_sleep_for(
         self, duration: timedelta, *, label: str | None = None
@@ -841,9 +863,10 @@ class DurableContext(Context):
             raise ValueError(f"No matching event result found for key '{key}'")
 
         if payload_validator is not None:
-            adapter = TypeAdapter(payload_validator)
-            validated = adapter.validate_python(
-                event_result.payload, context=HATCHET_PYDANTIC_SENTINEL
+            validated = validate_payload(
+                TypeAdapter(payload_validator),
+                event_result.payload,
+                hide_input_values_in_errors=self._payload_encryptor is not None,
             )
             return EventWaitResult(key=event_result.key, payload=validated)
 
@@ -855,6 +878,17 @@ class DurableContext(Context):
         self,
         configs: list[WorkflowRunTriggerConfig],
     ) -> list[DurableSpawnResult]:
+        for config in configs:
+            ## The engine hashes a durably spawned child's input to detect non-determinism on replay,
+            ## and the same input encrypts to different bytes every time.
+            if config.input and config.input.startswith(
+                SERIALIZED_ENCRYPTED_PAYLOAD_PREFIX
+            ):
+                raise NonRetryableError(
+                    f"`{config.workflow_name}` sets `encrypt_payloads=True`, so a durable task cannot spawn it yet: "
+                    "replaying the durable task would fail with a non-determinism error."
+                )
+
         listener = self._durable_listener
 
         await self._ensure_stream_started()
@@ -912,7 +946,9 @@ class DurableContext(Context):
         if result.is_failure:
             raise TaskRunError._deserialize(result.error_message or "child task failed")
 
-        return result.payload or {}
+        return decrypt_run_output(
+            result.payload or {}, self._admin_client.config.payload_encryptor
+        )
 
     async def _ensure_stream_started(self) -> None:
         await self._durable_listener.ensure_started(self._action.worker_id)

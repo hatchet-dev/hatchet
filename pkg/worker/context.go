@@ -226,6 +226,18 @@ func SetContextDurableHooks(ctx HatchetContext, hook DurableEvictionHook, listen
 	}
 }
 
+// PayloadDecoder decodes a payload a task reads (a parent task's output or the payload of a durable wait) into
+// target, which must be a pointer. The Go SDK uses it to decrypt encrypted payloads.
+type PayloadDecoder func(payload any, target any) error
+
+// SetContextPayloadDecoder sets the decoder ParentOutput, StepOutput, and durable wait results use instead of
+// plain JSON decoding. Intended for internal SDK use only.
+func SetContextPayloadDecoder(ctx HatchetContext, decodePayload PayloadDecoder) {
+	if h, ok := ctx.(interface{ setPayloadDecoder(PayloadDecoder) }); ok {
+		h.setPayloadDecoder(decodePayload)
+	}
+}
+
 // Deprecated: TriggeredBy is an internal type used by the new Go SDK.
 // Use the new Go SDK at github.com/hatchet-dev/hatchet/sdks/go instead of using this directly. Migration guide: https://docs.hatchet.run/home/migration-guide-go
 type TriggeredBy string
@@ -284,6 +296,8 @@ type hatchetContext struct {
 	durableTaskListener      *client.DurableTaskListener
 	durableEvictionSupported bool
 	durableTaskListenerMu    sync.RWMutex
+
+	decodePayload PayloadDecoder
 }
 
 type hatchetWorkerContext struct {
@@ -360,9 +374,21 @@ func (h *hatchetContext) GetContext() context.Context {
 	return h.Context
 }
 
+func (h *hatchetContext) setPayloadDecoder(decodePayload PayloadDecoder) {
+	h.decodePayload = decodePayload
+}
+
+func (h *hatchetContext) decodePayloadInto(payload map[string]interface{}, target interface{}) error {
+	if h.decodePayload == nil {
+		return toTarget(payload, target)
+	}
+
+	return h.decodePayload(payload, target)
+}
+
 func (h *hatchetContext) StepOutput(step string, target interface{}) error {
 	if val, ok := h.stepData.Parents[step]; ok {
-		return toTarget(val, target)
+		return h.decodePayloadInto(val, target)
 	}
 
 	return fmt.Errorf("step %s not found in action payload", step)
@@ -390,7 +416,7 @@ func (h *hatchetContext) ParentOutput(parent create.NamedTask, output interface{
 	stepName := parent.GetName()
 
 	if val, ok := h.stepData.Parents[stepName]; ok {
-		return toTarget(val, output)
+		return h.decodePayloadInto(val, output)
 	}
 
 	return fmt.Errorf("parent %s not found in action payload", stepName)
@@ -1020,10 +1046,11 @@ func (w *SingleWaitResult) Unmarshal(in interface{}) error {
 }
 
 type WaitResult struct {
-	allResults map[string]map[string][]map[string]interface{}
+	allResults    map[string]map[string][]map[string]interface{}
+	decodePayload PayloadDecoder
 }
 
-func newWaitResult(dataBytes []byte) (*WaitResult, error) {
+func newWaitResult(dataBytes []byte, decodePayload PayloadDecoder) (*WaitResult, error) {
 	var allResults map[string]map[string][]map[string]interface{}
 
 	err := json.Unmarshal(dataBytes, &allResults)
@@ -1033,7 +1060,8 @@ func newWaitResult(dataBytes []byte) (*WaitResult, error) {
 	}
 
 	return &WaitResult{
-		allResults: allResults,
+		allResults:    allResults,
+		decodePayload: decodePayload,
 	}, nil
 }
 
@@ -1072,6 +1100,14 @@ func (w *WaitResult) Unmarshal(key string, in interface{}) error {
 
 	for _, v := range w.allResults {
 		if _, exists := v[key]; exists && len(v[key]) > 0 {
+			if w.decodePayload != nil {
+				if err := w.decodePayload(v[key][0], in); err != nil {
+					return fmt.Errorf("failed to unmarshal data: %w", err)
+				}
+
+				return nil
+			}
+
 			data, err := json.Marshal(v[key][0])
 
 			if err != nil {
@@ -1231,7 +1267,7 @@ func (d *durableHatchetContext) waitFor(conditions condition.Condition, waitKind
 		}
 
 		span.SetStatus(codes.Ok, "")
-		return newWaitResult(data)
+		return newWaitResult(data, d.decodePayload)
 	}
 
 	_, err = d.client().Dispatcher().RegisterDurableEvent(d, &v1.RegisterDurableEventRequest{
@@ -1272,7 +1308,7 @@ func (d *durableHatchetContext) waitFor(conditions condition.Condition, waitKind
 	}
 
 	span.SetStatus(codes.Ok, "")
-	return newWaitResult(data)
+	return newWaitResult(data, d.decodePayload)
 }
 
 // Memo executes fn, JSON-serializes the result, and persists it via the engine's

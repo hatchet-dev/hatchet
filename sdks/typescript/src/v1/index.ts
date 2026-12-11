@@ -20,3 +20,6 @@ export {
 } from './client/worker/eviction/eviction-policy';
 export { DurableEvictionConfig } from './client/worker/eviction/eviction-manager';
 export { MinEngineVersion, supportsEviction } from './client/worker/engine-version';
+export { PayloadEncryptor } from './encryption';
+export type { DataKey, KeyProvider, PayloadEncryptorOptions } from './encryption';
+export { PayloadDecryptionError } from './encrypted-payload';

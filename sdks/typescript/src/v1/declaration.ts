@@ -15,6 +15,7 @@ import {
 } from '@hatchet/clients/rest/generated/data-contracts';
 import * as z from 'zod/v4';
 import { throwIfAborted } from '@hatchet/util/abort-error';
+import { serializePayload } from '@hatchet/util/serialize-payload';
 import { IHatchetClient } from './client/client.interface';
 import {
   CreateWorkflowTaskOpts,
@@ -41,6 +42,8 @@ import type { FunctionTool } from '@openai/agents';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { OpenAIToolFuncT } from '@hatchet/v1/agent/openai';
 import type { ClaudeToolFuncT } from '@hatchet/v1/agent/claude';
+import type { PayloadEncryptor } from './encryption';
+import { isEmptyPayload, type EncryptedPayloadEnvelope } from './encrypted-payload';
 
 const UNBOUND_ERR = new Error('workflow unbound to hatchet client, hint: use client.run instead');
 
@@ -219,6 +222,13 @@ export type CreateBaseWorkflowOpts = {
    * Prevents more than one run from occurring for a given key within the TTL window.
    */
   idempotency?: IdempotencyConfig;
+
+  /**
+   * (optional) whether to encrypt the inputs and outputs of this workflow with the client's `payload_encryptor`
+   * before sending them to Hatchet. Expressions evaluated by the engine (concurrency keys, idempotency keys,
+   * conditions, and filters) cannot reference the input, payload, or parent outputs of an encrypted workflow.
+   */
+  encryptPayloads?: boolean;
 };
 
 export type CreateTaskWorkflowOpts<
@@ -372,12 +382,24 @@ export class BaseWorkflowDeclaration<
   definition: WorkflowDefinition;
 
   /**
+   * The client's `payload_encryptor` if the workflow sets `encryptPayloads`.
+   * @internal
+   */
+  payloadEncryptor: PayloadEncryptor | undefined;
+
+  /**
    * Creates a new workflow instance.
    * @param options The options for creating the workflow.
    * @param client Optional Hatchet client instance.
    * @internal
    */
   constructor(options: CreateWorkflowOpts, client?: IHatchetClient) {
+    if (options.encryptPayloads && client && !client.config?.payload_encryptor) {
+      throw new HatchetError(
+        `\`${options.name}\` sets \`encryptPayloads: true\`, but no \`payload_encryptor\` is set on the client config.`
+      );
+    }
+
     this.definition = {
       ...options,
       _tasks: [],
@@ -385,6 +407,30 @@ export class BaseWorkflowDeclaration<
     };
 
     this.client = client;
+    this.payloadEncryptor = options.encryptPayloads ? client?.config?.payload_encryptor : undefined;
+  }
+
+  /**
+   * @internal
+   */
+  async encryptInputIfEnabled(
+    input: I,
+    triggeringClientPayloadEncryptor?: PayloadEncryptor
+  ): Promise<I | EncryptedPayloadEnvelope> {
+    if (!this.definition.encryptPayloads || isEmptyPayload(input)) {
+      return input;
+    }
+
+    // A declaration created without a client (e.g. through `declarations()`) has no encryptor of its own.
+    const payloadEncryptor = this.payloadEncryptor ?? triggeringClientPayloadEncryptor;
+
+    if (!payloadEncryptor) {
+      throw new Error(
+        `\`${this.name}\` sets \`encryptPayloads: true\`, but no \`payload_encryptor\` is set on the client config.`
+      );
+    }
+
+    return payloadEncryptor.encrypt(serializePayload(input));
   }
 
   /**
@@ -452,15 +498,17 @@ export class BaseWorkflowDeclaration<
       let resp: WorkflowRunRef<O>[] = [];
       for (let i = 0; i < input.length; i += 500) {
         const batch = input.slice(i, i + 500);
-        const batchResp = await this.client.admin.runWorkflows<I, O>(
-          batch.map((inp, batchIdx) => ({
-            workflowName: this.definition.name,
-            input: inp,
-            options: {
-              ...runOpts,
-              childIndex: (baseChildIndex ?? 0) + i + batchIdx,
-            },
-          }))
+        const batchResp = await this.client.admin.runWorkflows<I | EncryptedPayloadEnvelope, O>(
+          await Promise.all(
+            batch.map(async (inp, batchIdx) => ({
+              workflowName: this.definition.name,
+              input: await this.encryptInputIfEnabled(inp),
+              options: {
+                ...runOpts,
+                childIndex: (baseChildIndex ?? 0) + i + batchIdx,
+              },
+            }))
+          )
         );
         resp = resp.concat(batchResp);
       }
@@ -482,7 +530,11 @@ export class BaseWorkflowDeclaration<
       return res;
     }
 
-    const res = await this.client.admin.runWorkflow<I, O>(this.definition.name, input, runOpts);
+    const res = await this.client.admin.runWorkflow<I | EncryptedPayloadEnvelope, O>(
+      this.definition.name,
+      await this.encryptInputIfEnabled(input),
+      runOpts
+    );
 
     if (_standaloneTaskName) {
       res._standaloneTaskName = _standaloneTaskName;
@@ -537,22 +589,24 @@ export class BaseWorkflowDeclaration<
     let resp: WorkflowRunRef<O>[] = [];
     for (let i = 0; i < runs.length; i += 500) {
       const batch = runs.slice(i, i + 500);
-      const batchResp = await this.client.admin.runWorkflows<I, O>(
-        batch.map((run, batchIndex) => {
-          const { sticky, ...restOpts } = run.opts ?? {};
+      const batchResp = await this.client.admin.runWorkflows<I | EncryptedPayloadEnvelope, O>(
+        await Promise.all(
+          batch.map(async (run, batchIndex) => {
+            const { sticky, ...restOpts } = run.opts ?? {};
 
-          return {
-            workflowName: this.definition.name,
-            input: run.input,
-            options: {
-              ...baseOpts,
-              ...restOpts,
-              childIndex: (baseOpts.childIndex ?? 0) + i + batchIndex,
-              desiredWorkerId: sticky ? parentRunContext?.desiredWorkerId : undefined,
-              childKey: run.opts?.childKey,
-            },
-          };
-        })
+            return {
+              workflowName: this.definition.name,
+              input: await this.encryptInputIfEnabled(run.input),
+              options: {
+                ...baseOpts,
+                ...restOpts,
+                childIndex: (baseOpts.childIndex ?? 0) + i + batchIndex,
+                desiredWorkerId: sticky ? parentRunContext?.desiredWorkerId : undefined,
+                childKey: run.opts?.childKey,
+              },
+            };
+          })
+        )
       );
       resp = resp.concat(batchResp);
     }
@@ -700,7 +754,7 @@ export class BaseWorkflowDeclaration<
 
     const scheduled = this.client.scheduled.create(this.definition.name, {
       triggerAt: enqueueAt,
-      input: input as JsonObject,
+      input: (await this.encryptInputIfEnabled(input)) as JsonObject,
       ...(options ?? {}),
     });
 
@@ -748,7 +802,7 @@ export class BaseWorkflowDeclaration<
 
     const cronDef = this.client.crons.create(this.definition.name, {
       expression,
-      input: input as JsonObject,
+      input: (await this.encryptInputIfEnabled(input)) as JsonObject,
       ...(options ?? {}),
       additionalMetadata: options?.additionalMetadata,
       name,

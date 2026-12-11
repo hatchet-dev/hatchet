@@ -36,6 +36,11 @@ from hatchet_sdk.contracts.v1.workflows_pb2 import (
     CreateWorkflowVersionRequest,
 )
 from hatchet_sdk.contracts.v1.workflows_pb2 import StickyStrategy as StickyStrategyProto
+from hatchet_sdk.encryption import (
+    decrypt_payload_if_encrypted,
+    is_encrypted_payload,
+    validate_payload,
+)
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.runnables.contextvars import (
     ctx_durable_context,
@@ -164,7 +169,21 @@ class TypedTriggerWorkflowRunConfig(BaseModel, Generic[TWorkflowInput]):
 
 class BaseWorkflow(Generic[TWorkflowInput]):
     def __init__(self, config: WorkflowConfig, client: "Hatchet") -> None:
+        if config.encrypt_payloads and client.config.payload_encryptor is None:
+            raise ValueError(
+                f"`{config.name}` sets `encrypt_payloads=True`, but no `payload_encryptor` is set on the client config."
+            )
+
+        if config.encrypt_payloads and config.cron_input:
+            raise ValueError(
+                f"`{config.name}` sets `encrypt_payloads=True`, so it cannot set `cron_input`, which is registered with the workflow and "
+                "would create a new workflow version every time a worker starts. Create the cron with `create_cron` and pass the input there."
+            )
+
         self._config = config
+        self._payload_encryptor = (
+            client.config.payload_encryptor if config.encrypt_payloads else None
+        )
         self._default_tasks: list[Task[TWorkflowInput, Any]] = []
         self._durable_tasks: list[Task[TWorkflowInput, Any]] = []
         self._on_failure_task: Task[TWorkflowInput, Any] | None = None
@@ -286,8 +305,13 @@ class BaseWorkflow(Generic[TWorkflowInput]):
 
         return cast(
             "TWorkflowInput",
-            self._config.input_validator.validate_python(
-                ctx._workflow_input, context=HATCHET_PYDANTIC_SENTINEL
+            validate_payload(
+                self._config.input_validator,
+                decrypt_payload_if_encrypted(
+                    ctx._workflow_input, self._payload_encryptor
+                ),
+                hide_input_values_in_errors=self._config.encrypt_payloads
+                or is_encrypted_payload(ctx._workflow_input),
             ),
         )
 
@@ -419,6 +443,19 @@ class BaseWorkflow(Generic[TWorkflowInput]):
                 f"`{self.name}` has no `input_validator`, so it cannot be given an input. "
                 "Declare one (e.g. `input_validator=dict[str, Any]`) to pass it an input."
             )
+
+        if self._payload_encryptor is not None:
+            encrypted_input = self._payload_encryptor.encrypt(
+                self._config.input_validator.dump_json(
+                    input,
+                    context=HATCHET_PYDANTIC_SENTINEL,
+                )
+            )
+
+            if target == "bytes":
+                return json.dumps(encrypted_input)
+
+            return encrypted_input
 
         if target == "bytes":
             return self._config.input_validator.dump_json(
@@ -1964,8 +2001,10 @@ class Standalone(BaseWorkflow[TWorkflowInput], Generic[TWorkflowInput, R]):
 
         return cast(
             "R",
-            self._output_validator.validate_python(
-                output, context=HATCHET_PYDANTIC_SENTINEL
+            validate_payload(
+                self._output_validator,
+                output,
+                hide_input_values_in_errors=self._config.encrypt_payloads,
             ),
         )
 
