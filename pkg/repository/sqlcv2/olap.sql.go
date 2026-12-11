@@ -120,43 +120,63 @@ func (q *Queries) CountOLAPEvents(ctx context.Context, db DBTX, arg CountOLAPEve
 
 const countOLAPRunPoints = `-- name: CountOLAPRunPoints :many
 SELECT
-    to_timestamp(floor(extract(epoch FROM v2_uuid7_timestamp(r.id)) / $1::bigint) * $1::bigint) AS bucket,
-    count(*) FILTER (WHERE r.status = 'COMPLETED') AS succeeded,
-    count(*) FILTER (WHERE r.status = 'FAILED') AS failed
+    b.bucket::timestamptz AS bucket,
+    (
+        SELECT count(*)
+        FROM v2_olap_run r
+        WHERE
+            r.tenant_id = $1::uuid
+            AND r.status = 'COMPLETED'
+            AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $2::timestamptz))
+            AND r.id < v2_uuid7_lower_bound(least(b.bucket + $3::interval, $4::timestamptz))
+            AND r.kind <> 'DAG'
+    ) AS succeeded,
+    (
+        SELECT count(*)
+        FROM v2_olap_run r
+        WHERE
+            r.tenant_id = $1::uuid
+            AND r.status = 'FAILED'
+            AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $2::timestamptz))
+            AND r.id < v2_uuid7_lower_bound(least(b.bucket + $3::interval, $4::timestamptz))
+            AND r.kind <> 'DAG'
+    ) AS failed
 FROM
-    v2_olap_run r
+    generate_series(
+        date_bin($3::interval, $2::timestamptz, TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        $4::timestamptz,
+        $3::interval
+    ) AS b(bucket)
 WHERE
-    r.tenant_id = $2::uuid
-    AND r.id >= $3::uuid
-    AND r.id < $4::uuid
-    AND r.kind <> 'DAG'
-GROUP BY
-    bucket
+    b.bucket < $4::timestamptz
 ORDER BY
-    bucket
+    b.bucket
 `
 
 type CountOLAPRunPointsParams struct {
-	BucketSeconds int64     `json:"bucket_seconds"`
-	TenantID      uuid.UUID `json:"tenant_id"`
-	IDFrom        uuid.UUID `json:"id_from"`
-	IDTo          uuid.UUID `json:"id_to"`
+	TenantID    uuid.UUID          `json:"tenant_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+	BucketWidth pgtype.Interval    `json:"bucket_width"`
+	Until       pgtype.Timestamptz `json:"until"`
 }
 
 type CountOLAPRunPointsRow struct {
-	Bucket    interface{} `json:"bucket"`
-	Succeeded int64       `json:"succeeded"`
-	Failed    int64       `json:"failed"`
+	Bucket    pgtype.Timestamptz `json:"bucket"`
+	Succeeded int64              `json:"succeeded"`
+	Failed    int64              `json:"failed"`
 }
 
 // The point metrics: finished runs per bucket by outcome, bucketed on the creation time the id
-// carries (v1 buckets on inserted_at too).
+// carries (v1 buckets on inserted_at too). One bucket is one id range, so each bucket is two
+// index-only range counts on (tenant_id, status, id) instead of a scan of the window that computes
+// the bucket per row and sorts (170 ms against 830 ms for 24 h of 1M rows; the same at 1 h). The
+// series is aligned to the bucket grid as v1's DATE_BIN, and clipped to [since, until).
 func (q *Queries) CountOLAPRunPoints(ctx context.Context, db DBTX, arg CountOLAPRunPointsParams) ([]*CountOLAPRunPointsRow, error) {
 	rows, err := db.Query(ctx, countOLAPRunPoints,
-		arg.BucketSeconds,
 		arg.TenantID,
-		arg.IDFrom,
-		arg.IDTo,
+		arg.Since,
+		arg.BucketWidth,
+		arg.Until,
 	)
 	if err != nil {
 		return nil, err
@@ -179,6 +199,9 @@ func (q *Queries) CountOLAPRunPoints(ctx context.Context, db DBTX, arg CountOLAP
 const countOLAPRuns = `-- name: CountOLAPRuns :one
 SELECT
     count(*)
+FROM (
+SELECT
+    1
 FROM
     v2_olap_run r
 WHERE
@@ -198,6 +221,9 @@ WHERE
     AND ($11::jsonb[] IS NULL OR r.additional_metadata @> ANY($11::jsonb[]))
     AND ($12::text[] IS NULL OR r.idempotency_key = ANY($12::text[]))
     AND NOT (r.id = ANY($13::uuid[]))
+LIMIT
+    20000
+) capped
 `
 
 type CountOLAPRunsParams struct {
@@ -216,7 +242,10 @@ type CountOLAPRunsParams struct {
 	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
 }
 
-// The total of the list above (include_num_pages): an index-only walk of the window.
+// The total of the list above (include_num_pages): an index-only walk of the window that stops at
+// 20,000 rows, as v1's events count does (sqlcv1 olap.sql, LIMIT 20000). Exact below the cap; at the
+// cap the pager shows 20,000 / limit pages, which is where a pager stops being useful anyway, and
+// the walk is bounded (5 ms against 60 ms for an exact count of a 1M-row window).
 func (q *Queries) CountOLAPRuns(ctx context.Context, db DBTX, arg CountOLAPRunsParams) (int64, error) {
 	row := db.QueryRow(ctx, countOLAPRuns,
 		arg.TenantID,

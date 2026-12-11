@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -431,6 +432,14 @@ func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn f
 	}
 
 	defer tx.Rollback(ctx) // nolint:errcheck
+
+	// every optional filter is "arg IS NULL OR column = arg", which a generic plan (what pgx's
+	// statement cache settles on after five runs) cannot turn into an index range: it walks the
+	// window instead (a status-filtered count: 420 ms against 5 ms at 1M rows). Plan each
+	// statement of this transaction for its actual arguments.
+	if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = force_custom_plan"); err != nil {
+		return fmt.Errorf("could not set the plan cache mode: %w", err)
+	}
 
 	namespaces, err := r.queries.ListTenantNamespaces(ctx, tx, tenantID)
 
@@ -1129,13 +1138,15 @@ func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, o
 }
 
 func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, since, until time.Time, bucket time.Duration) ([]*Point, error) {
-	from, to := bounds(since, &until)
+	if bucket <= 0 || !until.After(since) {
+		return []*Point{}, nil
+	}
 
 	rows, err := r.queries.CountOLAPRunPoints(ctx, r.pool, sqlcv2.CountOLAPRunPointsParams{
-		BucketSeconds: int64(bucket / time.Second),
-		TenantID:      tenantID,
-		IDFrom:        from,
-		IDTo:          to,
+		TenantID:    tenantID,
+		Since:       pgtype.Timestamptz{Time: since, Valid: true},
+		Until:       pgtype.Timestamptz{Time: until, Valid: true},
+		BucketWidth: pgtype.Interval{Microseconds: bucket.Microseconds(), Valid: true},
 	})
 
 	if err != nil {
@@ -1145,13 +1156,7 @@ func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, s
 	out := make([]*Point, 0, len(rows))
 
 	for _, row := range rows {
-		var t time.Time
-
-		if ts, ok := row.Bucket.(time.Time); ok {
-			t = ts
-		}
-
-		out = append(out, &Point{Time: t, Succeeded: row.Succeeded, Failed: row.Failed})
+		out = append(out, &Point{Time: row.Bucket.Time, Succeeded: row.Succeeded, Failed: row.Failed})
 	}
 
 	return out, nil
