@@ -24,6 +24,8 @@ type sharedRepository struct {
 	queries   *sqlcv2.Queries
 	l         *zerolog.Logger
 	celParser *cel.CELParser
+	// configs is the task versions a write may need to read, a DAG's on every step that ends
+	configs *configRepository
 }
 
 type repositoryImpl struct {
@@ -35,19 +37,23 @@ type repositoryImpl struct {
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
-// write batch publishes its events once committed; nil publishes nothing (tools).
+// write batch publishes its events once committed and the scheduler pushes to the dispatchers;
+// nil publishes nothing (tools).
 func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
 
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)
+	log := newEventLog(shared)
+	configs := newConfigRepository(shared)
+	shared.configs = configs.(*configRepository)
 
 	return &repositoryImpl{
 		tenants:    tenants,
-		configs:    newConfigRepository(shared),
-		scheduler:  newSchedulerRepository(shared),
+		configs:    configs,
+		scheduler:  newSchedulerRepository(shared, log, wakeups),
 		partitions: partitions,
-		views:      newViewController(shared, newEventLog(shared), partitions, wakeups),
+		views:      newViewController(shared, log, partitions, wakeups),
 	}
 }
 

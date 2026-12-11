@@ -1,0 +1,434 @@
+package v2
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+)
+
+// The reading half of the scheduling repository: the snapshot a partition's owner starts from, the
+// batched cursor read of its namespaces' logs and the per-namespace checkpoint (event-sourced
+// scheduler design 3.3, 4.4; from the prototype's LoadNamespace). Decisions are written by pass.go.
+
+// NamespaceWorker is an UP worker as the scheduler rebuilds it from the views.
+type NamespaceWorker struct {
+	ID               uuid.UUID
+	ProcessID        uuid.UUID
+	DurableProcessID *uuid.UUID
+	Actions          []string
+	Slots            map[string]int32
+	LastEventID      int64
+}
+
+// NamespaceSnapshot is everything a namespace's scheduler holds in memory, read from the views.
+type NamespaceSnapshot struct {
+	Runs    []*sqlcv2.ListActiveRunsByNamespaceRow
+	Workers []*NamespaceWorker
+	Waits   []*sqlcv2.ListWaitConditionsByNamespaceRow
+	// WaitsUntil: every wait with a sleep due before it, or with an event condition, is in Waits
+	WaitsUntil time.Time
+	// Concurrency holds the runs' concurrency keys, by run then position
+	Concurrency []*sqlcv2.ListActiveRunConcurrencyRow
+	RateLimits  []*sqlcv2.ListRateLimitsByNamespaceRow
+}
+
+// PartitionSnapshot is one repeatable-read snapshot of a partition's namespaces, with the positions
+// their cursors start from: Horizon is the partition sequence's last_value inside the snapshot, so
+// every committed event with id <= Horizon is either in the views or in flight; Starts holds, by
+// namespace, the position a predecessor's OWNER row left for it (absent when none: the cursor then
+// starts a bounded distance below the horizon).
+type PartitionSnapshot struct {
+	Horizon int64
+	Starts  map[int64]int64
+	// Namespaces by v2_tenant_namespace.id
+	Namespaces map[int64]*NamespaceSnapshot
+}
+
+// LoadSnapshot reads the horizon, each namespace's checkpoint and the views of the given namespaces
+// of the partition in one REPEATABLE READ transaction (design 4.4, steps 1 to 4).
+func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace, waitsUntil time.Time) (*PartitionSnapshot, error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+
+	if err != nil {
+		return nil, err
+	}
+
+	defer tx.Rollback(ctx) // nolint:errcheck
+
+	snap := &PartitionSnapshot{Starts: make(map[int64]int64, len(namespaces)), Namespaces: make(map[int64]*NamespaceSnapshot, len(namespaces))}
+
+	// the sequence name is derived from the partition id, never from input
+	if err := tx.QueryRow(ctx, fmt.Sprintf("SELECT last_value FROM %s", sqlcv2.EventSequenceName(partitionID))).Scan(&snap.Horizon); err != nil {
+		return nil, fmt.Errorf("could not read event sequence of partition %d: %w", partitionID, err)
+	}
+
+	starts, err := r.queries.ListNamespaceStarts(ctx, tx, partitionID)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read the checkpoints of partition %d: %w", partitionID, err)
+	}
+
+	for _, row := range starts {
+		snap.Starts[row.TenantNamespaceID.Int64] = row.AppliedEventID
+	}
+
+	for _, ns := range namespaces {
+		state, err := r.loadNamespace(ctx, tx, ns, waitsUntil)
+
+		if err != nil {
+			return nil, fmt.Errorf("could not load namespace %s/%s: %w", ns.TenantID, ns.Namespace, err)
+		}
+
+		snap.Namespaces[ns.ID] = state
+	}
+
+	return snap, tx.Commit(ctx)
+}
+
+func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns Namespace, waitsUntil time.Time) (*NamespaceSnapshot, error) {
+	runs, err := r.queries.ListActiveRunsByNamespace(ctx, tx, sqlcv2.ListActiveRunsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list active runs: %w", err)
+	}
+
+	concurrency, err := r.queries.ListActiveRunConcurrency(ctx, tx, sqlcv2.ListActiveRunConcurrencyParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list concurrency keys: %w", err)
+	}
+
+	limits, err := r.queries.ListRateLimitsByNamespace(ctx, tx, sqlcv2.ListRateLimitsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list rate limits: %w", err)
+	}
+
+	waits, err := r.queries.ListWaitConditionsByNamespace(ctx, tx, sqlcv2.ListWaitConditionsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace, LoadUntil: pgtype.Timestamptz{Time: waitsUntil, Valid: true}})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list wait conditions: %w", err)
+	}
+
+	workerRows, err := r.queries.ListActiveWorkersByNamespace(ctx, tx, sqlcv2.ListActiveWorkersByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list workers: %w", err)
+	}
+
+	workers := make(map[uuid.UUID]*NamespaceWorker, len(workerRows))
+	ids := make([]uuid.UUID, 0, len(workerRows))
+
+	for _, row := range workerRows {
+		workers[row.ID] = &NamespaceWorker{ID: row.ID, ProcessID: *row.ProcessID, DurableProcessID: row.DurableProcessID, Slots: make(map[string]int32), LastEventID: row.LastEventID.Int64}
+		ids = append(ids, row.ID)
+	}
+
+	if len(ids) > 0 {
+		actions, err := r.queries.ListWorkerActions(ctx, tx, sqlcv2.ListWorkerActionsParams{TenantID: ns.TenantID, Namespace: ns.Namespace, WorkerIds: ids})
+
+		if err != nil {
+			return nil, err
+		}
+
+		for _, a := range actions {
+			workers[a.WorkerID].Actions = append(workers[a.WorkerID].Actions, a.ActionID)
+		}
+
+		slots, err := r.queries.ListWorkerSlotConfigs(ctx, tx, sqlcv2.ListWorkerSlotConfigsParams{TenantID: ns.TenantID, Namespace: ns.Namespace, WorkerIds: ids})
+
+		if err != nil {
+			return nil, err
+		}
+
+		for _, s := range slots {
+			workers[s.WorkerID].Slots[s.SlotType] = s.MaxUnits
+		}
+	}
+
+	state := &NamespaceSnapshot{Runs: runs, Waits: waits, WaitsUntil: waitsUntil, Concurrency: concurrency, RateLimits: limits}
+
+	for _, id := range ids {
+		state.Workers = append(state.Workers, workers[id])
+	}
+
+	return state, nil
+}
+
+// NamespaceCursor is one namespace's positions going into a poll: Applied and ReadPos bound the
+// window (Applied, ReadPos] that is re-read when it is not empty; the new-row read starts at ReadPos.
+type NamespaceCursor struct {
+	TenantNamespaceID int64
+	Applied, ReadPos  int64
+}
+
+// NamespaceRows is what one poll returned for one namespace: Range is the re-read of its window,
+// New the rows above its read position, one page at most; each merged by id over the chunks read.
+type NamespaceRows struct {
+	Range, New []EventRow
+}
+
+// PollResult is what one poll returned, in the order the statements ran.
+type PollResult struct {
+	// Xmin of the clearing snapshot, taken before any read
+	Xmin uint64
+	// Rows by namespace; a namespace that returned nothing has no entry
+	Rows map[int64]*NamespaceRows
+	// Bound is the reader's own xid, taken after the reads
+	Bound uint64
+	// Chunks is the list for the next poll
+	Chunks []int64
+}
+
+// PollNamespaces runs one poll of a partition owner's reader as one batch (design 3.3, rev 6; the
+// tail POC's cmd/nskey, nsReader.Poll): the clearing snapshot, then per namespace the re-read of
+// its window and the read of its new rows on every tail chunk, then the xid bound, then the chunk
+// list for the next poll. The order is the correctness argument of the POC (A, B3): a snapshot taken
+// after the re-read lost events, and so did a bound read from the snapshot instead of the reader's
+// own xid. Every read is per namespace through (tenant_namespace_id, id); the batch is an implicit
+// transaction that writes nothing: one xid and one small commit record.
+func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error) {
+	p := NewPipeline()
+	snapshot := queueText(ctx, p, "SELECT pg_current_snapshot()::text")
+
+	type read struct {
+		tenantNamespaceID int64
+		chunkID           int64
+		rng               *sqlcv2.ReadNamespaceEventRangeBatchResults
+		fresh             *sqlcv2.ReadNewNamespaceEventsBatchResults
+	}
+
+	reads := make([]read, 0, 2*len(cursors)*len(chunks))
+
+	for _, c := range cursors {
+		for _, chunkID := range chunks {
+			rd := read{tenantNamespaceID: c.TenantNamespaceID, chunkID: chunkID}
+
+			if c.Applied < c.ReadPos {
+				rd.rng = r.queries.ReadNamespaceEventRange(ctx, p.Chunk(chunkID), []sqlcv2.ReadNamespaceEventRangeParams{{TenantNamespaceID: c.TenantNamespaceID, AfterID: c.Applied, ThroughID: c.ReadPos}})
+			}
+
+			rd.fresh = r.queries.ReadNewNamespaceEvents(ctx, p.Chunk(chunkID), []sqlcv2.ReadNewNamespaceEventsParams{{TenantNamespaceID: c.TenantNamespaceID, AfterID: c.ReadPos, Page: page}})
+			reads = append(reads, rd)
+		}
+	}
+
+	bound := queueText(ctx, p, "SELECT pg_current_xact_id()::text")
+	tailChunks := r.queries.ListTailChunks(ctx, p.DB(), []int16{partitionID})
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return nil, err
+	}
+
+	res := &PollResult{Rows: make(map[int64]*NamespaceRows)}
+
+	var readErr error
+
+	snapshotText, err := snapshot()
+
+	if err != nil {
+		readErr = fmt.Errorf("clearing snapshot: %w", err)
+	} else if res.Xmin, err = snapshotXmin(snapshotText); err != nil {
+		readErr = err
+	}
+
+	rowsOf := func(tenantNamespaceID int64) *NamespaceRows {
+		nr, ok := res.Rows[tenantNamespaceID]
+
+		if !ok {
+			nr = &NamespaceRows{}
+			res.Rows[tenantNamespaceID] = nr
+		}
+
+		return nr
+	}
+
+	for _, rd := range reads {
+		if rd.rng != nil {
+			rd.rng.Query(func(_ int, rows []*sqlcv2.ReadNamespaceEventRangeRow, err error) {
+				if err != nil && readErr == nil {
+					readErr = fmt.Errorf("namespace %d re-read: %w", rd.tenantNamespaceID, err)
+				}
+
+				for _, row := range rows {
+					nr := rowsOf(rd.tenantNamespaceID)
+					nr.Range = append(nr.Range, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
+				}
+			})
+		}
+
+		rd.fresh.Query(func(_ int, rows []*sqlcv2.ReadNewNamespaceEventsRow, err error) {
+			if err != nil && readErr == nil {
+				readErr = fmt.Errorf("namespace %d new rows: %w", rd.tenantNamespaceID, err)
+			}
+
+			for _, row := range rows {
+				nr := rowsOf(rd.tenantNamespaceID)
+				nr.New = append(nr.New, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
+			}
+		})
+	}
+
+	boundText, err := bound()
+
+	if err != nil && readErr == nil {
+		readErr = fmt.Errorf("xid bound: %w", err)
+	} else if err == nil {
+		if res.Bound, err = strconv.ParseUint(boundText, 10, 64); err != nil && readErr == nil {
+			readErr = err
+		}
+	}
+
+	tailChunks.Query(func(_ int, ids []int64, err error) {
+		if err != nil && readErr == nil {
+			readErr = fmt.Errorf("tail chunks: %w", err)
+		}
+
+		res.Chunks = ids
+	})
+
+	if err := p.Close(); err != nil {
+		return nil, err
+	}
+
+	if readErr != nil {
+		return nil, readErr
+	}
+
+	// the chunks' ids interleave: per namespace, one page in id order over all of them
+	byID := func(a, b EventRow) int { return int(a.ID - b.ID) }
+
+	for _, nr := range res.Rows {
+		slices.SortFunc(nr.Range, byID)
+		slices.SortFunc(nr.New, byID)
+
+		if len(nr.New) > int(page) {
+			nr.New = nr.New[:page]
+		}
+	}
+
+	return res, nil
+}
+
+// queueText queues a parameterless statement returning one text column onto the pipeline and
+// returns the reader of its result.
+func queueText(ctx context.Context, p *Pipeline, sql string) func() (string, error) {
+	b := &pgx.Batch{}
+	b.Queue(sql)
+	res := p.DB().SendBatch(ctx, b)
+
+	return func() (string, error) {
+		var s string
+		err := res.QueryRow().Scan(&s)
+		return s, err
+	}
+}
+
+// snapshotXmin parses the xmin of a pg_snapshot (xmin:xmax:xip).
+func snapshotXmin(s string) (uint64, error) {
+	xmin, _, ok := strings.Cut(s, ":")
+
+	if !ok {
+		return 0, fmt.Errorf("bad snapshot %q", s)
+	}
+
+	return strconv.ParseUint(xmin, 10, 64)
+}
+
+func eventRowOf(id int64, tenantNamespaceID int64, topicID uuid.UUID, kind int16, insertedAt time.Time, header []byte, chunkID int64) EventRow {
+	return EventRow{ID: id, TenantNamespaceID: tenantNamespaceID, TopicID: topicID, Kind: EventKind(kind), InsertedAt: insertedAt, Header: header, ChunkID: chunkID}
+}
+
+func (r *schedulerRepository) ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error) {
+	return r.queries.ListWaitsDue(ctx, r.pool, sqlcv2.ListWaitsDueParams{
+		TenantID:  ns.TenantID,
+		Namespace: ns.Namespace,
+		DueFrom:   pgtype.Timestamptz{Time: from, Valid: true},
+		DueUntil:  pgtype.Timestamptz{Time: until, Valid: true},
+	})
+}
+
+func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error {
+	return r.queries.UpsertNamespaceConsumer(ctx, r.pool, sqlcv2.UpsertNamespaceConsumerParams{TenantID: ns.TenantID, Namespace: ns.Namespace, ProcessID: processID, Role: sqlcv2.V2ConsumerRoleOWNER})
+}
+
+// NamespacePosition is a namespace's applied position, what its consumer row is checkpointed to.
+type NamespacePosition struct {
+	Namespace Namespace
+	Applied   int64
+}
+
+func (r *schedulerRepository) Checkpoint(ctx context.Context, positions []NamespacePosition, processID uuid.UUID) error {
+	params := make([]sqlcv2.CheckpointNamespaceParams, len(positions))
+
+	for i, pos := range positions {
+		params[i] = sqlcv2.CheckpointNamespaceParams{TenantID: pos.Namespace.TenantID, Namespace: pos.Namespace.Namespace, ProcessID: processID, EventID: pos.Applied}
+	}
+
+	var err error
+
+	res := r.queries.CheckpointNamespace(ctx, r.pool, params)
+	res.Exec(func(_ int, e error) {
+		if err == nil {
+			err = e
+		}
+	})
+
+	if closeErr := res.Close(); err == nil {
+		err = closeErr
+	}
+
+	if guardCode(err) == codeNotConsumer {
+		return fmt.Errorf("%w: checkpoint refused", ErrNotOwner)
+	}
+
+	return err
+}
+
+func (r *schedulerRepository) DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error {
+	return r.queries.DeleteDeadNamespaceConsumers(ctx, r.pool, partitionIDs)
+}
+
+func (r *schedulerRepository) DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error {
+	return r.queries.DeleteNamespaceConsumers(ctx, r.pool, sqlcv2.DeleteNamespaceConsumersParams{PartitionIds: partitionIDs, ProcessID: processID})
+}
+
+// Push sends dispatch messages to the process holding the worker streams they are for; the
+// events behind them are already committed.
+func (r *schedulerRepository) Push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
+	r.push(ctx, processID, tenantID, msgs)
+}
+
+func (r *schedulerRepository) push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
+	pushDispatch(ctx, r.sharedRepository, r.pubsub, processID, tenantID, msgs)
+}
+
+func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubSub, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
+	if pubsub == nil || len(msgs) == 0 {
+		return
+	}
+
+	msg, err := msgqueue.NewTenantMessage(tenantID, msgqueue.MsgIDV2Dispatch, true, false, msgs...)
+
+	if err != nil {
+		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")
+		return
+	}
+
+	// best effort: a lost assignment is requeued by the acknowledgement timeout, a lost satisfied
+	// entry is replayed when the durable stream reconnects, a lost cancel leaves the worker to
+	// finish an attempt whose report is refused
+	if err := pubsub.Pub(ctx, msgqueue.V2DispatchTopic(processID), msg); err != nil {
+		r.l.Warn().Err(err).Str("process_id", processID.String()).Msg("v2: could not push to the dispatcher")
+	}
+}

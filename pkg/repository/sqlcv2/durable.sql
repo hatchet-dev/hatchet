@@ -4,6 +4,12 @@
 SELECT
     v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, @latest_node_id::bigint);
 
+-- name: LockDurableInvocation :batchexec
+-- Like LockDurableTask, for a batch that completes an entry of the log rather than extending it:
+-- the caller must be the current invocation, wherever the log ends.
+SELECT
+    v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, NULL::bigint);
+
 -- name: LockDurableLogView :batchexec
 -- Locks a durable task's log row ahead of an event on its topic, after v2_lock_task when the batch
 -- locks the active row too: every writer of the topic takes this lock (the task's own lifecycle
@@ -34,6 +40,31 @@ INSERT INTO v2_durable_log_view (
     ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
 );
 
+-- name: ReopenDurableLogView :batchexec
+-- A replayed run's log row, right after its TASK_CREATED: the log goes on from where the run left
+-- it, at its last invocation and node.
+INSERT INTO v2_durable_log_view (
+    task_id,
+    tenant_id,
+    namespace,
+    last_event_id,
+    chunk_ranges,
+    invocation_count,
+    latest_node_id
+) VALUES (
+    @task_id::uuid,
+    @tenant_id::uuid,
+    @namespace::text,
+    currval((@event_sequence::text)::regclass),
+    ARRAY(SELECT int8range(c, c, '[]') FROM unnest(@chunk_ids::bigint[]) AS c),
+    @invocation_count::integer,
+    @latest_node_id::bigint
+) ON CONFLICT (task_id) DO UPDATE SET
+    last_event_id = EXCLUDED.last_event_id,
+    chunk_ranges = EXCLUDED.chunk_ranges,
+    invocation_count = EXCLUDED.invocation_count,
+    latest_node_id = EXCLUDED.latest_node_id;
+
 -- name: UpdateDurableLogViewEntryCreated :batchexec
 -- Projection of DURABLE_ENTRY_CREATED. LockDurableTask has checked the invocation and the node.
 UPDATE
@@ -57,7 +88,7 @@ SET
 WHERE
     task_id = @task_id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
-RETURNING latest_satisfied_order, invocation_count;
+RETURNING latest_satisfied_order, invocation_count, chunk_ranges;
 
 -- name: DeleteDurableLogView :batchexec
 DELETE FROM
@@ -105,6 +136,167 @@ DELETE FROM
     v2_wait_condition
 WHERE
     task_id = @task_id::uuid;
+
+-- name: ListWaitConditionsByNamespace :many
+-- The scheduler's snapshot of a namespace: who waits on which task, and every condition of the waits
+-- it holds in memory: those with an event condition, or a sleep due before load_until. A wait whose
+-- sleeps are all later is loaded when the scheduler's horizon reaches it (ListWaitsDue).
+WITH held AS (
+    SELECT DISTINCT
+        task_id,
+        durable_node_id
+    FROM
+        v2_wait_condition
+    WHERE
+        tenant_id = @tenant_id::uuid
+        AND namespace = @namespace::text
+        AND (kind = 'USER_EVENT' OR (kind = 'SLEEP' AND sleep_until < @load_until::timestamptz))
+)
+SELECT
+    w.task_id,
+    w.durable_node_id,
+    w.kind,
+    w.wait_for_task_id,
+    COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag,
+    w.or_group_id,
+    w.readable_data_key,
+    w.expression,
+    w.event_key,
+    w.sleep_until,
+    w.registered_at,
+    w.last_event_id
+FROM
+    v2_wait_condition w
+LEFT JOIN
+    v2_active_runs t ON t.id = w.task_id
+LEFT JOIN
+    v2_task_version v ON v.id = t.task_version_id
+LEFT JOIN
+    held h ON h.task_id = w.task_id AND h.durable_node_id = w.durable_node_id
+WHERE
+    w.tenant_id = @tenant_id::uuid
+    AND w.namespace = @namespace::text
+    AND (w.kind = 'TASK_COMPLETION' OR h.task_id IS NOT NULL)
+ORDER BY
+    w.id;
+
+-- name: ListWaitsDue :many
+-- Every condition of the waits with a sleep due in [due_from, due_until): what a scheduler's horizon moving
+-- on brings into memory. Waits with an event condition are in memory already.
+WITH due AS (
+    SELECT DISTINCT
+        task_id,
+        durable_node_id
+    FROM
+        v2_wait_condition
+    WHERE
+        tenant_id = @tenant_id::uuid
+        AND namespace = @namespace::text
+        AND kind = 'SLEEP'
+        AND sleep_until >= @due_from::timestamptz
+        AND sleep_until < @due_until::timestamptz
+)
+SELECT
+    w.task_id,
+    w.durable_node_id,
+    w.kind,
+    w.or_group_id,
+    w.readable_data_key,
+    w.expression,
+    w.event_key,
+    w.sleep_until,
+    w.registered_at,
+    w.last_event_id
+FROM
+    v2_wait_condition w
+JOIN
+    due d ON d.task_id = w.task_id AND d.durable_node_id = w.durable_node_id
+ORDER BY
+    w.id;
+
+-- name: InsertWaitConditionOf :batchexec
+-- A condition of a durable task's wait (SLEEP or USER_EVENT), created by the batch that appends the
+-- DURABLE_ENTRY_CREATED registering it; the pointer is that event.
+INSERT INTO v2_wait_condition (
+    tenant_id,
+    namespace,
+    task_id,
+    durable_node_id,
+    kind,
+    or_group_id,
+    readable_data_key,
+    expression,
+    event_key,
+    sleep_until,
+    registered_at,
+    last_event_id,
+    chunk_ranges
+) VALUES (
+    @tenant_id::uuid,
+    @namespace::text,
+    @task_id::uuid,
+    @durable_node_id::bigint,
+    @kind::v2_wait_kind,
+    @or_group_id::uuid,
+    @readable_data_key::text,
+    sqlc.narg('expression')::text,
+    sqlc.narg('event_key')::text,
+    sqlc.narg('sleep_until')::timestamptz,
+    @registered_at::timestamptz,
+    currval((@event_sequence::text)::regclass),
+    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
+);
+
+-- name: SatisfyWaitGuarded :batchone
+-- The scheduler's DURABLE_ENTRY_SATISFIED for a wait as one statement: the task's log row is locked
+-- first, then the wait's conditions are deleted, and the event is appended and projected only if
+-- they were still there. No row: the task is final or the wait was satisfied already, and nothing
+-- is written.
+WITH locked AS (
+    SELECT
+        task_id
+    FROM
+        v2_durable_log_view
+    WHERE
+        task_id = @task_id::uuid
+        AND tenant_id = @tenant_id::uuid
+    FOR UPDATE
+), satisfied AS (
+    DELETE FROM
+        v2_wait_condition w
+    USING
+        locked
+    WHERE
+        w.task_id = locked.task_id
+        AND w.durable_node_id = @node_id::bigint
+    RETURNING w.task_id
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        @tenant_namespace_id::bigint,
+        @task_id::uuid,
+        @kind::smallint,
+        @payload::bytea
+    WHERE
+        EXISTS (SELECT 1 FROM satisfied)
+    RETURNING id, inserted_at
+)
+UPDATE
+    v2_durable_log_view d
+SET
+    latest_satisfied_order = d.latest_satisfied_order + 1,
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(d.chunk_ranges, @chunk_id::bigint)
+FROM
+    e
+WHERE
+    d.task_id = @task_id::uuid
+RETURNING e.id, e.inserted_at;
 
 -- name: GetDurableInvocation :batchone
 -- The current invocation of a durable task, for delivering an entry satisfied by another process.

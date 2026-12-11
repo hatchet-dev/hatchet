@@ -1,6 +1,7 @@
 // Package v2 is the scheduler service of the v2 engine. It is a thin service wrapper, as
-// internal/services/scheduler/v1 is for v1: the scheduling itself (partition ownership and the
-// roller) lives in pkg/scheduling/v2.
+// internal/services/scheduler/v1 is for v1: the scheduling itself (partition ownership, the
+// roller, the per-namespace reads of the event log and the in-memory loops) lives in
+// pkg/scheduling/v2.
 package v2
 
 import (
@@ -9,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	schedulingv2 "github.com/hatchet-dev/hatchet/pkg/scheduling/v2"
@@ -17,9 +19,10 @@ import (
 type SchedulerOpt func(*SchedulerOpts)
 
 type SchedulerOpts struct {
-	repo repov2.Repository
-	l    *zerolog.Logger
-	pool schedulingv2.PoolOpts
+	repo   repov2.Repository
+	pubsub msgqueue.PubSub
+	l      *zerolog.Logger
+	pool   schedulingv2.PoolOpts
 }
 
 func defaultSchedulerOpts() *SchedulerOpts {
@@ -34,6 +37,13 @@ func defaultSchedulerOpts() *SchedulerOpts {
 func WithRepository(r repov2.Repository) SchedulerOpt {
 	return func(opts *SchedulerOpts) {
 		opts.repo = r
+	}
+}
+
+// WithPubSub sets the pub/sub the partitions' wake-ups arrive on and the dispatchers are pushed to.
+func WithPubSub(ps msgqueue.PubSub) SchedulerOpt {
+	return func(opts *SchedulerOpts) {
+		opts.pubsub = ps
 	}
 }
 
@@ -65,17 +75,21 @@ func New(fs ...SchedulerOpt) (*Scheduler, error) {
 		return nil, fmt.Errorf("repository is required. use WithRepository")
 	}
 
-	if opts.pool.OwnershipInterval <= 0 || opts.pool.RollInterval <= 0 {
-		return nil, fmt.Errorf("v2 ownership and roll intervals must be positive")
+	if opts.pubsub == nil {
+		return nil, fmt.Errorf("pub/sub is required. use WithPubSub")
+	}
+
+	if opts.pool.OwnershipInterval <= 0 || opts.pool.RollInterval <= 0 || opts.pool.AckTimeout <= 0 || opts.pool.HeartbeatTimeout <= 0 || opts.pool.TailInterval <= 0 || opts.pool.TailPage <= 0 {
+		return nil, fmt.Errorf("v2 ownership, roll and tail intervals, the ack and heartbeat timeouts and the tail page must be positive")
 	}
 
 	return &Scheduler{
-		pool: schedulingv2.NewSchedulingPool(opts.repo, opts.l, opts.pool),
+		pool: schedulingv2.NewSchedulingPool(opts.repo, opts.pubsub, opts.l, opts.pool),
 		l:    opts.l,
 	}, nil
 }
 
-// Start claims partitions and rolls their chunks; the returned function releases them.
+// Start claims partitions and runs their readers and namespace loops; the returned function releases them.
 func (s *Scheduler) Start() (func() error, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 

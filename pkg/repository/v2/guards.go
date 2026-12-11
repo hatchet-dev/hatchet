@@ -11,8 +11,10 @@ import (
 const (
 	codeTaskNotActive    = "V2T01"
 	codeTaskOtherAttempt = "V2T03"
+	codeTaskNotFinal     = "V2T04"
 	codeStaleInvocation  = "V2D01"
 	codeDurableLogMoved  = "V2D02"
+	codeNotConsumer      = "V2P02"
 )
 
 func guardCode(err error) string {
@@ -38,4 +40,10 @@ func IsTaskNotActive(err error) bool {
 func IsStaleInvocation(err error) bool {
 	code := guardCode(err)
 	return code == codeStaleInvocation || code == codeDurableLogMoved
+}
+
+// IsTaskNotFinal: a replay cannot apply because the run is live, was replayed already, or is
+// unknown to the tenant.
+func IsTaskNotFinal(err error) bool {
+	return guardCode(err) == codeTaskNotFinal
 }

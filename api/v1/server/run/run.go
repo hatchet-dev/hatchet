@@ -13,6 +13,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -645,6 +646,19 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		worker, err := config.V1.Workers().GetWorkerById(ctx, idUuid)
 
 		if err != nil {
+			// a worker of the v2 engine is not in the v1 tables
+			if config.V2 != nil {
+				row, tenantID, v2Err := config.V2.Views().FindWorker(ctx, idUuid)
+
+				if v2Err != nil {
+					return nil, "", v2Err
+				}
+
+				if row != nil {
+					return row, tenantID.String(), nil
+				}
+			}
+
 			return nil, "", err
 		}
 
@@ -668,8 +682,21 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 
 		task, err := config.V1.OLAP().ReadTaskRun(ctx, taskID)
 
-		if err != nil {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", err
+		}
+
+		if task == nil && config.V2 != nil {
+			// a v2 run is not in the OLAP tables: the handlers read it from the v2 views
+			details, v2Err := config.V2.Views().GetRunDetails(ctx, taskID)
+
+			if v2Err != nil {
+				return nil, "", v2Err
+			}
+
+			if details != nil {
+				return details, details.TenantID.String(), nil
+			}
 		}
 
 		if task == nil {
@@ -733,6 +760,19 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		workflowRun, err := t.config.V1.OLAP().ReadWorkflowRun(context.Background(), workflowRunID)
 
 		if err != nil {
+			// a run of the v2 engine is not in the v1 tables
+			if t.config.V2 != nil {
+				details, v2Err := t.config.V2.Views().GetRunDetails(context.Background(), workflowRunID)
+
+				if v2Err != nil {
+					return nil, "", v2Err
+				}
+
+				if details != nil {
+					return details, details.TenantID.String(), nil
+				}
+			}
+
 			return nil, "", err
 		}
 

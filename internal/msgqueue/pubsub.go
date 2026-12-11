@@ -47,6 +47,9 @@ const (
 // id order.
 const MsgIDV2Events = "v2-events"
 
+// MsgIDV2Dispatch is the message ID of a v2 scheduler push; its payloads are dispatch messages.
+const MsgIDV2Dispatch = "v2-dispatch"
+
 // Fanout reports whether every subscriber of a topic of this kind gets its own
 // copy of each message. A scheduler partition topic has a single subscriber.
 //

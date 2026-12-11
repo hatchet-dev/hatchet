@@ -1,0 +1,275 @@
+package v2
+
+import (
+	"bytes"
+	"iter"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+)
+
+// decisions is one pass: what it writes, and the satisfied entries it routes, by the process that
+// holds the waiting task's durable stream.
+type decisions struct {
+	repov2.Decisions
+	deliveries map[uuid.UUID][]*repov2.DispatchMessage
+	// wakeAt is the earliest instant a rate limit that turned a task away could admit it, a held
+	// sleep ends, or a retried task may run, zero for none: a pass then could decide what this one
+	// could not
+	wakeAt time.Time
+}
+
+// pass makes one pass's decisions from the state and now alone: the same state and instant give
+// the same decisions, in the same order. It changes the state only by marking what it decided as
+// pending; the decisions take effect when their events are read back.
+func (s *scheduler) pass(now time.Time) decisions {
+	s.expire(now)
+
+	var d decisions
+
+	// verdicts first: a worker being downed gets no assignment
+	d.Verdicts = s.verdicts(now)
+	d.Lost, d.Requeues = s.timeouts(now)
+	d.Waits = s.wake(now)
+	nextRetry := s.retryDue(now)
+
+	a := s.admit(now)
+	d.Cancels = s.cancelAll(a.cancelled, now)
+	d.Assignments, d.wakeAt = s.assign(now, a)
+	d.wakeAt = earliest(earliest(d.wakeAt, s.nextSleep()), nextRetry)
+	s.giveBack(a)
+
+	d.deliveries = s.route()
+
+	return d
+}
+
+// expire gives up on the decisions whose events have not come back in time. An assignment given up
+// on puts the task back in its queue, on the same attempt.
+func (s *scheduler) expire(now time.Time) {
+	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending.due(now, s.pendingTimeout) }) {
+		if t.pending.is(pendingAssign) {
+			s.enqueue(t)
+		}
+
+		s.settle(t)
+	}
+
+	for _, w := range s.workers {
+		if w.downing.due(now, s.pendingTimeout) {
+			w.downing = nil
+		}
+	}
+}
+
+// verdicts downs the UP workers whose last heartbeat is older than the timeout (design 2.2.1). A
+// gRPC process that dies takes its workers' heartbeats with it, so this is also how a dead process
+// is found.
+func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
+	var out []repov2.WorkerDown
+
+	silent := func(w *worker) bool {
+		return w.processID != uuid.Nil && w.downing == nil && w.silent(now, s.heartbeatTimeout)
+	}
+
+	for _, w := range inOrder(s.workers, silent) {
+		w.downing = &pending{kind: pendingDown, at: now}
+		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: repov2.WorkerDownHeartbeatTimeout, LastHeartbeatAt: w.lastHeartbeatAt})
+	}
+
+	return out
+}
+
+// timeouts decides on the assignments whose acknowledgement window has passed with no report from
+// the worker. A decision on an assignment the worker has in fact reported on, in an event not read
+// yet, is a no-op at the writer.
+func (s *scheduler) timeouts(now time.Time) (lost []repov2.Assignment, requeues []repov2.Requeue) {
+	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.overdue(now) }) {
+		if s.shouldRequeue(t, now) {
+			t.markPending(pendingRequeue, now)
+			requeues = append(requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: repov2.RequeueUnacknowledged})
+
+			continue
+		}
+
+		t.markPending(pendingLost, now)
+		lost = append(lost, t.current())
+	}
+
+	return lost, requeues
+}
+
+// shouldRequeue classifies an overdue assignment (design 5.3). It is requeued when its worker is
+// down or silent, or when its delivery was in doubt already. Otherwise the delivery is only in
+// doubt now: TASK_ASSIGNMENT_LOST is written and the assignment pushed once more.
+func (s *scheduler) shouldRequeue(t *task, now time.Time) bool {
+	w, up := s.workers[t.workerID]
+
+	return !up || t.suspect || w.silent(now, s.heartbeatTimeout)
+}
+
+// assign gives queued tasks free slots. It also returns when a rate limit that turned a task away
+// could have room again.
+func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, time.Time) {
+	var out []repov2.Assignment
+	var wakeAt time.Time
+
+	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
+
+	for t := range s.queued() {
+		if !a.allows(t) {
+			continue
+		}
+
+		// a task with no free slot of its type stays queued; the ones behind it may use another
+		w := pick(workers, t.actionID, t.slotType)
+
+		if w == nil {
+			continue
+		}
+
+		if until, limited := s.rateLimited(t, now); limited {
+			wakeAt = earliest(wakeAt, until)
+			continue
+		}
+
+		out = append(out, s.reserve(t, w, now))
+	}
+
+	return out, wakeAt
+}
+
+// queued yields the queued tasks action by action in id order, each queue by priority then age. A
+// yielded task may leave its queue.
+func (s *scheduler) queued() iter.Seq[*task] {
+	return func(yield func(*task) bool) {
+		for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
+			q, ok := s.queues[actionID]
+
+			if !ok {
+				continue
+			}
+
+			for e := q.Front(); e != nil; {
+				next := e.Next()
+
+				if !yield(e.Value.(*task)) {
+					return
+				}
+
+				e = next
+			}
+		}
+	}
+}
+
+// reserve decides to assign the task to the worker. Until its TASK_ASSIGNED is read back the task
+// is out of its queue and holds the worker's slot, its groups' slots and its rate limit units.
+func (s *scheduler) reserve(t *task, w *worker, now time.Time) repov2.Assignment {
+	s.dequeue(t)
+	s.hold(t, w.id)
+	s.holdSlots(t)
+	units := s.consume(t, now)
+	t.markPending(pendingAssign, now)
+
+	a := t.next(w)
+	a.ConcurrencyHeld, a.RateLimits = t.heldSlots(), units
+
+	return a
+}
+
+// unreserve gives back what reserve took, other than the queue and the groups, which whatever
+// settles the task decides on.
+func (s *scheduler) unreserve(t *task) {
+	s.release(t)
+	s.unconsume(t)
+}
+
+// pick is the worker with the most free slots of the type among those that take the action, the
+// first in id order among equals.
+func pick(workers []*worker, actionID, slotType string) *worker {
+	var best *worker
+
+	for _, w := range workers {
+		if w.takes(actionID, slotType) && (best == nil || w.free(slotType) > best.free(slotType)) {
+			best = w
+		}
+	}
+
+	return best
+}
+
+// route hands satisfied entries to the processes holding their tasks' durable streams. Their
+// events are committed already; an entry whose task has no routable stream yet stays.
+func (s *scheduler) route() map[uuid.UUID][]*repov2.DispatchMessage {
+	deliveries := make(map[uuid.UUID][]*repov2.DispatchMessage)
+
+	s.unrouted = slices.DeleteFunc(s.unrouted, func(d delivery) bool {
+		// the waiting task is itself final: nobody is left to tell
+		if _, ok := s.tasks[d.TaskID]; !ok {
+			return true
+		}
+
+		processID, ok := s.durableProcessFor(d.TaskID)
+
+		if !ok {
+			return false
+		}
+
+		deliveries[processID] = append(deliveries[processID], s.satisfiedMessage(d))
+
+		return true
+	})
+
+	return deliveries
+}
+
+func (s *scheduler) satisfiedMessage(d delivery) *repov2.DispatchMessage {
+	return &repov2.DispatchMessage{
+		Kind:              repov2.DispatchMessageEntrySatisfied,
+		TenantID:          s.tenantID,
+		Namespace:         s.namespace,
+		TenantNamespaceID: s.tenantNamespaceID,
+		TaskID:            d.TaskID,
+		NodeID:            d.NodeID,
+		SatisfiedByTask:   d.byTask,
+		SatisfiedStatus:   d.status,
+		SatisfiedChunkID:  d.chunkID,
+		SatisfiedEventID:  d.eventID,
+	}
+}
+
+// inOrder returns the values of m that keep holds, in id order, so that no decision depends on the
+// order of map iteration.
+func inOrder[V any](m map[uuid.UUID]V, keep func(V) bool) []V {
+	var ids []uuid.UUID
+
+	for id, v := range m {
+		if keep(v) {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+
+	out := make([]V, len(ids))
+
+	for i, id := range ids {
+		out[i] = m[id]
+	}
+
+	return out
+}
+
+// earliest is the earlier of two instants, zero meaning none.
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+
+	return a
+}

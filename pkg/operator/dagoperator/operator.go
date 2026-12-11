@@ -63,8 +63,7 @@ func SlotConfig(op *sqlcv1.V1Operator, defaultSlots int) (map[string]int32, erro
 type DAGOperator struct {
 	*operator.SharedOperator[DAGOperatorConfig]
 
-	// repo is used to list the tenant's DAG workflows when refreshing registered actions.
-	repo repository.Repository
+	store Store
 
 	// ctx and cancel bound the operator's lifetime. Used by run() so that durable task
 	// sessions aren't subject to the dispatcher's short per-delivery context deadline.
@@ -89,10 +88,10 @@ func WithSlots(defaultSlots int) DAGOperatorOpt {
 	}
 }
 
-// NewDAGOperator constructs a DAG operator. It is engine-internal: it needs the repository for
-// the tenant's workflows and the engine-internal writer for triggering steps, so it is hosted
-// in process only, by the claimer through the in-process host. Nothing runs until Start.
-func NewDAGOperator(op *sqlcv1.V1Operator, l *zerolog.Logger, repo repository.Repository, taskEventWriter operator.TaskEventWriter, opts ...DAGOperatorOpt) (*DAGOperator, error) {
+// NewDAGOperator constructs a DAG operator. It is engine-internal: it needs the engine's storage
+// for the tenant's workflows and the engine-internal writer for triggering steps, so it is hosted
+// in process only, by the claimer through an in-process host. Nothing runs until Start.
+func NewDAGOperator(op *sqlcv1.V1Operator, l *zerolog.Logger, store Store, taskEventWriter operator.TaskEventWriter, opts ...DAGOperatorOpt) (*DAGOperator, error) {
 	shared, err := operator.NewSharedOperator(op, l, taskEventWriter, DAGOperatorConfig{})
 
 	if err != nil {
@@ -103,7 +102,7 @@ func NewDAGOperator(op *sqlcv1.V1Operator, l *zerolog.Logger, repo repository.Re
 
 	d := &DAGOperator{
 		SharedOperator: shared,
-		repo:           repo,
+		store:          store,
 		ctx:            ctx,
 		cancel:         cancel,
 	}
@@ -169,7 +168,7 @@ func (d *DAGOperator) refreshActions(ctx context.Context) {
 	pollCtx, cancel := context.WithTimeout(ctx, workflowPollTimeout)
 	defer cancel()
 
-	actions, err := d.repo.Operators().ListDAGOrchestrationActions(pollCtx, d.TenantId())
+	actions, err := d.store.ListDAGOrchestrationActions(pollCtx, d.TenantId())
 
 	if err != nil {
 		span.RecordError(err)
@@ -508,7 +507,7 @@ func (d *DAGOperator) run(action *contracts.AssignedAction) error {
 			return d.fail(span, action, fmt.Errorf("dag action missing task inserted_at"), false)
 		}
 
-		events, err := d.repo.DurableEvents().GetSatisfiedDurableEvents(d.ctx, d.TenantId(), completedRefs, taskInsertedAtRange)
+		events, err := d.store.GetSatisfiedDurableEvents(d.ctx, d.TenantId(), completedRefs, taskInsertedAtRange)
 		if err != nil {
 			return d.fail(span, action, fmt.Errorf("could not fetch completed task outputs: %w", err), false)
 		}
@@ -607,7 +606,7 @@ func (d *DAGOperator) handleRunCancellation(span trace.Span, action *contracts.A
 // so the only trace of a broken expression is this log line.
 func (d *DAGOperator) evalBoolExprLoggingErrors(action *contracts.AssignedAction) func(ctx context.Context, expr string, vars map[string]interface{}) (bool, error) {
 	return func(ctx context.Context, expr string, vars map[string]interface{}) (bool, error) {
-		matched, err := d.repo.Matches().EvalBoolExpr(ctx, expr, vars)
+		matched, err := d.store.EvalBoolExpr(ctx, expr, vars)
 		if err != nil {
 			d.Logger().Warn().Err(err).
 				Str("task_run_external_id", action.TaskRunExternalId).
@@ -677,7 +676,7 @@ func (d *DAGOperator) buildDAG(ctx context.Context, action *contracts.AssignedAc
 
 	span.SetAttributes(attribute.String("dagoperator.workflow_version_id", versionId.String()))
 
-	steps, err := d.repo.Workflows().ListStepsByWorkflowVersionId(ctx, d.TenantId(), versionId)
+	steps, err := d.store.ListStepsByWorkflowVersionId(ctx, d.TenantId(), versionId)
 
 	if err != nil {
 		span.RecordError(err)
@@ -730,7 +729,7 @@ func (d *DAGOperator) buildDAG(ctx context.Context, action *contracts.AssignedAc
 	}
 
 	if len(stepIds) > 0 {
-		stepConditions, err := d.repo.Workflows().ListStepMatchConditions(ctx, d.TenantId(), stepIds)
+		stepConditions, err := d.store.ListStepMatchConditions(ctx, d.TenantId(), stepIds)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(telemetry_codes.Error, "could not list step match conditions")

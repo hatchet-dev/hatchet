@@ -1447,6 +1447,8 @@ CREATE TABLE v2_active_runs (
 -- takeover scan: every live task of a namespace, in creation order
 CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_id, namespace, id);
 
+-- vacuum_truncate off: vacuuming the table empty would truncate it to zero pages, the planner would
+-- then cache a sequential scan for its primary key lookups, and keep it while the table refills
 ALTER TABLE v2_active_runs SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
@@ -1454,7 +1456,8 @@ ALTER TABLE v2_active_runs SET (
     autovacuum_vacuum_threshold = '50',
     autovacuum_analyze_threshold = '50',
     autovacuum_vacuum_cost_delay = '2',
-    autovacuum_vacuum_cost_limit = '2000'
+    autovacuum_vacuum_cost_limit = '2000',
+    vacuum_truncate = false
 );
 
 -- One row per finalized task, written once when the active row is deleted. Partitioned BY RANGE on
@@ -1489,6 +1492,8 @@ CREATE TABLE v2_finalized_runs (
     -- TASK_CREATED event through created_event_id, which is on the log's offload path
     created_event_id     bigint                 NOT NULL,          -- the TASK_CREATED event, in the first chunk
     finalized_event_id   bigint                 NOT NULL,          -- the final lifecycle event; holds or references the output
+    triggering_event_id  uuid,
+    additional_metadata  jsonb,                                     -- the run's list filters, kept from its active row
     CONSTRAINT v2_finalized_runs_pkey PRIMARY KEY (id),
     CONSTRAINT v2_finalized_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
@@ -1516,6 +1521,7 @@ CREATE TABLE v2_durable_log_view (
     CONSTRAINT v2_durable_log_view_id_uuid7_check CHECK (v2_is_uuid7(task_id))
 );
 
+-- vacuum_truncate off: see v2_active_runs
 ALTER TABLE v2_durable_log_view SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
@@ -1523,7 +1529,8 @@ ALTER TABLE v2_durable_log_view SET (
     autovacuum_vacuum_threshold = '50',
     autovacuum_analyze_threshold = '50',
     autovacuum_vacuum_cost_delay = '2',
-    autovacuum_vacuum_cost_limit = '2000'
+    autovacuum_vacuum_cost_limit = '2000',
+    vacuum_truncate = false
 );
 
 CREATE TYPE v2_wait_kind AS ENUM ('USER_EVENT', 'SLEEP', 'TASK_COMPLETION');
@@ -1572,13 +1579,15 @@ CREATE INDEX v2_wait_condition_task_completion_idx ON v2_wait_condition (wait_fo
 -- takeover scan
 CREATE INDEX v2_wait_condition_tenant_namespace_idx ON v2_wait_condition (tenant_id, namespace, id);
 
+-- vacuum_truncate off: see v2_active_runs
 ALTER TABLE v2_wait_condition SET (
     autovacuum_vacuum_scale_factor = '0.05',
     autovacuum_analyze_scale_factor = '0.05',
     autovacuum_vacuum_threshold = '50',
     autovacuum_analyze_threshold = '50',
     autovacuum_vacuum_cost_delay = '2',
-    autovacuum_vacuum_cost_limit = '2000'
+    autovacuum_vacuum_cost_limit = '2000',
+    vacuum_truncate = false
 );
 
 -- -----------------------------------------------------------------------------------------------------
@@ -1898,6 +1907,9 @@ CREATE TABLE v2_idempotency_key (
 );
 
 CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, expires_at);
+
+-- vacuum_truncate off: see v2_active_runs
+ALTER TABLE v2_idempotency_key SET (vacuum_truncate = false);
 
 -- Sections 8 to 13 are the v0 and v1 tables v2 carries over, translated to v2 conventions: snake_case
 -- v2_ identifiers, timestamptz, explicit constraint names, foreign keys only between low-volume
@@ -2813,6 +2825,23 @@ BEGIN
     -- been requeued must not touch the task
     IF p_attempt IS NOT NULL AND v_attempt <> p_attempt THEN
         RAISE EXCEPTION 'task % is on attempt %, not %', p_task_id, v_attempt, p_attempt USING ERRCODE = 'V2T03';
+    END IF;
+END;
+$$;
+
+-- v2_lock_final_run locks a finalized run for the batch that replays it, and fails the batch when
+-- the run is not final (live, replayed already, or unknown to the tenant).
+CREATE OR REPLACE FUNCTION v2_lock_final_run(p_tenant_id uuid, p_task_id uuid) RETURNS void
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    PERFORM 1
+    FROM v2_finalized_runs
+    WHERE id = p_task_id AND tenant_id = p_tenant_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'task % is not final', p_task_id USING ERRCODE = 'V2T04';
     END IF;
 END;
 $$;

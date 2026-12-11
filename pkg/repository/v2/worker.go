@@ -46,29 +46,6 @@ type Worker struct {
 	DurableProcessID *uuid.UUID
 }
 
-// WorkerDownReason is why the ingestion layer appends WORKER_DOWN.
-type WorkerDownReason string
-
-const (
-	WorkerDownStreamClosed WorkerDownReason = "stream_closed"
-	WorkerDownUnsubscribed WorkerDownReason = "unsubscribed"
-)
-
-// workerHeader is the header of every WORKER_* event this file appends (event-sourced scheduler
-// design, 2.2); each kind fills the fields its row says.
-type workerHeader struct {
-	Namespace        string           `json:"namespace,omitempty"`
-	Name             string           `json:"name,omitempty"`
-	At               time.Time        `json:"at,omitzero"`
-	ProcessID        *uuid.UUID       `json:"process_id,omitempty"`
-	DurableProcessID *uuid.UUID       `json:"durable_process_id,omitempty"`
-	Reason           WorkerDownReason `json:"reason,omitempty"`
-	Actions          []string         `json:"actions,omitempty"`
-	Slots            map[string]int32 `json:"slots,omitempty"`
-	Labels           []WorkerLabel    `json:"labels,omitempty"`
-	SDK              *WorkerSDK       `json:"sdk,omitempty"`
-}
-
 func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error) {
 	// the topic id: the chunk tables take UUIDv7 topics
 	id, err := uuid.NewV7()
@@ -85,7 +62,7 @@ func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID,
 
 	p := NewPipeline()
 	w := r.newWakeup(tenantID, place)
-	header := workerHeader{Namespace: namespace, Name: opts.Name, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
+	header := WorkerHeader{Namespace: namespace, Name: opts.Name, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
 
 	// a new row: nothing to lock ahead of the first event, so assign the xid first
 	p.AssignTransactionID()
@@ -155,6 +132,32 @@ func (r *viewController) insertLabels(ctx context.Context, p *Pipeline, tenantID
 	r.queries.InsertWorkerLabel(ctx, p.DB(), rows)
 }
 
+// ListWorkers is the API's worker list: every worker of the tenant, or those of ids.
+func (r *viewController) ListWorkers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*sqlcv2.ListTenantWorkersRow, error) {
+	return r.queries.ListTenantWorkers(ctx, r.pool, sqlcv2.ListTenantWorkersParams{TenantID: tenantID, WorkerIds: ids})
+}
+
+// FindWorker reads a worker the caller knows by id alone: nil when no v2 worker has it.
+func (r *viewController) FindWorker(ctx context.Context, workerID uuid.UUID) (*sqlcv2.ListTenantWorkersRow, uuid.UUID, error) {
+	tenantID, err := r.queries.GetWorkerTenant(ctx, r.pool, workerID)
+
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, uuid.Nil, nil
+		}
+
+		return nil, uuid.Nil, err
+	}
+
+	rows, err := r.ListWorkers(ctx, tenantID, []uuid.UUID{workerID})
+
+	if err != nil || len(rows) == 0 {
+		return nil, tenantID, err
+	}
+
+	return rows[0], tenantID, nil
+}
+
 func (r *viewController) GetWorker(ctx context.Context, tenantID, workerID uuid.UUID) (*Worker, error) {
 	row, err := r.queries.GetWorker(ctx, r.pool, sqlcv2.GetWorkerParams{ID: workerID, TenantID: tenantID})
 
@@ -181,7 +184,7 @@ func (r *viewController) Heartbeat(ctx context.Context, tenantID uuid.UUID, name
 
 	r.queries.LockWorker(ctx, p.DB(), []sqlcv2.LockWorkerParams{{ID: workerID, TenantID: tenantID}})
 
-	if err := w.append(ctx, r.log, p, workerID, EventKindWorkerHeartbeat, workerHeader{At: time.Now()}, nil); err != nil {
+	if err := w.append(ctx, r.log, p, workerID, EventKindWorkerHeartbeat, WorkerHeader{At: time.Now()}, nil); err != nil {
 		return err
 	}
 
@@ -309,9 +312,9 @@ func (r *viewController) listLabels(ctx context.Context, tx pgx.Tx, tenantID uui
 
 // upHeader is the WORKER_UP header: the worker's full current set of actions, slots and labels,
 // so that applying it needs no read.
-func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, workerID uuid.UUID, processID, durableProcessID *uuid.UUID) (workerHeader, error) {
+func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, workerID uuid.UUID, processID, durableProcessID *uuid.UUID) (WorkerHeader, error) {
 	ids := []uuid.UUID{workerID}
-	header := workerHeader{At: time.Now(), ProcessID: processID, DurableProcessID: durableProcessID, Slots: map[string]int32{}}
+	header := WorkerHeader{At: time.Now(), ProcessID: processID, DurableProcessID: durableProcessID, Slots: map[string]int32{}}
 
 	actions, err := r.queries.ListWorkerActions(ctx, tx, sqlcv2.ListWorkerActionsParams{TenantID: tenantID, Namespace: namespace, WorkerIds: ids})
 
@@ -391,7 +394,7 @@ func (r *viewController) ListenerDisconnected(ctx context.Context, tenantID uuid
 			return nil
 		}
 
-		header := workerHeader{At: time.Now(), ProcessID: &processID, Reason: reason}
+		header := WorkerHeader{At: time.Now(), ProcessID: &processID, Reason: reason}
 
 		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerDown, header, nil); err != nil {
 			return err
@@ -431,11 +434,11 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 
 		labels = current
 
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerLabelsPut, workerHeader{Labels: labels}, nil); err != nil {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerLabelsPut, WorkerHeader{Labels: labels}, nil); err != nil {
 			return err
 		}
 
-		r.queries.TouchWorkerLabels(ctx, p.DB(), []sqlcv2.TouchWorkerLabelsParams{{
+		r.queries.TouchWorker(ctx, p.DB(), []sqlcv2.TouchWorkerParams{{
 			EventSequence: w.place.EventSequence,
 			ChunkID:       w.place.ChunkID,
 			ID:            workerID,
@@ -444,6 +447,36 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 		// rewritten wholesale: the header is the full set
 		r.queries.DeleteWorkerLabels(ctx, p.DB(), []uuid.UUID{workerID})
 		r.insertLabels(ctx, p, tenantID, namespace, workerID, labels)
+
+		return nil
+	})
+}
+
+// PutWorkerActions replaces a worker's actions.
+func (r *viewController) PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, actions []string) error {
+	return r.inTx(ctx, tenantID, namespace, workerID, func(tx pgx.Tx, p *Pipeline, w *wakeup, _ *sqlcv2.LockWorkerRow) error {
+		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerActionsPut, WorkerHeader{Actions: actions}, nil); err != nil {
+			return err
+		}
+
+		r.queries.TouchWorker(ctx, p.DB(), []sqlcv2.TouchWorkerParams{{
+			EventSequence: w.place.EventSequence,
+			ChunkID:       w.place.ChunkID,
+			ID:            workerID,
+		}})
+
+		// rewritten wholesale: the header is the full set
+		r.queries.DeleteWorkerActions(ctx, p.DB(), []uuid.UUID{workerID})
+
+		rows := make([]sqlcv2.InsertWorkerActionParams, len(actions))
+
+		for i, a := range actions {
+			rows[i] = sqlcv2.InsertWorkerActionParams{TenantID: tenantID, Namespace: namespace, WorkerID: workerID, ActionID: a}
+		}
+
+		if len(rows) > 0 {
+			r.queries.InsertWorkerAction(ctx, p.DB(), rows)
+		}
 
 		return nil
 	})

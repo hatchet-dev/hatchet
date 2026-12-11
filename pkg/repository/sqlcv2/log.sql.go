@@ -57,3 +57,56 @@ func (q *Queries) GetEvent(ctx context.Context, db DBTX, arg GetEventParams) (*G
 	)
 	return &i, err
 }
+
+const listTopicEvents = `-- name: ListTopicEvents :many
+SELECT
+    id,
+    kind,
+    payload,
+    inserted_at
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND topic_id = $2::uuid
+ORDER BY
+    id
+`
+
+type ListTopicEventsParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+}
+
+type ListTopicEventsRow struct {
+	ID         int64              `json:"id"`
+	Kind       int16              `json:"kind"`
+	Payload    []byte             `json:"payload"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// A topic's events in one chunk, in order: the primary key's range for (tenant_namespace_id, topic_id).
+func (q *Queries) ListTopicEvents(ctx context.Context, db DBTX, arg ListTopicEventsParams) ([]*ListTopicEventsRow, error) {
+	rows, err := db.Query(ctx, listTopicEvents, arg.TenantNamespaceID, arg.TopicID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTopicEventsRow
+	for rows.Next() {
+		var i ListTopicEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Payload,
+			&i.InsertedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

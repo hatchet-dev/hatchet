@@ -27,6 +27,9 @@ const (
 
 	EventKindUserEventReceived EventKind = 50
 
+	EventKindRateLimitPut    EventKind = 60
+	EventKindRateLimitPaused EventKind = 61
+
 	EventKindWorkerRegistered EventKind = 80
 	EventKindWorkerUp         EventKind = 81
 	EventKindWorkerDown       EventKind = 82

@@ -516,6 +516,16 @@ func (s *runSession) fromFinal(ctx context.Context, r *openRun, run *repov2.RunL
 		if ev.errorMessage == nil {
 			ev.errorMessage = new(string)
 		}
+
+		if r.taskName == "" && run.Final.Status == repov2.TaskFinalStatusFailed {
+			out, err := s.dagStepErrors(ctx, run.ID)
+
+			if err != nil {
+				return nil, err
+			}
+
+			ev.output = out
+		}
 	default:
 		return nil, fmt.Errorf("unknown final status %s", run.Final.Status)
 	}
@@ -561,6 +571,16 @@ func (s *runSession) fromRow(ctx context.Context, row repov2.EventRow) (*runEven
 			ev.errorMessage = new(string)
 		}
 
+		if r.taskName == "" && row.Kind == repov2.EventKindTaskFailed {
+			out, err := s.dagStepErrors(ctx, row.TopicID)
+
+			if err != nil {
+				return nil, err
+			}
+
+			ev.output = out
+		}
+
 		return ev, nil
 	}
 
@@ -579,4 +599,28 @@ func (s *runSession) fromRow(ctx context.Context, row repov2.EventRow) (*runEven
 	ev.output = repov2.UnwrapOutput(output, r.taskName, r.displayName)
 
 	return ev, nil
+}
+
+// dagStepErrors are the errors of a failed DAG run's steps, {readable id: error}: v1 reports one
+// failed result per step. The run's own error is the first of them only.
+func (s *runSession) dagStepErrors(ctx context.Context, runID uuid.UUID) ([]byte, error) {
+	log, err := s.w.d.repo.Views().ReadDurableLog(ctx, s.tenantID, runID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	errs := make(map[string]string)
+
+	for _, e := range log {
+		if e.Kind == repov2.DurableEntryKindRun && !e.Superseded && e.Step != "" && e.Satisfied && e.Status == string(repov2.TaskFinalStatusFailed) {
+			errs[e.Step] = string(e.Payload)
+		}
+	}
+
+	if len(errs) == 0 {
+		return nil, nil
+	}
+
+	return json.Marshal(errs)
 }

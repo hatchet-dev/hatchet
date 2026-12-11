@@ -81,11 +81,6 @@ type DispatcherImpl struct {
 	v2 *dispatcherv2.Dispatcher
 }
 
-// isV2 reports whether the tenant's calls are served by the v2 engine.
-func (d *DispatcherImpl) isV2(ctx context.Context, tenant *sqlcv1.Tenant) bool {
-	return d.v2 != nil && d.v2.IsV2(ctx, tenant.ID)
-}
-
 // CancelStreamSessions hangs up all registered long-lived subscriber streams. It is
 // called during shutdown before GracefulStop, which would otherwise block on them
 // until the process is killed.
