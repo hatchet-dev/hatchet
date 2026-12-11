@@ -190,8 +190,10 @@ type Event struct {
 	AdditionalMetadata []byte
 	LogID              int64
 	ChunkID            int64
-	// TriggeringWebhookName is read from the header in the log (the OLAP row has no column for it)
+	// TriggeringWebhookName and Scope are read from the header in the log (the OLAP row has no
+	// column for them)
 	TriggeringWebhookName *string
+	Scope                 *string
 	// Payload is filled when asked
 	Payload []byte
 	// Runs are the runs the event triggered (id and status), from the OLAP rows and the tail
@@ -904,6 +906,7 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 				Key:                   h.Key,
 				AdditionalMetadata:    h.AdditionalMetadata,
 				TriggeringWebhookName: h.TriggeringWebhookName,
+				Scope:                 h.Scope,
 				LogID:                 row.ID,
 				ChunkID:               row.ChunkID,
 			}

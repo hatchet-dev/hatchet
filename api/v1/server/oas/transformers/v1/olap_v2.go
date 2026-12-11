@@ -268,6 +268,7 @@ func V2EventToGen(ev *repov2.Event, opts ...PayloadOption) gen.V1Event {
 		TriggeredRuns:         &triggered,
 		AdditionalMetadata:    &additionalMetadata,
 		TriggeringWebhookName: ev.TriggeringWebhookName,
+		Scope:                 ev.Scope,
 	}
 
 	if o.includePayloads {

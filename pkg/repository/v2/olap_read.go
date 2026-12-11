@@ -1319,6 +1319,7 @@ func (r *olapRepository) fillEvents(ctx context.Context, tx pgx.Tx, tenantID uui
 
 				if json.Unmarshal(hdr, &h) == nil {
 					probed[i].TriggeringWebhookName = h.TriggeringWebhookName
+					probed[i].Scope = h.Scope
 				}
 			}
 
