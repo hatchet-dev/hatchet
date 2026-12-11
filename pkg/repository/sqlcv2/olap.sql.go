@@ -439,11 +439,11 @@ WHERE
         )
     )
     AND (
-        $8::v2_olap_run_status[] IS NULL
+        $8::text[] IS NULL
         OR EXISTS (
             SELECT 1
             FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.status = ANY($8::v2_olap_run_status[])
+            WHERE r.triggering_event_id = e.id AND r.status = ANY(($8::text[])::v2_olap_run_status[])
         )
     )
     AND NOT (e.id = ANY($9::uuid[]))
@@ -454,16 +454,16 @@ LIMIT
 `
 
 type ListOLAPEventsParams struct {
-	TenantID          uuid.UUID         `json:"tenant_id"`
-	IDFrom            uuid.UUID         `json:"id_from"`
-	IDTo              uuid.UUID         `json:"id_to"`
-	Keys              []string          `json:"keys"`
-	EventIds          []uuid.UUID       `json:"event_ids"`
-	MetadataAll       []byte            `json:"metadata_all"`
-	RunTaskVersionIds []uuid.UUID       `json:"run_task_version_ids"`
-	RunStatuses       []V2OlapRunStatus `json:"run_statuses"`
-	ExcludeIds        []uuid.UUID       `json:"exclude_ids"`
-	RowLimit          int64             `json:"row_limit"`
+	TenantID          uuid.UUID   `json:"tenant_id"`
+	IDFrom            uuid.UUID   `json:"id_from"`
+	IDTo              uuid.UUID   `json:"id_to"`
+	Keys              []string    `json:"keys"`
+	EventIds          []uuid.UUID `json:"event_ids"`
+	MetadataAll       []byte      `json:"metadata_all"`
+	RunTaskVersionIds []uuid.UUID `json:"run_task_version_ids"`
+	RunStatuses       []string    `json:"run_statuses"`
+	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+	RowLimit          int64       `json:"row_limit"`
 }
 
 type ListOLAPEventsRow struct {
@@ -523,7 +523,7 @@ WHERE
     AND r.id >= $2::uuid
     AND r.id < $3::uuid
     AND r.root_task_id = r.id
-    AND ($4::v2_olap_run_status[] IS NULL OR r.status = ANY($4::v2_olap_run_status[]))
+    AND ($4::text[] IS NULL OR r.status = ANY(($4::text[])::v2_olap_run_status[]))
     AND ($5::uuid[] IS NULL OR r.task_version_id = ANY($5::uuid[]))
     AND ($6::jsonb IS NULL OR r.additional_metadata @> $6::jsonb)
     AND NOT (r.id = ANY($7::uuid[]))
@@ -532,13 +532,13 @@ ORDER BY
 `
 
 type ListOLAPRunIDsParams struct {
-	TenantID       uuid.UUID         `json:"tenant_id"`
-	IDFrom         uuid.UUID         `json:"id_from"`
-	IDTo           uuid.UUID         `json:"id_to"`
-	Statuses       []V2OlapRunStatus `json:"statuses"`
-	TaskVersionIds []uuid.UUID       `json:"task_version_ids"`
-	MetadataAll    []byte            `json:"metadata_all"`
-	ExcludeIds     []uuid.UUID       `json:"exclude_ids"`
+	TenantID       uuid.UUID   `json:"tenant_id"`
+	IDFrom         uuid.UUID   `json:"id_from"`
+	IDTo           uuid.UUID   `json:"id_to"`
+	Statuses       []string    `json:"statuses"`
+	TaskVersionIds []uuid.UUID `json:"task_version_ids"`
+	MetadataAll    []byte      `json:"metadata_all"`
+	ExcludeIds     []uuid.UUID `json:"exclude_ids"`
 }
 
 // The external ids list: the same filters, every id, newest first (v1 has no limit here either).
@@ -584,7 +584,7 @@ WHERE
         ($4::boolean AND r.kind <> 'DAG')
         OR (NOT $4::boolean AND r.root_task_id = r.id)
     )
-    AND ($5::v2_olap_run_status[] IS NULL OR r.status = ANY($5::v2_olap_run_status[]))
+    AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
     AND ($6::uuid[] IS NULL OR r.task_version_id = ANY($6::uuid[]))
     AND ($7::uuid IS NULL OR r.worker_id = $7::uuid)
     AND ($8::uuid IS NULL OR r.parent_task_id = $8::uuid)
@@ -601,20 +601,20 @@ OFFSET
 `
 
 type ListOLAPRunsParams struct {
-	TenantID          uuid.UUID         `json:"tenant_id"`
-	IDFrom            uuid.UUID         `json:"id_from"`
-	IDTo              uuid.UUID         `json:"id_to"`
-	OnlyTasks         bool              `json:"only_tasks"`
-	Statuses          []V2OlapRunStatus `json:"statuses"`
-	TaskVersionIds    []uuid.UUID       `json:"task_version_ids"`
-	WorkerID          *uuid.UUID        `json:"worker_id"`
-	ParentTaskID      *uuid.UUID        `json:"parent_task_id"`
-	TriggeringEventID *uuid.UUID        `json:"triggering_event_id"`
-	MetadataAll       []byte            `json:"metadata_all"`
-	MetadataAny       [][]byte          `json:"metadata_any"`
-	ExcludeIds        []uuid.UUID       `json:"exclude_ids"`
-	RowOffset         int64             `json:"row_offset"`
-	RowLimit          int64             `json:"row_limit"`
+	TenantID          uuid.UUID   `json:"tenant_id"`
+	IDFrom            uuid.UUID   `json:"id_from"`
+	IDTo              uuid.UUID   `json:"id_to"`
+	OnlyTasks         bool        `json:"only_tasks"`
+	Statuses          []string    `json:"statuses"`
+	TaskVersionIds    []uuid.UUID `json:"task_version_ids"`
+	WorkerID          *uuid.UUID  `json:"worker_id"`
+	ParentTaskID      *uuid.UUID  `json:"parent_task_id"`
+	TriggeringEventID *uuid.UUID  `json:"triggering_event_id"`
+	MetadataAll       []byte      `json:"metadata_all"`
+	MetadataAny       [][]byte    `json:"metadata_any"`
+	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+	RowOffset         int64       `json:"row_offset"`
+	RowLimit          int64       `json:"row_limit"`
 }
 
 type ListOLAPRunsRow struct {

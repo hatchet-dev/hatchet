@@ -321,7 +321,11 @@ func taskEventOf(taskID uuid.UUID, row *sqlcv2.ReadTopicEventsRow, chunkID int64
 			ev.Attempt = h.Attempt
 			ev.Error = h.Error
 			ev.Timestamp = reportTime(h.At, row.InsertedAt.Time)
-			ev.Message = h.Reason
+
+			// a worker's own report needs no message; an engine verdict (a cancellation reason) does
+			if h.Reason != "" && h.Reason != "worker_report" {
+				ev.Message = h.Reason
+			}
 
 			if kind == EventKindTaskCompleted && payloads {
 				ev.Output, _ = BodyOf(row.Payload)
@@ -546,12 +550,20 @@ func metadataArgs(filters map[string]string, anyOf bool) ([]byte, [][]byte) {
 	return d, nil
 }
 
-func nullStatuses(s []sqlcv2.V2OlapRunStatus) []sqlcv2.V2OlapRunStatus {
+// nullStatuses is a status filter as the SQL takes it: text[] (pgx has no encode plan for an array of
+// the enum), nil when empty.
+func nullStatuses(s []sqlcv2.V2OlapRunStatus) []string {
 	if len(s) == 0 {
 		return nil
 	}
 
-	return s
+	out := make([]string, len(s))
+
+	for i, st := range s {
+		out[i] = string(st)
+	}
+
+	return out
 }
 
 func nullUUIDs(s []uuid.UUID) []uuid.UUID {

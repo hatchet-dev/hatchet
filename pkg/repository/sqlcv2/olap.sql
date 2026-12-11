@@ -260,7 +260,7 @@ WHERE
         (@only_tasks::boolean AND r.kind <> 'DAG')
         OR (NOT @only_tasks::boolean AND r.root_task_id = r.id)
     )
-    AND (sqlc.narg('statuses')::v2_olap_run_status[] IS NULL OR r.status = ANY(sqlc.narg('statuses')::v2_olap_run_status[]))
+    AND (sqlc.narg('statuses')::text[] IS NULL OR r.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
     AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
     AND (sqlc.narg('worker_id')::uuid IS NULL OR r.worker_id = sqlc.narg('worker_id')::uuid)
     AND (sqlc.narg('parent_task_id')::uuid IS NULL OR r.parent_task_id = sqlc.narg('parent_task_id')::uuid)
@@ -286,7 +286,7 @@ WHERE
     AND r.id >= @id_from::uuid
     AND r.id < @id_to::uuid
     AND r.root_task_id = r.id
-    AND (sqlc.narg('statuses')::v2_olap_run_status[] IS NULL OR r.status = ANY(sqlc.narg('statuses')::v2_olap_run_status[]))
+    AND (sqlc.narg('statuses')::text[] IS NULL OR r.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
     AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
     AND (sqlc.narg('metadata_all')::jsonb IS NULL OR r.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
     AND NOT (r.id = ANY(@exclude_ids::uuid[]))
@@ -386,11 +386,11 @@ WHERE
         )
     )
     AND (
-        sqlc.narg('run_statuses')::v2_olap_run_status[] IS NULL
+        sqlc.narg('run_statuses')::text[] IS NULL
         OR EXISTS (
             SELECT 1
             FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.status = ANY(sqlc.narg('run_statuses')::v2_olap_run_status[])
+            WHERE r.triggering_event_id = e.id AND r.status = ANY((sqlc.narg('run_statuses')::text[])::v2_olap_run_status[])
         )
     )
     AND NOT (e.id = ANY(@exclude_ids::uuid[]))
