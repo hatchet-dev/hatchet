@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -39,8 +40,7 @@ func (a *AdminServiceImpl) replayTasksV2(ctx context.Context, tenant *sqlcv1.Ten
 
 // triggerWorkflowRunV2 creates one run of a task version by name for a tenant on the v2 engine: no
 // user event is pushed, TASK_CREATED carries no trigger. The request has no parent fields (children
-// are spawned through WorkflowService/TriggerWorkflow); desired_worker_labels have no column on a v2
-// run and are not carried. Validation is the v1 handler's.
+// are spawned through WorkflowService/TriggerWorkflow). Validation is the v1 handler's.
 func (a *AdminServiceImpl) triggerWorkflowRunV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.TriggerWorkflowRunRequest) (*contracts.TriggerWorkflowRunResponse, error) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-trigger-workflow-run")
 	defer span.End()
@@ -80,12 +80,28 @@ func (a *AdminServiceImpl) triggerWorkflowRunV2(ctx context.Context, tenant *sql
 	}
 
 	task := repov2.CreateTaskOpts{
-		ID:                 taskID,
-		Config:             cfg,
-		Input:              req.Input,
-		RootTaskID:         taskID,
-		AdditionalMetadata: req.AdditionalMetadata,
-		Priority:           req.Priority,
+		ID:         taskID,
+		Config:     cfg,
+		Input:      req.Input,
+		RootTaskID: taskID,
+		Priority:   req.Priority,
+	}
+
+	// an empty metadata string is no metadata, not an empty JSON document
+	if len(req.AdditionalMetadata) > 0 {
+		task.AdditionalMetadata = req.AdditionalMetadata
+	}
+
+	if len(req.DesiredWorkerLabels) > 0 {
+		rows := make([]*sqlcv1.GetDesiredLabelsRow, 0, len(req.DesiredWorkerLabels))
+
+		for key, label := range req.DesiredWorkerLabels {
+			rows = append(rows, v1.ProtoToDesiredWorkerLabel(key, label.StrValue, label.IntValue, label.Required, label.Weight, label.Comparator))
+		}
+
+		if task.DesiredWorkerLabels, err = json.Marshal(rows); err != nil {
+			return nil, fmt.Errorf("could not encode desired worker labels: %w", err)
+		}
 	}
 
 	if err := a.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, nil, []repov2.CreateTaskOpts{task}); err != nil {
