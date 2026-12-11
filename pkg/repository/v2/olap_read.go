@@ -574,10 +574,10 @@ func nullUUIDs(s []uuid.UUID) []uuid.UUID {
 	return s
 }
 
-// ListRuns merges the tail by mechanic A (apply in a rolled-back transaction) when the tail is within
-// readApplyMax events, else by mechanic B (in Go); opts.Mechanic forces one.
+// ListRuns merges the tail in Go (mechanic B); a caller that asks for mechanic A gets the rolled-back
+// apply while the tail is within readApplyMax events, and the Go merge past it.
 func (r *olapRepository) ListRuns(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunRow, int64, error) {
-	if opts.Mechanic == ListMechanicMerge {
+	if opts.Mechanic != ListMechanicApply {
 		return r.listRunsMerge(ctx, tenantID, opts)
 	}
 
@@ -592,7 +592,7 @@ func (r *olapRepository) ListRuns(ctx context.Context, tenantID uuid.UUID, opts 
 
 // listRunsApply is mechanic A: one READ COMMITTED read-write transaction that applies every
 // namespace's tail with the writer's statements, lists, and rolls back. applied is false when a tail
-// is deeper than readApplyMax and nothing was done (unless opts.Mechanic forces it).
+// is deeper than readApplyMax and nothing was done.
 func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) (out []*RunRow, total int64, applied bool, err error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 
@@ -619,7 +619,7 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 			return nil, 0, false, err
 		}
 
-		if len(t.rows) > readApplyMax && opts.Mechanic != ListMechanicApply {
+		if len(t.rows) > readApplyMax {
 			return nil, 0, false, nil
 		}
 
@@ -638,10 +638,36 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 		}
 	}
 
+	params := listParams(tenantID, opts, []uuid.UUID{})
+	params.RowLimit, params.RowOffset = opts.Limit, opts.Offset
+
+	rows, err := r.queries.ListOLAPRuns(ctx, tx, params)
+
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("could not list runs: %w", err)
+	}
+
+	out = make([]*RunRow, 0, len(rows))
+
+	for _, row := range rows {
+		out = append(out, rowOf(row))
+	}
+
+	if opts.IncludeTotal {
+		if total, err = r.queries.CountOLAPRuns(ctx, tx, countParams(params)); err != nil {
+			return nil, 0, false, fmt.Errorf("could not count runs: %w", err)
+		}
+	}
+
+	return out, total, true, nil
+}
+
+// listParams is the list statement's arguments for the filters, the tail's topics excluded.
+func listParams(tenantID uuid.UUID, opts ListRunsOpts, exclude []uuid.UUID) sqlcv2.ListOLAPRunsParams {
 	from, to := bounds(opts.Since, opts.Until)
 	all, anyOf := metadataArgs(opts.AdditionalMetadata, opts.AdditionalMetadataAny)
 
-	rows, err := r.queries.ListOLAPRuns(ctx, tx, sqlcv2.ListOLAPRunsParams{
+	return sqlcv2.ListOLAPRunsParams{
 		TenantID:          tenantID,
 		IDFrom:            from,
 		IDTo:              to,
@@ -653,23 +679,26 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 		TriggeringEventID: opts.TriggeringEventID,
 		MetadataAll:       all,
 		MetadataAny:       anyOf,
-		ExcludeIds:        []uuid.UUID{},
-		RowLimit:          opts.Limit,
-		RowOffset:         opts.Offset,
-	})
-
-	if err != nil {
-		return nil, 0, false, fmt.Errorf("could not list runs: %w", err)
+		ExcludeIds:        exclude,
 	}
+}
 
-	out = make([]*RunRow, 0, len(rows))
-
-	for _, row := range rows {
-		total = row.Total
-		out = append(out, rowOf(&row.V2OlapRun))
+// countParams is the count statement's arguments: the list's without the page.
+func countParams(p sqlcv2.ListOLAPRunsParams) sqlcv2.CountOLAPRunsParams {
+	return sqlcv2.CountOLAPRunsParams{
+		TenantID:          p.TenantID,
+		IDFrom:            p.IDFrom,
+		IDTo:              p.IDTo,
+		OnlyTasks:         p.OnlyTasks,
+		Statuses:          p.Statuses,
+		TaskVersionIds:    p.TaskVersionIds,
+		WorkerID:          p.WorkerID,
+		ParentTaskID:      p.ParentTaskID,
+		TriggeringEventID: p.TriggeringEventID,
+		MetadataAll:       p.MetadataAll,
+		MetadataAny:       p.MetadataAny,
+		ExcludeIds:        p.ExcludeIds,
 	}
-
-	return out, total, true, nil
 }
 
 // listRunsMerge is mechanic B: the table's page without the tail's topics, the tail laid over its
@@ -681,27 +710,12 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 	)
 
 	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
-		from, to := bounds(opts.Since, opts.Until)
-		all, anyOf := metadataArgs(opts.AdditionalMetadata, opts.AdditionalMetadataAny)
 		exclude := tailTopicIDs(tails)
-
+		params := listParams(tenantID, opts, exclude)
 		// the table's page, offset + limit deep because the tail's rows interleave anywhere above it
-		rows, err := r.queries.ListOLAPRuns(ctx, tx, sqlcv2.ListOLAPRunsParams{
-			TenantID:          tenantID,
-			IDFrom:            from,
-			IDTo:              to,
-			OnlyTasks:         opts.OnlyTasks,
-			Statuses:          nullStatuses(opts.Statuses),
-			TaskVersionIds:    nullUUIDs(opts.TaskVersionIDs),
-			WorkerID:          opts.WorkerID,
-			ParentTaskID:      opts.ParentTaskID,
-			TriggeringEventID: opts.TriggeringEventID,
-			MetadataAll:       all,
-			MetadataAny:       anyOf,
-			ExcludeIds:        exclude,
-			RowLimit:          opts.Offset + opts.Limit,
-			RowOffset:         0,
-		})
+		params.RowLimit, params.RowOffset = opts.Offset+opts.Limit, 0
+
+		rows, err := r.queries.ListOLAPRuns(ctx, tx, params)
 
 		if err != nil {
 			return fmt.Errorf("could not list runs: %w", err)
@@ -710,21 +724,45 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 		merged := make([]*RunRow, 0, len(rows))
 
 		for _, row := range rows {
-			total = row.Total
-			merged = append(merged, rowOf(&row.V2OlapRun))
+			merged = append(merged, rowOf(row))
 		}
 
-		// the tail's topics: their table rows with the tail laid over, and the rows created in the tail
-		tailRows, err := r.tailRows(ctx, tx, tenantID, tails, exclude)
+		// the tail's topics: their table rows (read by id) with the tail laid over, and the rows
+		// created in the tail. The count runs over the whole window, tail topics included (an
+		// exclusion list in the count is a comparison per row of the window: 1 s at 1M rows), and is
+		// corrected here by what the tail changes for each topic.
+		table, err := r.tailTable(ctx, tx, tenantID, exclude)
 
 		if err != nil {
 			return err
 		}
 
-		for _, row := range tailRows {
-			if opts.matches(row) {
+		if opts.IncludeTotal {
+			count := countParams(params)
+			count.ExcludeIds = []uuid.UUID{}
+
+			if total, err = r.queries.CountOLAPRuns(ctx, tx, count); err != nil {
+				return fmt.Errorf("could not count runs: %w", err)
+			}
+		}
+
+		for _, row := range mergeTails(tails, table) {
+			was := false
+
+			if before, ok := table[row.ID]; ok {
+				was = opts.matches(before)
+			}
+
+			now := opts.matches(row)
+
+			if now {
 				merged = append(merged, row)
+			}
+
+			if now && !was {
 				total++
+			} else if was && !now {
+				total--
 			}
 		}
 
@@ -748,9 +786,8 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 	return out, total, err
 }
 
-// tailRows is every row the tails contribute: the table rows of their topics (read by id inside tx)
-// with the tail laid over, plus the rows created in the tail without a table row.
-func (r *olapRepository) tailRows(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tails []*tail, ids []uuid.UUID) ([]*RunRow, error) {
+// tailTable is the table rows of the tails' topics, by id, read inside tx.
+func (r *olapRepository) tailTable(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]*RunRow, error) {
 	table := make(map[uuid.UUID]*RunRow)
 
 	if len(ids) > 0 {
@@ -763,6 +800,18 @@ func (r *olapRepository) tailRows(ctx context.Context, tx pgx.Tx, tenantID uuid.
 		for _, row := range rows {
 			table[row.ID] = rowOf(row)
 		}
+	}
+
+	return table, nil
+}
+
+// tailRows is every row the tails contribute: the table rows of their topics (read by id inside tx)
+// with the tail laid over, plus the rows created in the tail without a table row.
+func (r *olapRepository) tailRows(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tails []*tail, ids []uuid.UUID) ([]*RunRow, error) {
+	table, err := r.tailTable(ctx, tx, tenantID, ids)
+
+	if err != nil {
+		return nil, err
 	}
 
 	return mergeTails(tails, table), nil
@@ -1186,7 +1235,7 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 			keys = opts.Keys
 		}
 
-		rows, err := r.queries.ListOLAPEvents(ctx, tx, sqlcv2.ListOLAPEventsParams{
+		params := sqlcv2.ListOLAPEventsParams{
 			TenantID:          tenantID,
 			IDFrom:            from,
 			IDTo:              to,
@@ -1197,17 +1246,32 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 			RunStatuses:       nullStatuses(opts.RunStatuses),
 			ExcludeIds:        exclude,
 			RowLimit:          opts.Offset + opts.Limit,
-		})
+		}
+
+		rows, err := r.queries.ListOLAPEvents(ctx, tx, params)
 
 		if err != nil {
 			return fmt.Errorf("could not list events: %w", err)
 		}
 
+		if total, err = r.queries.CountOLAPEvents(ctx, tx, sqlcv2.CountOLAPEventsParams{
+			TenantID:          params.TenantID,
+			IDFrom:            params.IDFrom,
+			IDTo:              params.IDTo,
+			Keys:              params.Keys,
+			EventIds:          params.EventIds,
+			MetadataAll:       params.MetadataAll,
+			RunTaskVersionIds: params.RunTaskVersionIds,
+			RunStatuses:       params.RunStatuses,
+			ExcludeIds:        params.ExcludeIds,
+		}); err != nil {
+			return fmt.Errorf("could not count events: %w", err)
+		}
+
 		merged := make([]*Event, 0, len(rows))
 
 		for _, row := range rows {
-			total = row.Total
-			merged = append(merged, eventOf(&row.V2OlapEvent))
+			merged = append(merged, eventOf(row))
 		}
 
 		for _, t := range tails {

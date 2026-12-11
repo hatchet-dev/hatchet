@@ -246,10 +246,11 @@ WHERE
 -- name: ListOLAPRuns :many
 -- The runs list (05b-olap-core.md, LIST paths). since / until are id bounds; every optional filter is
 -- a nullable argument; the ids of the tail's topics are excluded here and merged by the caller, which
--- is why the page is offset + limit rows deep, and why the total counts the same set.
+-- is why the page is offset + limit rows deep. The page walks (tenant_id, id) or (tenant_id, status,
+-- id) backwards and stops at the limit; the total is CountOLAPRuns, asked for separately (a window
+-- count here would walk the whole window: 800 ms at 1M rows against 0.5 ms for the page).
 SELECT
-    sqlc.embed(r),
-    count(*) OVER () AS total
+    r.*
 FROM
     v2_olap_run r
 WHERE
@@ -274,6 +275,29 @@ LIMIT
     @row_limit::bigint
 OFFSET
     @row_offset::bigint;
+
+-- name: CountOLAPRuns :one
+-- The total of the list above (include_num_pages): an index-only walk of the window.
+SELECT
+    count(*)
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_id = @tenant_id::uuid
+    AND r.id >= @id_from::uuid
+    AND r.id < @id_to::uuid
+    AND (
+        (@only_tasks::boolean AND r.kind <> 'DAG')
+        OR (NOT @only_tasks::boolean AND r.root_task_id = r.id)
+    )
+    AND (sqlc.narg('statuses')::text[] IS NULL OR r.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
+    AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
+    AND (sqlc.narg('worker_id')::uuid IS NULL OR r.worker_id = sqlc.narg('worker_id')::uuid)
+    AND (sqlc.narg('parent_task_id')::uuid IS NULL OR r.parent_task_id = sqlc.narg('parent_task_id')::uuid)
+    AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR r.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
+    AND (sqlc.narg('metadata_all')::jsonb IS NULL OR r.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
+    AND (sqlc.narg('metadata_any')::jsonb[] IS NULL OR r.additional_metadata @> ANY(sqlc.narg('metadata_any')::jsonb[]))
+    AND NOT (r.id = ANY(@exclude_ids::uuid[]));
 
 -- name: ListOLAPRunIDs :many
 -- The external ids list: the same filters, every id, newest first (v1 has no limit here either).
@@ -364,10 +388,10 @@ WHERE
     id = @id::uuid;
 
 -- name: ListOLAPEvents :many
--- The events list; keys, ids and metadata are optional filters, the tail's events are merged by the caller.
+-- The events list; keys, ids and metadata are optional filters, the tail's events are merged by the
+-- caller; the total is CountOLAPEvents.
 SELECT
-    sqlc.embed(e),
-    count(*) OVER () AS total
+    e.*
 FROM
     v2_olap_event e
 WHERE
@@ -398,6 +422,36 @@ ORDER BY
     e.id DESC
 LIMIT
     @row_limit::bigint;
+
+-- name: CountOLAPEvents :one
+SELECT
+    count(*)
+FROM
+    v2_olap_event e
+WHERE
+    e.tenant_id = @tenant_id::uuid
+    AND e.id >= @id_from::uuid
+    AND e.id < @id_to::uuid
+    AND (sqlc.narg('keys')::text[] IS NULL OR e.key = ANY(sqlc.narg('keys')::text[]))
+    AND (sqlc.narg('event_ids')::uuid[] IS NULL OR e.id = ANY(sqlc.narg('event_ids')::uuid[]))
+    AND (sqlc.narg('metadata_all')::jsonb IS NULL OR e.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
+    AND (
+        sqlc.narg('run_task_version_ids')::uuid[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.task_version_id = ANY(sqlc.narg('run_task_version_ids')::uuid[])
+        )
+    )
+    AND (
+        sqlc.narg('run_statuses')::text[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.status = ANY((sqlc.narg('run_statuses')::text[])::v2_olap_run_status[])
+        )
+    )
+    AND NOT (e.id = ANY(@exclude_ids::uuid[]));
 
 -- name: ListOLAPEventKeys :many
 SELECT DISTINCT

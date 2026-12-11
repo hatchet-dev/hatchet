@@ -12,6 +12,66 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countOLAPEvents = `-- name: CountOLAPEvents :one
+SELECT
+    count(*)
+FROM
+    v2_olap_event e
+WHERE
+    e.tenant_id = $1::uuid
+    AND e.id >= $2::uuid
+    AND e.id < $3::uuid
+    AND ($4::text[] IS NULL OR e.key = ANY($4::text[]))
+    AND ($5::uuid[] IS NULL OR e.id = ANY($5::uuid[]))
+    AND ($6::jsonb IS NULL OR e.additional_metadata @> $6::jsonb)
+    AND (
+        $7::uuid[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.task_version_id = ANY($7::uuid[])
+        )
+    )
+    AND (
+        $8::text[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.status = ANY(($8::text[])::v2_olap_run_status[])
+        )
+    )
+    AND NOT (e.id = ANY($9::uuid[]))
+`
+
+type CountOLAPEventsParams struct {
+	TenantID          uuid.UUID   `json:"tenant_id"`
+	IDFrom            uuid.UUID   `json:"id_from"`
+	IDTo              uuid.UUID   `json:"id_to"`
+	Keys              []string    `json:"keys"`
+	EventIds          []uuid.UUID `json:"event_ids"`
+	MetadataAll       []byte      `json:"metadata_all"`
+	RunTaskVersionIds []uuid.UUID `json:"run_task_version_ids"`
+	RunStatuses       []string    `json:"run_statuses"`
+	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+}
+
+func (q *Queries) CountOLAPEvents(ctx context.Context, db DBTX, arg CountOLAPEventsParams) (int64, error) {
+	row := db.QueryRow(ctx, countOLAPEvents,
+		arg.TenantID,
+		arg.IDFrom,
+		arg.IDTo,
+		arg.Keys,
+		arg.EventIds,
+		arg.MetadataAll,
+		arg.RunTaskVersionIds,
+		arg.RunStatuses,
+		arg.ExcludeIds,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOLAPRunPoints = `-- name: CountOLAPRunPoints :many
 SELECT
     to_timestamp(floor(extract(epoch FROM v2_uuid7_timestamp(r.id)) / $1::bigint) * $1::bigint) AS bucket,
@@ -68,6 +128,65 @@ func (q *Queries) CountOLAPRunPoints(ctx context.Context, db DBTX, arg CountOLAP
 		return nil, err
 	}
 	return items, nil
+}
+
+const countOLAPRuns = `-- name: CountOLAPRuns :one
+SELECT
+    count(*)
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_id = $1::uuid
+    AND r.id >= $2::uuid
+    AND r.id < $3::uuid
+    AND (
+        ($4::boolean AND r.kind <> 'DAG')
+        OR (NOT $4::boolean AND r.root_task_id = r.id)
+    )
+    AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
+    AND ($6::uuid[] IS NULL OR r.task_version_id = ANY($6::uuid[]))
+    AND ($7::uuid IS NULL OR r.worker_id = $7::uuid)
+    AND ($8::uuid IS NULL OR r.parent_task_id = $8::uuid)
+    AND ($9::uuid IS NULL OR r.triggering_event_id = $9::uuid)
+    AND ($10::jsonb IS NULL OR r.additional_metadata @> $10::jsonb)
+    AND ($11::jsonb[] IS NULL OR r.additional_metadata @> ANY($11::jsonb[]))
+    AND NOT (r.id = ANY($12::uuid[]))
+`
+
+type CountOLAPRunsParams struct {
+	TenantID          uuid.UUID   `json:"tenant_id"`
+	IDFrom            uuid.UUID   `json:"id_from"`
+	IDTo              uuid.UUID   `json:"id_to"`
+	OnlyTasks         bool        `json:"only_tasks"`
+	Statuses          []string    `json:"statuses"`
+	TaskVersionIds    []uuid.UUID `json:"task_version_ids"`
+	WorkerID          *uuid.UUID  `json:"worker_id"`
+	ParentTaskID      *uuid.UUID  `json:"parent_task_id"`
+	TriggeringEventID *uuid.UUID  `json:"triggering_event_id"`
+	MetadataAll       []byte      `json:"metadata_all"`
+	MetadataAny       [][]byte    `json:"metadata_any"`
+	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+}
+
+// The total of the list above (include_num_pages): an index-only walk of the window.
+func (q *Queries) CountOLAPRuns(ctx context.Context, db DBTX, arg CountOLAPRunsParams) (int64, error) {
+	row := db.QueryRow(ctx, countOLAPRuns,
+		arg.TenantID,
+		arg.IDFrom,
+		arg.IDTo,
+		arg.OnlyTasks,
+		arg.Statuses,
+		arg.TaskVersionIds,
+		arg.WorkerID,
+		arg.ParentTaskID,
+		arg.TriggeringEventID,
+		arg.MetadataAll,
+		arg.MetadataAny,
+		arg.ExcludeIds,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const countOLAPRunsByStatus = `-- name: CountOLAPRunsByStatus :many
@@ -419,8 +538,7 @@ func (q *Queries) ListOLAPEventKeys(ctx context.Context, db DBTX, tenantID uuid.
 
 const listOLAPEvents = `-- name: ListOLAPEvents :many
 SELECT
-    e.tenant_id, e.namespace, e.last_event_id, e.chunk_ranges, e.id, e.tenant_namespace_id, e.key, e.additional_metadata,
-    count(*) OVER () AS total
+    e.tenant_id, e.namespace, e.last_event_id, e.chunk_ranges, e.id, e.tenant_namespace_id, e.key, e.additional_metadata
 FROM
     v2_olap_event e
 WHERE
@@ -466,13 +584,9 @@ type ListOLAPEventsParams struct {
 	RowLimit          int64       `json:"row_limit"`
 }
 
-type ListOLAPEventsRow struct {
-	V2OlapEvent V2OlapEvent `json:"v2_olap_event"`
-	Total       int64       `json:"total"`
-}
-
-// The events list; keys, ids and metadata are optional filters, the tail's events are merged by the caller.
-func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEventsParams) ([]*ListOLAPEventsRow, error) {
+// The events list; keys, ids and metadata are optional filters, the tail's events are merged by the
+// caller; the total is CountOLAPEvents.
+func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEventsParams) ([]*V2OlapEvent, error) {
 	rows, err := db.Query(ctx, listOLAPEvents,
 		arg.TenantID,
 		arg.IDFrom,
@@ -489,19 +603,18 @@ func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEvent
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*ListOLAPEventsRow
+	var items []*V2OlapEvent
 	for rows.Next() {
-		var i ListOLAPEventsRow
+		var i V2OlapEvent
 		if err := rows.Scan(
-			&i.V2OlapEvent.TenantID,
-			&i.V2OlapEvent.Namespace,
-			&i.V2OlapEvent.LastEventID,
-			&i.V2OlapEvent.ChunkRanges,
-			&i.V2OlapEvent.ID,
-			&i.V2OlapEvent.TenantNamespaceID,
-			&i.V2OlapEvent.Key,
-			&i.V2OlapEvent.AdditionalMetadata,
-			&i.Total,
+			&i.TenantID,
+			&i.Namespace,
+			&i.LastEventID,
+			&i.ChunkRanges,
+			&i.ID,
+			&i.TenantNamespaceID,
+			&i.Key,
+			&i.AdditionalMetadata,
 		); err != nil {
 			return nil, err
 		}
@@ -572,8 +685,7 @@ func (q *Queries) ListOLAPRunIDs(ctx context.Context, db DBTX, arg ListOLAPRunID
 
 const listOLAPRuns = `-- name: ListOLAPRuns :many
 SELECT
-    r.tenant_id, r.namespace, r.last_event_id, r.chunk_ranges, r.id, r.task_version_id, r.kind, r.status, r.root_task_id, r.parent_task_id, r.display_name, r.worker_id, r.retry_count, r.triggering_event_id, r.additional_metadata, r.started_at, r.finished_at, r.error_message, r.tenant_namespace_id, r.created_event_id, r.finalized_event_id,
-    count(*) OVER () AS total
+    r.tenant_id, r.namespace, r.last_event_id, r.chunk_ranges, r.id, r.task_version_id, r.kind, r.status, r.root_task_id, r.parent_task_id, r.display_name, r.worker_id, r.retry_count, r.triggering_event_id, r.additional_metadata, r.started_at, r.finished_at, r.error_message, r.tenant_namespace_id, r.created_event_id, r.finalized_event_id
 FROM
     v2_olap_run r
 WHERE
@@ -617,15 +729,12 @@ type ListOLAPRunsParams struct {
 	RowLimit          int64       `json:"row_limit"`
 }
 
-type ListOLAPRunsRow struct {
-	V2OlapRun V2OlapRun `json:"v2_olap_run"`
-	Total     int64     `json:"total"`
-}
-
 // The runs list (05b-olap-core.md, LIST paths). since / until are id bounds; every optional filter is
 // a nullable argument; the ids of the tail's topics are excluded here and merged by the caller, which
-// is why the page is offset + limit rows deep, and why the total counts the same set.
-func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsParams) ([]*ListOLAPRunsRow, error) {
+// is why the page is offset + limit rows deep. The page walks (tenant_id, id) or (tenant_id, status,
+// id) backwards and stops at the limit; the total is CountOLAPRuns, asked for separately (a window
+// count here would walk the whole window: 800 ms at 1M rows against 0.5 ms for the page).
+func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsParams) ([]*V2OlapRun, error) {
 	rows, err := db.Query(ctx, listOLAPRuns,
 		arg.TenantID,
 		arg.IDFrom,
@@ -646,32 +755,31 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*ListOLAPRunsRow
+	var items []*V2OlapRun
 	for rows.Next() {
-		var i ListOLAPRunsRow
+		var i V2OlapRun
 		if err := rows.Scan(
-			&i.V2OlapRun.TenantID,
-			&i.V2OlapRun.Namespace,
-			&i.V2OlapRun.LastEventID,
-			&i.V2OlapRun.ChunkRanges,
-			&i.V2OlapRun.ID,
-			&i.V2OlapRun.TaskVersionID,
-			&i.V2OlapRun.Kind,
-			&i.V2OlapRun.Status,
-			&i.V2OlapRun.RootTaskID,
-			&i.V2OlapRun.ParentTaskID,
-			&i.V2OlapRun.DisplayName,
-			&i.V2OlapRun.WorkerID,
-			&i.V2OlapRun.RetryCount,
-			&i.V2OlapRun.TriggeringEventID,
-			&i.V2OlapRun.AdditionalMetadata,
-			&i.V2OlapRun.StartedAt,
-			&i.V2OlapRun.FinishedAt,
-			&i.V2OlapRun.ErrorMessage,
-			&i.V2OlapRun.TenantNamespaceID,
-			&i.V2OlapRun.CreatedEventID,
-			&i.V2OlapRun.FinalizedEventID,
-			&i.Total,
+			&i.TenantID,
+			&i.Namespace,
+			&i.LastEventID,
+			&i.ChunkRanges,
+			&i.ID,
+			&i.TaskVersionID,
+			&i.Kind,
+			&i.Status,
+			&i.RootTaskID,
+			&i.ParentTaskID,
+			&i.DisplayName,
+			&i.WorkerID,
+			&i.RetryCount,
+			&i.TriggeringEventID,
+			&i.AdditionalMetadata,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.ErrorMessage,
+			&i.TenantNamespaceID,
+			&i.CreatedEventID,
+			&i.FinalizedEventID,
 		); err != nil {
 			return nil, err
 		}

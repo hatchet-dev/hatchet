@@ -118,6 +118,7 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 	}
 
 	opts, ok := v2ListOpts(filters, request.Params.OnlyTasks, limit, offset)
+	opts.IncludeTotal = includeNumPages(request.Params)
 	olap := t.config.V2.OLAP()
 
 	var (
@@ -184,6 +185,7 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 
 func (t *V1WorkflowRunsService) countV2(ctx context.Context, tenantID uuid.UUID, filters workflowRunFilters, onlyTasks bool) (int, error) {
 	opts, ok := v2ListOpts(filters, onlyTasks, 1, 0)
+	opts.IncludeTotal = true
 
 	if !ok {
 		return 0, nil

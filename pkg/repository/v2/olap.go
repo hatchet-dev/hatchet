@@ -168,21 +168,26 @@ type ListRunsOpts struct {
 	AdditionalMetadata    map[string]string
 	AdditionalMetadataAny bool
 	Limit, Offset         int64
-	// Mechanic forces how the tail is merged (05b-olap-core.md): 0 picks by the tail's size
+	// IncludeTotal asks for the count of the whole window (the API's include_num_pages): a second,
+	// index-only statement, skipped otherwise
+	IncludeTotal bool
+	// Mechanic is how the tail is merged (05b-olap-core.md): the Go merge unless a caller asks for
+	// the rolled-back apply, which the measurements of 2026-12-11 ruled out for the API
 	Mechanic ListMechanic
 }
 
-// ListMechanic is how a list merges the tail: by applying it in a rolled-back transaction (A) or in
-// Go over the table's rows (B).
+// ListMechanic is how a list merges the tail: in Go over the table's rows (B, the default: 3 ms at a
+// 1k-event tail over 1M rows, no write) or by applying it in a rolled-back transaction (A: 63 ms at
+// the same tail, a dead tuple per event, an xid per read, row locks that deadlocked with the writer
+// in the measurement; kept for the record and for a caller that wants to reproduce it).
 type ListMechanic int
 
 const (
-	ListMechanicAuto ListMechanic = iota
+	ListMechanicMerge ListMechanic = iota
 	ListMechanicApply
-	ListMechanicMerge
 )
 
-// readApplyMax bounds the tail a list may apply in its own transaction; a deeper tail is merged in Go.
+// readApplyMax bounds the tail a list applies when asked to; a deeper tail is merged in Go.
 const readApplyMax = 2000
 
 // ListEventsOpts are v1's event list filters (sqlcv1.ListEventsParams).
