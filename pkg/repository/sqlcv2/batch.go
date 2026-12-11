@@ -578,6 +578,7 @@ INSERT INTO v2_active_runs (
     schedule_timeout_at,
     triggering_event_id,
     additional_metadata,
+    idempotency_key,
     created_event_id,
     last_event_id,
     chunk_ranges
@@ -601,9 +602,10 @@ INSERT INTO v2_active_runs (
     $16::timestamptz,
     $17::uuid,
     $18::jsonb,
-    currval(($19::text)::regclass),
-    currval(($19::text)::regclass),
-    ARRAY[int8range($20::bigint, $20::bigint, '[]')]
+    $19::text,
+    currval(($20::text)::regclass),
+    currval(($20::text)::regclass),
+    ARRAY[int8range($21::bigint, $21::bigint, '[]')]
 )
 `
 
@@ -632,6 +634,7 @@ type InsertActiveTaskParams struct {
 	ScheduleTimeoutAt   pgtype.Timestamptz `json:"schedule_timeout_at"`
 	TriggeringEventID   *uuid.UUID         `json:"triggering_event_id"`
 	AdditionalMetadata  []byte             `json:"additional_metadata"`
+	IdempotencyKey      pgtype.Text        `json:"idempotency_key"`
 	EventSequence       string             `json:"event_sequence"`
 	ChunkID             int64              `json:"chunk_id"`
 }
@@ -659,6 +662,7 @@ func (q *Queries) InsertActiveTask(ctx context.Context, db DBTX, arg []InsertAct
 			a.ScheduleTimeoutAt,
 			a.TriggeringEventID,
 			a.AdditionalMetadata,
+			a.IdempotencyKey,
 			a.EventSequence,
 			a.ChunkID,
 		}
@@ -1901,6 +1905,65 @@ func (b *LockWorkerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :batchexec
+DELETE FROM
+    v2_idempotency_key k
+USING
+    v2_active_runs t
+JOIN
+    v2_task_version v ON v.id = t.task_version_id
+WHERE
+    t.id = $1::uuid
+    AND t.idempotency_key IS NOT NULL
+    AND v.idempotency_method = 'STATUS'
+    AND k.tenant_id = t.tenant_id
+    AND k.namespace = t.namespace
+    AND k.key = t.idempotency_key
+    AND k.claimed_by_task_id = t.id
+`
+
+type ReleaseIdempotencyKeyBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+// v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
+// moves its active row: a key claimed under the STATUS method is released by the task's final
+// status. A key the task claimed but no longer holds (expired and reclaimed) is left to its holder.
+func (q *Queries) ReleaseIdempotencyKey(ctx context.Context, db DBTX, id []uuid.UUID) *ReleaseIdempotencyKeyBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range id {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(releaseIdempotencyKey, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReleaseIdempotencyKeyBatchResults{br, len(id), false}
+}
+
+func (b *ReleaseIdempotencyKeyBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ReleaseIdempotencyKeyBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const setWorkerDurableListener = `-- name: SetWorkerDurableListener :batchexec
 UPDATE
     v2_worker
@@ -2339,6 +2402,75 @@ func (b *UpdateDurableLogViewEntrySatisfiedBatchResults) QueryRow(f func(int, *U
 }
 
 func (b *UpdateDurableLogViewEntrySatisfiedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateIdempotencyKeyClaimed = `-- name: UpdateIdempotencyKeyClaimed :batchexec
+UPDATE
+    v2_idempotency_key
+SET
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    tenant_id = $3::uuid
+    AND namespace = $4::text
+    AND key = $5::text
+    AND claimed_by_task_id = $6::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type UpdateIdempotencyKeyClaimedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateIdempotencyKeyClaimedParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	TenantID      uuid.UUID `json:"tenant_id"`
+	Namespace     string    `json:"namespace"`
+	Key           string    `json:"key"`
+	TaskID        uuid.UUID `json:"task_id"`
+}
+
+// The pointer of a key ClaimIdempotencyKeys gave this task: the TASK_CREATED just appended on its
+// topic, in the same transaction as the claim (the key row's comment in v2.sql).
+func (q *Queries) UpdateIdempotencyKeyClaimed(ctx context.Context, db DBTX, arg []UpdateIdempotencyKeyClaimedParams) *UpdateIdempotencyKeyClaimedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.TenantID,
+			a.Namespace,
+			a.Key,
+			a.TaskID,
+		}
+		batch.Queue(updateIdempotencyKeyClaimed, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateIdempotencyKeyClaimedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateIdempotencyKeyClaimedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

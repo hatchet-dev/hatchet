@@ -104,12 +104,38 @@ func (a *AdminServiceImpl) triggerWorkflowRunV2(ctx context.Context, tenant *sql
 		}
 	}
 
-	if err := a.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, nil, []repov2.CreateTaskOpts{task}); err != nil {
+	collisions, err := a.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, nil, []repov2.CreateTaskOpts{task})
+
+	if err != nil {
 		if errors.Is(err, repov2.ErrNamespaceNotPlaced) {
 			return nil, connect.NewError(connect.CodeUnavailable, err)
 		}
 
+		if errors.Is(err, repov2.ErrIdempotencyKeyExpression) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+
 		return nil, fmt.Errorf("could not trigger workflow: %w", err)
+	}
+
+	// v1's answer to a held key (server.go): AlreadyExists, the holder's run in the detail
+	for _, collision := range collisions {
+		if collision.TaskID == taskID {
+			detail, err := connect.NewErrorDetail(
+				&contracts.IdempotencyCollisionError{
+					ExistingRunExternalId: collision.ExistingTaskID.String(),
+				},
+			)
+
+			if err != nil {
+				return nil, fmt.Errorf("failed to build idempotency collision error: %w", err)
+			}
+
+			collisionErr := connect.NewError(connect.CodeAlreadyExists, errors.New("idempotency key collision"))
+			collisionErr.AddDetail(detail)
+
+			return nil, collisionErr
+		}
 	}
 
 	return &contracts.TriggerWorkflowRunResponse{ExternalId: taskID.String()}, nil

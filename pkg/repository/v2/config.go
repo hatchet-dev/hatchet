@@ -36,6 +36,8 @@ type TaskConfig struct {
 	ScheduleTimeout time.Duration
 	Sticky          sqlcv2.V2StickyStrategy
 	Revision        int64
+	// Idempotency is nil for a version without a key expression.
+	Idempotency *IdempotencyOpts
 }
 
 func (c *TaskConfig) IsDurable() bool {
@@ -362,10 +364,21 @@ func execBatch(br batchResults) error {
 }
 
 func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
-	return &TaskConfig{
+	cfg := &TaskConfig{
 		ID: row.ID, Name: row.Name, Kind: row.Kind, Version: row.Version, ActionID: row.ActionID.String,
 		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), Sticky: row.Sticky, Revision: row.Revision,
 	}
+
+	if row.IdempotencyKeyExpression.Valid {
+		cfg.Idempotency = &IdempotencyOpts{KeyExpression: row.IdempotencyKeyExpression.String, Method: row.IdempotencyMethod.V2IdempotencyMethod}
+
+		if row.IdempotencyKeyTtl.Valid {
+			ttl := fromInterval(row.IdempotencyKeyTtl)
+			cfg.Idempotency.KeyTTL = &ttl
+		}
+	}
+
+	return cfg
 }
 
 func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error) {

@@ -202,6 +202,12 @@ func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUI
 		return rolled, fmt.Errorf("could not seal chunks: %w", err)
 	}
 
+	// the expired idempotency keys of the tenants on these partitions (v1 evicts them per tenant
+	// from the task controller); a claim reclaims an expired row itself, this bounds the table
+	if err := r.queries.EvictExpiredIdempotencyKeys(ctx, r.pool, partitionIDs); err != nil {
+		return rolled, fmt.Errorf("could not evict expired idempotency keys: %w", err)
+	}
+
 	return rolled, nil
 }
 
