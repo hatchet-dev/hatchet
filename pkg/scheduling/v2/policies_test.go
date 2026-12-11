@@ -29,7 +29,7 @@ func gated(eventID int64, task uuid.UUID, keys ...key) repov2.EventRow {
 		cs[i] = map[string]any{"strategy_id": k.strategy, "key": k.key, "strategy": k.kind, "max_runs": k.maxRuns}
 	}
 
-	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "priority": 1, "concurrency": cs})
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "concurrency": cs})
 }
 
 type use struct {
@@ -50,13 +50,13 @@ func limited(eventID int64, task uuid.UUID, uses ...use) repov2.EventRow {
 		}
 	}
 
-	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "priority": 1, "rate_limits": ls})
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "rate_limits": ls})
 }
 
 // gatedAndLimited is a task in one concurrency group that consumes one rate limit.
 func gatedAndLimited(eventID int64, task uuid.UUID, k key, u use) repov2.EventRow {
 	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{
-		"action_id": "a", "priority": 1,
+		"action_id": "a", "queue": "a", "priority": 1,
 		"concurrency": []map[string]any{{"strategy_id": k.strategy, "key": k.key, "strategy": k.kind, "max_runs": k.maxRuns}},
 		"rate_limits": []map[string]any{{"key": u.key, "units": u.units}},
 	})

@@ -46,6 +46,9 @@ type PoolOpts struct {
 	// HeartbeatTimeout is how long an UP worker may go without a heartbeat before the scheduler
 	// downs it.
 	HeartbeatTimeout time.Duration
+	// WaitHorizon is how far ahead the scheduler holds durable waits on sleeps alone in memory; a
+	// later one stays in the database until the horizon reaches it. Zero holds every wait.
+	WaitHorizon time.Duration
 	// TailInterval is how often the tail of a live partition runs as the backstop of the wake-ups.
 	TailInterval time.Duration
 	// TailPage is how many rows one tail read returns at most.
@@ -58,6 +61,7 @@ func DefaultPoolOpts() PoolOpts {
 		RollInterval:      5 * time.Second,
 		AckTimeout:        5 * time.Second,
 		HeartbeatTimeout:  15 * time.Second,
+		WaitHorizon:       time.Hour,
 		TailInterval:      250 * time.Millisecond,
 		TailPage:          1000,
 		Roll: repov2.RollPolicy{

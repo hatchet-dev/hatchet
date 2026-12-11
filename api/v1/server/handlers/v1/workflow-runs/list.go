@@ -353,14 +353,18 @@ func (t *V1WorkflowRunsService) V1WorkflowRunList(ctx echo.Context, request gen.
 	spanContext, span := telemetry.NewSpan(ctx.Request().Context(), "v1-workflow-runs-list")
 	defer span.End()
 
+	canViewPayloads := authz.CanViewPayloads(ctx)
+	includePayloads := canViewPayloads && request.Params.IncludePayloads != nil && *request.Params.IncludePayloads
+
+	if t.isV2(spanContext, tenantId) {
+		return t.listV2(spanContext, tenantId, request.Params, includePayloads)
+	}
+
 	useGinIndex, err := t.shouldUseGinIndexForAdditionalMetadata(spanContext, tenantId, request.Params.AdditionalMetadata)
 
 	if err != nil {
 		return nil, err
 	}
-
-	canViewPayloads := authz.CanViewPayloads(ctx)
-	includePayloads := canViewPayloads && request.Params.IncludePayloads != nil && *request.Params.IncludePayloads
 
 	var res gen.V1WorkflowRunListResponseObject
 

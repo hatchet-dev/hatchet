@@ -24,6 +24,8 @@ type sharedRepository struct {
 	queries   *sqlcv2.Queries
 	l         *zerolog.Logger
 	celParser *cel.CELParser
+	// configs is the task versions a write may need to read, a DAG's on every step that ends
+	configs *configRepository
 }
 
 type repositoryImpl struct {
@@ -43,10 +45,12 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)
 	log := newEventLog(shared)
+	configs := newConfigRepository(shared)
+	shared.configs = configs.(*configRepository)
 
 	return &repositoryImpl{
 		tenants:    tenants,
-		configs:    newConfigRepository(shared),
+		configs:    configs,
 		scheduler:  newSchedulerRepository(shared, log, wakeups),
 		partitions: partitions,
 		views:      newViewController(shared, log, partitions, wakeups),

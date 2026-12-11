@@ -50,6 +50,12 @@ INSERT INTO v2_worker_action (
     @action_id::text
 ) ON CONFLICT DO NOTHING;
 
+-- name: DeleteWorkerActions :batchexec
+DELETE FROM
+    v2_worker_action
+WHERE
+    worker_id = @worker_id::uuid;
+
 -- name: UpsertWorkerSlotConfig :batchexec
 INSERT INTO v2_worker_slot_config (
     tenant_id,
@@ -161,9 +167,9 @@ WHERE
     id = @id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
--- name: TouchWorkerLabels :batchexec
--- Projection of WORKER_LABELS_PUT on the parent row: the pointer; the label rows are rewritten by
--- DeleteWorkerLabels and InsertWorkerLabel in the same batch.
+-- name: TouchWorker :batchexec
+-- Projection of WORKER_LABELS_PUT and WORKER_ACTIONS_PUT on the parent row: the pointer; the label
+-- or action rows are rewritten in the same batch.
 UPDATE
     v2_worker
 SET
@@ -272,3 +278,58 @@ WHERE
     tenant_id = @tenant_id::uuid
     AND namespace = @namespace::text
     AND worker_id = ANY(@worker_ids::uuid[]);
+
+-- name: ListTenantWorkers :many
+-- The API's worker list: a tenant's workers in every namespace, with their actions, newest first.
+-- worker_ids narrows it to the given workers.
+WITH actions AS (
+    SELECT
+        worker_id,
+        array_agg(action_id ORDER BY action_id)::text[] AS action_ids
+    FROM
+        v2_worker_action
+    WHERE
+        tenant_id = @tenant_id::uuid
+    GROUP BY
+        worker_id
+), labels AS (
+    SELECT
+        worker_id,
+        jsonb_agg(jsonb_build_object('key', key, 'value', COALESCE(str_value, int_value::text), 'created_at', created_at) ORDER BY key) AS labels
+    FROM
+        v2_worker_label
+    WHERE
+        tenant_id = @tenant_id::uuid
+    GROUP BY
+        worker_id
+)
+SELECT
+    w.id,
+    w.namespace,
+    w.name,
+    w.created_at,
+    w.updated_at,
+    w.is_active,
+    w.language,
+    w.language_version,
+    w.os,
+    w.sdk_version,
+    w.runtime_extra,
+    COALESCE(a.action_ids, '{}')::text[] AS action_ids,
+    COALESCE(l.labels, '[]')::jsonb AS labels
+FROM
+    v2_worker w
+LEFT JOIN
+    actions a ON a.worker_id = w.id
+LEFT JOIN
+    labels l ON l.worker_id = w.id
+WHERE
+    w.tenant_id = @tenant_id::uuid
+    AND w.deleted_at IS NULL
+    AND (sqlc.narg('worker_ids')::uuid[] IS NULL OR w.id = ANY(sqlc.narg('worker_ids')::uuid[]))
+ORDER BY
+    w.created_at DESC;
+
+-- name: GetWorkerTenant :one
+-- The tenant of a worker, for a caller that knows the worker's id alone.
+SELECT tenant_id FROM v2_worker WHERE id = @id::uuid AND deleted_at IS NULL;

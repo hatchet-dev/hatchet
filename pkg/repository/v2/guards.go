@@ -13,6 +13,7 @@ const (
 	codeTaskNotActive    = "V2T01"
 	codeTaskOtherStatus  = "V2T02"
 	codeTaskOtherAttempt = "V2T03"
+	codeTaskNotFinal     = "V2T04"
 	codeStaleInvocation  = "V2D01"
 	codeDurableLogMoved  = "V2D02"
 	codeSealedChunk      = "V2C01"
@@ -50,6 +51,12 @@ func IsStaleInvocation(err error) bool {
 // again and retries; a superseded invocation (V2D01) is not this.
 func IsDurableLogMoved(err error) bool {
 	return guardCode(err) == codeDurableLogMoved
+}
+
+// IsTaskNotFinal: a replay cannot apply because the run is live, was replayed already, or is
+// unknown to the tenant.
+func IsTaskNotFinal(err error) bool {
+	return guardCode(err) == codeTaskNotFinal
 }
 
 // retryOnSealedChunk runs write, and once more after a V2C01: the chunk the cached placement named

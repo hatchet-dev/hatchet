@@ -384,6 +384,13 @@ type ConfigFileRuntime struct {
 	// before it downs it (three SDK intervals).
 	V2HeartbeatTimeout time.Duration `mapstructure:"v2HeartbeatTimeout" json:"v2HeartbeatTimeout,omitempty" default:"15s"`
 
+	// V2Engine serves the gRPC services from the v2 engine, for every tenant.
+	V2Engine bool `mapstructure:"v2Engine" json:"v2Engine,omitempty" default:"false"`
+
+	// V2WaitHorizon is how far ahead the v2 scheduler holds durable sleeps in memory; later ones
+	// are read from the database as the horizon reaches them.
+	V2WaitHorizon time.Duration `mapstructure:"v2WaitHorizon" json:"v2WaitHorizon,omitempty" default:"1h"`
+
 	// V2TailInterval is how often the v2 scheduler re-reads a live partition's log as the backstop
 	// of the wake-ups.
 	V2TailInterval time.Duration `mapstructure:"v2TailInterval" json:"v2TailInterval,omitempty" default:"250ms"`
@@ -1146,6 +1153,8 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2IdleInTransactionTimeout", "SERVER_V2_IDLE_IN_TRANSACTION_TIMEOUT")
 	_ = v.BindEnv("runtime.v2AckTimeout", "SERVER_V2_ACK_TIMEOUT")
 	_ = v.BindEnv("runtime.v2HeartbeatTimeout", "SERVER_V2_HEARTBEAT_TIMEOUT")
+	_ = v.BindEnv("runtime.v2Engine", "SERVER_V2_ENGINE")
+	_ = v.BindEnv("runtime.v2WaitHorizon", "SERVER_V2_WAIT_HORIZON")
 	_ = v.BindEnv("runtime.v2TailInterval", "SERVER_V2_TAIL_INTERVAL")
 	_ = v.BindEnv("runtime.v2TailPage", "SERVER_V2_TAIL_PAGE")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")

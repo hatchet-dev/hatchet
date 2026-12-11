@@ -11,6 +11,8 @@ import (
 type Waiter struct {
 	TaskID uuid.UUID `json:"task_id"`
 	NodeID int64     `json:"node_id"`
+	// DAG: the waiter is a DAG run, which the engine orchestrates when the entry is satisfied
+	DAG bool `json:"dag,omitempty"`
 }
 
 // AssignedRow is the part of a v2_active_runs row the dispatcher builds the worker's action

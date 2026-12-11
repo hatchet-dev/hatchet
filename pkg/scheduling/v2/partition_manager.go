@@ -144,7 +144,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 	// the loops exist before the snapshot, so a row committed after it has somewhere to queue
 	loops := p.register(namespaces)
 
-	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, namespaces)
+	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, namespaces, p.waitsUntil())
 
 	if err != nil {
 		p.unregister(loops)
@@ -433,7 +433,7 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 		added[i] = m.ns
 	}
 
-	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, added)
+	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, added, p.waitsUntil())
 
 	if err != nil {
 		p.l.Error().Err(err).Int16("partition_id", p.id).Msg("v2 scheduler: could not load new namespaces")
@@ -504,4 +504,13 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 	}
 
 	return p.repo.Scheduler().Checkpoint(ctx, positions, p.processID)
+}
+
+// waitsUntil is the horizon of the waits a snapshot loads.
+func (p *partitionManager) waitsUntil() time.Time {
+	if p.opts.WaitHorizon <= 0 {
+		return time.Unix(1<<62, 0)
+	}
+
+	return time.Now().Add(p.opts.WaitHorizon)
 }

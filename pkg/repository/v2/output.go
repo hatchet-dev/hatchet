@@ -14,6 +14,16 @@ import (
 // the Python SDK lowercases the action's service name but registers the version under the name as
 // written.
 func TaskName(displayName, actionID string) string {
+	// a DAG run: its result is its steps'
+	if actionID == "" || IsDAGRun(actionID) {
+		return ""
+	}
+
+	// a DAG step, "<dag name>/<readable id>": the action id ends with the readable id
+	if i := strings.LastIndexByte(actionID, ':'); i >= 0 && strings.HasSuffix(displayName, "/"+actionID[i+1:]) {
+		return actionID[i+1:]
+	}
+
 	n := len(displayName)
 
 	if len(actionID) > n+1 && actionID[n] == ':' && strings.EqualFold(actionID[:n], displayName) {

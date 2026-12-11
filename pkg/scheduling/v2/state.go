@@ -25,6 +25,7 @@ const (
 	pendingLost
 	pendingDown
 	pendingCancel
+	pendingSatisfy
 )
 
 // pending is a decision the scheduler has made and not yet read back from the log. While it is
@@ -80,6 +81,8 @@ type task struct {
 	suspect bool
 	// position in its action queue while queued
 	elem *list.Element
+	// retryAt: a retried task is queued, out of its action queue, until then
+	retryAt time.Time
 	// the pointer: the last event of the task's topic applied to this entry
 	lastEventID int64
 	pending     *pending
