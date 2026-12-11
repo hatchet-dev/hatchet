@@ -731,6 +731,73 @@ func AllV2NamespaceStateValues() []V2NamespaceState {
 	}
 }
 
+type V2OlapRunStatus string
+
+const (
+	V2OlapRunStatusQUEUED    V2OlapRunStatus = "QUEUED"
+	V2OlapRunStatusRUNNING   V2OlapRunStatus = "RUNNING"
+	V2OlapRunStatusCOMPLETED V2OlapRunStatus = "COMPLETED"
+	V2OlapRunStatusFAILED    V2OlapRunStatus = "FAILED"
+	V2OlapRunStatusCANCELLED V2OlapRunStatus = "CANCELLED"
+)
+
+func (e *V2OlapRunStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2OlapRunStatus(s)
+	case string:
+		*e = V2OlapRunStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2OlapRunStatus: %T", src)
+	}
+	return nil
+}
+
+type NullV2OlapRunStatus struct {
+	V2OlapRunStatus V2OlapRunStatus `json:"v2_olap_run_status"`
+	Valid           bool            `json:"valid"` // Valid is true if V2OlapRunStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2OlapRunStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2OlapRunStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2OlapRunStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2OlapRunStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2OlapRunStatus), nil
+}
+
+func (e V2OlapRunStatus) Valid() bool {
+	switch e {
+	case V2OlapRunStatusQUEUED,
+		V2OlapRunStatusRUNNING,
+		V2OlapRunStatusCOMPLETED,
+		V2OlapRunStatusFAILED,
+		V2OlapRunStatusCANCELLED:
+		return true
+	}
+	return false
+}
+
+func AllV2OlapRunStatusValues() []V2OlapRunStatus {
+	return []V2OlapRunStatus{
+		V2OlapRunStatusQUEUED,
+		V2OlapRunStatusRUNNING,
+		V2OlapRunStatusCOMPLETED,
+		V2OlapRunStatusFAILED,
+		V2OlapRunStatusCANCELLED,
+	}
+}
+
 type V2OperatorKind string
 
 const (
@@ -2256,6 +2323,42 @@ type V2NamespaceConsumer struct {
 	AppliedEventID pgtype.Int8        `json:"applied_event_id"`
 	AppliedAt      pgtype.Timestamptz `json:"applied_at"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type V2OlapEvent struct {
+	TenantID           uuid.UUID                   `json:"tenant_id"`
+	Namespace          string                      `json:"namespace"`
+	LastEventID        int64                       `json:"last_event_id"`
+	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                 uuid.UUID                   `json:"id"`
+	TenantNamespaceID  int64                       `json:"tenant_namespace_id"`
+	Key                string                      `json:"key"`
+	AdditionalMetadata []byte                      `json:"additional_metadata"`
+}
+
+type V2OlapRun struct {
+	TenantID           uuid.UUID                   `json:"tenant_id"`
+	Namespace          string                      `json:"namespace"`
+	LastEventID        int64                       `json:"last_event_id"`
+	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID                 uuid.UUID                   `json:"id"`
+	TaskVersionID      uuid.UUID                   `json:"task_version_id"`
+	Kind               V2TaskVersionKind           `json:"kind"`
+	Status             V2OlapRunStatus             `json:"status"`
+	RootTaskID         uuid.UUID                   `json:"root_task_id"`
+	ParentTaskID       *uuid.UUID                  `json:"parent_task_id"`
+	DisplayName        string                      `json:"display_name"`
+	WorkerID           *uuid.UUID                  `json:"worker_id"`
+	RetryCount         int32                       `json:"retry_count"`
+	TriggeringEventID  *uuid.UUID                  `json:"triggering_event_id"`
+	IdempotencyKey     pgtype.Text                 `json:"idempotency_key"`
+	AdditionalMetadata []byte                      `json:"additional_metadata"`
+	StartedAt          pgtype.Timestamptz          `json:"started_at"`
+	FinishedAt         pgtype.Timestamptz          `json:"finished_at"`
+	ErrorMessage       pgtype.Text                 `json:"error_message"`
+	TenantNamespaceID  int64                       `json:"tenant_namespace_id"`
+	CreatedEventID     int64                       `json:"created_event_id"`
+	FinalizedEventID   pgtype.Int8                 `json:"finalized_event_id"`
 }
 
 type V2OperationIntervalSettings struct {
