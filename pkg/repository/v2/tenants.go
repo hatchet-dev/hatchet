@@ -214,9 +214,28 @@ func (r *tenantRepository) lookup(tenantID uuid.UUID) (found bool, stale bool) {
 }
 
 func (r *tenantRepository) refresh(ctx context.Context) error {
-	// another caller is refreshing: answer from the cached set rather than wait on its query
-	if !r.refreshMu.TryLock() {
-		return nil
+	r.mu.RLock()
+	loaded := r.loaded
+	r.mu.RUnlock()
+
+	if loaded {
+		// another caller is refreshing: answer from the cached set rather than wait on its query
+		if !r.refreshMu.TryLock() {
+			return nil
+		}
+	} else {
+		// a set that never loaded is not an answer (an empty set would route a v2 tenant to v1):
+		// wait for the load in flight, and take its result if it landed meanwhile
+		r.refreshMu.Lock()
+
+		r.mu.RLock()
+		loaded = r.loaded
+		r.mu.RUnlock()
+
+		if loaded {
+			r.refreshMu.Unlock()
+			return nil
+		}
 	}
 
 	defer r.refreshMu.Unlock()
