@@ -222,7 +222,6 @@ jobs:
           SERVER_AUTH_COOKIE_DOMAIN=app.dev.hatchet-tools.com
           SERVER_AUTH_COOKIE_INSECURE=false
           SERVER_AUTH_SET_EMAIL_VERIFIED=true
-          SERVER_DIRECT_TASK_WRITE_SLOTS=10
           SERVER_MSGQUEUE_KIND=rabbitmq
           SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
           SERVER_GRPC_INSECURE=true
@@ -368,9 +367,6 @@ jobs:
           SERVER_AUTH_SET_EMAIL_VERIFIED=true
 
           SERVER_TASKQUEUE_KIND=postgres
-          # Worker task events go over the task queue only, so the path that SERVER_DIRECT_TASK_WRITE_SLOTS=0
-          # rolls back to stays covered; the rabbitmq e2e job turns direct writes on.
-          SERVER_DIRECT_TASK_WRITE_SLOTS=0
           SERVER_MSGQUEUE_KIND=rabbitmq
           SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
           SERVER_GRPC_INSECURE=true
