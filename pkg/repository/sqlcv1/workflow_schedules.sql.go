@@ -175,7 +175,7 @@ WHERE v."deletedAt" IS NULL
 	AND w."tenantId" = $1::uuid
     AND ($2::uuid IS NULL OR t."id" = $2::uuid)
     AND ($3::uuid IS NULL OR w."id" = $3::uuid)
-    AND ($4::uuid IS NULL OR t."id" = $4::uuid)
+    AND ($4::uuid IS NULL OR t."parentWorkflowRunId" = $4::uuid)
     AND ($5::uuid IS NULL OR t."parentStepRunId" = $5::uuid)
     AND ($6::jsonb IS NULL OR
         t."additionalMetadata" @> $6::jsonb)
@@ -531,7 +531,7 @@ WHERE v."deletedAt" IS NULL
 	AND w."tenantId" = $1::uuid
     AND ($2::uuid IS NULL OR t."id" = $2::uuid)
     AND ($3::uuid IS NULL OR w."id" = $3::uuid)
-    AND ($4::uuid IS NULL OR t."id" = $4::uuid)
+    AND ($4::uuid IS NULL OR t."parentWorkflowRunId" = $4::uuid)
     AND ($5::uuid IS NULL OR t."parentStepRunId" = $5::uuid)
     AND ($6::jsonb IS NULL OR
         t."additionalMetadata" @> $6::jsonb)
