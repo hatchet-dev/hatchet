@@ -7,7 +7,7 @@ import type { IdpInfoFromCustomer, ProviderKey, SsoApi } from './sso-types';
 
 export function copySsoToClipboard(text: string, onDone?: () => void) {
   if (typeof navigator !== 'undefined' && navigator.clipboard) {
-    navigator.clipboard.writeText(text).then(() => onDone?.());
+    void navigator.clipboard.writeText(text).then(() => onDone?.());
   }
 }
 

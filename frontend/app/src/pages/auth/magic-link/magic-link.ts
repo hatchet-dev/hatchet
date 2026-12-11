@@ -5,10 +5,12 @@ export function showsMagicLinkLogin(
   return isControlPlaneEnabled && (schemes ?? []).includes('magic_link');
 }
 
-export function takeFragmentToken(href: string): {
+interface FragmentToken {
   token: string | null;
   urlWithoutFragment: string;
-} {
+}
+
+export function takeFragmentToken(href: string): FragmentToken {
   const url = new URL(href);
   let token: string | null = null;
   if (url.hash.length > 1) {

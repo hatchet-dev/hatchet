@@ -11,17 +11,17 @@ import (
 )
 
 func TestDefaultBlocklistParses(t *testing.T) {
-	bl, err := newBlocklist(nil)
+	bl, err := newBlocklist(nil, nil)
 	require.NoError(t, err)
 	assert.NotEmpty(t, bl.nets)
 }
 
 // TestIsBlockedIP_DefaultRanges asserts a representative address inside every default
-// blocked range is rejected. safeurl applies exactly this decision to the resolved IP at
+// blocked range is rejected. DialContext applies exactly this decision to the resolved IP at
 // dial time on every attempt, so a hostname that resolves to one of these (incl. a DNS
 // rebind on a later attempt) is blocked too.
 func TestIsBlockedIP_DefaultRanges(t *testing.T) {
-	bl, err := newBlocklist(nil)
+	bl, err := newBlocklist(nil, nil)
 	require.NoError(t, err)
 
 	blocked := []string{
@@ -45,6 +45,15 @@ func TestIsBlockedIP_DefaultRanges(t *testing.T) {
 		"::1",              // loopback
 		"::ffff:127.0.0.1", // IPv4-mapped IPv6
 		"64:ff9b::1",       // NAT64
+		"64:ff9b:1::a00:1", // local-use NAT64 form of 10.0.0.1
+		"100::1",           // discard-only
+		"100:0:0:1::1",     // dummy IPv6 prefix
+		"2001:0:a00:1::1",  // Teredo (under 2001::/23)
+		"2001:2::1",        // benchmarking (under 2001::/23)
+		"2001:20::1",       // ORCHIDv2 (under 2001::/23)
+		"2002:7f00:1::1",   // 6to4 form of 127.0.0.1
+		"3fff::1",          // documentation (RFC 9637)
+		"5f00::1",          // SRv6 SIDs
 		"fc00::1",          // unique local
 		"fe80::1",          // link-local
 		"ff00::1",          // multicast
@@ -58,7 +67,7 @@ func TestIsBlockedIP_DefaultRanges(t *testing.T) {
 }
 
 func TestIsBlockedIP_PublicAllowed(t *testing.T) {
-	bl, err := newBlocklist(nil)
+	bl, err := newBlocklist(nil, nil)
 	require.NoError(t, err)
 
 	allowed := []string{
@@ -80,13 +89,13 @@ func TestIsBlockedIP_PublicAllowed(t *testing.T) {
 // be blocked (via the IPv4 loopback range after normalization) even though ::ffff:0:0/96
 // is intentionally absent from the denylist.
 func TestIsBlockedIP_MappedLoopback(t *testing.T) {
-	bl, err := newBlocklist(nil)
+	bl, err := newBlocklist(nil, nil)
 	require.NoError(t, err)
 	assert.True(t, bl.isBlockedIP(net.ParseIP("::ffff:127.0.0.1")))
 }
 
 func TestIsBlockedIP_NilFailsClosed(t *testing.T) {
-	bl, err := newBlocklist(nil)
+	bl, err := newBlocklist(nil, nil)
 	require.NoError(t, err)
 	assert.True(t, bl.isBlockedIP(nil))
 }
@@ -98,20 +107,61 @@ func TestInfraBlockedCIDRsMechanism(t *testing.T) {
 	addr := net.ParseIP("2001:db8::dead")
 
 	// Without the infra range, this synthetic address is allowed by the default list.
-	def, err := newBlocklist(nil)
+	def, err := newBlocklist(nil, nil)
 	require.NoError(t, err)
 	require.False(t, def.isBlockedIP(addr), "2001:db8::/32 must not be in the default list")
 
 	// Adding it via InfraBlockedCIDRs blocks it.
-	withInfra, err := newBlocklist([]string{"2001:db8::/32"})
+	withInfra, err := newBlocklist([]string{"2001:db8::/32"}, nil)
 	require.NoError(t, err)
 	assert.True(t, withInfra.isBlockedIP(addr))
 	// A public IP outside the infra range is still allowed.
 	assert.False(t, withInfra.isBlockedIP(net.ParseIP("8.8.8.8")))
 }
 
+// A blocklist exception exempts exactly its addresses, from the default list and from an
+// infra-only CIDR alike; its neighbours and nil stay blocked.
+func TestBlocklistExceptions(t *testing.T) {
+	bl, err := newBlocklist(
+		[]string{"2001:db8::/32"},
+		[]string{"10.1.2.3/32", "192.168.7.0/24", "fd00::5/128", "2001:db8::1/128"},
+	)
+	require.NoError(t, err)
+
+	for _, ip := range []string{"10.1.2.3", "192.168.7.1", "192.168.7.254", "fd00::5", "2001:db8::1"} {
+		assert.False(t, bl.isBlockedIP(net.ParseIP(ip)), "expected %s to be allowed", ip)
+	}
+
+	for _, ip := range []string{"10.1.2.4", "192.168.8.1", "127.0.0.1", "169.254.169.254", "fd00::6", "2001:db8::2"} {
+		assert.True(t, bl.isBlockedIP(net.ParseIP(ip)), "expected %s to stay blocked", ip)
+	}
+
+	assert.True(t, bl.isBlockedIP(nil), "a nil IP stays blocked")
+}
+
+func TestBlocklistExceptions_Invalid(t *testing.T) {
+	_, err := newBlocklist(nil, []string{"10.1.2.3"})
+	assert.Error(t, err, "a bare address is not a CIDR")
+
+	// ::ffff:0:0/96 would match every IPv4 address.
+	_, err = newBlocklist(nil, []string{"::ffff:0:0/96"})
+	assert.Error(t, err)
+
+	_, err = newBlocklist(nil, []string{"::ffff:10.1.2.3/128"})
+	assert.Error(t, err, "an IPv4 exception must be written as IPv4")
+
+	// 10.20.0.5/24 parses as the whole 10.20.0.0/24.
+	_, err = newBlocklist(nil, []string{"10.20.0.5/24"})
+	assert.Error(t, err, "an exception may not be wider than it reads")
+
+	// InfraBlockedCIDRs keeps accepting host-bit and IPv4-mapped IPv6 CIDRs for backwards
+	// compatibility.
+	_, err = newBlocklist([]string{"10.20.0.5/24", "::ffff:10.0.0.0/104"}, nil)
+	assert.NoError(t, err)
+}
+
 func TestNewBlocklist_BadCIDR(t *testing.T) {
-	_, err := newBlocklist([]string{"not-a-cidr"})
+	_, err := newBlocklist([]string{"not-a-cidr"}, nil)
 	assert.Error(t, err)
 }
 

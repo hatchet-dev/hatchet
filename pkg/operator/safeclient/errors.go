@@ -1,16 +1,12 @@
 package safeclient
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/url"
-
-	"github.com/doyensec/safeurl"
 )
 
 // Typed errors returned by the client. Callers (e.g. a retry queue or API validation
@@ -32,80 +28,6 @@ var (
 	// ErrResponseTooLarge indicates the response body exceeded Config.MaxResponseBytes.
 	ErrResponseTooLarge = errors.New("safeclient: response body exceeded maximum size")
 )
-
-// blockReason is the value recorded in the safeclient_requests_blocked_total{reason=...}
-// metric for a policy block.
-type blockReason string
-
-const (
-	reasonScheme      blockReason = "scheme"
-	reasonPort        blockReason = "port"
-	reasonDestination blockReason = "destination"
-	reasonCredentials blockReason = "credentials"
-)
-
-// mapSafeurlError translates an error returned from safeurl's WrappedClient.Do into one of
-// our typed errors, worded for the tenant. The first return value is the metric reason for
-// policy blocks, or the empty string for non-policy (transient/context) errors, which are
-// returned as they are for the caller to wrap.
-//
-// A policy failure's public form names the configured host and the policy category and
-// nothing else: safeurl's own messages carry the resolved address and the full request URL,
-// query string included, which must not reach task errors or endpoint status. The cause is
-// logged by the caller through logCause.
-//
-// safeurl returns scheme/credentials/host validation errors directly, while port and
-// resolved-IP errors surface from the dialer wrapped inside a *url.Error; errors.As
-// traverses that wrapping.
-func mapSafeurlError(host string, err error) (blockReason, error) {
-	if err == nil {
-		return "", nil
-	}
-
-	if _, ok := errors.AsType[*safeurl.AllowedSchemeError](err); ok {
-		return reasonScheme, fmt.Errorf("%w: endpoint host %s", ErrBadScheme, host)
-	}
-
-	if _, ok := errors.AsType[*safeurl.AllowedPortError](err); ok {
-		return reasonPort, fmt.Errorf("%w: endpoint host %s", ErrBadPort, host)
-	}
-
-	if _, ok := errors.AsType[*safeurl.SendingCredentialsBlockedError](err); ok {
-		return reasonCredentials, fmt.Errorf("%w: userinfo not allowed in URL", ErrBlockedDestination)
-	}
-
-	_, isIPErr := errors.AsType[*safeurl.AllowedIPError](err)
-	_, isIPv6Err := errors.AsType[*safeurl.IPv6BlockedError](err)
-	_, isInvalidHostErr := errors.AsType[*safeurl.InvalidHostError](err)
-	_, isHostErr := errors.AsType[*safeurl.AllowedHostError](err)
-
-	if isIPErr || isIPv6Err || isInvalidHostErr || isHostErr {
-		return reasonDestination, fmt.Errorf("%w: endpoint host %s resolves to an address the policy does not allow", ErrBlockedDestination, host)
-	}
-
-	// Context errors stay matchable via errors.Is so callers can treat caller-owned
-	// deadline/cancellation distinctly from policy blocks. These are not policy blocks, so
-	// no metric reason is returned.
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return "", err
-	}
-
-	// Everything else is a transient/network failure: retryable.
-	return "", err
-}
-
-// logCause is the form of a transport or policy error the operator log gets: a *url.Error
-// carries the whole request URL, userinfo and query string included, so its inner error is
-// logged instead, under the host the caller logs beside it.
-func logCause(err error) error {
-	var urlErr *url.Error
-
-	if errors.As(err, &urlErr) && urlErr.Err != nil {
-		return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
-	}
-
-	return err
-}
 
 // Stage is the step of an outbound request at which a transport failure happened.
 type Stage string

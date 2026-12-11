@@ -13,6 +13,7 @@ export const bulkParentWorkflow = hatchet.workflow({
   name: 'bulk-parent',
 });
 
+// > Bulk Run Children
 bulkParentWorkflow.task({
   name: 'spawn',
   fn: async (input, ctx) => {

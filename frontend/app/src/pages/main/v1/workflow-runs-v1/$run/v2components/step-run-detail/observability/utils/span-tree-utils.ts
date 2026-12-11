@@ -31,8 +31,7 @@ export function hasOnlyEngineSpans(trees: OtelSpanTree[]): boolean {
   let realSpanCount = 0;
   let hasOkSpan = false;
 
-  while (stack.length > 0) {
-    const span = stack.pop()!;
+  for (let span = stack.pop(); span; span = stack.pop()) {
     stack.push(...span.children);
 
     if (span.spanId.startsWith('__synthetic_')) {

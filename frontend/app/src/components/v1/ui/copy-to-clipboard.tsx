@@ -29,7 +29,7 @@ const CopyToClipboard: React.FC<Props> = ({
       )}
       variant={withText ? 'default' : 'ghost'}
       onClick={() => {
-        navigator.clipboard.writeText(text);
+        void navigator.clipboard.writeText(text);
         setSuccessCopy(true);
         // eslint-disable-next-line @typescript-eslint/no-unused-expressions
         onCopy && onCopy();

@@ -84,7 +84,7 @@ function CronsTable() {
   const handleConfirmDelete = () => {
     if (showDeleteCron) {
       setShowDeleteCron(undefined);
-      refetch();
+      void refetch();
     }
   };
 
@@ -174,7 +174,7 @@ function CronsTable() {
         columnKeyToName={CronColumn}
         refetchProps={{
           isRefetching,
-          onRefetch: refetch,
+          onRefetch: () => void refetch(),
         }}
         onResetFilters={resetFilters}
         showSelectedRows={false}

@@ -54,9 +54,8 @@ func TestDialContext_BlockedDestinations(t *testing.T) {
 	assert.Nil(t, conn)
 }
 
-// TestDialContext_AllowedIPDialsValidatedAddress reaches a loopback listener with the
-// blocklist disabled, which is the only way to exercise the connect path without a public
-// address. The dialer connects to the resolved IP, not the name.
+// TestDialContext_AllowedIPDialsValidatedAddress reaches a loopback listener that
+// BlocklistExceptions exempts. The dialer connects to the resolved IP, not the name.
 func TestDialContext_AllowedIPDialsValidatedAddress(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -74,7 +73,7 @@ func TestDialContext_AllowedIPDialsValidatedAddress(t *testing.T) {
 	s, err := New(Config{
 		AllowEmptyInfraCIDRs: true,
 		allowedPortsOverride: []int{port},
-		testDisableBlocklist: true,
+		BlocklistExceptions:  loopbackCIDRs,
 	}, &l)
 	require.NoError(t, err)
 
@@ -87,6 +86,10 @@ func TestDialContext_AllowedIPDialsValidatedAddress(t *testing.T) {
 	defer conn.Close()
 
 	assert.Equal(t, srv.Listener.Addr().String(), conn.RemoteAddr().String())
+
+	// Unexempted blocked ranges stay blocked when BlocklistExceptions is set.
+	_, err = s.DialContext(ctx, "tcp", "10.0.0.5:"+portStr)
+	assert.ErrorIs(t, err, ErrBlockedDestination)
 }
 
 func TestDialContext_InsecureAllowsLoopback(t *testing.T) {

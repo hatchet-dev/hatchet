@@ -1,14 +1,15 @@
 package safeclient
 
 import (
+	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// DefaultBlockedCIDRs is the always-applied denylist of internal/reserved IP space. It is
-// declared explicitly (rather than relying on safeurl's library defaults) so the SSRF
-// policy is auditable in one place and cannot drift with library internals.
+// DefaultBlockedCIDRs is the denylist of internal/reserved IP space, declared explicitly so
+// the SSRF policy is auditable in one place. Only Config.BlocklistExceptions exempts from it.
 //
 // NOTE: this list intentionally contains ONLY well-known reserved/private/documentation
 // ranges. Real infrastructure CIDRs (VPC, EKS pod/service ranges, internal load
@@ -35,56 +36,105 @@ var DefaultBlockedCIDRs = []string{
 	"::/128",             // unspecified
 	"::1/128",            // loopback
 	"64:ff9b::/96",       // NAT64
+	"64:ff9b:1::/48",     // local-use NAT64 (RFC 8215)
+	"100::/64",           // discard-only (RFC 6666)
+	"100:0:0:1::/64",     // dummy IPv6 prefix (RFC 9780)
+	"2001::/23",          // IETF protocol assignments (incl. Teredo 2001::/32, benchmarking, ORCHID)
+	"2002::/16",          // 6to4
+	"3fff::/20",          // documentation (RFC 9637)
+	"5f00::/16",          // SRv6 SIDs (RFC 9602)
 	"fc00::/7",           // unique local
 	"fe80::/10",          // link-local
 	"ff00::/8",           // multicast
 
+	// NOTE: 2001:db8::/32 (RFC 3849 documentation) is omitted so unit tests can use it as
+	// a synthetic InfraBlockedCIDRs range without embedding real infrastructure CIDRs.
+	//
 	// NOTE: IPv4-mapped IPv6 (::ffff:0:0/96) is deliberately NOT listed as a CIDR. Go's
 	// net.IPNet.Contains normalizes that prefix to 0.0.0.0/0, which would block ALL IPv4
 	// traffic (every IPv4 maps to ::ffff:x.y.z.w). Mapped addresses such as
 	// ::ffff:127.0.0.1 are still blocked, because net.ParseIP normalizes them to their
-	// IPv4 form and they then match the IPv4 ranges above. safeurl's own default denylist
-	// omits this prefix for the same reason.
+	// IPv4 form and they then match the IPv4 ranges above.
 }
 
-// blocklist holds the parsed denylist used for our own synchronous pre-checks. It mirrors
-// the ranges handed to safeurl, which performs the authoritative dial-time check against
-// the resolved IP. We keep a local copy so IP-literal endpoints (and obfuscated literals)
-// can be rejected before any network I/O, and so the decision logic is unit-testable.
+// blocklist is the destination policy: an address is blocked when it falls in a denied range
+// and in no exception range. Every check runs against an IP: the literal host before any I/O,
+// and each resolved address at dial time.
 type blocklist struct {
-	nets []*net.IPNet
+	nets       []*net.IPNet
+	exceptions []*net.IPNet
 }
 
-// newBlocklist parses DefaultBlockedCIDRs plus the caller-supplied extra CIDRs. It returns
-// an error if any CIDR string fails to parse.
-func newBlocklist(extra []string) (*blocklist, error) {
-	all := make([]string, 0, len(DefaultBlockedCIDRs)+len(extra))
-	all = append(all, DefaultBlockedCIDRs...)
-	all = append(all, extra...)
+// newBlocklist parses DefaultBlockedCIDRs plus the caller-supplied extra CIDRs, and the
+// exception CIDRs that are exempt from both. It returns an error if any CIDR fails to parse
+// or an exception CIDR is ambiguous.
+func newBlocklist(extra, exceptions []string) (*blocklist, error) {
+	nets, err := parseCIDRs(slices.Concat(DefaultBlockedCIDRs, extra), false)
 
-	nets := make([]*net.IPNet, 0, len(all))
+	if err != nil {
+		return nil, err
+	}
 
-	for _, cidr := range all {
-		_, n, err := net.ParseCIDR(cidr)
+	exceptionNets, err := parseCIDRs(exceptions, true)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &blocklist{nets: nets, exceptions: exceptionNets}, nil
+}
+
+// parseCIDRs parses each CIDR. When strict is true (used for exceptions), two ambiguous forms
+// are refused:
+//   - IPv4-mapped IPv6 ranges (e.g. ::ffff:0:0/96): net.IPNet.Contains matches IPv4 addresses
+//     against them using only the last 32 mask bits, so ::ffff:0:0/96 would exempt all of IPv4.
+//   - Ranges with host bits set past the prefix (e.g. 10.20.0.5/24): net.ParseCIDR masks them
+//     to 10.20.0.0/24, silently opening 255 addresses the writer did not name.
+//
+// Blocked ranges keep strict=false so existing InfraBlockedCIDRs configs (such as
+// ::ffff:10.0.0.0/104 or host-bit CIDRs) continue to parse.
+func parseCIDRs(cidrs []string, strict bool) ([]*net.IPNet, error) {
+	nets := make([]*net.IPNet, 0, len(cidrs))
+
+	for _, cidr := range cidrs {
+		ip, n, err := net.ParseCIDR(cidr)
 
 		if err != nil {
 			return nil, err
 		}
 
+		if strict {
+			if strings.Contains(cidr, ":") && n.IP.To4() != nil {
+				return nil, fmt.Errorf("CIDR %s is IPv4-mapped IPv6: write it as an IPv4 range", cidr)
+			}
+
+			if !ip.Equal(n.IP) {
+				return nil, fmt.Errorf("CIDR %s has address bits set past its prefix: it would cover all of %s", cidr, n)
+			}
+		}
+
 		nets = append(nets, n)
 	}
 
-	return &blocklist{nets: nets}, nil
+	return nets, nil
 }
 
-// isBlockedIP reports whether ip falls inside any blocked range. A nil/invalid IP is
-// treated as blocked (fail-closed).
+// isBlockedIP reports whether ip is in a blocked range and in no exception range. A nil or
+// invalid IP is blocked (fail-closed).
 func (b *blocklist) isBlockedIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
 
-	for _, n := range b.nets {
+	if containsIP(b.exceptions, ip) {
+		return false
+	}
+
+	return containsIP(b.nets, ip)
+}
+
+func containsIP(nets []*net.IPNet, ip net.IP) bool {
+	for _, n := range nets {
 		if n.Contains(ip) {
 			return true
 		}
@@ -97,7 +147,7 @@ func (b *blocklist) isBlockedIP(ip net.IP) bool {
 // obfuscated forms that are a classic SSRF bypass: decimal (2130706433), hex (0x7f000001),
 // and octal (017700000001) encodings of an IPv4 address. It returns (ip, true) if host is
 // any kind of IP literal, or (nil, false) if host should be treated as a DNS name (and
-// thus left to safeurl's dial-time resolution + check).
+// thus left to the dial-time resolution and check).
 func parseHostLiteralIP(host string) (net.IP, bool) {
 	host = strings.TrimSpace(host)
 
