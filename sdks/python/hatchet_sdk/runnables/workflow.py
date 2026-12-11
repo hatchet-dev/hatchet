@@ -181,7 +181,7 @@ class BaseWorkflow(Generic[TWorkflowInput]):
             )
 
         self._config = config
-        self._payload_encryptor_if_encrypt_payloads = (
+        self._payload_encryptor = (
             client.config.payload_encryptor if config.encrypt_payloads else None
         )
         self._default_tasks: list[Task[TWorkflowInput, Any]] = []
@@ -308,7 +308,7 @@ class BaseWorkflow(Generic[TWorkflowInput]):
             validate_payload(
                 self._config.input_validator,
                 decrypt_payload_if_encrypted(
-                    ctx._workflow_input, self._payload_encryptor_if_encrypt_payloads
+                    ctx._workflow_input, self._payload_encryptor
                 ),
                 hide_input_values_in_errors=self._config.encrypt_payloads
                 or is_encrypted_payload(ctx._workflow_input),
@@ -444,8 +444,8 @@ class BaseWorkflow(Generic[TWorkflowInput]):
                 "Declare one (e.g. `input_validator=dict[str, Any]`) to pass it an input."
             )
 
-        if self._payload_encryptor_if_encrypt_payloads is not None:
-            encrypted_input = self._payload_encryptor_if_encrypt_payloads.encrypt(
+        if self._payload_encryptor is not None:
+            encrypted_input = self._payload_encryptor.encrypt(
                 self._config.input_validator.dump_json(
                     input,
                     context=HATCHET_PYDANTIC_SENTINEL,
