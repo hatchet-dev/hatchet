@@ -120,7 +120,7 @@ func (f *Follower) Start(ctx context.Context) (func() error, error) {
 		defer stopCancel()
 
 		for _, pf := range partitions {
-			f.checkpoint(stopCtx, pf)
+			pf.checkpoint(stopCtx)
 		}
 
 		return f.repo.Scheduler().DeleteProcess(stopCtx, f.processID)
@@ -205,7 +205,7 @@ func (f *Follower) tick(ctx context.Context) {
 	for _, pf := range followers {
 		pf.set(ctx, wanted[pf.id])
 		pf.start(ctx)
-		f.checkpoint(ctx, pf)
+		pf.checkpoint(ctx)
 		checkpointed = append(checkpointed, pf.checkpointed()...)
 	}
 
@@ -219,27 +219,29 @@ func (f *Follower) tick(ctx context.Context) {
 }
 
 // checkpoint writes each followed namespace's projected position into this process's OLAP row for
-// it. A missing row is inserted first; a refusal (the process row lapsed and a peer deleted the
-// consumer rows meanwhile) forgets the rows, so the next checkpoint inserts them again.
-func (f *Follower) checkpoint(ctx context.Context, pf *partitionFollower) {
-	positions := pf.positions(ctx)
+// it: after every applied batch (so the tail a list merges stays as small as the batch in flight)
+// and on the tick (for positions a released hold moves without a batch). A missing row is inserted
+// first; a refusal (the process row lapsed and a peer deleted the consumer rows meanwhile) forgets
+// the rows, so the next checkpoint inserts them again.
+func (p *partitionFollower) checkpoint(ctx context.Context) {
+	positions := p.positions(ctx)
 
 	if len(positions) == 0 {
 		return
 	}
 
-	if err := f.repo.Scheduler().Checkpoint(ctx, positions, f.processID); err != nil {
+	if err := p.repo.Scheduler().Checkpoint(ctx, positions, p.processID); err != nil {
 		if errors.Is(err, repov2.ErrNotOwner) {
-			f.l.Warn().Int16("partition_id", pf.id).Msg("v2 olap: checkpoint refused, the process or its rows are gone")
-			pf.forgetRegistrations()
+			p.l.Warn().Int16("partition_id", p.id).Msg("v2 olap: checkpoint refused, the process or its rows are gone")
+			p.forgetRegistrations()
 		} else {
-			f.l.Error().Err(err).Int16("partition_id", pf.id).Msg("v2 olap: could not checkpoint")
+			p.l.Error().Err(err).Int16("partition_id", p.id).Msg("v2 olap: could not checkpoint")
 		}
 
 		return
 	}
 
-	pf.markCheckpointed(positions)
+	p.markCheckpointed(positions)
 }
 
 // partitionFollower reads the followed namespaces of one partition: partitionManager's input side
@@ -557,6 +559,9 @@ func (p *partitionFollower) apply(ctx context.Context, r *reader, rows map[int64
 		}
 	}
 	p.mu.Unlock()
+
+	// the batch is committed (Apply returned) before its position is written anywhere
+	p.checkpoint(ctx)
 
 	return nil
 }
