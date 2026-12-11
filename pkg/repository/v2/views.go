@@ -15,9 +15,10 @@ import (
 // events as the partition's wake-up once it has committed. The gRPC services depend on this
 // interface only.
 type ViewController interface {
-	// CreateTasks appends USER_EVENT_RECEIVED for the event and TASK_CREATED for each task it
-	// triggered, and projects the views.
-	CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, event *UserEvent, tasks []CreateTaskOpts) error
+	// CreateTasks appends USER_EVENT_RECEIVED for each event and TASK_CREATED for each task, in
+	// one batch, and projects the views. A task names the event that triggered it, or none when a
+	// trigger RPC created it (a standalone run, or a child of a task that is not durable).
+	CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) error
 
 	// SpawnDurable appends DURABLE_ENTRY_CREATED on the parent for each child, registers the
 	// parent's wait on it, and creates the children as CreateTasks does, in one batch.
@@ -34,8 +35,14 @@ type ViewController interface {
 	// report the task's state refuses returns an error IsTaskNotActive accepts; nothing was written.
 	FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error)
 
-	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver.
+	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver, and
+	// what a child spawned through the trigger RPCs takes from its parent. A task of another tenant
+	// is not found.
 	GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error)
+
+	// FindActiveChild reads the live child the parent already spawned under childKey, or under
+	// childIndex when childKey is nil: the trigger RPCs return it instead of creating a second child.
+	FindActiveChild(ctx context.Context, tenantID, parentID uuid.UUID, childIndex int32, childKey *string) (uuid.UUID, bool, error)
 
 	// ReadInput reads a task's input from the log, for an assignment whose message did not carry
 	// it: the TASK_CREATED event by primary key, (tenant_namespace_id, task id, created_event_id), in the
