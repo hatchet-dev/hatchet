@@ -189,7 +189,7 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 
 		// v1 dedupes a spawn that names an index: by key when it has one, else by index
 		if req.ChildIndex != nil {
-			existing, found, err := a.repov2.Views().FindActiveChild(ctx, tenantID, t.parentID, *req.ChildIndex, req.ChildKey)
+			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, *req.ChildIndex, req.ChildKey)
 
 			if err != nil {
 				return nil, fmt.Errorf("could not look up child task: %w", err)
