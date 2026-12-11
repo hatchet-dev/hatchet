@@ -682,7 +682,7 @@ export function RunsFilterSidebar() {
       <button
         ref={railRef}
         type="button"
-        className="runs-filter-rail bg-background"
+        className="flex w-9 shrink-0 cursor-pointer flex-col rounded-lg border bg-background py-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[open=true]:bg-muted data-[open=true]:text-foreground @4xl:hidden"
         data-open={open}
         aria-label={
           activeCount > 0 ? `Filters (${activeCount} active)` : 'Filters'
@@ -692,7 +692,7 @@ export function RunsFilterSidebar() {
         onPointerDownCapture={markPointerInside}
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="runs-filter-rail-content">
+        <span className="sticky top-2 flex flex-col items-center gap-2.5">
           <ToggleIcon className="size-4" />
           <span className="h-px w-4 bg-border" />
           <ListFilter className="size-4 text-muted-foreground" />
@@ -706,11 +706,15 @@ export function RunsFilterSidebar() {
       <aside
         id={drawerId}
         aria-label="Filters"
-        data-open={open}
-        className="runs-filter-sidebar"
+        className={cn(
+          'pointer-events-none absolute inset-y-0 left-12 right-0 z-30 transition-[opacity,transform] duration-150 ease-out',
+          !open &&
+            'invisible -translate-x-3 opacity-0 transition-[opacity,transform,visibility] motion-reduce:translate-x-0',
+          '@4xl:pointer-events-auto @4xl:visible @4xl:static @4xl:shrink-0 @4xl:translate-x-0 @4xl:opacity-100 @4xl:transition-none',
+        )}
       >
         <div
-          className="runs-filter-panel bg-background"
+          className="pointer-events-auto sticky top-0 h-full max-h-dvh w-[252px] max-w-full overflow-y-auto rounded-lg border bg-background shadow-lg shadow-black/25 @4xl:static @4xl:max-h-none @4xl:shadow-none"
           onPointerDownCapture={markPointerInside}
         >
           <div className="flex items-center justify-between border-b px-3.5 py-2.5">
@@ -728,7 +732,7 @@ export function RunsFilterSidebar() {
                 ref={closeButtonRef}
                 variant="icon"
                 size="xs"
-                className="runs-filter-close"
+                className="@4xl:hidden"
                 aria-label="Close filters"
                 onClick={closeAndFocusRail}
               >

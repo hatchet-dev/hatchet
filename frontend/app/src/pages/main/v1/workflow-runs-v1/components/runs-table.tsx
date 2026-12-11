@@ -392,8 +392,8 @@ export function RunsTable({ leftLabel }: { leftLabel?: string }) {
   }
 
   return (
-    <div className="runs-layout h-full">
-      <div className="runs-layout-inner">
+    <div className="h-full @container">
+      <div className="relative flex h-full gap-3">
         <RunsFilterSidebar />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-y-2 overflow-hidden">
           {content}
