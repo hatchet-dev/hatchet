@@ -31,10 +31,77 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 	ctx, span := telemetry.NewSpan(ctx, "v2-push-event")
 	defer span.End()
 
+	namespace := repov2.DefaultNamespace
+
+	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "tenant.id", Value: tenant.ID},
+		telemetry.AttributeKV{Key: "event.id", Value: event.ID},
+		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
+	)
+
+	if err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, []*repov2.UserEvent{event}, tasks); err != nil {
+		return nil, v2WriteError(err)
+	}
+
+	return v2EventResponse(tenant.ID, event, req), nil
+}
+
+// bulkPushV2 is pushV2 for every event of the request, written as one batch: the events, then the
+// tasks they triggered. The whole request is validated first; an invalid event fails it whole, as v1.
+func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
+	ctx, span := telemetry.NewSpan(ctx, "v2-bulk-push-event")
+	defer span.End()
+
+	if len(req.Events) == 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("No events to ingest"))
+	}
+
+	if len(req.Events) > 1000 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: too many events - %d is over maximum (1000)", len(req.Events)))
+	}
+
+	namespace := repov2.DefaultNamespace
+	events := make([]*repov2.UserEvent, 0, len(req.Events))
+	tasks := make([]repov2.CreateTaskOpts, 0, len(req.Events))
+	res := make([]*contracts.Event, 0, len(req.Events))
+
+	for _, e := range req.Events {
+		event, triggered, err := i.newV2Event(ctx, tenant.ID, namespace, e)
+
+		if err != nil {
+			return nil, err
+		}
+
+		events = append(events, event)
+		tasks = append(tasks, triggered...)
+		res = append(res, v2EventResponse(tenant.ID, event, e))
+	}
+
+	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "tenant.id", Value: tenant.ID},
+		telemetry.AttributeKV{Key: "v2.events", Value: len(events)},
+		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
+	)
+
+	if err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, events, tasks); err != nil {
+		return nil, v2WriteError(err)
+	}
+
+	return &contracts.Events{Events: res}, nil
+}
+
+// newV2Event validates one pushed event as v1 does and resolves the tasks its key triggers.
+func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, namespace string, req *contracts.PushEventRequest) (*repov2.UserEvent, []repov2.CreateTaskOpts, error) {
 	payload := []byte(req.Payload)
 
 	if err := v1.ValidateJSONB(payload, "payload"); err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+		return nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
 	}
 
 	var additionalMeta []byte
@@ -43,22 +110,20 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 		additionalMeta = []byte(*req.AdditionalMetadata)
 
 		if err := v1.ValidateJSONB(additionalMeta, "additionalMetadata"); err != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
+			return nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
 		}
 	}
-
-	namespace := repov2.DefaultNamespace
 
 	eventID, err := uuid.NewV7()
 
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	configs, err := i.repov2.Configs().ListForEventKey(ctx, tenant.ID, namespace, req.Key)
+	configs, err := i.repov2.Configs().ListForEventKey(ctx, tenantID, namespace, req.Key)
 
 	if err != nil {
-		return nil, fmt.Errorf("could not resolve event triggers: %w", err)
+		return nil, nil, fmt.Errorf("could not resolve event triggers: %w", err)
 	}
 
 	tasks := make([]repov2.CreateTaskOpts, 0, len(configs))
@@ -67,7 +132,7 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 		taskID, err := uuid.NewV7()
 
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		tasks = append(tasks, repov2.CreateTaskOpts{
@@ -80,55 +145,26 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 		})
 	}
 
-	telemetry.WithAttributes(span,
-		telemetry.AttributeKV{Key: "tenant.id", Value: tenant.ID},
-		telemetry.AttributeKV{Key: "event.id", Value: eventID},
-		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
-	)
+	return &repov2.UserEvent{ID: eventID, Key: req.Key, Payload: payload}, tasks, nil
+}
 
-	event := &repov2.UserEvent{ID: eventID, Key: req.Key, Payload: payload}
-
-	if err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, event, tasks); err != nil {
-		if errors.Is(err, repov2.ErrNamespaceNotPlaced) {
-			return nil, connect.NewError(connect.CodeUnavailable, err)
-		}
-
-		return nil, err
-	}
-
+func v2EventResponse(tenantID uuid.UUID, event *repov2.UserEvent, req *contracts.PushEventRequest) *contracts.Event {
 	return &contracts.Event{
-		TenantId:           tenant.ID.String(),
-		EventId:            eventID.String(),
+		TenantId:           tenantID.String(),
+		EventId:            event.ID.String(),
 		Key:                req.Key,
 		Payload:            req.Payload,
 		EventTimestamp:     timestamppb.New(time.Now()),
 		AdditionalMetadata: req.AdditionalMetadata,
-	}, nil
+	}
 }
 
-// bulkPushV2 is pushV2 for each event, in order.
-func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
-	if len(req.Events) == 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("No events to ingest"))
+func v2WriteError(err error) error {
+	if errors.Is(err, repov2.ErrNamespaceNotPlaced) {
+		return connect.NewError(connect.CodeUnavailable, err)
 	}
 
-	if len(req.Events) > 1000 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: too many events - %d is over maximum (1000)", len(req.Events)))
-	}
-
-	events := make([]*contracts.Event, 0, len(req.Events))
-
-	for _, e := range req.Events {
-		event, err := i.pushV2(ctx, tenant, e)
-
-		if err != nil {
-			return nil, err
-		}
-
-		events = append(events, event)
-	}
-
-	return &contracts.Events{Events: events}, nil
+	return err
 }
 
 func (i *IngestorImpl) replaySingleEventV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.ReplayEventRequest) (*contracts.Event, error) {
