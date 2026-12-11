@@ -190,7 +190,7 @@ type TenantRepository interface {
 
 	GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error)
 
-	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID, dayStart, dayEnd time.Time) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
+	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
 }
 
 type tenantRepository struct {
@@ -962,10 +962,6 @@ func getPartitionName() pgtype.Text {
 	return sqlchelpers.TextFromStr(hostname)
 }
 
-func (r *tenantRepository) CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID, dayStart, dayEnd time.Time) ([]*sqlcv1.CountTenantFeatureUsageRow, error) {
-	return r.queries.CountTenantFeatureUsage(ctx, r.pool.ForShared(), sqlcv1.CountTenantFeatureUsageParams{
-		Tenantids: tenantIds,
-		Daystart:  sqlchelpers.TimestamptzFromTime(dayStart),
-		Dayend:    sqlchelpers.TimestamptzFromTime(dayEnd),
-	})
+func (r *tenantRepository) CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error) {
+	return r.queries.CountTenantFeatureUsage(ctx, r.pool.ForShared(), tenantIds)
 }

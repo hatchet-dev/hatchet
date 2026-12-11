@@ -69,13 +69,12 @@ sandbox_provider_counts AS (
         AND deleted_at IS NULL
     GROUP BY tenant_id
 ),
-sandboxes_created_counts AS (
-    SELECT tenant_id, COUNT(*) AS created_count
+sandbox_counts AS (
+    SELECT tenant_id, COUNT(*) AS sandbox_count
     FROM v1_sandbox
     WHERE
         tenant_id = ANY(@tenantIds::uuid[])
-        AND created_at >= @dayStart::timestamptz
-        AND created_at < @dayEnd::timestamptz
+        AND deleted_at IS NULL
     GROUP BY tenant_id
 ),
 serverless_endpoint_counts AS (
@@ -100,7 +99,10 @@ active_workers AS (
     FROM "Worker"
     WHERE
         "tenantId" = ANY(@tenantIds::uuid[])
-        AND "lastHeartbeatAt" >= @dayStart::timestamptz
+        AND "dispatcherId" IS NOT NULL
+        AND "lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
+        AND "isActive" = true
+        AND "isPaused" = false
     GROUP BY "tenantId"
 )
 
@@ -113,7 +115,7 @@ SELECT
     COALESCE(tnc.strategy_count, 0)::bigint AS tenant_concurrency_strategy_count,
     COALESCE(f.filter_count, 0)::bigint AS filter_count,
     COALESCE(sp.provider_count, 0)::bigint AS sandbox_provider_count,
-    COALESCE(sc.created_count, 0)::bigint AS sandboxes_created_count,
+    COALESCE(sc.sandbox_count, 0)::bigint AS sandbox_count,
     COALESCE(se.endpoint_count, 0)::bigint AS serverless_endpoint_count,
     COALESCE(st.topic_count, 0)::bigint AS stream_topic_count,
     COALESCE(aw.worker_count, 0)::bigint AS active_worker_count,
@@ -125,7 +127,7 @@ LEFT JOIN task_concurrency_counts tc ON tc.tenant_id = t.tenant_id
 LEFT JOIN tenant_concurrency_counts tnc ON tnc.tenant_id = t.tenant_id
 LEFT JOIN filter_counts f ON f.tenant_id = t.tenant_id
 LEFT JOIN sandbox_provider_counts sp ON sp.tenant_id = t.tenant_id
-LEFT JOIN sandboxes_created_counts sc ON sc.tenant_id = t.tenant_id
+LEFT JOIN sandbox_counts sc ON sc.tenant_id = t.tenant_id
 LEFT JOIN serverless_endpoint_counts se ON se.tenant_id = t.tenant_id
 LEFT JOIN stream_topic_counts st ON st.tenant_id = t.tenant_id
 LEFT JOIN active_workers aw ON aw.tenant_id = t.tenant_id
