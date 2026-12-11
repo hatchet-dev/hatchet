@@ -475,7 +475,7 @@ FROM
 WHERE
     c.partition_id = $1::smallint
     AND c.state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
-    AND c.id >= COALESCE((
+    AND c.id + 1 >= COALESCE((
         SELECT max(o.id)
         FROM v2_stream_chunk o
         WHERE
@@ -493,8 +493,11 @@ type ListRetainedChunksFromParams struct {
 }
 
 // The partition's chunks whose Postgres copy may hold an event with id above @after_id: the last
-// chunk activated at or below it and every later one still in Postgres. An OLAP writer starting
-// from a checkpoint reads these, not only the open and closing ones: what it missed may be sealed.
+// chunk activated at or below it, the one before it (a writer that cached the previous chunk commits
+// into it through the seal grace, so ids interleave across one roll and that chunk can hold ids above
+// the next chunk's first; chunk ids are consecutive within a partition), and every later one still in
+// Postgres. An OLAP writer starting from a checkpoint reads these, not only the open and closing
+// ones: what it missed may be sealed.
 func (q *Queries) ListRetainedChunksFrom(ctx context.Context, db DBTX, arg ListRetainedChunksFromParams) ([]int64, error) {
 	rows, err := db.Query(ctx, listRetainedChunksFrom, arg.PartitionID, arg.AfterID)
 	if err != nil {

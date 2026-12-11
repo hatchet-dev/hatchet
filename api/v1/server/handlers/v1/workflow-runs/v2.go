@@ -83,6 +83,10 @@ func v2ListOpts(filters workflowRunFilters, onlyTasks bool, limit, offset int64)
 		Offset:                offset,
 	}
 
+	if filters.IdempotencyKeys != nil {
+		opts.IdempotencyKeys = *filters.IdempotencyKeys
+	}
+
 	// as v1: the worker filter is the task list's, the parent filter the run list's
 	if onlyTasks {
 		opts.WorkerID = filters.WorkerId
@@ -160,7 +164,7 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 			}
 
 			for _, row := range rows {
-				children[*row.ParentTaskID] = append(children[*row.ParentTaskID], transformers.V2RunToTaskSummary(row, nil, transformers.WithPayloads(canViewPayloads)))
+				children[*row.ParentTaskID] = append(children[*row.ParentTaskID], transformers.V2RunToTaskSummary(row, nil, 0, transformers.WithPayloads(canViewPayloads)))
 			}
 		}
 	}
@@ -171,10 +175,23 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 		}
 	}
 
+	// how many children each run spawned (the dashboard expands a run on it)
+	ids := make([]uuid.UUID, 0, len(runs))
+
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+
+	spawned, err := olap.CountChildren(ctx, tenantID, ids)
+
+	if err != nil {
+		return nil, err
+	}
+
 	rows := make([]gen.V1TaskSummary, 0, len(runs))
 
 	for _, run := range runs {
-		rows = append(rows, transformers.V2RunToTaskSummary(run, children[run.ID], transformers.WithPayloads(canViewPayloads)))
+		rows = append(rows, transformers.V2RunToTaskSummary(run, children[run.ID], spawned[run.ID], transformers.WithPayloads(canViewPayloads)))
 	}
 
 	return gen.V1WorkflowRunList200JSONResponse(gen.V1TaskSummaryList{
@@ -390,10 +407,22 @@ func (t *V1WorkflowRunsService) getV2(ctx echo.Context, run *repov2.RunRow) (gen
 		return nil, err
 	}
 
+	ids := make([]uuid.UUID, 0, len(tasks))
+
+	for _, task := range tasks {
+		ids = append(ids, task.ID)
+	}
+
+	spawned, err := t.config.V2.OLAP().CountChildren(reqCtx, run.TenantID, ids)
+
+	if err != nil {
+		return nil, err
+	}
+
 	rows := make([]gen.V1TaskSummary, 0, len(tasks))
 
 	for _, task := range tasks {
-		rows = append(rows, transformers.V2RunToTaskSummary(task, nil, transformers.WithPayloads(payloads)))
+		rows = append(rows, transformers.V2RunToTaskSummary(task, nil, spawned[task.ID], transformers.WithPayloads(payloads)))
 	}
 
 	workflowConfig := make(map[string]interface{})

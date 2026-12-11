@@ -977,21 +977,25 @@ func (r *configRepository) DescribeVersions(ctx context.Context, ids []uuid.UUID
 	infos := make(map[uuid.UUID]*TaskVersionInfo, len(rows))
 
 	for _, row := range rows {
-		infos[row.ID] = &TaskVersionInfo{
-			ID:               row.ID,
-			Revision:         row.Revision,
-			Name:             row.Name,
-			Kind:             row.Kind,
-			ParentID:         row.ParentTaskVersionID,
-			StepReadableID:   textPtr(row.StepReadableID),
-			ActionID:         row.ActionID.String,
-			ScheduleTimeout:  fromInterval(row.ScheduleTimeout),
-			ExecutionTimeout: fromInterval(row.ExecutionTimeout),
-			Steps:            row.Steps,
-		}
+		infos[row.ID] = taskVersionInfoOf(row)
 	}
 
 	return infos, nil
+}
+
+func taskVersionInfoOf(row *sqlcv2.ListTaskVersionsByIDsRow) *TaskVersionInfo {
+	return &TaskVersionInfo{
+		ID:               row.ID,
+		Revision:         row.Revision,
+		Name:             row.Name,
+		Kind:             row.Kind,
+		ParentID:         row.ParentTaskVersionID,
+		StepReadableID:   textPtr(row.StepReadableID),
+		ActionID:         row.ActionID.String,
+		ScheduleTimeout:  fromInterval(row.ScheduleTimeout),
+		ExecutionTimeout: fromInterval(row.ExecutionTimeout),
+		Steps:            row.Steps,
+	}
 }
 
 func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error) {

@@ -14,7 +14,7 @@ func (t *TasksService) V1TaskEventList(ctx echo.Context, request gen.V1TaskEvent
 	tenantId := tenant.ID
 
 	if run := v2Task(ctx); run != nil {
-		return t.eventsV2(ctx, run)
+		return t.eventsV2(ctx, run, request.Params.Limit, request.Params.Offset)
 	}
 
 	task := ctx.Get("task").(*sqlcv1.V1TasksOlap)

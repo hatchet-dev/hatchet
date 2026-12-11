@@ -1415,6 +1415,7 @@ INSERT INTO v2_olap_run (
     parent_task_id,
     display_name,
     triggering_event_id,
+    idempotency_key,
     additional_metadata,
     tenant_namespace_id,
     created_event_id
@@ -1431,8 +1432,9 @@ INSERT INTO v2_olap_run (
     $9::uuid,
     $10::text,
     $11::uuid,
-    $12::jsonb,
-    $13::bigint,
+    $12::text,
+    $13::jsonb,
+    $14::bigint,
     $3::bigint
 ) ON CONFLICT (id) DO NOTHING
 `
@@ -1455,16 +1457,16 @@ type InsertOLAPRunParams struct {
 	ParentTaskID       *uuid.UUID        `json:"parent_task_id"`
 	DisplayName        string            `json:"display_name"`
 	TriggeringEventID  *uuid.UUID        `json:"triggering_event_id"`
+	IdempotencyKey     pgtype.Text       `json:"idempotency_key"`
 	AdditionalMetadata []byte            `json:"additional_metadata"`
 	TenantNamespaceID  int64             `json:"tenant_namespace_id"`
 }
 
 // The OLAP read tables of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
 // controllers' OLAP process, one pipelined batch per namespace batch of the follower, and the reads
-// of the LIST endpoints that sqlc can express. Every write is guarded by the row's pointer
-// (last_event_id below the event applied), so a batch replayed after a crash is a no-op; the list
-// statements over the not-yet-projected tail of the log are hand-written in pkg/repository/v2/olap.go
-// because the chunk tables they read are named at run time.
+// of the GET and LIST endpoints. Every write is guarded by the row's pointer (last_event_id below the
+// event applied), so a batch replayed after a crash is a no-op. The not-yet-projected tail of the log
+// is read with tail.sql's cursor read on the chunk tables and merged in Go (pkg/repository/v2/olap_read.go).
 // Projection of TASK_CREATED. The conflict is a replay.
 func (q *Queries) InsertOLAPRun(ctx context.Context, db DBTX, arg []InsertOLAPRunParams) *InsertOLAPRunBatchResults {
 	batch := &pgx.Batch{}
@@ -1481,6 +1483,7 @@ func (q *Queries) InsertOLAPRun(ctx context.Context, db DBTX, arg []InsertOLAPRu
 			a.ParentTaskID,
 			a.DisplayName,
 			a.TriggeringEventID,
+			a.IdempotencyKey,
 			a.AdditionalMetadata,
 			a.TenantNamespaceID,
 		}
@@ -3910,17 +3913,17 @@ func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
 }
 
 const updateOLAPRunAssigned = `-- name: UpdateOLAPRunAssigned :batchexec
+
 UPDATE
     v2_olap_run
 SET
-    status = 'RUNNING',
-    worker_id = $1::uuid,
-    retry_count = $2::integer,
-    last_event_id = $3::bigint,
+    status = CASE WHEN last_event_id < $1::bigint THEN 'RUNNING'::v2_olap_run_status ELSE status END,
+    worker_id = CASE WHEN last_event_id < $1::bigint THEN $2::uuid ELSE COALESCE(worker_id, $2::uuid) END,
+    retry_count = GREATEST(retry_count, $3::integer),
+    last_event_id = GREATEST(last_event_id, $1::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
 WHERE
     id = $5::uuid
-    AND last_event_id < $3::bigint
 `
 
 type UpdateOLAPRunAssignedBatchResults struct {
@@ -3930,21 +3933,26 @@ type UpdateOLAPRunAssignedBatchResults struct {
 }
 
 type UpdateOLAPRunAssignedParams struct {
+	EventID  int64     `json:"event_id"`
 	WorkerID uuid.UUID `json:"worker_id"`
 	Attempt  int32     `json:"attempt"`
-	EventID  int64     `json:"event_id"`
 	ChunkID  int64     `json:"chunk_id"`
 	ID       uuid.UUID `json:"id"`
 }
 
+// The lifecycle updates below are order-independent and idempotent (Codex, 2026-12-11): a wake-up can
+// deliver a task's completion before its assignment, so the status, the worker and the pointer move
+// only for an event above the row's pointer, while the fields an older event owns (started_at, the
+// attempt, the chunk list) are filled whatever the order: COALESCE, GREATEST and the membership check
+// of v2_append_chunk make a replayed or late event a no-op for them.
 // Projection of TASK_ASSIGNED: the task is on its way to a worker (v1 reads ASSIGNED as RUNNING).
 func (q *Queries) UpdateOLAPRunAssigned(ctx context.Context, db DBTX, arg []UpdateOLAPRunAssignedParams) *UpdateOLAPRunAssignedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
+			a.EventID,
 			a.WorkerID,
 			a.Attempt,
-			a.EventID,
 			a.ChunkID,
 			a.ID,
 		}
@@ -3982,13 +3990,13 @@ SET
     status = $1::v2_olap_run_status,
     finished_at = $2::timestamptz,
     error_message = $3::text,
-    retry_count = COALESCE($4::integer, retry_count),
+    retry_count = GREATEST(retry_count, COALESCE($4::integer, 0)),
     finalized_event_id = $5::bigint,
-    last_event_id = $5::bigint,
+    last_event_id = GREATEST(last_event_id, $5::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, $6::bigint)
 WHERE
     id = $7::uuid
-    AND last_event_id < $5::bigint
+    AND finalized_event_id IS NULL
 `
 
 type UpdateOLAPRunFinalBatchResults struct {
@@ -4008,7 +4016,7 @@ type UpdateOLAPRunFinalParams struct {
 }
 
 // Projection of TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED and TASK_SKIPPED: the final event is
-// where the output is.
+// where the output is. A final event is the last of its task's lifecycle, so it wins over any pointer.
 func (q *Queries) UpdateOLAPRunFinal(ctx context.Context, db DBTX, arg []UpdateOLAPRunFinalParams) *UpdateOLAPRunFinalBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
@@ -4052,14 +4060,13 @@ const updateOLAPRunRequeued = `-- name: UpdateOLAPRunRequeued :batchexec
 UPDATE
     v2_olap_run
 SET
-    status = 'QUEUED',
-    worker_id = NULL,
-    retry_count = $1::integer,
-    last_event_id = $2::bigint,
+    status = CASE WHEN last_event_id < $1::bigint THEN 'QUEUED'::v2_olap_run_status ELSE status END,
+    worker_id = CASE WHEN last_event_id < $1::bigint THEN NULL ELSE worker_id END,
+    retry_count = GREATEST(retry_count, $2::integer),
+    last_event_id = GREATEST(last_event_id, $1::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
 WHERE
     id = $4::uuid
-    AND last_event_id < $2::bigint
 `
 
 type UpdateOLAPRunRequeuedBatchResults struct {
@@ -4069,8 +4076,8 @@ type UpdateOLAPRunRequeuedBatchResults struct {
 }
 
 type UpdateOLAPRunRequeuedParams struct {
-	Attempt int32     `json:"attempt"`
 	EventID int64     `json:"event_id"`
+	Attempt int32     `json:"attempt"`
 	ChunkID int64     `json:"chunk_id"`
 	ID      uuid.UUID `json:"id"`
 }
@@ -4080,8 +4087,8 @@ func (q *Queries) UpdateOLAPRunRequeued(ctx context.Context, db DBTX, arg []Upda
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.Attempt,
 			a.EventID,
+			a.Attempt,
 			a.ChunkID,
 			a.ID,
 		}
@@ -4116,14 +4123,13 @@ const updateOLAPRunStarted = `-- name: UpdateOLAPRunStarted :batchexec
 UPDATE
     v2_olap_run
 SET
-    status = 'RUNNING',
-    started_at = COALESCE(started_at, $1::timestamptz),
-    retry_count = COALESCE($2::integer, retry_count),
-    last_event_id = $3::bigint,
+    status = CASE WHEN last_event_id < $1::bigint THEN 'RUNNING'::v2_olap_run_status ELSE status END,
+    started_at = COALESCE(started_at, $2::timestamptz),
+    retry_count = GREATEST(retry_count, COALESCE($3::integer, 0)),
+    last_event_id = GREATEST(last_event_id, $1::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, $4::bigint)
 WHERE
     id = $5::uuid
-    AND last_event_id < $3::bigint
 `
 
 type UpdateOLAPRunStartedBatchResults struct {
@@ -4133,9 +4139,9 @@ type UpdateOLAPRunStartedBatchResults struct {
 }
 
 type UpdateOLAPRunStartedParams struct {
+	EventID int64              `json:"event_id"`
 	At      pgtype.Timestamptz `json:"at"`
 	Attempt pgtype.Int4        `json:"attempt"`
-	EventID int64              `json:"event_id"`
 	ChunkID int64              `json:"chunk_id"`
 	ID      uuid.UUID          `json:"id"`
 }
@@ -4145,9 +4151,9 @@ func (q *Queries) UpdateOLAPRunStarted(ctx context.Context, db DBTX, arg []Updat
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
+			a.EventID,
 			a.At,
 			a.Attempt,
-			a.EventID,
 			a.ChunkID,
 			a.ID,
 		}

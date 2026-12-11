@@ -1,9 +1,8 @@
 -- The OLAP read tables of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
 -- controllers' OLAP process, one pipelined batch per namespace batch of the follower, and the reads
--- of the LIST endpoints that sqlc can express. Every write is guarded by the row's pointer
--- (last_event_id below the event applied), so a batch replayed after a crash is a no-op; the list
--- statements over the not-yet-projected tail of the log are hand-written in pkg/repository/v2/olap.go
--- because the chunk tables they read are named at run time.
+-- of the GET and LIST endpoints. Every write is guarded by the row's pointer (last_event_id below the
+-- event applied), so a batch replayed after a crash is a no-op. The not-yet-projected tail of the log
+-- is read with tail.sql's cursor read on the chunk tables and merged in Go (pkg/repository/v2/olap_read.go).
 
 -- name: InsertOLAPRun :batchexec
 -- Projection of TASK_CREATED. The conflict is a replay.
@@ -20,6 +19,7 @@ INSERT INTO v2_olap_run (
     parent_task_id,
     display_name,
     triggering_event_id,
+    idempotency_key,
     additional_metadata,
     tenant_namespace_id,
     created_event_id
@@ -36,69 +36,73 @@ INSERT INTO v2_olap_run (
     sqlc.narg('parent_task_id')::uuid,
     @display_name::text,
     sqlc.narg('triggering_event_id')::uuid,
+    sqlc.narg('idempotency_key')::text,
     sqlc.narg('additional_metadata')::jsonb,
     @tenant_namespace_id::bigint,
     @event_id::bigint
 ) ON CONFLICT (id) DO NOTHING;
+
+-- The lifecycle updates below are order-independent and idempotent (Codex, 2026-12-11): a wake-up can
+-- deliver a task's completion before its assignment, so the status, the worker and the pointer move
+-- only for an event above the row's pointer, while the fields an older event owns (started_at, the
+-- attempt, the chunk list) are filled whatever the order: COALESCE, GREATEST and the membership check
+-- of v2_append_chunk make a replayed or late event a no-op for them.
 
 -- name: UpdateOLAPRunAssigned :batchexec
 -- Projection of TASK_ASSIGNED: the task is on its way to a worker (v1 reads ASSIGNED as RUNNING).
 UPDATE
     v2_olap_run
 SET
-    status = 'RUNNING',
-    worker_id = @worker_id::uuid,
-    retry_count = @attempt::integer,
-    last_event_id = @event_id::bigint,
+    status = CASE WHEN last_event_id < @event_id::bigint THEN 'RUNNING'::v2_olap_run_status ELSE status END,
+    worker_id = CASE WHEN last_event_id < @event_id::bigint THEN @worker_id::uuid ELSE COALESCE(worker_id, @worker_id::uuid) END,
+    retry_count = GREATEST(retry_count, @attempt::integer),
+    last_event_id = GREATEST(last_event_id, @event_id::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
-    id = @id::uuid
-    AND last_event_id < @event_id::bigint;
+    id = @id::uuid;
 
 -- name: UpdateOLAPRunStarted :batchexec
 -- Projection of TASK_STARTED. A report that names no attempt is on the task's current one.
 UPDATE
     v2_olap_run
 SET
-    status = 'RUNNING',
+    status = CASE WHEN last_event_id < @event_id::bigint THEN 'RUNNING'::v2_olap_run_status ELSE status END,
     started_at = COALESCE(started_at, @at::timestamptz),
-    retry_count = COALESCE(sqlc.narg('attempt')::integer, retry_count),
-    last_event_id = @event_id::bigint,
+    retry_count = GREATEST(retry_count, COALESCE(sqlc.narg('attempt')::integer, 0)),
+    last_event_id = GREATEST(last_event_id, @event_id::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
-    id = @id::uuid
-    AND last_event_id < @event_id::bigint;
+    id = @id::uuid;
 
 -- name: UpdateOLAPRunFinal :batchexec
 -- Projection of TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED and TASK_SKIPPED: the final event is
--- where the output is.
+-- where the output is. A final event is the last of its task's lifecycle, so it wins over any pointer.
 UPDATE
     v2_olap_run
 SET
     status = @status::v2_olap_run_status,
     finished_at = @at::timestamptz,
     error_message = sqlc.narg('error_message')::text,
-    retry_count = COALESCE(sqlc.narg('attempt')::integer, retry_count),
+    retry_count = GREATEST(retry_count, COALESCE(sqlc.narg('attempt')::integer, 0)),
     finalized_event_id = @event_id::bigint,
-    last_event_id = @event_id::bigint,
+    last_event_id = GREATEST(last_event_id, @event_id::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND last_event_id < @event_id::bigint;
+    AND finalized_event_id IS NULL;
 
 -- name: UpdateOLAPRunRequeued :batchexec
 -- Projection of TASK_REQUEUED: back in the queue on the next attempt, no worker.
 UPDATE
     v2_olap_run
 SET
-    status = 'QUEUED',
-    worker_id = NULL,
-    retry_count = @attempt::integer,
-    last_event_id = @event_id::bigint,
+    status = CASE WHEN last_event_id < @event_id::bigint THEN 'QUEUED'::v2_olap_run_status ELSE status END,
+    worker_id = CASE WHEN last_event_id < @event_id::bigint THEN NULL ELSE worker_id END,
+    retry_count = GREATEST(retry_count, @attempt::integer),
+    last_event_id = GREATEST(last_event_id, @event_id::bigint),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
-    id = @id::uuid
-    AND last_event_id < @event_id::bigint;
+    id = @id::uuid;
 
 -- name: InsertOLAPEvent :batchexec
 -- Projection of USER_EVENT_RECEIVED: the row is the locator of the body (last_event_id in chunk_id).
@@ -268,6 +272,7 @@ WHERE
     AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR r.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
     AND (sqlc.narg('metadata_all')::jsonb IS NULL OR r.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
     AND (sqlc.narg('metadata_any')::jsonb[] IS NULL OR r.additional_metadata @> ANY(sqlc.narg('metadata_any')::jsonb[]))
+    AND (sqlc.narg('idempotency_keys')::text[] IS NULL OR r.idempotency_key = ANY(sqlc.narg('idempotency_keys')::text[]))
     AND NOT (r.id = ANY(@exclude_ids::uuid[]))
 ORDER BY
     r.id DESC
@@ -297,6 +302,7 @@ WHERE
     AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR r.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
     AND (sqlc.narg('metadata_all')::jsonb IS NULL OR r.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
     AND (sqlc.narg('metadata_any')::jsonb[] IS NULL OR r.additional_metadata @> ANY(sqlc.narg('metadata_any')::jsonb[]))
+    AND (sqlc.narg('idempotency_keys')::text[] IS NULL OR r.idempotency_key = ANY(sqlc.narg('idempotency_keys')::text[]))
     AND NOT (r.id = ANY(@exclude_ids::uuid[]));
 
 -- name: ListOLAPRunIDs :many
@@ -354,7 +360,9 @@ ORDER BY
     bucket;
 
 -- name: ListOLAPChildren :many
--- A parent's children, oldest first: a DAG run's tasks, the children a fan-out parent nests.
+-- A parent's children, oldest first: a DAG run's tasks, the children a fan-out parent nests. A child
+-- is created after its parent, so its UUIDv7 is above the parent's: id_from (the smallest parent id)
+-- prunes the day partitions before the parents'.
 SELECT
     *
 FROM
@@ -362,6 +370,34 @@ FROM
 WHERE
     parent_task_id = ANY(@parent_task_ids::uuid[])
     AND tenant_id = @tenant_id::uuid
+    AND id >= @id_from::uuid
+ORDER BY
+    id;
+
+-- name: CountOLAPChildren :many
+-- How many children each parent has (the API's numSpawnedChildren).
+SELECT
+    parent_task_id,
+    count(*) AS count
+FROM
+    v2_olap_run
+WHERE
+    parent_task_id = ANY(@parent_task_ids::uuid[])
+    AND tenant_id = @tenant_id::uuid
+    AND id >= @id_from::uuid
+GROUP BY
+    parent_task_id;
+
+-- name: ListRetainedChunkIDs :many
+-- Which of the given chunks still have their Postgres copy: a probe of a dropped chunk's table would
+-- abort the batch it rides in.
+SELECT
+    id
+FROM
+    v2_stream_chunk
+WHERE
+    id = ANY(@ids::bigint[])
+    AND state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
 ORDER BY
     id;
 
@@ -370,7 +406,8 @@ ORDER BY
 SELECT
     id,
     triggering_event_id,
-    status
+    status,
+    last_event_id
 FROM
     v2_olap_run
 WHERE

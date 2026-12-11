@@ -47,6 +47,8 @@ type OLAPRepository interface {
 	ListChildren(ctx context.Context, tenantID uuid.UUID, parentIDs []uuid.UUID) ([]*RunRow, error)
 	// GetShape is a DAG version's steps and edges.
 	GetShape(ctx context.Context, taskVersionID uuid.UUID) ([]*ShapeStep, error)
+	// CountChildren is how many children each parent has, from the table (the API's numSpawnedChildren).
+	CountChildren(ctx context.Context, tenantID uuid.UUID, parentIDs []uuid.UUID) (map[uuid.UUID]int, error)
 
 	// ListRuns is the runs list with v1's filters: the OLAP rows and the tail merged, newest first,
 	// with the total before the page.
@@ -82,6 +84,7 @@ type RunRow struct {
 	WorkerID           *uuid.UUID
 	RetryCount         int32
 	TriggeringEventID  *uuid.UUID
+	IdempotencyKey     *string
 	AdditionalMetadata []byte
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
@@ -164,6 +167,7 @@ type ListRunsOpts struct {
 	WorkerID          *uuid.UUID
 	ParentTaskID      *uuid.UUID
 	TriggeringEventID *uuid.UUID
+	IdempotencyKeys   []string
 	// AdditionalMetadata is the key:value pairs; Any makes them an OR (v1's default past one pair)
 	AdditionalMetadata    map[string]string
 	AdditionalMetadataAny bool
@@ -210,10 +214,11 @@ const (
 	pendingGrace = 30 * time.Second
 	// versionCacheSize bounds the versions remembered for the tasks created under them
 	versionCacheSize = 10_000
-	// tailPage bounds one read of a namespace's tail. The tail is the writer's lag (wake-ups plus a
-	// 1 s backstop, checkpointed every tick), so a page this deep means the writer is far behind and
-	// the list is served from what is projected plus this much of the tail.
-	tailPage = 50_000
+	// tailPage is one read of a namespace's tail; a chunk is read page after page to its end. tailMax
+	// bounds the whole tail a list folds in: the tail is the writer's lag (wake-ups plus a 1 s
+	// backstop, checkpointed every tick), and past this the list is refused rather than served short.
+	tailPage = 10_000
+	tailMax  = 200_000
 )
 
 // pendingTask holds the lifecycle events of a task whose TASK_CREATED has not been projected yet.
@@ -334,7 +339,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 		}
 	}
 
-	versions, err := r.describeVersions(ctx, versionIDs)
+	versions, err := r.describeVersions(ctx, db, versionIDs)
 
 	if err != nil {
 		return err
@@ -409,9 +414,52 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 			ParentTaskID:       h.ParentTaskID,
 			DisplayName:        v.Name,
 			TriggeringEventID:  trigger,
+			IdempotencyKey:     nullTextPtr(h.IdempotencyKey),
 			AdditionalMetadata: h.AdditionalMetadata,
 			TenantNamespaceID:  ns.ID,
 		}})
+	}
+
+	// the held events of tasks whose creation this writer will never see (it predates the writer, or
+	// the hole re-read has not brought it within the grace): their rows come from the core views
+	var expired []EventRow
+
+	if hold {
+		expired = r.takeExpired(ns.ID)
+	}
+
+	for _, row := range expired {
+		run, err := r.GetRun(ctx, row.TopicID, false)
+
+		if err != nil {
+			return err
+		}
+
+		if run == nil {
+			r.l.Warn().Str("task_id", row.TopicID.String()).Msg("v2 olap: dropping a lifecycle event of a task that is in neither the OLAP table nor the core views")
+			continue
+		}
+
+		if !inBatch[row.TopicID] {
+			inBatch[row.TopicID] = true
+			r.queries.InsertOLAPRun(ctx, p.DB(), []sqlcv2.InsertOLAPRunParams{{
+				TenantID:           run.TenantID,
+				Namespace:          run.Namespace,
+				EventID:            run.CreatedEventID,
+				ChunkID:            run.chunks()[0],
+				ID:                 run.ID,
+				TaskVersionID:      run.TaskVersionID,
+				Kind:               run.Kind,
+				RootTaskID:         run.RootTaskID,
+				ParentTaskID:       run.ParentTaskID,
+				DisplayName:        run.DisplayName,
+				TriggeringEventID:  run.TriggeringEventID,
+				AdditionalMetadata: run.AdditionalMetadata,
+				TenantNamespaceID:  run.TenantNamespaceID,
+			}})
+		}
+
+		lifecycle = append(lifecycle, row)
 	}
 
 	// in id order: a task's events apply in the order they were written
@@ -539,13 +587,6 @@ func (r *olapRepository) takePending(tenantNamespaceID int64, created []EventRow
 		}
 	}
 
-	for id, pt := range byTask {
-		if time.Since(pt.since) > pendingGrace {
-			r.l.Warn().Str("task_id", id.String()).Int("events", len(pt.rows)).Msg("v2 olap: dropping lifecycle events of a task with no row (it predates this writer)")
-			delete(byTask, id)
-		}
-	}
-
 	if len(byTask) == 0 {
 		delete(r.pending, tenantNamespaceID)
 	}
@@ -553,6 +594,34 @@ func (r *olapRepository) takePending(tenantNamespaceID int64, created []EventRow
 	return out
 }
 
+// takeExpired returns the held events whose task's creation has not arrived within the grace: the
+// caller projects them from the core views (the row exists there whether the task predates the
+// writer or its creation is late).
+func (r *olapRepository) takeExpired(tenantNamespaceID int64) []EventRow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var out []EventRow
+
+	for id, pt := range r.pending[tenantNamespaceID] {
+		if time.Since(pt.since) > pendingGrace {
+			out = append(out, pt.rows...)
+			delete(r.pending[tenantNamespaceID], id)
+		}
+	}
+
+	if len(r.pending[tenantNamespaceID]) == 0 {
+		delete(r.pending, tenantNamespaceID)
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+
+	return out
+}
+
+// Hold is the lowest held event id of the namespace within the grace. An event past the grace no
+// longer holds the checkpoint (a quiet namespace gets no Apply to resolve it through; the next Apply
+// projects it from the core views, see takeExpired).
 func (r *olapRepository) Hold(tenantNamespaceID int64) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -560,6 +629,10 @@ func (r *olapRepository) Hold(tenantNamespaceID int64) int64 {
 	var hold int64
 
 	for _, pt := range r.pending[tenantNamespaceID] {
+		if time.Since(pt.since) > pendingGrace {
+			continue
+		}
+
 		for _, row := range pt.rows {
 			if hold == 0 || row.ID < hold {
 				hold = row.ID
@@ -570,8 +643,9 @@ func (r *olapRepository) Hold(tenantNamespaceID int64) int64 {
 	return hold
 }
 
-// describeVersions is DescribeVersions through the cache.
-func (r *olapRepository) describeVersions(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error) {
+// describeVersions is DescribeVersions through the cache, on db (a read inside a list's transaction
+// must not take a second pooled connection).
+func (r *olapRepository) describeVersions(ctx context.Context, db sqlcv2.DBTX, ids []uuid.UUID) (map[uuid.UUID]*TaskVersionInfo, error) {
 	out := make(map[uuid.UUID]*TaskVersionInfo, len(ids))
 	var miss []uuid.UUID
 
@@ -587,15 +661,16 @@ func (r *olapRepository) describeVersions(ctx context.Context, ids []uuid.UUID) 
 		return out, nil
 	}
 
-	fetched, err := r.configs.DescribeVersions(ctx, miss)
+	rows, err := r.queries.ListTaskVersionsByIDs(ctx, db, miss)
 
 	if err != nil {
 		return nil, fmt.Errorf("could not describe task versions: %w", err)
 	}
 
-	for id, v := range fetched {
-		r.versions.Add(id, v)
-		out[id] = v
+	for _, row := range rows {
+		v := taskVersionInfoOf(row)
+		r.versions.Add(v.ID, v)
+		out[v.ID] = v
 	}
 
 	return out, nil
@@ -607,13 +682,15 @@ type tailTopic struct {
 	created *RunRow
 	lastID  int64
 	status  *sqlcv2.V2OlapRunStatus
-	worker  *uuid.UUID
-	attempt *int32
-	started *time.Time
-	finish  *time.Time
-	err     *string
-	finalID *int64
-	chunks  []int64
+	// worker is the worker the latest assignment or requeue leaves on the task; workerSet says one did
+	worker    *uuid.UUID
+	workerSet bool
+	attempt   *int32
+	started   *time.Time
+	finish    *time.Time
+	err       *string
+	finalID   *int64
+	chunks    []int64
 }
 
 // tail is a namespace's events above the OLAP writer's checkpoint, projected in memory.
@@ -659,52 +736,73 @@ func (r *olapRepository) readTail(ctx context.Context, tx pgx.Tx, ns Namespace) 
 		return t, nil
 	}
 
-	p := NewPipeline()
-	results := make([]*sqlcv2.ReadNewNamespaceEventsBatchResults, len(chunks))
-
-	for i, chunkID := range chunks {
-		results[i] = r.queries.ReadNewNamespaceEvents(ctx, p.Chunk(chunkID), []sqlcv2.ReadNewNamespaceEventsParams{{TenantNamespaceID: ns.ID, AfterID: cursor, Page: tailPage}})
-	}
-
-	if err := p.Send(ctx, tx); err != nil {
-		return nil, err
-	}
-
+	// every chunk is read to its end, a page at a time (a page per chunk per round trip); a tail
+	// deeper than tailMax is refused rather than served short (the writer is that far behind)
+	after := make(map[int64]int64, len(chunks))
+	live := slices.Clone(chunks)
 	var rows []EventRow
-	var readErr error
 
-	for i, res := range results {
-		res.Query(func(_ int, items []*sqlcv2.ReadNewNamespaceEventsRow, err error) {
-			if err != nil {
-				if readErr == nil {
-					readErr = err
+	for _, c := range chunks {
+		after[c] = cursor
+	}
+
+	for len(live) > 0 {
+		p := NewPipeline()
+		results := make([]*sqlcv2.ReadNewNamespaceEventsBatchResults, len(live))
+
+		for i, chunkID := range live {
+			results[i] = r.queries.ReadNewNamespaceEvents(ctx, p.Chunk(chunkID), []sqlcv2.ReadNewNamespaceEventsParams{{TenantNamespaceID: ns.ID, AfterID: after[chunkID], Page: tailPage}})
+		}
+
+		if err := p.Send(ctx, tx); err != nil {
+			return nil, err
+		}
+
+		var readErr error
+		var next []int64
+
+		for i, res := range results {
+			chunkID := live[i]
+
+			res.Query(func(_ int, items []*sqlcv2.ReadNewNamespaceEventsRow, err error) {
+				if err != nil {
+					if readErr == nil {
+						readErr = err
+					}
+
+					return
 				}
 
-				return
-			}
+				for _, it := range items {
+					rows = append(rows, eventRowOf(it.ID, it.TenantNamespaceID, it.TopicID, it.Kind, it.InsertedAt.Time, it.Header, chunkID))
+					after[chunkID] = it.ID
+				}
 
-			if len(items) >= tailPage {
-				r.l.Warn().Int64("tenant_namespace_id", ns.ID).Int64("cursor", cursor).Msg("v2 olap: the tail is deeper than one page; the list is served from what is projected plus one page")
-			}
+				if len(items) >= tailPage {
+					next = append(next, chunkID)
+				}
+			})
+		}
 
-			for _, it := range items {
-				rows = append(rows, eventRowOf(it.ID, it.TenantNamespaceID, it.TopicID, it.Kind, it.InsertedAt.Time, it.Header, chunks[i]))
-			}
-		})
-	}
+		if err := p.Close(); err != nil {
+			return nil, err
+		}
 
-	if err := p.Close(); err != nil {
-		return nil, err
-	}
+		if readErr != nil {
+			return nil, readErr
+		}
 
-	if readErr != nil {
-		return nil, readErr
+		if len(rows) > tailMax {
+			return nil, fmt.Errorf("the OLAP writer is more than %d events behind on namespace %d: the list cannot be served until it catches up", tailMax, ns.ID)
+		}
+
+		live = next
 	}
 
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 	t.rows = rows
 
-	if err := r.project(ctx, t, rows); err != nil {
+	if err := r.project(ctx, tx, t, rows); err != nil {
 		return nil, err
 	}
 
@@ -712,7 +810,7 @@ func (r *olapRepository) readTail(ctx context.Context, tx pgx.Tx, ns Namespace) 
 }
 
 // project applies the tail's rows to the in-memory projection, in id order.
-func (r *olapRepository) project(ctx context.Context, t *tail, rows []EventRow) error {
+func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, rows []EventRow) error {
 	var versionIDs []uuid.UUID
 	created := make(map[int64]*TaskCreatedHeader)
 
@@ -734,7 +832,7 @@ func (r *olapRepository) project(ctx context.Context, t *tail, rows []EventRow) 
 		}
 	}
 
-	versions, err := r.describeVersions(ctx, versionIDs)
+	versions, err := r.describeVersions(ctx, db, versionIDs)
 
 	if err != nil {
 		return err
@@ -786,6 +884,7 @@ func (r *olapRepository) project(ctx context.Context, t *tail, rows []EventRow) 
 				ParentTaskID:       h.ParentTaskID,
 				DisplayName:        v.Name,
 				TriggeringEventID:  trigger,
+				IdempotencyKey:     h.IdempotencyKey,
 				AdditionalMetadata: h.AdditionalMetadata,
 				CreatedEventID:     row.ID,
 				LastEventID:        row.ID,
@@ -813,7 +912,7 @@ func (r *olapRepository) project(ctx context.Context, t *tail, rows []EventRow) 
 				}
 
 				w, a := h.WorkerID, h.Attempt
-				tt.worker, tt.attempt = &w, &a
+				tt.worker, tt.workerSet, tt.attempt = &w, true, &a
 			case row.Kind == EventKindTaskStarted:
 				var h ReportHeader
 
@@ -852,7 +951,7 @@ func (r *olapRepository) project(ctx context.Context, t *tail, rows []EventRow) 
 				}
 
 				a := h.AbandonedAttempt + 1
-				tt.attempt, tt.worker = &a, nil
+				tt.attempt, tt.worker, tt.workerSet = &a, nil, true
 			}
 		}
 	}
@@ -888,7 +987,7 @@ func (tt *tailTopic) apply(row *RunRow) *RunRow {
 		out.Status = *tt.status
 	}
 
-	if tt.worker != nil || (tt.status != nil && *tt.status == sqlcv2.V2OlapRunStatusQUEUED) {
+	if tt.workerSet {
 		out.WorkerID = tt.worker
 	}
 
@@ -946,6 +1045,7 @@ func rowOf(r *sqlcv2.V2OlapRun) *RunRow {
 		WorkerID:           r.WorkerID,
 		RetryCount:         r.RetryCount,
 		TriggeringEventID:  r.TriggeringEventID,
+		IdempotencyKey:     textPtr(r.IdempotencyKey),
 		AdditionalMetadata: r.AdditionalMetadata,
 		StartedAt:          timePtr(r.StartedAt),
 		FinishedAt:         timePtr(r.FinishedAt),
@@ -1014,15 +1114,18 @@ func singleChunk(chunkID int64) pgtype.Range[pgtype.Int8] {
 	}
 }
 
-// appendChunk is v2_append_chunk in Go: extend the last range or start a new one.
+// appendChunk is v2_append_chunk in Go: already covered by any range (a writer that held the
+// previous chunk after a roll), else extend the last range, else start a new one.
 func appendChunk(ranges []pgtype.Range[pgtype.Int8], chunkID int64) []pgtype.Range[pgtype.Int8] {
+	for _, r := range ranges {
+		if lo, hi := rangeBounds(r); chunkID >= lo && chunkID < hi {
+			return ranges
+		}
+	}
+
 	if len(ranges) > 0 {
 		last := ranges[len(ranges)-1]
 		_, hi := rangeBounds(last)
-
-		if chunkID < hi {
-			return ranges
-		}
 
 		if chunkID == hi {
 			out := slices.Clone(ranges)

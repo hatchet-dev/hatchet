@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,10 +40,16 @@ func (t *TasksService) getV2(ctx echo.Context, run *repov2.RunRow) (gen.V1TaskGe
 		}
 	}
 
-	return gen.V1TaskGet200JSONResponse(transformers.V2RunToTaskSummary(run, nil, transformers.WithPayloads(payloads))), nil
+	spawned, err := t.config.V2.OLAP().CountChildren(ctx.Request().Context(), run.TenantID, []uuid.UUID{run.ID})
+
+	if err != nil {
+		return nil, err
+	}
+
+	return gen.V1TaskGet200JSONResponse(transformers.V2RunToTaskSummary(run, nil, spawned[run.ID], transformers.WithPayloads(payloads))), nil
 }
 
-func (t *TasksService) eventsV2(ctx echo.Context, run *repov2.RunRow) (gen.V1TaskEventListResponseObject, error) {
+func (t *TasksService) eventsV2(ctx echo.Context, run *repov2.RunRow, limit, offset *int64) (gen.V1TaskEventListResponseObject, error) {
 	events, err := t.config.V2.OLAP().ListTaskEvents(ctx.Request().Context(), run, false)
 
 	if err != nil {
@@ -50,6 +57,32 @@ func (t *TasksService) eventsV2(ctx echo.Context, run *repov2.RunRow) (gen.V1Tas
 	}
 
 	rows := transformers.V2TaskEventsToGen(events, run.DisplayName)
+
+	// v1 orders the timeline newest first and pages it
+	slices.Reverse(rows)
+
+	var (
+		lim int64 = 50
+		off int64
+	)
+
+	if limit != nil && *limit > 0 {
+		lim = *limit
+	}
+
+	if offset != nil && *offset > 0 {
+		off = *offset
+	}
+
+	if int(off) < len(rows) {
+		rows = rows[off:]
+	} else {
+		rows = []gen.V1TaskEvent{}
+	}
+
+	if int(lim) < len(rows) {
+		rows = rows[:lim]
+	}
 
 	return gen.V1TaskEventList200JSONResponse(gen.V1TaskEventList{
 		Rows:       &rows,
@@ -123,7 +156,7 @@ func (t *TasksService) dagChildrenV2(ctx echo.Context, tenantID uuid.UUID, dagID
 	byDAG := make(map[uuid.UUID][]gen.V1TaskSummary)
 
 	for _, row := range rows {
-		byDAG[*row.ParentTaskID] = append(byDAG[*row.ParentTaskID], transformers.V2RunToTaskSummary(row, nil, transformers.WithPayloads(payloads)))
+		byDAG[*row.ParentTaskID] = append(byDAG[*row.ParentTaskID], transformers.V2RunToTaskSummary(row, nil, 0, transformers.WithPayloads(payloads)))
 	}
 
 	out := make([]gen.V1DagChildren, 0, len(dagIDs))

@@ -12,6 +12,52 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countOLAPChildren = `-- name: CountOLAPChildren :many
+SELECT
+    parent_task_id,
+    count(*) AS count
+FROM
+    v2_olap_run
+WHERE
+    parent_task_id = ANY($1::uuid[])
+    AND tenant_id = $2::uuid
+    AND id >= $3::uuid
+GROUP BY
+    parent_task_id
+`
+
+type CountOLAPChildrenParams struct {
+	ParentTaskIds []uuid.UUID `json:"parent_task_ids"`
+	TenantID      uuid.UUID   `json:"tenant_id"`
+	IDFrom        uuid.UUID   `json:"id_from"`
+}
+
+type CountOLAPChildrenRow struct {
+	ParentTaskID *uuid.UUID `json:"parent_task_id"`
+	Count        int64      `json:"count"`
+}
+
+// How many children each parent has (the API's numSpawnedChildren).
+func (q *Queries) CountOLAPChildren(ctx context.Context, db DBTX, arg CountOLAPChildrenParams) ([]*CountOLAPChildrenRow, error) {
+	rows, err := db.Query(ctx, countOLAPChildren, arg.ParentTaskIds, arg.TenantID, arg.IDFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*CountOLAPChildrenRow
+	for rows.Next() {
+		var i CountOLAPChildrenRow
+		if err := rows.Scan(&i.ParentTaskID, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countOLAPEvents = `-- name: CountOLAPEvents :one
 SELECT
     count(*)
@@ -150,7 +196,8 @@ WHERE
     AND ($9::uuid IS NULL OR r.triggering_event_id = $9::uuid)
     AND ($10::jsonb IS NULL OR r.additional_metadata @> $10::jsonb)
     AND ($11::jsonb[] IS NULL OR r.additional_metadata @> ANY($11::jsonb[]))
-    AND NOT (r.id = ANY($12::uuid[]))
+    AND ($12::text[] IS NULL OR r.idempotency_key = ANY($12::text[]))
+    AND NOT (r.id = ANY($13::uuid[]))
 `
 
 type CountOLAPRunsParams struct {
@@ -165,6 +212,7 @@ type CountOLAPRunsParams struct {
 	TriggeringEventID *uuid.UUID  `json:"triggering_event_id"`
 	MetadataAll       []byte      `json:"metadata_all"`
 	MetadataAny       [][]byte    `json:"metadata_any"`
+	IdempotencyKeys   []string    `json:"idempotency_keys"`
 	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
 }
 
@@ -182,6 +230,7 @@ func (q *Queries) CountOLAPRuns(ctx context.Context, db DBTX, arg CountOLAPRunsP
 		arg.TriggeringEventID,
 		arg.MetadataAll,
 		arg.MetadataAny,
+		arg.IdempotencyKeys,
 		arg.ExcludeIds,
 	)
 	var count int64
@@ -447,12 +496,13 @@ func (q *Queries) ListExistingOLAPRuns(ctx context.Context, db DBTX, ids []uuid.
 
 const listOLAPChildren = `-- name: ListOLAPChildren :many
 SELECT
-    tenant_id, namespace, last_event_id, chunk_ranges, id, task_version_id, kind, status, root_task_id, parent_task_id, display_name, worker_id, retry_count, triggering_event_id, additional_metadata, started_at, finished_at, error_message, tenant_namespace_id, created_event_id, finalized_event_id
+    tenant_id, namespace, last_event_id, chunk_ranges, id, task_version_id, kind, status, root_task_id, parent_task_id, display_name, worker_id, retry_count, triggering_event_id, idempotency_key, additional_metadata, started_at, finished_at, error_message, tenant_namespace_id, created_event_id, finalized_event_id
 FROM
     v2_olap_run
 WHERE
     parent_task_id = ANY($1::uuid[])
     AND tenant_id = $2::uuid
+    AND id >= $3::uuid
 ORDER BY
     id
 `
@@ -460,11 +510,14 @@ ORDER BY
 type ListOLAPChildrenParams struct {
 	ParentTaskIds []uuid.UUID `json:"parent_task_ids"`
 	TenantID      uuid.UUID   `json:"tenant_id"`
+	IDFrom        uuid.UUID   `json:"id_from"`
 }
 
-// A parent's children, oldest first: a DAG run's tasks, the children a fan-out parent nests.
+// A parent's children, oldest first: a DAG run's tasks, the children a fan-out parent nests. A child
+// is created after its parent, so its UUIDv7 is above the parent's: id_from (the smallest parent id)
+// prunes the day partitions before the parents'.
 func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChildrenParams) ([]*V2OlapRun, error) {
-	rows, err := db.Query(ctx, listOLAPChildren, arg.ParentTaskIds, arg.TenantID)
+	rows, err := db.Query(ctx, listOLAPChildren, arg.ParentTaskIds, arg.TenantID, arg.IDFrom)
 	if err != nil {
 		return nil, err
 	}
@@ -487,6 +540,7 @@ func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChi
 			&i.WorkerID,
 			&i.RetryCount,
 			&i.TriggeringEventID,
+			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
 			&i.FinishedAt,
@@ -685,7 +739,7 @@ func (q *Queries) ListOLAPRunIDs(ctx context.Context, db DBTX, arg ListOLAPRunID
 
 const listOLAPRuns = `-- name: ListOLAPRuns :many
 SELECT
-    r.tenant_id, r.namespace, r.last_event_id, r.chunk_ranges, r.id, r.task_version_id, r.kind, r.status, r.root_task_id, r.parent_task_id, r.display_name, r.worker_id, r.retry_count, r.triggering_event_id, r.additional_metadata, r.started_at, r.finished_at, r.error_message, r.tenant_namespace_id, r.created_event_id, r.finalized_event_id
+    r.tenant_id, r.namespace, r.last_event_id, r.chunk_ranges, r.id, r.task_version_id, r.kind, r.status, r.root_task_id, r.parent_task_id, r.display_name, r.worker_id, r.retry_count, r.triggering_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at, r.error_message, r.tenant_namespace_id, r.created_event_id, r.finalized_event_id
 FROM
     v2_olap_run r
 WHERE
@@ -703,13 +757,14 @@ WHERE
     AND ($9::uuid IS NULL OR r.triggering_event_id = $9::uuid)
     AND ($10::jsonb IS NULL OR r.additional_metadata @> $10::jsonb)
     AND ($11::jsonb[] IS NULL OR r.additional_metadata @> ANY($11::jsonb[]))
-    AND NOT (r.id = ANY($12::uuid[]))
+    AND ($12::text[] IS NULL OR r.idempotency_key = ANY($12::text[]))
+    AND NOT (r.id = ANY($13::uuid[]))
 ORDER BY
     r.id DESC
 LIMIT
-    $14::bigint
+    $15::bigint
 OFFSET
-    $13::bigint
+    $14::bigint
 `
 
 type ListOLAPRunsParams struct {
@@ -724,6 +779,7 @@ type ListOLAPRunsParams struct {
 	TriggeringEventID *uuid.UUID  `json:"triggering_event_id"`
 	MetadataAll       []byte      `json:"metadata_all"`
 	MetadataAny       [][]byte    `json:"metadata_any"`
+	IdempotencyKeys   []string    `json:"idempotency_keys"`
 	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
 	RowOffset         int64       `json:"row_offset"`
 	RowLimit          int64       `json:"row_limit"`
@@ -747,6 +803,7 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 		arg.TriggeringEventID,
 		arg.MetadataAll,
 		arg.MetadataAny,
+		arg.IdempotencyKeys,
 		arg.ExcludeIds,
 		arg.RowOffset,
 		arg.RowLimit,
@@ -773,6 +830,7 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 			&i.WorkerID,
 			&i.RetryCount,
 			&i.TriggeringEventID,
+			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
 			&i.FinishedAt,
@@ -793,7 +851,7 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 
 const listOLAPRunsByIDs = `-- name: ListOLAPRunsByIDs :many
 SELECT
-    tenant_id, namespace, last_event_id, chunk_ranges, id, task_version_id, kind, status, root_task_id, parent_task_id, display_name, worker_id, retry_count, triggering_event_id, additional_metadata, started_at, finished_at, error_message, tenant_namespace_id, created_event_id, finalized_event_id
+    tenant_id, namespace, last_event_id, chunk_ranges, id, task_version_id, kind, status, root_task_id, parent_task_id, display_name, worker_id, retry_count, triggering_event_id, idempotency_key, additional_metadata, started_at, finished_at, error_message, tenant_namespace_id, created_event_id, finalized_event_id
 FROM
     v2_olap_run
 WHERE
@@ -831,6 +889,7 @@ func (q *Queries) ListOLAPRunsByIDs(ctx context.Context, db DBTX, arg ListOLAPRu
 			&i.WorkerID,
 			&i.RetryCount,
 			&i.TriggeringEventID,
+			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
 			&i.FinishedAt,
@@ -853,7 +912,8 @@ const listOLAPRunsByTriggeringEvents = `-- name: ListOLAPRunsByTriggeringEvents 
 SELECT
     id,
     triggering_event_id,
-    status
+    status,
+    last_event_id
 FROM
     v2_olap_run
 WHERE
@@ -872,6 +932,7 @@ type ListOLAPRunsByTriggeringEventsRow struct {
 	ID                uuid.UUID       `json:"id"`
 	TriggeringEventID *uuid.UUID      `json:"triggering_event_id"`
 	Status            V2OlapRunStatus `json:"status"`
+	LastEventID       int64           `json:"last_event_id"`
 }
 
 // The runs the given events triggered: the events list's status summary and triggered runs.
@@ -884,10 +945,49 @@ func (q *Queries) ListOLAPRunsByTriggeringEvents(ctx context.Context, db DBTX, a
 	var items []*ListOLAPRunsByTriggeringEventsRow
 	for rows.Next() {
 		var i ListOLAPRunsByTriggeringEventsRow
-		if err := rows.Scan(&i.ID, &i.TriggeringEventID, &i.Status); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.TriggeringEventID,
+			&i.Status,
+			&i.LastEventID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRetainedChunkIDs = `-- name: ListRetainedChunkIDs :many
+SELECT
+    id
+FROM
+    v2_stream_chunk
+WHERE
+    id = ANY($1::bigint[])
+    AND state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
+ORDER BY
+    id
+`
+
+// Which of the given chunks still have their Postgres copy: a probe of a dropped chunk's table would
+// abort the batch it rides in.
+func (q *Queries) ListRetainedChunkIDs(ctx context.Context, db DBTX, ids []int64) ([]int64, error) {
+	rows, err := db.Query(ctx, listRetainedChunkIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

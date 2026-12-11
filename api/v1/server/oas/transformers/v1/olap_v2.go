@@ -54,9 +54,9 @@ func v2ErrorMessage(run *repov2.RunRow) *string {
 	return run.ErrorMessage
 }
 
-// V2RunToTaskSummary is ToTaskSummary for a v2 run; children are the nested rows a fan-out parent
-// or a DAG carries in the list.
-func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, opts ...PayloadOption) gen.V1TaskSummary {
+// V2RunToTaskSummary is ToTaskSummary for a v2 run; children are the nested rows a DAG carries in
+// the list, spawned how many children the run has in the OLAP table.
+func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawned int, opts ...PayloadOption) gen.V1TaskSummary {
 	o := applyPayloadOptions(opts)
 	createdAt := run.CreatedAt()
 	retryCount := int(run.RetryCount)
@@ -110,7 +110,8 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, opts .
 		IsEvicted:             &isEvicted,
 		IsDurable:             &isDurable,
 		PayloadsRestricted:    payloadsRestricted,
-		NumSpawnedChildren:    len(children),
+		NumSpawnedChildren:    max(spawned, len(children)),
+		IdempotencyKey:        run.IdempotencyKey,
 	}
 
 	if children != nil {
