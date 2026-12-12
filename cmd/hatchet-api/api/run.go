@@ -36,6 +36,17 @@ func init() {
 	if err != nil {
 		panic(fmt.Errorf("could not initialize tracer: %w", err))
 	}
+
+	_, err = telemetry.InitMeter(&telemetry.TracerOpts{
+		ServiceName:   svcName,
+		CollectorURL:  collectorURL,
+		Insecure:      insecureBool,
+		CollectorAuth: collectorAuth,
+	})
+
+	if err != nil {
+		panic(fmt.Errorf("could not initialize meter: %w", err))
+	}
 }
 
 func Start(
