@@ -26,6 +26,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/v1/ui/tabs';
+import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import type { V1TaskSummary } from '@/lib/api';
 import { V1TaskStatus, queries } from '@/lib/api';
 import { emptyGolangUUID, formatDuration } from '@/lib/utils';
@@ -116,11 +117,20 @@ export const TaskRunDetail = ({
   const [logsResetKey, setLogsResetKey] = useState(0);
   const search = useRunDetailSearch();
   const { set: setSearch } = search;
-  const outerTab = search.tab ?? 'overview';
+  const { isEnabled: isTraceViewEnabled } = useIsFeatureEnabled(
+    FeatureFlagId.TraceViewEnabled,
+    true,
+  );
+  const outerTab =
+    !search.tab || (search.tab === 'traces' && !isTraceViewEnabled)
+      ? 'overview'
+      : search.tab;
 
   const handleMiniMapClick = useCallback(() => {
-    setSearch({ focusedTaskRunId: taskRunId, tab: 'traces' });
-  }, [taskRunId, setSearch]);
+    if (isTraceViewEnabled) {
+      setSearch({ focusedTaskRunId: taskRunId, tab: 'traces' });
+    }
+  }, [taskRunId, setSearch, isTraceViewEnabled]);
   const taskRunQuery = useQuery({
     ...queries.v1Tasks.get(taskRunId),
     refetchInterval: (query) => {
@@ -219,9 +229,11 @@ export const TaskRunDetail = ({
           <TabsTrigger variant="underlined" value="overview">
             Overview
           </TabsTrigger>
-          <TabsTrigger variant="underlined" value="traces">
-            Traces
-          </TabsTrigger>
+          {isTraceViewEnabled && (
+            <TabsTrigger variant="underlined" value="traces">
+              Traces
+            </TabsTrigger>
+          )}
           <TabsTrigger variant="underlined" value="logs">
             Logs
           </TabsTrigger>
@@ -337,21 +349,23 @@ export const TaskRunDetail = ({
             </TabsContent>
           </Tabs>
         </TabsContent>
-        <TabsContent value="traces" className="min-h-0 flex-1 overflow-auto">
-          <Observability
-            taskRunId={taskRunId}
-            isRunning={!TASK_RUN_TERMINAL_STATUSES.includes(taskRun.status)}
-            tasks={[
-              {
-                externalId: taskRun.metadata.id,
-                displayName: taskRun.displayName,
-                status: taskRun.status,
-                createdAt: taskRun.metadata.createdAt,
-                startedAt: taskRun.startedAt,
-              },
-            ]}
-          />
-        </TabsContent>
+        {isTraceViewEnabled && (
+          <TabsContent value="traces" className="min-h-0 flex-1 overflow-auto">
+            <Observability
+              taskRunId={taskRunId}
+              isRunning={!TASK_RUN_TERMINAL_STATUSES.includes(taskRun.status)}
+              tasks={[
+                {
+                  externalId: taskRun.metadata.id,
+                  displayName: taskRun.displayName,
+                  status: taskRun.status,
+                  createdAt: taskRun.metadata.createdAt,
+                  startedAt: taskRun.startedAt,
+                },
+              ]}
+            />
+          </TabsContent>
+        )}
         <TabsContent value="logs" className="min-h-0 flex-1 flex flex-col">
           <TaskRunLogs resetTrigger={logsResetKey} taskRun={taskRun} />
         </TabsContent>

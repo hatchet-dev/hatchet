@@ -2,6 +2,7 @@ package posthog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -237,20 +238,23 @@ func (p *PosthogAnalytics) IsFeatureEnabled(_ context.Context, flagKey string, t
 		payload.PersonProperties = posthog.NewProperties().Set("email", user.Email)
 	}
 
-	result, err := (*p.client).IsFeatureEnabled(payload)
+	result, err := (*p.client).GetFeatureFlagResult(payload)
+
+	if errors.Is(err, posthog.ErrFlagNotFound) {
+		return isEnabledIfNoPosthog, nil
+	}
 
 	if err != nil {
 		p.l.Error().Err(err).Str("flag_key", flagKey).Str("tenant_id", tenantID.String()).Msg("error evaluating feature flag, returning default value")
 		return isEnabledIfNoPosthog, nil
 	}
 
-	enabled, ok := result.(bool)
-	if !ok {
-		p.l.Err(err).Msg("unexpected type for feature flag result, expected bool")
+	if result.Variant != nil {
+		p.l.Error().Str("flag_key", flagKey).Msg("unexpected multivariate feature flag, expected boolean")
 		return isEnabledIfNoPosthog, nil
 	}
 
-	return enabled, nil
+	return result.Enabled, nil
 }
 
 func (p *PosthogAnalytics) Close() error {

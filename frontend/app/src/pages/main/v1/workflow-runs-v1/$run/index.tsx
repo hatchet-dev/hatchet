@@ -315,7 +315,14 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
   const { open } = useSidePanel();
   const executingRef = useRef(false);
   const search = useRunDetailSearch();
-  const activeTab = search.tab ?? 'overview';
+  const { isEnabled: isTraceViewEnabled } = useIsFeatureEnabled(
+    FeatureFlagId.TraceViewEnabled,
+    true,
+  );
+  const activeTab =
+    !search.tab || (search.tab === 'traces' && !isTraceViewEnabled)
+      ? 'overview'
+      : search.tab;
 
   const handleTaskRunExpand = useCallback(
     (taskRunId: string) => {
@@ -444,9 +451,11 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
             <TabsTrigger variant="underlined" value="overview">
               Overview
             </TabsTrigger>
-            <TabsTrigger variant="underlined" value="traces">
-              Traces
-            </TabsTrigger>
+            {isTraceViewEnabled && (
+              <TabsTrigger variant="underlined" value="traces">
+                Traces
+              </TabsTrigger>
+            )}
             <TabsTrigger variant="underlined" value="logs">
               Logs
             </TabsTrigger>
@@ -538,17 +547,19 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
               </TabsContent>
             </Tabs>
           </TabsContent>
-          <TabsContent value="traces" className="min-h-0 flex-1">
-            <Observability
-              workflowRunExternalId={id}
-              isRunning={
-                !TASK_RUN_TERMINAL_STATUSES.includes(workflowRun.status)
-              }
-              tasks={tasksForSynthesis}
-              workflowRunCreatedAt={workflowRun.metadata.createdAt}
-              workflowRunStartedAt={workflowRun.startedAt}
-            />
-          </TabsContent>
+          {isTraceViewEnabled && (
+            <TabsContent value="traces" className="min-h-0 flex-1">
+              <Observability
+                workflowRunExternalId={id}
+                isRunning={
+                  !TASK_RUN_TERMINAL_STATUSES.includes(workflowRun.status)
+                }
+                tasks={tasksForSynthesis}
+                workflowRunCreatedAt={workflowRun.metadata.createdAt}
+                workflowRunStartedAt={workflowRun.startedAt}
+              />
+            </TabsContent>
+          )}
           <TabsContent value="logs">
             <WorkflowRunLogs taskExternalIds={taskExternalIds} />
           </TabsContent>
