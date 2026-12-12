@@ -267,7 +267,7 @@ export function workflowToProto(
       userData: '{}',
       // Batch tasks buffer many concurrent runs into a single execution; per-item retry
       // semantics don't apply, so retries is always forced to 0.
-      retries: batchOf(task) ? 0 : task.retries ?? workflow.taskDefaults?.retries ?? 0,
+      retries: batchOf(task) ? 0 : (task.retries ?? workflow.taskDefaults?.retries ?? 0),
       rateLimits: mapRateLimitPb(task.rateLimits || workflow.taskDefaults?.rateLimits),
       workerLabels: mapWorkerLabelPb(
         task.desiredWorkerLabels || workflow.taskDefaults?.workerLabels
