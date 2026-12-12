@@ -266,8 +266,6 @@ class Worker:
                 lifespan_context = await self._setup_lifespan()
             except LifespanSetupError as e:
                 logger.exception("lifespan setup failed")
-                if self._loop:
-                    self._loop.stop()
                 raise e
 
         self._action_listener_process = self._start_action_listener()

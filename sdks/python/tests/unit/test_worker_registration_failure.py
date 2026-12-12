@@ -1,11 +1,13 @@
 import asyncio
 import multiprocessing
+from collections.abc import AsyncGenerator
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
 import pytest
 
+from hatchet_sdk.exceptions import LifespanSetupError
 from hatchet_sdk.worker.action_listener_process import (
     WorkerActionListenerProcess,
     worker_action_listener_process,
@@ -220,3 +222,21 @@ def _cleanup_worker(worker: Worker) -> None:
     worker._worker_id_queue.close()
     if worker._loop is not None:
         worker._loop.close()
+
+
+async def _failing_lifespan() -> AsyncGenerator[None]:
+    raise RuntimeError("lifespan setup failed on purpose")
+    yield
+
+
+def test_worker_start_raises_when_lifespan_setup_fails() -> None:
+    worker = _make_worker()
+    worker._lifespan = _failing_lifespan  # type: ignore[assignment]
+    worker._action_registry = {"test-action": MagicMock()}
+    worker._get_engine_version = AsyncMock(return_value="v1.0.0")  # type: ignore[method-assign]
+
+    try:
+        with pytest.raises(LifespanSetupError):
+            worker.start()
+    finally:
+        _cleanup_worker(worker)
