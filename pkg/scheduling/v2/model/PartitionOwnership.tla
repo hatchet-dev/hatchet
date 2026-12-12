@@ -29,10 +29,19 @@ Tick(s) ==
        /\ believes' = [believes EXCEPT ![s] = (owner2 = s)]
        /\ UNCHANGED writing
 
+\* The local lease deadline (send time of the last successful heartbeat + TTL - margin) passes:
+\* setOwned(nil), whether or not a tick is stuck. The model lets it pass at any time, which only
+\* adds runs.
+SelfFence(s) ==
+    /\ believes[s]
+    /\ believes' = [believes EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<owner, live, writing>>
+
 \* No successful heartbeat for the TTL (3 x OwnershipInterval = 6 s): a stall, a GC pause, the
 \* database unreachable. reconcile returns early on a failed heartbeat, so `owned` stays as it was.
+\* The local deadline passes first: the database sets expires_at after the heartbeat was sent.
 LeaseExpires(s) ==
-    /\ live[s]
+    /\ live[s] /\ ~believes[s]
     /\ live' = [live EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<owner, believes, writing>>
 
@@ -57,7 +66,7 @@ ShutDown(s) ==
     /\ UNCHANGED writing
 
 Next == \E s \in Procs :
-    Tick(s) \/ LeaseExpires(s) \/ BeginWrite(s) \/ CommitWrite(s) \/ ShutDown(s)
+    Tick(s) \/ SelfFence(s) \/ LeaseExpires(s) \/ BeginWrite(s) \/ CommitWrite(s) \/ ShutDown(s)
 
 Spec == Init /\ [][Next]_vars
 
