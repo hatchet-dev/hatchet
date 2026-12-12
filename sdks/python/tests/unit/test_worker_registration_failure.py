@@ -236,7 +236,9 @@ def test_worker_start_raises_when_lifespan_setup_fails() -> None:
     worker._get_engine_version = AsyncMock(return_value="v1.0.0")  # type: ignore[method-assign]
 
     try:
-        with pytest.raises(LifespanSetupError):
+        with pytest.raises(LifespanSetupError) as exc_info:
             worker.start()
+
+        assert isinstance(exc_info.value.__cause__, RuntimeError)
     finally:
         _cleanup_worker(worker)
