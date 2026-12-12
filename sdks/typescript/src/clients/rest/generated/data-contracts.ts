@@ -942,6 +942,83 @@ export interface V1DurableEventLogEntry {
 
 export type V1DurableEventLogList = V1DurableEventLogEntry[];
 
+export interface V1DurableTaskBranchPoint {
+  /** @format int64 */
+  parentBranchId: number;
+  /** @format int64 */
+  branchId: number;
+  /**
+   * The node the replay started from.
+   * @format int64
+   */
+  firstNodeId: number;
+  /** @format date-time */
+  createdAt: string;
+}
+
+/** One node in a stage. RUN entries spawned together for the same workflow are merged into one node; WAIT_FOR and MEMO entries are always one node each. */
+export interface V1DurableTaskStageNode {
+  kind: V1DurableEventLogKind;
+  /** @format int64 */
+  firstNodeId: number;
+  /** @format int64 */
+  lastNodeId: number;
+  /**
+   * The number of event log entries merged into this node.
+   * @format int64
+   */
+  count: number;
+  /** @format int64 */
+  satisfiedCount: number;
+  /**
+   * The number of child runs that failed. Always 0 for WAIT_FOR and MEMO.
+   * @format int64
+   */
+  failedCount: number;
+  /** @format date-time */
+  insertedAt: string;
+  /** @format date-time */
+  firstSatisfiedAt?: string;
+  /** @format date-time */
+  medianSatisfiedAt?: string;
+  /** @format date-time */
+  lastSatisfiedAt?: string;
+  /** The spawned workflow, for RUN nodes. */
+  workflowName?: string;
+  /** The label sent with a durable wait, for single-entry nodes. */
+  userMessage?: string;
+  waitData?: V1WaitData;
+  /**
+   * The spawned child run, only set when count is 1.
+   * @format uuid
+   * @minLength 36
+   * @maxLength 36
+   */
+  childRunExternalId?: string;
+  /** The error of the first failed child run. */
+  errorMessage?: string;
+}
+
+export interface V1DurableTaskStage {
+  /** @format int64 */
+  index: number;
+  nodes: V1DurableTaskStageNode[];
+}
+
+export interface V1DurableTaskStages {
+  /**
+   * The branch these stages were built from.
+   * @format int64
+   */
+  branchId: number;
+  /** @format int64 */
+  latestBranchId: number;
+  /** @format int64 */
+  totalStages: number;
+  branchPoints: V1DurableTaskBranchPoint[];
+  stages: V1DurableTaskStage[];
+}
+
 export interface V1StreamPayloadRef {
   /** Publish the message with this as its payload_ref */
   ref: string;

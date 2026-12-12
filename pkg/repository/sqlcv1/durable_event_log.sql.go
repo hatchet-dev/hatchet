@@ -1078,6 +1078,53 @@ func (q *Queries) IncrementLogFileInvocationCounts(ctx context.Context, db DBTX,
 	return items, nil
 }
 
+const listDurableEventLogBranchPoints = `-- name: ListDurableEventLogBranchPoints :many
+SELECT parent_branch_id, next_branch_id, first_node_id_in_new_branch, inserted_at
+FROM v1_durable_event_log_branch_point
+WHERE durable_task_id = $1::BIGINT
+  AND durable_task_inserted_at = $2::TIMESTAMPTZ
+  AND tenant_id = $3::UUID
+ORDER BY next_branch_id ASC
+`
+
+type ListDurableEventLogBranchPointsParams struct {
+	Durabletaskid         int64              `json:"durabletaskid"`
+	Durabletaskinsertedat pgtype.Timestamptz `json:"durabletaskinsertedat"`
+	Tenantid              uuid.UUID          `json:"tenantid"`
+}
+
+type ListDurableEventLogBranchPointsRow struct {
+	ParentBranchID         int64              `json:"parent_branch_id"`
+	NextBranchID           int64              `json:"next_branch_id"`
+	FirstNodeIDInNewBranch int64              `json:"first_node_id_in_new_branch"`
+	InsertedAt             pgtype.Timestamptz `json:"inserted_at"`
+}
+
+func (q *Queries) ListDurableEventLogBranchPoints(ctx context.Context, db DBTX, arg ListDurableEventLogBranchPointsParams) ([]*ListDurableEventLogBranchPointsRow, error) {
+	rows, err := db.Query(ctx, listDurableEventLogBranchPoints, arg.Durabletaskid, arg.Durabletaskinsertedat, arg.Tenantid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListDurableEventLogBranchPointsRow
+	for rows.Next() {
+		var i ListDurableEventLogBranchPointsRow
+		if err := rows.Scan(
+			&i.ParentBranchID,
+			&i.NextBranchID,
+			&i.FirstNodeIDInNewBranch,
+			&i.InsertedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDurableEventLogEntriesBeforeNode = `-- name: ListDurableEventLogEntriesBeforeNode :many
 SELECT tenant_id, external_id, result_payload_external_id, child_task_external_id, child_task_is_failure, child_task_error_message, inserted_at, id, durable_task_id, durable_task_inserted_at, kind, node_id, branch_id, idempotency_key, is_satisfied, satisfied_at, satisfied_order, user_message, wait_data, triggered_at, idempotency_key_ignoring_input_key_order
 FROM v1_durable_event_log_entry
@@ -1227,6 +1274,205 @@ func (q *Queries) ListDurableEventLogForTask(ctx context.Context, db DBTX, arg L
 			&i.IdempotencyKeyIgnoringInputKeyOrder,
 			&i.DurableTaskExternalID,
 			&i.DurableTaskDisplayName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDurableEventLogStages = `-- name: ListDurableEventLogStages :many
+WITH path AS (
+    SELECT
+        UNNEST($3::BIGINT[]) AS branch_id,
+        UNNEST($4::BIGINT[]) AS from_node,
+        -- Exclusive upper bound; the selected branch passes MaxInt64 since it is open-ended.
+        UNNEST($5::BIGINT[]) AS to_node
+), entries AS (
+    SELECT e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order
+    FROM v1_durable_event_log_entry e
+    JOIN path p
+        ON e.branch_id = p.branch_id
+        AND e.node_id >= p.from_node
+        AND e.node_id < p.to_node
+    WHERE e.durable_task_id = $6::BIGINT
+      AND e.durable_task_inserted_at = $7::TIMESTAMPTZ
+      AND e.tenant_id = $8::UUID
+), marked AS (
+    -- An entry inserted at or after everything before it was satisfied can only exist because
+    -- the code awaited all of it, so it opens a new stage. An unsatisfied entry counts as
+    -- satisfied at infinity: anything written while it runs was spawned alongside it, so a fresh
+    -- batch stays one stage before any child finishes. The cost is that a child spawned without
+    -- being awaited holds the checkpoints after it in its stage until it finishes.
+    -- A memo's value is computed in the worker, which moves on before the engine stamps the memo
+    -- satisfied, so the next checkpoint can be inserted first; its insert time stands in instead.
+    -- The cost is that a memo gathered alongside a spawn splits from it, which is rare.
+    SELECT
+        e.tenant_id, e.external_id, e.result_payload_external_id, e.child_task_external_id, e.child_task_is_failure, e.child_task_error_message, e.inserted_at, e.id, e.durable_task_id, e.durable_task_inserted_at, e.kind, e.node_id, e.branch_id, e.idempotency_key, e.is_satisfied, e.satisfied_at, e.satisfied_order, e.user_message, e.wait_data, e.triggered_at, e.idempotency_key_ignoring_input_key_order,
+        CASE
+            WHEN e.inserted_at >= MAX(
+                CASE
+                    WHEN e.kind = 'MEMO' THEN e.inserted_at
+                    ELSE COALESCE(e.satisfied_at, 'infinity'::TIMESTAMPTZ)
+                END
+            ) OVER (
+                ORDER BY e.node_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) THEN 1
+            ELSE 0
+        END AS starts_stage
+    FROM entries e
+), staged AS (
+    SELECT
+        m.tenant_id, m.external_id, m.result_payload_external_id, m.child_task_external_id, m.child_task_is_failure, m.child_task_error_message, m.inserted_at, m.id, m.durable_task_id, m.durable_task_inserted_at, m.kind, m.node_id, m.branch_id, m.idempotency_key, m.is_satisfied, m.satisfied_at, m.satisfied_order, m.user_message, m.wait_data, m.triggered_at, m.idempotency_key_ignoring_input_key_order, m.starts_stage,
+        SUM(m.starts_stage) OVER (ORDER BY m.node_id)::BIGINT AS stage_idx
+    FROM marked m
+), boundaries AS (
+    -- A run_many reaches the engine as several requests (the Python SDK sends chunks of 100), each
+    -- with its own inserted_at, so a batch is a run of consecutive RUN entries for one workflow.
+    -- The SDK holds its send lock across all chunks of a call, so a gathered spawn can't land in
+    -- between. Two back-to-back calls for the same workflow merge, which the log can't tell apart
+    -- from chunking. Waits and memos always stand alone since each one is its own await.
+    SELECT
+        s.tenant_id, s.external_id, s.result_payload_external_id, s.child_task_external_id, s.child_task_is_failure, s.child_task_error_message, s.inserted_at, s.id, s.durable_task_id, s.durable_task_inserted_at, s.kind, s.node_id, s.branch_id, s.idempotency_key, s.is_satisfied, s.satisfied_at, s.satisfied_order, s.user_message, s.wait_data, s.triggered_at, s.idempotency_key_ignoring_input_key_order, s.starts_stage, s.stage_idx,
+        CASE
+            WHEN s.kind = 'RUN'
+                AND LAG(s.kind) OVER w = 'RUN'
+                AND LAG(s.stage_idx) OVER w = s.stage_idx
+                AND LAG(s.wait_data->'conditions'->0->>'workflowName') OVER w
+                    IS NOT DISTINCT FROM s.wait_data->'conditions'->0->>'workflowName'
+            THEN 0
+            ELSE 1
+        END AS starts_group
+    FROM staged s
+    WINDOW w AS (ORDER BY s.node_id)
+), islanded AS (
+    SELECT
+        b.tenant_id, b.external_id, b.result_payload_external_id, b.child_task_external_id, b.child_task_is_failure, b.child_task_error_message, b.inserted_at, b.id, b.durable_task_id, b.durable_task_inserted_at, b.kind, b.node_id, b.branch_id, b.idempotency_key, b.is_satisfied, b.satisfied_at, b.satisfied_order, b.user_message, b.wait_data, b.triggered_at, b.idempotency_key_ignoring_input_key_order, b.starts_stage, b.stage_idx, b.starts_group,
+        SUM(b.starts_group) OVER (ORDER BY b.node_id)::BIGINT AS group_idx
+    FROM boundaries b
+), grouped AS (
+    SELECT
+        s.stage_idx,
+        s.kind,
+        MIN(s.node_id)::BIGINT AS first_node_id,
+        MAX(s.node_id)::BIGINT AS last_node_id,
+        COUNT(*)::BIGINT AS entry_count,
+        COUNT(*) FILTER (WHERE s.is_satisfied)::BIGINT AS satisfied_count,
+        COUNT(*) FILTER (WHERE s.child_task_is_failure)::BIGINT AS failed_count,
+        MIN(s.inserted_at)::TIMESTAMPTZ AS inserted_at,
+        MIN(s.satisfied_at)::TIMESTAMPTZ AS first_satisfied_at,
+        PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY s.satisfied_at)::TIMESTAMPTZ AS median_satisfied_at,
+        MAX(s.satisfied_at)::TIMESTAMPTZ AS last_satisfied_at,
+        COALESCE(s.wait_data->'conditions'->0->>'workflowName', '')::TEXT AS workflow_name,
+        COALESCE((ARRAY_AGG(s.user_message ORDER BY s.node_id))[1], '')::TEXT AS user_message,
+        (ARRAY_AGG(s.wait_data ORDER BY s.node_id))[1]::JSONB AS wait_data,
+        COALESCE((ARRAY_AGG(s.child_task_external_id ORDER BY s.node_id))[1], '00000000-0000-0000-0000-000000000000')::UUID AS child_task_external_id,
+        COALESCE((ARRAY_AGG(s.child_task_error_message ORDER BY s.node_id) FILTER (WHERE s.child_task_is_failure))[1], '')::TEXT AS child_task_error_message
+    FROM islanded s
+    GROUP BY
+        s.stage_idx,
+        s.group_idx,
+        s.kind,
+        s.wait_data->'conditions'->0->>'workflowName'
+)
+SELECT
+    g.stage_idx,
+    g.kind,
+    g.first_node_id,
+    g.last_node_id,
+    g.entry_count,
+    g.satisfied_count,
+    g.failed_count,
+    g.inserted_at,
+    g.first_satisfied_at,
+    g.median_satisfied_at,
+    g.last_satisfied_at,
+    g.workflow_name,
+    g.user_message,
+    g.wait_data,
+    g.child_task_external_id,
+    g.child_task_error_message,
+    (SELECT COALESCE(MAX(stage_idx) + 1, 0) FROM staged)::BIGINT AS total_stages
+FROM grouped g
+WHERE g.stage_idx >= $1::BIGINT
+  AND g.stage_idx < $2::BIGINT
+ORDER BY g.stage_idx ASC, g.first_node_id ASC
+`
+
+type ListDurableEventLogStagesParams struct {
+	Stageoffset           int64              `json:"stageoffset"`
+	Stageend              int64              `json:"stageend"`
+	Pathbranchids         []int64            `json:"pathbranchids"`
+	Pathfromnodeids       []int64            `json:"pathfromnodeids"`
+	Pathtonodeids         []int64            `json:"pathtonodeids"`
+	Durabletaskid         int64              `json:"durabletaskid"`
+	Durabletaskinsertedat pgtype.Timestamptz `json:"durabletaskinsertedat"`
+	Tenantid              uuid.UUID          `json:"tenantid"`
+}
+
+type ListDurableEventLogStagesRow struct {
+	StageIdx              int64                       `json:"stage_idx"`
+	Kind                  enums.V1DurableEventLogKind `json:"kind"`
+	FirstNodeID           int64                       `json:"first_node_id"`
+	LastNodeID            int64                       `json:"last_node_id"`
+	EntryCount            int64                       `json:"entry_count"`
+	SatisfiedCount        int64                       `json:"satisfied_count"`
+	FailedCount           int64                       `json:"failed_count"`
+	InsertedAt            pgtype.Timestamptz          `json:"inserted_at"`
+	FirstSatisfiedAt      pgtype.Timestamptz          `json:"first_satisfied_at"`
+	MedianSatisfiedAt     pgtype.Timestamptz          `json:"median_satisfied_at"`
+	LastSatisfiedAt       pgtype.Timestamptz          `json:"last_satisfied_at"`
+	WorkflowName          string                      `json:"workflow_name"`
+	UserMessage           string                      `json:"user_message"`
+	WaitData              []byte                      `json:"wait_data"`
+	ChildTaskExternalID   uuid.UUID                   `json:"child_task_external_id"`
+	ChildTaskErrorMessage string                      `json:"child_task_error_message"`
+	TotalStages           int64                       `json:"total_stages"`
+}
+
+// Collapses the log of one branch into stages so the dashboard never has to page through every
+// checkpoint. Entries are stored under the branch they were first seen on, so the caller passes
+// the branch's path as node ranges, one per ancestor branch.
+func (q *Queries) ListDurableEventLogStages(ctx context.Context, db DBTX, arg ListDurableEventLogStagesParams) ([]*ListDurableEventLogStagesRow, error) {
+	rows, err := db.Query(ctx, listDurableEventLogStages,
+		arg.Stageoffset,
+		arg.Stageend,
+		arg.Pathbranchids,
+		arg.Pathfromnodeids,
+		arg.Pathtonodeids,
+		arg.Durabletaskid,
+		arg.Durabletaskinsertedat,
+		arg.Tenantid,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListDurableEventLogStagesRow
+	for rows.Next() {
+		var i ListDurableEventLogStagesRow
+		if err := rows.Scan(
+			&i.StageIdx,
+			&i.Kind,
+			&i.FirstNodeID,
+			&i.LastNodeID,
+			&i.EntryCount,
+			&i.SatisfiedCount,
+			&i.FailedCount,
+			&i.InsertedAt,
+			&i.FirstSatisfiedAt,
+			&i.MedianSatisfiedAt,
+			&i.LastSatisfiedAt,
+			&i.WorkflowName,
+			&i.UserMessage,
+			&i.WaitData,
+			&i.ChildTaskExternalID,
+			&i.ChildTaskErrorMessage,
+			&i.TotalStages,
 		); err != nil {
 			return nil, err
 		}

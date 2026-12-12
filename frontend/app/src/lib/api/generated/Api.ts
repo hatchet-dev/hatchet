@@ -112,6 +112,7 @@ import {
   V1CreateWebhookRequest,
   V1DagChildren,
   V1DurableEventLogList,
+  V1DurableTaskStages,
   V1Event,
   V1EventList,
   V1Filter,
@@ -780,6 +781,49 @@ export class Api<
   ) =>
     this.request<V1DurableEventLogList, APIErrors>({
       path: `/api/v1/stable/tenants/${tenant}/durable-tasks/${durableTask}`,
+      method: "GET",
+      query: query,
+      secure: true,
+      format: "json",
+      ...params,
+      xResources: ["tenant", "durable-task"],
+    }), { resources: new Set<string>(["tenant", "durable-task"]) });
+  /**
+   * @description Lists one branch of a durable task's event log collapsed into stages. Each stage holds the entries spawned between two awaits, with RUN entries from one bulk spawn merged into a single batch node, so the response grows with the number of awaits rather than checkpoints.
+   *
+   * @tags Durable Tasks
+   * @name V1DurableTaskStagesList
+   * @summary List durable task stages
+   * @request GET:/api/v1/stable/tenants/{tenant}/durable-tasks/{durable-task}/stages
+   * @secure
+   */
+  v1DurableTaskStagesList = Object.assign((
+    tenant: string,
+    durableTask: string,
+    query?: {
+      /**
+       * The branch to collapse. Defaults to the latest branch.
+       * @format int64
+       * @min 1
+       */
+      branchId?: number;
+      /**
+       * The number of stages to skip
+       * @format int64
+       * @min 0
+       */
+      stageOffset?: number;
+      /**
+       * The maximum number of stages to return
+       * @format int64
+       * @min 1
+       */
+      stageLimit?: number;
+    },
+    params: RequestParams = {},
+  ) =>
+    this.request<V1DurableTaskStages, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/durable-tasks/${durableTask}/stages`,
       method: "GET",
       query: query,
       secure: true,
