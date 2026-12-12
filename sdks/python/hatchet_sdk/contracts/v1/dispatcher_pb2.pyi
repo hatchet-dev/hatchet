@@ -173,14 +173,16 @@ class DurableTaskMemoRequest(_message.Message):
     def __init__(self, invocation_count: _Optional[int] = ..., durable_task_external_id: _Optional[str] = ..., key: _Optional[bytes] = ..., payload: _Optional[bytes] = ...) -> None: ...
 
 class DurableTaskTriggerRunsRequest(_message.Message):
-    __slots__ = ("invocation_count", "durable_task_external_id", "trigger_opts")
+    __slots__ = ("invocation_count", "durable_task_external_id", "trigger_opts", "spawn_id")
     INVOCATION_COUNT_FIELD_NUMBER: _ClassVar[int]
     DURABLE_TASK_EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]
     TRIGGER_OPTS_FIELD_NUMBER: _ClassVar[int]
+    SPAWN_ID_FIELD_NUMBER: _ClassVar[int]
     invocation_count: int
     durable_task_external_id: str
     trigger_opts: _containers.RepeatedCompositeFieldContainer[_trigger_pb2.TriggerWorkflowRequest]
-    def __init__(self, invocation_count: _Optional[int] = ..., durable_task_external_id: _Optional[str] = ..., trigger_opts: _Optional[_Iterable[_Union[_trigger_pb2.TriggerWorkflowRequest, _Mapping]]] = ...) -> None: ...
+    spawn_id: str
+    def __init__(self, invocation_count: _Optional[int] = ..., durable_task_external_id: _Optional[str] = ..., trigger_opts: _Optional[_Iterable[_Union[_trigger_pb2.TriggerWorkflowRequest, _Mapping]]] = ..., spawn_id: _Optional[str] = ...) -> None: ...
 
 class DurableTaskWaitForRequest(_message.Message):
     __slots__ = ("invocation_count", "durable_task_external_id", "wait_for_conditions", "label")

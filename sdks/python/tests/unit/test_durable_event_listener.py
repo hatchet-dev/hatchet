@@ -12,18 +12,24 @@ import pytest
 from hatchet_sdk.clients.listeners.durable_event_listener import (
     DurableEventListener,
     DurableTaskEventWaitForAck,
+    RunChildEvent,
+    RunChildrenEvent,
     WaitForEvent,
 )
 from hatchet_sdk.contracts.v1.dispatcher_pb2 import (
     DurableEventLogEntryRef,
+    DurableTaskEventTriggerRunsAckResponse,
     DurableTaskEventWaitForAckResponse,
     DurableTaskRequest,
     DurableTaskResponse,
+    DurableTaskTriggerRunsRequest,
 )
 from hatchet_sdk.contracts.v1.shared.condition_pb2 import DurableEventListenerConditions
+from hatchet_sdk.contracts.v1.shared.trigger_pb2 import TriggerWorkflowRequest
+from hatchet_sdk.types.trigger import TriggerWorkflowOptions
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 _MODULE = "hatchet_sdk.clients.listeners.durable_event_listener"
 
@@ -63,8 +69,8 @@ class _Harness:
     def __init__(self) -> None:
         config = MagicMock()
         config.token = "test-token"
-        admin_client = MagicMock()
-        self.listener = DurableEventListener(config, admin_client)
+        self.admin_client = MagicMock()
+        self.listener = DurableEventListener(config, self.admin_client)
 
         self.streams: list[ControllableStream] = []
         self.call_count = 0
@@ -555,3 +561,60 @@ async def test_full_status_is_chunked(harness: _Harness) -> None:
 
     for w in waiters:
         w.cancel()
+
+
+async def _spawn_in_two_chunks(
+    harness: _Harness, stream: ControllableStream
+) -> list[DurableTaskTriggerRunsRequest]:
+    queue = harness.listener._request_queue
+    assert queue is not None
+
+    child = RunChildEvent(
+        workflow_name="child", input=None, run_workflow_opts=TriggerWorkflowOptions()
+    )
+    send_task = asyncio.create_task(
+        harness.listener.send_event(
+            "task-1", 1, RunChildrenEvent(children=[child, child])
+        )
+    )
+
+    sent: list[DurableTaskTriggerRunsRequest] = []
+    while len(sent) < 2:
+        req = await asyncio.wait_for(queue.get(), timeout=1.0)
+        if not req.HasField("trigger_runs"):
+            continue
+        sent.append(req.trigger_runs)
+        stream.push(
+            DurableTaskResponse(
+                trigger_runs_ack=DurableTaskEventTriggerRunsAckResponse(
+                    durable_task_external_id="task-1", invocation_count=1
+                )
+            )
+        )
+
+    await asyncio.wait_for(send_task, timeout=1.0)
+    return sent
+
+
+async def test_run_children_chunks_share_one_spawn_id(harness: _Harness) -> None:
+    stream = harness.add_hanging_stream()
+    await harness.start()
+
+    harness.admin_client._create_workflow_run_request.return_value = (
+        TriggerWorkflowRequest(name="child")
+    )
+
+    def split_in_two(
+        reqs: list[TriggerWorkflowRequest], _size: int
+    ) -> Iterator[list[TriggerWorkflowRequest]]:
+        return iter([reqs[:1], reqs[1:]])
+
+    harness.admin_client.chunk_workflow_runs.side_effect = split_in_two
+
+    first = await _spawn_in_two_chunks(harness, stream)
+    second = await _spawn_in_two_chunks(harness, stream)
+
+    assert first[0].spawn_id
+    assert first[0].spawn_id == first[1].spawn_id
+    assert second[0].spawn_id == second[1].spawn_id
+    assert first[0].spawn_id != second[0].spawn_id

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
@@ -701,6 +702,7 @@ class DurableEventListener:
 
         all_run_entries: list[DurableTaskRunAckEntry] = []
         key = (durable_task_external_id, invocation_count)
+        spawn_id = str(uuid.uuid4())
 
         for chunk in self.admin_client.chunk_workflow_runs(trigger_opts_list, 100):
             future: asyncio.Future[DurableTaskEventAck] = asyncio.Future()
@@ -710,6 +712,7 @@ class DurableEventListener:
                 durable_task_external_id=durable_task_external_id,
                 invocation_count=invocation_count,
                 trigger_opts=chunk,
+                spawn_id=spawn_id,
             )
             await self._request_queue.put(DurableTaskRequest(trigger_runs=trigger_req))
 

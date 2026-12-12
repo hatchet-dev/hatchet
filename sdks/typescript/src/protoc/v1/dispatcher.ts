@@ -168,6 +168,8 @@ export interface DurableTaskTriggerRunsRequest {
   invocationCount: number;
   durableTaskExternalId: string;
   triggerOpts: TriggerWorkflowRequest[];
+  /** Identical on every request a single spawn call is split into, so the chunks read back as one batch. */
+  spawnId?: string | undefined;
 }
 
 export interface DurableTaskWaitForRequest {
@@ -1938,7 +1940,7 @@ export const DurableTaskMemoRequest: MessageFns<DurableTaskMemoRequest> = {
 };
 
 function createBaseDurableTaskTriggerRunsRequest(): DurableTaskTriggerRunsRequest {
-  return { invocationCount: 0, durableTaskExternalId: '', triggerOpts: [] };
+  return { invocationCount: 0, durableTaskExternalId: '', triggerOpts: [], spawnId: undefined };
 }
 
 export const DurableTaskTriggerRunsRequest: MessageFns<DurableTaskTriggerRunsRequest> = {
@@ -1954,6 +1956,9 @@ export const DurableTaskTriggerRunsRequest: MessageFns<DurableTaskTriggerRunsReq
     }
     for (const v of message.triggerOpts) {
       TriggerWorkflowRequest.encode(v!, writer.uint32(26).fork()).join();
+    }
+    if (message.spawnId !== undefined) {
+      writer.uint32(34).string(message.spawnId);
     }
     return writer;
   },
@@ -1989,6 +1994,14 @@ export const DurableTaskTriggerRunsRequest: MessageFns<DurableTaskTriggerRunsReq
           message.triggerOpts.push(TriggerWorkflowRequest.decode(reader, reader.uint32()));
           continue;
         }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.spawnId = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2015,6 +2028,11 @@ export const DurableTaskTriggerRunsRequest: MessageFns<DurableTaskTriggerRunsReq
         : globalThis.Array.isArray(object?.trigger_opts)
           ? object.trigger_opts.map((e: any) => TriggerWorkflowRequest.fromJSON(e))
           : [],
+      spawnId: isSet(object.spawnId)
+        ? globalThis.String(object.spawnId)
+        : isSet(object.spawn_id)
+          ? globalThis.String(object.spawn_id)
+          : undefined,
     };
   },
 
@@ -2029,6 +2047,9 @@ export const DurableTaskTriggerRunsRequest: MessageFns<DurableTaskTriggerRunsReq
     if (message.triggerOpts?.length) {
       obj.triggerOpts = message.triggerOpts.map((e) => TriggerWorkflowRequest.toJSON(e));
     }
+    if (message.spawnId !== undefined) {
+      obj.spawnId = message.spawnId;
+    }
     return obj;
   },
 
@@ -2041,6 +2062,7 @@ export const DurableTaskTriggerRunsRequest: MessageFns<DurableTaskTriggerRunsReq
     message.durableTaskExternalId = object.durableTaskExternalId ?? '';
     message.triggerOpts =
       object.triggerOpts?.map((e) => TriggerWorkflowRequest.fromPartial(e)) || [];
+    message.spawnId = object.spawnId ?? undefined;
     return message;
   },
 };

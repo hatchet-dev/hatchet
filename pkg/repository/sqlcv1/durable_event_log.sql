@@ -395,7 +395,8 @@ WITH inputs AS (
         UNNEST(@isSatisfieds::BOOLEAN[]) AS is_satisfied,
         UNNEST(@isTriggereds::BOOLEAN[]) AS is_triggered,
         UNNEST(@userMessages::TEXT[]) AS user_message,
-        UNNEST(@waitDatas::TEXT[]) AS wait_data
+        UNNEST(@waitDatas::TEXT[]) AS wait_data,
+        UNNEST(@spawnIds::UUID[]) AS spawn_id
 ), ordered_inputs AS (
     -- a RUN entry created already satisfied (a skipped or cancelled DAG step) takes its place in
     -- the satisfaction order here, since nothing will satisfy it later
@@ -429,6 +430,7 @@ WITH inputs AS (
         satisfied_order,
         user_message,
         wait_data,
+        spawn_id,
         -- !!IMPORTANT: `triggered_at` has a `DEFAULT CURRENT_TIMESTAMP`, so it is written explicitly: NULL
         -- for an entry whose run the trigger path still has to spawn, NOW() for an entry whose child
         -- already exists (an in-place replay)
@@ -451,6 +453,7 @@ WITH inputs AS (
         i.satisfied_order,
         NULLIF(i.user_message, ''),
         NULLIF(i.wait_data, '')::JSONB,
+        NULLIF(i.spawn_id, '00000000-0000-0000-0000-000000000000'::UUID),
         CASE WHEN i.is_triggered THEN NOW() END
     FROM ordered_inputs i
     ON CONFLICT (durable_task_id, durable_task_inserted_at, branch_id, node_id) DO NOTHING

@@ -3289,6 +3289,8 @@ CREATE TABLE v1_durable_event_log_entry (
 
     user_message TEXT,
     wait_data JSONB,
+    -- Shared by the RUN entries of one spawn call; NULL for non-RUN entries and entries from SDKs that don't send it.
+    spawn_id UUID,
 
     -- Set when the entry's trigger side effect (spawning a child RUN / registering WAIT_FOR match
     -- conditions) has committed. In this atomic-write version it is always stamped at insert time,

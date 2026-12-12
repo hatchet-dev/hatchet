@@ -3463,6 +3463,7 @@ type V1DurableEventLogEntry struct {
 	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
 	UserMessage                         pgtype.Text                 `json:"user_message"`
 	WaitData                            []byte                      `json:"wait_data"`
+	SpawnID                             *uuid.UUID                  `json:"spawn_id"`
 	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
 	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
 }
