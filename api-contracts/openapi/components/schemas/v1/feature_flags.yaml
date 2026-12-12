@@ -18,3 +18,4 @@ FeatureFlagId:
     - "operator-details-enabled"
     - "concurrency-page-enabled"
     - "runs-filter-sidebar-enabled"
+    - "trace-view-enabled"

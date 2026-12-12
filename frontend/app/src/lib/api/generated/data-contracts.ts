@@ -46,6 +46,7 @@ export enum FeatureFlagId {
   OperatorDetailsEnabled = "operator-details-enabled",
   ConcurrencyPageEnabled = "concurrency-page-enabled",
   RunsFilterSidebarEnabled = "runs-filter-sidebar-enabled",
+  TraceViewEnabled = "trace-view-enabled",
 }
 
 export enum WebhookWorkerRequestMethod {

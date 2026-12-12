@@ -15,7 +15,7 @@ import { Handle, Position } from 'reactflow';
 export type NodeData = {
   taskRun: V1TaskSummary | undefined;
   graphVariant: 'default' | 'input_only' | 'output_only' | 'none';
-  onClick: (defaultOpenTab?: TabOption) => void;
+  onClick?: (defaultOpenTab?: TabOption) => void;
   childWorkflowsCount: number;
   taskName: string;
   isSkipped?: boolean;
@@ -48,13 +48,12 @@ export default memo(({ data }: { data: NodeData }) => {
               className={cn(
                 `step-run-card mb-1 w-full rounded-sm px-2 py-3 font-mono text-xs font-semibold text-[#050c1c] shadow-md dark:text-[#ffffff]`,
                 `transition-all duration-300 ease-in-out`,
-                `cursor-pointer`,
                 `flex flex-row items-center justify-between gap-4 border-2 dark:border-[1px]`,
                 `bg-[#ffffff] dark:bg-[#050c1c]`,
-                'opacity-80 hover:opacity-100',
+                data.onClick && 'cursor-pointer opacity-80 hover:opacity-100',
                 'h-[30px]',
               )}
-              onClick={() => data.onClick()}
+              onClick={() => data.onClick?.()}
             >
               {data.taskRun?.status === V1TaskStatus.RUNNING && (
                 <span className="spark mask-gradient absolute inset-0 h-[100%] w-[100%] animate-flip overflow-hidden [mask:linear-gradient(#ccc,_transparent_50%)] before:absolute before:aspect-square before:w-[200%] before:rotate-[-90deg] before:animate-rotate before:bg-[conic-gradient(from_0deg,transparent_0_340deg,#ccc_360deg)] before:content-[''] before:[inset:0_auto_auto_50%] before:[translate:-50%_-15%]" />

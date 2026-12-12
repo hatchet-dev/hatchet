@@ -67,6 +67,7 @@ const (
 	RunsFilterSidebarEnabled       FeatureFlagId = "runs-filter-sidebar-enabled"
 	TenantLogWorkflowFilterEnabled FeatureFlagId = "tenant-log-workflow-filter-enabled"
 	TraceMinimapEnabled            FeatureFlagId = "trace-minimap-enabled"
+	TraceViewEnabled               FeatureFlagId = "trace-view-enabled"
 )
 
 // Defines values for JobRunStatus.
