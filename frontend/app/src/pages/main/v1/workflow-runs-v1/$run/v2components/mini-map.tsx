@@ -178,7 +178,7 @@ const useTaskRun = ({ taskRunId }: UseTaskRunProps) => {
 export const TaskRunMiniMap = ({
   onClick,
   taskRunId,
-}: JobMiniMapProps & UseTaskRunProps) => {
+}: Partial<JobMiniMapProps> & UseTaskRunProps) => {
   const { taskRun, isLoading, isError } = useTaskRun({ taskRunId });
   const { isSkipped } = useIsTaskRunSkipped({ taskRunId, limit: 1 });
 
@@ -193,7 +193,7 @@ export const TaskRunMiniMap = ({
           data={{
             taskRun,
             graphVariant: 'none',
-            onClick: () => onClick(taskRun.metadata.id),
+            onClick: onClick && (() => onClick(taskRun.metadata.id)),
             childWorkflowsCount: taskRun.numSpawnedChildren,
             taskName: taskRun.displayName,
             isSkipped,

@@ -127,10 +127,8 @@ export const TaskRunDetail = ({
       : search.tab;
 
   const handleMiniMapClick = useCallback(() => {
-    if (isTraceViewEnabled) {
-      setSearch({ focusedTaskRunId: taskRunId, tab: 'traces' });
-    }
-  }, [taskRunId, setSearch, isTraceViewEnabled]);
+    setSearch({ focusedTaskRunId: taskRunId, tab: 'traces' });
+  }, [taskRunId, setSearch]);
   const taskRunQuery = useQuery({
     ...queries.v1Tasks.get(taskRunId),
     refetchInterval: (query) => {
@@ -245,7 +243,7 @@ export const TaskRunDetail = ({
         <TabsContent value="overview" className="flex min-h-0 flex-1 flex-col">
           <div className="relative flex w-full bg-slate-100 dark:bg-slate-900">
             <TaskRunMiniMap
-              onClick={handleMiniMapClick}
+              onClick={isTraceViewEnabled ? handleMiniMapClick : undefined}
               taskRunId={taskRunId}
             />
           </div>
