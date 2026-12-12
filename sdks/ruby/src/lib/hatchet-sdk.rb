@@ -41,6 +41,7 @@ module Hatchet
   require_relative "hatchet/durable_context"
   require_relative "hatchet/task"
   require_relative "hatchet/workflow"
+  require_relative "hatchet/dynamic_dag"
   require_relative "hatchet/context_vars"
   require_relative "hatchet/worker_obj"
 
@@ -295,6 +296,45 @@ module Hatchet
                         on_events: opts.delete(:on_events) || [],
                         default_filters: opts.delete(:default_filters) || [],)
       wf.durable_task(name, eviction_policy: eviction_policy, **opts, &block)
+    end
+
+    # Define a DAG of standalone tasks that are already registered by a worker. Call +create+ on
+    # the result to register it, then save its +workflow_id+ to fetch it later with {#get_dynamic_dag},
+    # or its +to_json+ to rebuild it later with {#dynamic_dag_from_json}.
+    #
+    # @param name [String] The name of the DAG
+    # @param tasks [Array<DynamicDagTask>] The standalone tasks in the DAG, each with its parents and conditions. Each run's input is passed to every task
+    # @return [Hatchet::DynamicDag] The DAG, which can be created, run, scheduled, and so on
+    #
+    # @example
+    #   dag = hatchet.dynamic_dag(name: "my-dag", tasks: [
+    #     Hatchet::DynamicDagTask.new(greet),
+    #     Hatchet::DynamicDagTask.new(shout, parents: [greet]),
+    #   ])
+    #   created = dag.create
+    def dynamic_dag(name:, tasks:)
+      DynamicDag.from_tasks(name: name, tasks: tasks, client: self)
+    end
+
+    # Fetch a created {DynamicDag} by its +workflow_id+, to run, schedule, or list runs of it.
+    #
+    # @param workflow_id [String] The +workflow_id+ of the created DAG
+    # @param tasks [Array<Task>] The standalone tasks the DAG runs
+    # @return [Hatchet::DynamicDag]
+    # @raise [ArgumentError] If the DAG runs a task that is not in +tasks+
+    def get_dynamic_dag(workflow_id, tasks:)
+      DynamicDag.from_proto(admin_grpc.get_dynamic_dag(workflow_id), tasks: tasks, client: self)
+    end
+
+    # Rebuild a created {DynamicDag} from the output of its +to_json+, without calling Hatchet, to
+    # run, schedule, or list runs of it.
+    #
+    # @param dag_json [String] The output of {DynamicDag#to_json}
+    # @param tasks [Array<Task>] The standalone tasks the DAG runs
+    # @return [Hatchet::DynamicDag]
+    # @raise [ArgumentError] If the DAG runs a task that is not in +tasks+
+    def dynamic_dag_from_json(dag_json, tasks:)
+      DynamicDag.from_json(dag_json, tasks: tasks, client: self)
     end
 
     # Create a Hatchet worker on which to run workflows.

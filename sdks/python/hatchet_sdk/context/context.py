@@ -28,6 +28,7 @@ from hatchet_sdk.conditions import (
     build_conditions_proto,
     flatten_conditions,
     raise_for_duplicate_readable_data_keys,
+    task_of_task_or_standalone,
 )
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
 from hatchet_sdk.exceptions import TaskRunError
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
     from hatchet_sdk.features.events import EventClient
     from hatchet_sdk.features.runs import RunsClient
     from hatchet_sdk.runnables.task import Task
+    from hatchet_sdk.runnables.workflow import Standalone
     from hatchet_sdk.types.labels import WorkerLabel
     from hatchet_sdk.worker.durable_eviction.manager import DurableEvictionManager
 
@@ -241,24 +243,32 @@ class Context:
 
         return index
 
-    def was_skipped(self, task: Task[TWorkflowInput, R]) -> bool:
+    def was_skipped(
+        self, task: Task[TWorkflowInput, R] | Standalone[TWorkflowInput, R]
+    ) -> bool:
         """
         Check if a given task was skipped. You can read about skipping in [the docs](https://docs.hatchet.run/v1/directed-acyclic-graphs#checking-if-a-parent-was-skipped).
 
-        :param task: The task to check the status of (skipped or not).
+        :param task: The task to check the status of (skipped or not). A standalone task refers to its task in a dynamic DAG.
         :return: True if the task was skipped, False otherwise.
         """
+        task = task_of_task_or_standalone(task)
+
         return self._data.parents.get(task.name, {}).get("skipped", False) is True
 
-    def task_output(self, task: Task[TWorkflowInput, R]) -> R:
+    def task_output(
+        self, task: Task[TWorkflowInput, R] | Standalone[TWorkflowInput, R]
+    ) -> R:
         """
         Get the output of a parent task in a DAG.
 
-        :param task: The task whose output you want to retrieve.
+        :param task: The task whose output you want to retrieve. A standalone task refers to its task in a dynamic DAG.
         :return: The output of the parent task, validated against the task's validators.
         :raises ValueError: If the task was skipped or if the task output for the task is not found.
         """
         from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
+
+        task = task_of_task_or_standalone(task)
 
         if self.was_skipped(task):
             raise ValueError(f"{task.name} was skipped")

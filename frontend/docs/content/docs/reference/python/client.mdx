@@ -15,15 +15,19 @@ for working with Hatchet workers, workflows, tasks, and our various feature clie
 
 Methods:
 
-| Name                | Description                                                                                                   |
-| ------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `worker`            | Create a Hatchet worker on which to run workflows.                                                            |
-| `workflow`          | Define a Hatchet workflow, which can then declare `task`s and be `run`, `schedule`d, and so on.               |
-| `task`              | A decorator to transform a function into a standalone Hatchet task that runs as part of a workflow.           |
-| `durable_task`      | A decorator to transform a function into a standalone Hatchet _durable_ task that runs as part of a workflow. |
-| `from_embedded`     | Run a full Hatchet engine locally and return a client wired to it.                                            |
-| `stop_embedded`     | Gracefully stop the embedded engine started by `Hatchet.from_embedded()`.                                     |
-| `aio_stop_embedded` | Async variant of `stop_embedded`.                                                                             |
+| Name                    | Description                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `worker`                | Create a Hatchet worker on which to run workflows.                                                                              |
+| `workflow`              | Define a Hatchet workflow, which can then declare `task`s and be `run`, `schedule`d, and so on.                                 |
+| `task`                  | A decorator to transform a function into a standalone Hatchet task that runs as part of a workflow.                             |
+| `durable_task`          | A decorator to transform a function into a standalone Hatchet _durable_ task that runs as part of a workflow.                   |
+| `dynamic_dag`           | Define a DAG of standalone tasks that are already registered by a worker.                                                       |
+| `get_dynamic_dag`       | Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.                   |
+| `aio_get_dynamic_dag`   | Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.                   |
+| `dynamic_dag_from_json` | Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it. |
+| `from_embedded`         | Run a full Hatchet engine locally and return a client wired to it.                                                              |
+| `stop_embedded`         | Gracefully stop the embedded engine started by `Hatchet.from_embedded()`.                                                       |
+| `aio_stop_embedded`     | Async variant of `stop_embedded`.                                                                                               |
 
 ### Attributes
 
@@ -213,6 +217,76 @@ Returns:
 | Type                                                                                                                         | Description                                           |
 | ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `Callable[[Callable[Concatenate[TWorkflowInput, DurableContext, P], R \| CoroutineLike[R]]], Standalone[TWorkflowInput, R]]` | A decorator which creates a `Standalone` task object. |
+
+#### `dynamic_dag`
+
+Define a DAG of standalone tasks that are already registered by a worker.
+
+Call `create` on the result to register it, then save the created DAG's `workflow_id` to fetch it later with `get_dynamic_dag`, or its `to_json` to rebuild it later with `dynamic_dag_from_json`.
+
+Parameters:
+
+| Name    | Type                                       | Description                                                                                                                                                      | Default    |
+| ------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `name`  | `str`                                      | The name of the DAG.                                                                                                                                             | _required_ |
+| `tasks` | `Sequence[DynamicDagTask[TWorkflowInput]]` | The standalone tasks in the DAG, each with its parents and conditions. Every task must have the same input type, since each run's input is passed to every task. | _required_ |
+
+Returns:
+
+| Type                         | Description                                                        |
+| ---------------------------- | ------------------------------------------------------------------ |
+| `DynamicDag[TWorkflowInput]` | The `DynamicDag`, which can be created, run, scheduled, and so on. |
+
+#### `get_dynamic_dag`
+
+Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name          | Type                                        | Description                                                                                               | Default    |
+| ------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------- |
+| `workflow_id` | `str`                                       | The `workflow_id` of the created DAG.                                                                     | _required_ |
+| `tasks`       | `Sequence[Standalone[TWorkflowInput, Any]]` | The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list. | _required_ |
+
+Returns:
+
+| Type                         | Description       |
+| ---------------------------- | ----------------- |
+| `DynamicDag[TWorkflowInput]` | The `DynamicDag`. |
+
+#### `aio_get_dynamic_dag`
+
+Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name          | Type                                        | Description                                                                                               | Default    |
+| ------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------- |
+| `workflow_id` | `str`                                       | The `workflow_id` of the created DAG.                                                                     | _required_ |
+| `tasks`       | `Sequence[Standalone[TWorkflowInput, Any]]` | The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list. | _required_ |
+
+Returns:
+
+| Type                         | Description       |
+| ---------------------------- | ----------------- |
+| `DynamicDag[TWorkflowInput]` | The `DynamicDag`. |
+
+#### `dynamic_dag_from_json`
+
+Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name       | Type                                        | Description                                                                                               | Default    |
+| ---------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------- |
+| `dag_json` | `str \| bytes`                              | The output of `DynamicDag.to_json`.                                                                       | _required_ |
+| `tasks`    | `Sequence[Standalone[TWorkflowInput, Any]]` | The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list. | _required_ |
+
+Returns:
+
+| Type                         | Description       |
+| ---------------------------- | ----------------- |
+| `DynamicDag[TWorkflowInput]` | The `DynamicDag`. |
 
 #### `from_embedded` `classmethod`
 

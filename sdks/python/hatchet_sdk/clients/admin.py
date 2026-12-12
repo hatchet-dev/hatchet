@@ -264,6 +264,33 @@ class AdminClient:
             metadata=create_authorization_header(self.token),
         )
 
+    def create_dynamic_dag(
+        self,
+        workflow: workflow_protos.CreateWorkflowVersionRequest,
+    ) -> workflow_protos.DynamicDag:
+        client = self._get_or_create_v1_client()
+        create_dynamic_dag = tenacity_retry(
+            client.CreateDynamicDag, self.config.tenacity
+        )
+        return create_dynamic_dag(
+            workflow,
+            metadata=create_authorization_header(self.token),
+        )
+
+    async def aio_create_dynamic_dag(
+        self,
+        workflow: workflow_protos.CreateWorkflowVersionRequest,
+    ) -> workflow_protos.DynamicDag:
+        return await asyncio.to_thread(self.create_dynamic_dag, workflow)
+
+    def get_dynamic_dag(self, workflow_id: str) -> workflow_protos.DynamicDag:
+        client = self._get_or_create_v1_client()
+        get_dynamic_dag = tenacity_retry(client.GetDynamicDag, self.config.tenacity)
+        return get_dynamic_dag(
+            workflow_protos.GetDynamicDagRequest(workflow_id=workflow_id),
+            metadata=create_authorization_header(self.token),
+        )
+
     def schedule_workflow(
         self,
         name: str,

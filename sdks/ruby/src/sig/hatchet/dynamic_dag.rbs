@@ -1,0 +1,32 @@
+module Hatchet
+  class DynamicDagTask
+    attr_reader task: Task
+    attr_reader parents: Array[Task]
+    attr_reader wait_for: Array[untyped]
+    attr_reader skip_if: Array[untyped]
+    attr_reader cancel_if: Array[untyped]
+
+    def initialize: (
+      Task task,
+      ?parents: Array[Task],
+      ?wait_for: Array[untyped],
+      ?skip_if: Array[untyped],
+      ?cancel_if: Array[untyped]
+    ) -> void
+  end
+
+  class DynamicDag < Workflow
+    attr_reader workflow_id: String?
+
+    def initialize: (request: untyped, tasks: Array[Task], client: Client, ?workflow_id: String?) -> void
+
+    def self.from_tasks: (name: String, tasks: Array[DynamicDagTask], client: Client) -> DynamicDag
+    def self.from_json: (String dag_json, tasks: Array[Task], client: Client) -> DynamicDag
+    def self.from_proto: (untyped proto, tasks: Array[Task], client: Client) -> DynamicDag
+    def self.action_name_of_standalone_task: (Task task, Config config) -> String
+
+    def create: () -> DynamicDag
+    def to_json: (*untyped) -> String
+    def get_task_output: (Hash[String, untyped] result, Task task) -> untyped
+  end
+end

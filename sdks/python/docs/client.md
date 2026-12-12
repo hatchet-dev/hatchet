@@ -24,6 +24,10 @@ This is the Python SDK reference, documenting methods available for interacting 
         - workflow
         - task
         - durable_task
+        - dynamic_dag
+        - get_dynamic_dag
+        - aio_get_dynamic_dag
+        - dynamic_dag_from_json
         - from_embedded
         - stop_embedded
         - aio_stop_embedded

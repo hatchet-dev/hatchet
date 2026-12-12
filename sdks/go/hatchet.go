@@ -147,8 +147,13 @@ func WithConsiderEventsSince(since time.Time) UserEventConditionOpt {
 	return condition.WithConsiderEventsSince(since)
 }
 
-// ParentCondition creates a condition based on a parent task's output.
-func ParentCondition(task *Task, expression string) Condition {
+// ParentCondition creates a condition based on a parent task's output. Pass a *Task, or a
+// *StandaloneTask to refer to its task in a dynamic DAG.
+func ParentCondition(task condition.NamedTask, expression string) Condition {
+	if standaloneTask, ok := task.(*StandaloneTask); ok {
+		return condition.ParentCondition(standaloneTask.task, expression)
+	}
+
 	return condition.ParentCondition(task, expression)
 }
 

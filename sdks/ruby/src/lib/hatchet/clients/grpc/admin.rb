@@ -45,6 +45,29 @@ module Hatchet
           response
         end
 
+        # Register a dynamic DAG via v1 AdminService. Raises if a workflow with the same name already exists.
+        #
+        # @param workflow_proto [V1::CreateWorkflowVersionRequest] The DAG proto
+        # @return [V1::DynamicDag] The DAG as Hatchet stored it, with its workflow id
+        def create_dynamic_dag(workflow_proto)
+          ensure_connected!
+
+          @v1_stub.create_dynamic_dag(workflow_proto, metadata: @config.auth_metadata)
+        end
+
+        # Get a dynamic DAG by its workflow id via v1 AdminService.
+        #
+        # @param workflow_id [String] The workflow id returned when the DAG was created
+        # @return [V1::DynamicDag] The DAG, with its workflow id
+        def get_dynamic_dag(workflow_id)
+          ensure_connected!
+
+          @v1_stub.get_dynamic_dag(
+            ::V1::GetDynamicDagRequest.new(workflow_id: workflow_id),
+            metadata: @config.auth_metadata,
+          )
+        end
+
         # Trigger a workflow run via v0 WorkflowService.
         #
         # @param workflow_name [String] The workflow name (will be namespaced)
