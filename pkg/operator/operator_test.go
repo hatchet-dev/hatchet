@@ -124,7 +124,7 @@ func TestSendStartedAt_UsesProvidedTimestamp(t *testing.T) {
 // STARTED report is delivered later.
 func TestSendStartedAt_OrdersBeforeLaterCompleted(t *testing.T) {
 	s, session := startedOperator(t)
-	s.inFlight = map[string]context.CancelFunc{}
+	s.inFlight = map[string]*context.CancelFunc{}
 
 	action := testAssignedAction()
 
@@ -309,5 +309,24 @@ func TestReleaseIsIdempotent(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("Drain blocked despite all tasks being released")
+	}
+}
+
+func TestUnregisteringAnEarlierInvocationLeavesTheLaterOneCancellable(t *testing.T) {
+	op := &SharedOperator[struct{}]{}
+	taskRunExternalId := uuid.NewString()
+
+	_, unregisterEarlier := op.RegisterCancellableContext(context.Background(), taskRunExternalId)
+	laterCtx, unregisterLater := op.RegisterCancellableContext(context.Background(), taskRunExternalId)
+	defer unregisterLater()
+
+	unregisterEarlier()
+
+	if !op.CancelTask(taskRunExternalId) {
+		t.Fatal("the later invocation was no longer registered")
+	}
+
+	if laterCtx.Err() == nil {
+		t.Fatal("the later invocation's context was not cancelled")
 	}
 }
