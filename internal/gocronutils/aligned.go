@@ -6,13 +6,14 @@ import (
 	"github.com/go-co-op/gocron/v2"
 )
 
-// NextAlignedStart returns the first UTC interval boundary strictly after now.
+// NextAlignedStart returns the first UTC interval boundary strictly after now + minPhase.
 func NextAlignedStart(now time.Time, interval time.Duration) time.Time {
+	earliest := now.UTC().Add(minPhase)
 	if interval <= 0 {
-		return now.UTC().Add(minPhase)
+		return earliest
 	}
 
-	return now.UTC().Truncate(interval).Add(interval)
+	return earliest.Truncate(interval).Add(interval)
 }
 
 // WithAlignedStartAt gives replicas the same first run so an advisory lock
