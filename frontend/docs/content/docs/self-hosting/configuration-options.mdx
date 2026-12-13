@@ -550,10 +550,11 @@ The API server, the engine and `hatchet-lite` set the Go soft memory limit (`GOM
 
 ## Cron Operations Configuration
 
-| Variable                                            | Description                                           | Default Value |
-| --------------------------------------------------- | ----------------------------------------------------- | ------------- |
-| `SERVER_CRON_OPERATIONS_TASK_ANALYZE_CRON_INTERVAL` | Interval for running ANALYZE on task-related tables   | `3h`          |
-| `SERVER_CRON_OPERATIONS_OLAP_ANALYZE_CRON_INTERVAL` | Interval for running ANALYZE on OLAP/analytics tables | `3h`          |
+| Variable                                                  | Description                                                        | Default Value |
+| --------------------------------------------------------- | ------------------------------------------------------------------ | ------------- |
+| `SERVER_CRON_OPERATIONS_TASK_ANALYZE_CRON_INTERVAL`       | Interval for running ANALYZE on task-related tables                | `3h`          |
+| `SERVER_CRON_OPERATIONS_OLAP_ANALYZE_CRON_INTERVAL`       | Interval for running ANALYZE on OLAP tables excluding OTel traces  | `3h`          |
+| `SERVER_CRON_OPERATIONS_OLAP_ANALYZE_TRACE_CRON_INTERVAL` | Interval for running ANALYZE on OTel trace and trace lookup tables | `24h`         |
 
 ## OLAP Database Configuration
 

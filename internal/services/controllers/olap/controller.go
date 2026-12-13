@@ -83,6 +83,7 @@ type OLAPControllerImpl struct {
 	prometheusMetricsEnabled     bool
 	observabilityEnabled         bool
 	analyzeCronInterval          time.Duration
+	analyzeTraceCronInterval     time.Duration
 	taskPrometheusUpdateCh       chan taskPrometheusUpdate
 	taskPrometheusWorkerCtx      context.Context
 	taskPrometheusWorkerCancel   context.CancelFunc
@@ -112,6 +113,7 @@ type OLAPControllerOpts struct {
 	prometheusMetricsEnabled    bool
 	observabilityEnabled        bool
 	analyzeCronInterval         time.Duration
+	analyzeTraceCronInterval    time.Duration
 	statusUpdateBatchSizeLimits v1.StatusUpdateBatchSizeLimits
 	mqQos                       int
 	promGate                    *prometheus.Gate
@@ -128,6 +130,7 @@ func defaultOLAPControllerOpts() *OLAPControllerOpts {
 		alerter:                  alerter,
 		prometheusMetricsEnabled: false,
 		analyzeCronInterval:      3 * time.Hour,
+		analyzeTraceCronInterval: 24 * time.Hour,
 		maxRequeueCount:          5,
 	}
 }
@@ -213,6 +216,14 @@ func WithObservabilityEnabled(enabled bool) OLAPControllerOpt {
 func WithAnalyzeCronInterval(interval time.Duration) OLAPControllerOpt {
 	return func(opts *OLAPControllerOpts) {
 		opts.analyzeCronInterval = interval
+	}
+}
+
+func WithAnalyzeTraceCronInterval(interval time.Duration) OLAPControllerOpt {
+	return func(opts *OLAPControllerOpts) {
+		if interval > 0 {
+			opts.analyzeTraceCronInterval = interval
+		}
 	}
 }
 
@@ -314,6 +325,7 @@ func New(fs ...OLAPControllerOpt) (*OLAPControllerImpl, error) {
 		prometheusMetricsEnabled:    opts.prometheusMetricsEnabled,
 		observabilityEnabled:        opts.observabilityEnabled,
 		analyzeCronInterval:         opts.analyzeCronInterval,
+		analyzeTraceCronInterval:    opts.analyzeTraceCronInterval,
 		taskPrometheusUpdateCh:      taskPrometheusUpdateCh,
 		dagPrometheusUpdateCh:       dagPrometheusUpdateCh,
 		statusUpdateBatchSizeLimits: opts.statusUpdateBatchSizeLimits,
@@ -474,6 +486,19 @@ func (o *OLAPControllerImpl) Start() (func() error, error) {
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("could not run analyze: %w", err)
+	}
+
+	_, err = gocronutils.NewJitteredDurationJob(
+		o.s,
+		o.analyzeTraceCronInterval,
+		gocron.NewTask(o.runAnalyzeTrace(ctx)),
+		gocron.WithSingletonMode(gocron.LimitModeReschedule),
+		gocronutils.WithAlignedStartAt(time.Now(), o.analyzeTraceCronInterval),
+	)
+
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("could not schedule OLAP trace table analysis: %w", err)
 	}
 
 	if o.auditLogs != nil {

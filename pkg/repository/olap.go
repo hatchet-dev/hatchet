@@ -327,6 +327,7 @@ type OLAPRepository interface {
 	ReadPayload(ctx context.Context, tenantId uuid.UUID, opt ReadOLAPPayloadOpts) ([]byte, error)
 
 	AnalyzeOLAPTables(ctx context.Context) error
+	AnalyzeOLAPTraceTables(ctx context.Context) error
 
 	PayloadStore() PayloadStoreRepository
 	StatusUpdateBatchSizeLimits() StatusUpdateBatchSizeLimits
@@ -3823,18 +3824,6 @@ func (r *OLAPRepositoryImpl) AnalyzeOLAPTables(ctx context.Context) error {
 		return fmt.Errorf("error analyzing v1_event_to_run_olap: %v", err)
 	}
 
-	err = r.queries.AnalyzeV1OtelTraceOLAP(ctx, tx)
-
-	if err != nil {
-		return fmt.Errorf("error analyzing v1_otel_trace_olap: %v", err)
-	}
-
-	err = r.queries.AnalyzeV1OtelTraceLookupOLAP(ctx, tx)
-
-	if err != nil {
-		return fmt.Errorf("error analyzing v1_otel_trace_lookup_olap: %v", err)
-	}
-
 	err = r.queries.AnalyzeV1AggTaskStatusesMinuteOLAP(ctx, tx)
 
 	if err != nil {
@@ -3873,6 +3862,41 @@ func (r *OLAPRepositoryImpl) AnalyzeOLAPTables(ctx context.Context) error {
 
 	if err := commit(ctx); err != nil {
 		return fmt.Errorf("error committing transaction: %v", err)
+	}
+
+	return nil
+}
+
+// AnalyzeOLAPTraceTables runs separately because sampling the append-only trace
+// parents reads every daily partition, even when only the newest one changes.
+func (r *OLAPRepositoryImpl) AnalyzeOLAPTraceTables(ctx context.Context) error {
+	const timeout = 1000 * 60 * 60 // 60 minute timeout
+	tx, commit, rollback, err := sqlchelpers.PrepareTxWithStatementTimeout(ctx, r.pool.ForShared(), r.l, timeout)
+	if err != nil {
+		return fmt.Errorf("error beginning transaction: %w", err)
+	}
+	defer rollback()
+
+	acquired, err := r.queries.TryAdvisoryLock(ctx, tx, sqlchelpers.AdvisoryLockKey("analyze-olap-trace-tables"))
+	if err != nil {
+		return fmt.Errorf("error acquiring advisory lock: %w", err)
+	}
+
+	if !acquired {
+		r.l.Info().Ctx(ctx).Msg("advisory lock already held, skipping OLAP trace table analysis")
+		return nil
+	}
+
+	if err := r.queries.AnalyzeV1OtelTraceOLAP(ctx, tx); err != nil {
+		return fmt.Errorf("error analyzing v1_otel_trace_olap: %w", err)
+	}
+
+	if err := r.queries.AnalyzeV1OtelTraceLookupOLAP(ctx, tx); err != nil {
+		return fmt.Errorf("error analyzing v1_otel_trace_lookup_olap: %w", err)
+	}
+
+	if err := commit(ctx); err != nil {
+		return fmt.Errorf("error committing transaction: %w", err)
 	}
 
 	return nil

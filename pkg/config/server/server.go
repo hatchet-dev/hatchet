@@ -151,6 +151,9 @@ type CronOperationsConfigFile struct {
 	// OLAPAnalyzeCronInterval is the interval for the olap analyze cron operation
 	OLAPAnalyzeCronInterval time.Duration `mapstructure:"olapAnalyzeCronInterval" json:"olapAnalyzeCronInterval,omitempty" default:"3h"`
 
+	// OLAPAnalyzeTraceCronInterval is the interval for analyzing the OLAP trace tables.
+	OLAPAnalyzeTraceCronInterval time.Duration `mapstructure:"olapAnalyzeTraceCronInterval" json:"olapAnalyzeTraceCronInterval,omitempty" default:"24h"`
+
 	// DBHealthMetricsInterval is the interval for collecting database health metrics
 	DBHealthMetricsInterval time.Duration `mapstructure:"dbHealthMetricsInterval" json:"dbHealthMetricsInterval,omitempty" default:"60s"`
 
@@ -1378,6 +1381,7 @@ func BindAllEnv(v *viper.Viper) {
 	// cron operations options
 	_ = v.BindEnv("cronOperations.taskAnalyzeCronInterval", "SERVER_CRON_OPERATIONS_TASK_ANALYZE_CRON_INTERVAL")
 	_ = v.BindEnv("cronOperations.olapAnalyzeCronInterval", "SERVER_CRON_OPERATIONS_OLAP_ANALYZE_CRON_INTERVAL")
+	_ = v.BindEnv("cronOperations.olapAnalyzeTraceCronInterval", "SERVER_CRON_OPERATIONS_OLAP_ANALYZE_TRACE_CRON_INTERVAL")
 
 	// OLAP status update options
 	_ = v.BindEnv("statusUpdates.dagBatchSizeLimit", "SERVER_OLAP_STATUS_UPDATE_DAG_BATCH_SIZE_LIMIT")
