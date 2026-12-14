@@ -20,6 +20,12 @@ User:
   $ref: "./user.yaml#/User"
 UserTenantPublic:
   $ref: "./user.yaml#/UserTenantPublic"
+UserTheme:
+  $ref: "./user.yaml#/UserTheme"
+UserPreferences:
+  $ref: "./user.yaml#/UserPreferences"
+UpdateUserPreferencesRequest:
+  $ref: "./user.yaml#/UpdateUserPreferencesRequest"
 UserLoginRequest:
   $ref: "./user.yaml#/UserLoginRequest"
 UserChangePasswordRequest:

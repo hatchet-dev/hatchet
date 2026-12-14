@@ -189,6 +189,8 @@ roles:
       - WorkflowScheduledGet
       - WorkflowGet
       - UserGetCurrent
+      - UserGetPreferences
+      - UserUpdatePreferences
       - V1EventList
       - EventKeyList
       - EventGet

@@ -54,3 +54,18 @@ func ToTenantMember(tenantMember *sqlcv1.PopulateTenantMembersRow) *gen.TenantMe
 
 	return res
 }
+
+func ToUserPreferences(pref *sqlcv1.V1UserPreference) *gen.UserPreferences {
+	res := &gen.UserPreferences{}
+
+	if pref.Theme.Valid {
+		theme := gen.UserTheme(pref.Theme.V1UserTheme)
+		res.Theme = &theme
+	}
+
+	if pref.Timezone.Valid {
+		res.Timezone = &pref.Timezone.String
+	}
+
+	return res
+}

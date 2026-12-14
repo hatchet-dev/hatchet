@@ -198,3 +198,28 @@ WITH sessions_to_delete AS (
 DELETE FROM "UserSession" AS us
 USING sessions_to_delete AS s
 WHERE us."id" = s."id";
+
+-- name: GetUserPreference :one
+SELECT
+    *
+FROM
+    v1_user_preference
+WHERE
+    user_id = @userId::uuid;
+
+-- name: UpsertUserPreference :one
+INSERT INTO v1_user_preference (
+    user_id,
+    theme,
+    timezone
+) VALUES (
+    @userId::uuid,
+    sqlc.narg('theme')::v1_user_theme,
+    sqlc.narg('timezone')::text
+)
+ON CONFLICT (user_id) DO UPDATE SET
+    theme = CASE WHEN @setTheme::boolean THEN EXCLUDED.theme ELSE v1_user_preference.theme END,
+    timezone = CASE WHEN @setTimezone::boolean THEN EXCLUDED.timezone ELSE v1_user_preference.timezone END,
+    updated_at = CURRENT_TIMESTAMP
+RETURNING
+    *;
