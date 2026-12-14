@@ -913,7 +913,7 @@ export interface V1DynamicDagTask {
 }
 
 export interface V1CreateDynamicDagRequest {
-  /** The name of the DAG. Creating a DAG with a name that is already taken by any workflow fails. */
+  /** The name of the DAG. Creating a DAG with the name of an existing dynamic DAG replaces it; a name taken by any other workflow fails. */
   name: string;
   tasks: V1DynamicDagTask[];
   onFailureTask?: V1DynamicDagTask;

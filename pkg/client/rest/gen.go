@@ -1657,7 +1657,7 @@ type V1CreateDynamicDagRequest struct {
 	// InputJsonSchema The JSON schema for the DAG's input.
 	InputJsonSchema *map[string]interface{} `json:"inputJsonSchema,omitempty"`
 
-	// Name The name of the DAG. Creating a DAG with a name that is already taken by any workflow fails.
+	// Name The name of the DAG. Creating a DAG with the name of an existing dynamic DAG replaces it; a name taken by any other workflow fails.
 	Name          string             `json:"name"`
 	OnFailureTask *V1DynamicDagTask  `json:"onFailureTask,omitempty"`
 	Tasks         []V1DynamicDagTask `json:"tasks"`
