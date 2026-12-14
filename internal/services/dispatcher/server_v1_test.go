@@ -11,10 +11,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-// TestDagStepTriggerPriority is the regression test for multi-task DAG runs whose steps were
-// forced back to priority 1: the orchestrator task's own priority column always holds a resolved
-// value, so child trigger priority must come from child_task_priority and stay nil when the run
-// carried no explicit trigger-time priority override.
+// TestDagStepTriggerPriority verifies that child step triggers inherit priority only from
+// child_task_priority, never from the orchestrator's resolved priority.
 func TestDagStepTriggerPriority(t *testing.T) {
 	t.Run("resolved orchestrator priority does not leak to children", func(t *testing.T) {
 		task := &sqlcv1.FlattenExternalIdsRow{

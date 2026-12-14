@@ -2,7 +2,7 @@
 
 import base64
 import json
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -79,7 +79,9 @@ def test_workflow_task_priorities() -> None:
     assert proto.on_failure_task.priority == 1
 
     # on-success tasks are appended to the tasks list rather than a dedicated field
-    success = [task for task in proto.tasks if task.readable_id == "on_success-on-success"]
+    success = [
+        task for task in proto.tasks if task.readable_id == "on_success-on-success"
+    ]
     assert success
     assert success[0].HasField("priority")
     assert success[0].priority == 3
@@ -127,11 +129,11 @@ def test_invalid_priority_raises_on_serialization() -> None:
     hatchet = _fake_hatchet()
     wf = hatchet.workflow(name="wf-4")
 
-    @wf.task(priority="INVALID")  # type: ignore[arg-type]
+    @wf.task(priority=cast("Any", "INVALID"))
     def bad_task(input: None, ctx: Context) -> None:
         return None
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="must be one of"):
         bad_task._to_proto("service")
 
 
@@ -148,3 +150,20 @@ def test_batch_task_priority() -> None:
     assert added
     assert added[0].HasField("priority")
     assert added[0].priority == 3
+
+
+def test_mock_context_reflects_task_and_workflow_priority() -> None:
+    hatchet = _fake_hatchet()
+    wf = hatchet.workflow(name="wf-6", default_priority="MEDIUM")
+
+    @wf.task(priority="HIGH")
+    def high_task(input: None, ctx: Context) -> None:
+        return None
+
+    @wf.task()
+    def plain_task(input: None, ctx: Context) -> None:
+        return None
+
+    # mock_run / aio_mock_run build their context through this same path
+    assert high_task._create_mock_context(None).priority == "HIGH"
+    assert plain_task._create_mock_context(None).priority == "MEDIUM"

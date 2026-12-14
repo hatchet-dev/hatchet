@@ -1159,8 +1159,12 @@ export class TaskWorkflowDeclaration<
 
     this._standalone_task_name = options.name;
 
+    // A standalone task may carry its scheduling priority as either `priority` or
+    // `defaultPriority`; forward whichever is set so adding the declaration to a
+    // workflow via workflow.task(standalone) does not drop it.
     this.definition._tasks.push({
       ...options,
+      priority: options.priority ?? options.defaultPriority,
     });
   }
 

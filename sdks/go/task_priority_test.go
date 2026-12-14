@@ -9,8 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These offline tests dump the registration request to check what WithTaskPriority puts in it.
-
 func TestWithTaskPriority_MapsToTaskOpts(t *testing.T) {
 	c := newTestClient()
 	task := c.NewStandaloneTask("high", sampleTaskFn, WithTaskPriority(RunPriorityHigh))
@@ -52,4 +50,32 @@ func TestWithTaskPriority_RejectsOutOfRange(t *testing.T) {
 	assert.Panics(t, func() {
 		c.NewStandaloneTask("four", sampleTaskFn, WithTaskPriority(RunPriority(4)))
 	})
+}
+
+func TestWithTaskPriority_BatchTask(t *testing.T) {
+	c := newTestClient()
+	workflow := c.NewWorkflow("batch-priority")
+	workflow.NewBatchTask("batched", sampleBatchTaskFn, BatchConfig{MaxSize: 2}, WithTaskPriority(RunPriorityHigh))
+
+	req, _, _, _ := workflow.Dump()
+
+	require.Len(t, req.Tasks, 1)
+	require.NotNil(t, req.Tasks[0].Priority)
+	assert.Equal(t, int32(3), *req.Tasks[0].Priority)
+}
+
+func TestWithTaskPriority_StandaloneBatchTask(t *testing.T) {
+	c := newTestClient()
+	task := c.NewStandaloneBatchTask(
+		"batched-standalone",
+		sampleBatchTaskFn,
+		BatchConfig{MaxSize: 2},
+		WithTaskPriority(RunPriorityMedium),
+	)
+
+	req, _, _, _ := task.Dump()
+
+	require.Len(t, req.Tasks, 1)
+	require.NotNil(t, req.Tasks[0].Priority)
+	assert.Equal(t, int32(2), *req.Tasks[0].Priority)
 }

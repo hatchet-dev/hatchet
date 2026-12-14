@@ -4,7 +4,12 @@ import { StickyStrategy as PbStickyStrategy } from '@hatchet/protoc/workflows';
 import { ConcurrencyLimitStrategy } from '@hatchet/v1/task';
 import { RateLimitDuration } from '@hatchet/protoc/v1/workflows';
 import { Action as ConditionAction } from '@hatchet/protoc/v1/shared/condition';
-import { CreateDurableTaskWorkflow, CreateTaskWorkflow, CreateWorkflow, Priority } from '../../declaration';
+import {
+  CreateDurableTaskWorkflow,
+  CreateTaskWorkflow,
+  CreateWorkflow,
+  Priority,
+} from '../../declaration';
 import { InternalWorker } from './worker-internal';
 import {
   ON_FAILURE_TASK_NAME,
@@ -504,13 +509,19 @@ describe('task-level priority', () => {
       priority: Priority.HIGH,
     });
     workflow.task({ name: 'Plain', fn: () => ({ ok: true }) });
+    workflow.batchTask({
+      name: 'Batched',
+      batch: { maxSize: 2 },
+      fn: () => ({ ok: true }),
+      priority: Priority.HIGH,
+    });
     workflow.onSuccess({ fn: () => ({ done: true }), priority: Priority.HIGH });
     workflow.onFailure({ fn: () => ({ failed: true }), priority: Priority.HIGH });
 
     return workflow;
   }
 
-  it('serializes task, durable, on-success and on-failure priorities', () => {
+  it('serializes task, durable, batch, on-success and on-failure priorities', () => {
     const request = workflowToProto(priorityFixture());
 
     expect(request.defaultPriority).toBe(Priority.MEDIUM);
@@ -519,6 +530,7 @@ describe('task-level priority', () => {
     expect(tasks['High'].priority).toBe(3);
     expect(tasks['Settle'].priority).toBe(3);
     expect(tasks['Plain'].priority).toBeUndefined();
+    expect(tasks['Batched'].priority).toBe(3);
     expect(tasks[ON_SUCCESS_TASK_NAME].priority).toBe(3);
     expect(request.onFailureTask?.priority).toBe(3);
   });
@@ -539,8 +551,49 @@ describe('task-level priority', () => {
     const workflow = CreateWorkflow<{ id: string }>({ name: 'Bad-Prio' });
     workflow.task({ name: 'Bad', fn: () => ({ ok: true }), priority: priority as Priority });
 
-    expect(() => workflowToProto(workflow)).toThrow(
-      /priority must be an integer between 1 and 3/
-    );
+    expect(() => workflowToProto(workflow)).toThrow(/priority must be an integer between 1 and 3/);
+  });
+
+  it('rejects an out-of-range onFailure priority', () => {
+    const workflow = CreateWorkflow<{ id: string }>({ name: 'Bad-OnFailure' });
+    const bad = 0;
+    workflow.onFailure({ fn: () => ({ ok: true }), priority: bad as Priority });
+
+    expect(() => workflowToProto(workflow)).toThrow(/priority must be an integer between 1 and 3/);
+  });
+
+  it('forwards a standalone task defaultPriority into the host workflow', () => {
+    const standalone = CreateTaskWorkflow({
+      name: 'Solo',
+      defaultPriority: Priority.HIGH,
+      fn: () => ({ ok: true }),
+    });
+
+    const workflow = CreateWorkflow<{ id: string }>({
+      name: 'Standalone-Host',
+      defaultPriority: Priority.LOW,
+    });
+    workflow.task(standalone);
+
+    const request = workflowToProto(workflow);
+    const tasks = Object.fromEntries(request.tasks.map((t) => [t.readableId, t]));
+    expect(tasks['Solo'].priority).toBe(3);
+  });
+
+  it('leaves a standalone task without priority unset in the host workflow', () => {
+    const standalone = CreateTaskWorkflow({
+      name: 'Solo-Plain',
+      fn: () => ({ ok: true }),
+    });
+
+    const workflow = CreateWorkflow<{ id: string }>({
+      name: 'Standalone-Host-2',
+      defaultPriority: Priority.HIGH,
+    });
+    workflow.task(standalone);
+
+    const request = workflowToProto(workflow);
+    const tasks = Object.fromEntries(request.tasks.map((t) => [t.readableId, t]));
+    expect(tasks['Solo-Plain'].priority).toBeUndefined();
   });
 });

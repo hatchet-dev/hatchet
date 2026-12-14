@@ -4,7 +4,6 @@ package repository
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -473,19 +472,4 @@ func TestResolveChildTaskPriority(t *testing.T) {
 			require.Equal(t, tc.want, resolveChildTaskPriority(stepConfig, tc.triggerPriority))
 		})
 	}
-}
-
-// TestCreateStepOptsChecksumStability guards the workflow version checksum: an unset task priority
-// must not add a "priority" key to the serialized step options, so existing workflows keep their
-// checksums.
-func TestCreateStepOptsChecksumStability(t *testing.T) {
-	unset, err := json.Marshal(CreateStepOpts{ReadableId: "step-a", Action: "action-a"})
-	require.NoError(t, err)
-	require.NotContains(t, string(unset), `"priority"`)
-
-	p2 := int32(2)
-	set, err := json.Marshal(CreateStepOpts{ReadableId: "step-a", Action: "action-a", Priority: &p2})
-	require.NoError(t, err)
-	require.Contains(t, string(set), `"priority":2`)
-	require.NotEqual(t, string(unset), string(set))
 }

@@ -300,3 +300,105 @@ func TestMergeWorkflowConcurrencyOntoOrchestrator(t *testing.T) {
 		t.Errorf("expected entries in declared order, got %+v", orchestrator.Concurrency)
 	}
 }
+
+// TestChecksumV1_TaskPriorityStability guards the workflow version checksum: an unset task
+// priority must not enter the hashed options, so existing workflows keep their checksums when
+// the priority field is added to the registration schema.
+func TestChecksumV1_TaskPriorityStability(t *testing.T) {
+	baseline := &CreateWorkflowVersionOpts{
+		Name: "test-workflow",
+		Tasks: []CreateStepOpts{
+			{ReadableId: "step-a", Action: "action-a"},
+		},
+	}
+	baselineChecksum, _, err := checksumV1(baseline)
+	if err != nil {
+		t.Fatalf("unexpected error computing baseline checksum: %v", err)
+	}
+
+	p2 := int32(2)
+
+	t.Run("nil task priority does not change hash", func(t *testing.T) {
+		opts := &CreateWorkflowVersionOpts{
+			Name: "test-workflow",
+			Tasks: []CreateStepOpts{
+				{ReadableId: "step-a", Action: "action-a", Priority: nil},
+			},
+		}
+
+		cs, _, err := checksumV1(opts)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if cs != baselineChecksum {
+			t.Errorf("nil task priority changed the hash\n  baseline: %s\n  got:      %s", baselineChecksum, cs)
+		}
+	})
+
+	t.Run("set task priority changes hash", func(t *testing.T) {
+		opts := &CreateWorkflowVersionOpts{
+			Name: "test-workflow",
+			Tasks: []CreateStepOpts{
+				{ReadableId: "step-a", Action: "action-a", Priority: &p2},
+			},
+		}
+
+		cs, _, err := checksumV1(opts)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if cs == baselineChecksum {
+			t.Error("task priority=2 should change the hash, but it did not")
+		}
+	})
+
+	t.Run("on-failure priority stability", func(t *testing.T) {
+		onFailureBaseline := &CreateWorkflowVersionOpts{
+			Name:      "test-workflow",
+			Tasks:     []CreateStepOpts{{ReadableId: "step-a", Action: "action-a"}},
+			OnFailure: &CreateStepOpts{ReadableId: "on-failure", Action: "action-on-failure"},
+		}
+		onFailureChecksum, _, err := checksumV1(onFailureBaseline)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		nilPriority := &CreateWorkflowVersionOpts{
+			Name:  "test-workflow",
+			Tasks: []CreateStepOpts{{ReadableId: "step-a", Action: "action-a"}},
+			OnFailure: &CreateStepOpts{
+				ReadableId: "on-failure",
+				Action:     "action-on-failure",
+				Priority:   nil,
+			},
+		}
+		nilChecksum, _, err := checksumV1(nilPriority)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if nilChecksum != onFailureChecksum {
+			t.Errorf("nil on-failure priority changed the hash\n  baseline: %s\n  got:      %s", onFailureChecksum, nilChecksum)
+		}
+
+		setPriority := &CreateWorkflowVersionOpts{
+			Name:  "test-workflow",
+			Tasks: []CreateStepOpts{{ReadableId: "step-a", Action: "action-a"}},
+			OnFailure: &CreateStepOpts{
+				ReadableId: "on-failure",
+				Action:     "action-on-failure",
+				Priority:   &p2,
+			},
+		}
+		setChecksum, _, err := checksumV1(setPriority)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if setChecksum == onFailureChecksum {
+			t.Error("on-failure priority=2 should change the hash, but it did not")
+		}
+	})
+}

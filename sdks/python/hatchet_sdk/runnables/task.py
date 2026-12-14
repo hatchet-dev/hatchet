@@ -262,7 +262,7 @@ class Task(Generic[TWorkflowInput, R]):
             raise ValueError("max_reassignments_allowed must be a non-negative integer")
 
         self._max_reassignments_allowed = max_reassignments_allowed
-        self._priority = priority
+        self._priority: Priority | None = priority
 
         self._wait_for = flatten_conditions(wait_for or [])
         self._skip_if = flatten_conditions(skip_if or [])
@@ -420,7 +420,9 @@ class Task(Generic[TWorkflowInput, R]):
             is_durable=self._is_durable,
             slot_requests=self._slot_requests,
             max_reassignments_allowed=self._max_reassignments_allowed,
-            priority=priority_to_int(self._priority) if self._priority is not None else None,
+            priority=(
+                priority_to_int(self._priority) if self._priority is not None else None
+            ),
         )
 
         if self._batch is not None:
@@ -544,7 +546,9 @@ class Task(Generic[TWorkflowInput, R]):
             child_workflow_index=None,
             child_workflow_key=None,
             parent_workflow_run_id=None,
-            priority=priority_to_int("LOW"),
+            priority=priority_to_int(
+                self._priority or self._workflow._config.default_priority or "LOW"
+            ),
             workflow_version_id=str(uuid4()),
             workflow_id=str(uuid4()),
         )

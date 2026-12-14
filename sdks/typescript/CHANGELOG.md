@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `priority` on task options (`workflow.task`, `workflow.durableTask`, `workflow.batchTask`, `onSuccess`, and `onFailure`). Accepts `Priority.LOW`, `Priority.MEDIUM`, or `Priority.HIGH` and overrides the workflow's `defaultPriority` for that task. A trigger-time run priority still overrides it.
+- Standalone tasks created with `hatchet.task`, `hatchet.durableTask`, and `hatchet.batchTask` carry their `priority` (falling back to `defaultPriority`) when they are added to a workflow via `workflow.task`, `workflow.onFailure`, or `workflow.onSuccess`, instead of being dropped in favor of the host workflow's `defaultPriority`.
 
 ## [1.50.1] - 2026-12-10
 
