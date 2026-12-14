@@ -37,7 +37,7 @@ def _check_engine_supports_dynamic_dags(client: "Hatchet") -> None:
 
 
 async def _aio_check_engine_supports_dynamic_dags(client: "Hatchet") -> None:
-    version = await client.aio_get_engine_version()
+    version = await client._aio_get_engine_version()
 
     if not version or semver_less_than(version, MinEngineVersion.DYNAMIC_DAG):
         raise RuntimeError(

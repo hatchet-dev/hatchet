@@ -308,6 +308,12 @@ class Hatchet:
 
         return self._engine_version
 
+    async def _aio_get_engine_version(self) -> str | None:
+        if self._engine_version is None:
+            self._engine_version = await self._dispatcher_client.aio_get_version()
+
+        return self._engine_version
+
     def worker(
         self,
         name: str,
