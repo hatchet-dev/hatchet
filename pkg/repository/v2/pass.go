@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -162,7 +163,8 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 	// and write the pass again: those assignments' messages carry no input, and the dispatcher reads
 	// it from the object store.
 	if err != nil && isMissingTable(err) {
-		learned, learnErr := r.learnDroppedChunks(ctx, pc.Placement.ChunkID, d.Assignments)
+		// the assignments and the resends of assignments in doubt both read their task's input
+		learned, learnErr := r.learnDroppedChunks(ctx, pc.Placement.ChunkID, slices.Concat(d.Assignments, d.Lost))
 
 		if learnErr != nil {
 			return Written{}, fmt.Errorf("%w (and the chunk states could not be read: %v)", err, learnErr)
