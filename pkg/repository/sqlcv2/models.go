@@ -2325,40 +2325,26 @@ type V2NamespaceConsumer struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
-type V2OlapEvent struct {
-	TenantID           uuid.UUID                   `json:"tenant_id"`
-	Namespace          string                      `json:"namespace"`
-	LastEventID        int64                       `json:"last_event_id"`
-	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
-	ID                 uuid.UUID                   `json:"id"`
-	TenantNamespaceID  int64                       `json:"tenant_namespace_id"`
-	Key                string                      `json:"key"`
-	AdditionalMetadata []byte                      `json:"additional_metadata"`
-}
-
 type V2OlapRun struct {
-	TenantID           uuid.UUID                   `json:"tenant_id"`
-	Namespace          string                      `json:"namespace"`
-	LastEventID        int64                       `json:"last_event_id"`
-	ChunkRanges        []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
-	ID                 uuid.UUID                   `json:"id"`
-	TaskVersionID      uuid.UUID                   `json:"task_version_id"`
-	Kind               V2TaskVersionKind           `json:"kind"`
-	Status             V2OlapRunStatus             `json:"status"`
-	RootTaskID         uuid.UUID                   `json:"root_task_id"`
-	ParentTaskID       *uuid.UUID                  `json:"parent_task_id"`
-	DisplayName        string                      `json:"display_name"`
-	WorkerID           *uuid.UUID                  `json:"worker_id"`
-	RetryCount         int32                       `json:"retry_count"`
-	TriggeringEventID  *uuid.UUID                  `json:"triggering_event_id"`
-	IdempotencyKey     pgtype.Text                 `json:"idempotency_key"`
-	AdditionalMetadata []byte                      `json:"additional_metadata"`
-	StartedAt          pgtype.Timestamptz          `json:"started_at"`
-	FinishedAt         pgtype.Timestamptz          `json:"finished_at"`
-	ErrorMessage       pgtype.Text                 `json:"error_message"`
-	TenantNamespaceID  int64                       `json:"tenant_namespace_id"`
-	CreatedEventID     int64                       `json:"created_event_id"`
-	FinalizedEventID   pgtype.Int8                 `json:"finalized_event_id"`
+	TenantID           uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID  int64              `json:"tenant_namespace_id"`
+	LastEventID        int64              `json:"last_event_id"`
+	CreatedChunkID     int64              `json:"created_chunk_id"`
+	FinalizedChunkID   pgtype.Int8        `json:"finalized_chunk_id"`
+	ID                 uuid.UUID          `json:"id"`
+	TaskVersionID      uuid.UUID          `json:"task_version_id"`
+	Kind               V2TaskVersionKind  `json:"kind"`
+	IsRoot             bool               `json:"is_root"`
+	Status             V2OlapRunStatus    `json:"status"`
+	ParentTaskID       *uuid.UUID         `json:"parent_task_id"`
+	WorkerID           *uuid.UUID         `json:"worker_id"`
+	TriggeringEventID  *uuid.UUID         `json:"triggering_event_id"`
+	CreatedEventID     int64              `json:"created_event_id"`
+	FinalizedEventID   pgtype.Int8        `json:"finalized_event_id"`
+	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
+	AdditionalMetadata []byte             `json:"additional_metadata"`
+	StartedAt          pgtype.Timestamptz `json:"started_at"`
+	FinishedAt         pgtype.Timestamptz `json:"finished_at"`
 }
 
 type V2OperationIntervalSettings struct {
