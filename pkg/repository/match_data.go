@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 )
 
 // parses match aggregated data
 type MatchData struct {
-	action sqlcv1.V1MatchConditionAction
+	action enums.V1MatchConditionAction
 
 	// maps readable data keys to a list of data values
 	dataKeys map[string][]interface{}
@@ -17,7 +17,7 @@ type MatchData struct {
 	triggerDataKeys map[string][]interface{}
 }
 
-func (m *MatchData) Action() sqlcv1.V1MatchConditionAction {
+func (m *MatchData) Action() enums.V1MatchConditionAction {
 	return m.action
 }
 
@@ -153,17 +153,17 @@ func NewMatchData(mcAggregatedData []byte) (*MatchData, error) {
 	}
 
 	for k, v := range triggerDataMap {
-		var action sqlcv1.V1MatchConditionAction
+		var action enums.V1MatchConditionAction
 
 		switch k {
 		case "CREATE":
-			action = sqlcv1.V1MatchConditionActionCREATE
+			action = enums.V1MatchConditionActionCREATE
 		case "QUEUE":
-			action = sqlcv1.V1MatchConditionActionQUEUE
+			action = enums.V1MatchConditionActionQUEUE
 		case "CANCEL":
-			action = sqlcv1.V1MatchConditionActionCANCEL
+			action = enums.V1MatchConditionActionCANCEL
 		case "SKIP":
-			action = sqlcv1.V1MatchConditionActionSKIP
+			action = enums.V1MatchConditionActionSKIP
 		// we already handled this case in the loop above, skip it
 		// so we don't end up with a null action
 		case "CREATE_MATCH":
