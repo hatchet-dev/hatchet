@@ -1035,6 +1035,21 @@ func (r *viewController) ReadInput(ctx context.Context, msg *DispatchMessage) ([
 }
 
 func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*DispatchMessage) ([]*SatisfiedEntry, error) {
+	res, err := r.readSatisfiedEntries(ctx, msgs, true)
+
+	// a chunk holding a satisfying task's final event has lost its Postgres copy (06-offload.md), so
+	// the batch aborted: read the outputs one by one through ReadEvent, which goes to the object store
+	if err != nil && isMissingTable(err) {
+		res, err = r.readSatisfiedEntries(ctx, msgs, false)
+	}
+
+	return res, err
+}
+
+// readSatisfiedEntries reads the entries' invocations in one batch and, when inline, the satisfying
+// tasks' outputs in the same batch from their chunk tables; otherwise each output through ReadEvent
+// once the batch is read.
+func (r *viewController) readSatisfiedEntries(ctx context.Context, msgs []*DispatchMessage, inline bool) ([]*SatisfiedEntry, error) {
 	type queued struct {
 		msg        *DispatchMessage
 		invocation *sqlcv2.GetDurableInvocationBatchResults
@@ -1045,15 +1060,17 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 	qs := make([]queued, 0, len(msgs))
 
 	for _, msg := range msgs {
-		qs = append(qs, queued{
-			msg:        msg,
-			invocation: r.queries.GetDurableInvocation(ctx, p.DB(), []uuid.UUID{msg.TaskID}),
-			payload: r.queries.GetEventPayload(ctx, p.Chunk(msg.SatisfiedChunkID), []sqlcv2.GetEventPayloadParams{{
+		q := queued{msg: msg, invocation: r.queries.GetDurableInvocation(ctx, p.DB(), []uuid.UUID{msg.TaskID})}
+
+		if inline {
+			q.payload = r.queries.GetEventPayload(ctx, p.Chunk(msg.SatisfiedChunkID), []sqlcv2.GetEventPayloadParams{{
 				TenantNamespaceID: msg.TenantNamespaceID,
 				TopicID:           msg.SatisfiedByTask,
 				ID:                msg.SatisfiedEventID,
-			}}),
-		})
+			}})
+		}
+
+		qs = append(qs, q)
 	}
 
 	if err := p.Send(ctx, r.pool); err != nil {
@@ -1061,6 +1078,7 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 	}
 
 	res := make([]*SatisfiedEntry, 0, len(qs))
+	cold := make([]*DispatchMessage, 0, len(qs))
 
 	var readErr error
 
@@ -1087,19 +1105,22 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 			e.InvocationCount = row.InvocationCount
 		})
 
-		q.payload.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
-			if err == nil {
-				e.Payload, err = BodyOf(row.Payload)
-			}
+		if q.payload != nil {
+			q.payload.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+				if err == nil {
+					e.Payload, err = BodyOf(row.Payload)
+				}
 
-			if err != nil && readErr == nil {
-				readErr = fmt.Errorf("could not read the output of task %s: %w", q.msg.SatisfiedByTask, err)
-			}
-		})
+				if err != nil && readErr == nil {
+					readErr = fmt.Errorf("could not read the output of task %s: %w", q.msg.SatisfiedByTask, err)
+				}
+			})
+		}
 
 		// no durable log row: the waiting task is already final
 		if found {
 			res = append(res, e)
+			cold = append(cold, q.msg)
 		}
 	}
 
@@ -1109,6 +1130,20 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 
 	if readErr != nil {
 		return nil, readErr
+	}
+
+	if inline {
+		return res, nil
+	}
+
+	for i, msg := range cold {
+		_, body, err := r.ReadEvent(ctx, msg.TenantNamespaceID, []int64{msg.SatisfiedChunkID}, msg.SatisfiedByTask, msg.SatisfiedEventID)
+
+		if err != nil {
+			return nil, fmt.Errorf("could not read the output of task %s: %w", msg.SatisfiedByTask, err)
+		}
+
+		res[i].Payload = body
 	}
 
 	return res, nil

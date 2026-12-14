@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -153,6 +154,40 @@ type Written struct {
 // told about what it wrote. An error is the pass's own (the fence, the connection), and then none of
 // its decisions was written.
 func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext, d Decisions) (Written, error) {
+	events, err := r.buildPass(ctx, pc, d).commit(ctx)
+
+	// the chunk table an assignment read its task's input from is gone (06-offload.md: the exporter
+	// drops a chunk after the hot retention whether or not a live run points at it), so the batch's
+	// transaction aborted and nothing was written. Learn which of the assignments' chunks are gone
+	// and write the pass again: those assignments' messages carry no input, and the dispatcher reads
+	// it from the object store.
+	if err != nil && isMissingTable(err) {
+		learned, learnErr := r.learnDroppedChunks(ctx, pc.Placement.ChunkID, d.Assignments)
+
+		if learnErr != nil {
+			return Written{}, fmt.Errorf("%w (and the chunk states could not be read: %v)", err, learnErr)
+		}
+
+		if learned == 0 {
+			return Written{}, err
+		}
+
+		r.l.Warn().Int("chunks", learned).Str("namespace", pc.Namespace.Namespace).Msg("v2 scheduler: a pass read a dropped chunk; writing it again without the inline input")
+
+		events, err = r.buildPass(ctx, pc, d).commit(ctx)
+	}
+
+	if err != nil {
+		return Written{}, err
+	}
+
+	events = append(events, r.cancel(ctx, pc, d.Cancels)...)
+
+	return Written{Events: events, Committed: r.fail(ctx, pc, d.Fails)}, nil
+}
+
+// buildPass queues the pass's statements: the fence, then the decisions in order.
+func (r *schedulerRepository) buildPass(ctx context.Context, pc PassContext, d Decisions) *pass {
 	ps := &pass{PassContext: pc, r: r, p: NewPipeline(), messages: make(map[uuid.UUID][]*DispatchMessage)}
 	ps.then(r.queueFence(ctx, ps.p, pc.Grant, pc.ProcessID))
 
@@ -182,16 +217,9 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 		ps.then(func() error { return execResult(async.Exec) })
 	}
 
-	// the cancels and timeouts follow the batch, so a pass refused by the fence writes none of them
-	events, err := ps.commit(ctx)
-
-	if err != nil {
-		return Written{}, err
-	}
-
-	events = append(events, r.cancel(ctx, pc, d.Cancels)...)
-
-	return Written{Events: events, Committed: r.fail(ctx, pc, d.Fails)}, nil
+	// the cancels and failures follow the batch (WriteDecisions), so a pass refused by the fence
+	// writes none of them
+	return ps
 }
 
 // fail fails each assignment on its own, guarded on its attempt: one the worker has reported on
@@ -609,6 +637,33 @@ func (ps *pass) workerDown(ctx context.Context, w WorkerDown) {
 // event, read by its key (tenant_namespace_id, task id, created_event_id). It is read, and the message
 // sent, only if the assignment's guard held.
 func (ps *pass) sendAssignment(ctx context.Context, a Assignment, applied *bool) {
+	// a chunk without a Postgres copy is not read in the batch: the message carries no input and the
+	// dispatcher reads it from the object store (06-offload.md)
+	if ps.r.chunkDropped(a.CreatedChunkID) {
+		build := ps.r.queries.BuildDispatchMessageWithoutInput(ctx, ps.p.DB(), []uuid.UUID{a.TaskID})
+
+		ps.ifApplied(applied, func() error {
+			var err error
+
+			build.QueryRow(func(_ int, row *sqlcv2.BuildDispatchMessageWithoutInputRow, rowErr error) {
+				if rowErr != nil {
+					err = rowErr
+					return
+				}
+
+				var msg *DispatchMessage
+
+				if msg, err = ps.assignMessage(a, row.Task, nil, row.InvocationCount, row.LatestNodeID); err == nil {
+					ps.push(a.ProcessID, msg)
+				}
+			})
+
+			return err
+		})
+
+		return
+	}
+
 	build := ps.r.queries.BuildDispatchMessage(ctx, ps.p.Chunk(a.CreatedChunkID), []sqlcv2.BuildDispatchMessageParams{{TenantNamespaceID: ps.Placement.TenantNamespaceID, MaxInlineInput: MaxInlineInput, TaskID: a.TaskID}})
 
 	ps.ifApplied(applied, func() error {
@@ -622,7 +677,7 @@ func (ps *pass) sendAssignment(ctx context.Context, a Assignment, applied *bool)
 
 			var msg *DispatchMessage
 
-			if msg, err = ps.assignMessage(a, row); err == nil {
+			if msg, err = ps.assignMessage(a, row.Task, row.Input, row.InvocationCount, row.LatestNodeID); err == nil {
 				ps.push(a.ProcessID, msg)
 			}
 		})
@@ -631,7 +686,9 @@ func (ps *pass) sendAssignment(ctx context.Context, a Assignment, applied *bool)
 	})
 }
 
-func (ps *pass) assignMessage(a Assignment, row *sqlcv2.BuildDispatchMessageRow) (*DispatchMessage, error) {
+// assignMessage is the dispatch message of an assignment: the row as the batch left it, the framed
+// TASK_CREATED payload when it was read (nil otherwise), and a durable task's position.
+func (ps *pass) assignMessage(a Assignment, task, input []byte, invocation pgtype.Int4, latestNode pgtype.Int8) (*DispatchMessage, error) {
 	msg := &DispatchMessage{
 		Kind:              DispatchMessageAssign,
 		Trace:             a.Trace,
@@ -648,24 +705,24 @@ func (ps *pass) assignMessage(a Assignment, row *sqlcv2.BuildDispatchMessageRow)
 		Task:              &AssignedRow{},
 	}
 
-	if err := json.Unmarshal(row.Task, msg.Task); err != nil {
+	if err := json.Unmarshal(task, msg.Task); err != nil {
 		return nil, err
 	}
 
-	if row.Input != nil {
-		body, err := BodyOf(row.Input)
+	if input != nil {
+		body, err := BodyOf(input)
 
 		if err != nil {
 			return nil, err
 		}
 
-		input := base64.StdEncoding.EncodeToString(body)
-		msg.Input = &input
+		encoded := base64.StdEncoding.EncodeToString(body)
+		msg.Input = &encoded
 	}
 
-	if row.InvocationCount.Valid {
-		msg.InvocationCount = &row.InvocationCount.Int32
-		msg.LatestNodeID = &row.LatestNodeID.Int64
+	if invocation.Valid {
+		msg.InvocationCount = &invocation.Int32
+		msg.LatestNodeID = &latestNode.Int64
 	}
 
 	return msg, nil

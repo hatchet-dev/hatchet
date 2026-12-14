@@ -291,6 +291,69 @@ func (b *BuildDispatchMessageBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const buildDispatchMessageWithoutInput = `-- name: BuildDispatchMessageWithoutInput :batchone
+SELECT
+    jsonb_strip_nulls(to_jsonb(t) - 'chunk_ranges') AS task,
+    d.invocation_count,
+    d.latest_node_id
+FROM
+    v2_active_runs t
+LEFT JOIN
+    v2_durable_log_view d ON d.task_id = t.id
+WHERE
+    t.id = $1::uuid
+`
+
+type BuildDispatchMessageWithoutInputBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type BuildDispatchMessageWithoutInputRow struct {
+	Task            []byte      `json:"task"`
+	InvocationCount pgtype.Int4 `json:"invocation_count"`
+	LatestNodeID    pgtype.Int8 `json:"latest_node_id"`
+}
+
+// BuildDispatchMessage for a task whose TASK_CREATED chunk has lost its Postgres copy (06-offload.md):
+// the row and the durable position only, no chunk table in the batch. The dispatcher reads the
+// input from the log as it does for a large one, which falls back to the object store.
+func (q *Queries) BuildDispatchMessageWithoutInput(ctx context.Context, db DBTX, taskID []uuid.UUID) *BuildDispatchMessageWithoutInputBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range taskID {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(buildDispatchMessageWithoutInput, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &BuildDispatchMessageWithoutInputBatchResults{br, len(taskID), false}
+}
+
+func (b *BuildDispatchMessageWithoutInputBatchResults) QueryRow(f func(int, *BuildDispatchMessageWithoutInputRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i BuildDispatchMessageWithoutInputRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.Task, &i.InvocationCount, &i.LatestNodeID)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *BuildDispatchMessageWithoutInputBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const checkpointNamespace = `-- name: CheckpointNamespace :batchexec
 SELECT
     v2_checkpoint_namespace($1::uuid, $2::text, $3::uuid, $4::bigint)

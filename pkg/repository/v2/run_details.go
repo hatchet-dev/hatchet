@@ -93,43 +93,41 @@ func (r *viewController) GetRunDetails(ctx context.Context, runID uuid.UUID) (*R
 	// the run's own row does not track the chunks its entries were written to
 	var stepIDs []uuid.UUID
 
-	for chunk := runs[0].Chunks[0]; chunk <= max(place.ChunkID, runs[0].Chunks[len(runs[0].Chunks)-1]); chunk++ {
-		events, err := r.queries.ListTopicEvents(ctx, sqlcv2.ChunkDB(r.pool, chunk), sqlcv2.ListTopicEventsParams{TenantNamespaceID: place.TenantNamespaceID, TopicID: runID})
+	events, err := r.topicEvents(ctx, place, runs[0])
+
+	if err != nil {
+		return nil, err
+	}
+
+	for _, ev := range events {
+		// a replay starts the run over with new steps
+		if EventKind(ev.Kind) == EventKindTaskCreated {
+			stepIDs = stepIDs[:0]
+			continue
+		}
+
+		if EventKind(ev.Kind) != EventKindDurableEntryCreated {
+			continue
+		}
+
+		header, err := HeaderOf(ev.Payload)
 
 		if err != nil {
 			return nil, err
 		}
 
-		for _, ev := range events {
-			// a replay starts the run over with new steps
-			if EventKind(ev.Kind) == EventKindTaskCreated {
-				stepIDs = stepIDs[:0]
-				continue
-			}
+		var entry DurableEntryHeader
 
-			if EventKind(ev.Kind) != EventKindDurableEntryCreated {
-				continue
-			}
-
-			header, err := HeaderOf(ev.Payload)
-
-			if err != nil {
-				return nil, err
-			}
-
-			var entry DurableEntryHeader
-
-			if err := json.Unmarshal(header, &entry); err != nil {
-				return nil, err
-			}
-
-			// a step's condition gate is an entry of the run's own
-			if entry.Kind == DurableEntryKindWait {
-				continue
-			}
-
-			stepIDs = append(stepIDs, entry.TaskID)
+		if err := json.Unmarshal(header, &entry); err != nil {
+			return nil, err
 		}
+
+		// a step's condition gate is an entry of the run's own
+		if entry.Kind == DurableEntryKindWait {
+			continue
+		}
+
+		stepIDs = append(stepIDs, entry.TaskID)
 	}
 
 	steps, err := r.LookupRuns(ctx, tenantID, stepIDs)

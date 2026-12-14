@@ -240,6 +240,77 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 	return state, nil
 }
 
+// goneChunks is the set of the given chunks that have no Postgres copy (DROPPED or EXPIRED).
+func (r *sharedRepository) goneChunks(ctx context.Context, db sqlcv2.DBTX, chunkIDs []int64) (map[int64]bool, error) {
+	if len(chunkIDs) == 0 {
+		return nil, nil
+	}
+
+	rows, err := r.queries.ListChunkStates(ctx, db, slices.Compact(slices.Sorted(slices.Values(chunkIDs))))
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read the chunk states: %w", err)
+	}
+
+	gone := make(map[int64]bool)
+
+	for _, row := range rows {
+		if row.State == sqlcv2.V2ChunkStateDROPPED || row.State == sqlcv2.V2ChunkStateEXPIRED {
+			gone[row.ID] = true
+		}
+	}
+
+	return gone, nil
+}
+
+// coldTopicEvents is ListTopicEvents for a chunk whose Postgres copy is gone (06-offload.md): the
+// topic's events from the chunk's object, in id order, in the row shape the Postgres read gives.
+func (r *sharedRepository) coldTopicEvents(ctx context.Context, chunkID, tenantNamespaceID int64, topicID uuid.UUID) ([]*sqlcv2.ListTopicEventsRow, error) {
+	events, err := r.cold.ReadTopic(ctx, chunkID, tenantNamespaceID, topicID, nil)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read topic %s from the object of chunk %d: %w", topicID, chunkID, err)
+	}
+
+	rows := make([]*sqlcv2.ListTopicEventsRow, 0, len(events))
+
+	for _, ev := range events {
+		rows = append(rows, &sqlcv2.ListTopicEventsRow{ID: ev.ID, Kind: int16(ev.Kind), Payload: ev.Payload, InsertedAt: pgtype.Timestamptz{Time: ev.InsertedAt, Valid: true}})
+	}
+
+	return rows, nil
+}
+
+// chunkDropped reports whether this process has found the chunk without a Postgres copy.
+func (r *schedulerRepository) chunkDropped(chunkID int64) bool {
+	_, ok := r.dropped.Load(chunkID)
+	return ok
+}
+
+// learnDroppedChunks records which of the assignments' TASK_CREATED chunks, other than the current
+// one, have lost their Postgres copy, and returns how many it newly found.
+func (r *schedulerRepository) learnDroppedChunks(ctx context.Context, current int64, assignments []Assignment) (int, error) {
+	var ids []int64
+
+	for _, a := range assignments {
+		if a.CreatedChunkID != current && !r.chunkDropped(a.CreatedChunkID) {
+			ids = append(ids, a.CreatedChunkID)
+		}
+	}
+
+	gone, err := r.goneChunks(ctx, r.pool, ids)
+
+	if err != nil {
+		return 0, err
+	}
+
+	for id := range gone {
+		r.dropped.Store(id, struct{}{})
+	}
+
+	return len(gone), nil
+}
+
 // NamespaceCursor is one namespace's positions going into a poll: Applied and ReadPos bound the
 // window (Applied, ReadPos] that is re-read when it is not empty; the new-row read starts at ReadPos.
 type NamespaceCursor struct {

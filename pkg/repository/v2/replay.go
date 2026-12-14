@@ -271,7 +271,14 @@ func (r *viewController) topicEvents(ctx context.Context, place Placement, run *
 		rows, err := r.queries.ListTopicEvents(ctx, sqlcv2.ChunkDB(r.pool, chunk), sqlcv2.ListTopicEventsParams{TenantNamespaceID: place.TenantNamespaceID, TopicID: run.ID})
 
 		if err != nil {
-			return nil, err
+			if !isMissingTable(err) {
+				return nil, err
+			}
+
+			// the chunk's Postgres copy is gone (06-offload.md): its events are in the object store
+			if rows, err = r.coldTopicEvents(ctx, chunk, place.TenantNamespaceID, run.ID); err != nil {
+				return nil, err
+			}
 		}
 
 		out = append(out, rows...)

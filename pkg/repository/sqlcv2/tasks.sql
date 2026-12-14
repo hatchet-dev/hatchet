@@ -239,6 +239,21 @@ LEFT JOIN
 WHERE
     t.id = @task_id::uuid;
 
+-- name: BuildDispatchMessageWithoutInput :batchone
+-- BuildDispatchMessage for a task whose TASK_CREATED chunk has lost its Postgres copy (06-offload.md):
+-- the row and the durable position only, no chunk table in the batch. The dispatcher reads the
+-- input from the log as it does for a large one, which falls back to the object store.
+SELECT
+    jsonb_strip_nulls(to_jsonb(t) - 'chunk_ranges') AS task,
+    d.invocation_count,
+    d.latest_node_id
+FROM
+    v2_active_runs t
+LEFT JOIN
+    v2_durable_log_view d ON d.task_id = t.id
+WHERE
+    t.id = @task_id::uuid;
+
 -- name: UpdateActiveTaskStarted :batchexec
 -- Projection of TASK_STARTED, right after InsertEventWhileAssigned in the same batch: it applies
 -- exactly when that insert did, to the row that is still ASSIGNED. started_at is the time in the

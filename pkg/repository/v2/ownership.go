@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -125,6 +126,9 @@ type schedulerRepository struct {
 	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
 	views  *viewController
 	pubsub msgqueue.PubSub
+	// dropped is the set of chunk ids this process has found without a Postgres copy (06-offload.md):
+	// an assignment of a task created in one of them is built without the inline input read
+	dropped sync.Map
 }
 
 func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {

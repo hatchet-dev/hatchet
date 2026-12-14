@@ -103,15 +103,45 @@ func (q *Queries) GetChunkObjects(ctx context.Context, db DBTX, ids []int64) ([]
 	return items, nil
 }
 
+const listChunkStates = `-- name: ListChunkStates :many
+SELECT
+    id,
+    state
+FROM
+    v2_stream_chunk
+WHERE
+    id = ANY($1::bigint[])
+ORDER BY
+    id
+`
+
+type ListChunkStatesRow struct {
+	ID    int64        `json:"id"`
+	State V2ChunkState `json:"state"`
+}
+
+// The state of each of the given chunks: which still have a Postgres copy.
+func (q *Queries) ListChunkStates(ctx context.Context, db DBTX, ids []int64) ([]*ListChunkStatesRow, error) {
+	rows, err := db.Query(ctx, listChunkStates, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListChunkStatesRow
+	for rows.Next() {
+		var i ListChunkStatesRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDroppableChunks = `-- name: ListDroppableChunks :many
-WITH held AS (
-    SELECT DISTINCT r
-    FROM (
-        SELECT unnest(chunk_ranges) AS r FROM v2_active_runs
-        UNION ALL
-        SELECT unnest(chunk_ranges) AS r FROM v2_durable_log_view
-    ) refs
-)
 SELECT
     c.id
 FROM
@@ -120,11 +150,6 @@ WHERE
     c.partition_id = ANY($1::smallint[])
     AND c.state = 'UPLOADED'
     AND c.uploaded_at <= now() - $2::interval
-    AND NOT EXISTS (
-        SELECT 1
-        FROM held
-        WHERE held.r @> c.id
-    )
 ORDER BY
     c.id
 `
@@ -134,12 +159,11 @@ type ListDroppableChunksParams struct {
 	Retention    pgtype.Interval `json:"retention"`
 }
 
-// Uploaded chunks past the hot retention whose Postgres copy may go: none that a live run still
-// points at (the scheduler's assignment batch reads the TASK_CREATED input and the durable
-// deliveries read a child's output from the chunk table, and a missing table would abort those
-// batches), so the hot path never needs the object store. The live references are collected once
-// per call (one scan of the active and durable rows, a small distinct set of ranges), not once per
-// candidate.
+// Uploaded chunks of the partitions past the hot retention: their Postgres copy goes whether or not
+// a live run still points at them (Alexander, 2026-12-14). A read that lands on a dropped chunk is
+// served from the object store: the OLAP readers and the dispatcher's event reads through their
+// chunk readers, the scheduler's assignment batch by retrying without the inline input read
+// (WriteDecisions), the durable deliveries by reading the output through ReadEvent.
 func (q *Queries) ListDroppableChunks(ctx context.Context, db DBTX, arg ListDroppableChunksParams) ([]int64, error) {
 	rows, err := db.Query(ctx, listDroppableChunks, arg.PartitionIds, arg.Retention)
 	if err != nil {
