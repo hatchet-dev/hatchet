@@ -41,3 +41,10 @@ func IsStaleInvocation(err error) bool {
 	code := guardCode(err)
 	return code == codeStaleInvocation || code == codeDurableLogMoved
 }
+
+// IsDurableLogMoved: a spawn named a node that is no longer the end of the durable task's log,
+// because another spawn of the same invocation extended it first. The caller reads the log's end
+// again and retries; a superseded invocation (V2D01) is not this.
+func IsDurableLogMoved(err error) bool {
+	return guardCode(err) == codeDurableLogMoved
+}
