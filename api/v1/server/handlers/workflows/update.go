@@ -13,8 +13,12 @@ import (
 
 func (t *WorkflowService) WorkflowUpdate(echoCtx echo.Context, request gen.WorkflowUpdateRequestObject) (gen.WorkflowUpdateResponseObject, error) {
 	tenant := echoCtx.Get("tenant").(*sqlcv1.Tenant)
-	workflow := echoCtx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
 	ctx := echoCtx.Request().Context()
+	workflow, ok := echoCtx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
+
+	if !ok {
+		return gen.WorkflowUpdate400JSONResponse(apierrors.NewAPIErrors(errV2WorkflowWrite)), nil
+	}
 
 	var result *sqlcv1.Workflow
 	var err error

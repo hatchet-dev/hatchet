@@ -18,6 +18,12 @@ import (
 func (t *TasksService) V1LogLineList(ctx echo.Context, request gen.V1LogLineListRequestObject) (gen.V1LogLineListResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	// the v2 engine does not store task logs yet
+	if v2Task(ctx) != nil {
+		return gen.V1LogLineList200JSONResponse(gen.V1LogLineList{Rows: &[]gen.V1LogLine{}}), nil
+	}
+
 	task := ctx.Get("task").(*sqlcv1.V1TasksOlap)
 
 	reqCtx, span := telemetry.NewSpan(ctx.Request().Context(), "GET /api/v1/stable/tasks/{task}/logs")
