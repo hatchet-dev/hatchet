@@ -4,7 +4,7 @@ import { StickyStrategy as PbStickyStrategy } from '@hatchet/protoc/workflows';
 import { ConcurrencyLimitStrategy } from '@hatchet/v1/task';
 import { RateLimitDuration } from '@hatchet/protoc/v1/workflows';
 import { Action as ConditionAction } from '@hatchet/protoc/v1/shared/condition';
-import { CreateDurableTaskWorkflow, CreateTaskWorkflow, CreateWorkflow } from '../../declaration';
+import { CreateDurableTaskWorkflow, CreateTaskWorkflow, CreateWorkflow, Priority } from '../../declaration';
 import { InternalWorker } from './worker-internal';
 import {
   ON_FAILURE_TASK_NAME,
@@ -487,5 +487,60 @@ describe('action id casing', () => {
     expect(Object.keys(worker.action_registry).sort()).toEqual([...registered].sort());
     expect([...worker.durable_action_set]).toEqual(['acme_order-pipeline:settle']);
     expect(worker.workflow_registry[0].name).toBe('acme_order-pipeline');
+  });
+});
+
+describe('task-level priority', () => {
+  function priorityFixture() {
+    const workflow = CreateWorkflow<{ id: string }>({
+      name: 'Prio-Pipeline',
+      defaultPriority: Priority.MEDIUM,
+    });
+
+    workflow.task({ name: 'High', fn: () => ({ ok: true }), priority: Priority.HIGH });
+    workflow.durableTask({
+      name: 'Settle',
+      fn: async () => ({ settled: true }),
+      priority: Priority.HIGH,
+    });
+    workflow.task({ name: 'Plain', fn: () => ({ ok: true }) });
+    workflow.onSuccess({ fn: () => ({ done: true }), priority: Priority.HIGH });
+    workflow.onFailure({ fn: () => ({ failed: true }), priority: Priority.HIGH });
+
+    return workflow;
+  }
+
+  it('serializes task, durable, on-success and on-failure priorities', () => {
+    const request = workflowToProto(priorityFixture());
+
+    expect(request.defaultPriority).toBe(Priority.MEDIUM);
+
+    const tasks = Object.fromEntries(request.tasks.map((t) => [t.readableId, t]));
+    expect(tasks['High'].priority).toBe(3);
+    expect(tasks['Settle'].priority).toBe(3);
+    expect(tasks['Plain'].priority).toBeUndefined();
+    expect(tasks[ON_SUCCESS_TASK_NAME].priority).toBe(3);
+    expect(request.onFailureTask?.priority).toBe(3);
+  });
+
+  it('leaves priority undefined when omitted', () => {
+    const workflow = CreateWorkflow<{ id: string }>({
+      name: 'No-Prio',
+      defaultPriority: Priority.LOW,
+    });
+    workflow.task({ name: 'Plain', fn: () => ({ ok: true }) });
+
+    const request = workflowToProto(workflow);
+    expect(request.defaultPriority).toBe(Priority.LOW);
+    expect(request.tasks[0].priority).toBeUndefined();
+  });
+
+  it.each([0, 4, 1.5])('rejects out-of-range priority %p', (priority) => {
+    const workflow = CreateWorkflow<{ id: string }>({ name: 'Bad-Prio' });
+    workflow.task({ name: 'Bad', fn: () => ({ ok: true }), priority: priority as Priority });
+
+    expect(() => workflowToProto(workflow)).toThrow(
+      /priority must be an integer between 1 and 3/
+    );
   });
 });

@@ -2892,6 +2892,7 @@ type Step struct {
 	IsDurable               bool             `json:"isDurable"`
 	IsDagOrchestrator       bool             `json:"isDagOrchestrator"`
 	MaxReassignmentsAllowed pgtype.Int4      `json:"maxReassignmentsAllowed"`
+	Priority                pgtype.Int4      `json:"priority"`
 }
 
 type StepDesiredWorkerLabel struct {
@@ -4140,6 +4141,7 @@ type V1Task struct {
 	TaskInputPayloadVersion      int16              `json:"task_input_payload_version"`
 	MaxReassignmentsAllowed      pgtype.Int4        `json:"max_reassignments_allowed"`
 	AuthContext                  []byte             `json:"auth_context"`
+	ChildTaskPriority            pgtype.Int4        `json:"child_task_priority"`
 }
 
 type V1TaskEvent struct {

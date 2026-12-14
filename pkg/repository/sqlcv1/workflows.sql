@@ -307,7 +307,8 @@ INSERT INTO "Step" (
     "retryMaxBackoff",
     "isDurable",
     "isDagOrchestrator",
-    "maxReassignmentsAllowed"
+    "maxReassignmentsAllowed",
+    "priority"
 ) VALUES (
     @id::uuid,
     coalesce(sqlc.narg('createdAt')::timestamp, CURRENT_TIMESTAMP),
@@ -325,7 +326,8 @@ INSERT INTO "Step" (
     sqlc.narg('retryMaxBackoff'),
     coalesce(sqlc.narg('isDurable')::boolean, false),
     coalesce(sqlc.narg('isDagOrchestrator')::boolean, false),
-    sqlc.narg('maxReassignmentsAllowed')::integer
+    sqlc.narg('maxReassignmentsAllowed')::integer,
+    sqlc.narg('priority')::integer
 ) RETURNING *;
 
 -- name: CreateStepBatchConfig :exec

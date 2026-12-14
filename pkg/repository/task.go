@@ -766,6 +766,7 @@ func (r *sharedRepository) GetTaskByExternalId(ctx context.Context, tenantId, ta
 		TriggeringEventExternalID: res.TriggeringEventExternalID,
 		TriggeringEventKey:        res.TriggeringEventKey,
 		AuthContext:               res.AuthContext,
+		ChildTaskPriority:         res.ChildTaskPriority,
 	}
 
 	r.taskLookupCache.Add(key, &row)
@@ -2763,6 +2764,38 @@ func taskDisplayNamePrefix(stepConfig *sqlcv1.ListStepsByIdsRow) string {
 	return stepConfig.ReadableId.String
 }
 
+// resolveTaskPriority returns the queue priority for a newly inserted task:
+// trigger-time override > step-level priority > workflow default priority > 1.
+func resolveTaskPriority(stepConfig *sqlcv1.ListStepsByIdsRow, triggerPriority *int32) int32 {
+	if triggerPriority != nil {
+		return *triggerPriority
+	}
+
+	if stepConfig.Priority.Valid {
+		return stepConfig.Priority.Int32
+	}
+
+	if stepConfig.DefaultPriority > 0 {
+		return stepConfig.DefaultPriority
+	}
+
+	return 1
+}
+
+// resolveChildTaskPriority returns the priority a DAG orchestrator passes on to the child steps it
+// triggers. It is only set when the run itself carried an explicit trigger-time priority override;
+// otherwise it stays NULL so each child step resolves its own task-level or workflow-level priority.
+func resolveChildTaskPriority(stepConfig *sqlcv1.ListStepsByIdsRow, triggerPriority *int32) pgtype.Int4 {
+	if stepConfig.IsDagOrchestrator && triggerPriority != nil {
+		return pgtype.Int4{
+			Int32: *triggerPriority,
+			Valid: true,
+		}
+	}
+
+	return pgtype.Int4{}
+}
+
 func (r *sharedRepository) insertTasks(
 	ctx context.Context,
 	tx sqlcv1.DBTX,
@@ -2795,6 +2828,7 @@ func (r *sharedRepository) insertTasks(
 	scheduleTimeouts := make([]string, len(tasks))
 	stepTimeouts := make([]string, len(tasks))
 	priorities := make([]int32, len(tasks))
+	childTaskPriorities := make([]pgtype.Int4, len(tasks))
 	stickies := make([]string, len(tasks))
 	desiredWorkerIds := make([]*uuid.UUID, len(tasks))
 	externalIds := make([]uuid.UUID, len(tasks))
@@ -2861,14 +2895,8 @@ func (r *sharedRepository) insertTasks(
 
 		retryCounts[i] = 0
 
-		defaultPriority := stepConfig.DefaultPriority
-		priority := defaultPriority
-
-		if task.Priority != nil {
-			priority = *task.Priority
-		}
-
-		priorities[i] = priority
+		priorities[i] = resolveTaskPriority(stepConfig, task.Priority)
+		childTaskPriorities[i] = resolveChildTaskPriority(stepConfig, task.Priority)
 
 		if len(task.DesiredWorkerLabels) > 0 {
 			labelBytes, err := json.Marshal(task.DesiredWorkerLabels)
@@ -3223,6 +3251,7 @@ func (r *sharedRepository) insertTasks(
 				TaskInputPayloadVersions:     make([]int16, 0),
 				MaxReassignmentsAlloweds:     make([]pgtype.Int4, 0),
 				AuthContexts:                 make([][]byte, 0),
+				ChildTaskPriorities:          make([]pgtype.Int4, 0),
 			}
 		}
 
@@ -3237,6 +3266,7 @@ func (r *sharedRepository) insertTasks(
 		params.ChildTaskDesiredWorkerLabels = append(params.ChildTaskDesiredWorkerLabels, stepRunDataColumns.childTaskDesiredWorkerLabels)
 		params.TaskInputPayloadVersions = append(params.TaskInputPayloadVersions, int16(taskInputPayloadVersionForNewTasks))
 		params.MaxReassignmentsAlloweds = append(params.MaxReassignmentsAlloweds, maxReassignmentsAlloweds[i])
+		params.ChildTaskPriorities = append(params.ChildTaskPriorities, childTaskPriorities[i])
 		params.Tenantids = append(params.Tenantids, tenantIds[i])
 		params.Queues = append(params.Queues, queues[i])
 		params.Actionids = append(params.Actionids, actionIds[i])

@@ -49,6 +49,13 @@ func injectTraceparentToMap(ctx context.Context, meta *map[string]string) *map[s
 
 type RunPriority = features.RunPriority
 
+// RunPriority values for task- and run-level scheduling priority.
+const (
+	RunPriorityLow    = features.RunPriorityLow
+	RunPriorityMedium = features.RunPriorityMedium
+	RunPriorityHigh   = features.RunPriorityHigh
+)
+
 type DesiredWorkerLabel = types.DesiredWorkerLabel
 
 type WorkerLabelComparator = types.WorkerLabelComparator
@@ -444,6 +451,7 @@ type taskConfig struct {
 	evictionPolicy          *EvictionPolicy
 	slotCost                *int32
 	maxReassignmentsAllowed *int32
+	priority                *RunPriority
 }
 
 // WithRetries sets the number of retry attempts for failed tasks.
@@ -492,6 +500,21 @@ func WithMaxReassignmentsAllowed(count int) TaskOption {
 
 	return func(config *taskConfig) {
 		config.maxReassignmentsAllowed = &maxReassignmentsAllowed
+	}
+}
+
+// WithTaskPriority sets the scheduling priority for this task, overriding the workflow's default
+// priority. Valid values are RunPriorityLow (1), RunPriorityMedium (2), and RunPriorityHigh (3).
+// Panics if priority is outside that range.
+func WithTaskPriority(priority RunPriority) TaskOption {
+	if priority < RunPriorityLow || priority > RunPriorityHigh {
+		panic("task priority must be between RunPriorityLow and RunPriorityHigh")
+	}
+
+	p := priority
+
+	return func(config *taskConfig) {
+		config.priority = &p
 	}
 }
 
@@ -700,12 +723,19 @@ func (w *Workflow) NewTask(name string, fn any, options ...TaskOption) *Task {
 		SlotCost:               config.slotCost,
 	}
 
+	var taskPriority *int32
+	if config.priority != nil {
+		p := int32(*config.priority)
+		taskPriority = &p
+	}
+
 	if config.isDurable {
 		durableWrapper := func(ctx worker.DurableHatchetContext, input any) (any, error) {
 			return wrapper(ctx, input)
 		}
 		durableDecl := w.declaration.DurableTask(taskOpts, durableWrapper)
 		durableDecl.MaxReassignmentsAllowed = config.maxReassignmentsAllowed
+		durableDecl.Priority = taskPriority
 		if config.evictionPolicy != nil {
 			durableDecl.EvictionPolicy = &internal.EvictionPolicyOpts{
 				TTL:                   config.evictionPolicy.TTL,
@@ -716,6 +746,7 @@ func (w *Workflow) NewTask(name string, fn any, options ...TaskOption) *Task {
 	} else {
 		taskDecl := w.declaration.Task(taskOpts, wrapper)
 		taskDecl.MaxReassignmentsAllowed = config.maxReassignmentsAllowed
+		taskDecl.Priority = taskPriority
 	}
 
 	return &Task{name: name}
@@ -877,7 +908,11 @@ func (w *Workflow) NewBatchTask(name string, fn any, batch BatchConfig, options 
 	}
 
 	batchCopy := batch
-	w.declaration.BatchTask(taskOpts, &batchCopy, wrapper)
+	batchDecl := w.declaration.BatchTask(taskOpts, &batchCopy, wrapper)
+	if config.priority != nil {
+		p := int32(*config.priority)
+		batchDecl.Priority = &p
+	}
 
 	return &Task{name: name}
 }

@@ -103,3 +103,29 @@ Similarly, you can also assign a priority to scheduled and cron workflows.
 </UniversalTabs>
 
 In these cases, the priority set on the trigger will override the default priority, so these runs will be processed ahead of lower-priority ones.
+
+### Task-level priority
+
+Individual tasks within a workflow can override the workflow's `default_priority` by setting a `priority` on the task definition itself. When a task-level priority and the workflow's `default_priority` are both set, the task-level value wins. A priority set at trigger time still overrides both, so an explicit run-level priority remains the strongest signal.
+
+```python
+@workflow.task(priority="HIGH")
+def urgent_task(input: dict, ctx: Context) -> dict:
+    ...
+```
+
+```typescript
+workflow.task({
+  name: 'urgent_task',
+  fn: async (input, ctx) => { ... },
+  priority: Priority.HIGH,
+});
+```
+
+```go
+workflow.NewTask("urgent_task", func(ctx context.Context, input map[string]any) error {
+    return nil
+}, hatchet.WithTaskPriority(hatchet.RunPriorityHigh))
+```
+
+This applies to durable tasks, batch tasks, and the `onFailure`/`onSuccess` hooks as well. In the Python SDK, a standalone task declared with `@hatchet.task(default_priority=...)` carries its priority over when it is added to a workflow via `add_task`.

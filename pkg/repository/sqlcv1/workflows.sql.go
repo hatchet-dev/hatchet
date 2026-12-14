@@ -171,7 +171,8 @@ INSERT INTO "Step" (
     "retryMaxBackoff",
     "isDurable",
     "isDagOrchestrator",
-    "maxReassignmentsAllowed"
+    "maxReassignmentsAllowed",
+    "priority"
 ) VALUES (
     $1::uuid,
     coalesce($2::timestamp, CURRENT_TIMESTAMP),
@@ -189,8 +190,9 @@ INSERT INTO "Step" (
     $14,
     coalesce($15::boolean, false),
     coalesce($16::boolean, false),
-    $17::integer
-) RETURNING id, "createdAt", "updatedAt", "deletedAt", "readableId", "tenantId", "jobId", "actionId", timeout, "customUserData", retries, "retryBackoffFactor", "retryMaxBackoff", "scheduleTimeout", "isDurable", "isDagOrchestrator", "maxReassignmentsAllowed"
+    $17::integer,
+    $18::integer
+) RETURNING id, "createdAt", "updatedAt", "deletedAt", "readableId", "tenantId", "jobId", "actionId", timeout, "customUserData", retries, "retryBackoffFactor", "retryMaxBackoff", "scheduleTimeout", "isDurable", "isDagOrchestrator", "maxReassignmentsAllowed", priority
 `
 
 type CreateStepParams struct {
@@ -211,6 +213,7 @@ type CreateStepParams struct {
 	IsDurable               *bool            `json:"isDurable"`
 	IsDagOrchestrator       *bool            `json:"isDagOrchestrator"`
 	MaxReassignmentsAllowed pgtype.Int4      `json:"maxReassignmentsAllowed"`
+	Priority                pgtype.Int4      `json:"priority"`
 }
 
 func (q *Queries) CreateStep(ctx context.Context, db DBTX, arg CreateStepParams) (*Step, error) {
@@ -232,6 +235,7 @@ func (q *Queries) CreateStep(ctx context.Context, db DBTX, arg CreateStepParams)
 		arg.IsDurable,
 		arg.IsDagOrchestrator,
 		arg.MaxReassignmentsAllowed,
+		arg.Priority,
 	)
 	var i Step
 	err := row.Scan(
@@ -252,6 +256,7 @@ func (q *Queries) CreateStep(ctx context.Context, db DBTX, arg CreateStepParams)
 		&i.IsDurable,
 		&i.IsDagOrchestrator,
 		&i.MaxReassignmentsAllowed,
+		&i.Priority,
 	)
 	return &i, err
 }
@@ -1162,7 +1167,7 @@ func (q *Queries) GetLatestWorkflowVersionForWorkflows(ctx context.Context, db D
 const getStepsForJobs = `-- name: GetStepsForJobs :many
 SELECT
 	j."id" as "jobId",
-    s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed",
+    s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed", s.priority,
     (
         SELECT array_agg(so."A")::uuid[]  -- Casting the array_agg result to uuid[]
         FROM "_StepOrder" so
@@ -1215,6 +1220,7 @@ func (q *Queries) GetStepsForJobs(ctx context.Context, db DBTX, arg GetStepsForJ
 			&i.Step.IsDurable,
 			&i.Step.IsDagOrchestrator,
 			&i.Step.MaxReassignmentsAllowed,
+			&i.Step.Priority,
 			&i.Parents,
 		); err != nil {
 			return nil, err
@@ -1753,7 +1759,7 @@ func (q *Queries) ListStepMatchConditions(ctx context.Context, db DBTX, arg List
 
 const listStepsByIds = `-- name: ListStepsByIds :many
 SELECT
-    s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed",
+    s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed", s.priority,
     wv."id" as "workflowVersionId",
     wv."sticky" as "workflowVersionSticky",
     w."name" as "workflowName",
@@ -1808,6 +1814,7 @@ type ListStepsByIdsRow struct {
 	IsDurable               bool               `json:"isDurable"`
 	IsDagOrchestrator       bool               `json:"isDagOrchestrator"`
 	MaxReassignmentsAllowed pgtype.Int4        `json:"maxReassignmentsAllowed"`
+	Priority                pgtype.Int4        `json:"priority"`
 	WorkflowVersionId       uuid.UUID          `json:"workflowVersionId"`
 	WorkflowVersionSticky   NullStickyStrategy `json:"workflowVersionSticky"`
 	WorkflowName            string             `json:"workflowName"`
@@ -1845,6 +1852,7 @@ func (q *Queries) ListStepsByIds(ctx context.Context, db DBTX, arg ListStepsById
 			&i.IsDurable,
 			&i.IsDagOrchestrator,
 			&i.MaxReassignmentsAllowed,
+			&i.Priority,
 			&i.WorkflowVersionId,
 			&i.WorkflowVersionSticky,
 			&i.WorkflowName,
@@ -1867,7 +1875,7 @@ func (q *Queries) ListStepsByIds(ctx context.Context, db DBTX, arg ListStepsById
 const listStepsByWorkflowVersionIds = `-- name: ListStepsByWorkflowVersionIds :many
 WITH steps AS (
     SELECT
-        s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed",
+        s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed", s.priority,
         wv."id" as "workflowVersionId",
         w."name" as "workflowName",
         w."id" as "workflowId",
@@ -1902,7 +1910,7 @@ WITH steps AS (
         so."B"
 )
 SELECT
-    s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed", s."workflowVersionId", s."workflowName", s."workflowId", s."jobKind", s."matchConditionCount",
+    s.id, s."createdAt", s."updatedAt", s."deletedAt", s."readableId", s."tenantId", s."jobId", s."actionId", s.timeout, s."customUserData", s.retries, s."retryBackoffFactor", s."retryMaxBackoff", s."scheduleTimeout", s."isDurable", s."isDagOrchestrator", s."maxReassignmentsAllowed", s.priority, s."workflowVersionId", s."workflowName", s."workflowId", s."jobKind", s."matchConditionCount",
     COALESCE(so."parents", '{}'::uuid[]) as "parents"
 FROM
     steps s
@@ -1934,6 +1942,7 @@ type ListStepsByWorkflowVersionIdsRow struct {
 	IsDurable               bool             `json:"isDurable"`
 	IsDagOrchestrator       bool             `json:"isDagOrchestrator"`
 	MaxReassignmentsAllowed pgtype.Int4      `json:"maxReassignmentsAllowed"`
+	Priority                pgtype.Int4      `json:"priority"`
 	WorkflowVersionId       uuid.UUID        `json:"workflowVersionId"`
 	WorkflowName            string           `json:"workflowName"`
 	WorkflowId              uuid.UUID        `json:"workflowId"`
@@ -1969,6 +1978,7 @@ func (q *Queries) ListStepsByWorkflowVersionIds(ctx context.Context, db DBTX, ar
 			&i.IsDurable,
 			&i.IsDagOrchestrator,
 			&i.MaxReassignmentsAllowed,
+			&i.Priority,
 			&i.WorkflowVersionId,
 			&i.WorkflowName,
 			&i.WorkflowId,

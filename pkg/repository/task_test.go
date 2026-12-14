@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -363,4 +364,128 @@ func TestFailTasksRetryDecisionIsPerTask(t *testing.T) {
 	}
 
 	require.ElementsMatch(t, want, got)
+}
+
+func TestResolveTaskPriority(t *testing.T) {
+	tests := []struct {
+		name            string
+		stepPriority    pgtype.Int4
+		defaultPriority int32
+		triggerPriority *int32
+		want            int32
+	}{
+		{
+			name:            "no step priority, workflow default 1, no trigger priority",
+			stepPriority:    pgtype.Int4{},
+			defaultPriority: 1,
+			triggerPriority: nil,
+			want:            1,
+		},
+		{
+			name:            "no step priority, workflow default 2, no trigger priority",
+			stepPriority:    pgtype.Int4{},
+			defaultPriority: 2,
+			triggerPriority: nil,
+			want:            2,
+		},
+		{
+			name:            "step priority 3 overrides workflow default 1",
+			stepPriority:    pgtype.Int4{Int32: 3, Valid: true},
+			defaultPriority: 1,
+			triggerPriority: nil,
+			want:            3,
+		},
+		{
+			name:            "lower step priority 1 still overrides higher workflow default 3",
+			stepPriority:    pgtype.Int4{Int32: 1, Valid: true},
+			defaultPriority: 3,
+			triggerPriority: nil,
+			want:            1,
+		},
+		{
+			name:            "trigger priority 3 overrides step priority 2",
+			stepPriority:    pgtype.Int4{Int32: 2, Valid: true},
+			defaultPriority: 1,
+			triggerPriority: int32Ptr(3),
+			want:            3,
+		},
+		{
+			name:            "trigger priority 1 overrides step priority 3",
+			stepPriority:    pgtype.Int4{Int32: 3, Valid: true},
+			defaultPriority: 2,
+			triggerPriority: int32Ptr(1),
+			want:            1,
+		},
+		{
+			name:            "no priorities set falls back to 1",
+			stepPriority:    pgtype.Int4{},
+			defaultPriority: 0,
+			triggerPriority: nil,
+			want:            1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stepConfig := &sqlcv1.ListStepsByIdsRow{
+				Priority:        tc.stepPriority,
+				DefaultPriority: tc.defaultPriority,
+			}
+
+			require.Equal(t, tc.want, resolveTaskPriority(stepConfig, tc.triggerPriority))
+		})
+	}
+}
+
+func TestResolveChildTaskPriority(t *testing.T) {
+	tests := []struct {
+		name              string
+		isDagOrchestrator bool
+		triggerPriority   *int32
+		want              pgtype.Int4
+	}{
+		{
+			name:              "orchestrator without trigger priority stays unset",
+			isDagOrchestrator: true,
+			triggerPriority:   nil,
+			want:              pgtype.Int4{},
+		},
+		{
+			name:              "orchestrator with trigger priority propagates it",
+			isDagOrchestrator: true,
+			triggerPriority:   int32Ptr(3),
+			want:              pgtype.Int4{Int32: 3, Valid: true},
+		},
+		{
+			name:              "non-orchestrator never propagates",
+			isDagOrchestrator: false,
+			triggerPriority:   int32Ptr(3),
+			want:              pgtype.Int4{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stepConfig := &sqlcv1.ListStepsByIdsRow{
+				IsDagOrchestrator: tc.isDagOrchestrator,
+			}
+
+			require.Equal(t, tc.want, resolveChildTaskPriority(stepConfig, tc.triggerPriority))
+		})
+	}
+}
+
+// TestCreateStepOptsChecksumStability guards the workflow version checksum: an unset task priority
+// must not add a "priority" key to the serialized step options, so existing workflows keep their
+// checksums.
+func TestCreateStepOptsChecksumStability(t *testing.T) {
+	unset, err := json.Marshal(CreateStepOpts{ReadableId: "step-a", Action: "action-a"})
+	require.NoError(t, err)
+	require.NotContains(t, string(unset), `"priority"`)
+
+	p2 := int32(2)
+	set, err := json.Marshal(CreateStepOpts{ReadableId: "step-a", Action: "action-a", Priority: &p2})
+	require.NoError(t, err)
+	require.Contains(t, string(set), `"priority":2`)
+	require.NotEqual(t, string(unset), string(set))
 }

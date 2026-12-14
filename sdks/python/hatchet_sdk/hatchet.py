@@ -476,7 +476,7 @@ class Hatchet:
         cron_input: None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
@@ -511,7 +511,7 @@ class Hatchet:
         cron_input: TWorkflowInput | None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
@@ -545,7 +545,7 @@ class Hatchet:
         cron_input: TWorkflowInput | None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
@@ -633,7 +633,7 @@ class Hatchet:
                     on_crons=on_crons or [],
                     cron_input=cron_input,
                     sticky=sticky,
-                    default_priority=default_priority,
+                    default_priority=default_priority or "LOW",
                     input_validator=(
                         TypeAdapter(input_validator)
                         if input_validator is not None
@@ -661,6 +661,7 @@ class Hatchet:
                 concurrency=_concurrency,
                 slot_cost=slot_cost,
                 max_reassignments_allowed=max_reassignments_allowed,
+                priority=default_priority,
             )
 
             created_task = task_wrapper(func)
@@ -684,7 +685,7 @@ class Hatchet:
         cron_input: None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         schedule_timeout: timedelta = timedelta(minutes=5),
         execution_timeout: timedelta = timedelta(seconds=60),
         rate_limits: list[RateLimit] | None = None,
@@ -720,7 +721,7 @@ class Hatchet:
         cron_input: None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         schedule_timeout: timedelta = timedelta(minutes=5),
         execution_timeout: timedelta = timedelta(seconds=60),
         rate_limits: list[RateLimit] | None = None,
@@ -756,7 +757,7 @@ class Hatchet:
         cron_input: TWorkflowInput | None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         schedule_timeout: timedelta = timedelta(minutes=5),
         execution_timeout: timedelta = timedelta(seconds=60),
         rate_limits: list[RateLimit] | None = None,
@@ -792,7 +793,7 @@ class Hatchet:
         cron_input: TWorkflowInput | None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         schedule_timeout: timedelta = timedelta(minutes=5),
         execution_timeout: timedelta = timedelta(seconds=60),
         rate_limits: list[RateLimit] | None = None,
@@ -830,7 +831,7 @@ class Hatchet:
         cron_input: TWorkflowInput | None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         schedule_timeout: timedelta = timedelta(minutes=5),
         execution_timeout: timedelta = timedelta(seconds=60),
         rate_limits: list[RateLimit] | None = None,
@@ -888,7 +889,7 @@ class Hatchet:
                     on_crons=on_crons or [],
                     cron_input=cron_input,
                     sticky=sticky,
-                    default_priority=default_priority,
+                    default_priority=default_priority or "LOW",
                     input_validator=(
                         TypeAdapter(input_validator)
                         if input_validator is not None
@@ -918,6 +919,7 @@ class Hatchet:
                     batch_group_key=batch_group_key,
                     batch_group_max_runs=batch_group_max_runs,
                     broadcast_output=True,
+                    priority=default_priority,
                 )
                 created_task = broadcast_task_wrapper(
                     cast(
@@ -940,6 +942,7 @@ class Hatchet:
                     batch_group_key=batch_group_key,
                     batch_group_max_runs=batch_group_max_runs,
                     broadcast_output=False,
+                    priority=default_priority,
                 )
                 created_task = dict_task_wrapper(
                     cast(
@@ -967,7 +970,7 @@ class Hatchet:
         cron_input: None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
@@ -1003,7 +1006,7 @@ class Hatchet:
         cron_input: TWorkflowInput | None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
@@ -1042,7 +1045,7 @@ class Hatchet:
         cron_input: TWorkflowInput | None = None,
         version: str | None = None,
         sticky: StickyStrategy | None = None,
-        default_priority: Priority = "LOW",
+        default_priority: Priority | None = None,
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
@@ -1141,7 +1144,7 @@ class Hatchet:
                         if input_validator is not None
                         else None
                     ),
-                    default_priority=default_priority,
+                    default_priority=default_priority or "LOW",
                     default_filters=default_filters or [],
                     default_additional_metadata=default_additional_metadata or {},
                     idempotency=idempotency,
@@ -1165,6 +1168,7 @@ class Hatchet:
                 eviction_policy=eviction_policy,
                 max_reassignments_allowed=max_reassignments_allowed,
                 slot_cost=slot_cost,
+                priority=default_priority,
             )
 
             return Standalone[TWorkflowInput, R](

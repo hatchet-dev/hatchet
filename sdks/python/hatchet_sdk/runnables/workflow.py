@@ -1278,6 +1278,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         cancel_if: list[Condition | OrGroup] | None = None,
         slot_cost: int | None = None,
         max_reassignments_allowed: int | None = None,
+        priority: Priority | None = None,
     ) -> Callable[
         [Callable[Concatenate[TWorkflowInput, Context, P], R | CoroutineLike[R]]],
         Task[TWorkflowInput, R],
@@ -1314,6 +1315,8 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         :param slot_cost: The number of default worker slots this task consumes. A normal task consumes one. Set it higher for a task that needs more memory or CPU, so a worker runs fewer of them at once. A single worker must have that many free slots to run it.
 
         :param max_reassignments_allowed: The maximum number of times Hatchet will reassign the task to a new worker when the worker running it stops heartbeating or never acknowledges it. Once reached, the task fails instead of being reassigned. Set to `0` to never reassign the task, e.g. if re-running it would be unsafe. If not set, the server's default limit applies. The server's limit also caps this value.
+
+        :param priority: The scheduling priority for this task ("LOW", "MEDIUM", or "HIGH"). Overrides the workflow's `default_priority` for this task. If not set, the workflow's `default_priority` applies.
 
         :returns: A decorator which creates a `Task` object.
 
@@ -1360,6 +1363,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
                 cancel_if=cancel_if,
                 slot_requests=slot_requests,
                 max_reassignments_allowed=max_reassignments_allowed,
+                priority=priority,
             )
 
             self._default_tasks.append(task)
@@ -1385,6 +1389,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
         backoff_factor: float | None = None,
         backoff_max: timedelta | None = None,
+        priority: Priority | None = None,
     ) -> Callable[
         [
             Callable[
@@ -1412,6 +1417,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
         backoff_factor: float | None = None,
         backoff_max: timedelta | None = None,
+        priority: Priority | None = None,
     ) -> Callable[
         [
             Callable[
@@ -1438,6 +1444,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         desired_worker_labels: list[DesiredWorkerLabel] | None = None,
         backoff_factor: float | None = None,
         backoff_max: timedelta | None = None,
+        priority: Priority | None = None,
     ) -> (
         Callable[
             [
@@ -1530,6 +1537,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
                 wait_for=None,
                 skip_if=None,
                 cancel_if=None,
+                priority=priority,
             )
 
             self._default_tasks.append(task)
@@ -1559,6 +1567,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         eviction_policy: EvictionPolicy | None = DEFAULT_DURABLE_TASK_EVICTION_POLICY,
         max_reassignments_allowed: int | None = None,
         slot_cost: int | None = None,
+        priority: Priority | None = None,
     ) -> Callable[
         [
             Callable[
@@ -1606,6 +1615,8 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
 
         :param slot_cost: The number of durable worker slots this task consumes. A normal durable task consumes one. Set it higher for a task that needs more memory or CPU, so a worker runs fewer of them at once. A single worker must have that many free durable slots to run it.
 
+        :param priority: The scheduling priority for this task ("LOW", "MEDIUM", or "HIGH"). Overrides the workflow's `default_priority` for this task. If not set, the workflow's `default_priority` applies.
+
         :returns: A decorator which creates a `Task` object.
 
         :raises ValueError: If `slot_cost` is not positive.
@@ -1652,6 +1663,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
                 eviction_policy=eviction_policy,
                 max_reassignments_allowed=max_reassignments_allowed,
                 slot_requests=slot_requests,
+                priority=priority,
             )
 
             self._durable_tasks.append(task)
@@ -1673,6 +1685,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
+        priority: Priority | None = None,
     ) -> Callable[
         [Callable[Concatenate[TWorkflowInput, Context, P], R | CoroutineLike[R]]],
         Task[TWorkflowInput, R],
@@ -1695,6 +1708,8 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         :param backoff_max: The maximum delay between retries when using exponential backoff.
 
         :param concurrency: A list of concurrency expressions for the on-failure task. If an integer is provided, it is treated as a constant concurrency limit with a `GROUP_ROUND_ROBIN` strategy, which means that only `N` runs of the task may execute at any given time.
+
+        :param priority: The scheduling priority for this task ("LOW", "MEDIUM", or "HIGH"). Overrides the workflow's `default_priority` for this task. If not set, the workflow's `default_priority` applies.
 
         :returns: A decorator which creates a `Task` object.
         """
@@ -1731,6 +1746,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
                 wait_for=None,
                 skip_if=None,
                 cancel_if=None,
+                priority=priority,
             )
 
             if self._on_failure_task:
@@ -1755,6 +1771,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         concurrency: (
             int | ConcurrencyStrategy | Sequence[ConcurrencyStrategy] | None
         ) = None,
+        priority: Priority | None = None,
     ) -> Callable[
         [Callable[Concatenate[TWorkflowInput, Context, P], R | CoroutineLike[R]]],
         Task[TWorkflowInput, R],
@@ -1777,6 +1794,8 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
         :param backoff_max: The maximum delay between retries when using exponential backoff.
 
         :param concurrency: A list of concurrency expressions for the on-success task. If an integer is provided, it is treated as a constant concurrency limit with a `GROUP_ROUND_ROBIN` strategy, which means that only `N` runs of the task may execute at any given time.
+
+        :param priority: The scheduling priority for this task ("LOW", "MEDIUM", or "HIGH"). Overrides the workflow's `default_priority` for this task. If not set, the workflow's `default_priority` applies.
 
         :returns: A decorator which creates a Task object.
         """
@@ -1813,6 +1832,7 @@ class Workflow(BaseWorkflow[TWorkflowInput]):
                 wait_for=None,
                 skip_if=None,
                 cancel_if=None,
+                priority=priority,
             )
 
             if self._on_success_task:

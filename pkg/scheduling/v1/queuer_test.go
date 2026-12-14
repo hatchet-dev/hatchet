@@ -67,6 +67,51 @@ func TestQueuerRequeuesRateLimitedItemsOnFreshProcess(t *testing.T) {
 		"a fresh queuer must requeue parked rate-limited items even when the live queue is empty")
 }
 
+// priorityQueueRepo returns a fixed set of queue items in id order, so the queuer's in-memory
+// sort alone determines dispatch order.
+type priorityQueueRepo struct {
+	fakeQueueRepository
+	items []*sqlcv1.V1QueueItem
+}
+
+func (r *priorityQueueRepo) ListQueueItems(context.Context, int) ([]*sqlcv1.V1QueueItem, error) {
+	return r.items, nil
+}
+
+// TestQueuerRefillOrdersByPriorityDescending verifies that items from interleaved DAG runs and a
+// concurrency retry re-queue (priority 4) sort priority DESC, id ASC, keeping the retry item at
+// the head.
+func TestQueuerRefillOrdersByPriorityDescending(t *testing.T) {
+	repo := &priorityQueueRepo{items: []*sqlcv1.V1QueueItem{
+		{ID: 1, Priority: 1},
+		{ID: 2, Priority: 1},
+		{ID: 3, Priority: 2},
+		{ID: 4, Priority: 3},
+		{ID: 5, Priority: 4},
+	}}
+	l := zerolog.Nop()
+	q := &Queuer{
+		repo:         repo,
+		tenantId:     uuid.New(),
+		queueName:    "default",
+		l:            &l,
+		limit:        10,
+		unackedMu:    newRWMu(&l),
+		unacked:      map[int64]struct{}{},
+		unassignedMu: newMu(&l),
+	}
+
+	got, err := q.refillQueue(context.Background())
+	require.NoError(t, err)
+	require.Len(t, got, 5)
+
+	order := make([]int64, 0, len(got))
+	for _, qi := range got {
+		order = append(order, qi.ID)
+	}
+	require.Equal(t, []int64{5, 4, 3, 1, 2}, order)
+}
+
 // Ensure recordingQueueRepo still satisfies QueueRepository.
 var _ v1repo.QueueRepository = (*recordingQueueRepo)(nil)
 

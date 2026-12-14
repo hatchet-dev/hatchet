@@ -504,7 +504,11 @@ export interface CreateTaskOpts {
     | TaskBatchConfig
     | undefined;
   /** (optional) the max number of times the task can be reassigned before failing */
-  maxReassignmentsAllowed?: number | undefined;
+  maxReassignmentsAllowed?:
+    | number
+    | undefined;
+  /** (optional) task-level priority override (1-3, higher = scheduled first) */
+  priority?: number | undefined;
 }
 
 export interface CreateTaskOpts_WorkerLabelsEntry {
@@ -2591,6 +2595,7 @@ function createBaseCreateTaskOpts(): CreateTaskOpts {
     slotRequests: {},
     batch: undefined,
     maxReassignmentsAllowed: undefined,
+    priority: undefined,
   };
 }
 
@@ -2646,6 +2651,9 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
     }
     if (message.maxReassignmentsAllowed !== undefined) {
       writer.uint32(136).int32(message.maxReassignmentsAllowed);
+    }
+    if (message.priority !== undefined) {
+      writer.uint32(144).int32(message.priority);
     }
     return writer;
   },
@@ -2799,6 +2807,14 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
           message.maxReassignmentsAllowed = reader.int32();
           continue;
         }
+        case 18: {
+          if (tag !== 144) {
+            break;
+          }
+
+          message.priority = reader.int32();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2889,6 +2905,7 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
         : isSet(object.max_reassignments_allowed)
         ? globalThis.Number(object.max_reassignments_allowed)
         : undefined,
+      priority: isSet(object.priority) ? globalThis.Number(object.priority) : undefined,
     };
   },
 
@@ -2957,6 +2974,9 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
     if (message.maxReassignmentsAllowed !== undefined) {
       obj.maxReassignmentsAllowed = Math.round(message.maxReassignmentsAllowed);
     }
+    if (message.priority !== undefined) {
+      obj.priority = Math.round(message.priority);
+    }
     return obj;
   },
 
@@ -3000,6 +3020,7 @@ export const CreateTaskOpts: MessageFns<CreateTaskOpts> = {
       ? TaskBatchConfig.fromPartial(object.batch)
       : undefined;
     message.maxReassignmentsAllowed = object.maxReassignmentsAllowed ?? undefined;
+    message.priority = object.priority ?? undefined;
     return message;
   },
 };

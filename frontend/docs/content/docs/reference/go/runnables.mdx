@@ -561,6 +561,7 @@ Options for `Workflow.NewTask` and the other task constructors:
 | `WithScheduleTimeout`         | `WithScheduleTimeout(timeout time.Duration)`              | WithScheduleTimeout sets the maximum time a task can wait to be scheduled.                                                                                              |
 | `WithSkipIf`                  | `WithSkipIf(condition Condition)`                         | WithSkipIf sets a condition that will skip the task if met.                                                                                                             |
 | `WithSlotCost`                | `WithSlotCost(cost int)`                                  | WithSlotCost sets the number of default worker slots this task consumes.                                                                                                |
+| `WithTaskPriority`            | `WithTaskPriority(priority RunPriority)`                  | WithTaskPriority sets the scheduling priority for this task, overriding the workflow's default priority.                                                                |
 | `WithWaitFor`                 | `WithWaitFor(condition Condition)`                        | WithWaitFor sets a condition that must be met before the task executes.                                                                                                 |
 
 ## Run options

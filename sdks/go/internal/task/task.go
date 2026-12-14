@@ -65,6 +65,10 @@ type TaskShared struct {
 	// server's default limit applies.
 	MaxReassignmentsAllowed *int32
 
+	// Priority is the task-level scheduling priority (1-3, higher = scheduled first). When nil,
+	// the workflow's default priority applies.
+	Priority *int32
+
 	// Batch configures the task as a batch task. When set, the engine buffers concurrent
 	// runs of this task and dispatches them together; retries is always forced to 0.
 	Batch *types.BatchConfig
@@ -243,6 +247,7 @@ func makeContractTaskOpts(t *TaskShared, taskDefaults *create.TaskDefaults) *con
 	}
 
 	taskOpts.MaxReassignmentsAllowed = t.MaxReassignmentsAllowed
+	taskOpts.Priority = t.Priority
 
 	if t.Batch != nil {
 		batchProto := &contracts.TaskBatchConfig{

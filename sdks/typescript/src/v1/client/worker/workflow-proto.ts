@@ -14,6 +14,7 @@ import {
 } from '@hatchet/protoc/v1/workflows';
 import type { DesiredWorkerLabels } from '@hatchet/protoc/v1/shared/trigger';
 import type { BaseWorkflowDeclaration, WorkflowDefinition } from '@hatchet/v1/declaration';
+import { Priority } from '@hatchet/v1/declaration';
 import type {
   Concurrency,
   CreateOnFailureTaskOpts,
@@ -114,6 +115,7 @@ function onSuccessTaskOf(
     desiredWorkerLabels: onSuccess.desiredWorkerLabels || workflow.taskDefaults?.workerLabels,
     concurrency: onSuccess.concurrency || workflow.taskDefaults?.concurrency,
     backoff: onSuccess.backoff || workflow.taskDefaults?.backoff,
+    priority: onSuccess.priority,
   };
 }
 
@@ -160,6 +162,7 @@ function onFailureTaskOf(workflow: WorkflowDefinition): CreateTaskOpts | undefin
     backoffMaxSeconds: onFailure.backoff?.maxSeconds || workflow.taskDefaults?.backoff?.maxSeconds,
     isDurable: false,
     slotRequests: mapSlotRequestsPb(onFailure, false),
+    priority: validatedTaskPriority(onFailure.priority),
   };
 }
 
@@ -279,6 +282,7 @@ export function workflowToProto(
       slotRequests: mapSlotRequestsPb(task, durableTaskSet.has(task)),
       batch: mapBatchConfigPb(batchOf(task)),
       maxReassignmentsAllowed: validatedMaxReassignmentsAllowed(task.maxReassignmentsAllowed),
+      priority: validatedTaskPriority(task.priority),
       concurrency: (() => {
         const taskConcurrency = taskConcurrencyArr(task, workflow);
         assertValidConcurrencyArr(taskConcurrency);
@@ -546,6 +550,17 @@ export function validatedMaxReassignmentsAllowed(
   }
 
   return maxReassignmentsAllowed;
+}
+
+export function validatedTaskPriority(priority: Priority | undefined): number | undefined {
+  if (
+    priority !== undefined &&
+    (!Number.isInteger(priority) || priority < Priority.LOW || priority > Priority.HIGH)
+  ) {
+    throw new Error(`task priority must be an integer between 1 and 3, got: ${priority}`);
+  }
+
+  return priority;
 }
 
 export function mapBatchConfigPb(

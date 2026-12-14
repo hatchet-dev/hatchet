@@ -5,6 +5,7 @@ import { InputType, OutputType, UnknownInputType } from './types';
 import { Context, DurableContext } from './client/worker/context';
 import { EvictionPolicy } from './client/worker/eviction/eviction-policy';
 import { WorkerLabelComparator } from '../protoc/v1/shared/trigger';
+import type { Priority } from './declaration';
 
 export { ConcurrencyLimitStrategy, WorkerLabelComparator };
 
@@ -322,6 +323,14 @@ export type CreateBaseTaskOpts<
    * default: the server's default limit, which also caps this value
    */
   maxReassignmentsAllowed?: number;
+
+  /**
+   * (optional) task-level scheduling priority that overrides the workflow's default priority
+   * for this task. Trigger-time run priority still overrides this value.
+   *
+   * values: Priority.LOW, Priority.MEDIUM, Priority.HIGH (1, 2, or 3)
+   */
+  priority?: Priority;
 
   /**
    * (optional) configures this task as a batch task. Not available on durable tasks.

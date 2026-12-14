@@ -2073,6 +2073,21 @@ func (d *DispatcherServiceImpl) replayDAGStepChild(ctx context.Context, tenantId
 	return nil
 }
 
+// dagStepTriggerPriority returns the trigger-time priority the DAG orchestrator passes on to its
+// child steps. It reads child_task_priority, not priority: the orchestrator's own priority column
+// always holds a resolved value (COALESCE with the workflow default), while child_task_priority is
+// only set when the run carried an explicit trigger-time override. Returning nil lets each child
+// step resolve its own task-level or workflow-level priority instead of being forced to the
+// orchestrator's resolved value.
+func dagStepTriggerPriority(orchestratorTask *sqlcv1.FlattenExternalIdsRow) *int32 {
+	if orchestratorTask != nil && orchestratorTask.ChildTaskPriority.Valid {
+		p := orchestratorTask.ChildTaskPriority.Int32
+		return &p
+	}
+
+	return nil
+}
+
 func (d *DispatcherServiceImpl) TriggerDAGSteps(ctx context.Context, tenantId uuid.UUID, reqs []*operator.DAGStepTriggerRequest) ([]*operator.DAGStepTriggerResult, error) {
 	if len(reqs) == 0 {
 		return nil, nil
@@ -2094,10 +2109,7 @@ func (d *DispatcherServiceImpl) TriggerDAGSteps(ctx context.Context, tenantId uu
 	orchestratorWorkflowRunId := task.ExternalID
 	triggerOpts := make([]*v1.WorkflowNameTriggerOpts, len(reqs))
 
-	var orchestratorPriority *int32
-	if task.Priority.Valid {
-		orchestratorPriority = &task.Priority.Int32
-	}
+	orchestratorPriority := dagStepTriggerPriority(task)
 
 	var orchestratorTriggeringEventKey *string
 	if task.TriggeringEventKey.Valid {

@@ -163,6 +163,9 @@ type CreateStepOpts struct {
 
 	// (optional) the maximum number of times the task can be reassigned, capped by the server's max internal retry count
 	MaxReassignmentsAllowed *int32 `json:"maxReassignmentsAllowed,omitempty" validate:"omitnil,min=0"`
+
+	// (optional) task-level priority override (1-3, higher = scheduled first); overrides the workflow default priority
+	Priority *int32 `json:"priority,omitempty" validate:"omitnil,min=1,max=3"`
 }
 
 type StepBatchConfig struct {
@@ -1379,6 +1382,7 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 			IsDurable:               &stepOpts.IsDurable,
 			IsDagOrchestrator:       &stepOpts.IsDagOrchestrator,
 			MaxReassignmentsAllowed: sqlchelpers.ToInt(stepOpts.MaxReassignmentsAllowed),
+			Priority:                sqlchelpers.ToInt(stepOpts.Priority),
 		}
 
 		if stepOpts.ScheduleTimeout != nil {

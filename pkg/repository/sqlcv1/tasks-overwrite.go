@@ -59,7 +59,8 @@ WITH input AS (
 		unnest($44::jsonb[]) AS child_task_desired_worker_labels,
 		unnest($45::smallint[]) AS task_input_payload_version,
 		unnest($46::integer[]) AS max_reassignments_allowed,
-		unnest($47::jsonb[]) AS auth_context
+		unnest($47::jsonb[]) AS auth_context,
+		unnest($48::integer[]) AS child_task_priority
 )
 INSERT INTO v1_task (
     tenant_id,
@@ -109,7 +110,8 @@ INSERT INTO v1_task (
 	child_task_desired_worker_labels,
 	task_input_payload_version,
 	max_reassignments_allowed,
-	auth_context
+	auth_context,
+	child_task_priority
 )
 SELECT
     i.tenant_id,
@@ -165,13 +167,14 @@ SELECT
 	i.child_task_desired_worker_labels,
 	i.task_input_payload_version,
 	i.max_reassignments_allowed,
-	i.auth_context
+	i.auth_context,
+	i.child_task_priority
 FROM
     input i
 LEFT JOIN
 	v1_step_batch_config sbc ON sbc.step_id = i.step_id
 RETURNING
-    id, inserted_at, tenant_id, queue, action_id, step_id, step_readable_id, workflow_id, schedule_timeout, step_timeout, priority, sticky, desired_worker_id, external_id, display_name, input, retry_count, internal_retry_count, app_retry_count, additional_metadata, initial_state, dag_id, dag_inserted_at, concurrency_parent_strategy_ids, concurrency_strategy_ids, concurrency_keys, initial_state_reason, parent_task_external_id, parent_task_id, parent_task_inserted_at, child_index, child_key, step_index, retry_backoff_factor, retry_max_backoff, workflow_version_id, workflow_run_id, is_durable, desired_worker_label, triggering_event_external_id, triggering_event_key, idempotency_key, batch_key, is_dag_orchestrator, concurrency_max_runs, payload_reference_id, task_input_payload_version, max_reassignments_allowed, auth_context
+    id, inserted_at, tenant_id, queue, action_id, step_id, step_readable_id, workflow_id, schedule_timeout, step_timeout, priority, sticky, desired_worker_id, external_id, display_name, input, retry_count, internal_retry_count, app_retry_count, additional_metadata, initial_state, dag_id, dag_inserted_at, concurrency_parent_strategy_ids, concurrency_strategy_ids, concurrency_keys, initial_state_reason, parent_task_external_id, parent_task_id, parent_task_inserted_at, child_index, child_key, step_index, retry_backoff_factor, retry_max_backoff, workflow_version_id, workflow_run_id, is_durable, desired_worker_label, triggering_event_external_id, triggering_event_key, idempotency_key, batch_key, is_dag_orchestrator, concurrency_max_runs, payload_reference_id, task_input_payload_version, max_reassignments_allowed, auth_context, child_task_priority
 `
 
 type CreateTasksParams struct {
@@ -225,6 +228,7 @@ type CreateTasksParams struct {
 	TaskInputPayloadVersions     []int16              `json:"taskInputPayloadVersions"`
 	MaxReassignmentsAlloweds     []pgtype.Int4        `json:"maxReassignmentsAlloweds"`
 	AuthContexts                 [][]byte             `json:"authContexts"`
+	ChildTaskPriorities          []pgtype.Int4        `json:"childTaskPriorities"`
 }
 
 func (q *Queries) CreateTasks(ctx context.Context, db DBTX, arg CreateTasksParams) ([]*V1Task, error) {
@@ -289,6 +293,7 @@ func (q *Queries) CreateTasks(ctx context.Context, db DBTX, arg CreateTasksParam
 		arg.TaskInputPayloadVersions,
 		arg.MaxReassignmentsAlloweds,
 		arg.AuthContexts,
+		arg.ChildTaskPriorities,
 	)
 	if err != nil {
 		return nil, err
@@ -347,6 +352,7 @@ func (q *Queries) CreateTasks(ctx context.Context, db DBTX, arg CreateTasksParam
 			&i.TaskInputPayloadVersion,
 			&i.MaxReassignmentsAllowed,
 			&i.AuthContext,
+			&i.ChildTaskPriority,
 		); err != nil {
 			return nil, err
 		}
@@ -1451,7 +1457,8 @@ SELECT
     t.desired_worker_id,
     t.triggering_event_external_id,
     t.triggering_event_key,
-    t.auth_context
+    t.auth_context,
+    t.child_task_priority
 FROM
     unnest($1::bigint[], $2::timestamptz[]) AS i(id, inserted_at)
 JOIN
@@ -1489,7 +1496,8 @@ SELECT
     t.desired_worker_id,
     t.triggering_event_external_id,
     t.triggering_event_key,
-    t.auth_context
+    t.auth_context,
+    t.child_task_priority
 FROM
     unnest($1::bigint[], $2::timestamptz[], $3::uuid[]) AS i(id, inserted_at, external_id)
 JOIN
@@ -1540,6 +1548,7 @@ type FlattenExternalIdsRow struct {
 	TriggeringEventExternalID *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey        pgtype.Text        `json:"triggering_event_key"`
 	AuthContext               []byte             `json:"auth_context"`
+	ChildTaskPriority         pgtype.Int4        `json:"child_task_priority"`
 }
 
 // flattenKeys collects the primary keys that one kind of v1_lookup_table row (task or DAG) points
@@ -1672,6 +1681,7 @@ func appendFlattenExternalIdsRows(items []*FlattenExternalIdsRow, rows pgx.Rows)
 			&i.TriggeringEventExternalID,
 			&i.TriggeringEventKey,
 			&i.AuthContext,
+			&i.ChildTaskPriority,
 		); err != nil {
 			return nil, err
 		}

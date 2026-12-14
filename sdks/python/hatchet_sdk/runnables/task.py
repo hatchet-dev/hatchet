@@ -64,7 +64,7 @@ from hatchet_sdk.runnables.types import (
 from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
 from hatchet_sdk.types.concurrency import ConcurrencyStrategy
 from hatchet_sdk.types.labels import DesiredWorkerLabel
-from hatchet_sdk.types.priority import priority_to_int
+from hatchet_sdk.types.priority import Priority, priority_to_int
 from hatchet_sdk.utils.timedelta_to_expression import timedelta_to_expr
 from hatchet_sdk.utils.typing import (
     AwaitableLike,
@@ -226,6 +226,7 @@ class Task(Generic[TWorkflowInput, R]):
         slot_requests: dict[str, int] | None = None,
         eviction_policy: EvictionPolicy | None = None,
         max_reassignments_allowed: int | None = None,
+        priority: Priority | None = None,
     ) -> None:
         self._is_durable = is_durable
         self._batch = batch
@@ -261,6 +262,7 @@ class Task(Generic[TWorkflowInput, R]):
             raise ValueError("max_reassignments_allowed must be a non-negative integer")
 
         self._max_reassignments_allowed = max_reassignments_allowed
+        self._priority = priority
 
         self._wait_for = flatten_conditions(wait_for or [])
         self._skip_if = flatten_conditions(skip_if or [])
@@ -418,6 +420,7 @@ class Task(Generic[TWorkflowInput, R]):
             is_durable=self._is_durable,
             slot_requests=self._slot_requests,
             max_reassignments_allowed=self._max_reassignments_allowed,
+            priority=priority_to_int(self._priority) if self._priority is not None else None,
         )
 
         if self._batch is not None:

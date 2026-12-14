@@ -5,6 +5,12 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-11
+
+### Added
+
+- `priority` on `workflow.task`, `workflow.durable_task`, `workflow.batch_task`, `workflow.on_failure_task`, and `workflow.on_success_task`, plus standalone tasks forwarded via `add_task`. Accepts `"LOW"`, `"MEDIUM"`, or `"HIGH"` and overrides the workflow's `default_priority` for that task. A trigger-time run priority still overrides it.
+
 ## [2.0.3] - 2026-12-08
 
 ### Changed

@@ -466,6 +466,7 @@ CREATE TABLE "Step" (
     "isDurable" BOOLEAN NOT NULL DEFAULT false,
     "isDagOrchestrator" BOOLEAN NOT NULL DEFAULT false,
     "maxReassignmentsAllowed" INTEGER,
+    "priority" INTEGER,
 
     CONSTRAINT "Step_pkey" PRIMARY KEY ("id")
 );

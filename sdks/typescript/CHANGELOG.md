@@ -5,6 +5,12 @@ All notable changes to Hatchet's TypeScript SDK will be documented in this chang
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.0] - 2026-12-11
+
+### Added
+
+- `priority` on task options (`workflow.task`, `workflow.durableTask`, `workflow.batchTask`, `onSuccess`, and `onFailure`). Accepts `Priority.LOW`, `Priority.MEDIUM`, or `Priority.HIGH` and overrides the workflow's `defaultPriority` for that task. A trigger-time run priority still overrides it.
+
 ## [1.50.1] - 2026-12-10
 
 ### Fixed

@@ -580,6 +580,9 @@ CREATE TABLE v1_task (
     task_input_payload_version SMALLINT NOT NULL DEFAULT 1,
     max_reassignments_allowed INTEGER,
     auth_context JSONB,
+    -- Only set on DAG orchestrator tasks when a run-level priority override was supplied at trigger time;
+    -- propagated to child step triggers so task-level and workflow-level defaults apply when unset.
+    child_task_priority INTEGER,
     CONSTRAINT v1_task_pkey PRIMARY KEY (id, inserted_at)
 ) PARTITION BY RANGE(inserted_at);
 

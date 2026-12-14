@@ -868,6 +868,10 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
+	if err := validateTaskPriorities(createOpts); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
 	currWorkflow, err := a.repo.Workflows().PutWorkflowVersion(
 		ctx,
 		tenantId,
@@ -984,6 +988,28 @@ func validateTaskMaxReassignmentsAllowed(task v1.CreateStepOpts, maxInternalRetr
 			"task %s sets max_reassignments_allowed to %d, which is above the maximum allowed of %d",
 			task.ReadableId, *task.MaxReassignmentsAllowed, maxInternalRetryCount,
 		)
+	}
+
+	return nil
+}
+
+func validateTaskPriorities(createOpts *v1.CreateWorkflowVersionOpts) error {
+	for _, task := range createOpts.Tasks {
+		if err := validateStepPriority(task); err != nil {
+			return err
+		}
+	}
+
+	if createOpts.OnFailure != nil {
+		return validateStepPriority(*createOpts.OnFailure)
+	}
+
+	return nil
+}
+
+func validateStepPriority(task v1.CreateStepOpts) error {
+	if task.Priority != nil && (*task.Priority < 1 || *task.Priority > 3) {
+		return fmt.Errorf("task %s sets priority to %d, priority must be between 1 and 3", task.ReadableId, *task.Priority)
 	}
 
 	return nil
@@ -1228,6 +1254,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 			IsDurable:               stepCp.IsDurable,
 			SlotRequests:            nil,
 			MaxReassignmentsAllowed: stepCp.MaxReassignmentsAllowed,
+			Priority:                stepCp.Priority,
 		}
 
 		if stepCp.SlotRequests != nil {
