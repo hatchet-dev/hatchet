@@ -50,6 +50,7 @@ module Hatchet
     def tenant_id: () -> String
     def channel: () -> untyped
     def dispatcher_grpc: () -> Clients::Grpc::Dispatcher
+    def engine_version: () -> String?
     def admin_grpc: () -> Clients::Grpc::Admin
     def event_grpc: () -> Clients::Grpc::EventClient
     def workflow_run_listener: () -> WorkflowRunListener

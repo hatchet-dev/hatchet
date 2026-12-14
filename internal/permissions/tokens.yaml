@@ -206,6 +206,7 @@ capabilities:
       - V1DynamicDagGet
     grpc:
       - /v1.AdminService/GetDynamicDag
+      - /Dispatcher/GetVersion
 
   workflows:write:
     group: "Workflows"
@@ -218,6 +219,7 @@ capabilities:
       - /WorkflowService/PutWorkflow
       - /v1.AdminService/PutWorkflow
       - /v1.AdminService/CreateDynamicDag
+      - /Dispatcher/GetVersion
 
   events:read:
     group: "Events"

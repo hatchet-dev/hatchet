@@ -10,6 +10,7 @@ module Hatchet
     DURABLE_EVICTION = "v0.80.0"
     OBSERVABILITY = "v0.82.0"
     RETRY_AFTER = "v0.111.0"
+    DYNAMIC_DAG = "v0.125.0"
   end
 
   # Semver parsing + comparison helpers used to gate features by engine version.

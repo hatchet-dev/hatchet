@@ -8,10 +8,21 @@ import { CreateWorkflowVersionRequest, DynamicDag } from '@hatchet/protoc/v1/wor
 import { applyNamespace } from '@hatchet/util/apply-namespace';
 import { IHatchetClient } from './client/client.interface';
 import { workflowToProto } from './client/worker/workflow-proto';
+import { MinEngineVersion, supportsDynamicDags } from './client/worker/engine-version';
 import { Conditions } from './conditions';
 import { taskConditionsToPb } from './conditions/transformer';
 import { BaseWorkflowDeclaration, TaskWorkflowDeclaration } from './declaration';
 import { InputType, JsonObject, OutputType, UnknownInputType } from './types';
+
+export async function checkEngineSupportsDynamicDags(client: IHatchetClient): Promise<void> {
+  const engineVersion = await client.getEngineVersion();
+  if (!supportsDynamicDags(engineVersion)) {
+    throw new HatchetError(
+      `Dynamic DAGs require engine >= ${MinEngineVersion.DYNAMIC_DAG} ` +
+        `(connected: ${engineVersion ?? 'unknown'}). Please upgrade your Hatchet engine.`
+    );
+  }
+}
 
 export type StandaloneTask<
   I extends InputType,
@@ -89,6 +100,7 @@ export class DynamicDagDeclaration<
    */
   async create(): Promise<DynamicDagDeclaration<I>> {
     const client = this.client!;
+    await checkEngineSupportsDynamicDags(client);
     const response = await client.admin.createDynamicDag(this.request);
 
     return new DynamicDagDeclaration(

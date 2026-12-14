@@ -124,6 +124,17 @@ module Hatchet
       "#{config.apply_namespace(task.workflow.name.downcase)}:#{task.name}"
     end
 
+    # @param client [Hatchet::Client]
+    # @raise [Hatchet::Error] If the engine is older than {MinEngineVersion::DYNAMIC_DAG}
+    def self.check_engine_supports_dynamic_dags(client)
+      version = client.engine_version
+      return unless version.nil? || EngineVersion.semver_less_than?(version, MinEngineVersion::DYNAMIC_DAG)
+
+      raise Hatchet::Error,
+            "Dynamic DAGs require engine #{MinEngineVersion::DYNAMIC_DAG} or newer " \
+            "(connected: #{version || "unknown"}). Please upgrade your Hatchet engine."
+    end
+
     # @param _config [Hatchet::Config] Unused; the stored request is already namespaced
     # @return [V1::CreateWorkflowVersionRequest]
     def to_proto(_config)
@@ -135,6 +146,7 @@ module Hatchet
     #
     # @return [DynamicDag] The DAG as Hatchet stored it, whose {#workflow_id} or {#to_json} can be saved to rebuild it later
     def create
+      DynamicDag.check_engine_supports_dynamic_dags(client)
       response = client.admin_grpc.create_dynamic_dag(@request)
 
       DynamicDag.new(request: @request, tasks: @standalone_tasks, client: client, workflow_id: response.workflow_id)
