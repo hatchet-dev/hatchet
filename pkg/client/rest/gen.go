@@ -1414,10 +1414,10 @@ type UpdateTenantRequest struct {
 // UpdateUserPreferencesRequest Omit a preference to leave it unchanged, or send null to unset it.
 type UpdateUserPreferencesRequest struct {
 	// Theme The dashboard color theme. `system` follows the operating system setting.
-	Theme nullable.Nullable[UserTheme] `json:"theme"`
+	Theme nullable.Nullable[UserTheme] `json:"theme,omitempty"`
 
 	// Timezone An IANA time zone name, for example `Europe/Paris`.
-	Timezone nullable.Nullable[string] `json:"timezone"`
+	Timezone nullable.Nullable[string] `json:"timezone,omitempty"`
 }
 
 // UpdateWorkerRequest defines model for UpdateWorkerRequest.

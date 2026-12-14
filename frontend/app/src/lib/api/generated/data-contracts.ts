@@ -2144,7 +2144,7 @@ export interface UserPreferences {
 /** Omit a preference to leave it unchanged, or send null to unset it. */
 export interface UpdateUserPreferencesRequest {
   /** The dashboard color theme. `system` follows the operating system setting. */
-  theme?: "light" | "dark" | "system" | null;
+  theme?: UserTheme | null;
   /** An IANA time zone name, for example `Europe/Paris`. */
   timezone?: string | null;
 }
