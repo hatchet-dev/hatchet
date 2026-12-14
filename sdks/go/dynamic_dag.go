@@ -35,8 +35,8 @@ type DynamicDagTask struct {
 
 // DynamicDag is a DAG of standalone tasks that workers have already registered, built at runtime.
 // Create it once with Create, then either save GetWorkflowId and fetch it later with
-// Client.GetDynamicDag, or save ToJSON and rebuild it later without calling Hatchet with
-// Client.NewDynamicDagFromJSON. Either way it runs like any other workflow. Every run's input is
+// DynamicDagsClient.Get, or save ToJSON and rebuild it later without calling Hatchet with
+// DynamicDagsClient.FromJSON. Either way it runs like any other workflow. Every run's input is
 // passed to each task, so every task must accept the same input type.
 type DynamicDag struct {
 	workflowId      string
@@ -87,10 +87,21 @@ func (c *Client) NewDynamicDag(name string, tasks []DynamicDagTask) (*DynamicDag
 	return newDynamicDag("", request, standaloneTasks, c.legacyClient)
 }
 
-// GetDynamicDag fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after
-// Create, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not
-// in tasks.
-func (c *Client) GetDynamicDag(ctx context.Context, workflowId string, tasks []*StandaloneTask) (*DynamicDag, error) {
+// DynamicDagsClient fetches dynamic DAGs created with Client.NewDynamicDag, or rebuilds them from
+// saved JSON.
+type DynamicDagsClient struct {
+	legacyClient v0Client.Client
+}
+
+// DynamicDags returns a client for fetching dynamic DAGs or rebuilding them from saved JSON.
+func (c *Client) DynamicDags() *DynamicDagsClient {
+	return &DynamicDagsClient{legacyClient: c.legacyClient}
+}
+
+// Get fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after Create,
+// to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that
+// is not in tasks.
+func (c *DynamicDagsClient) Get(ctx context.Context, workflowId string, tasks []*StandaloneTask) (*DynamicDag, error) {
 	response, err := c.legacyClient.Admin().GetDynamicDag(ctx, workflowId)
 	if err != nil {
 		return nil, err
@@ -99,10 +110,10 @@ func (c *Client) GetDynamicDag(ctx context.Context, workflowId string, tasks []*
 	return newDynamicDagFromProto(response, tasks, c.legacyClient)
 }
 
-// NewDynamicDagFromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling
-// Hatchet, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a
-// task that is not in tasks.
-func (c *Client) NewDynamicDagFromJSON(dagJSON []byte, tasks []*StandaloneTask) (*DynamicDag, error) {
+// FromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling Hatchet, to
+// run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is
+// not in tasks.
+func (c *DynamicDagsClient) FromJSON(dagJSON []byte, tasks []*StandaloneTask) (*DynamicDag, error) {
 	dag := &v1.DynamicDag{}
 
 	if err := protojson.Unmarshal(dagJSON, dag); err != nil {
@@ -164,7 +175,7 @@ func (d *DynamicDag) GetWorkflowId() string {
 }
 
 // ToJSON serializes this created DAG so it can be saved and rebuilt later with
-// Client.NewDynamicDagFromJSON. Returns an error if the DAG has not been created.
+// DynamicDagsClient.FromJSON. Returns an error if the DAG has not been created.
 func (d *DynamicDag) ToJSON() ([]byte, error) {
 	if d.workflowId == "" {
 		return nil, errors.New("only a created dynamic dag can be serialized")

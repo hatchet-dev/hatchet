@@ -36,12 +36,12 @@ module Hatchet
   end
 
   # A DAG of standalone tasks that are already registered, built at runtime. Create it once with
-  # {#create}, then either save {#workflow_id} and fetch it later with {Client#get_dynamic_dag}, or
-  # save {#to_json} and rebuild it later without calling Hatchet with {Client#dynamic_dag_from_json}.
+  # {#create}, then either save {#workflow_id} and fetch it later with {Features::DynamicDags#get}, or
+  # save {#to_json} and rebuild it later without calling Hatchet with {Features::DynamicDags#from_json}.
   # Either way it can be run, scheduled, or have its runs listed like any other workflow. Every run's
   # input is passed to each task.
   #
-  # Create these with {Client#dynamic_dag}, {Client#get_dynamic_dag}, or {Client#dynamic_dag_from_json}.
+  # Create these with {Client#dynamic_dag}, {Features::DynamicDags#get}, or {Features::DynamicDags#from_json}.
   class DynamicDag < Workflow
     # @return [String, nil] The DAG's workflow id, which is nil until the DAG has been created
     attr_reader :workflow_id
@@ -140,7 +140,7 @@ module Hatchet
       DynamicDag.new(request: @request, tasks: @standalone_tasks, client: client, workflow_id: response.workflow_id)
     end
 
-    # Serialize this created DAG so it can be saved and rebuilt later with {Client#dynamic_dag_from_json}.
+    # Serialize this created DAG so it can be saved and rebuilt later with {Features::DynamicDags#from_json}.
     #
     # @return [String] The DAG and its workflow id as JSON
     # @raise [ArgumentError] If the DAG has not been created

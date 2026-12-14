@@ -44,14 +44,7 @@ import {
   CreateBatchTaskWorkflowOpts,
 } from '../declaration';
 import { BatchTaskFn } from '../task';
-import {
-  DynamicDagDeclaration,
-  DynamicDagTask,
-  StandaloneTask,
-  dynamicDagFromJson,
-  dynamicDagFromProto,
-  dynamicDagFromTasks,
-} from '../dynamic-dag';
+import { DynamicDagDeclaration, DynamicDagTask, dynamicDagFromTasks } from '../dynamic-dag';
 import type { LegacyWorkflow } from '../../legacy/legacy-transformer';
 import { getWorkflowName } from '../../legacy/legacy-transformer';
 import { IHatchetClient } from './client.interface';
@@ -59,6 +52,7 @@ import { CreateWorkerOpts, Worker } from './worker/worker';
 import {
   CELClient,
   CronClient,
+  DynamicDagsClient,
   FiltersClient,
   LogsClient,
   MetricsClient,
@@ -463,7 +457,7 @@ export class HatchetClient<
   /**
    * Defines a DAG of standalone tasks that workers have already registered. Call `create` on the
    * result to register it, then save the created DAG's `workflowId` to fetch it later with
-   * `getDynamicDag`, or its `toJson` to rebuild it later with `dynamicDagFromJson`.
+   * `hatchet.dynamicDags.get`, or its `toJson` to rebuild it later with `hatchet.dynamicDags.fromJson`.
    * @template I The input type of the DAG. Every task must take this input, since each run's input is passed to every task.
    * @param options.name The name of the DAG.
    * @param options.tasks The standalone tasks in the DAG, each with its parents and conditions.
@@ -474,34 +468,6 @@ export class HatchetClient<
     tasks: DynamicDagTask<I>[];
   }): DynamicDagDeclaration<I> {
     return dynamicDagFromTasks(options.name, options.tasks, this);
-  }
-
-  /**
-   * Fetches a DynamicDagDeclaration by the `workflowId` of the DAG `create` returned, to run,
-   * schedule, or list runs of it.
-   * @param workflowId The `workflowId` of the created DAG.
-   * @param options.tasks The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list.
-   * @returns The DynamicDagDeclaration.
-   */
-  async getDynamicDag<I extends InputType>(
-    workflowId: string,
-    options: { tasks: StandaloneTask<I>[] }
-  ): Promise<DynamicDagDeclaration<I>> {
-    return dynamicDagFromProto(await this.admin.getDynamicDag(workflowId), options.tasks, this);
-  }
-
-  /**
-   * Rebuilds a created DynamicDagDeclaration from the output of its `toJson`, without calling
-   * Hatchet, to run, schedule, or list runs of it.
-   * @param dagJson The output of `DynamicDagDeclaration.toJson`.
-   * @param options.tasks The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list.
-   * @returns The DynamicDagDeclaration.
-   */
-  dynamicDagFromJson<I extends InputType>(
-    dagJson: string,
-    options: { tasks: StandaloneTask<I>[] }
-  ): DynamicDagDeclaration<I> {
-    return dynamicDagFromJson(dagJson, options.tasks, this);
   }
 
   /**
@@ -583,6 +549,19 @@ export class HatchetClient<
       this._crons = new CronClient(this);
     }
     return this._crons;
+  }
+
+  private _dynamicDags: DynamicDagsClient | undefined;
+
+  /**
+   * Get the dynamic DAGs client for fetching dynamic DAGs or rebuilding them from saved JSON
+   * @returns A dynamic DAGs client instance
+   */
+  get dynamicDags() {
+    if (!this._dynamicDags) {
+      this._dynamicDags = new DynamicDagsClient(this);
+    }
+    return this._dynamicDags;
   }
 
   /**

@@ -25,11 +25,11 @@ describe('dynamic-dag-e2e', () => {
 
     const tasks = [dynamicDagGreet, dynamicDagShout, dynamicDagSkipped];
 
-    const fetched = await hatchet.getDynamicDag(created.workflowId!, { tasks });
+    const fetched = await hatchet.dynamicDags.get(created.workflowId!, { tasks });
     expect(fetched.workflowId).toEqual(created.workflowId);
     expect(fetched.name).toEqual(created.name);
 
-    const rebuilt = hatchet.dynamicDagFromJson(created.toJson(), { tasks });
+    const rebuilt = hatchet.dynamicDags.fromJson(created.toJson(), { tasks });
     expect(rebuilt.toJson()).toEqual(created.toJson());
 
     const result = await rebuilt.run({ name: 'Hatchet' });
