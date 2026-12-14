@@ -393,9 +393,15 @@ func (d *Dispatcher) start(ctx context.Context, tenantID, taskID uuid.UUID, info
 	}
 
 	if info.claimStart(held) == nil {
-		// another report of the worker took it: this call returns what that batch returned
+		// another request of the worker took it and writes it with its own batch
 		<-held.done
-		return held.err
+
+		if held.err == nil {
+			return nil
+		}
+
+		// that batch failed, for a reason that may have nothing to do with the start (a name
+		// nobody registered, a transient error): the start is still this call's to write
 	}
 
 	if info.acked.Load() {
