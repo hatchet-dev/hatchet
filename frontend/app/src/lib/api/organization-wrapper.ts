@@ -306,13 +306,13 @@ export function useOrganizationApi() {
         mutationKey: ['organization:user-groups:create', organization] as const,
         mutationFn: async (data: {
           name: string;
-          role: string;
+          role: TenantMemberRoleType;
           canViewPayloads?: boolean;
         }) =>
           (
             await controlPlaneApi.organizationUserGroupsCreate(organization, {
               name: data.name,
-              role: data.role as TenantMemberRoleType,
+              role: data.role,
               canViewPayloads: data.canViewPayloads,
             })
           ).data,
@@ -339,16 +339,12 @@ export function useOrganizationApi() {
           organization,
           userGroup,
         ] as const,
-        mutationFn: async (data: {
-          name?: string;
-          role?: string;
-          canViewPayloads?: boolean;
-        }) =>
+        mutationFn: async (data: UpdateUserGroupRequest) =>
           (
             await controlPlaneApi.organizationUserGroupUpdate(
               organization,
               userGroup,
-              data as UpdateUserGroupRequest,
+              data,
             )
           ).data,
       }),

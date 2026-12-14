@@ -1,6 +1,7 @@
 import type { DagFixture, DagTaskSpec } from './workflow-run-dag.fixtures';
 import { buildDag } from './workflow-run-dag.fixtures';
 import { WorkflowRunDag } from './workflow-run-visualizer-v2';
+import { isKeyOf } from '@/lib/utils';
 import type { StoryObj } from '@storybook/react-vite';
 import type { ProfilerOnRenderCallback, RefObject } from 'react';
 import { Profiler, useEffect, useMemo, useRef, useState } from 'react';
@@ -135,9 +136,7 @@ function StatsBar({
     const id = window.setInterval(() => {
       const next = stats.snapshot();
       setSnapshot((prev) =>
-        (Object.keys(next) as (keyof RenderStats)[]).every(
-          (k) => prev[k] === next[k],
-        )
+        Object.keys(next).every((k) => isKeyOf(next, k) && prev[k] === next[k])
           ? prev
           : next,
       );

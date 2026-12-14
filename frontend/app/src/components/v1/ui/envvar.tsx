@@ -81,9 +81,9 @@ const EnvGroupArray: React.FC<PropsType> = ({
 
     // If this is an existing env var with an ID, notify parent of deleted IDs
     if (entry.id && onDeleteIds) {
-      const deletedIds = values
-        .filter((v) => v.id && v.deleted)
-        .map((v) => v.id as string);
+      const deletedIds = values.flatMap((v) =>
+        v.id && v.deleted ? [v.id] : [],
+      );
       onDeleteIds(deletedIds);
     }
   };
@@ -98,9 +98,9 @@ const EnvGroupArray: React.FC<PropsType> = ({
       setValues(newValues);
 
       if (onDeleteIds) {
-        const deletedIds = values
-          .filter((v) => v.id && v.deleted)
-          .map((v) => v.id as string);
+        const deletedIds = values.flatMap((v) =>
+          v.id && v.deleted ? [v.id] : [],
+        );
         onDeleteIds(deletedIds);
       }
     } else {

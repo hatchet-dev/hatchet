@@ -72,16 +72,16 @@ export const WorkflowRunDag = ({
 
   const edges: Edge[] = useMemo(
     () =>
-      (
-        shape.flatMap((shapeItem) =>
-          shapeItem.childrenStepIds.map((childId) => {
-            const childTaskRun = taskRunByStepId.get(childId);
+      shape.flatMap((shapeItem) =>
+        shapeItem.childrenStepIds.flatMap((childId): Edge[] => {
+          const childTaskRun = taskRunByStepId.get(childId);
 
-            if (!stepIds.has(childId)) {
-              return null;
-            }
+          if (!stepIds.has(childId)) {
+            return [];
+          }
 
-            return {
+          return [
+            {
               id: `${shapeItem.stepId}-${childId}`,
               source: shapeItem.stepId,
               target: childId,
@@ -94,10 +94,10 @@ export const WorkflowRunDag = ({
                 type: MarkerType.ArrowClosed,
               },
               type: 'smoothstep',
-            };
-          }),
-        ) || []
-      ).filter(Boolean) as Edge[],
+            },
+          ];
+        }),
+      ),
     [shape, theme, taskRunByStepId, stepIds],
   );
 

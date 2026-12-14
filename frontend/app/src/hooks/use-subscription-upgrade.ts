@@ -1,10 +1,11 @@
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import type {
+import {
   SubscriptionPeriod,
   SubscriptionPlanCode,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { isOneOf } from '@/lib/utils';
 import queryClient from '@/query-client';
 import { useMutation } from '@tanstack/react-query';
 
@@ -53,11 +54,17 @@ export function useSubscriptionUpgrade(organizationId?: string | null) {
       if (!organizationId) {
         throw new Error('Organization not found for billing');
       }
+      if (
+        !isOneOf(Object.values(SubscriptionPlanCode), plan) ||
+        !isOneOf(Object.values(SubscriptionPeriod), period)
+      ) {
+        throw new Error(`Unknown plan code: ${planCode}`);
+      }
       const response = await controlPlaneApi.organizationSubscriptionUpdate(
         organizationId,
         {
-          plan: plan as SubscriptionPlanCode,
-          period: period as SubscriptionPeriod,
+          plan,
+          period,
         },
       );
       return response.data;

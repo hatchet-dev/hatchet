@@ -20,6 +20,7 @@ import type { OrganizationMember } from '@/lib/api/generated/control-plane/data-
 import { OrganizationMemberRoleType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
+import { isOneOf } from '@/lib/utils';
 import { useMutation } from '@tanstack/react-query';
 import type { AxiosError } from 'axios';
 import { useState } from 'react';
@@ -103,9 +104,11 @@ export function EditMemberRoleModal({
             <Label htmlFor="member-role">Role</Label>
             <Select
               value={role}
-              onValueChange={(value) =>
-                setRole(value as OrganizationMemberRoleType)
-              }
+              onValueChange={(value) => {
+                if (isOneOf(Object.values(OrganizationMemberRoleType), value)) {
+                  setRole(value);
+                }
+              }}
             >
               <SelectTrigger className="w-[180px]">
                 <SelectValue id="member-role" placeholder="Role..." />

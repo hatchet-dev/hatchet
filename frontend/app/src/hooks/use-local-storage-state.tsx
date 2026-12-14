@@ -1,12 +1,22 @@
 import { useEffect, useState } from 'react';
+import { z } from 'zod';
 
 const LOCAL_STORAGE_EVENT = 'hatchet:local-storage';
 
 type SetStateValue<T> = T | ((prev: T) => T);
 
+const inTabChangeSchema = z.object({ key: z.string(), value: z.unknown() });
+
+function isUpdater<T>(value: SetStateValue<T>): value is (prev: T) => T {
+  return typeof value === 'function';
+}
+
+function asStored<T>(value: unknown): T {
+  return value as T;
+}
+
 function readStored<T>(raw: string): T {
-  // oxlint-disable-next-line typescript/no-unsafe-return -- only this hook writes these keys, with values of the caller's type
-  return JSON.parse(raw);
+  return asStored<T>(JSON.parse(raw));
 }
 
 export function useLocalStorageState<T>(
@@ -38,8 +48,7 @@ export function useLocalStorageState<T>(
   const setValue = (value: SetStateValue<T>) => {
     try {
       setState((prev) => {
-        const next =
-          typeof value === 'function' ? (value as (prev: T) => T)(prev) : value;
+        const next = isUpdater(value) ? value(prev) : value;
         window.localStorage.setItem(key, JSON.stringify(next));
         // Ensure other hook instances in the same tab update too (the native `storage`
         // event does not fire within the same document).
@@ -70,12 +79,15 @@ export function useLocalStorageState<T>(
     };
 
     const handleInTabChange = (e: Event) => {
-      const custom = e as CustomEvent<{ key?: string; value?: T }>;
-      if (custom.detail?.key !== key) {
+      if (!(e instanceof CustomEvent)) {
+        return;
+      }
+      const change = inTabChangeSchema.safeParse(e.detail);
+      if (!change.success || change.data.key !== key) {
         return;
       }
 
-      setState(custom.detail.value as T);
+      setState(asStored<T>(change.data.value));
     };
 
     window.addEventListener('storage', handleStorageChange);

@@ -36,7 +36,6 @@ import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useNavigate } from '@tanstack/react-router';
-import type { AxiosError } from 'axios';
 import { isAxiosError } from 'axios';
 import { ArrowLeft, BookOpen, Cloud, Code2, ShieldAlert } from 'lucide-react';
 import { useCallback, useState } from 'react';
@@ -130,7 +129,7 @@ export const CreateEndpointDialog = ({
           return;
         }
 
-        handleApiError(error as AxiosError);
+        handleApiError(error);
       },
     });
   };

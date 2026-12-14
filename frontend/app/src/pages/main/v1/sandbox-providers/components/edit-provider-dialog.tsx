@@ -23,7 +23,6 @@ import { Spinner } from '@/components/v1/ui/loading';
 import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
-import type { AxiosError } from 'axios';
 import { useEffect, useState } from 'react';
 import type { UseFormRegister } from 'react-hook-form';
 import { useForm } from 'react-hook-form';
@@ -73,7 +72,7 @@ export const EditProviderDialog = ({
       },
       {
         onSuccess: () => onOpenChange(false),
-        onError: (error) => handleApiError(error as AxiosError),
+        onError: (error) => handleApiError(error),
       },
     );
   };

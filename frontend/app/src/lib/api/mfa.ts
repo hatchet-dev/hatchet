@@ -71,7 +71,11 @@ async function requestPasskey(
   request: () => Promise<Credential | null>,
 ): Promise<PublicKeyCredential | null> {
   try {
-    return (await request()) as PublicKeyCredential | null;
+    const credential = await request();
+    if (credential === null || credential instanceof PublicKeyCredential) {
+      return credential;
+    }
+    throw new Error('The browser returned a credential that is not a passkey.');
   } catch (error) {
     if (
       error instanceof DOMException &&
@@ -131,7 +135,10 @@ export async function passkeyCeremony(enroll: boolean) {
           transports: response.getTransports?.() ?? [],
         }
       : (() => {
-          const assertion = response as AuthenticatorAssertionResponse;
+          if (!(response instanceof AuthenticatorAssertionResponse)) {
+            throw new Error('Unexpected passkey response.');
+          }
+          const assertion = response;
           return {
             clientDataJSON: encode(assertion.clientDataJSON),
             authenticatorData: encode(assertion.authenticatorData),

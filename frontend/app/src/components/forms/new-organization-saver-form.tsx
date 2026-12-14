@@ -19,7 +19,6 @@ import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import type { AxiosError } from 'axios';
 import { useMemo, useState } from 'react';
 import invariant from 'tiny-invariant';
 
@@ -104,7 +103,7 @@ const useSaveOrganization = ({
         onLimitReached();
         return;
       }
-      handleApiError(error as AxiosError);
+      handleApiError(error);
     },
   });
 };

@@ -2,6 +2,7 @@ import { workflowLanguageOptions } from './onboarding-options';
 import type { WorkflowLanguageKey } from './onboarding-options';
 import { Tabs, TabsList, TabsTrigger } from '@/components/v1/ui/tabs';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
+import { isKeyOf } from '@/lib/utils';
 
 // The SDK is a global preference (survives across tenants), so it lives
 // under its own key rather than the tenant-scoped onboarding state.
@@ -14,8 +15,8 @@ const defaultSdk: Sdk = 'python';
 // A malformed or unknown stored value falls back to Python rather than
 // propagating garbage.
 function normalizeSdk(value: unknown): Sdk {
-  return typeof value === 'string' && value in workflowLanguageOptions
-    ? (value as Sdk)
+  return typeof value === 'string' && isKeyOf(workflowLanguageOptions, value)
+    ? value
     : defaultSdk;
 }
 
@@ -47,7 +48,11 @@ export function SdkSwitcher({
   return (
     <Tabs
       value={value}
-      onValueChange={(next) => onChange(next as Sdk)}
+      onValueChange={(next) => {
+        if (isKeyOf(workflowLanguageOptions, next)) {
+          onChange(next);
+        }
+      }}
       className="w-fit"
     >
       <TabsList className={segmentedTabsListClass}>

@@ -31,7 +31,6 @@ import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useNavigate } from '@tanstack/react-router';
-import type { AxiosError } from 'axios';
 import { ArrowLeft, Box } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import type { UseFormRegister } from 'react-hook-form';
@@ -88,7 +87,7 @@ export const CreateProviderDialog = ({
           params: { tenant: tenantId, sandboxProvider: provider.metadata.id },
         });
       },
-      onError: (error) => handleApiError(error as AxiosError),
+      onError: (error) => handleApiError(error),
     });
   };
 

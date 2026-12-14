@@ -6,6 +6,7 @@ import { useCurrentTenantId } from '@/hooks/use-tenant';
 import type { V1CreateFilterRequest, V1UpdateFilterRequest } from '@/lib/api';
 import api, { queries } from '@/lib/api';
 import { useSearchParams } from '@/lib/router-helpers';
+import { toStringArray } from '@/lib/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnFiltersState, Updater } from '@tanstack/react-table';
 import { useCallback, useMemo } from 'react';
@@ -109,16 +110,8 @@ export const useFilters = ({ key, scopeOverrides }: UseFiltersProps) => {
         );
         const scopeFilter = newColumnFilters.find((f) => f.id === scopeKey);
 
-        const workflowIds = workflowFilter?.value
-          ? Array.isArray(workflowFilter.value)
-            ? (workflowFilter.value as string[])
-            : [workflowFilter.value as string]
-          : [];
-        const scopes = scopeFilter?.value
-          ? Array.isArray(scopeFilter.value)
-            ? (scopeFilter.value as string[])
-            : [scopeFilter.value as string]
-          : [];
+        const workflowIds = toStringArray(workflowFilter?.value);
+        const scopes = toStringArray(scopeFilter?.value);
 
         const filterState: FilterQueryShape = {
           w: workflowIds,
