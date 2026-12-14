@@ -13,13 +13,13 @@ LeaseLiveness.tla           LeaseLiveness.fix-c.cfg                  holds
 LeaseLiveness.tla           LeaseLiveness.fix-c-rejoin.cfg           temporal
 LeaseLiveness.tla           LeaseLiveness.slow-rebalance.cfg         temporal
 AsyncCommit.tla             AsyncCommit.today.cfg                    NoGhostAccept
-AsyncCommit.tla             AsyncCommit.status-guard.cfg             NoGhostAccept
+AsyncCommit.tla             AsyncCommit.no-status-guard.cfg          NoGhostAccept
 AsyncCommit.tla             AsyncCommit.sync-bump.cfg                NoGhostAccept
 AsyncCommit.tla             AsyncCommit.fixed.cfg                    holds
 AsyncCommit.tla             AsyncCommit.no-bump.cfg                  NoGhostAccept
 AsyncCommit.tla             AsyncCommit.no-reload.cfg                NoOrphan
 AsyncCommit.tla             AsyncCommit.at-least-once.cfg            RunsOnceDespiteLoss
-TailReader.tla              TailReader.today.cfg                     NoSkippedEvent
+TailReader.tla              TailReader.id-first.cfg                  NoSkippedEvent
 TailReader.tla              TailReader.fixed.cfg                     holds
 Handover.tla                Handover.today-graceful.cfg              NoLostEvent
 Handover.tla                Handover.keep-checkpoint.cfg             holds

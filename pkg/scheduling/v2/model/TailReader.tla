@@ -35,9 +35,9 @@ Running == {w \in Writers : wst[w] = "open" /\ wxid[w] # 0}
 SnapshotXmin == IF Running = {} THEN nextXid ELSE Min({wxid[w] : w \in Running})
 CommittedIds == {wid[w] : w \in {v \in Writers : wst[v] = "committed"}}
 
-\* The transaction gets its xid. With the rule: SELECT pg_current_xact_id() as the first statement
-\* (Pipeline.AssignTransactionID, pipeline.go:61, called at ingest.go:493 and worker.go:68), or a
-\* row lock ahead of the first event (ingest.go:497-502). Without it: heap_insert of the event row,
+\* The transaction gets its xid. With the rule: SELECT pg_current_xact_id() ahead of the batch's
+\* first event insert (Pipeline.takeTransactionID in pipeline.go, queued by every append of
+\* eventLog in log.go), or a row lock that finds its row. Without it: heap_insert of the event row,
 \* after the row's id default was evaluated.
 TakeXid(w) ==
     /\ wst[w] = "open" /\ wxid[w] = 0
@@ -45,10 +45,10 @@ TakeXid(w) ==
     /\ nextXid' = nextXid + 1
     /\ UNCHANGED <<nextId, wid, wst, rvars>>
 
-\* InsertEvent (sqlcv2/log.sql:9, queued by eventLog.Append, log.go:68): the id is the chunk table's
+\* InsertEvent (sqlcv2/log.sql:9, queued by eventLog.Append in log.go): the id is the chunk table's
 \* default, nextval of the partition sequence (v2.sql:326), which is not transactional. A writer in
-\* IdFirst sends the insert as the first statement of its transaction: PutRateLimit
-\* (rate_limits.go:43-46) and PauseRateLimit (rate_limits.go:82-85).
+\* IdFirst sends the insert as the first statement of its transaction: one that inserts an event
+\* without eventLog and without a row lock ahead of it.
 TakeId(w) ==
     /\ wst[w] = "open" /\ wid[w] = 0
     /\ wxid[w] # 0 \/ w \in IdFirst

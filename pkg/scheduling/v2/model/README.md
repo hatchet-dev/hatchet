@@ -9,9 +9,9 @@ Each model has variants. A variant named `today` (or `today-*`) describes the co
 | `PartitionOwnership` | Can a batch commit for a partition its process no longer owns? | `pool.go`, `v2_claim_partitions`, `v2_assert_partition_owner` at `ad6cd8870` | No. The fence holds. |
 | `OwnershipGeneration` | What does a scheduler write after it lost a partition, or lost it and claimed it back? | `namespace_manager.go`, `pass.go` at `0c0e6a67f`; `pool.go` at `ad6cd8870` | Cancels commit under the next owner, and a pass computed before the loss passes the fence. A claim generation plus fenced cancels closes both. |
 | `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `ad6cd8870` | Not when a process owns partitions without polling them. A process whose claim fails no longer counts: the claim renews the lease. |
-| `TailReader` | Can the reader move past an event it never delivered? | `reader.go`, `PollNamespaces` at `0c0e6a67f` | Yes, for a writer whose first statement is the event insert. |
+| `TailReader` | Can the reader move past an event it never delivered? | `reader.go`, `PollNamespaces` at `0c0e6a67f`; `eventLog` and `Pipeline.takeTransactionID` | Not for an event written through `eventLog`, which takes the transaction id first. Yes for a writer whose first statement is the event insert. |
 | `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go` at `0c0e6a67f`; `v2_seal_chunks` at `ad6cd8870` | Not after a graceful release. No row commits into a sealed chunk: the seal waits for inserts in flight and refuses later ones. |
-| `AsyncCommit` | Is a worker's report accepted only for an assignment the database still has? | `pass.go`, `AssignTaskGuarded`, `v2_lock_task` at `0c0e6a67f` | No. After a lost asynchronous commit a report is accepted on a queued row. |
+| `AsyncCommit` | Is a worker's report accepted only for an assignment the database still has? | `pass.go`, `AssignTaskGuarded` at `0c0e6a67f`; `v2_lock_task` and `workerStatuses` in `ingest.go` | No. A report on a queued row is refused. But when a lost assignment was of a task its scheduler had loaded QUEUED, the next assignment gets the same attempt number, and the first worker's report is accepted for it. |
 
 The scheduler files are in the pull requests stacked on this one; the commit after each file list is the one the model was last read against.
 
@@ -213,7 +213,7 @@ Deleting `\/ ~live2[owner[p]]` from `claimable` breaks `healthy`: a crashed proc
 
 | Step | Code |
 |---|---|
-| `TakeXid(w)` | `Pipeline.AssignTransactionID` (`pipeline.go:61`) or a row lock ahead of the first event; without either, `heap_insert` of the event row |
+| `TakeXid(w)` | `Pipeline.takeTransactionID` (`pipeline.go`), which every append of `eventLog` queues ahead of the batch's first event, or a row lock that finds its row; without either, `heap_insert` of the event row |
 | `TakeId(w)` | `InsertEvent` (`log.sql:9`): the id is the chunk table's default, `nextval` of the partition sequence |
 | `Commit(w)` / `Rollback(w)` | the batch's implicit transaction ends |
 | `PollSnapshot` | statement 1 of `PollNamespaces`: `pg_current_snapshot()` (`scheduler.go:202`) |
@@ -229,10 +229,10 @@ Deleting `\/ ~live2[owner[p]]` from `claimable` breaks `healthy`: a crashed proc
 
 | Variant | Writers | Result |
 |---|---|---|
-| `fixed` | every writer takes its xid first | both rules **hold**, 854,560 states |
-| `today` | one writer may take its id first, as `PutRateLimit` and `PauseRateLimit` do (`rate_limits.go:43-46`, `82-85`) | `NoSkippedEvent` **breaks** in 14 steps |
+| `fixed` | every writer takes its xid first: the code, for every event written through `eventLog` | both rules **hold**, 854,560 states |
+| `id-first` | one writer may take its id first: an event insert that is the first statement of its transaction, without `eventLog` | `NoSkippedEvent` **breaks** in 14 steps |
 
-The `today` run: the writer takes id 1 with no xid; another writer commits id 2; a poll reads id 2 and takes xid 2 as its bound; the first writer's insert then gets xid 3; the next poll's snapshot has xmin 3, clears the pending read and sets `applied` to 2; the first writer commits id 1. The same order was replayed on Postgres 17 with the schema and queries of `0c0e6a67f`: the writer had no xid while it held its id, and the reader moved past it.
+The `id-first` run: the writer takes id 1 with no xid; another writer commits id 2; a poll reads id 2 and takes xid 2 as its bound; the first writer's insert then gets xid 3; the next poll's snapshot has xmin 3, clears the pending read and sets `applied` to 2; the first writer commits id 1. The same order was replayed on Postgres 17 with the schema and queries of `0c0e6a67f`: the writer had no xid while it held its id, and the reader moved past it.
 
 Two edits each break `fixed`:
 
@@ -339,7 +339,7 @@ To break a variant that holds, change one constant to its "today" value, or dele
 | `WalFlush` | the WAL writer flushes what asynchronous commits left |
 | `Lose` | Postgres crashes and recovers to its last flush |
 | `Reload` | `tail()` stops the loops and loads a fresh snapshot; a task loaded QUEUED gets `bump` |
-| `Report(e, to)` | `StartTask` or a final report: `v2_lock_task` with the attempt and no status list. A refused report is not a step |
+| `Report(e, to)` | `StartTask` or a worker's final report: `v2_lock_task` with the attempt and the statuses ASSIGNED and RUNNING (`workerStatuses`). A refused report is not a step |
 
 ### Rules
 
@@ -349,15 +349,15 @@ To break a variant that holds, change one constant to its "today" value, or dele
 
 | Variant | What it changes | Result |
 |---|---|---|
-| `today` | nothing | `NoGhostAccept` **breaks** in 3 steps: assign attempt 0 to W1, crash, W1's report is accepted on a QUEUED row |
-| `status-guard` | a report needs ASSIGNED or RUNNING | **breaks** in 6 steps: a bumped assignment (attempt 1) is lost, the reload bumps again, attempt 1 goes to W2, W1's report is accepted |
-| `sync-bump` | a bumping assignment waits for its flush | **breaks** as `today` |
-| `fixed` | both | **holds**, 568 states |
+| `today` | nothing: a report needs ASSIGNED or RUNNING | `NoGhostAccept` **breaks** in 6 steps: a bumped assignment (attempt 1) is lost, the reload bumps again, attempt 1 goes to W2, W1's report is accepted |
+| `no-status-guard` | a report needs no status | **breaks** in 3 steps: assign attempt 0 to W1, crash, W1's report is accepted on a QUEUED row |
+| `sync-bump` | no status needed, and a bumping assignment waits for its flush | **breaks** as `no-status-guard` |
+| `fixed` | `today`, and a bumping assignment waits for its flush | **holds**, 568 states |
 | `no-bump` | `fixed` without the bump | **breaks** in 5 steps: attempt 0 is handed out twice |
 | `no-reload` | `fixed`, the owner keeps its memory after a crash | `NoOrphan` **breaks** in 2 steps; no decision passes its guard again |
 | `at-least-once` | `fixed`, checks `RunsOnceDespiteLoss` | **breaks** by design: after a loss the task body runs twice, and only the second run's reports are accepted |
 
-The `today` and `status-guard` paths come from the model and the code; no database was crashed to replay them.
+The `today` and `no-status-guard` paths come from the model and the code; no database was crashed to replay them.
 
 ### What it leaves out
 

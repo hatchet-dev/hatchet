@@ -63,7 +63,7 @@ Resolve(w) ==
     /\ wchunk' = [wchunk EXCEPT ![w] = CHOOSE c \in Chunks : cstate[c] = "OPEN"]
     /\ UNCHANGED <<dbvars, wxid, wid, hvars, rvars>>
 
-\* The transaction's xid, ahead of its first event (Pipeline.AssignTransactionID, pipeline.go:61).
+\* The transaction's xid, ahead of its first event (Pipeline.takeTransactionID, pipeline.go).
 Begin(w) ==
     /\ wpc[w] = "resolved"
     /\ wpc' = [wpc EXCEPT ![w] = "begun"]

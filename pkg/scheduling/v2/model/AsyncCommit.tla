@@ -13,7 +13,7 @@ CONSTANTS W1, W2, None,
           MaxExecs,     \* bound on the assignment messages sent
           Bump,         \* a task loaded QUEUED skips an attempt number (scheduler.go:207-208)
           MustReload,   \* a database loss always rebuilds the scheduler's memory before it acts again
-          StatusGuard,  \* proposed: a worker's report is refused unless the row is ASSIGNED or RUNNING
+          StatusGuard,  \* a worker's report is refused unless the row is ASSIGNED or RUNNING (workerStatuses, ingest.go)
           SyncBump      \* proposed: an assignment that bumps the attempt waits for its WAL flush
 Workers == {W1, W2}
 VARIABLES db, flushed, mem, stale, lost, execs, accepted, ghost
@@ -99,11 +99,11 @@ Reload ==
 
 Assigned(e) == db.status \in {"ASSIGNED", "RUNNING"} /\ db.worker = e.w /\ db.attempt = e.attempt
 
-\* The worker that received e reports on it: StartTask (ingest.go:823-854) or a final report
-\* (ingest.go:879-884). Both run v2_lock_task (v2.sql:2804-2830) with the attempt and no status
-\* list, so the report is accepted when the task is active and on that attempt, whatever its status
-\* and whoever its worker. A refused report changes nothing, so it is not a step. A report commits
-\* synchronously, which flushes everything before it.
+\* The worker that received e reports on it: StartTask or a final report (FinalizeTask with
+\* FromWorker, ingest.go). Both run v2_lock_task (v2.sql) with the attempt and, under StatusGuard,
+\* the statuses ASSIGNED and RUNNING, so the report is accepted when the task is assigned and on
+\* that attempt, whoever its worker. A refused report changes nothing, so it is not a step. A report
+\* commits synchronously, which flushes everything before it.
 Report(e, to) ==
     LET row == [db EXCEPT !.status = to]
     IN /\ db.status # "DONE"
