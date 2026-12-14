@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/services/ingestor/contracts"
@@ -18,6 +19,12 @@ import (
 )
 
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
+
+// isV2 reports whether the tenant's REST ingestion (webhooks, SNS) is served by the v2 engine: the
+// API process has no engine-wide switch, so the split is by tenant as the REST readers' is.
+func (i *IngestorImpl) isV2(ctx context.Context, tenant *sqlcv1.Tenant) bool {
+	return i.repov2 != nil && i.repov2.Tenants().IsV2(ctx, tenant.ID)
+}
 
 // IngestorV2 serves the service from the v2 engine: an engine configured for v2 registers it in
 // place of IngestorImpl, and the methods it does not override are v1's.
@@ -39,7 +46,7 @@ func (i *IngestorImpl) pushV2(ctx context.Context, tenant *sqlcv1.Tenant, req *c
 
 	namespace := repov2.DefaultNamespace
 
-	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, req)
+	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, req.Key, []byte(req.Payload), v2AdditionalMetadata(req), req.Scope, nil)
 
 	if err != nil {
 		return nil, err
@@ -80,7 +87,7 @@ func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, re
 	res := make([]*contracts.Event, 0, len(req.Events))
 
 	for _, e := range req.Events {
-		event, triggered, err := i.newV2Event(ctx, tenant.ID, namespace, e)
+		event, triggered, err := i.newV2Event(ctx, tenant.ID, namespace, e.Key, []byte(e.Payload), v2AdditionalMetadata(e), e.Scope, nil)
 
 		if err != nil {
 			return nil, err
@@ -104,20 +111,54 @@ func (i *IngestorImpl) bulkPushV2(ctx context.Context, tenant *sqlcv1.Tenant, re
 	return &contracts.Events{Events: res}, nil
 }
 
-// newV2Event validates one pushed event as v1 does and resolves the tasks its key triggers.
-func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, namespace string, req *contracts.PushEventRequest) (*repov2.UserEvent, []repov2.CreateTaskOpts, error) {
-	payload := []byte(req.Payload)
+// ingestEventV2 is IngestEvent for a tenant on v2 (the REST webhook and SNS paths): the event and
+// the tasks it triggers go through the same push path as the gRPC Push, answered in the v1 event
+// shape the callers render. scope is recorded on the event and evaluated by no filter (phase 1
+// has none); priority is the version's (as Push).
+func (i *IngestorImpl) ingestEventV2(ctx context.Context, tenant *sqlcv1.Tenant, key string, data, metadata []byte, scope, triggeringWebhookName *string) (*sqlcv1.Event, error) {
+	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-event")
+	defer span.End()
 
+	namespace := repov2.DefaultNamespace
+
+	event, tasks, err := i.newV2Event(ctx, tenant.ID, namespace, key, data, metadata, scope, triggeringWebhookName)
+
+	if err != nil {
+		return nil, err
+	}
+
+	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "tenant.id", Value: tenant.ID},
+		telemetry.AttributeKV{Key: "event.id", Value: event.ID},
+		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
+	)
+
+	if _, err := i.repov2.Views().CreateTasks(ctx, tenant.ID, namespace, []*repov2.UserEvent{event}, tasks); err != nil {
+		return nil, v2WriteError(err)
+	}
+
+	now := pgtype.Timestamp{Time: time.Now().UTC(), Valid: true}
+
+	return &sqlcv1.Event{ID: event.ID, CreatedAt: now, UpdatedAt: now, Key: key, TenantId: tenant.ID, Data: data, AdditionalMetadata: metadata}, nil
+}
+
+// v2AdditionalMetadata is the request's metadata; an empty string is no metadata, not an empty
+// JSON document.
+func v2AdditionalMetadata(req *contracts.PushEventRequest) []byte {
+	if req.AdditionalMetadata != nil && *req.AdditionalMetadata != "" {
+		return []byte(*req.AdditionalMetadata)
+	}
+
+	return nil
+}
+
+// newV2Event validates one event as v1 does and resolves the tasks its key triggers.
+func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, namespace, key string, payload, additionalMeta []byte, scope, triggeringWebhookName *string) (*repov2.UserEvent, []repov2.CreateTaskOpts, error) {
 	if err := v1.ValidateJSONB(payload, "payload"); err != nil {
 		return nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
 	}
 
-	var additionalMeta []byte
-
-	// an empty metadata string is no metadata, not an empty JSON document
-	if req.AdditionalMetadata != nil && *req.AdditionalMetadata != "" {
-		additionalMeta = []byte(*req.AdditionalMetadata)
-
+	if len(additionalMeta) > 0 {
 		if err := v1.ValidateJSONB(additionalMeta, "additionalMetadata"); err != nil {
 			return nil, nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", err))
 		}
@@ -129,7 +170,7 @@ func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, names
 		return nil, nil, err
 	}
 
-	configs, err := i.repov2.Configs().ListForEventKey(ctx, tenantID, namespace, req.Key)
+	configs, err := i.repov2.Configs().ListForEventKey(ctx, tenantID, namespace, key)
 
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not resolve event triggers: %w", err)
@@ -154,7 +195,7 @@ func (i *IngestorImpl) newV2Event(ctx context.Context, tenantID uuid.UUID, names
 		})
 	}
 
-	return &repov2.UserEvent{ID: eventID, Key: req.Key, Payload: payload}, tasks, nil
+	return &repov2.UserEvent{ID: eventID, Key: key, Payload: payload, AdditionalMetadata: additionalMeta, TriggeringWebhookName: triggeringWebhookName, Scope: scope}, tasks, nil
 }
 
 func v2EventResponse(tenantID uuid.UUID, event *repov2.UserEvent, req *contracts.PushEventRequest) *contracts.Event {

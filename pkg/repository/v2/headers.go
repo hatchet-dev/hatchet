@@ -190,13 +190,21 @@ type RateLimitHeader struct {
 	PausedUntil *time.Time    `json:"paused_until,omitempty"`
 }
 
-// UserEventHeader is a USER_EVENT_RECEIVED's header.
+// UserEventHeader is the header of USER_EVENT_RECEIVED; the body is the event's payload. The
+// metadata, webhook name and scope are here because the event's OLAP row (05b-olap-core.md) is
+// projected from the header.
 type UserEventHeader struct {
 	Namespace string `json:"namespace"`
 	Key       string `json:"key"`
 	// Payload is the event's, when a wait has a condition with an expression on its key: the
 	// scheduler reads headers only
-	Payload json.RawMessage `json:"payload,omitempty"`
+	Payload            json.RawMessage `json:"payload,omitempty"`
+	AdditionalMetadata json.RawMessage `json:"additional_metadata,omitempty"`
+	// TriggeringWebhookName is set for an event an incoming webhook received (v1_event.triggering_webhook_name)
+	TriggeringWebhookName *string `json:"triggering_webhook_name,omitempty"`
+	// Scope is the event's filter scope as the caller sent or a webhook's expression evaluated it
+	// (v1_event.scope); recorded on the event, evaluated by no filter in phase 1
+	Scope *string `json:"scope,omitempty"`
 }
 
 // The kinds of durable log entry: a spawned run, a wait for sleeps and user events, a memoized value.

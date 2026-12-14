@@ -20,15 +20,21 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	"github.com/hatchet-dev/hatchet/pkg/constants"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
 // UserEvent is an event pushed by a client. It is a topic of its own in the log.
 type UserEvent struct {
-	ID      uuid.UUID
-	Key     string
-	Payload []byte
+	ID                 uuid.UUID
+	Key                string
+	Payload            []byte
+	AdditionalMetadata []byte
+	// TriggeringWebhookName is the incoming webhook that received the event, if one did
+	TriggeringWebhookName *string
+	// Scope is the event's filter scope, recorded on the event (phase 1 evaluates no filters)
+	Scope *string
 }
 
 // expressionKeys are the keys of the events that a wait has a condition with an expression on. It
@@ -353,6 +359,42 @@ func (r *viewController) SpawnDurable(ctx context.Context, tenantID uuid.UUID, n
 
 const internalIdempotencyKeyPrefix = "hatchet_internal_"
 
+// eventMetadata is v1's TriggeredByEvent.ToMetadata (pkg/repository/trigger.go): the additional
+// metadata of a run an event triggered carries hatchet__event_id and hatchet__event_key; every
+// other hatchet__ key is dropped, except the two source keys a replayed event carries.
+func eventMetadata(additionalMetadata []byte, ev *UserEvent) []byte {
+	orig := make(map[string]any)
+
+	if len(additionalMetadata) > 0 {
+		_ = json.Unmarshal(additionalMetadata, &orig)
+	}
+
+	res := make(map[string]any, len(orig)+2)
+
+	for k, v := range orig {
+		if !strings.HasPrefix(k, "hatchet__") {
+			res[k] = v
+		}
+	}
+
+	res[constants.EventIDKey.String()] = ev.ID.String()
+	res[constants.EventKeyKey.String()] = ev.Key
+
+	for _, k := range []string{"hatchet__source_workflow_run_id", "hatchet__source_step_run_id"} {
+		if v, ok := orig[k]; ok {
+			res[k] = v
+		}
+	}
+
+	out, err := json.Marshal(res)
+
+	if err != nil {
+		return additionalMetadata
+	}
+
+	return out
+}
+
 // evalIdempotencyKey is v1's (pkg/repository/trigger.go): the version's CEL expression over the
 // task's input and additional metadata, in the environment idempotency keys get (no run id yet).
 func (r *viewController) evalIdempotencyKey(t *CreateTaskOpts) (string, error) {
@@ -630,13 +672,21 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 	now := time.Now()
 	keyed := 0
 
+	// a run an event triggered carries the event in its metadata, as v1; injected before the
+	// idempotency key is evaluated, as v1 evaluates it over the injected metadata
+	byEvent := make(map[uuid.UUID]*UserEvent, len(events))
+
+	for _, ev := range events {
+		byEvent[ev.ID] = ev
+	}
+
 	for i := range tasks {
 		t := &tasks[i]
 
-		if t.ChildSpawnKey != nil && t.ParentTaskID != nil {
-			key := childClaimKey(*t.ParentTaskID, *t.ChildSpawnKey)
-			t.childKey = &key
-			keyed++
+		if t.TriggeringEventID != nil {
+			if ev, ok := byEvent[*t.TriggeringEventID]; ok {
+				t.AdditionalMetadata = eventMetadata(t.AdditionalMetadata, ev)
+			}
 		}
 
 		if t.Config.Idempotency == nil {
@@ -732,7 +782,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
 	for _, event := range events {
-		header := UserEventHeader{Namespace: namespace, Key: event.Key}
+		header := UserEventHeader{Namespace: namespace, Key: event.Key, AdditionalMetadata: event.AdditionalMetadata, TriggeringWebhookName: event.TriggeringWebhookName, Scope: event.Scope}
 
 		if enumerables.HasKey(filtered, event.Key) && json.Valid(event.Payload) {
 			header.Payload = event.Payload
