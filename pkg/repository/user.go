@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
@@ -37,6 +39,14 @@ type OAuthOpts struct {
 	AccessToken    []byte     `validate:"required,min=1"`
 	RefreshToken   []byte     // optional
 	ExpiresAt      *time.Time // optional
+}
+
+// A preference is written only when its Set flag is true; writing a NULL value unsets it.
+type UpdateUserPreferenceOpts struct {
+	SetTheme    bool
+	Theme       sqlcv1.NullV1UserTheme
+	SetTimezone bool
+	Timezone    pgtype.Text
 }
 
 type UpdateUserOpts struct {
@@ -81,6 +91,11 @@ type UserRepository interface {
 
 	// ListTenantMemberships returns the list of tenant memberships for the given user
 	ListTenantMemberships(ctx context.Context, userId uuid.UUID) ([]*sqlcv1.PopulateTenantMembersRow, error)
+
+	// GetUserPreference returns every preference unset when the user has never saved one
+	GetUserPreference(ctx context.Context, userId uuid.UUID) (*sqlcv1.V1UserPreference, error)
+
+	UpdateUserPreference(ctx context.Context, userId uuid.UUID, opts *UpdateUserPreferenceOpts) (*sqlcv1.V1UserPreference, error)
 }
 
 // The $pbkdf2-sha256$iterations$salt$hash layout resembles passlib's but is not compatible with it:
@@ -216,6 +231,26 @@ func (r *userRepository) GetUserByEmail(ctx context.Context, email string) (*sql
 
 func (r *userRepository) GetUserPassword(ctx context.Context, id uuid.UUID) (*sqlcv1.UserPassword, error) {
 	return r.queries.GetUserPassword(ctx, r.pool.ForShared(), id)
+}
+
+func (r *userRepository) GetUserPreference(ctx context.Context, userId uuid.UUID) (*sqlcv1.V1UserPreference, error) {
+	pref, err := r.queries.GetUserPreference(ctx, r.pool.ForShared(), userId)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &sqlcv1.V1UserPreference{UserID: userId}, nil
+	}
+
+	return pref, err
+}
+
+func (r *userRepository) UpdateUserPreference(ctx context.Context, userId uuid.UUID, opts *UpdateUserPreferenceOpts) (*sqlcv1.V1UserPreference, error) {
+	return r.queries.UpsertUserPreference(ctx, r.pool.ForShared(), sqlcv1.UpsertUserPreferenceParams{
+		Userid:      userId,
+		Settheme:    opts.SetTheme,
+		Theme:       opts.Theme,
+		Settimezone: opts.SetTimezone,
+		Timezone:    opts.Timezone,
+	})
 }
 
 func (r *userRepository) CreateUser(ctx context.Context, opts *CreateUserOpts) (*sqlcv1.User, error) {
