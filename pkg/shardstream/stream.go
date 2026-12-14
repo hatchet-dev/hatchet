@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -21,6 +23,10 @@ import (
 // keepaliveInterval is shorter than the public gateway's 60s stream idle timeout,
 // which closes a request that sends or receives nothing. A ping is not a call.
 const keepaliveInterval = 20 * time.Second
+
+// readIdleTimeout closes a half-open stream when no line arrives. Both sides
+// ping every keepaliveInterval, so a live peer always resets this.
+const readIdleTimeout = 3 * keepaliveInterval
 
 // Path is the control-plane route a shard dials.
 const Path = "/api/v1/control-plane/shard-stream"
@@ -35,6 +41,12 @@ const MetadataShardID = "shard_id"
 const maxMessageBytes = 16 << 20
 
 // Handler runs one function on the shard. payload is the raw JSON argument.
+//
+// Delivery is at-least-once, and one connection runs calls one at a time.
+// Cancelling the caller's context drops that call on the control plane and
+// does not stop the handler, so a retry can run the same function again.
+// Handlers have to be idempotent. A running handler blocks later calls on
+// that stream until it returns.
 type Handler func(ctx context.Context, function string, payload json.RawMessage) (json.RawMessage, error)
 
 // JSONHandler adapts a typed function to a stream handler.
@@ -102,20 +114,23 @@ func Accept(w http.ResponseWriter, r *http.Request) (*Caller, error) {
 		_ = controller.SetWriteDeadline(now)
 		_ = r.Body.Close()
 	}
-	go caller.read(r.Body)
+	go caller.read(r.Body, func() {
+		_ = controller.SetReadDeadline(time.Now().Add(readIdleTimeout))
+	})
 	go caller.keepalive()
 	return caller, nil
 }
 
 // Dial dials the control plane and serves calls until the connection or ctx ends.
-func Dial(ctx context.Context, url, token string, handler Handler, client *http.Client) error {
-	if client == nil {
-		client = http.DefaultClient
+func Dial(ctx context.Context, rawURL, token string, handler Handler, client *http.Client) error {
+	if err := validateStreamURL(rawURL); err != nil {
+		return err
 	}
+	client = streamClient(client)
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	defer writer.Close()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, reader)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, reader)
 	if err != nil {
 		return err
 	}
@@ -235,9 +250,15 @@ func newCaller(w io.Writer, flush func()) *Caller {
 	}
 }
 
-func (c *Caller) read(r io.Reader) {
+func (c *Caller) read(r io.Reader, extend func()) {
 	scanner := newScanner(r)
-	for scanner.Scan() {
+	for {
+		if extend != nil {
+			extend()
+		}
+		if !scanner.Scan() {
+			break
+		}
 		var msg message
 		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
 			c.fail(err)
@@ -333,6 +354,73 @@ func (c *Caller) fail(err error) {
 		close(c.closed)
 		c.mu.Unlock()
 	})
+}
+
+func validateStreamURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("shard stream: url: %w", err)
+	}
+	if parsed.Scheme == "https" {
+		return nil
+	}
+	if parsed.Scheme == "http" && isLoopback(parsed.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("shard stream: refusing to send the credential to %s", parsed.Scheme)
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// streamClient reads with a deadline so a peer that vanishes without a FIN
+// is noticed without waiting for the gateway idle timeout.
+func streamClient(base *http.Client) *http.Client {
+	if base == nil {
+		base = http.DefaultClient
+	}
+	var transport *http.Transport
+	switch current := base.Transport.(type) {
+	case nil:
+		transport = http.DefaultTransport.(*http.Transport)
+	case *http.Transport:
+		transport = current
+	default:
+		return base
+	}
+	cloned := transport.Clone()
+	dial := cloned.DialContext
+	cloned.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var conn net.Conn
+		var err error
+		if dial != nil {
+			conn, err = dial(ctx, network, addr)
+		} else {
+			conn, err = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, addr)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &readDeadlineConn{Conn: conn, timeout: readIdleTimeout}, nil
+	}
+	return &http.Client{Transport: cloned, Timeout: base.Timeout}
+}
+
+type readDeadlineConn struct {
+	net.Conn
+	timeout time.Duration
+}
+
+func (c *readDeadlineConn) Read(p []byte) (int, error) {
+	if err := c.SetReadDeadline(time.Now().Add(c.timeout)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(p)
 }
 
 func newScanner(r io.Reader) *bufio.Scanner {

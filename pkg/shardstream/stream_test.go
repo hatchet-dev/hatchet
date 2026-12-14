@@ -124,6 +124,13 @@ func TestCloseDisconnectsStreamAndReleasesPendingCall(t *testing.T) {
 	}
 }
 
+func TestDialRejectsCleartextCredential(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := Dial(ctx, "http://example.com/api/v1/control-plane/shard-stream", "hss_secret", nil, nil)
+	require.ErrorContains(t, err, "refusing to send the credential")
+}
+
 func TestDialReturnsCredentialRejection(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "credential is invalid", http.StatusUnauthorized)
