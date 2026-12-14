@@ -264,45 +264,114 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 		}
 	}
 
-	if len(probes) == 0 {
-		return nil
+	// the chunks that are not in Postgres: read through the reader (the object store, 06-offload.md)
+	type coldProbe struct {
+		row     *RunRow
+		output  bool
+		eventID int64
+		chunks  []int64
 	}
 
-	if err := p.Send(ctx, r.pool); err != nil {
-		return err
+	var cold []coldProbe
+
+	for _, row := range rows {
+		if input && !slices.Contains(retained, row.CreatedChunkID) {
+			cold = append(cold, coldProbe{row: row, eventID: row.CreatedEventID, chunks: []int64{row.CreatedChunkID}})
+		}
+
+		if output && row.FinalizedEventID != nil {
+			var chunks []int64
+
+			for _, c := range row.outputChunks() {
+				if !slices.Contains(retained, c) {
+					chunks = append(chunks, c)
+				}
+			}
+
+			if len(chunks) > 0 {
+				cold = append(cold, coldProbe{row: row, output: true, eventID: *row.FinalizedEventID, chunks: chunks})
+			}
+		}
 	}
 
 	var readErr error
 
-	for _, pr := range probes {
-		pr.res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
-			if err != nil {
-				if !errors.Is(err, pgx.ErrNoRows) && !isChunkGone(err) && readErr == nil {
-					readErr = err
+	if len(probes) > 0 {
+		if err := p.Send(ctx, r.pool); err != nil {
+			return err
+		}
+
+		for _, pr := range probes {
+			pr.res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+				if err != nil {
+					if !errors.Is(err, pgx.ErrNoRows) && !isChunkGone(err) && readErr == nil {
+						readErr = err
+					}
+
+					return
 				}
 
-				return
-			}
+				body, err := BodyOf(row.Payload)
 
-			body, err := BodyOf(row.Payload)
+				if err != nil {
+					return
+				}
+
+				if pr.output {
+					pr.row.Output = body
+				} else {
+					pr.row.Input = body
+				}
+			})
+		}
+
+		if err := p.Close(); err != nil {
+			return err
+		}
+
+		if readErr != nil {
+			return readErr
+		}
+	}
+
+	if len(cold) == 0 {
+		return nil
+	}
+
+	reader := r.chunkReader(r.pool)
+
+	return r.parallel(ctx, len(cold), func(ctx context.Context, i int) error {
+		pr := cold[i]
+
+		for _, c := range pr.chunks {
+			ev, err := reader.ReadEvent(ctx, Chunk{ID: c, PartitionID: chunkPartition(c), State: sqlcv2.V2ChunkStateDROPPED}, pr.row.TenantNamespaceID, pr.row.ID, pr.eventID)
 
 			if err != nil {
-				return
+				if IsChunkOffloaded(err) {
+					r.noteOffloaded(c, "the run's payloads")
+					continue
+				}
+
+				return err
 			}
 
-			if pr.output {
-				pr.row.Output = pr.row.unwrapOutput(body)
-			} else {
-				pr.row.Input = body
+			if ev == nil {
+				continue
 			}
-		})
-	}
 
-	if err := p.Close(); err != nil {
-		return err
-	}
+			if body, err := BodyOf(ev.Payload); err == nil {
+				if pr.output {
+					pr.row.Output = pr.row.unwrapOutput(body)
+				} else {
+					pr.row.Input = body
+				}
+			}
 
-	return readErr
+			break
+		}
+
+		return nil
+	})
 }
 
 // ListTaskEvents is the task's activity: its topic read in every chunk of its span (one read per
