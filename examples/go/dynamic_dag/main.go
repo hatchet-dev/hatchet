@@ -10,10 +10,12 @@ import (
 	hatchet "github.com/hatchet-dev/hatchet/sdks/go"
 )
 
+// DynamicDagInput is the input every task in the dynamic DAG takes.
 type DynamicDagInput struct {
 	Name string `json:"name"`
 }
 
+// DynamicDagOutput is the output every task in the dynamic DAG returns.
 type DynamicDagOutput struct {
 	Message string `json:"message"`
 }
