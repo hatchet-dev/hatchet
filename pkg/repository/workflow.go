@@ -1028,7 +1028,7 @@ func mergeWorkflowConcurrencyOntoSingleTask(opts *CreateWorkflowVersionOpts) {
 		return
 	}
 
-	if len(opts.Tasks) != 1 || opts.OnFailure != nil {
+	if len(opts.Tasks) != 1 || opts.OnFailure != nil || opts.IsDynamicDag {
 		return
 	}
 
@@ -1061,7 +1061,7 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 	mergeWorkflowConcurrencyOntoSingleTask(opts)
 
 	// todo: maybe don't need `len` check here?
-	isUsingDagOperator := (len(opts.Tasks) > 1 || opts.OnFailure != nil)
+	isUsingDagOperator := len(opts.Tasks) > 1 || opts.OnFailure != nil || opts.IsDynamicDag
 
 	if isUsingDagOperator {
 		var retentionPeriod *string
