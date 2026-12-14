@@ -8,6 +8,7 @@ type DynamicDagOutput = {
   message: string;
 };
 
+// > Define standalone tasks
 export const dynamicDagGreet = hatchet.task<DynamicDagInput, DynamicDagOutput>({
   name: 'dynamic-dag-greet',
   fn: async (input) => {

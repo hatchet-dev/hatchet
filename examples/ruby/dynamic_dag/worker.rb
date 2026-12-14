@@ -4,6 +4,7 @@ require "hatchet-sdk"
 
 HATCHET = Hatchet::Client.new(debug: true) unless defined?(HATCHET)
 
+# > Define standalone tasks
 DYNAMIC_DAG_GREET = HATCHET.task(name: "dynamic_dag_greet") do |input, ctx|
   { "message" => "Hello, #{input["name"]}!" }
 end
