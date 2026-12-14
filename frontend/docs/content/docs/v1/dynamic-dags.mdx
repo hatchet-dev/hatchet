@@ -121,5 +121,5 @@ Once it's created, you can run a dynamic DAG in all the same ways as any other w
 There are a few restrictions on which tasks can be used in a dynamic DAG:
 
 - Every task must be a standalone task: a task registered on its own, not a task inside a declared workflow, and without an on-failure task.
-- Tasks with [concurrency](/v1/concurrency) settings and [batch tasks](/v1/batch-tasks) can't be used in a dynamic DAG. Note that workflow- and tenant-level concurrency settings work fine.
+- Tasks with [concurrency](/v1/concurrency) settings and [batch tasks](/v1/batch-tasks) can't be used in a dynamic DAG.
 - Every task must take the same input type, since each run's input is passed to every task. You can work around this by allowing flexible input types, such as `dict[str, Any]` in Python.
