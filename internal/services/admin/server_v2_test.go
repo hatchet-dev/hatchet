@@ -56,6 +56,12 @@ func noErr(t *testing.T, err error) {
 func durableParent(ctx context.Context, t *testing.T) (repo repov2.Repository, tenantID, parentID uuid.UUID) {
 	t.Helper()
 
+	return parentOfKind(ctx, t, sqlcv2.V2TaskVersionKindDURABLETASK)
+}
+
+func parentOfKind(ctx context.Context, t *testing.T, kind sqlcv2.V2TaskVersionKind) (repo repov2.Repository, tenantID, parentID uuid.UUID) {
+	t.Helper()
+
 	l := zerolog.Nop()
 	repo = repov2.NewRepository(pool, nil, &l)
 	tenantID, parentID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -83,7 +89,7 @@ func durableParent(ctx context.Context, t *testing.T) (repo repov2.Repository, t
 		return cfg
 	}
 
-	parent := put("parent", sqlcv2.V2TaskVersionKindDURABLETASK)
+	parent := put("parent", kind)
 	put("child", sqlcv2.V2TaskVersionKindTASK)
 
 	_, err = repo.Views().CreateTasks(ctx, tenantID, namespace, nil, []repov2.CreateTaskOpts{{ID: parentID, Config: parent, Input: []byte(`{}`), RootTaskID: parentID}})
@@ -235,31 +241,73 @@ func TestConcurrentTriggersOfOneChild(t *testing.T) {
 	}
 }
 
-// TestBulkTriggerOfOneChildTwice: two items of one request spawn the same child, named by an
-// empty key. They are one child, and both items answer with it.
+// TestBulkTriggerOfOneChildTwice: two items of one request spawn the same child. They are one
+// child, and both items answer with it.
 func TestBulkTriggerOfOneChildTwice(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-
-	repo, tenantID, parentID := durableParent(ctx, t)
-	a := &AdminServiceImpl{repov2: repo}
 	empty := ""
 
-	res, err := a.bulkTriggerWorkflowV2(ctx, &sqlcv1.Tenant{ID: tenantID}, &contracts.BulkTriggerWorkflowRequest{Workflows: []*v1contracts.TriggerWorkflowRequest{
-		spawnChild(parentID, 0, &empty),
-		spawnChild(parentID, 0, &empty),
-	}})
-	noErr(t, err)
+	bulk := func(ctx context.Context, a *AdminServiceImpl, tenantID, parentID uuid.UUID) []string {
+		res, err := a.bulkTriggerWorkflowV2(ctx, &sqlcv1.Tenant{ID: tenantID}, &contracts.BulkTriggerWorkflowRequest{Workflows: []*v1contracts.TriggerWorkflowRequest{
+			spawnChild(parentID, 0, &empty),
+			spawnChild(parentID, 0, &empty),
+		}})
+		noErr(t, err)
 
-	got := children(ctx, t, parentID)
-
-	if len(got) != 1 {
-		t.Fatalf("parent %s has children %v, want one", parentID, got)
+		return res.WorkflowRunIds
 	}
 
-	if want := []string{got[0].String(), got[0].String()}; !slices.Equal(res.WorkflowRunIds, want) {
-		t.Errorf("the request answered with runs %v, want %v", res.WorkflowRunIds, want)
-	}
+	t.Run("named by an empty key", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+
+		repo, tenantID, parentID := durableParent(ctx, t)
+		runs := bulk(ctx, &AdminServiceImpl{repov2: repo}, tenantID, parentID)
+		got := children(ctx, t, parentID)
+
+		if len(got) != 1 {
+			t.Fatalf("parent %s has children %v, want one", parentID, got)
+		}
+
+		if want := []string{got[0].String(), got[0].String()}; !slices.Equal(runs, want) {
+			t.Errorf("the request answered with runs %v, want %v", runs, want)
+		}
+	})
+
+	// The parent is not durable, so no guard refuses the request's own write: what the second
+	// item's lookup found has to answer the first item too.
+	t.Run("another request creates the child between the two lookups", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+
+		repo, tenantID, parentID := parentOfKind(ctx, t, sqlcv2.V2TaskVersionKindTASK)
+
+		var other *v2Trigger
+
+		one := &AdminServiceImpl{repov2: repo}
+		two := &AdminServiceImpl{repov2: &raceHook{Repository: repo, afterLookup: func() {
+			var err error
+
+			other, err = one.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, &empty))
+			noErr(t, err)
+
+			_, _, err = one.createV2(ctx, tenantID, []*v2Trigger{other})
+			noErr(t, err)
+		}}}
+
+		runs := bulk(ctx, two, tenantID, parentID)
+
+		if other == nil {
+			t.Fatal("the other request never ran")
+		}
+
+		if got := children(ctx, t, parentID); len(got) != 1 || got[0].String() != other.runID() {
+			t.Errorf("parent %s has children %v, want the one the other request created, %s", parentID, got, other.runID())
+		}
+
+		if want := []string{other.runID(), other.runID()}; !slices.Equal(runs, want) {
+			t.Errorf("the request answered with runs %v, want %v", runs, want)
+		}
+	})
 }
 
 // TestTriggerFromSupersededInvocation: the parent is assigned again, which starts a new

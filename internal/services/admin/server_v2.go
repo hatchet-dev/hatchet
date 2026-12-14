@@ -142,6 +142,11 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 			key := t.parentID.String() + "/" + *t.spawnKey
 
 			if first, seen := spawns[key]; seen {
+				// the child may have appeared between the two items' lookups: it answers both
+				if first.existing == nil {
+					first.existing = t.existing
+				}
+
 				t.sameAs = first
 			} else {
 				spawns[key] = t
