@@ -551,33 +551,28 @@ func (a *AdminServiceImpl) spawnDurableV2(ctx context.Context, tenantID, parentI
 			}
 		}
 
-		missing := false
-
 		for _, t := range triggers {
 			if t.existing != nil {
 				continue
 			}
 
-			if t.spawnKey == nil {
-				missing = true
-				continue
+			if t.spawnKey != nil {
+				existing, found, findErr := a.repov2.Views().FindChild(ctx, tenantID, parentID, *t.spawnKey)
+
+				if findErr != nil {
+					return tasks, fmt.Errorf("could not look up child task: %w", findErr)
+				}
+
+				if found {
+					t.existing = &existing
+					continue
+				}
 			}
 
-			existing, found, findErr := a.repov2.Views().FindChild(ctx, tenantID, parentID, *t.spawnKey)
-
-			if findErr != nil {
-				return tasks, fmt.Errorf("could not look up child task: %w", findErr)
+			// this child still has to be spawned
+			if !retry {
+				return tasks, err
 			}
-
-			if found {
-				t.existing = &existing
-			} else {
-				missing = true
-			}
-		}
-
-		if missing && !retry {
-			return tasks, err
 		}
 	}
 }

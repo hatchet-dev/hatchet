@@ -170,12 +170,15 @@ func TestConcurrentTriggersOfOneChild(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		key  *string
-		// parentEnds: the parent completes once the first request has committed
-		parentEnds bool
+		// the parent completes: once the first request has committed (the second's spawn finds
+		// no parent), or once the second's spawn has been refused for the moved log (its next
+		// read of the parent finds none)
+		parentEnds, parentEndsAfterRefusal bool
 	}{
 		{name: "by index"},
 		{name: "by an empty key", key: &empty},
 		{name: "the parent ends after the first request", parentEnds: true},
+		{name: "the parent ends after the second request is refused", parentEndsAfterRefusal: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -183,10 +186,15 @@ func TestConcurrentTriggersOfOneChild(t *testing.T) {
 
 			repo, tenantID, parentID := durableParent(ctx, t)
 
+			endParent := func() {
+				_, err := repo.Views().FinalizeTask(ctx, tenantID, repov2.DefaultNamespace, repov2.FinalizeTaskOpts{TaskID: parentID, Status: repov2.TaskFinalStatusCompleted, IsDurable: true})
+				noErr(t, err)
+			}
+
 			var first *v2Trigger
 
 			one := &AdminServiceImpl{repov2: repo}
-			two := &AdminServiceImpl{repov2: &raceHook{Repository: repo, afterLookup: func() {
+			hook := &raceHook{Repository: repo, afterLookup: func() {
 				var err error
 
 				first, err = one.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, c.key))
@@ -196,10 +204,15 @@ func TestConcurrentTriggersOfOneChild(t *testing.T) {
 				noErr(t, err)
 
 				if c.parentEnds {
-					_, err = repo.Views().FinalizeTask(ctx, tenantID, repov2.DefaultNamespace, repov2.FinalizeTaskOpts{TaskID: parentID, Status: repov2.TaskFinalStatusCompleted, IsDurable: true})
-					noErr(t, err)
+					endParent()
 				}
-			}}}
+			}}
+
+			if c.parentEndsAfterRefusal {
+				hook.afterSpawn = endParent
+			}
+
+			two := &AdminServiceImpl{repov2: hook}
 
 			second, err := two.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, c.key))
 			noErr(t, err)
@@ -250,9 +263,17 @@ func TestBulkTriggerOfOneChildTwice(t *testing.T) {
 }
 
 // TestTriggerFromSupersededInvocation: the parent is assigned again, which starts a new
-// invocation, after a request has read it. The request spawned for the invocation it read, so it
-// is refused and the new invocation's log gets no child from it.
+// invocation, after a request has read it. The request spawned for the invocation it read, so the
+// database refuses it for that (V2D01) and the new invocation's log gets no child from it.
 func TestTriggerFromSupersededInvocation(t *testing.T) {
+	refusedForInvocation := func(t *testing.T, err error) {
+		t.Helper()
+
+		if !repov2.IsStaleInvocation(err) || repov2.IsDurableLogMoved(err) {
+			t.Errorf("the spawn from the superseded invocation returned %v, want it refused for its invocation", err)
+		}
+	}
+
 	t.Run("between the read and the write", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -265,9 +286,8 @@ func TestTriggerFromSupersededInvocation(t *testing.T) {
 
 		newInvocation(ctx, t, parentID)
 
-		if _, _, err := a.createV2(ctx, tenantID, []*v2Trigger{trigger}); err == nil {
-			t.Errorf("the spawn from the superseded invocation succeeded, want it refused")
-		}
+		_, _, err = a.createV2(ctx, tenantID, []*v2Trigger{trigger})
+		refusedForInvocation(t, err)
 
 		if got := children(ctx, t, parentID); len(got) != 0 {
 			t.Errorf("parent %s has children %v, want none", parentID, got)
@@ -302,9 +322,8 @@ func TestTriggerFromSupersededInvocation(t *testing.T) {
 		trigger, err := two.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, nil))
 		noErr(t, err)
 
-		if _, _, err := two.createV2(ctx, tenantID, []*v2Trigger{trigger}); err == nil {
-			t.Errorf("the spawn from the superseded invocation succeeded, want it refused")
-		}
+		_, _, err = two.createV2(ctx, tenantID, []*v2Trigger{trigger})
+		refusedForInvocation(t, err)
 
 		if other == nil {
 			t.Fatal("the other request never ran")
