@@ -197,6 +197,120 @@ module HatchetSdkRest
       return data, status_code, headers
     end
 
+    # Get current user preferences
+    # Gets the preferences of the current user.
+    # @param [Hash] opts the optional parameters
+    # @return [UserPreferences]
+    def user_get_preferences(opts = {})
+      data, _status_code, _headers = user_get_preferences_with_http_info(opts)
+      data
+    end
+
+    # Get current user preferences
+    # Gets the preferences of the current user.
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(UserPreferences, Integer, Hash)>] UserPreferences data, response status code and response headers
+    def user_get_preferences_with_http_info(opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: UserApi.user_get_preferences ...'
+      end
+      # resource path
+      local_var_path = '/api/v1/users/current/preferences'
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body]
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'UserPreferences'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth']
+
+      new_options = opts.merge(
+        :operation => :"UserApi.user_get_preferences",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:GET, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: UserApi#user_get_preferences\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
+    # List time zones
+    # Lists the time zones a user can save as their time zone preference.
+    # @param [Hash] opts the optional parameters
+    # @return [UserTimezoneList]
+    def user_list_timezones(opts = {})
+      data, _status_code, _headers = user_list_timezones_with_http_info(opts)
+      data
+    end
+
+    # List time zones
+    # Lists the time zones a user can save as their time zone preference.
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(UserTimezoneList, Integer, Hash)>] UserTimezoneList data, response status code and response headers
+    def user_list_timezones_with_http_info(opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: UserApi.user_list_timezones ...'
+      end
+      # resource path
+      local_var_path = '/api/v1/users/current/preferences/timezones'
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body]
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'UserTimezoneList'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth']
+
+      new_options = opts.merge(
+        :operation => :"UserApi.user_list_timezones",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:GET, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: UserApi#user_list_timezones\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
     # Complete OAuth flow
     # Completes the OAuth flow
     # @param [Hash] opts the optional parameters
@@ -598,6 +712,74 @@ module HatchetSdkRest
       data, status_code, headers = @api_client.call_api(:POST, local_var_path, new_options)
       if @api_client.config.debugging
         @api_client.config.logger.debug "API called: UserApi#user_update_password\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
+    # Update current user preferences
+    # Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+    # @param update_user_preferences_request [UpdateUserPreferencesRequest]
+    # @param [Hash] opts the optional parameters
+    # @return [UserPreferences]
+    def user_update_preferences(update_user_preferences_request, opts = {})
+      data, _status_code, _headers = user_update_preferences_with_http_info(update_user_preferences_request, opts)
+      data
+    end
+
+    # Update current user preferences
+    # Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+    # @param update_user_preferences_request [UpdateUserPreferencesRequest]
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(UserPreferences, Integer, Hash)>] UserPreferences data, response status code and response headers
+    def user_update_preferences_with_http_info(update_user_preferences_request, opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: UserApi.user_update_preferences ...'
+      end
+      # verify the required parameter 'update_user_preferences_request' is set
+      if @api_client.config.client_side_validation && update_user_preferences_request.nil?
+        fail ArgumentError, "Missing the required parameter 'update_user_preferences_request' when calling UserApi.user_update_preferences"
+      end
+      # resource path
+      local_var_path = '/api/v1/users/current/preferences'
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+      # HTTP header 'Content-Type'
+      content_type = @api_client.select_header_content_type(['application/json'])
+      if !content_type.nil?
+          header_params['Content-Type'] = content_type
+      end
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body] || @api_client.object_to_http_body(update_user_preferences_request)
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'UserPreferences'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth']
+
+      new_options = opts.merge(
+        :operation => :"UserApi.user_update_preferences",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:PATCH, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: UserApi#user_update_preferences\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
       end
       return data, status_code, headers
     end

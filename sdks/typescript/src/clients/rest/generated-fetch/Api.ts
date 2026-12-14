@@ -89,12 +89,15 @@ import {
   UpdateTenantInviteRequest,
   UpdateTenantMemberRequest,
   UpdateTenantRequest,
+  UpdateUserPreferencesRequest,
   UpdateWorkerRequest,
   User,
   UserChangePasswordRequest,
   UserLoginRequest,
+  UserPreferences,
   UserRegisterRequest,
   UserTenantMembershipsList,
+  UserTimezoneList,
   V1AdditionalMetadataOperator,
   V1BranchDurableTaskRequest,
   V1BranchDurableTaskResponse,
@@ -2261,6 +2264,59 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
   userGetCurrent = (params: RequestParams = {}) =>
     this.request<User, APIErrors>({
       path: `/api/v1/users/current`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Gets the preferences of the current user.
+   *
+   * @tags User
+   * @name UserGetPreferences
+   * @summary Get current user preferences
+   * @request GET:/api/v1/users/current/preferences
+   * @secure
+   */
+  userGetPreferences = (params: RequestParams = {}) =>
+    this.request<UserPreferences, APIErrors>({
+      path: `/api/v1/users/current/preferences`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+   *
+   * @tags User
+   * @name UserUpdatePreferences
+   * @summary Update current user preferences
+   * @request PATCH:/api/v1/users/current/preferences
+   * @secure
+   */
+  userUpdatePreferences = (data: UpdateUserPreferencesRequest, params: RequestParams = {}) =>
+    this.request<UserPreferences, APIErrors>({
+      path: `/api/v1/users/current/preferences`,
+      method: 'PATCH',
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Lists the time zones a user can save as their time zone preference.
+   *
+   * @tags User
+   * @name UserListTimezones
+   * @summary List time zones
+   * @request GET:/api/v1/users/current/preferences/timezones
+   * @secure
+   */
+  userListTimezones = (params: RequestParams = {}) =>
+    this.request<UserTimezoneList, APIErrors>({
+      path: `/api/v1/users/current/preferences/timezones`,
       method: 'GET',
       secure: true,
       format: 'json',
