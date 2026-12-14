@@ -90,6 +90,7 @@ export function DateTimePicker({
         <Calendar
           mode="single"
           selected={date}
+          defaultMonth={date}
           onSelect={(d) => handleSelect(d)}
           modifiers={
             fromDate ? { outsideRetention: { before: fromDate } } : undefined
