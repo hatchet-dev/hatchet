@@ -1048,11 +1048,11 @@ func mergeWorkflowConcurrencyOntoOrchestrator(opts *CreateWorkflowVersionOpts, o
 }
 
 func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sqlcv1.DBTX, tenantId, workflowId uuid.UUID, opts *CreateWorkflowVersionOpts, oldWorkflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*uuid.UUID, error) {
-	if opts.IsDynamicDag && oldWorkflowVersion != nil {
-		return nil, &DynamicDagError{Err: fmt.Errorf("a workflow named %q already exists", opts.Name)}
+	if opts.IsDynamicDag && oldWorkflowVersion != nil && !oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, &DynamicDagError{Err: fmt.Errorf("a workflow named %q already exists and is not a dynamic dag", opts.Name)}
 	}
 
-	if oldWorkflowVersion != nil && oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+	if !opts.IsDynamicDag && oldWorkflowVersion != nil && oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
 		return nil, &DynamicDagError{Err: fmt.Errorf("a dynamic dag named %q already exists", opts.Name)}
 	}
 
