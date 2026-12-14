@@ -57,6 +57,7 @@ type generateOpts struct {
 	capabilities    []string
 	hasCapabilities bool
 	runContext      *authz.RunContext
+	ephemeral       bool
 }
 
 // GenerateOption is variadic so callers in other repos keep compiling when options are added.
@@ -72,6 +73,12 @@ func WithCapabilities(capabilities []string) GenerateOption {
 func WithRunContext(rc authz.RunContext) GenerateOption {
 	return func(o *generateOpts) {
 		o.runContext = &rc
+	}
+}
+
+func WithEphemeral() GenerateOption {
+	return func(o *generateOpts) {
+		o.ephemeral = true
 	}
 }
 
@@ -163,6 +170,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 
 		runContext = encoded
 		internal = true
+		o.ephemeral = true
 		o.capabilities = []string{authz.RunTokenCapability}
 	// An explicit empty list is a caller mistake, not a request for every capability.
 	case o.hasCapabilities:
@@ -191,6 +199,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 		ReadOnly:     readOnly,
 		Capabilities: o.capabilities,
 		RunContext:   runContext,
+		Ephemeral:    o.ephemeral,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to write token to database: %v", err)

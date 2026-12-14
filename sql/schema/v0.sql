@@ -160,6 +160,7 @@ CREATE TABLE "APIToken" (
     "revokedAt" TIMESTAMPTZ(3),
     "runContext" JSONB,
     "spawnCount" INTEGER NOT NULL DEFAULT 0,
+    "ephemeral" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "APIToken_pkey" PRIMARY KEY ("id")
 );

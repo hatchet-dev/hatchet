@@ -31,6 +31,9 @@ type CreateAPITokenOpts struct {
 	Capabilities []string
 
 	RunContext []byte
+
+	// Ephemeral tokens are short-lived by design, so they never trigger expiring-token alerts.
+	Ephemeral bool
 }
 
 type APITokenGenerator func(ctx context.Context, tenantId uuid.UUID, name string, internal bool, expires *time.Time) (string, error)
@@ -109,6 +112,7 @@ func (a *apiTokenRepository) CreateAPIToken(ctx context.Context, opts *CreateAPI
 		Readonly:     opts.ReadOnly,
 		Capabilities: opts.Capabilities,
 		RunContext:   opts.RunContext,
+		Ephemeral:    opts.Ephemeral,
 	}
 
 	if opts.TenantId != nil {

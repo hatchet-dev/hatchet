@@ -2516,6 +2516,7 @@ type APIToken struct {
 	RevokedAt    pgtype.Timestamptz `json:"revokedAt"`
 	RunContext   []byte             `json:"runContext"`
 	SpawnCount   int32              `json:"spawnCount"`
+	Ephemeral    bool               `json:"ephemeral"`
 }
 
 type Action struct {

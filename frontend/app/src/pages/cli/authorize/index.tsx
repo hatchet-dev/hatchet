@@ -62,6 +62,7 @@ export default function CliAuthorize() {
         await api.apiTokenCreate(id, {
           name: tokenName,
           expiresIn: TOKEN_EXPIRES_IN,
+          ephemeral: true,
         })
       ).data,
     onSuccess: ({ token }) => {
