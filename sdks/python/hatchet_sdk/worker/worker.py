@@ -262,13 +262,7 @@ class Worker:
 
         lifespan_context = None
         if self._lifespan:
-            try:
-                lifespan_context = await self._setup_lifespan()
-            except LifespanSetupError as e:
-                logger.exception("lifespan setup failed")
-                if self._loop:
-                    self._loop.stop()
-                raise e
+            lifespan_context = await self._setup_lifespan()
 
         self._action_listener_process = self._start_action_listener()
         self._action_runner = self._run_action_runner(lifespan_context=lifespan_context)
