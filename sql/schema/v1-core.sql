@@ -3792,15 +3792,7 @@ CREATE TABLE shard_stream_credential (
 
 CREATE TYPE v1_user_theme AS ENUM ('light', 'dark', 'system');
 
--- A CHECK constraint cannot hold a subquery, so the lookup lives in a function.
--- pg_timezone_names lists IANA names only; AT TIME ZONE also accepts POSIX
--- strings such as 'foo+3' that browsers reject.
-CREATE FUNCTION is_iana_timezone(tz TEXT) RETURNS BOOLEAN
-    LANGUAGE sql STABLE
-    AS $$ SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = tz) $$;
-
 -- A NULL preference means the user has not chosen one and the client default applies.
--- is_iana_timezone(NULL) is false, not NULL, so the CHECK must allow NULL explicitly.
 CREATE TABLE v1_user_preference (
     user_id UUID NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -3808,6 +3800,5 @@ CREATE TABLE v1_user_preference (
     theme v1_user_theme,
     timezone TEXT,
     CONSTRAINT v1_user_preference_pkey PRIMARY KEY (user_id),
-    CONSTRAINT v1_user_preference_timezone_check CHECK (timezone IS NULL OR is_iana_timezone(timezone)),
     CONSTRAINT v1_user_preference_user_id_fkey FOREIGN KEY (user_id) REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
