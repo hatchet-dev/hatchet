@@ -157,32 +157,6 @@ func (r *viewController) insertLabels(ctx context.Context, p *Pipeline, tenantID
 	r.queries.InsertWorkerLabel(ctx, p.DB(), rows)
 }
 
-// ListWorkers is the API's worker list: every worker of the tenant, or those of ids.
-func (r *viewController) ListWorkers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*sqlcv2.ListTenantWorkersRow, error) {
-	return r.queries.ListTenantWorkers(ctx, r.pool, sqlcv2.ListTenantWorkersParams{TenantID: tenantID, WorkerIds: ids})
-}
-
-// FindWorker reads a worker the caller knows by id alone: nil when no v2 worker has it.
-func (r *viewController) FindWorker(ctx context.Context, workerID uuid.UUID) (*sqlcv2.ListTenantWorkersRow, uuid.UUID, error) {
-	tenantID, err := r.queries.GetWorkerTenant(ctx, r.pool, workerID)
-
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, uuid.Nil, nil
-		}
-
-		return nil, uuid.Nil, err
-	}
-
-	rows, err := r.ListWorkers(ctx, tenantID, []uuid.UUID{workerID})
-
-	if err != nil || len(rows) == 0 {
-		return nil, tenantID, err
-	}
-
-	return rows[0], tenantID, nil
-}
-
 func (r *viewController) GetWorker(ctx context.Context, tenantID, workerID uuid.UUID) (*Worker, error) {
 	row, err := r.queries.GetWorker(ctx, r.pool, sqlcv2.GetWorkerParams{ID: workerID, TenantID: tenantID})
 

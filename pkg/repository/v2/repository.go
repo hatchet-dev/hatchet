@@ -18,6 +18,8 @@ type Repository interface {
 	Partitions() *PartitionCache
 	Views() ViewController
 	Operators() OperatorRepository
+	// OLAP is the API's read model of v2 tenants and the writer that keeps it (05b-olap-core.md).
+	OLAP() OLAPRepository
 }
 
 type sharedRepository struct {
@@ -36,12 +38,32 @@ type repositoryImpl struct {
 	partitions *PartitionCache
 	views      ViewController
 	operators  OperatorRepository
+	olap       OLAPRepository
+}
+
+// RepositoryOpt tunes the repository.
+type RepositoryOpt func(*repositoryOpts)
+
+type repositoryOpts struct {
+	olapChunkParallelism int
+}
+
+// WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
+// (V2OLAPChunkParallelism); the default is defaultChunkParallelism.
+func WithOLAPChunkParallelism(n int) RepositoryOpt {
+	return func(o *repositoryOpts) { o.olapChunkParallelism = n }
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
 // write batch publishes its events once committed and the scheduler pushes to the dispatchers;
 // nil publishes nothing (tools).
-func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger) Repository {
+func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger, opts ...RepositoryOpt) Repository {
+	var o repositoryOpts
+
+	for _, f := range opts {
+		f(&o)
+	}
+
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
 
 	tenants := newTenantRepository(shared)
@@ -59,6 +81,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		partitions: partitions,
 		views:      views,
 		operators:  newOperatorRepository(shared),
+		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism),
 	}
 }
 
@@ -68,3 +91,4 @@ func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
 func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
+func (r *repositoryImpl) OLAP() OLAPRepository           { return r.olap }

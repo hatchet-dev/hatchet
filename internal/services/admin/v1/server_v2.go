@@ -100,10 +100,15 @@ func (a *AdminServiceImpl) selectRunsV2(ctx context.Context, tenantID uuid.UUID,
 		return ids, nil
 	}
 
-	opts := repov2.ListRunsOpts{Since: filter.GetSince().AsTime(), Until: time.Now().Add(time.Minute), Statuses: filter.Statuses, Limit: 10000}
+	opts := repov2.ListRunsOpts{Since: filter.GetSince().AsTime(), Limit: 10000}
 
 	if filter.Until != nil {
-		opts.Until = filter.Until.AsTime()
+		until := filter.Until.AsTime()
+		opts.Until = &until
+	}
+
+	for _, s := range filter.Statuses {
+		opts.Statuses = append(opts.Statuses, sqlcv2.V2OlapRunStatus(s))
 	}
 
 	for _, s := range filter.WorkflowIds {

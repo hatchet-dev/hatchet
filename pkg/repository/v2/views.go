@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
 // ViewController projects what users and workers do onto the views. Every write is one pipelined
@@ -52,8 +51,6 @@ type ViewController interface {
 	// ReadDurableLog reads a durable task's log, by node, for a replaying invocation.
 	// ReadRunInput reads the input a run was created with.
 	ReadRunInput(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error)
-	// ListTaskEvents reads a task's history from its topic, oldest first.
-	ListTaskEvents(ctx context.Context, tenantID, taskID uuid.UUID) ([]*TaskEvent, error)
 	ReadDurableLog(ctx context.Context, tenantID, taskID uuid.UUID) (map[int64]*DurableLogEntry, error)
 
 	// StartTask appends TASK_STARTED, unless the task has one already. attempt, when the worker
@@ -109,15 +106,9 @@ type ViewController interface {
 	// itself. A run that does not exist is (nil, nil).
 	GetRunDetails(ctx context.Context, runID uuid.UUID) (*RunDetails, error)
 
-	// ListRuns is the API's run list.
+	// ListRuns lists the tenant's runs matching opts from the core views: the bulk cancel and replay RPCs'
+	// filter (the API's lists read the OLAP, 05b-olap-core.md).
 	ListRuns(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunTask, error)
-	// ListWorkflows is the API's workflow list: the latest version of each DAG and standalone task.
-	ListWorkflows(ctx context.Context, tenantID uuid.UUID, name *string, limit, offset int64) ([]*sqlcv2.ListLatestTaskVersionsRow, error)
-
-	// ListWorkers is the API's worker list: every worker of the tenant, or those of ids.
-	ListWorkers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*sqlcv2.ListTenantWorkersRow, error)
-	// FindWorker reads a worker the caller knows by id alone: nil when no v2 worker has it.
-	FindWorker(ctx context.Context, workerID uuid.UUID) (*sqlcv2.ListTenantWorkersRow, uuid.UUID, error)
 
 	// CancelRuns cancels the tenant's live runs among ids, and returns those it cancelled.
 	CancelRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
