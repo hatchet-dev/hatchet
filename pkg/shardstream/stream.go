@@ -166,7 +166,7 @@ func Dial(ctx context.Context, rawURL, token string, handler Handler, client *ht
 	for scanner.Scan() {
 		var msg message
 		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
-			return fmt.Errorf("shard stream: decode call: %w", err)
+			return accepted(fmt.Errorf("shard stream: decode call: %w", err))
 		}
 		if msg.Kind != "call" {
 			continue
@@ -179,19 +179,44 @@ func Dial(ctx context.Context, rawURL, token string, handler Handler, client *ht
 		}
 		encoded, err := json.Marshal(reply)
 		if err != nil {
-			return err
+			return accepted(err)
 		}
 		writeMu.Lock()
 		_, err = writer.Write(append(encoded, '\n'))
 		writeMu.Unlock()
 		if err != nil {
-			return err
+			return accepted(err)
 		}
 	}
 	if err := scanner.Err(); err != nil && !errors.Is(err, context.Canceled) {
-		return err
+		return accepted(err)
 	}
-	return writer.Close()
+	return accepted(writer.Close())
+}
+
+// streamAcceptedError is an error from a stream the control plane already accepted.
+// The dialer retries that immediately. A refusal before acceptance keeps backing off.
+type streamAcceptedError struct {
+	err error
+}
+
+func (e *streamAcceptedError) Error() string { return e.err.Error() }
+
+func (e *streamAcceptedError) Unwrap() error { return e.err }
+
+func accepted(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &streamAcceptedError{err: err}
+}
+
+// Accepted reports whether the control plane accepted the stream before err ended it.
+// The dialer uses this to retry a dropped stream immediately. A dial that never
+// connected, including a refused credential, returns false.
+func Accepted(err error) bool {
+	var accepted *streamAcceptedError
+	return errors.As(err, &accepted)
 }
 
 // Call sends one function call to the shard and waits for its result.

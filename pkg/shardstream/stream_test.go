@@ -244,6 +244,20 @@ func TestDialReturnsCredentialRejection(t *testing.T) {
 	defer cancel()
 	err := Dial(ctx, server.URL, "hss_revoked", nil, nil)
 	require.ErrorContains(t, err, "http 401")
+	require.False(t, Accepted(err))
+}
+
+func TestDialReportsAnAcceptedStream(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("not-json\n"))
+	}))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := Dial(ctx, server.URL, "hss_test", nil, nil)
+	require.ErrorContains(t, err, "decode call")
+	require.True(t, Accepted(err))
 }
 
 func TestDialCancellationUnblocksRequestWriter(t *testing.T) {
