@@ -240,7 +240,7 @@ function DatePicker({
             setDate(day);
             setOpen(false);
           }}
-          initialFocus
+          autoFocus
         />
       </PopoverContent>
     </Popover>

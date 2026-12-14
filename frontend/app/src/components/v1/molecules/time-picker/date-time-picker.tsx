@@ -104,7 +104,7 @@ export function DateTimePicker({
               blockDate(day);
             }
           }}
-          initialFocus
+          autoFocus
         />
         <div className="border-t border-border p-3">
           <TimePicker setDate={applyDate} date={date} />
