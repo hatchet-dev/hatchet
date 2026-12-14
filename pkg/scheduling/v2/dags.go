@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/operator/dagoperator"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
@@ -26,7 +27,7 @@ type dagRun struct {
 	// conds are the condition gates of its steps, by node, of every run of it as steps are;
 	// conditioned are the steps of its shape that have conditions
 	conds       map[int64]*condGate
-	conditioned map[string]bool
+	conditioned map[string]struct{}
 	// latestNode is the log's last node, of any run: a replay's log goes on from it
 	latestNode int64
 	// lastEventID is the newest event of the run read, which prune drops an undefined run past
@@ -106,16 +107,11 @@ func (s *scheduler) dagCreated(row repov2.EventRow, h repov2.TaskCreatedHeader) 
 		// the run's steps may have been read first: a run found started holds its slots
 		s.holdGate(run)
 	}
-	run.dag = dagoperator.DAG{OnFailure: h.DAG.OnFailure}
-	run.conditioned = make(map[string]bool)
 
-	for _, step := range h.DAG.Steps {
-		run.dag.Steps = append(run.dag.Steps, dagoperator.Step{Name: step.Name, Parents: step.Parents})
-
-		if step.Conditions {
-			run.conditioned[step.Name] = true
-		}
-	}
+	run.dag = dagoperator.DAG{OnFailure: h.DAG.OnFailure, Steps: enumerables.Map(h.DAG.Steps, func(step repov2.DAGStepShape) dagoperator.Step {
+		return dagoperator.Step{Name: step.Name, Parents: step.Parents}
+	})}
+	run.conditioned = enumerables.ToSet(enumerables.Filter(h.DAG.Steps, func(step repov2.DAGStepShape) bool { return step.Conditions }), func(step repov2.DAGStepShape) string { return step.Name })
 
 	run.moved(row)
 }
@@ -137,8 +133,9 @@ func (s *scheduler) dagStepCreated(row repov2.EventRow, h repov2.DurableEntryHea
 	}
 
 	step := run.step(h.NodeID)
-	step.name, step.skipped, step.kept, step.createdID, step.taskID = h.Step, h.Skipped, h.Kept, max(step.createdID, row.ID), h.TaskID
-	run.latestNode = max(run.latestNode, h.NodeID)
+	step.name, step.taskID = h.Step, h.TaskID
+	step.skipped, step.kept = h.Skipped, h.Kept
+	step.createdID = max(step.createdID, row.ID)
 	run.moved(row)
 	s.holdGate(run)
 }
@@ -265,7 +262,7 @@ func (run *dagRun) spawn(s dagoperator.Spawn) (repov2.DAGStep, bool) {
 		Cancelled: s.Status == dagoperator.StepCancelled || (run.cancelling && running),
 	}
 
-	if !running || run.cancelling || !run.conditioned[s.Step] {
+	if !running || run.cancelling || !enumerables.HasKey(run.conditioned, s.Step) {
 		return step, true
 	}
 
@@ -290,27 +287,28 @@ func (run *dagRun) statuses() map[string]dagoperator.StepStatus {
 			continue
 		}
 
-		status := dagoperator.StepRunning
-
-		if step.satisfiedID > run.createdEventID {
-			switch step.status {
-			case string(repov2.TaskFinalStatusCompleted):
-				status = dagoperator.StepCompleted
-
-				if step.skipped {
-					status = dagoperator.StepSkipped
-				}
-			case string(repov2.TaskFinalStatusFailed):
-				status = dagoperator.StepFailed
-			case string(repov2.TaskFinalStatusCancelled):
-				status = dagoperator.StepCancelled
-			}
-		}
-
-		out[step.name] = status
+		out[step.name] = step.statusIn(run)
 	}
 
 	return out
+}
+
+// statusIn is the step's status in the run's current run: running until its entry is satisfied.
+func (step *dagStep) statusIn(run *dagRun) dagoperator.StepStatus {
+	switch {
+	case step.satisfiedID <= run.createdEventID:
+		return dagoperator.StepRunning
+	case step.status == string(repov2.TaskFinalStatusCompleted) && step.skipped:
+		return dagoperator.StepSkipped
+	case step.status == string(repov2.TaskFinalStatusCompleted):
+		return dagoperator.StepCompleted
+	case step.status == string(repov2.TaskFinalStatusFailed):
+		return dagoperator.StepFailed
+	case step.status == string(repov2.TaskFinalStatusCancelled):
+		return dagoperator.StepCancelled
+	default:
+		return dagoperator.StepRunning
+	}
 }
 
 var dagFinalStatuses = map[dagoperator.StepStatus]repov2.TaskFinalStatus{

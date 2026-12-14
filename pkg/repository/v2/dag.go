@@ -214,38 +214,10 @@ func (r *schedulerRepository) startDAGSteps(ctx context.Context, vc *viewControl
 			}
 		}
 
-		id, err := uuid.NewV7()
+		t, err := dagStepTask(run, a.TaskID, s, step, index, input, a.LatestNodeID+int64(len(tasks))+1)
 
 		if err != nil {
 			return err
-		}
-
-		key := DAGStepKey(step.ActionID)
-
-		t := CreateTaskOpts{
-			ID:                 id,
-			Config:             step,
-			Input:              input,
-			RootTaskID:         run.created.RootTaskID,
-			ParentTaskID:       &a.TaskID,
-			ChildIndex:         &index,
-			ChildKey:           &key,
-			AdditionalMetadata: run.created.AdditionalMetadata,
-			// the run's trigger steers each of its steps, as v1's does
-			DesiredWorkerID:     run.created.DesiredWorker,
-			DesiredWorkerLabels: run.created.DesiredWorkerLabels,
-			NodeID:              a.LatestNodeID + int64(len(tasks)) + 1,
-			EntryKey:            key,
-			Attempt:             run.created.Attempt,
-		}
-
-		switch {
-		case s.Cancelled:
-			msg := repository.TaskCancelledErrorMessage
-			t.Final = &CreatedFinal{Status: TaskFinalStatusCancelled, Error: &msg}
-		case s.Skipped:
-			// completed with no output, as v1 shows a skipped step
-			t.Final = &CreatedFinal{Status: TaskFinalStatusCompleted, Payload: wrapStepOutput(s.Name, []byte("{}")), Skipped: true}
 		}
 
 		tasks = append(tasks, t)
@@ -331,6 +303,53 @@ func dagStep(cfg *TaskConfig, name string) (*TaskConfig, int32) {
 	return nil, 0
 }
 
+// dagStepTask is the task a step of the run is created as, at the node: final already when the
+// step is skipped or cancelled.
+func dagStepTask(run *dagRun, runID uuid.UUID, s DAGStep, step *TaskConfig, index int32, input []byte, node int64) (CreateTaskOpts, error) {
+	id, err := uuid.NewV7()
+
+	if err != nil {
+		return CreateTaskOpts{}, err
+	}
+
+	key := DAGStepKey(step.ActionID)
+
+	t := CreateTaskOpts{
+		ID:                 id,
+		Config:             step,
+		Input:              input,
+		RootTaskID:         run.created.RootTaskID,
+		ParentTaskID:       &runID,
+		ChildIndex:         &index,
+		ChildKey:           &key,
+		AdditionalMetadata: run.created.AdditionalMetadata,
+		// the run's trigger steers each of its steps, as v1's does
+		DesiredWorkerID:     run.created.DesiredWorker,
+		DesiredWorkerLabels: run.created.DesiredWorkerLabels,
+		NodeID:              node,
+		EntryKey:            key,
+		Attempt:             run.created.Attempt,
+	}
+
+	switch {
+	case s.Cancelled:
+		msg := repository.TaskCancelledErrorMessage
+		t.Final = &CreatedFinal{Status: TaskFinalStatusCancelled, Error: &msg}
+	case s.Skipped:
+		// completed with no output, as v1 shows a skipped step
+		t.Final = &CreatedFinal{Status: TaskFinalStatusCompleted, Payload: wrapStepOutput(s.Name, []byte("{}")), Skipped: true}
+	default:
+		// a step whose concurrency keys or rate limits cannot be evaluated over its input fails,
+		// as in v1, and the run goes on to its end; refused, it would be decided on again forever
+		if _, _, err := evalPolicies(&t); err != nil {
+			msg := err.Error()
+			t.Final = &CreatedFinal{Status: TaskFinalStatusFailed, Payload: []byte(msg), Error: &msg}
+		}
+	}
+
+	return t, nil
+}
+
 // dagStepInput is a step's action payload, v1's: the run's input, the outputs of every step that
 // completed, by readable id, and the errors of those that failed in step_run_errors, for an
 // on-failure step to read.
@@ -342,18 +361,7 @@ func dagStepInput(input []byte, steps map[string]*DurableLogEntry) ([]byte, erro
 			continue
 		}
 
-		// a step that returned nothing reads as an empty object: the SDKs type a parent's output as one
-		out := unwrapStepOutput(e.Payload)
-
-		switch {
-		case e.Skipped:
-			// what the SDKs' was_skipped reads
-			out = json.RawMessage(`{"skipped":true}`)
-		case len(out) == 0 || string(out) == "null":
-			out = json.RawMessage("{}")
-		}
-
-		parents[name] = out
+		parents[name] = parentOutput(e)
 	}
 
 	if len(input) == 0 {
@@ -366,6 +374,22 @@ func dagStepInput(input []byte, steps map[string]*DurableLogEntry) ([]byte, erro
 		Triggers      json.RawMessage            `json:"triggers"`
 		StepRunErrors map[string]string          `json:"step_run_errors,omitempty"`
 	}{input, parents, json.RawMessage("{}"), dagStepErrors(steps)})
+}
+
+// parentOutput is what the steps after a completed step see as its output. A step that returned
+// nothing reads as an empty object, since the SDKs type a parent's output as one, and a skipped
+// one as what the SDKs' was_skipped reads.
+func parentOutput(e *DurableLogEntry) json.RawMessage {
+	out := unwrapStepOutput(e.Payload)
+
+	switch {
+	case e.Skipped:
+		return json.RawMessage(`{"skipped":true}`)
+	case len(out) == 0 || string(out) == "null":
+		return json.RawMessage("{}")
+	default:
+		return out
+	}
 }
 
 // dagStepErrors are the errors of the steps that failed, by readable id.

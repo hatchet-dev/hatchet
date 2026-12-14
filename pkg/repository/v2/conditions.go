@@ -122,16 +122,11 @@ func parentMatched(ctx context.Context, steps map[string]*DurableLogEntry) func(
 			return false
 		}
 
-		output := map[string]any{"skipped": true}
+		// an output that is not an object is seen as an empty one
+		output := map[string]any{}
 
-		if !e.Skipped {
+		if err := json.Unmarshal(parentOutput(e), &output); err != nil || output == nil {
 			output = map[string]any{}
-
-			if out := unwrapStepOutput(e.Payload); len(out) > 0 {
-				if err := json.Unmarshal(out, &output); err != nil || output == nil {
-					output = map[string]any{}
-				}
-			}
 		}
 
 		expr := "true"

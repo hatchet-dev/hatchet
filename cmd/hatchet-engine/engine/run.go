@@ -1028,6 +1028,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				AckTimeout:        sc.Runtime.V2AckTimeout,
 				HeartbeatTimeout:  sc.Runtime.V2HeartbeatTimeout,
 				WaitHorizon:       sc.Runtime.V2WaitHorizon,
+				MaxReassignments:  sc.Runtime.MaxInternalRetryCount,
 				TailInterval:      sc.Runtime.V2TailInterval,
 				TailPage:          sc.Runtime.V2TailPage,
 				Roll: repov2.RollPolicy{

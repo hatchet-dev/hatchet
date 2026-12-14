@@ -3360,8 +3360,8 @@ WITH locked AS (
     WHERE
         id = $2::uuid
         AND tenant_id = $3::uuid
-        AND status = 'ASSIGNED'
-        AND retry_count + internal_retry_count = $4::integer
+        AND status::text = ANY($4::text[])
+        AND retry_count + internal_retry_count = $5::integer
     FOR UPDATE
 ), e AS (
     INSERT INTO v2_stream_event (
@@ -3371,10 +3371,10 @@ WITH locked AS (
         payload
     )
     SELECT
-        $5::bigint,
+        $6::bigint,
         locked.id,
-        $6::smallint,
-        $7::bytea
+        $7::smallint,
+        $8::bytea
     FROM
         locked
     RETURNING id, inserted_at
@@ -3405,6 +3405,7 @@ type RequeueTaskGuardedParams struct {
 	ChunkID           int64     `json:"chunk_id"`
 	ID                uuid.UUID `json:"id"`
 	TenantID          uuid.UUID `json:"tenant_id"`
+	Statuses          []string  `json:"statuses"`
 	Attempt           int32     `json:"attempt"`
 	TenantNamespaceID int64     `json:"tenant_namespace_id"`
 	Kind              int16     `json:"kind"`
@@ -3416,9 +3417,9 @@ type RequeueTaskGuardedRow struct {
 	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
 }
 
-// The scheduler's TASK_REQUEUED as one statement, written only while the task is still ASSIGNED on
-// the attempt it gives up on; otherwise nothing is written. The attempt number moves on, so a late
-// report from the abandoned attempt is refused by LockTask.
+// The scheduler's TASK_REQUEUED as one statement, written only while the task is still in one of
+// the statuses on the attempt it gives up on; otherwise nothing is written. The attempt number
+// moves on, so a late report from the abandoned attempt is refused by LockTask.
 func (q *Queries) RequeueTaskGuarded(ctx context.Context, db DBTX, arg []RequeueTaskGuardedParams) *RequeueTaskGuardedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
@@ -3426,6 +3427,7 @@ func (q *Queries) RequeueTaskGuarded(ctx context.Context, db DBTX, arg []Requeue
 			a.ChunkID,
 			a.ID,
 			a.TenantID,
+			a.Statuses,
 			a.Attempt,
 			a.TenantNamespaceID,
 			a.Kind,

@@ -38,8 +38,11 @@ type waitCondition struct {
 // action is what the condition does once its wait is satisfied: a durable wait's create, or a DAG
 // step's gate's queue, skip or cancel.
 func (c *waitCondition) action() string {
-	return cmp.Or(c.Action, "CREATE")
+	return cmp.Or(c.Action, actionCreate)
 }
+
+// actionCreate is a durable wait's action, which its conditions leave unset.
+const actionCreate = string(sqlcv2.V2WaitActionCREATE)
 
 // wait is a durable task's wait on sleeps and user events, or a DAG step's condition gate. It is
 // satisfied once each or-group of one of its actions has a satisfied condition.
@@ -54,7 +57,7 @@ type wait struct {
 
 // waitActions are the actions a wait takes, in the order they win: a gate's whose actions are
 // satisfied at once, then a durable wait's one.
-var waitActions = append(slices.Clone(repov2.GateActions), "CREATE")
+var waitActions = append(slices.Clone(repov2.GateActions), actionCreate)
 
 // ready: an action of the wait is satisfied, which becomes the wait's.
 func (w *wait) ready() bool {
@@ -97,20 +100,18 @@ func (w *wait) events() []repov2.WaitEvent {
 // result is what the worker gets, v1's shape: the data of each satisfied condition under its
 // readable key, under the action the conditions take.
 func (w *wait) result() []byte {
-	out := make(map[string]map[string][]map[string]any)
+	byKey := make(map[string][]map[string]any)
 
 	for _, c := range w.conditions {
-		if !c.satisfied || c.Kind != sqlcv2.V2WaitKindSLEEP || c.action() != w.action {
-			continue
+		if c.satisfied && c.Kind == sqlcv2.V2WaitKindSLEEP && c.action() == w.action {
+			byKey[c.ReadableDataKey] = append(byKey[c.ReadableDataKey], map[string]any{"sleep_duration": c.SleepFor})
 		}
+	}
 
-		action := c.action()
+	out := map[string]any{}
 
-		if out[action] == nil {
-			out[action] = make(map[string][]map[string]any)
-		}
-
-		out[action][c.ReadableDataKey] = append(out[action][c.ReadableDataKey], map[string]any{"sleep_duration": c.SleepFor})
+	if len(byKey) > 0 {
+		out[w.action] = byKey
 	}
 
 	body, _ := json.Marshal(out)
@@ -239,24 +240,28 @@ func (s *scheduler) dropWaits(task uuid.UUID) {
 func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeader) {
 	if h.DAG {
 		s.dagStepCreated(row, h)
+	}
 
-		if h.Kind != repov2.DurableEntryKindWait || s.finished(row.TopicID, row.ID) {
-			return
-		}
-	} else if h.Kind != repov2.DurableEntryKindWait {
-		return
-	} else if _, ok := s.tasks[row.TopicID]; !ok {
-		// a task that is final, or not held, has nobody left to satisfy
+	if h.Kind != repov2.DurableEntryKindWait || !s.waiting(row, h) {
 		return
 	}
 
-	w := &wait{key: waitKey{task: row.TopicID, node: h.NodeID}}
+	s.holdWait(&wait{
+		key:        waitKey{task: row.TopicID, node: h.NodeID},
+		conditions: enumerables.Map(h.Conditions, func(c repov2.WaitCondition) *waitCondition { return &waitCondition{WaitCondition: c} }),
+	})
+}
 
-	for _, c := range h.Conditions {
-		w.conditions = append(w.conditions, &waitCondition{WaitCondition: c})
+// waiting: whoever registered the wait is still there to have it satisfied, a DAG run not ended
+// since or a task held and not final.
+func (s *scheduler) waiting(row repov2.EventRow, h repov2.DurableEntryHeader) bool {
+	if h.DAG {
+		return !s.finished(row.TopicID, row.ID)
 	}
 
-	s.holdWait(w)
+	_, held := s.tasks[row.TopicID]
+
+	return held
 }
 
 // entrySatisfied reads back a wait's satisfaction: the wait is done, and its worker is told.
@@ -278,6 +283,7 @@ func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHea
 	if h.DAG {
 		return
 	}
+
 	s.unrouted = append(s.unrouted, delivery{
 		Waiter:  repov2.Waiter{TaskID: row.TopicID, NodeID: h.NodeID},
 		byTask:  row.TopicID,
@@ -314,6 +320,21 @@ func (s *scheduler) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 		if w.ready() {
 			s.ready[k] = w
 		}
+	}
+}
+
+func waitRowOf(row *sqlcv2.ListWaitConditionsByNamespaceRow) waitRow {
+	return waitRow{
+		task:         row.TaskID,
+		node:         row.DurableNodeID.Int64,
+		kind:         row.Kind,
+		action:       string(row.Action),
+		orGroupID:    row.OrGroupID,
+		key:          row.ReadableDataKey,
+		expression:   row.Expression.String,
+		eventKey:     row.EventKey.String,
+		sleepUntil:   timePtr(row.SleepUntil),
+		registeredAt: row.RegisteredAt.Time,
 	}
 }
 

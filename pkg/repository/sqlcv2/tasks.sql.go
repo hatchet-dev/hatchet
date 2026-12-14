@@ -410,6 +410,8 @@ SELECT
     t.last_event_id,
     lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
+    t.internal_retry_count,
+    v.max_reassignments,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     d.invocation_count,
     t.rate_limit_keys,
@@ -454,6 +456,8 @@ type ListActiveRunsByNamespaceRow struct {
 	LastEventID         int64              `json:"last_event_id"`
 	CreatedChunkID      int64              `json:"created_chunk_id"`
 	Attempt             int32              `json:"attempt"`
+	InternalRetryCount  int32              `json:"internal_retry_count"`
+	MaxReassignments    pgtype.Int4        `json:"max_reassignments"`
 	IsDurable           bool               `json:"is_durable"`
 	InvocationCount     pgtype.Int4        `json:"invocation_count"`
 	RateLimitKeys       []string           `json:"rate_limit_keys"`
@@ -489,6 +493,8 @@ func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg Li
 			&i.LastEventID,
 			&i.CreatedChunkID,
 			&i.Attempt,
+			&i.InternalRetryCount,
+			&i.MaxReassignments,
 			&i.IsDurable,
 			&i.InvocationCount,
 			&i.RateLimitKeys,

@@ -122,7 +122,7 @@ func (r *viewController) ListTaskEvents(ctx context.Context, tenantID, taskID uu
 			}
 
 			if h.Reason != RequeueRetry {
-				ev.Type, ev.Message = TaskEventReassigned, "No worker acknowledged the task; it was queued again."
+				ev.Type, ev.Message = TaskEventReassigned, requeueMessages[h.Reason]
 				out = append(out, ev)
 
 				continue
@@ -159,4 +159,10 @@ func retryMessage(h TaskRequeuedHeader, at time.Time) string {
 	}
 
 	return fmt.Sprintf("%s Retrying in %s (%s).", msg, delay, h.RetryAt.Format(time.RFC3339))
+}
+
+// requeueMessages are what a reassignment's event says, by why the scheduler gave up on the worker.
+var requeueMessages = map[RequeueReason]string{
+	RequeueUnacknowledged: "No worker acknowledged the task; it was queued again.",
+	RequeueWorkerDown:     "The task's worker died; it was queued again.",
 }

@@ -41,35 +41,40 @@ func WithV2(svc AdminService) AdminService {
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
 
 func (a *AdminServiceImpl) cancelTasksV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.CancelTasksRequest) (*contracts.CancelTasksResponse, error) {
-	ids, err := a.selectRunsV2(ctx, tenant.ID, req.ExternalIds, req.Filter)
+	cancelled, err := a.onRunsV2(ctx, tenant.ID, req.ExternalIds, req.Filter, "cancel", a.repov2.Views().CancelRuns)
 
 	if err != nil {
 		return nil, err
 	}
 
-	cancelled, err := a.repov2.Views().CancelRuns(ctx, tenant.ID, ids)
-
-	if err != nil {
-		return nil, fmt.Errorf("could not cancel runs: %w", err)
-	}
-
-	return &contracts.CancelTasksResponse{CancelledTasks: uuidStrings(cancelled)}, nil
+	return &contracts.CancelTasksResponse{CancelledTasks: cancelled}, nil
 }
 
 func (a *AdminServiceImpl) replayTasksV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.ReplayTasksRequest) (*contracts.ReplayTasksResponse, error) {
-	ids, err := a.selectRunsV2(ctx, tenant.ID, req.ExternalIds, req.Filter)
+	replayed, err := a.onRunsV2(ctx, tenant.ID, req.ExternalIds, req.Filter, "replay", a.repov2.Views().ReplayRuns)
 
 	if err != nil {
 		return nil, err
 	}
 
-	replayed, err := a.repov2.Views().ReplayRuns(ctx, tenant.ID, ids)
+	return &contracts.ReplayTasksResponse{ReplayedTasks: replayed}, nil
+}
+
+// onRunsV2 applies a cancel or replay to the runs the request names, and gives the ids it applied to.
+func (a *AdminServiceImpl) onRunsV2(ctx context.Context, tenantID uuid.UUID, externalIDs []string, filter *contracts.TasksFilter, verb string, apply func(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error)) ([]string, error) {
+	ids, err := a.selectRunsV2(ctx, tenantID, externalIDs, filter)
 
 	if err != nil {
-		return nil, fmt.Errorf("could not replay runs: %w", err)
+		return nil, err
 	}
 
-	return &contracts.ReplayTasksResponse{ReplayedTasks: uuidStrings(replayed)}, nil
+	done, err := apply(ctx, tenantID, ids)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not %s runs: %w", verb, err)
+	}
+
+	return uuidStrings(done), nil
 }
 
 // selectRunsV2 is the runs a cancel or replay request names: its ids, or the runs its filter
@@ -640,6 +645,7 @@ func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Con
 		ScheduleTimeout:  5 * time.Minute,
 		ExecutionTimeout: 60 * time.Second,
 		Retries:          task.Retries,
+		MaxReassignments: task.MaxReassignmentsAllowed,
 		SlotRequests:     task.SlotRequests,
 	}
 

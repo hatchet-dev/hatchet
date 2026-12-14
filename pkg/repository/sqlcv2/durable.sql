@@ -201,6 +201,8 @@ SELECT
     w.task_id,
     w.durable_node_id,
     w.kind,
+    w.wait_for_task_id,
+    COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag,
     w.action,
     w.or_group_id,
     w.readable_data_key,
@@ -213,6 +215,10 @@ FROM
     v2_wait_condition w
 JOIN
     due d ON d.task_id = w.task_id AND d.durable_node_id = w.durable_node_id
+LEFT JOIN
+    v2_active_runs t ON t.id = w.task_id
+LEFT JOIN
+    v2_task_version v ON v.id = t.task_version_id
 ORDER BY
     w.id;
 

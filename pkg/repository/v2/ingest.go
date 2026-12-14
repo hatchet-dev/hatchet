@@ -796,6 +796,7 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		DAG:                 t.Config.shape(),
 		Attempt:             t.Attempt,
 		ExecutionTimeout:    t.Config.ExecutionTimeout,
+		MaxReassignments:    t.Config.MaxReassignments,
 	}
 
 	if t.TriggeringEventID != nil {
@@ -807,10 +808,16 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		header.LatestNodeID = t.replay.latestNode
 	}
 
-	concurrency, limits, err := evalPolicies(t)
+	var (
+		concurrency []TaskConcurrency
+		limits      []TaskRateLimit
+	)
 
-	if err != nil {
-		return fmt.Errorf("task %s: %w", t.Config.Name, err)
+	// a task created final is never queued, so it is in no group and consumes no limit
+	if t.Final == nil {
+		if concurrency, limits, err = evalPolicies(t); err != nil {
+			return fmt.Errorf("task %s: %w", t.Config.Name, err)
+		}
 	}
 
 	header.Concurrency, header.RateLimits = concurrency, limits

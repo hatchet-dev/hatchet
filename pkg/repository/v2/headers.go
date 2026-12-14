@@ -45,6 +45,9 @@ type TaskCreatedHeader struct {
 	LatestNodeID int64 `json:"latest_node_id,omitempty"`
 	// ExecutionTimeout is how long an assignment may run before it is failed, zero for no limit
 	ExecutionTimeout time.Duration `json:"execution_timeout,omitempty"`
+	// MaxReassignments is how many times the task may be taken off a worker that died, nil for the
+	// server's limit
+	MaxReassignments *int32 `json:"max_reassignments,omitempty"`
 }
 
 // DAGShape is a DAG version's steps, in the version's order, and its on-failure step.
@@ -143,6 +146,9 @@ const RequeueUnacknowledged RequeueReason = "unacknowledged"
 
 // RequeueRetry: the attempt failed and the task has a retry left.
 const RequeueRetry RequeueReason = "retry"
+
+// RequeueWorkerDown: the worker running the task died, and the task had a reassignment left.
+const RequeueWorkerDown RequeueReason = "worker_down"
 
 // TaskRequeuedHeader is the scheduler's TASK_REQUEUED.
 type TaskRequeuedHeader struct {

@@ -332,6 +332,7 @@ INSERT INTO v2_task_version (
     schedule_timeout,
     execution_timeout,
     retries,
+    max_reassignments,
     retry_backoff_factor,
     retry_max_backoff,
     default_priority,
@@ -363,25 +364,26 @@ INSERT INTO v2_task_version (
     $9::interval,
     $10::interval,
     $11::integer,
-    $12::double precision,
-    $13::interval,
-    $14::integer,
-    $15::v2_sticky_strategy,
-    $16::integer,
-    $17::interval,
-    $18::text,
-    $19::integer,
-    $20::boolean,
-    $21::text,
-    $22::interval,
-    $23::v2_idempotency_method,
-    $24::uuid,
-    $25::text[],
-    $26::jsonb,
-    $27::timestamptz,
-    $28::v2_paused_queue_behavior,
+    $12::integer,
+    $13::double precision,
+    $14::interval,
+    $15::integer,
+    $16::v2_sticky_strategy,
+    $17::integer,
+    $18::interval,
+    $19::text,
+    $20::integer,
+    $21::boolean,
+    $22::text,
+    $23::interval,
+    $24::v2_idempotency_method,
+    $25::uuid,
+    $26::text[],
+    $27::jsonb,
+    $28::timestamptz,
     $29::v2_paused_queue_behavior,
-    $30::interval
+    $30::v2_paused_queue_behavior,
+    $31::interval
 ) RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 `
 
@@ -397,6 +399,7 @@ type InsertTaskVersionParams struct {
 	ScheduleTimeout          pgtype.Interval           `json:"schedule_timeout"`
 	ExecutionTimeout         pgtype.Interval           `json:"execution_timeout"`
 	Retries                  int32                     `json:"retries"`
+	MaxReassignments         pgtype.Int4               `json:"max_reassignments"`
 	RetryBackoffFactor       pgtype.Float8             `json:"retry_backoff_factor"`
 	RetryMaxBackoff          pgtype.Interval           `json:"retry_max_backoff"`
 	DefaultPriority          int32                     `json:"default_priority"`
@@ -431,6 +434,7 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 		arg.ScheduleTimeout,
 		arg.ExecutionTimeout,
 		arg.Retries,
+		arg.MaxReassignments,
 		arg.RetryBackoffFactor,
 		arg.RetryMaxBackoff,
 		arg.DefaultPriority,
@@ -574,7 +578,7 @@ func (q *Queries) ListLatestTaskVersions(ctx context.Context, db DBTX, arg ListL
 
 const listStepVersions = `-- name: ListStepVersions :many
 SELECT
-    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
+    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 FROM
     v2_task_version
 WHERE
@@ -637,6 +641,7 @@ func (q *Queries) ListStepVersions(ctx context.Context, db DBTX, parentTaskVersi
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.MaxReassignments,
 		); err != nil {
 			return nil, err
 		}
@@ -1177,25 +1182,26 @@ SET
     schedule_timeout = $4::interval,
     execution_timeout = $5::interval,
     retries = $6::integer,
-    retry_backoff_factor = $7::double precision,
-    retry_max_backoff = $8::interval,
-    default_priority = $9::integer,
-    sticky = $10::v2_sticky_strategy,
-    batch_max_size = $11::integer,
-    batch_max_interval = $12::interval,
-    batch_group_key = $13::text,
-    batch_group_max_runs = $14::integer,
-    batch_broadcast_output = $15::boolean,
-    idempotency_key_expression = $16::text,
-    idempotency_key_ttl = $17::interval,
-    idempotency_method = $18::v2_idempotency_method,
-    on_failure_task_version_id = $19::uuid,
-    event_triggers = $20::text[],
-    input_schema = $21::jsonb,
+    max_reassignments = $7::integer,
+    retry_backoff_factor = $8::double precision,
+    retry_max_backoff = $9::interval,
+    default_priority = $10::integer,
+    sticky = $11::v2_sticky_strategy,
+    batch_max_size = $12::integer,
+    batch_max_interval = $13::interval,
+    batch_group_key = $14::text,
+    batch_group_max_runs = $15::integer,
+    batch_broadcast_output = $16::boolean,
+    idempotency_key_expression = $17::text,
+    idempotency_key_ttl = $18::interval,
+    idempotency_method = $19::v2_idempotency_method,
+    on_failure_task_version_id = $20::uuid,
+    event_triggers = $21::text[],
+    input_schema = $22::jsonb,
     revision = revision + 1,
     updated_at = now()
 WHERE
-    id = $22::uuid
+    id = $23::uuid
 RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 `
 
@@ -1206,6 +1212,7 @@ type UpdateTaskVersionParams struct {
 	ScheduleTimeout          pgtype.Interval         `json:"schedule_timeout"`
 	ExecutionTimeout         pgtype.Interval         `json:"execution_timeout"`
 	Retries                  int32                   `json:"retries"`
+	MaxReassignments         pgtype.Int4             `json:"max_reassignments"`
 	RetryBackoffFactor       pgtype.Float8           `json:"retry_backoff_factor"`
 	RetryMaxBackoff          pgtype.Interval         `json:"retry_max_backoff"`
 	DefaultPriority          int32                   `json:"default_priority"`
@@ -1232,6 +1239,7 @@ func (q *Queries) UpdateTaskVersion(ctx context.Context, db DBTX, arg UpdateTask
 		arg.ScheduleTimeout,
 		arg.ExecutionTimeout,
 		arg.Retries,
+		arg.MaxReassignments,
 		arg.RetryBackoffFactor,
 		arg.RetryMaxBackoff,
 		arg.DefaultPriority,
@@ -1371,6 +1379,7 @@ INSERT INTO v2_task_version (
     schedule_timeout,
     execution_timeout,
     retries,
+    max_reassignments,
     retry_backoff_factor,
     retry_max_backoff,
     default_priority,
@@ -1398,19 +1407,20 @@ INSERT INTO v2_task_version (
     $11::interval,
     $12::interval,
     $13::integer,
-    $14::double precision,
-    $15::interval,
-    $16::integer,
-    $17::v2_sticky_strategy,
-    $18::integer,
-    $19::interval,
-    $20::text,
-    $21::integer,
-    $22::boolean,
-    $23::timestamptz,
-    $24::v2_paused_queue_behavior,
+    $14::integer,
+    $15::double precision,
+    $16::interval,
+    $17::integer,
+    $18::v2_sticky_strategy,
+    $19::integer,
+    $20::interval,
+    $21::text,
+    $22::integer,
+    $23::boolean,
+    $24::timestamptz,
     $25::v2_paused_queue_behavior,
-    $26::interval
+    $26::v2_paused_queue_behavior,
+    $27::interval
 )
 ON CONFLICT (parent_task_version_id, step_readable_id) WHERE parent_task_version_id IS NOT NULL AND deleted_at IS NULL
 DO UPDATE SET
@@ -1420,6 +1430,7 @@ DO UPDATE SET
     schedule_timeout = EXCLUDED.schedule_timeout,
     execution_timeout = EXCLUDED.execution_timeout,
     retries = EXCLUDED.retries,
+    max_reassignments = EXCLUDED.max_reassignments,
     retry_backoff_factor = EXCLUDED.retry_backoff_factor,
     retry_max_backoff = EXCLUDED.retry_max_backoff,
     default_priority = EXCLUDED.default_priority,
@@ -1448,6 +1459,7 @@ type UpsertStepVersionParams struct {
 	ScheduleTimeout         pgtype.Interval           `json:"schedule_timeout"`
 	ExecutionTimeout        pgtype.Interval           `json:"execution_timeout"`
 	Retries                 int32                     `json:"retries"`
+	MaxReassignments        pgtype.Int4               `json:"max_reassignments"`
 	RetryBackoffFactor      pgtype.Float8             `json:"retry_backoff_factor"`
 	RetryMaxBackoff         pgtype.Interval           `json:"retry_max_backoff"`
 	DefaultPriority         int32                     `json:"default_priority"`
@@ -1480,6 +1492,7 @@ func (q *Queries) UpsertStepVersion(ctx context.Context, db DBTX, arg UpsertStep
 		arg.ScheduleTimeout,
 		arg.ExecutionTimeout,
 		arg.Retries,
+		arg.MaxReassignments,
 		arg.RetryBackoffFactor,
 		arg.RetryMaxBackoff,
 		arg.DefaultPriority,

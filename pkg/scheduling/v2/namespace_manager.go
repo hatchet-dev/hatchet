@@ -9,6 +9,8 @@ import (
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -64,7 +66,7 @@ func newNamespaceManager(ns repov2.Namespace, processID uuid.UUID, repo repov2.R
 		repo:      repo,
 		l:         l,
 		opts:      opts,
-		sched:     newScheduler(ns.TenantID, ns.Namespace, ns.ID, opts.AckTimeout, opts.HeartbeatTimeout, opts.WaitHorizon),
+		sched:     newScheduler(ns.TenantID, ns.Namespace, ns.ID, opts),
 		in:        newMailbox[inbound](),
 		onIdle:    onIdle,
 		done:      make(chan struct{}),
@@ -265,22 +267,9 @@ func (m *namespaceManager) extendWaits(ctx context.Context, now time.Time) {
 		return
 	}
 
-	waits := make([]waitRow, 0, len(rows))
-
-	for _, row := range rows {
-		waits = append(waits, waitRow{
-			task:         row.TaskID,
-			node:         row.DurableNodeID.Int64,
-			kind:         row.Kind,
-			action:       string(row.Action),
-			orGroupID:    row.OrGroupID,
-			key:          row.ReadableDataKey,
-			expression:   row.Expression.String,
-			eventKey:     row.EventKey.String,
-			sleepUntil:   timePtr(row.SleepUntil),
-			registeredAt: row.RegisteredAt.Time,
-		})
-	}
+	waits := enumerables.Map(rows, func(row *sqlcv2.ListWaitsDueRow) waitRow {
+		return waitRowOf((*sqlcv2.ListWaitConditionsByNamespaceRow)(row))
+	})
 
 	m.sched.extendWaits(waits, until)
 }

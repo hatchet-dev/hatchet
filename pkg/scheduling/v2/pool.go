@@ -49,6 +49,9 @@ type PoolOpts struct {
 	// WaitHorizon is how far ahead the scheduler holds durable waits on sleeps alone in memory; a
 	// later one stays in the database until the horizon reaches it. Zero holds every wait.
 	WaitHorizon time.Duration
+	// MaxReassignments is how many times a task may be given up on short of a retry (an
+	// unacknowledged assignment, a dead worker) before it is failed; a task may set a lower limit.
+	MaxReassignments int32
 	// TailInterval is how often the tail of a live partition runs as the backstop of the wake-ups.
 	TailInterval time.Duration
 	// TailPage is how many rows one tail read returns at most.
@@ -62,6 +65,7 @@ func DefaultPoolOpts() PoolOpts {
 		AckTimeout:        5 * time.Second,
 		HeartbeatTimeout:  15 * time.Second,
 		WaitHorizon:       time.Hour,
+		MaxReassignments:  10,
 		TailInterval:      250 * time.Millisecond,
 		TailPage:          1000,
 		Roll: repov2.RollPolicy{

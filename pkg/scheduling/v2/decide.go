@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -34,8 +35,13 @@ func (s *scheduler) pass(now time.Time) decisions {
 
 	// verdicts first: a worker being downed gets no assignment
 	d.Verdicts = s.verdicts(now)
-	d.Lost, d.Requeues = s.timeouts(now)
-	d.Timeouts = s.timedOut(now)
+
+	var given givenUp
+
+	d.Lost = s.timeouts(now, &given)
+	s.orphaned(now, &given)
+	given.fails = append(given.fails, s.timedOut(now)...)
+	d.Requeues, d.Fails = given.requeues, given.fails
 	d.Waits = s.wake(now)
 	nextRetry := s.retryDue(now)
 
@@ -93,12 +99,10 @@ func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
 // timeouts decides on the assignments whose acknowledgement window has passed with no report from
 // the worker. A decision on an assignment the worker has in fact reported on, in an event not read
 // yet, is a no-op at the writer.
-func (s *scheduler) timeouts(now time.Time) (lost []repov2.Assignment, requeues []repov2.Requeue) {
+func (s *scheduler) timeouts(now time.Time, given *givenUp) (lost []repov2.Assignment) {
 	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.overdue(now) }) {
 		if s.shouldRequeue(t, now) {
-			t.markPending(pendingRequeue, now)
-			requeues = append(requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: repov2.RequeueUnacknowledged})
-
+			s.giveUp(t, repov2.RequeueUnacknowledged, now, given)
 			continue
 		}
 
@@ -106,20 +110,60 @@ func (s *scheduler) timeouts(now time.Time) (lost []repov2.Assignment, requeues 
 		lost = append(lost, t.current())
 	}
 
-	return lost, requeues
+	return lost
+}
+
+// orphaned gives up on the assignments a worker acknowledged and then died with: nobody is left to
+// report on them. Unacknowledged ones are given up on by timeouts.
+func (s *scheduler) orphaned(now time.Time, given *givenUp) {
+	dead := func(t *task) bool {
+		_, up := s.workers[t.workerID]
+
+		return t.state == taskAssigned && t.acked && t.pending == nil && !up
+	}
+
+	for _, t := range inOrder(s.tasks, dead) {
+		s.giveUp(t, repov2.RequeueWorkerDown, now, given)
+	}
+}
+
+// givenUp are the assignments a pass gave up on: requeued, or failed once out of reassignments.
+type givenUp struct {
+	requeues []repov2.Requeue
+	fails    []repov2.Fail
+}
+
+// giveUp requeues the task off its worker, or fails it, not to be retried, when it has used up its
+// reassignments (v1's internal retries).
+func (s *scheduler) giveUp(t *task, reason repov2.RequeueReason, now time.Time, given *givenUp) {
+	limit := s.maxReassignments
+
+	if t.maxReassigns != nil {
+		limit = min(limit, *t.maxReassigns)
+	}
+
+	if t.reassigns >= limit {
+		t.markPending(pendingFail, now)
+		given.fails = append(given.fails, repov2.Fail{Assignment: t.current(), Message: repository.ReachedMaxReassignmentsErrorMessage, Reason: "max_reassignments"})
+
+		return
+	}
+
+	t.markPending(pendingRequeue, now)
+	given.requeues = append(given.requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: reason})
 }
 
 // timedOut fails the assignments that ran past their execution deadline.
-func (s *scheduler) timedOut(now time.Time) []repov2.Timeout {
-	var out []repov2.Timeout
+func (s *scheduler) timedOut(now time.Time) []repov2.Fail {
+	var out []repov2.Fail
 
 	overrun := func(t *task) bool {
 		return t.state == taskAssigned && t.pending == nil && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
 	}
 
 	for _, t := range inOrder(s.tasks, overrun) {
-		t.markPending(pendingTimeout, now)
-		out = append(out, repov2.Timeout{Assignment: t.current()})
+		t.markPending(pendingFail, now)
+		out = append(out, repov2.Fail{Assignment: t.current(), Message: "Task exceeded timeout of " + t.execTimeout.String(), Reason: "timeout", Retryable: true})
 	}
 
 	return out

@@ -31,7 +31,7 @@ func waitSatisfied(eventID int64, task uuid.UUID, node int64) repov2.EventRow {
 
 // waiting is a scheduler holding one durable task, assigned and started.
 func waiting(horizon time.Duration) *scheduler {
-	s := newScheduler(uuid.Nil, "default", 1, ackTimeout, 15*time.Second, horizon)
+	s := newScheduler(uuid.Nil, "default", 1, PoolOpts{AckTimeout: ackTimeout, HeartbeatTimeout: 15 * time.Second, WaitHorizon: horizon, MaxReassignments: 10})
 
 	if horizon > 0 {
 		s.waitsUntil = t0.Add(horizon)

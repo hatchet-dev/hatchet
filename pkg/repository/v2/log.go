@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -80,19 +81,7 @@ func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, top
 	}})
 
 	e := newAppendedEvent(place, topicID, kind, payload)
-
-	e.read = func() (id int64, insertedAt time.Time, err error) {
-		res.QueryRow(func(_ int, row *sqlcv2.InsertEventRow, rowErr error) {
-			if rowErr != nil {
-				err = rowErr
-				return
-			}
-
-			id, insertedAt = row.ID, row.InsertedAt.Time
-		})
-
-		return id, insertedAt, err
-	}
+	e.read = readInserted(res.QueryRow)
 
 	return e
 }
@@ -110,21 +99,34 @@ func (l *eventLog) AppendWhileWaiting(ctx context.Context, p *Pipeline, place Pl
 
 	e := newAppendedEvent(place, topicID, kind, payload)
 	e.conditional = true
+	e.read = readInserted(res.QueryRow)
 
-	e.read = func() (id int64, insertedAt time.Time, err error) {
-		res.QueryRow(func(_ int, row *sqlcv2.InsertEventWhileWaitingRow, rowErr error) {
+	return e
+}
+
+// insertedRow is the id and instant an event insert returns, whichever query inserted it.
+type insertedRow interface {
+	~struct {
+		ID         int64              `json:"id"`
+		InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+	}
+}
+
+// readInserted reads an event insert's row once its batch has run.
+func readInserted[R insertedRow](queryRow func(func(int, *R, error))) func() (int64, time.Time, error) {
+	return func() (id int64, insertedAt time.Time, err error) {
+		queryRow(func(_ int, row *R, rowErr error) {
 			if rowErr != nil {
 				err = rowErr
 				return
 			}
 
-			id, insertedAt = row.ID, row.InsertedAt.Time
+			r := sqlcv2.InsertEventRow(*row)
+			id, insertedAt = r.ID, r.InsertedAt.Time
 		})
 
 		return id, insertedAt, err
 	}
-
-	return e
 }
 
 func (l *eventLog) AppendWhileAssigned(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {

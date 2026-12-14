@@ -36,9 +36,8 @@ func WithV2(d *DispatcherImpl) (*DispatcherV2, *DispatcherServiceV2) {
 
 func (s *DispatcherV2) Register(ctx context.Context, request *contracts.WorkerRegisterRequest) (*contracts.WorkerRegisterResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-	tenantId := tenant.ID
 
-	return s.v2.Register(ctx, tenantId, request)
+	return s.v2.Register(ctx, tenant.ID, request)
 }
 
 func (s *DispatcherV2) UpsertWorkerLabels(ctx context.Context, request *contracts.UpsertWorkerLabelsRequest) (*contracts.UpsertWorkerLabelsResponse, error) {
@@ -54,21 +53,12 @@ func (s *DispatcherV2) Listen(ctx context.Context, request *contracts.WorkerList
 	defer stream.Close()
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-	tenantId := tenant.ID
 
-	return s.v2.Listen(ctx, tenantId, request, stream.Send)
+	return s.v2.Listen(ctx, tenant.ID, request, stream.Send)
 }
 
 func (s *DispatcherV2) ListenV2(ctx context.Context, request *contracts.WorkerListenRequest, connectStream *connect.ServerStream[contracts.AssignedAction]) error {
-	// other goroutines send on this stream; Close runs after every other deferred call and
-	// before the handler returns, so no send can reach the stream once the handler is done
-	stream := rpcstream.NewSender[contracts.AssignedAction](ctx, connectStream)
-	defer stream.Close()
-
-	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-	tenantId := tenant.ID
-
-	return s.v2.Listen(ctx, tenantId, request, stream.Send)
+	return s.Listen(ctx, request, connectStream)
 }
 
 func (s *DispatcherV2) Heartbeat(ctx context.Context, req *contracts.HeartbeatRequest) (*contracts.HeartbeatResponse, error) {
@@ -76,9 +66,8 @@ func (s *DispatcherV2) Heartbeat(ctx context.Context, req *contracts.HeartbeatRe
 	defer span.End()
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-	tenantId := tenant.ID
 
-	return s.v2.Heartbeat(ctx, tenantId, req)
+	return s.v2.Heartbeat(ctx, tenant.ID, req)
 }
 
 func (s *DispatcherV2) ReleaseSlot(ctx context.Context, req *contracts.ReleaseSlotRequest) (*contracts.ReleaseSlotResponse, error) {
@@ -130,9 +119,8 @@ func (s *DispatcherV2) PutOverridesData(ctx context.Context, request *contracts.
 
 func (s *DispatcherV2) Unsubscribe(ctx context.Context, request *contracts.WorkerUnsubscribeRequest) (*contracts.WorkerUnsubscribeResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-	tenantId := tenant.ID
 
-	return s.v2.Unsubscribe(ctx, tenantId, request)
+	return s.v2.Unsubscribe(ctx, tenant.ID, request)
 }
 
 func (d *DispatcherV2) RefreshTimeout(ctx context.Context, request *contracts.RefreshTimeoutRequest) (*contracts.RefreshTimeoutResponse, error) {

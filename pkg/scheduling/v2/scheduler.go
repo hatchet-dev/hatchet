@@ -68,19 +68,22 @@ type scheduler struct {
 	// heartbeatTimeout how long a worker may go without a heartbeat
 	ackTimeout       time.Duration
 	heartbeatTimeout time.Duration
+	// maxReassignments is how many times any task may be given up on short of a retry
+	maxReassignments int32
 	// pendingTimeout is how long a decision may go without its event being read back before the
 	// scheduler takes it to have written nothing
 	pendingTimeout time.Duration
 }
 
-func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64, ackTimeout, heartbeatTimeout, waitHorizon time.Duration) *scheduler {
+func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64, opts PoolOpts) *scheduler {
 	return &scheduler{
 		tenantID:          tenantID,
 		namespace:         namespace,
 		tenantNamespaceID: tenantNamespaceID,
-		ackTimeout:        ackTimeout,
-		heartbeatTimeout:  heartbeatTimeout,
-		pendingTimeout:    ackTimeout,
+		ackTimeout:        opts.AckTimeout,
+		heartbeatTimeout:  opts.HeartbeatTimeout,
+		pendingTimeout:    opts.AckTimeout,
+		maxReassignments:  opts.MaxReassignments,
 		tasks:             make(map[uuid.UUID]*task),
 		dags:              make(map[uuid.UUID]*dagRun),
 		queues:            make(map[string]*list.List),
@@ -93,7 +96,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		rateLimits:        make(map[string]*rateLimit),
 		waits:             make(map[uuid.UUID]map[int64]*wait),
 		waitsUntil:        time.Unix(1<<62, 0),
-		waitHorizon:       waitHorizon,
+		waitHorizon:       opts.WaitHorizon,
 		ready:             make(map[waitKey]*wait),
 		waitTombstones:    make(map[waitKey]int64),
 		eventWaits:        make(map[string]map[waitKey]struct{}),
@@ -128,18 +131,7 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 			continue
 		}
 
-		waits = append(waits, waitRow{
-			task:         row.TaskID,
-			node:         row.DurableNodeID.Int64,
-			kind:         row.Kind,
-			action:       string(row.Action),
-			orGroupID:    row.OrGroupID,
-			key:          row.ReadableDataKey,
-			expression:   row.Expression.String,
-			eventKey:     row.EventKey.String,
-			sleepUntil:   timePtr(row.SleepUntil),
-			registeredAt: row.RegisteredAt.Time,
-		})
+		waits = append(waits, waitRowOf(row))
 	}
 
 	s.loadWaits(waits)
@@ -207,6 +199,11 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		lastEventID:    row.LastEventID,
 		concurrency:    concurrency,
 		affinity:       newAffinity(row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
+		reassigns:      row.InternalRetryCount,
+	}
+
+	if row.MaxReassignments.Valid {
+		t.maxReassigns = &row.MaxReassignments.Int32
 	}
 
 	for i, key := range row.RateLimitKeys {

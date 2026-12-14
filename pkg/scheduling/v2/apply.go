@@ -126,7 +126,7 @@ func (s *scheduler) settle(t *task) {
 		s.unreserve(t)
 	case pendingCancel:
 		s.uncancel(t)
-	case pendingRequeue, pendingLost, pendingDown, pendingTimeout:
+	case pendingRequeue, pendingLost, pendingDown, pendingFail:
 		// these decisions hold nothing until their event is applied
 	case pendingSatisfy, pendingDAG:
 		// a wait's and a DAG run's, never a task's
@@ -173,6 +173,7 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		attempt:        h.Attempt,
 		execTimeout:    execTimeout(cmp.Or(h.SlotType, repov2.SlotTypeDefault), h.ExecutionTimeout),
 		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
+		maxReassigns:   h.MaxReassignments,
 	}
 
 	s.defineRateLimits(row.ID, h.RateLimits)
@@ -212,6 +213,9 @@ func (s *scheduler) deliverLater(row repov2.EventRow, sw *repov2.SatisfiedWaiter
 // runs from the assignment's own instant, so it is the same whenever the event is read; goLive
 // re-arms it for an event read during catch-up.
 func (s *scheduler) taskAssigned(t *task, h repov2.TaskAssignedHeader) {
+	// an assignment that skipped attempt numbers counted each skipped one as an internal retry
+	t.reassigns += max(h.Attempt-t.attempt, 0)
+
 	s.dequeue(t)
 	t.state = taskAssigned
 	t.workerID, t.processID = h.WorkerID, h.ProcessID
@@ -235,6 +239,10 @@ func (s *scheduler) taskStarted(t *task, _ repov2.ReportHeader) {
 }
 
 func (s *scheduler) taskRequeued(t *task, h repov2.TaskRequeuedHeader) {
+	if h.Reason != repov2.RequeueRetry {
+		t.reassigns++
+	}
+
 	s.release(t)
 	s.dequeue(t)
 	t.attempt = h.AbandonedAttempt + 1
@@ -322,8 +330,8 @@ func (s *scheduler) workerDown(w *worker, h repov2.WorkerHeader) {
 
 // suspectSentThrough doubts the delivery of what the worker was sent through the process and has
 // not acknowledged: it may have been lost with the stream, even if a newer listener on another
-// process has replaced it since. What it has acknowledged stays assigned: taking back a running
-// task is the job of an execution timeout, which phase 1 does not have.
+// process has replaced it since. What it has acknowledged is reassigned by the pass once the
+// worker is gone (orphaned).
 func (s *scheduler) suspectSentThrough(workerID, processID uuid.UUID) {
 	for _, t := range s.tasks {
 		if t.state == taskAssigned && t.workerID == workerID && t.processID == processID && !t.acked {

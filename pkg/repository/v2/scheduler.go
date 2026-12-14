@@ -2,16 +2,21 @@ package v2
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -311,29 +316,31 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 		return nr
 	}
 
+	// collect appends a namespace's rows from one query to the list of its rows that into picks
+	collect := func(tenantNamespaceID, chunkID int64, what string, rows []*sqlcv2.ReadNamespaceEventRangeRow, err error, into func(*NamespaceRows) *[]EventRow) {
+		if err != nil && readErr == nil {
+			readErr = fmt.Errorf("namespace %d %s: %w", tenantNamespaceID, what, err)
+		}
+
+		for _, row := range rows {
+			list := into(rowsOf(tenantNamespaceID))
+			*list = append(*list, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, chunkID))
+		}
+	}
+
 	for _, rd := range reads {
 		if rd.rng != nil {
 			rd.rng.Query(func(_ int, rows []*sqlcv2.ReadNamespaceEventRangeRow, err error) {
-				if err != nil && readErr == nil {
-					readErr = fmt.Errorf("namespace %d re-read: %w", rd.tenantNamespaceID, err)
-				}
-
-				for _, row := range rows {
-					nr := rowsOf(rd.tenantNamespaceID)
-					nr.Range = append(nr.Range, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
-				}
+				collect(rd.tenantNamespaceID, rd.chunkID, "re-read", rows, err, func(nr *NamespaceRows) *[]EventRow { return &nr.Range })
 			})
 		}
 
 		rd.fresh.Query(func(_ int, rows []*sqlcv2.ReadNewNamespaceEventsRow, err error) {
-			if err != nil && readErr == nil {
-				readErr = fmt.Errorf("namespace %d new rows: %w", rd.tenantNamespaceID, err)
-			}
+			same := enumerables.Map(rows, func(r *sqlcv2.ReadNewNamespaceEventsRow) *sqlcv2.ReadNamespaceEventRangeRow {
+				return (*sqlcv2.ReadNamespaceEventRangeRow)(r)
+			})
 
-			for _, row := range rows {
-				nr := rowsOf(rd.tenantNamespaceID)
-				nr.New = append(nr.New, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
-			}
+			collect(rd.tenantNamespaceID, rd.chunkID, "new rows", same, err, func(nr *NamespaceRows) *[]EventRow { return &nr.New })
 		})
 	}
 
@@ -356,11 +363,11 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 	})
 
 	if err := p.Close(); err != nil {
-		return nil, err
+		return nil, chunkGone(err)
 	}
 
 	if readErr != nil {
-		return nil, readErr
+		return nil, chunkGone(readErr)
 	}
 
 	// the chunks' ids interleave: per namespace, one page in id order over all of them
@@ -401,6 +408,20 @@ func snapshotXmin(s string) (uint64, error) {
 	}
 
 	return strconv.ParseUint(xmin, 10, 64)
+}
+
+// ErrChunkGone: a chunk the poll read was dropped by retention after the reader listed it.
+var ErrChunkGone = errors.New("a chunk read was dropped")
+
+// chunkGone marks a read of a dropped chunk's table as ErrChunkGone.
+func chunkGone(err error) error {
+	var pgErr *pgconn.PgError
+
+	if errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UndefinedTable {
+		return fmt.Errorf("%w: %w", ErrChunkGone, err)
+	}
+
+	return err
 }
 
 func eventRowOf(id int64, tenantNamespaceID int64, topicID uuid.UUID, kind int16, insertedAt time.Time, header []byte, chunkID int64) EventRow {

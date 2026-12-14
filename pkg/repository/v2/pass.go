@@ -44,10 +44,14 @@ type Assignment struct {
 	ExecutionTimeout time.Duration
 }
 
-// Timeout fails an assignment that ran past its execution deadline, as a worker's failure would:
-// retried while the task has a retry left. The worker running it is told to stop.
-type Timeout struct {
+// Fail fails an assignment as a worker's failure would: one that ran past its execution deadline,
+// retried while the task has a retry left, or one whose worker died once the task had used up its
+// reassignments, not retried. A worker running it is told to stop.
+type Fail struct {
 	Assignment
+	Message   string
+	Reason    string
+	Retryable bool
 }
 
 // Cancel is the scheduler cancelling a task its concurrency strategy turned away: the task is
@@ -111,12 +115,12 @@ type Decisions struct {
 	Waits       []WaitSatisfied
 	Assignments []Assignment
 	Cancels     []Cancel
-	Timeouts    []Timeout
+	Fails       []Fail
 	DAGs        []DAGAdvance
 }
 
 func (d Decisions) Len() int {
-	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels) + len(d.Timeouts) + len(d.DAGs)
+	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels) + len(d.Fails) + len(d.DAGs)
 }
 
 // onlyAssigns: a pass that only assigns commits without waiting for its WAL flush (design 3.4: the
@@ -124,7 +128,7 @@ func (d Decisions) Len() int {
 // reassigned under a new attempt). One that requeues, marks a delivery lost or downs a worker
 // waits for the flush.
 func (d Decisions) onlyAssigns() bool {
-	return d.Len()-len(d.Cancels)-len(d.Timeouts)-len(d.DAGs) == len(d.Assignments)
+	return d.Len()-len(d.Cancels)-len(d.Fails)-len(d.DAGs) == len(d.Assignments)
 }
 
 // PassContext is where and for whom a pass writes. Now is the instant its decisions were made for:
@@ -186,16 +190,16 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 	r.advanceDAGs(ctx, pc, d.DAGs)
 
 	events = append(events, r.cancel(ctx, pc, d.Cancels)...)
-	r.timeOut(ctx, pc, d.Timeouts)
+	r.fail(ctx, pc, d.Fails)
 
 	return events, nil
 }
 
 // timeOut fails each assignment on its own, guarded on its attempt: one the worker has reported on
 // since is refused and the rest go on. Its events reach the scheduler through the wake-up.
-func (r *schedulerRepository) timeOut(ctx context.Context, pc PassContext, timeouts []Timeout) {
-	for _, t := range timeouts {
-		msg := "Task exceeded timeout of " + t.ExecutionTimeout.String()
+func (r *schedulerRepository) fail(ctx context.Context, pc PassContext, fails []Fail) {
+	for _, t := range fails {
+		msg := t.Message
 		attempt := t.Attempt
 
 		_, _, err := r.views.FailTask(ctx, pc.Namespace.TenantID, pc.Namespace.Namespace, FinalizeTaskOpts{
@@ -206,12 +210,12 @@ func (r *schedulerRepository) timeOut(ctx context.Context, pc PassContext, timeo
 			IsDurable:    t.IsDurable,
 			Waiter:       t.Waiter,
 			Attempt:      &attempt,
-			Reason:       "timeout",
-		}, attempt, true)
+			Reason:       t.Reason,
+		}, attempt, t.Retryable)
 
 		if err != nil {
 			if !IsTaskNotActive(err) {
-				r.l.Error().Err(err).Str("task_id", t.TaskID.String()).Msg("v2 scheduler: could not time out task")
+				r.l.Error().Err(err).Str("task_id", t.TaskID.String()).Str("reason", t.Reason).Msg("v2 scheduler: could not fail task")
 			}
 
 			continue
@@ -462,9 +466,18 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) {
 		return
 	}
 
+	// an unacknowledged assignment is given up on only while no worker has reported on it; a dead
+	// worker's, whatever it reported
+	statuses := []string{string(sqlcv2.V2RunStatusASSIGNED)}
+
+	if q.Reason == RequeueWorkerDown {
+		statuses = append(statuses, string(sqlcv2.V2RunStatusRUNNING))
+	}
+
 	res := ps.r.queries.RequeueTaskGuarded(ctx, ps.p.Chunk(ps.Placement.ChunkID), []sqlcv2.RequeueTaskGuardedParams{{
 		ID:                q.TaskID,
 		TenantID:          ps.Namespace.TenantID,
+		Statuses:          statuses,
 		Attempt:           q.Attempt,
 		TenantNamespaceID: ps.Placement.TenantNamespaceID,
 		Kind:              int16(ev.kind),

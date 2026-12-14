@@ -43,6 +43,9 @@ type TaskConfig struct {
 	Retries            int32
 	RetryBackoffFactor *float64
 	RetryMaxBackoff    *time.Duration
+	// MaxReassignments is how many times the task may be taken off a worker that died, nil for
+	// the server's limit
+	MaxReassignments *int32
 	// Idempotency is nil for a version without a key expression.
 	Idempotency *IdempotencyOpts
 	// Concurrency is in position order, shared strategies resolved
@@ -217,6 +220,7 @@ type TaskConfigOpts struct {
 	ScheduleTimeout     time.Duration
 	ExecutionTimeout    time.Duration
 	Retries             int32
+	MaxReassignments    *int32
 	RetryBackoffFactor  *float64
 	RetryMaxBackoff     *time.Duration
 	Batch               *BatchOpts
@@ -535,7 +539,7 @@ func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	cfg := &TaskConfig{
 		ID: row.ID, Name: row.Name, Kind: row.Kind, Version: row.Version, ActionID: row.ActionID.String,
 		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), ExecutionTimeout: fromInterval(row.ExecutionTimeout), Sticky: row.Sticky,
-		Retries: row.Retries,
+		Retries: row.Retries, MaxReassignments: int4Ptr(row.MaxReassignments),
 	}
 
 	if row.RetryBackoffFactor.Valid {
@@ -696,6 +700,7 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 			ScheduleTimeout:          interval(opts.ScheduleTimeout),
 			ExecutionTimeout:         interval(opts.ExecutionTimeout),
 			Retries:                  opts.Retries,
+			MaxReassignments:         nullInt4(opts.MaxReassignments),
 			RetryBackoffFactor:       nullFloat8(opts.RetryBackoffFactor),
 			RetryMaxBackoff:          nullInterval(opts.RetryMaxBackoff),
 			DefaultPriority:          opts.DefaultPriority,
@@ -725,6 +730,7 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 			ScheduleTimeout:          interval(opts.ScheduleTimeout),
 			ExecutionTimeout:         interval(opts.ExecutionTimeout),
 			Retries:                  opts.Retries,
+			MaxReassignments:         nullInt4(opts.MaxReassignments),
 			RetryBackoffFactor:       nullFloat8(opts.RetryBackoffFactor),
 			RetryMaxBackoff:          nullInterval(opts.RetryMaxBackoff),
 			DefaultPriority:          opts.DefaultPriority,
@@ -807,6 +813,7 @@ func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uui
 			ScheduleTimeout:         interval(step.ScheduleTimeout),
 			ExecutionTimeout:        interval(step.ExecutionTimeout),
 			Retries:                 step.Retries,
+			MaxReassignments:        nullInt4(step.MaxReassignments),
 			RetryBackoffFactor:      nullFloat8(step.RetryBackoffFactor),
 			RetryMaxBackoff:         nullInterval(step.RetryMaxBackoff),
 			DefaultPriority:         opts.DefaultPriority,

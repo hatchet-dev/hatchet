@@ -27,7 +27,7 @@ const (
 	pendingCancel
 	pendingSatisfy
 	pendingDAG
-	pendingTimeout
+	pendingFail
 )
 
 // pending is a decision the scheduler has made and not yet read back from the log. While it is
@@ -100,6 +100,10 @@ type task struct {
 	rateLimits  []repov2.TaskRateLimit
 	// affinity is which workers the task may run on, and which it prefers
 	affinity affinity
+	// reassigns is how many times the task was given up on short of a retry (its internal
+	// retries); maxReassigns is its own limit on them, nil for the server's
+	reassigns    int32
+	maxReassigns *int32
 	// dag is set on a DAG run's gate: the run's place in its concurrency groups, never queued for
 	// a worker. Held from the run's first steps to its final event.
 	dag *dagRun

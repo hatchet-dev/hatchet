@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 
@@ -201,6 +202,13 @@ func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, part
 	}
 
 	res, err := repo.PollNamespaces(ctx, partitionID, r.chunks, cursors, r.page)
+
+	// retention dropped a chunk this reader still listed, whose rows it read long ago: the next
+	// poll reads no chunk and takes the partition's current list, and the cursors stay as they are
+	if errors.Is(err, repov2.ErrChunkGone) {
+		r.chunks = nil
+		return nil, nil
+	}
 
 	if err != nil {
 		return nil, err

@@ -131,9 +131,9 @@ WHERE
 RETURNING e.id, e.inserted_at;
 
 -- name: RequeueTaskGuarded :batchone
--- The scheduler's TASK_REQUEUED as one statement, written only while the task is still ASSIGNED on
--- the attempt it gives up on; otherwise nothing is written. The attempt number moves on, so a late
--- report from the abandoned attempt is refused by LockTask.
+-- The scheduler's TASK_REQUEUED as one statement, written only while the task is still in one of
+-- the statuses on the attempt it gives up on; otherwise nothing is written. The attempt number
+-- moves on, so a late report from the abandoned attempt is refused by LockTask.
 WITH locked AS (
     SELECT
         id
@@ -142,7 +142,7 @@ WITH locked AS (
     WHERE
         id = @id::uuid
         AND tenant_id = @tenant_id::uuid
-        AND status = 'ASSIGNED'
+        AND status::text = ANY(@statuses::text[])
         AND retry_count + internal_retry_count = @attempt::integer
     FOR UPDATE
 ), e AS (
@@ -372,6 +372,8 @@ SELECT
     t.last_event_id,
     lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
+    t.internal_retry_count,
+    v.max_reassignments,
     (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
     d.invocation_count,
     t.rate_limit_keys,

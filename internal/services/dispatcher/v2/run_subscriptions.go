@@ -308,7 +308,7 @@ func (s *runSession) serve(ctx context.Context, requests <-chan uuid.UUID, emit 
 	ticker := time.NewTicker(runBackstopInterval)
 	defer ticker.Stop()
 
-	// held are the final events of a stream session, handed out once drain fires
+	// held are a stream session's final events, delivered once drain fires
 	var (
 		held  []*runEvent
 		drain <-chan time.Time
@@ -317,16 +317,19 @@ func (s *runSession) serve(ctx context.Context, requests <-chan uuid.UUID, emit 
 	for {
 		var events []*runEvent
 
-		// release: events are the held final events, handed out now
-		release := false
-
 		select {
 		case <-ctx.Done():
 			return nil
 		case chunk := <-s.chunks:
 			events = append(events, &runEvent{runID: chunk.RunID, chunk: &chunk})
 		case <-drain:
-			events, held, drain, release = held, nil, nil, true
+			if err := s.deliver(held, emit); err != nil {
+				return err
+			}
+
+			held, drain = nil, nil
+
+			continue
 		case id := <-requests:
 			ev, _, err := s.add(ctx, id)
 
@@ -364,28 +367,40 @@ func (s *runSession) serve(ctx context.Context, requests <-chan uuid.UUID, emit 
 			events = found
 		}
 
-		for _, ev := range events {
-			if ev.final() && s.streams && !release {
-				if !slices.ContainsFunc(held, func(h *runEvent) bool { return h.runID == ev.runID }) {
+		// a stream session's final events wait for the run's late chunks
+		if s.streams {
+			for _, ev := range events {
+				if ev.final() && !slices.ContainsFunc(held, func(h *runEvent) bool { return h.runID == ev.runID }) {
 					held = append(held, ev)
 				}
-
-				if drain == nil {
-					drain = time.After(streamDrain)
-				}
-
-				continue
 			}
 
-			if ev.final() {
-				s.forget(ev.runID)
-			}
+			events = slices.DeleteFunc(events, (*runEvent).final)
 
-			if err := emit(ev); err != nil {
-				return err
+			if len(held) > 0 && drain == nil {
+				drain = time.After(streamDrain)
 			}
 		}
+
+		if err := s.deliver(events, emit); err != nil {
+			return err
+		}
 	}
+}
+
+// deliver emits the events, forgetting the runs whose final event it is.
+func (s *runSession) deliver(events []*runEvent, emit func(*runEvent) error) error {
+	for _, ev := range events {
+		if ev.final() {
+			s.forget(ev.runID)
+		}
+
+		if err := emit(ev); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // add starts waiting on a run. It returns the run's final event when the run is already final,
