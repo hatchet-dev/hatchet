@@ -314,7 +314,7 @@ export const CreateEndpointDialog = ({
 
             <AdvancedFields
               register={
-                // oxlint-disable-next-line quality/no-chained-type-assertions -- register is invariant in the form type, so a subset form can't accept it
+                // oxlint-disable-next-line quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- register is invariant in the form type, so a subset form can't accept it
                 register as unknown as UseFormRegister<AdvancedFormFields>
               }
               errors={errors}

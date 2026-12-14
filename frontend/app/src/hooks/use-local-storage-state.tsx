@@ -12,6 +12,7 @@ function isUpdater<T>(value: SetStateValue<T>): value is (prev: T) => T {
 }
 
 function asStored<T>(value: unknown): T {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- only this hook writes these keys and dispatches its event, with values of the caller's type
   return value as T;
 }
 

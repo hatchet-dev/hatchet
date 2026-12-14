@@ -242,6 +242,7 @@ export function parseDuration(input: string): number | null {
   }
   let total = 0;
   for (const part of parts) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- ms parses any string and returns NaN for an unknown unit, which is checked below
     const result = ms(part.replaceAll(/\s/g, '') as ms.StringValue);
     if (typeof result !== 'number' || Number.isNaN(result)) {
       return null;
