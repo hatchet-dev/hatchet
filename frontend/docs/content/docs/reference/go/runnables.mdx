@@ -1999,6 +1999,26 @@ Returns:
 | `bool`  |
 | `error` |
 
+### `SupportsDynamicDags`
+
+SupportsDynamicDags checks whether the engine version supports dynamic DAGs.
+
+```go
+func SupportsDynamicDags(engineVersion string) bool
+```
+
+Parameters:
+
+| Name            | Type     |
+| --------------- | -------- |
+| `engineVersion` | `string` |
+
+Returns:
+
+| Type   |
+| ------ |
+| `bool` |
+
 ### `SupportsRetryAfter`
 
 SupportsRetryAfter checks whether the engine version honors RetryAfterError delays.
