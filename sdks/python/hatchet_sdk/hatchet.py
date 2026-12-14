@@ -30,6 +30,12 @@ from hatchet_sdk.features.workers import WorkersClient
 from hatchet_sdk.features.workflows import WorkflowsClient
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.contextvars import ctx_hatchet_context
+from hatchet_sdk.runnables.dynamic_dag import (
+    DynamicDag,
+    DynamicDagsClient,
+    DynamicDagTask,
+    dynamic_dag_from_tasks,
+)
 from hatchet_sdk.runnables.eviction import (
     DEFAULT_DURABLE_TASK_EVICTION_POLICY,
     EvictionPolicy,
@@ -89,6 +95,7 @@ class Hatchet:
         self._workflow_listener_client = PooledWorkflowRunListener(self._config)
         self._cel_client = CELClient(self._config)
         self._cron_client = CronClient(self._config)
+        self._dynamic_dags_client = DynamicDagsClient(self)
         self._filters_client = FiltersClient(self._config)
         self._logs_client = LogsClient(self._config)
         self._metrics_client = MetricsClient(self._config)
@@ -170,6 +177,13 @@ class Hatchet:
         The cron client is a client for managing cron workflows within Hatchet.
         """
         return self._cron_client
+
+    @property
+    def dynamic_dags(self) -> DynamicDagsClient:
+        """
+        The dynamic DAGs client is a client for fetching dynamic DAGs created with `hatchet.dynamic_dag`, or rebuilding them from saved JSON.
+        """
+        return self._dynamic_dags_client
 
     @property
     def filters(self) -> FiltersClient:
@@ -463,6 +477,25 @@ class Hatchet:
             ),
             self,
         )
+
+    def dynamic_dag(
+        self,
+        *,
+        name: str,
+        tasks: Sequence[DynamicDagTask[TWorkflowInput]],
+    ) -> DynamicDag[TWorkflowInput]:
+        """
+        Define a DAG of standalone tasks that are already registered by a worker.
+
+        Call `create` on the result to register it, then save the created DAG's `workflow_id` to fetch it later with `hatchet.dynamic_dags.get`, or its `to_json` to rebuild it later with `hatchet.dynamic_dags.from_json`.
+
+        :param name: The name of the DAG.
+
+        :param tasks: The standalone tasks in the DAG, each with its parents and conditions. Every task must have the same input type, since each run's input is passed to every task.
+
+        :returns: The `DynamicDag`, which can be created, run, scheduled, and so on.
+        """
+        return dynamic_dag_from_tasks(name, tasks, self)
 
     @overload
     def task(

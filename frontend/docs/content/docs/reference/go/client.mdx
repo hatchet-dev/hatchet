@@ -14,19 +14,22 @@ Client provides the main interface for interacting with Hatchet.
 
 Methods:
 
-| Name                       | Description                                                                                     |
-| -------------------------- | ----------------------------------------------------------------------------------------------- |
-| `Close`                    | Close shuts down the client.                                                                    |
-| `Events`                   | Events returns a client for sending and managing events.                                        |
-| `GetEngineVersion`         | GetEngineVersion retrieves the engine version from the server.                                  |
-| `NewStandaloneBatchTask`   | NewStandaloneBatchTask creates a standalone batch task that can be triggered independently.     |
-| `NewStandaloneDurableTask` | NewStandaloneDurableTask creates a standalone durable task that can be triggered independently. |
-| `NewStandaloneTask`        | NewStandaloneTask creates a standalone task that can be triggered independently.                |
-| `NewWorker`                | NewWorker creates a worker that can execute workflows.                                          |
-| `NewWorkflow`              | NewWorkflow creates a new workflow definition.                                                  |
-| `Run`                      | Run executes a workflow with the provided input and waits for completion.                       |
-| `RunMany`                  | RunMany executes multiple workflow instances with different inputs.                             |
-| `RunNoWait`                | RunNoWait executes a workflow with the provided input without waiting for completion.           |
+| Name                       | Description                                                                                                             |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `Close`                    | Close shuts down the client.                                                                                            |
+| `Events`                   | Events returns a client for sending and managing events.                                                                |
+| `GetDynamicDag`            | GetDynamicDag fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after Create, to run it. |
+| `GetEngineVersion`         | GetEngineVersion retrieves the engine version from the server.                                                          |
+| `NewDynamicDag`            | NewDynamicDag defines a DAG of standalone tasks that workers have already registered.                                   |
+| `NewDynamicDagFromJSON`    | NewDynamicDagFromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling Hatchet, to run it.  |
+| `NewStandaloneBatchTask`   | NewStandaloneBatchTask creates a standalone batch task that can be triggered independently.                             |
+| `NewStandaloneDurableTask` | NewStandaloneDurableTask creates a standalone durable task that can be triggered independently.                         |
+| `NewStandaloneTask`        | NewStandaloneTask creates a standalone task that can be triggered independently.                                        |
+| `NewWorker`                | NewWorker creates a worker that can execute workflows.                                                                  |
+| `NewWorkflow`              | NewWorkflow creates a new workflow definition.                                                                          |
+| `Run`                      | Run executes a workflow with the provided input and waits for completion.                                               |
+| `RunMany`                  | RunMany executes multiple workflow instances with different inputs.                                                     |
+| `RunNoWait`                | RunNoWait executes a workflow with the provided input without waiting for completion.                                   |
 
 ### Feature clients
 
@@ -137,6 +140,29 @@ Returns:
 | ------------- |
 | `EventClient` |
 
+#### `GetDynamicDag`
+
+GetDynamicDag fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after Create, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not in tasks.
+
+```go
+func (c *Client) GetDynamicDag(ctx context.Context, workflowId string, tasks []*StandaloneTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name         | Type                |
+| ------------ | ------------------- |
+| `ctx`        | `context.Context`   |
+| `workflowId` | `string`            |
+| `tasks`      | `[]*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
+
 #### `GetEngineVersion`
 
 GetEngineVersion retrieves the engine version from the server.
@@ -157,6 +183,50 @@ Returns:
 | -------- |
 | `string` |
 | `error`  |
+
+#### `NewDynamicDag`
+
+NewDynamicDag defines a DAG of standalone tasks that workers have already registered. Call Create on the result to register it with Hatchet. Returns an error if tasks is empty or a task appears more than once.
+
+```go
+func (c *Client) NewDynamicDag(name string, tasks []DynamicDagTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name    | Type               |
+| ------- | ------------------ |
+| `name`  | `string`           |
+| `tasks` | `[]DynamicDagTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
+
+#### `NewDynamicDagFromJSON`
+
+NewDynamicDagFromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling Hatchet, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not in tasks.
+
+```go
+func (c *Client) NewDynamicDagFromJSON(dagJSON []byte, tasks []*StandaloneTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name      | Type                |
+| --------- | ------------------- |
+| `dagJSON` | `[]byte`            |
+| `tasks`   | `[]*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
 
 #### `NewStandaloneBatchTask`
 

@@ -8,6 +8,10 @@ module Hatchet
 
         def put_workflow: (untyped workflow_proto) -> untyped
 
+        def create_dynamic_dag: (untyped workflow_proto) -> untyped
+
+        def get_dynamic_dag: (String workflow_id) -> untyped
+
         def trigger_workflow: (
           String workflow_name,
           ?input: Hash[String, untyped],
