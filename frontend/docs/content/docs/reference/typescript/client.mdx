@@ -61,6 +61,20 @@ Implementation of
 IHatchetClient.crons;
 ```
 
+<a id="dynamicdags"></a>
+
+##### `dynamicDags`
+
+Get Signature
+
+Get the dynamic DAGs client for fetching dynamic DAGs or rebuilding them from saved JSON
+
+Returns
+
+[`DynamicDagsClient`](/reference/typescript/feature-clients/dynamic-dags#dynamicdagsclient)
+
+A dynamic DAGs client instance
+
 <a id="events"></a>
 
 ##### `events`
@@ -407,7 +421,7 @@ A TaskWorkflowDeclaration instance with inferred types
 
 Defines a DAG of standalone tasks that workers have already registered. Call `create` on the
 result to register it, then save the created DAG's `workflowId` to fetch it later with
-`getDynamicDag`, or its `toJson` to rebuild it later with `dynamicDagFromJson`.
+`hatchet.dynamicDags.get`, or its `toJson` to rebuild it later with `hatchet.dynamicDags.fromJson`.
 
 Parameters
 
@@ -422,48 +436,6 @@ Returns
 `DynamicDagDeclaration`\<`I`\>
 
 The DynamicDagDeclaration, which can be created, run, scheduled, and so on.
-
-<a id="dynamicdagfromjson"></a>
-
-##### `dynamicDagFromJson()`
-
-Rebuilds a created DynamicDagDeclaration from the output of its `toJson`, without calling
-Hatchet, to run, schedule, or list runs of it.
-
-Parameters
-
-| Parameter       | Type                                      | Description                                                                                |
-| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `dagJson`       | `string`                                  | The output of `DynamicDagDeclaration.toJson`.                                              |
-| `options`       | \{ `tasks`: `StandaloneTask`\<`I`\>[]; \} | -                                                                                          |
-| `options.tasks` | `StandaloneTask`\<`I`\>[]                 | The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list. |
-
-Returns
-
-`DynamicDagDeclaration`\<`I`\>
-
-The DynamicDagDeclaration.
-
-<a id="getdynamicdag"></a>
-
-##### `getDynamicDag()`
-
-Fetches a DynamicDagDeclaration by the `workflowId` of the DAG `create` returned, to run,
-schedule, or list runs of it.
-
-Parameters
-
-| Parameter       | Type                                      | Description                                                                                |
-| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `workflowId`    | `string`                                  | The `workflowId` of the created DAG.                                                       |
-| `options`       | \{ `tasks`: `StandaloneTask`\<`I`\>[]; \} | -                                                                                          |
-| `options.tasks` | `StandaloneTask`\<`I`\>[]                 | The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list. |
-
-Returns
-
-`Promise`\<`DynamicDagDeclaration`\<`I`\>\>
-
-The DynamicDagDeclaration.
 
 <a id="run"></a>
 

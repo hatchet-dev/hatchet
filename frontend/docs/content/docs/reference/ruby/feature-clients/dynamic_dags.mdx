@@ -1,0 +1,69 @@
+---
+title: "Dynamic Dags"
+---
+
+# Dynamic Dags Client
+
+The dynamic DAGs client is a client for fetching dynamic DAGs created with `Client#dynamic_dag`, or rebuilding them from saved JSON.
+
+```ruby
+dag = hatchet.dynamic_dags.get(workflow_id, tasks: [greet, shout])
+dag.run({ "name" => "world" })
+```
+
+It is available on the main client as `hatchet.dynamic_dags`.
+
+Methods:
+
+| Name        | Description                                                                                                                     |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `get`       | Fetch a created `DynamicDag` by its `workflow_id`, to run, schedule, or list runs of it.                                        |
+| `from_json` | Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it. |
+
+### Functions
+
+#### `get`
+
+Fetch a created `DynamicDag` by its `workflow_id`, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name          | Type          | Description                           | Default    |
+| ------------- | ------------- | ------------------------------------- | ---------- |
+| `workflow_id` | `String`      | The `workflow_id` of the created DAG. | _required_ |
+| `tasks`       | `Array<Task>` | The standalone tasks the DAG runs.    | _required_ |
+
+Returns:
+
+| Type                  | Description |
+| --------------------- | ----------- |
+| `Hatchet::DynamicDag` |             |
+
+Raises:
+
+| Type            | Description                                    |
+| --------------- | ---------------------------------------------- |
+| `ArgumentError` | If the DAG runs a task that is not in `tasks`. |
+
+#### `from_json`
+
+Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name       | Type          | Description                         | Default    |
+| ---------- | ------------- | ----------------------------------- | ---------- |
+| `dag_json` | `String`      | The output of `DynamicDag#to_json`. | _required_ |
+| `tasks`    | `Array<Task>` | The standalone tasks the DAG runs.  | _required_ |
+
+Returns:
+
+| Type                  | Description |
+| --------------------- | ----------- |
+| `Hatchet::DynamicDag` |             |
+
+Raises:
+
+| Type            | Description                                    |
+| --------------- | ---------------------------------------------- |
+| `ArgumentError` | If the DAG runs a task that is not in `tasks`. |

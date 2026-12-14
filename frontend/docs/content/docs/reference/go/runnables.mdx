@@ -999,20 +999,20 @@ Fields:
 
 ### DynamicDag
 
-DynamicDag is a DAG of standalone tasks that workers have already registered, built at runtime. Create it once with Create, then either save GetWorkflowId and fetch it later with Client.GetDynamicDag, or save ToJSON and rebuild it later without calling Hatchet with Client.NewDynamicDagFromJSON. Either way it runs like any other workflow. Every run's input is passed to each task, so every task must accept the same input type.
+DynamicDag is a DAG of standalone tasks that workers have already registered, built at runtime. Create it once with Create, then either save GetWorkflowId and fetch it later with DynamicDagsClient.Get, or save ToJSON and rebuild it later without calling Hatchet with DynamicDagsClient.FromJSON. Either way it runs like any other workflow. Every run's input is passed to each task, so every task must accept the same input type.
 
 Methods:
 
-| Name            | Description                                                                                                |
-| --------------- | ---------------------------------------------------------------------------------------------------------- |
-| `Create`        | Create registers this DAG with Hatchet so it can be run.                                                   |
-| `GetName`       | GetName returns the DAG's name, including the namespace if the client has one.                             |
-| `GetTaskOutput` | GetTaskOutput returns one task's output from the result of a run of this DAG.                              |
-| `GetWorkflowId` | GetWorkflowId returns the DAG's workflow id, which is empty until the DAG has been created.                |
-| `Run`           | Run executes the DAG with the provided input and waits for completion.                                     |
-| `RunMany`       | RunMany executes multiple runs of the DAG with different inputs.                                           |
-| `RunNoWait`     | RunNoWait executes the DAG with the provided input without waiting for completion.                         |
-| `ToJSON`        | ToJSON serializes this created DAG so it can be saved and rebuilt later with Client.NewDynamicDagFromJSON. |
+| Name            | Description                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------- |
+| `Create`        | Create registers this DAG with Hatchet so it can be run.                                                 |
+| `GetName`       | GetName returns the DAG's name, including the namespace if the client has one.                           |
+| `GetTaskOutput` | GetTaskOutput returns one task's output from the result of a run of this DAG.                            |
+| `GetWorkflowId` | GetWorkflowId returns the DAG's workflow id, which is empty until the DAG has been created.              |
+| `Run`           | Run executes the DAG with the provided input and waits for completion.                                   |
+| `RunMany`       | RunMany executes multiple runs of the DAG with different inputs.                                         |
+| `RunNoWait`     | RunNoWait executes the DAG with the provided input without waiting for completion.                       |
+| `ToJSON`        | ToJSON serializes this created DAG so it can be saved and rebuilt later with DynamicDagsClient.FromJSON. |
 
 #### Functions
 
@@ -1157,7 +1157,7 @@ Returns:
 
 ##### `ToJSON`
 
-ToJSON serializes this created DAG so it can be saved and rebuilt later with Client.NewDynamicDagFromJSON. Returns an error if the DAG has not been created.
+ToJSON serializes this created DAG so it can be saved and rebuilt later with DynamicDagsClient.FromJSON. Returns an error if the DAG has not been created.
 
 ```go
 func (d *DynamicDag) ToJSON() ([]byte, error)
@@ -1183,6 +1183,64 @@ Fields:
 | `WaitFor`  | `Condition`         | WaitFor is a condition that must be met before Task runs.                           |
 | `SkipIf`   | `Condition`         | SkipIf is a condition that skips Task.                                              |
 | `CancelIf` | `Condition`         | CancelIf is a condition that cancels Task.                                          |
+
+### DynamicDagsClient
+
+DynamicDagsClient fetches dynamic DAGs created with Client.NewDynamicDag, or rebuilds them from saved JSON.
+
+Methods:
+
+| Name       | Description                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------- |
+| `FromJSON` | FromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling Hatchet, to run it.     |
+| `Get`      | Get fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after Create, to run it. |
+
+#### Functions
+
+##### `FromJSON`
+
+FromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling Hatchet, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not in tasks.
+
+```go
+func (c *DynamicDagsClient) FromJSON(dagJSON []byte, tasks []*StandaloneTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name      | Type                |
+| --------- | ------------------- |
+| `dagJSON` | `[]byte`            |
+| `tasks`   | `[]*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
+
+##### `Get`
+
+Get fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after Create, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not in tasks.
+
+```go
+func (c *DynamicDagsClient) Get(ctx context.Context, workflowId string, tasks []*StandaloneTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name         | Type                |
+| ------------ | ------------------- |
+| `ctx`        | `context.Context`   |
+| `workflowId` | `string`            |
+| `tasks`      | `[]*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
 
 ### EventClient
 
