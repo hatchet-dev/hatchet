@@ -447,6 +447,228 @@ func TestTaskCreatedHeader(t *testing.T) {
 		}})
 }
 
+// TestStartedOnce: a task has one TASK_STARTED however its start reaches the log, and its row's
+// started_at is the time in that event. The dispatcher writes a start three ways: the start report
+// on its own, or carried by the next thing the worker says about the task (its final report, or a
+// durable task's first spawn). A carried start can follow one that is already written, when the
+// report went to another process or was sent twice.
+func TestStartedOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	// the time a held-back report carries: earlier than the batch that writes it
+	reported := time.Now().Add(-time.Second).Truncate(time.Microsecond)
+
+	for _, c := range []struct {
+		name string
+		// report is what the worker says after the task is assigned
+		report func(d Driver, task uuid.UUID) error
+		// carried is set when the one start is the carried one, at the reported time
+		carried bool
+	}{
+		{name: "start_reported_twice", report: func(d Driver, task uuid.UUID) error {
+			return errors.Join(d.Start(ctx, task), d.Start(ctx, task))
+		}},
+		{name: "final_report_carries_the_start", carried: true, report: func(d Driver, task uuid.UUID) error {
+			_, err := d.CompleteCarryingStart(ctx, task, reported, []byte(`{}`))
+			return err
+		}},
+		{name: "final_report_carries_a_start_already_written", report: func(d Driver, task uuid.UUID) error {
+			if err := d.Start(ctx, task); err != nil {
+				return err
+			}
+
+			_, err := d.CompleteCarryingStart(ctx, task, reported, []byte(`{}`))
+
+			return err
+		}},
+		{name: "spawn_carries_the_start", carried: true, report: func(d Driver, task uuid.UUID) error {
+			_, err := d.SpawnCarryingStart(ctx, task, reported, "child", []byte(`{}`))
+			return err
+		}},
+		{name: "spawn_carries_a_start_already_written", report: func(d Driver, task uuid.UUID) error {
+			if err := d.Start(ctx, task); err != nil {
+				return err
+			}
+
+			_, err := d.SpawnCarryingStart(ctx, task, reported, "child", []byte(`{}`))
+
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tenantID, d := newTenant(ctx, t)
+
+			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
+			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
+
+			pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
+			noErr(t, err)
+			task := pushed.Tasks[0]
+
+			noErr(t, d.Assign(ctx, task))
+			noErr(t, c.report(d, task))
+
+			events, err := readEvents(ctx, pool, tenantID)
+			noErr(t, err)
+
+			startedAt, err := readStartedAt(ctx, tenantID)
+			noErr(t, err)
+
+			at, problem := startedOnce(byTopic(events)[task], startedAt[task])
+
+			if problem != "" {
+				t.Fatalf("task %s: %s", task, problem)
+			}
+
+			if at == nil {
+				t.Fatalf("task %s has no TASK_STARTED", task)
+			}
+
+			if c.carried && !at.Equal(reported) {
+				t.Errorf("task %s started at %s, want the reported time %s", task, at, reported)
+			}
+
+			if !c.carried && !at.After(reported) {
+				t.Errorf("task %s started at %s, want the time of the start report, which is after the carried time %s", task, at, reported)
+			}
+		})
+	}
+}
+
+// startedOnce checks one task's start: at most one TASK_STARTED on its topic, and the row's
+// started_at (nil when NULL) is the time in that event's header, to Postgres's microsecond. It
+// returns the event's time and what is wrong, if anything.
+func startedOnce(evs []event, startedAt *time.Time) (*time.Time, string) {
+	var starts []event
+
+	for _, e := range evs {
+		if e.Kind == v2.EventKindTaskStarted {
+			starts = append(starts, e)
+		}
+	}
+
+	if len(starts) > 1 {
+		return nil, fmt.Sprintf("the topic has %d TASK_STARTED events %s; topic events %s", len(starts), describe(starts), describe(evs))
+	}
+
+	if len(starts) == 0 {
+		if startedAt != nil {
+			return nil, fmt.Sprintf("the row has started_at %s, but the topic has no TASK_STARTED; topic events %s", show(startedAt), describe(evs))
+		}
+
+		return nil, ""
+	}
+
+	f, err := fields(starts[0])
+
+	if err != nil {
+		return nil, err.Error()
+	}
+
+	s, _ := f["at"].(string)
+	at, err := time.Parse(time.RFC3339Nano, s)
+
+	if err != nil {
+		return nil, fmt.Sprintf("event %s has at %v: %v", starts[0], f["at"], err)
+	}
+
+	at = at.Truncate(time.Microsecond)
+
+	if startedAt == nil || !startedAt.Equal(at) {
+		return &at, fmt.Sprintf("the row has started_at %s, but event %s says the task started at %s", show(startedAt), starts[0], show(at))
+	}
+
+	return &at, ""
+}
+
+// readStartedAt is started_at of every task of the tenant, active or finalized; nil when NULL.
+func readStartedAt(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]*time.Time, error) {
+	rows, err := pool.Query(ctx, `
+		SELECT id, started_at FROM v2_active_runs WHERE tenant_id = $1
+		UNION ALL
+		SELECT id, started_at FROM v2_finalized_runs WHERE tenant_id = $1`, tenantID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+
+	res := map[uuid.UUID]*time.Time{}
+
+	for rows.Next() {
+		var (
+			id uuid.UUID
+			at *time.Time
+		)
+
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
+		}
+
+		res[id] = at
+	}
+
+	return res, rows.Err()
+}
+
+// TestReportNeedsAssignment: a worker's report applies only to a task that is assigned to a worker.
+// A queued task refuses it and nothing is written: the task was never given out, or Postgres lost
+// the assignment in a crash and the scheduler will give it out again.
+func TestReportNeedsAssignment(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	for _, c := range []struct {
+		name   string
+		report func(d Driver, task uuid.UUID) error
+	}{
+		{"start", func(d Driver, task uuid.UUID) error { return d.Start(ctx, task) }},
+		{"complete", func(d Driver, task uuid.UUID) error {
+			_, err := d.Complete(ctx, task, []byte(`{}`))
+			return err
+		}},
+		{"fail", func(d Driver, task uuid.UUID) error {
+			_, err := d.Fail(ctx, task, "boom")
+			return err
+		}},
+		{"complete_carrying_start", func(d Driver, task uuid.UUID) error {
+			_, err := d.CompleteCarryingStart(ctx, task, time.Now(), []byte(`{}`))
+			return err
+		}},
+		{"spawn_carrying_start", func(d Driver, task uuid.UUID) error {
+			_, err := d.SpawnCarryingStart(ctx, task, time.Now(), "child", []byte(`{}`))
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tenantID, d := newTenant(ctx, t)
+
+			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "parent", Durable: true, EventKey: "k"}))
+			noErr(t, d.RegisterTask(ctx, TaskDef{Name: "child"}))
+
+			pushed, err := d.PushEvent(ctx, "k", []byte(`{}`), nil)
+			noErr(t, err)
+			task := pushed.Tasks[0]
+
+			if err := c.report(d, task); !errors.Is(err, ErrNotActive) {
+				t.Errorf("the report on queued task %s returned %v, want it refused as not active", task, err)
+			}
+
+			created := expectLog(ctx, t, tenantID, task, "task", ev{kind: "TASK_CREATED"})
+
+			expectRow(ctx, t, "v2_active_runs", "id = $1", row{
+				"status":        "QUEUED",
+				"started_at":    null,
+				"last_event_id": created[0].ID,
+			}, task)
+			expectRow(ctx, t, "v2_active_runs", "parent_task_id = $1", nil, task)
+			expectRow(ctx, t, "v2_finalized_runs", "id = $1", nil, task)
+		})
+	}
+}
+
 func envInt(t *testing.T, name string, def int64) int64 {
 	s := os.Getenv(name)
 
@@ -509,7 +731,7 @@ func (r *record) finished(task uuid.UUID, s *Satisfied) {
 }
 
 // TestConcurrency races commands over many durable parents: siblings finalizing together,
-// duplicate starts, double finalizes, and (on half of the parents) a spawn and the children's
+// duplicate starts, final reports that carry a start, double finalizes, and (on half of the parents) a spawn and the children's
 // finishes racing the parent's own finalize. Some parents are left running with a child that never
 // finishes, so the durable log rows and wait conditions are still there to compare. Once every
 // command has returned it checks the log and the views.
@@ -567,6 +789,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("final_event_is_last", func(t *testing.T) { checkFinalIsLast(t, topics) })
 	t.Run("satisfied_order", func(t *testing.T) { checkSatisfiedOrder(ctx, t, topics, rec) })
 	t.Run("views_match_log", func(t *testing.T) { checkViewsMatchLog(ctx, t, tenantID, topics, rec) })
+	t.Run("started_once", func(t *testing.T) { checkStartedOnce(ctx, t, tenantID, topics) })
 }
 
 // runParent creates a durable parent, spawns and starts its children, then fires the racing
@@ -621,15 +844,21 @@ func runParent(ctx context.Context, d Driver, rng *rand.Rand, i int, rec *record
 	)
 
 	finish := func(task uuid.UUID, fail bool) func() error {
+		// a final report that carries the start, whether or not the start is already written
+		carry := rng.Intn(3) == 0
+
 		return func() error {
 			var (
 				s   *Satisfied
 				err error
 			)
 
-			if fail {
+			switch {
+			case fail:
 				s, err = d.Fail(ctx, task, "failed")
-			} else {
+			case carry:
+				s, err = d.CompleteCarryingStart(ctx, task, time.Now(), []byte(`{"out":1}`))
+			default:
 				s, err = d.Complete(ctx, task, []byte(`{"out":1}`))
 			}
 
@@ -780,6 +1009,27 @@ func checkFinalIsLast(t *testing.T, topics map[uuid.UUID][]event) {
 
 		if len(after) > 0 {
 			r.fail("topic %s has events %s after its final event %s; topic events %s", topic, describe(after), finals[0], describe(evs))
+		}
+	}
+
+	r.done()
+}
+
+// checkStartedOnce: every task has at most one TASK_STARTED, and its row's started_at is the time
+// in that event, or NULL without one.
+func checkStartedOnce(ctx context.Context, t *testing.T, tenantID uuid.UUID, topics map[uuid.UUID][]event) {
+	r := newReport(t, "started_once")
+
+	startedAt, err := readStartedAt(ctx, tenantID)
+	noErr(t, err)
+
+	for topic, evs := range topics {
+		if evs[0].Kind != v2.EventKindTaskCreated {
+			continue
+		}
+
+		if _, problem := startedOnce(evs, startedAt[topic]); problem != "" {
+			r.fail("task %s: %s", topic, problem)
 		}
 	}
 

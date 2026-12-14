@@ -842,6 +842,90 @@ func (b *InsertEventBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const insertEventWhileAssigned = `-- name: InsertEventWhileAssigned :batchone
+INSERT INTO v2_stream_event (
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    payload
+)
+SELECT
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
+WHERE EXISTS (
+    SELECT 1
+    FROM v2_active_runs
+    WHERE
+        id = $2::uuid
+        AND tenant_id = $5::uuid
+        AND status = 'ASSIGNED'
+)
+RETURNING id, inserted_at
+`
+
+type InsertEventWhileAssignedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertEventWhileAssignedParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+}
+
+type InsertEventWhileAssignedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// TASK_STARTED on a task's topic, written only while the task's active row is ASSIGNED (LockTask
+// holds it, earlier in the batch). A task has one start: a second report of it, or one that a later
+// request of the worker carries, inserts nothing, and the batch goes on with no row to read back.
+func (q *Queries) InsertEventWhileAssigned(ctx context.Context, db DBTX, arg []InsertEventWhileAssignedParams) *InsertEventWhileAssignedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.Kind,
+			a.Payload,
+			a.TenantID,
+		}
+		batch.Queue(insertEventWhileAssigned, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertEventWhileAssignedBatchResults{br, len(arg), false}
+}
+
+func (b *InsertEventWhileAssignedBatchResults) QueryRow(f func(int, *InsertEventWhileAssignedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i InsertEventWhileAssignedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *InsertEventWhileAssignedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertEventWhileWaiting = `-- name: InsertEventWhileWaiting :batchone
 INSERT INTO v2_stream_event (
     tenant_namespace_id,
@@ -2223,12 +2307,15 @@ UPDATE
     v2_active_runs
 SET
     status = 'RUNNING',
-    started_at = now(),
-    last_event_id = currval(($1::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+    started_at = $1::timestamptz,
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
 WHERE
-    id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    id = $4::uuid
+    AND CASE
+        WHEN status = 'ASSIGNED' THEN COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+        ELSE false
+    END
 `
 
 type UpdateActiveTaskStartedBatchResults struct {
@@ -2238,16 +2325,21 @@ type UpdateActiveTaskStartedBatchResults struct {
 }
 
 type UpdateActiveTaskStartedParams struct {
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
-	ID            uuid.UUID `json:"id"`
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	ID            uuid.UUID          `json:"id"`
 }
 
-// Projection of TASK_STARTED.
+// Projection of TASK_STARTED, right after InsertEventWhileAssigned in the same batch: it applies
+// exactly when that insert did, to the row that is still ASSIGNED. started_at is the time in the
+// event's header. The CASE keeps currval from being evaluated when nothing was inserted: the
+// session may not have taken an id from the sequence yet.
 func (q *Queries) UpdateActiveTaskStarted(ctx context.Context, db DBTX, arg []UpdateActiveTaskStartedParams) *UpdateActiveTaskStartedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
+			a.StartedAt,
 			a.EventSequence,
 			a.ChunkID,
 			a.ID,

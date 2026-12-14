@@ -259,6 +259,7 @@ func (d *viewControllerDriver) finalize(ctx context.Context, task uuid.UUID, sta
 		Waiter:       waiter,
 		StartedAt:    startedAt,
 		DeliveredBy:  deliveredBy,
+		FromWorker:   true,
 	})
 
 	if err := notActive(err); err != nil {

@@ -116,6 +116,9 @@ type FinalizeTaskOpts struct {
 	// DeliveredBy is the caller's process when it holds the waiting task's durable stream and
 	// delivers the satisfied entry itself; nil hands the delivery to the scheduler to route.
 	DeliveredBy *uuid.UUID
+	// FromWorker is set for a worker's report, which applies only to a task that is assigned to a
+	// worker (workerStatuses). Without it the task is finalized in whatever status it is in.
+	FromWorker bool
 }
 
 // TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
@@ -514,7 +517,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 	if spawn != nil {
 		if spawn.StartedAt != nil {
 			// the active row before the durable log row: the order every writer locks them in
-			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: spawn.TaskID, Attempt: nullInt4(spawn.Attempt)}})
+			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: spawn.TaskID, Statuses: workerStatuses, Attempt: nullInt4(spawn.Attempt)}})
 		}
 
 		// the parent's log row: the current invocation, extending the log at its end. Locked before
@@ -527,15 +530,9 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 		}})
 
 		if spawn.StartedAt != nil {
-			if err := w.append(ctx, r.log, p, spawn.TaskID, EventKindTaskStarted, ReportHeader{Attempt: spawn.Attempt, At: *spawn.StartedAt}, nil); err != nil {
+			if err := r.appendTaskStarted(ctx, p, w, spawn.TaskID, spawn.Attempt, *spawn.StartedAt); err != nil {
 				return nil, err
 			}
-
-			r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
-				EventSequence: place.EventSequence,
-				ChunkID:       place.ChunkID,
-				ID:            spawn.TaskID,
-			}})
 		}
 	}
 
@@ -777,22 +774,40 @@ func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, name
 
 	// the active row, then the durable log row (a durable task's; nothing for a plain one): the
 	// order every writer of a task's topic locks them in
-	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Attempt: nullInt4(attempt)}})
+	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Statuses: workerStatuses, Attempt: nullInt4(attempt)}})
 	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: taskID, TenantID: tenantID}})
 
-	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: time.Now()}, nil); err != nil {
+	if err := r.appendTaskStarted(ctx, p, w, taskID, attempt, time.Now()); err != nil {
+		return err
+	}
+
+	// a refused lock (the task finished before its start was recorded, is not assigned, or the
+	// attempt is not the worker's) comes back as is: IsTaskNotActive
+	return r.run(ctx, p, w, nil)
+}
+
+// workerStatuses are the statuses in which a task is assigned to a worker. A worker's report
+// applies only then: a task that is queued again, because Postgres lost its assignment in a crash,
+// refuses the report of the worker that still runs it (V2T02).
+var workerStatuses = []string{string(sqlcv2.V2RunStatusASSIGNED), string(sqlcv2.V2RunStatusRUNNING)}
+
+// appendTaskStarted queues TASK_STARTED and its projection, for a task whose active row the batch has
+// locked. A task has one start: both apply only while the row is ASSIGNED, so a start that is
+// reported twice, or that a later request carries after it was written, adds nothing and the batch
+// goes on. started_at is the time in the event's header.
+func (r *viewController) appendTaskStarted(ctx context.Context, p *Pipeline, w *wakeup, taskID uuid.UUID, attempt *int32, at time.Time) error {
+	if err := w.appendWhileAssigned(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: at}, nil); err != nil {
 		return err
 	}
 
 	r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
+		StartedAt:     pgtype.Timestamptz{Time: at, Valid: true},
+		EventSequence: w.place.EventSequence,
+		ChunkID:       w.place.ChunkID,
 		ID:            taskID,
 	}})
 
-	// a refused lock (the task finished before its start was recorded, or the attempt is not the
-	// worker's) comes back as is: IsTaskNotActive
-	return r.run(ctx, p, w, nil)
+	return nil
 }
 
 func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error) {
@@ -823,11 +838,19 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 	// a task is finalized once: a second attempt finds no active row and the batch fails whole.
 	// The active row, then the task's own durable log row when it has one, then the waiter's.
-	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: opts.TaskID, Attempt: nullInt4(opts.Attempt)}})
+	lock := sqlcv2.LockTaskParams{TenantID: tenantID, TaskID: opts.TaskID, Attempt: nullInt4(opts.Attempt)}
+
+	if opts.FromWorker {
+		lock.Statuses = workerStatuses
+	}
+
+	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{lock})
 	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.TaskID, TenantID: tenantID}})
 
 	if opts.StartedAt != nil {
-		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
+		// the carried start, unless the task's start is already written. The row leaves with this
+		// batch, so the start has no projection of its own: the finalized row takes started_at below.
+		if err := w.appendWhileAssigned(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -925,7 +948,7 @@ func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	}
 
 	if err := p.Close(); err != nil {
-		// a refused lock (already final, or not the worker's attempt) comes back as is: IsTaskNotActive
+		// a refused lock (already final, not assigned, or not the worker's attempt) comes back as is: IsTaskNotActive
 		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
 	}
 

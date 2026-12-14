@@ -24,6 +24,10 @@ type EventLog interface {
 	// that is already final gets no event (its final event stays the last of its topic); the handle
 	// then reads back Skipped instead of a row.
 	AppendWhileWaiting(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent
+	// AppendWhileAssigned is Append onto a task's own topic, conditional on the task's active row
+	// being ASSIGNED in the batch's transaction: how TASK_STARTED is written, so that a task has one.
+	// A task that is already running gets no event; the handle then reads back Skipped.
+	AppendWhileAssigned(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent
 }
 
 // AppendedEvent is the handle of one queued event insert.
@@ -109,6 +113,36 @@ func (l *eventLog) AppendWhileWaiting(ctx context.Context, p *Pipeline, place Pl
 
 	e.read = func() (id int64, insertedAt time.Time, err error) {
 		res.QueryRow(func(_ int, row *sqlcv2.InsertEventWhileWaitingRow, rowErr error) {
+			if rowErr != nil {
+				err = rowErr
+				return
+			}
+
+			id, insertedAt = row.ID, row.InsertedAt.Time
+		})
+
+		return id, insertedAt, err
+	}
+
+	return e
+}
+
+func (l *eventLog) AppendWhileAssigned(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {
+	p.takeTransactionID()
+
+	res := l.queries.InsertEventWhileAssigned(ctx, p.Chunk(place.ChunkID), []sqlcv2.InsertEventWhileAssignedParams{{
+		TenantNamespaceID: place.TenantNamespaceID,
+		TopicID:           topicID,
+		Kind:              int16(kind),
+		Payload:           payload,
+		TenantID:          tenantID,
+	}})
+
+	e := newAppendedEvent(place, topicID, kind, payload)
+	e.conditional = true
+
+	e.read = func() (id int64, insertedAt time.Time, err error) {
+		res.QueryRow(func(_ int, row *sqlcv2.InsertEventWhileAssignedRow, rowErr error) {
 			if rowErr != nil {
 				err = rowErr
 				return

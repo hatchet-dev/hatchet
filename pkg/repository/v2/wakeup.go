@@ -71,6 +71,20 @@ func (w *wakeup) appendWhileWaiting(ctx context.Context, log EventLog, p *Pipeli
 	return nil
 }
 
+// appendWhileAssigned is append through EventLog.AppendWhileAssigned: the event is written only
+// while the task's active row is ASSIGNED, and the wake-up carries it only when it was written.
+func (w *wakeup) appendWhileAssigned(ctx context.Context, log EventLog, p *Pipeline, topicID uuid.UUID, kind EventKind, header any, body []byte) error {
+	payload, err := Frame(header, body)
+
+	if err != nil {
+		return err
+	}
+
+	w.events = append(w.events, log.AppendWhileAssigned(ctx, p, w.place, w.tenantID, topicID, kind, payload))
+
+	return nil
+}
+
 // read reads the appended events back, in queue order. Call it after the pipeline is sent and
 // before any result queued after the last event is read.
 func (w *wakeup) read() error {

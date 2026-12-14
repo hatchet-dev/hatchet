@@ -44,6 +44,31 @@ WHERE EXISTS (
 )
 RETURNING id, inserted_at;
 
+-- name: InsertEventWhileAssigned :batchone
+-- TASK_STARTED on a task's topic, written only while the task's active row is ASSIGNED (LockTask
+-- holds it, earlier in the batch). A task has one start: a second report of it, or one that a later
+-- request of the worker carries, inserts nothing, and the batch goes on with no row to read back.
+INSERT INTO v2_stream_event (
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    payload
+)
+SELECT
+    @tenant_namespace_id::bigint,
+    @topic_id::uuid,
+    @kind::smallint,
+    @payload::bytea
+WHERE EXISTS (
+    SELECT 1
+    FROM v2_active_runs
+    WHERE
+        id = @topic_id::uuid
+        AND tenant_id = @tenant_id::uuid
+        AND status = 'ASSIGNED'
+)
+RETURNING id, inserted_at;
+
 -- name: GetEvent :one
 -- One event by its primary key: the row is keyed by namespace, never by tenant.
 SELECT

@@ -31,9 +31,10 @@ type ViewController interface {
 	// that was not created).
 	SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error
 
-	// StartTask appends TASK_STARTED. attempt, when the worker named one, must be the task's
-	// current attempt. A report the task's state refuses (already final, another attempt) returns
-	// an error IsTaskNotActive accepts; nothing was written.
+	// StartTask appends TASK_STARTED, unless the task has one already. attempt, when the worker
+	// named one, must be the task's current attempt. A report the task's state refuses (already
+	// final, not assigned to a worker, another attempt) returns an error IsTaskNotActive accepts;
+	// nothing was written.
 	StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error
 
 	// FinalizeTask appends the final lifecycle event, moves the task to the finalized view and

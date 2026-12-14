@@ -414,6 +414,7 @@ func (d *Dispatcher) finalize(ctx context.Context, tenantID, taskID uuid.UUID, i
 		IsDurable:    info.isDurable,
 		Attempt:      attempt,
 		Waiter:       info.waiter,
+		FromWorker:   true,
 	}
 
 	// a start report that is being held back is written by this batch

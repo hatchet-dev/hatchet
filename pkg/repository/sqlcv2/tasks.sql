@@ -57,17 +57,23 @@ INSERT INTO v2_active_runs (
 );
 
 -- name: UpdateActiveTaskStarted :batchexec
--- Projection of TASK_STARTED.
+-- Projection of TASK_STARTED, right after InsertEventWhileAssigned in the same batch: it applies
+-- exactly when that insert did, to the row that is still ASSIGNED. started_at is the time in the
+-- event's header. The CASE keeps currval from being evaluated when nothing was inserted: the
+-- session may not have taken an id from the sequence yet.
 UPDATE
     v2_active_runs
 SET
     status = 'RUNNING',
-    started_at = now(),
+    started_at = @started_at::timestamptz,
     last_event_id = currval((@event_sequence::text)::regclass),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND CASE
+        WHEN status = 'ASSIGNED' THEN COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
+        ELSE false
+    END;
 
 -- name: FinalizeTask :batchexec
 -- Projection of the final lifecycle event: the active row moves to the finalized view.
