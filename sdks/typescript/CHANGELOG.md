@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `hatchet.dynamicDag` and `DynamicDagDeclaration`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and conditions. Every task must take the DAG's input type. `create` registers the DAG with Hatchet, throwing if a workflow with its name already exists, and returns the DAG with its `workflowId` set. Save either that `workflowId`, to fetch the DAG later with `hatchet.getDynamicDag`, or `toJson`, to rebuild it later without calling Hatchet with `hatchet.dynamicDagFromJson`, then run, schedule, or list runs of it like any other workflow. `getTaskOutput` returns one task's typed output from a run's result. Requires an engine that supports `CreateDynamicDag` and `GetDynamicDag`.
+- `hatchet.dynamicDag` and `DynamicDagDeclaration`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and conditions. Every task must take the DAG's input type. `create` registers the DAG with Hatchet, replacing an existing dynamic DAG with the same name and throwing if the name belongs to any other workflow, and returns the DAG with its `workflowId` set. Save either that `workflowId`, to fetch the DAG later with `hatchet.getDynamicDag`, or `toJson`, to rebuild it later without calling Hatchet with `hatchet.dynamicDagFromJson`, then run, schedule, or list runs of it like any other workflow. `getTaskOutput` returns one task's typed output from a run's result. Requires an engine that supports `CreateDynamicDag` and `GetDynamicDag`.
 - `ctx.parentOutput` and `ParentCondition` accept a standalone task, which refers to that task in a dynamic DAG.
 
 ## [1.50.1] - 2026-12-10

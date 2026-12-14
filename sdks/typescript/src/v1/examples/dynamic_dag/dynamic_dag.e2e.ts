@@ -20,7 +20,8 @@ describe('dynamic-dag-e2e', () => {
     });
     const created = await dag.create();
 
-    await expect(dag.create()).rejects.toThrow('already exists');
+    const recreated = await dag.create();
+    expect(recreated.workflowId).toEqual(created.workflowId);
 
     const tasks = [dynamicDagGreet, dynamicDagShout, dynamicDagSkipped];
 

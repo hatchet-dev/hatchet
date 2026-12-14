@@ -31,8 +31,8 @@ async def test_dynamic_dag(hatchet: Hatchet) -> None:
     )
     created = await dag.aio_create()
 
-    with pytest.raises(Exception, match="already exists"):
-        await dag.aio_create()
+    recreated = await dag.aio_create()
+    assert recreated.workflow_id == created.workflow_id
 
     assert created.workflow_id is not None
 

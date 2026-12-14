@@ -84,7 +84,7 @@ export class DynamicDagDeclaration<
 
   /**
    * Register this DAG with Hatchet so it can be run. Every task must already be registered by a
-   * worker. Throws if a workflow with this DAG's name already exists.
+   * worker. Replaces the DAG if a dynamic DAG with this name already exists, and throws if the name belongs to any other workflow.
    * @returns The DAG as Hatchet stored it, whose `workflowId` or `toJson` can be saved to rebuild it later.
    */
   async create(): Promise<DynamicDagDeclaration<I>> {

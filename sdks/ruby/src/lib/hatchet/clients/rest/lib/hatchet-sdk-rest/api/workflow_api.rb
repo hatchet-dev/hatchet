@@ -199,6 +199,173 @@ module HatchetSdkRest
       return data, status_code, headers
     end
 
+    # Create dynamic DAG
+    # Create a DAG out of registered standalone tasks. The DAG can then be triggered by name like any other workflow.
+    # @param tenant [String] The tenant id
+    # @param v1_create_dynamic_dag_request [V1CreateDynamicDagRequest] The DAG to create
+    # @param [Hash] opts the optional parameters
+    # @return [V1DynamicDag]
+    def v1_dynamic_dag_create(tenant, v1_create_dynamic_dag_request, opts = {})
+      data, _status_code, _headers = v1_dynamic_dag_create_with_http_info(tenant, v1_create_dynamic_dag_request, opts)
+      data
+    end
+
+    # Create dynamic DAG
+    # Create a DAG out of registered standalone tasks. The DAG can then be triggered by name like any other workflow.
+    # @param tenant [String] The tenant id
+    # @param v1_create_dynamic_dag_request [V1CreateDynamicDagRequest] The DAG to create
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(V1DynamicDag, Integer, Hash)>] V1DynamicDag data, response status code and response headers
+    def v1_dynamic_dag_create_with_http_info(tenant, v1_create_dynamic_dag_request, opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: WorkflowApi.v1_dynamic_dag_create ...'
+      end
+      # verify the required parameter 'tenant' is set
+      if @api_client.config.client_side_validation && tenant.nil?
+        fail ArgumentError, "Missing the required parameter 'tenant' when calling WorkflowApi.v1_dynamic_dag_create"
+      end
+      if @api_client.config.client_side_validation && tenant.to_s.length > 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WorkflowApi.v1_dynamic_dag_create, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && tenant.to_s.length < 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WorkflowApi.v1_dynamic_dag_create, the character length must be greater than or equal to 36.'
+      end
+
+      # verify the required parameter 'v1_create_dynamic_dag_request' is set
+      if @api_client.config.client_side_validation && v1_create_dynamic_dag_request.nil?
+        fail ArgumentError, "Missing the required parameter 'v1_create_dynamic_dag_request' when calling WorkflowApi.v1_dynamic_dag_create"
+      end
+      # resource path
+      local_var_path = '/api/v1/stable/tenants/{tenant}/dynamic-dags'.sub('{' + 'tenant' + '}', CGI.escape(tenant.to_s))
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+      # HTTP header 'Content-Type'
+      content_type = @api_client.select_header_content_type(['application/json'])
+      if !content_type.nil?
+          header_params['Content-Type'] = content_type
+      end
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body] || @api_client.object_to_http_body(v1_create_dynamic_dag_request)
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'V1DynamicDag'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth', 'bearerAuth']
+
+      new_options = opts.merge(
+        :operation => :"WorkflowApi.v1_dynamic_dag_create",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:POST, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: WorkflowApi#v1_dynamic_dag_create\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
+    # Get dynamic DAG
+    # Get a dynamic DAG by its workflow id
+    # @param tenant [String] The tenant id
+    # @param dynamic_dag [String] The workflow id of the dynamic DAG
+    # @param [Hash] opts the optional parameters
+    # @return [V1DynamicDag]
+    def v1_dynamic_dag_get(tenant, dynamic_dag, opts = {})
+      data, _status_code, _headers = v1_dynamic_dag_get_with_http_info(tenant, dynamic_dag, opts)
+      data
+    end
+
+    # Get dynamic DAG
+    # Get a dynamic DAG by its workflow id
+    # @param tenant [String] The tenant id
+    # @param dynamic_dag [String] The workflow id of the dynamic DAG
+    # @param [Hash] opts the optional parameters
+    # @return [Array<(V1DynamicDag, Integer, Hash)>] V1DynamicDag data, response status code and response headers
+    def v1_dynamic_dag_get_with_http_info(tenant, dynamic_dag, opts = {})
+      if @api_client.config.debugging
+        @api_client.config.logger.debug 'Calling API: WorkflowApi.v1_dynamic_dag_get ...'
+      end
+      # verify the required parameter 'tenant' is set
+      if @api_client.config.client_side_validation && tenant.nil?
+        fail ArgumentError, "Missing the required parameter 'tenant' when calling WorkflowApi.v1_dynamic_dag_get"
+      end
+      if @api_client.config.client_side_validation && tenant.to_s.length > 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WorkflowApi.v1_dynamic_dag_get, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && tenant.to_s.length < 36
+        fail ArgumentError, 'invalid value for "tenant" when calling WorkflowApi.v1_dynamic_dag_get, the character length must be greater than or equal to 36.'
+      end
+
+      # verify the required parameter 'dynamic_dag' is set
+      if @api_client.config.client_side_validation && dynamic_dag.nil?
+        fail ArgumentError, "Missing the required parameter 'dynamic_dag' when calling WorkflowApi.v1_dynamic_dag_get"
+      end
+      if @api_client.config.client_side_validation && dynamic_dag.to_s.length > 36
+        fail ArgumentError, 'invalid value for "dynamic_dag" when calling WorkflowApi.v1_dynamic_dag_get, the character length must be smaller than or equal to 36.'
+      end
+
+      if @api_client.config.client_side_validation && dynamic_dag.to_s.length < 36
+        fail ArgumentError, 'invalid value for "dynamic_dag" when calling WorkflowApi.v1_dynamic_dag_get, the character length must be greater than or equal to 36.'
+      end
+
+      # resource path
+      local_var_path = '/api/v1/stable/tenants/{tenant}/dynamic-dags/{dynamic-dag}'.sub('{' + 'tenant' + '}', CGI.escape(tenant.to_s)).sub('{' + 'dynamic-dag' + '}', CGI.escape(dynamic_dag.to_s))
+
+      # query parameters
+      query_params = opts[:query_params] || {}
+
+      # header parameters
+      header_params = opts[:header_params] || {}
+      # HTTP header 'Accept' (if needed)
+      header_params['Accept'] = @api_client.select_header_accept(['application/json']) unless header_params['Accept']
+
+      # form parameters
+      form_params = opts[:form_params] || {}
+
+      # http body (model)
+      post_body = opts[:debug_body]
+
+      # return_type
+      return_type = opts[:debug_return_type] || 'V1DynamicDag'
+
+      # auth_names
+      auth_names = opts[:debug_auth_names] || ['cookieAuth', 'bearerAuth']
+
+      new_options = opts.merge(
+        :operation => :"WorkflowApi.v1_dynamic_dag_get",
+        :header_params => header_params,
+        :query_params => query_params,
+        :form_params => form_params,
+        :body => post_body,
+        :auth_names => auth_names,
+        :return_type => return_type
+      )
+
+      data, status_code, headers = @api_client.call_api(:GET, local_var_path, new_options)
+      if @api_client.config.debugging
+        @api_client.config.logger.debug "API called: WorkflowApi#v1_dynamic_dag_get\nData: #{data.inspect}\nStatus code: #{status_code}\nHeaders: #{headers}"
+      end
+      return data, status_code, headers
+    end
+
     # Delete cron job workflow run
     # Delete a cron job workflow run for a tenant
     # @param tenant [String] The tenant id

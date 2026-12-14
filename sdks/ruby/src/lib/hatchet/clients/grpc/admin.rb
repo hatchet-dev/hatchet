@@ -45,7 +45,7 @@ module Hatchet
           response
         end
 
-        # Register a dynamic DAG via v1 AdminService. Raises if a workflow with the same name already exists.
+        # Register a dynamic DAG via v1 AdminService. Replaces an existing dynamic DAG with the same name, and raises if the name belongs to any other workflow.
         #
         # @param workflow_proto [V1::CreateWorkflowVersionRequest] The DAG proto
         # @return [V1::DynamicDag] The DAG as Hatchet stored it, with its workflow id

@@ -147,7 +147,7 @@ func newDynamicDag(workflowId string, request *v1.CreateWorkflowVersionRequest, 
 }
 
 // Create registers this DAG with Hatchet so it can be run. Every task must already be registered by
-// a worker. Returns an error if a workflow with this DAG's name already exists. Returns the DAG as
+// a worker. Replaces the DAG if a dynamic DAG with this name already exists, and returns an error if the name belongs to any other workflow. Returns the DAG as
 // Hatchet stored it, whose GetWorkflowId or ToJSON can be saved to rebuild it later.
 func (d *DynamicDag) Create(ctx context.Context) (*DynamicDag, error) {
 	response, err := d.workflow.v0Client.Admin().CreateDynamicDag(ctx, d.request)

@@ -29,7 +29,7 @@ class V1CreateDynamicDagRequest(BaseModel):
     """  # noqa: E501
 
     name: StrictStr = Field(
-        description="The name of the DAG. Creating a DAG with a name that is already taken by any workflow fails."
+        description="The name of the DAG. Creating a DAG with the name of an existing dynamic DAG replaces it; a name taken by any other workflow fails."
     )
     tasks: List[V1DynamicDagTask]
     on_failure_task: Optional[V1DynamicDagTask] = Field(

@@ -20,7 +20,7 @@ RSpec.describe "DynamicDag" do
     )
     created = dag.create
 
-    expect { dag.create }.to raise_error(/already exists/)
+    expect(dag.create.workflow_id).to eq(created.workflow_id)
 
     tasks = [DYNAMIC_DAG_GREET, DYNAMIC_DAG_SHOUT, DYNAMIC_DAG_SKIPPED]
 

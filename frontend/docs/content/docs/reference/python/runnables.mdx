@@ -1022,7 +1022,7 @@ The DAG's workflow id, which is `None` until the DAG has been created.
 
 Register this DAG with Hatchet so it can be run.
 
-Every task must already be registered by a worker. Raises if a workflow with this DAG's name already exists.
+Every task must already be registered by a worker. Replaces the DAG if a dynamic DAG with this name already exists, and raises if the name belongs to any other workflow.
 
 Returns:
 
@@ -1034,7 +1034,7 @@ Returns:
 
 Register this DAG with Hatchet so it can be run.
 
-Every task must already be registered by a worker. Raises if a workflow with this DAG's name already exists.
+Every task must already be registered by a worker. Replaces the DAG if a dynamic DAG with this name already exists, and raises if the name belongs to any other workflow.
 
 Returns:
 

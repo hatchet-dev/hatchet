@@ -131,7 +131,7 @@ module Hatchet
     end
 
     # Register this DAG with Hatchet so it can be run. Every task must already be registered by a
-    # worker. Raises if a workflow with this DAG's name already exists.
+    # worker. Replaces the DAG if a dynamic DAG with this name already exists, and raises if the name belongs to any other workflow.
     #
     # @return [DynamicDag] The DAG as Hatchet stored it, whose {#workflow_id} or {#to_json} can be saved to rebuild it later
     def create
