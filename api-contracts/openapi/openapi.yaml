@@ -159,6 +159,8 @@ paths:
     $ref: "./paths/user/user.yaml#/current"
   /api/v1/users/current/preferences:
     $ref: "./paths/user/user.yaml#/preferences"
+  /api/v1/users/current/preferences/timezones:
+    $ref: "./paths/user/user.yaml#/preference-timezones"
   /api/v1/users/password:
     $ref: "./paths/user/user.yaml#/update-password"
   /api/v1/users/register:

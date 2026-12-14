@@ -1502,6 +1502,12 @@ type UserTenantPublic struct {
 // UserTheme The dashboard color theme. `system` follows the operating system setting.
 type UserTheme string
 
+// UserTimezoneList defines model for UserTimezoneList.
+type UserTimezoneList struct {
+	// Timezones The IANA time zone names a user can save as their time zone preference.
+	Timezones []string `json:"timezones"`
+}
+
 // V1AdditionalMetadataOperator defines model for V1AdditionalMetadataOperator.
 type V1AdditionalMetadataOperator string
 
@@ -4864,6 +4870,9 @@ type ClientInterface interface {
 
 	UserUpdatePreferences(ctx context.Context, body UserUpdatePreferencesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UserListTimezones request
+	UserListTimezones(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UserUpdateGithubOauthCallback request
 	UserUpdateGithubOauthCallback(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -7163,6 +7172,18 @@ func (c *Client) UserUpdatePreferencesWithBody(ctx context.Context, contentType 
 
 func (c *Client) UserUpdatePreferences(ctx context.Context, body UserUpdatePreferencesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUserUpdatePreferencesRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UserListTimezones(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUserListTimezonesRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -16425,6 +16446,33 @@ func NewUserUpdatePreferencesRequestWithBody(server string, contentType string, 
 	return req, nil
 }
 
+// NewUserListTimezonesRequest generates requests for UserListTimezones
+func NewUserListTimezonesRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/users/current/preferences/timezones")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUserUpdateGithubOauthCallbackRequest generates requests for UserUpdateGithubOauthCallback
 func NewUserUpdateGithubOauthCallbackRequest(server string) (*http.Request, error) {
 	var err error
@@ -17887,6 +17935,9 @@ type ClientWithResponsesInterface interface {
 	UserUpdatePreferencesWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UserUpdatePreferencesResponse, error)
 
 	UserUpdatePreferencesWithResponse(ctx context.Context, body UserUpdatePreferencesJSONRequestBody, reqEditors ...RequestEditorFn) (*UserUpdatePreferencesResponse, error)
+
+	// UserListTimezonesWithResponse request
+	UserListTimezonesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UserListTimezonesResponse, error)
 
 	// UserUpdateGithubOauthCallbackWithResponse request
 	UserUpdateGithubOauthCallbackWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UserUpdateGithubOauthCallbackResponse, error)
@@ -21670,6 +21721,32 @@ func (r UserUpdatePreferencesResponse) StatusCode() int {
 	return 0
 }
 
+type UserListTimezonesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *UserTimezoneList
+	JSON400      *APIErrors
+	JSON401      *APIErrors
+	JSON405      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r UserListTimezonesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UserListTimezonesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UserUpdateGithubOauthCallbackResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -23882,6 +23959,15 @@ func (c *ClientWithResponses) UserUpdatePreferencesWithResponse(ctx context.Cont
 		return nil, err
 	}
 	return ParseUserUpdatePreferencesResponse(rsp)
+}
+
+// UserListTimezonesWithResponse request returning *UserListTimezonesResponse
+func (c *ClientWithResponses) UserListTimezonesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UserListTimezonesResponse, error) {
+	rsp, err := c.UserListTimezones(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUserListTimezonesResponse(rsp)
 }
 
 // UserUpdateGithubOauthCallbackWithResponse request returning *UserUpdateGithubOauthCallbackResponse
@@ -31265,6 +31351,60 @@ func ParseUserUpdatePreferencesResponse(rsp *http.Response) (*UserUpdatePreferen
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest UserPreferences
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUserListTimezonesResponse parses an HTTP response from a UserListTimezonesWithResponse call
+func ParseUserListTimezonesResponse(rsp *http.Response) (*UserListTimezonesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UserListTimezonesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UserTimezoneList
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
