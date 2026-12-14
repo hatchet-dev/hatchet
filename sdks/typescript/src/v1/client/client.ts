@@ -49,6 +49,7 @@ import type { LegacyWorkflow } from '../../legacy/legacy-transformer';
 import { getWorkflowName } from '../../legacy/legacy-transformer';
 import { IHatchetClient } from './client.interface';
 import { CreateWorkerOpts, Worker } from './worker/worker';
+import { fetchEngineVersion } from './worker/deprecated/legacy-worker';
 import {
   CELClient,
   CronClient,
@@ -620,6 +621,20 @@ export class HatchetClient<
       );
     }
     return this._dispatcher;
+  }
+
+  private _engineVersion: string | undefined;
+
+  /**
+   * Fetches the engine version the first time it is needed and reuses it afterwards.
+   * @returns The engine version, or undefined if the engine is too old to report it.
+   * @internal
+   */
+  async getEngineVersion(): Promise<string | undefined> {
+    if (!this._engineVersion) {
+      this._engineVersion = await fetchEngineVersion(this);
+    }
+    return this._engineVersion;
   }
 
   private _event: EventClient | undefined;

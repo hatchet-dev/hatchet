@@ -21,6 +21,7 @@ module Hatchet
       # @return [Hatchet::DynamicDag]
       # @raise [ArgumentError] If the DAG runs a task that is not in +tasks+
       def get(workflow_id, tasks:)
+        DynamicDag.check_engine_supports_dynamic_dags(@client)
         DynamicDag.from_proto(@client.admin_grpc.get_dynamic_dag(workflow_id), tasks: tasks, client: @client)
       end
 

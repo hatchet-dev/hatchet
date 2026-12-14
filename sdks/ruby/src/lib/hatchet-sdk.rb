@@ -368,6 +368,13 @@ module Hatchet
       @dispatcher_grpc ||= Clients::Grpc::Dispatcher.new(config: @config, channel: channel)
     end
 
+    # The engine version, fetched the first time it is needed and reused afterwards.
+    #
+    # @return [String, nil] The engine version, or nil if the engine is too old to report it
+    def engine_version
+      @engine_version ||= dispatcher_grpc.get_version
+    end
+
     # gRPC Admin client (lazy-initialized).
     # Uses both v0 WorkflowService and v1 AdminService stubs.
     #

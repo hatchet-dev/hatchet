@@ -18,11 +18,32 @@ from hatchet_sdk.contracts.v1.workflows_pb2 import (
 from hatchet_sdk.contracts.v1.workflows_pb2 import (
     DynamicDag as DynamicDagProto,
 )
+from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from hatchet_sdk.runnables.types import R, TWorkflowInput, WorkflowConfig
 from hatchet_sdk.runnables.workflow import Standalone, Workflow
 
 if TYPE_CHECKING:
     from hatchet_sdk import Hatchet
+
+
+def _check_engine_supports_dynamic_dags(client: "Hatchet") -> None:
+    version = client._get_engine_version()
+
+    if not version or semver_less_than(version, MinEngineVersion.DYNAMIC_DAG):
+        raise RuntimeError(
+            f"Dynamic DAGs require engine >= {MinEngineVersion.DYNAMIC_DAG.value} "
+            f"(connected: {version or 'unknown'}). Please upgrade your Hatchet engine."
+        )
+
+
+async def _aio_check_engine_supports_dynamic_dags(client: "Hatchet") -> None:
+    version = await client.aio_get_engine_version()
+
+    if not version or semver_less_than(version, MinEngineVersion.DYNAMIC_DAG):
+        raise RuntimeError(
+            f"Dynamic DAGs require engine >= {MinEngineVersion.DYNAMIC_DAG.value} "
+            f"(connected: {version or 'unknown'}). Please upgrade your Hatchet engine."
+        )
 
 
 class DynamicDagTask(Generic[TWorkflowInput]):
@@ -105,6 +126,7 @@ class DynamicDag(Workflow[TWorkflowInput]):
 
         :returns: The DAG as Hatchet stored it, whose `workflow_id` or `to_json` can be saved to rebuild it later.
         """
+        _check_engine_supports_dynamic_dags(self._client)
         response = self._client._admin_client.create_dynamic_dag(self._request)
 
         return DynamicDag(
@@ -122,6 +144,7 @@ class DynamicDag(Workflow[TWorkflowInput]):
 
         :returns: The DAG as Hatchet stored it, whose `workflow_id` or `to_json` can be saved to rebuild it later.
         """
+        await _aio_check_engine_supports_dynamic_dags(self._client)
         response = await self._client._admin_client.aio_create_dynamic_dag(
             self._request
         )
@@ -250,6 +273,8 @@ class DynamicDagsClient:
 
         :returns: The `DynamicDag`.
         """
+        _check_engine_supports_dynamic_dags(self._client)
+
         return dynamic_dag_from_proto(
             self._client._admin_client.get_dynamic_dag(workflow_id), tasks, self._client
         )

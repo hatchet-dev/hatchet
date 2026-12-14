@@ -2,6 +2,7 @@ import { InputType } from '../../types';
 import {
   DynamicDagDeclaration,
   StandaloneTask,
+  checkEngineSupportsDynamicDags,
   dynamicDagFromJson,
   dynamicDagFromProto,
 } from '../../dynamic-dag';
@@ -29,6 +30,8 @@ export class DynamicDagsClient {
     workflowId: string,
     options: { tasks: StandaloneTask<I>[] }
   ): Promise<DynamicDagDeclaration<I>> {
+    await checkEngineSupportsDynamicDags(this.client);
+
     return dynamicDagFromProto(
       await this.client.admin.getDynamicDag(workflowId),
       options.tasks,

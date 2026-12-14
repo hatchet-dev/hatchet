@@ -8,6 +8,7 @@ class MinEngineVersion(StrEnum):
     OBSERVABILITY = "v0.82.0"
     BATCHING = "v0.88.1"
     RETRY_AFTER = "v0.111.0"
+    DYNAMIC_DAG = "v0.125.0"
 
 
 def parse_semver(v: str) -> tuple[int, int, int]:

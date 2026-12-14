@@ -24,6 +24,7 @@ module Hatchet
     def self.from_json: (String dag_json, tasks: Array[Task], client: Client) -> DynamicDag
     def self.from_proto: (untyped proto, tasks: Array[Task], client: Client) -> DynamicDag
     def self.action_name_of_standalone_task: (Task task, Config config) -> String
+    def self.check_engine_supports_dynamic_dags: (Client client) -> void
 
     def create: () -> DynamicDag
     def to_json: (*untyped) -> String

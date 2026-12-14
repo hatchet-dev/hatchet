@@ -90,6 +90,7 @@ class Hatchet:
             logger.setLevel(logging.DEBUG)
 
         self._dispatcher_client = DispatcherClient(self._config)
+        self._engine_version: str | None = None
         self._event_client = EventClient(self._config)
         self._listener_client = RunEventListenerClient(self._config)
         self._workflow_listener_client = PooledWorkflowRunListener(self._config)
@@ -299,7 +300,13 @@ class Hatchet:
         :return: The engine version string, or ``None`` if the engine is too old
             to support GetVersion.
         """
-        return await self._dispatcher_client.get_version()
+        return await self._dispatcher_client.aio_get_version()
+
+    def _get_engine_version(self) -> str | None:
+        if self._engine_version is None:
+            self._engine_version = self._dispatcher_client.get_version()
+
+        return self._engine_version
 
     def worker(
         self,

@@ -31,6 +31,9 @@ type Client struct {
 
 	embeddedShutdown func(context.Context) error
 
+	engineVersionMu sync.Mutex
+	engineVersion   string
+
 	// Feature clients (lazy loaded)
 	metrics    *features.MetricsClient
 	rateLimits *features.RateLimitsClient
