@@ -112,10 +112,7 @@ active_workers AS (
     FROM "Worker"
     WHERE
         "tenantId" = ANY($1::uuid[])
-        AND "dispatcherId" IS NOT NULL
-        AND "lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
-        AND "isActive" = true
-        AND "isPaused" = false
+        AND "lastHeartbeatAt" >= NOW() - INTERVAL '1 day'
     GROUP BY "tenantId"
 )
 
