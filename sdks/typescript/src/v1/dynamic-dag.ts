@@ -37,12 +37,12 @@ export type DynamicDagTask<I extends InputType> = {
 /**
  * A DAG of standalone tasks that workers have already registered, built at runtime. Create it
  * once with `create`, then either save the created DAG's `workflowId` and fetch it later with
- * `hatchet.getDynamicDag`, or save `toJson` and rebuild it later without calling Hatchet with
- * `hatchet.dynamicDagFromJson`. Either way it can be run, scheduled, or have its runs listed like any
+ * `hatchet.dynamicDags.get`, or save `toJson` and rebuild it later without calling Hatchet with
+ * `hatchet.dynamicDags.fromJson`. Either way it can be run, scheduled, or have its runs listed like any
  * other workflow. Every run's input is passed to each task, and a run's result is each task's output
  * keyed by task name (see `getTaskOutput`).
  *
- * Create these with `hatchet.dynamicDag`, `hatchet.getDynamicDag`, or `hatchet.dynamicDagFromJson`.
+ * Create these with `hatchet.dynamicDag`, `hatchet.dynamicDags.get`, or `hatchet.dynamicDags.fromJson`.
  */
 export class DynamicDagDeclaration<
   I extends InputType = UnknownInputType,
@@ -100,7 +100,7 @@ export class DynamicDagDeclaration<
   }
 
   /**
-   * Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamicDagFromJson`.
+   * Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamicDags.fromJson`.
    * @returns The DAG and its `workflowId` as JSON.
    * @throws If the DAG has not been created.
    */

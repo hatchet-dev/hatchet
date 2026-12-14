@@ -37,8 +37,8 @@ async def test_dynamic_dag(hatchet: Hatchet) -> None:
     assert created.workflow_id is not None
 
     tasks = [dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped]
-    fetched = await hatchet.aio_get_dynamic_dag(created.workflow_id, tasks=tasks)
-    rebuilt = hatchet.dynamic_dag_from_json(created.to_json(), tasks=tasks)
+    fetched = await hatchet.dynamic_dags.aio_get(created.workflow_id, tasks=tasks)
+    rebuilt = hatchet.dynamic_dags.from_json(created.to_json(), tasks=tasks)
 
     assert fetched.workflow_id == created.workflow_id
     assert fetched.name == created.name

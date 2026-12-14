@@ -34,7 +34,7 @@ func TestDynamicDag(t *testing.T) {
 
 	tasks := []*hatchet.StandaloneTask{testDynamicDagGreet, testDynamicDagShout, testDynamicDagSkipped}
 
-	fetched, err := sharedClient.GetDynamicDag(ctx, created.GetWorkflowId(), tasks)
+	fetched, err := sharedClient.DynamicDags().Get(ctx, created.GetWorkflowId(), tasks)
 	require.NoError(t, err)
 	require.Equal(t, created.GetWorkflowId(), fetched.GetWorkflowId())
 	require.Equal(t, created.GetName(), fetched.GetName())
@@ -42,7 +42,7 @@ func TestDynamicDag(t *testing.T) {
 	saved, err := created.ToJSON()
 	require.NoError(t, err)
 
-	rebuilt, err := sharedClient.NewDynamicDagFromJSON(saved, tasks)
+	rebuilt, err := sharedClient.DynamicDags().FromJSON(saved, tasks)
 	require.NoError(t, err)
 
 	rebuiltJSON, err := rebuilt.ToJSON()

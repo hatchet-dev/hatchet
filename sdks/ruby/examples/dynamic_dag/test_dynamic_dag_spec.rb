@@ -24,11 +24,11 @@ RSpec.describe "DynamicDag" do
 
     tasks = [DYNAMIC_DAG_GREET, DYNAMIC_DAG_SHOUT, DYNAMIC_DAG_SKIPPED]
 
-    fetched = HATCHET.get_dynamic_dag(created.workflow_id, tasks: tasks)
+    fetched = HATCHET.dynamic_dags.get(created.workflow_id, tasks: tasks)
     expect(fetched.workflow_id).to eq(created.workflow_id)
     expect(fetched.name).to eq(created.name)
 
-    rebuilt = HATCHET.dynamic_dag_from_json(created.to_json, tasks: tasks)
+    rebuilt = HATCHET.dynamic_dags.from_json(created.to_json, tasks: tasks)
     expect(rebuilt.to_json).to eq(created.to_json)
 
     result = rebuilt.run({ "name" => "Hatchet" })

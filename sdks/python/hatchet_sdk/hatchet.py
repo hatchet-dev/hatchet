@@ -4,7 +4,6 @@ from collections.abc import Callable, Sequence
 from datetime import timedelta
 from typing import Any, Concatenate, Literal, ParamSpec, cast, overload
 
-from google.protobuf import json_format
 from pydantic import TypeAdapter
 
 from hatchet_sdk import Context, DurableContext
@@ -13,7 +12,6 @@ from hatchet_sdk.clients.dispatcher.dispatcher import DispatcherClient
 from hatchet_sdk.clients.listeners.run_event_listener import RunEventListenerClient
 from hatchet_sdk.clients.listeners.workflow_listener import PooledWorkflowRunListener
 from hatchet_sdk.config import ClientConfig, EmbeddedHatchetConfig
-from hatchet_sdk.contracts.v1.workflows_pb2 import DynamicDag as DynamicDagProto
 from hatchet_sdk.embedded import resolve_embedded_connection
 from hatchet_sdk.features.cel import CELClient
 from hatchet_sdk.features.cron import CronClient
@@ -34,8 +32,8 @@ from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.contextvars import ctx_hatchet_context
 from hatchet_sdk.runnables.dynamic_dag import (
     DynamicDag,
+    DynamicDagsClient,
     DynamicDagTask,
-    dynamic_dag_from_proto,
     dynamic_dag_from_tasks,
 )
 from hatchet_sdk.runnables.eviction import (
@@ -97,6 +95,7 @@ class Hatchet:
         self._workflow_listener_client = PooledWorkflowRunListener(self._config)
         self._cel_client = CELClient(self._config)
         self._cron_client = CronClient(self._config)
+        self._dynamic_dags_client = DynamicDagsClient(self)
         self._filters_client = FiltersClient(self._config)
         self._logs_client = LogsClient(self._config)
         self._metrics_client = MetricsClient(self._config)
@@ -178,6 +177,13 @@ class Hatchet:
         The cron client is a client for managing cron workflows within Hatchet.
         """
         return self._cron_client
+
+    @property
+    def dynamic_dags(self) -> DynamicDagsClient:
+        """
+        The dynamic DAGs client is a client for fetching dynamic DAGs created with `hatchet.dynamic_dag`, or rebuilding them from saved JSON.
+        """
+        return self._dynamic_dags_client
 
     @property
     def filters(self) -> FiltersClient:
@@ -481,7 +487,7 @@ class Hatchet:
         """
         Define a DAG of standalone tasks that are already registered by a worker.
 
-        Call `create` on the result to register it, then save the created DAG's `workflow_id` to fetch it later with `get_dynamic_dag`, or its `to_json` to rebuild it later with `dynamic_dag_from_json`.
+        Call `create` on the result to register it, then save the created DAG's `workflow_id` to fetch it later with `hatchet.dynamic_dags.get`, or its `to_json` to rebuild it later with `hatchet.dynamic_dags.from_json`.
 
         :param name: The name of the DAG.
 
@@ -490,63 +496,6 @@ class Hatchet:
         :returns: The `DynamicDag`, which can be created, run, scheduled, and so on.
         """
         return dynamic_dag_from_tasks(name, tasks, self)
-
-    def get_dynamic_dag(
-        self,
-        workflow_id: str,
-        *,
-        tasks: Sequence[Standalone[TWorkflowInput, Any]],
-    ) -> DynamicDag[TWorkflowInput]:
-        """
-        Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
-
-        :param workflow_id: The `workflow_id` of the created DAG.
-
-        :param tasks: The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list.
-
-        :returns: The `DynamicDag`.
-        """
-        return dynamic_dag_from_proto(
-            self._admin_client.get_dynamic_dag(workflow_id), tasks, self
-        )
-
-    async def aio_get_dynamic_dag(
-        self,
-        workflow_id: str,
-        *,
-        tasks: Sequence[Standalone[TWorkflowInput, Any]],
-    ) -> DynamicDag[TWorkflowInput]:
-        """
-        Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
-
-        :param workflow_id: The `workflow_id` of the created DAG.
-
-        :param tasks: The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list.
-
-        :returns: The `DynamicDag`.
-        """
-        return await asyncio.to_thread(
-            lambda: self.get_dynamic_dag(workflow_id, tasks=tasks)
-        )
-
-    def dynamic_dag_from_json(
-        self,
-        dag_json: str | bytes,
-        *,
-        tasks: Sequence[Standalone[TWorkflowInput, Any]],
-    ) -> DynamicDag[TWorkflowInput]:
-        """
-        Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it.
-
-        :param dag_json: The output of `DynamicDag.to_json`.
-
-        :param tasks: The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list.
-
-        :returns: The `DynamicDag`.
-        """
-        return dynamic_dag_from_proto(
-            json_format.Parse(dag_json, DynamicDagProto()), tasks, self
-        )
 
     @overload
     def task(
