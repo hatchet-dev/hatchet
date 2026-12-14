@@ -8,7 +8,7 @@ import {
 import type { BadgeProps } from '@/components/v1/ui/badge';
 import { Badge } from '@/components/v1/ui/badge';
 import type { Worker } from '@/lib/api';
-import { cn } from '@/lib/utils';
+import { cn, lookup } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -48,7 +48,7 @@ type StatusConfig = {
   label: string;
 };
 
-const WorkerStatusConfigs: Record<string, StatusConfig> = {
+const WorkerStatusConfigs = {
   ACTIVE: {
     colors:
       'text-green-800 dark:text-green-300 bg-green-500/20 ring-green-500/30',
@@ -69,7 +69,7 @@ const WorkerStatusConfigs: Record<string, StatusConfig> = {
     primaryOKLCH: 'oklch(0.795 0.184 86.047)',
     label: 'Paused',
   },
-};
+} satisfies Record<string, StatusConfig>;
 
 export function WorkerStatusBadge({
   status,
@@ -88,7 +88,7 @@ export function WorkerStatusBadge({
         primaryOKLCH: 'oklch(0.551 0.027 264.364)',
         label: 'Unknown',
       }
-    : WorkerStatusConfigs[status] || {
+    : lookup(WorkerStatusConfigs, status) || {
         colors:
           'text-gray-800 dark:text-gray-300 bg-gray-500/20 ring-gray-500/30',
         primary: 'text-gray-500 bg-gray-500',

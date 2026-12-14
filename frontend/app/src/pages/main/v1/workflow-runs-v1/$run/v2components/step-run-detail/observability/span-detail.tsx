@@ -30,8 +30,7 @@ interface ChildError {
 function collectChildErrors(node: OtelSpanTree): ChildError[] {
   const errors: ChildError[] = [];
   const stack = [...node.children];
-  while (stack.length > 0) {
-    const child = stack.pop()!;
+  for (let child = stack.pop(); child; child = stack.pop()) {
     if (child.statusCode === OtelStatusCode.ERROR && child.statusMessage) {
       const taskName =
         child.spanAttributes?.['hatchet.step_name'] ??

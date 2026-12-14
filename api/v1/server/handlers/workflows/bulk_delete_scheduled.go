@@ -2,7 +2,6 @@ package workflows
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -64,7 +63,7 @@ func (t *WorkflowService) WorkflowScheduledBulkDelete(ctx echo.Context, request 
 		if filter.AdditionalMetadata != nil {
 			additionalMetadata := make(map[string]interface{}, len(*filter.AdditionalMetadata))
 			for _, v := range *filter.AdditionalMetadata {
-				splitValue := strings.Split(fmt.Sprintf("%v", v), ":")
+				splitValue := strings.SplitN(v, ":", 2)
 				if len(splitValue) == 2 {
 					additionalMetadata[splitValue[0]] = splitValue[1]
 				} else {

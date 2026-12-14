@@ -29,10 +29,10 @@ const HIDDEN_USAGE_FEATURE_IDS = new Set([
   'ingested_bytes',
 ]);
 
-const DAILY_LIMIT_BY_PERIOD: Record<string, string> = {
+const DAILY_LIMIT_BY_PERIOD = {
   task_runs: 'task_runs_daily_limit',
   events: 'events_daily_limit',
-};
+} as const satisfies Record<string, string>;
 
 const PERIOD_BY_DAILY_LIMIT: Record<string, string> = Object.fromEntries(
   Object.entries(DAILY_LIMIT_BY_PERIOD).map(([periodId, dailyId]) => [
@@ -41,10 +41,10 @@ const PERIOD_BY_DAILY_LIMIT: Record<string, string> = Object.fromEntries(
   ]),
 );
 
-const FEATURE_TO_RESOURCE: Record<string, TenantResource> = {
+const FEATURE_TO_RESOURCE = {
   task_runs: TenantResource.TASK_RUN,
   events: TenantResource.EVENT,
-};
+} as const satisfies Record<string, TenantResource>;
 
 export const DAILY_LIMIT_WARN_PERCENT = 75;
 export const DAILY_LIMIT_CRITICAL_PERCENT = 90;
@@ -404,17 +404,16 @@ export function dailyMeterSeverity(
   return 'ok';
 }
 
-const DAILY_LIMIT_ALERTS: Record<string, { featureId: string; name: string }> =
-  {
-    task_runs: {
-      featureId: 'task_runs_daily_limit',
-      name: 'Daily Task Runs',
-    },
-    events: {
-      featureId: 'events_daily_limit',
-      name: 'Daily External Events',
-    },
-  };
+const DAILY_LIMIT_ALERTS = {
+  task_runs: {
+    featureId: 'task_runs_daily_limit',
+    name: 'Daily Task Runs',
+  },
+  events: {
+    featureId: 'events_daily_limit',
+    name: 'Daily External Events',
+  },
+} as const satisfies Record<string, { featureId: string; name: string }>;
 
 export type DailyLimitAlert = {
   featureId: string;
@@ -460,7 +459,7 @@ export function dailyLimitAlerts(
 export function selectDailyMeters(
   tenants: OrganizationTenantResourceLimits[],
   tenantId: string,
-): Partial<Record<string, DailyMeter>> {
+) {
   const selected =
     tenantId === 'all'
       ? tenants

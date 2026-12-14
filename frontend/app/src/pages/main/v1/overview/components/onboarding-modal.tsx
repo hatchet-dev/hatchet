@@ -147,7 +147,10 @@ export function OnboardingModal({
   const createProfileTokenMutation = useMutation({
     mutationKey: ['api-token:create:profile', tenantId],
     mutationFn: async (data: CreateAPITokenRequest) => {
-      const res = await api.apiTokenCreate(tenantId!, data);
+      if (!tenantId) {
+        throw new Error('No tenant id');
+      }
+      const res = await api.apiTokenCreate(tenantId, data);
       return res.data;
     },
     onSuccess: (data) => {

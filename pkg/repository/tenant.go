@@ -189,6 +189,8 @@ type TenantRepository interface {
 	DeleteTenant(ctx context.Context, id uuid.UUID) error
 
 	GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error)
+
+	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
 }
 
 type tenantRepository struct {
@@ -958,4 +960,8 @@ func getPartitionName() pgtype.Text {
 	}
 
 	return sqlchelpers.TextFromStr(hostname)
+}
+
+func (r *tenantRepository) CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error) {
+	return r.queries.CountTenantFeatureUsage(ctx, r.pool.ForShared(), tenantIds)
 }

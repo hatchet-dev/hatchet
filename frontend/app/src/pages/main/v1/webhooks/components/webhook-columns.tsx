@@ -25,7 +25,7 @@ export const WebhookActionsCell = ({ webhook }: { webhook: V1Webhook }) => {
   const webhookUrl = createWebhookURL(webhook.name);
 
   const handleCopy = (url: string) => {
-    navigator.clipboard.writeText(url);
+    void navigator.clipboard.writeText(url);
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 1000);
     setTimeout(() => setIsDropdownOpen(false), 400);

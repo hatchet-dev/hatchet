@@ -109,7 +109,7 @@ function onSuccessTaskOf(
       onSuccess.executionTimeout || workflow.taskDefaults?.executionTimeout || '60s',
     scheduleTimeout: onSuccess.scheduleTimeout || workflow.taskDefaults?.scheduleTimeout,
     parents,
-    retries: onSuccess.retries || workflow.taskDefaults?.retries || 0,
+    retries: onSuccess.retries ?? workflow.taskDefaults?.retries ?? 0,
     rateLimits: onSuccess.rateLimits || workflow.taskDefaults?.rateLimits,
     desiredWorkerLabels: onSuccess.desiredWorkerLabels || workflow.taskDefaults?.workerLabels,
     concurrency: onSuccess.concurrency || workflow.taskDefaults?.concurrency,
@@ -150,7 +150,7 @@ function onFailureTaskOf(workflow: WorkflowDefinition): CreateTaskOpts | undefin
     scheduleTimeout: scheduleTimeout ? durationToString(scheduleTimeout) : undefined,
     inputs: '{}',
     parents: [],
-    retries: onFailure.retries || workflow.taskDefaults?.retries || 0,
+    retries: onFailure.retries ?? workflow.taskDefaults?.retries ?? 0,
     rateLimits: mapRateLimitPb(onFailure.rateLimits || workflow.taskDefaults?.rateLimits),
     workerLabels: mapWorkerLabelPb(
       onFailure.desiredWorkerLabels || workflow.taskDefaults?.workerLabels
@@ -267,7 +267,7 @@ export function workflowToProto(
       userData: '{}',
       // Batch tasks buffer many concurrent runs into a single execution; per-item retry
       // semantics don't apply, so retries is always forced to 0.
-      retries: batchOf(task) ? 0 : task.retries || workflow.taskDefaults?.retries || 0,
+      retries: batchOf(task) ? 0 : (task.retries ?? workflow.taskDefaults?.retries ?? 0),
       rateLimits: mapRateLimitPb(task.rateLimits || workflow.taskDefaults?.rateLimits),
       workerLabels: mapWorkerLabelPb(
         task.desiredWorkerLabels || workflow.taskDefaults?.workerLabels

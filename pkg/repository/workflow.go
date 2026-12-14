@@ -1028,7 +1028,7 @@ func mergeWorkflowConcurrencyOntoSingleTask(opts *CreateWorkflowVersionOpts) {
 		return
 	}
 
-	if len(opts.Tasks) != 1 || opts.OnFailure != nil {
+	if len(opts.Tasks) != 1 || opts.OnFailure != nil || opts.IsDynamicDag {
 		return
 	}
 
@@ -1048,11 +1048,11 @@ func mergeWorkflowConcurrencyOntoOrchestrator(opts *CreateWorkflowVersionOpts, o
 }
 
 func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sqlcv1.DBTX, tenantId, workflowId uuid.UUID, opts *CreateWorkflowVersionOpts, oldWorkflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*uuid.UUID, error) {
-	if opts.IsDynamicDag && oldWorkflowVersion != nil {
-		return nil, &DynamicDagError{Err: fmt.Errorf("a workflow named %q already exists", opts.Name)}
+	if opts.IsDynamicDag && oldWorkflowVersion != nil && !oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, &DynamicDagError{Err: fmt.Errorf("a workflow named %q already exists and is not a dynamic dag", opts.Name)}
 	}
 
-	if oldWorkflowVersion != nil && oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+	if !opts.IsDynamicDag && oldWorkflowVersion != nil && oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
 		return nil, &DynamicDagError{Err: fmt.Errorf("a dynamic dag named %q already exists", opts.Name)}
 	}
 
@@ -1061,7 +1061,7 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 	mergeWorkflowConcurrencyOntoSingleTask(opts)
 
 	// todo: maybe don't need `len` check here?
-	isUsingDagOperator := (len(opts.Tasks) > 1 || opts.OnFailure != nil)
+	isUsingDagOperator := len(opts.Tasks) > 1 || opts.OnFailure != nil || opts.IsDynamicDag
 
 	if isUsingDagOperator {
 		var retentionPeriod *string

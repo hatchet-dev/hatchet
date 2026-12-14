@@ -18,6 +18,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/auth/token"
+	"github.com/hatchet-dev/hatchet/pkg/config/loader/loaderutils"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -520,6 +521,11 @@ func (r *turnRunner) ensureInstance(ctx context.Context, provider *providerEntry
 	}
 	if runToken != "" {
 		opts.Env = map[string]string{"HATCHET_CLIENT_TOKEN": runToken}
+		conf, err := loaderutils.GetConfFromJWT(runToken)
+		if err != nil {
+			return Instance{}, false, fmt.Errorf("read run token of sandbox %s: %w", sb.ID, err)
+		}
+		opts.Egress = opts.Egress.withHost(conf.GrpcBroadcastAddress)
 	}
 	if sb.LatestSnapshotID.Valid {
 		snap, err := r.repo.GetSnapshot(ctx, r.tenantId, sb.LatestSnapshotID.String)

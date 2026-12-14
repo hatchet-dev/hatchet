@@ -1,5 +1,11 @@
 {
-  "pages": ["index", "setup", "providers", "using-sandboxes"],
+  "pages": [
+    "index",
+    "setup",
+    "providers",
+    "using-sandboxes",
+    "sandbox-identity"
+  ],
   "title": "Sandboxes",
   "defaultOpen": false
 }

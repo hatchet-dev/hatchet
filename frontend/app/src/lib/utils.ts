@@ -8,7 +8,14 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function getFieldErrors(apiErrors: APIErrors): Record<string, string> {
+export function lookup<V>(
+  table: Readonly<Record<string, V>>,
+  key: string,
+): V | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+export function getFieldErrors(apiErrors: APIErrors) {
   const fieldErrors: Record<string, string> = {};
 
   if (!apiErrors.errors) {
@@ -61,6 +68,12 @@ export function relativeDate(date?: string | number) {
   return capitalize(rtf.format(value, time.unitOfTime));
 }
 
+interface RelativeTime {
+  when: 'past' | 'now' | 'future';
+  unitOfTime: Intl.RelativeTimeFormatUnit;
+  time: number;
+}
+
 function timeFrom(time: string | number, secondTime?: string | number) {
   // Get timestamps
   const unixTime = new Date(time).getTime();
@@ -78,11 +91,7 @@ function timeFrom(time: string | number, secondTime?: string | number) {
   let difference = unixTime / 1000 - now / 1000;
 
   // Setup return object
-  const tfn: {
-    when: 'past' | 'now' | 'future';
-    unitOfTime: Intl.RelativeTimeFormatUnit;
-    time: number;
-  } = {
+  const tfn: RelativeTime = {
     when: 'now',
     unitOfTime: 'seconds',
     time: 0,
@@ -154,10 +163,12 @@ export const emptyGolangUUID = '00000000-0000-0000-0000-000000000000';
 // error renders as one long line. This pretty-prints JSON errors and turns
 // `\n` escapes inside string values into real line breaks. The result is for
 // reading only and is not always valid JSON.
-export function formatErrorForDisplay(error: string): {
+interface FormattedError {
   code: string;
   language: 'json' | 'text';
-} {
+}
+
+export function formatErrorForDisplay(error: string): FormattedError {
   let parsed: unknown;
 
   try {

@@ -207,7 +207,7 @@ export function useTenantLogs() {
 
   const fetchOlderLogs = useCallback(() => {
     if (logsQuery.hasNextPage && !logsQuery.isFetchingNextPage) {
-      logsQuery.fetchNextPage();
+      void logsQuery.fetchNextPage();
     }
   }, [logsQuery]);
 

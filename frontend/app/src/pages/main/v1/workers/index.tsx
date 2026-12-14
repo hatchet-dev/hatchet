@@ -149,7 +149,7 @@ function WorkersTable() {
       columnKeyToName={WorkerColumn}
       refetchProps={{
         isRefetching: listWorkersQuery.isRefetching,
-        onRefetch: listWorkersQuery.refetch,
+        onRefetch: () => void listWorkersQuery.refetch(),
       }}
       onResetFilters={resetFilters}
       pagination={pagination}

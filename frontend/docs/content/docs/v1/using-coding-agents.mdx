@@ -7,7 +7,6 @@ import { Tabs } from "@/components/nextra-compat";
 import UniversalTabs from "@/components/UniversalTabs";
 import { Snippet } from "@/components/code";
 import { snippets } from "@/lib/generated/snippets";
-import { McpUrl } from "@/components/McpSetup";
 import Keywords from "@/components/Keywords";
 
 # Using Coding Agents
@@ -30,7 +29,17 @@ Run the following command in your project root to install the skill package:
 hatchet skills install
 ```
 
-This creates a `skills/hatchet-cli/` directory with step-by-step reference files and appends a section to your project's `AGENTS.md` (and `CLAUDE.md`) pointing agents to the right file for each task.
+This creates a `skills/hatchet-cli/` directory with step-by-step reference files and appends a section to your project's root `AGENTS.md` pointing agents to the right file for each task. It does not write a root `CLAUDE.md`. If you use Claude Code, add a `CLAUDE.md` that imports the section:
+
+```text copy
+@AGENTS.md
+```
+
+The command asks for confirmation before it writes anything. When an agent or script runs it without a terminal, pass `--force` to skip the prompts. Otherwise the install is cancelled:
+
+```bash copy
+hatchet skills install --force
+```
 
 **Install to a custom directory:**
 
@@ -106,7 +115,7 @@ For any AI tool that supports [llms.txt](https://llmstxt.org/), Hatchet docs are
 | **llms.txt** (index)         | [docs.hatchet.run/llms.txt](https://docs.hatchet.run/llms.txt)           |
 | **llms-full.txt** (all docs) | [docs.hatchet.run/llms-full.txt](https://docs.hatchet.run/llms-full.txt) |
 | **Per-page markdown**        | `docs.hatchet.run/llms/{section}/{page}.md`                              |
-| **MCP endpoint**             | <McpUrl />                                                               |
+| **MCP endpoint**             | [docs.hatchet.run/api/mcp](https://docs.hatchet.run/api/mcp)             |
 
 Every documentation page also includes a `<link rel="alternate" type="text/markdown">` header
 pointing to its markdown version, and a "View as Markdown" link at the top of the page.

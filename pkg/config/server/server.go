@@ -815,6 +815,16 @@ type SandboxOperatorConfigFile struct {
 
 	AllowEmptyInfraCIDRs bool `mapstructure:"allowEmptyInfraCidrs" json:"allowEmptyInfraCidrs,omitempty" default:"false"`
 	InsecureDestinations bool `mapstructure:"insecureDestinations" json:"insecureDestinations,omitempty" default:"false"`
+
+	// BlocklistExceptions are CIDR ranges the sandbox operator may reach even though the
+	// built-in denylist or OperatorInfraBlockedCIDRs covers them, for private sandbox
+	// providers such as a self-hosted E2B. Populated from BlocklistExceptionsString at
+	// startup; do not set directly via env.
+	BlocklistExceptions []string `mapstructure:"blocklistExceptions" json:"blocklistExceptions,omitempty"`
+
+	// BlocklistExceptionsString is the raw space-separated value used for env binding
+	// (SERVER_SANDBOX_OPERATOR_BLOCKLIST_EXCEPTIONS). Example: "10.20.0.5/32".
+	BlocklistExceptionsString string `mapstructure:"blocklistExceptionsString" json:"blocklistExceptionsString,omitempty"`
 }
 
 type ConfigFileMonitoring struct {
@@ -1089,6 +1099,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.sandboxOperator.maxLiveSandboxesPerTenant", "SERVER_SANDBOX_OPERATOR_MAX_LIVE_SANDBOXES_PER_TENANT")
 	_ = v.BindEnv("runtime.sandboxOperator.allowEmptyInfraCidrs", "SERVER_SANDBOX_OPERATOR_ALLOW_EMPTY_INFRA_CIDRS")
 	_ = v.BindEnv("runtime.sandboxOperator.insecureDestinations", "SERVER_SANDBOX_OPERATOR_INSECURE_DESTINATIONS")
+	_ = v.BindEnv("runtime.sandboxOperator.blocklistExceptionsString", "SERVER_SANDBOX_OPERATOR_BLOCKLIST_EXCEPTIONS")
 	_ = v.BindEnv("runtime.serverlessOperatorEnabled", "SERVER_SERVERLESS_OPERATOR_ENABLED")
 	_ = v.BindEnv("runtime.serverlessOperator.operatorName", "SERVER_SERVERLESS_OPERATOR_OPERATOR_NAME")
 	_ = v.BindEnv("runtime.serverlessOperator.defaultSlots", "SERVER_SERVERLESS_OPERATOR_DEFAULT_SLOTS")

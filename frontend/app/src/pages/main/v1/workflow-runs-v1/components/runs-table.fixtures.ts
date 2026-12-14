@@ -1,5 +1,4 @@
 import type {
-  FeatureFlagEvaluationResult,
   Tenant,
   TenantMember,
   TenantResourcePolicy,
@@ -201,12 +200,6 @@ function sessionHandlers() {
     http.get(`${base}/users/current`, () => HttpResponse.json(user)),
     http.get(`${base}/users/memberships`, () =>
       HttpResponse.json({ rows: [membership] }),
-    ),
-    // The stories show the table as it looks with the filter sidebar flag on.
-    http.get(`${base}/tenants/:tenant/feature-flags`, () =>
-      HttpResponse.json({
-        isEnabled: true,
-      } satisfies FeatureFlagEvaluationResult),
     ),
     http.get(`${base}/tenants/:tenant/resource-policy`, () =>
       HttpResponse.json({ limits: [] } satisfies TenantResourcePolicy),

@@ -2,7 +2,7 @@ import RelativeDate from '@/components/v1/molecules/relative-date';
 import type { TenantResourceLimit } from '@/lib/api';
 import { TenantResource } from '@/lib/api';
 import { getResourceLimitStatus } from '@/lib/resource-limit-status';
-import { cn } from '@/lib/utils';
+import { cn, lookup } from '@/lib/utils';
 import { useMemo } from 'react';
 
 export const limitedResources: Record<TenantResource, string> = {
@@ -42,11 +42,11 @@ export function LimitIndicator({
   );
 }
 
-export const limitDurationMap: Record<string, string> = {
+export const limitDurationMap = {
   '24h0m0s': 'Daily',
   '168h0m0s': 'Weekly',
   '720h0m0s': 'Monthly',
-};
+} as const satisfies Record<string, string>;
 
 export function useResourceLimitColumns() {
   return useMemo(
@@ -87,9 +87,7 @@ export function useResourceLimitColumns() {
       {
         columnLabel: 'Meter Window',
         cellRenderer: (limit: TenantResourceLimit) =>
-          (limit.window || '-') in limitDurationMap
-            ? limitDurationMap[limit.window || '-']
-            : limit.window,
+          lookup(limitDurationMap, limit.window || '-') ?? limit.window,
       },
       {
         columnLabel: 'Last Refill',
