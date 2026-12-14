@@ -374,10 +374,10 @@ export enum V1DurableEventLogKind {
 }
 
 export enum V1DynamicDagConditionAction {
-  CREATE = "CREATE",
-  QUEUE = "QUEUE",
-  CANCEL = "CANCEL",
-  SKIP = "SKIP",
+  V1DynamicDagConditionActionCreate = "CREATE",
+  V1DynamicDagConditionActionQueue = "QUEUE",
+  V1DynamicDagConditionActionCancel = "CANCEL",
+  V1DynamicDagConditionActionSkip = "SKIP",
 }
 
 export enum V1RunningFilter {

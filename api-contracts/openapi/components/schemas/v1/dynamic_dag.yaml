@@ -5,9 +5,11 @@ V1DynamicDagConditionAction:
     - QUEUE
     - CANCEL
     - SKIP
-  x-go-type: enums.V1MatchConditionAction
-  x-go-type-import:
-    path: github.com/hatchet-dev/hatchet/pkg/enums
+  x-enum-varnames:
+    - V1DynamicDagConditionActionCreate
+    - V1DynamicDagConditionActionQueue
+    - V1DynamicDagConditionActionCancel
+    - V1DynamicDagConditionActionSkip
 
 V1DynamicDagParentOverrideCondition:
   properties:
