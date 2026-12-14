@@ -38,8 +38,9 @@ type v2Trigger struct {
 	task     repov2.CreateTaskOpts
 	parentID uuid.UUID
 	parent   *repov2.TaskInfo
-	// spawnKey is the child's identity under its parent when the request named an index
-	spawnKey string
+	// spawnKey is the child's identity under its parent; nil when the request named no index.
+	// An empty key is an identity like any other.
+	spawnKey *string
 	existing *uuid.UUID
 	// sameAs is the earlier item of the same request that spawns the same child: this item
 	// creates nothing and is answered with that item's run
@@ -137,8 +138,8 @@ func (a *AdminServiceImpl) bulkTriggerWorkflowV2(ctx context.Context, tenant *sq
 			return nil, err
 		}
 
-		if t.spawnKey != "" {
-			key := t.parentID.String() + "/" + t.spawnKey
+		if t.spawnKey != nil {
+			key := t.parentID.String() + "/" + *t.spawnKey
 
 			if first, seen := spawns[key]; seen {
 				t.sameAs = first
@@ -301,9 +302,10 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 		// parent already made is answered before anything else is required of the parent (a repeat
 		// of a spawn whose response was lost must find its child even after the parent ended)
 		if req.ChildIndex != nil {
-			t.spawnKey = repov2.SpawnKey(*req.ChildIndex, req.ChildKey)
+			spawnKey := repov2.SpawnKey(*req.ChildIndex, req.ChildKey)
+			t.spawnKey = &spawnKey
 
-			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, t.spawnKey)
+			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, spawnKey)
 
 			if err != nil {
 				return nil, fmt.Errorf("could not look up child task: %w", err)
@@ -504,17 +506,21 @@ func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, tri
 }
 
 // spawnDurableV2 extends a durable parent's log with one entry per child, and returns the children
-// of the spawn it sent last. When another spawn extended the log first (the parent's own durable
-// stream, or a concurrent trigger), the log's end is read again and the spawn retried. That other
-// spawn may have been of the same child, so each child is looked up again first: a trigger whose
-// child now exists is answered with it and spawns nothing. A superseded invocation is not retried.
+// of the spawn it sent last. The spawn is for the invocation the request read, at the end of the
+// log. When it is refused (another spawn extended the log, the parent started a new invocation, or
+// it ended), a spawn of the same child may have come first, so each child is looked up again: a
+// trigger whose child now exists is answered with it and spawns nothing. The rest are spawned
+// again only when the log moved, at its new end and for the same invocation.
 func (a *AdminServiceImpl) spawnDurableV2(ctx context.Context, tenantID, parentID uuid.UUID, parent *repov2.TaskInfo, triggers []*v2Trigger) ([]repov2.CreateTaskOpts, error) {
+	spawn := repov2.DurableSpawn{TaskID: parentID, InvocationCount: parent.InvocationCount}
+	latestNodeID := parent.LatestNodeID
+
 	for attempt := 0; ; attempt++ {
 		tasks := make([]repov2.CreateTaskOpts, 0, len(triggers))
 
 		for _, t := range triggers {
 			if t.existing == nil {
-				t.task.NodeID = parent.LatestNodeID + int64(len(tasks)) + 1
+				t.task.NodeID = latestNodeID + int64(len(tasks)) + 1
 				tasks = append(tasks, t.task)
 			}
 		}
@@ -523,37 +529,55 @@ func (a *AdminServiceImpl) spawnDurableV2(ctx context.Context, tenantID, parentI
 			return nil, nil
 		}
 
-		spawn := repov2.DurableSpawn{TaskID: parentID, InvocationCount: parent.InvocationCount}
-
 		err := a.repov2.Views().SpawnDurable(ctx, tenantID, parent.Namespace, spawn, tasks)
 
-		if err == nil || !repov2.IsDurableLogMoved(err) || attempt == 2 {
+		if err == nil || (!repov2.IsStaleInvocation(err) && !repov2.IsTaskNotActive(err)) {
 			return tasks, err
 		}
 
-		// the log's end before the children, as newV2Trigger reads them
-		if parent, err = a.repov2.Views().GetTaskInfo(ctx, tenantID, parentID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return tasks, connect.NewError(connect.CodeNotFound, fmt.Errorf("parent task %s is not active", parentID))
+		retry := repov2.IsDurableLogMoved(err) && attempt < 2
+
+		if retry {
+			// the log's end before the children, as newV2Trigger reads them
+			reread, readErr := a.repov2.Views().GetTaskInfo(ctx, tenantID, parentID)
+
+			switch {
+			case errors.Is(readErr, pgx.ErrNoRows):
+				retry, err = false, connect.NewError(connect.CodeNotFound, fmt.Errorf("parent task %s is not active", parentID))
+			case readErr != nil:
+				return tasks, readErr
+			default:
+				latestNodeID = reread.LatestNodeID
 			}
-
-			return tasks, err
 		}
+
+		missing := false
 
 		for _, t := range triggers {
-			if t.existing != nil || t.spawnKey == "" {
+			if t.existing != nil {
 				continue
 			}
 
-			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, parentID, t.spawnKey)
+			if t.spawnKey == nil {
+				missing = true
+				continue
+			}
 
-			if err != nil {
-				return tasks, fmt.Errorf("could not look up child task: %w", err)
+			existing, found, findErr := a.repov2.Views().FindChild(ctx, tenantID, parentID, *t.spawnKey)
+
+			if findErr != nil {
+				return tasks, fmt.Errorf("could not look up child task: %w", findErr)
 			}
 
 			if found {
 				t.existing = &existing
+			} else {
+				missing = true
 			}
+		}
+
+		if missing && !retry {
+			return tasks, err
 		}
 	}
 }

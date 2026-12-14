@@ -69,8 +69,9 @@ type inflightTask struct {
 }
 
 // heldStart is a start report that has not been written yet. Exactly one of its own handler (when
-// the linger runs out) and the task's final report (when it arrives first) claims it and writes
-// TASK_STARTED; the other waits for done.
+// the linger runs out) and the worker's next request for the task (its final report or a durable
+// request, when that arrives first) claims it and writes TASK_STARTED. A handler whose report was
+// claimed waits for done, and writes the report itself when err says the claiming request failed.
 type heldStart struct {
 	at      time.Time
 	attempt *int32

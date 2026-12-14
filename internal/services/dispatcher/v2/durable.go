@@ -260,8 +260,8 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		parent.acked.Store(true)
 	}
 
-	// a start report that could not be written with the spawn is not the worker's problem to
-	// retry differently: it gets the same answer
+	// a start report that could not be written with the spawn goes back to its own call, which
+	// writes it (Dispatcher.start)
 	finishHeld(err)
 
 	if err != nil {

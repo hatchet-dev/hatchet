@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/services/admin/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
@@ -90,11 +93,11 @@ func durableParent(ctx context.Context, t *testing.T) (repo repov2.Repository, t
 	return repo, tenantID, parentID
 }
 
-// spawnFirstChild is a trigger request for the parent's child 0.
-func spawnFirstChild(parentID uuid.UUID) *v1contracts.TriggerWorkflowRequest {
-	parent, index := parentID.String(), int32(0)
+// spawnChild is a trigger request for the parent's child at an index, with a key when one is given.
+func spawnChild(parentID uuid.UUID, index int32, key *string) *v1contracts.TriggerWorkflowRequest {
+	parent := parentID.String()
 
-	return &v1contracts.TriggerWorkflowRequest{Name: "child", Input: `{}`, ParentTaskRunExternalId: &parent, ChildIndex: &index}
+	return &v1contracts.TriggerWorkflowRequest{Name: "child", Input: `{}`, ParentTaskRunExternalId: &parent, ChildIndex: &index, ChildKey: key}
 }
 
 func children(ctx context.Context, t *testing.T, parentID uuid.UUID) []uuid.UUID {
@@ -107,96 +110,208 @@ func children(ctx context.Context, t *testing.T, parentID uuid.UUID) []uuid.UUID
 	return ids
 }
 
-// lookupHook runs after once, when the first FindChild has returned: the point at which another
-// request's write lands between this request's lookup of the child and its own write.
-type lookupHook struct {
+// newInvocation is what the scheduler does to a durable task's log row when it assigns the task
+// again.
+func newInvocation(ctx context.Context, t *testing.T, parentID uuid.UUID) {
+	t.Helper()
+
+	_, err := pool.Exec(ctx, `UPDATE v2_durable_log_view SET invocation_count = invocation_count + 1 WHERE task_id = $1`, parentID)
+	noErr(t, err)
+}
+
+// raceHook runs each function once, at a point where another request's write can land inside
+// this request: afterLookup when the first FindChild has returned (between this request's lookup
+// of the child and its own write), afterSpawn when the first SpawnDurable has returned (between a
+// refused write and what the request does about it).
+type raceHook struct {
 	repov2.Repository
-	after func()
+	afterLookup func()
+	afterSpawn  func()
 }
 
-func (r *lookupHook) Views() repov2.ViewController {
-	return &lookupHookViews{ViewController: r.Repository.Views(), hook: r}
+func (r *raceHook) Views() repov2.ViewController {
+	return &raceHookViews{ViewController: r.Repository.Views(), hook: r}
 }
 
-type lookupHookViews struct {
+type raceHookViews struct {
 	repov2.ViewController
-	hook *lookupHook
+	hook *raceHook
 }
 
-func (v *lookupHookViews) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
+func once(f *func()) {
+	if run := *f; run != nil {
+		*f = nil
+		run()
+	}
+}
+
+func (v *raceHookViews) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
 	id, found, err := v.ViewController.FindChild(ctx, tenantID, parentID, spawnKey)
 
-	if after := v.hook.after; after != nil {
-		v.hook.after = nil
-		after()
-	}
+	once(&v.hook.afterLookup)
 
 	return id, found, err
+}
+
+func (v *raceHookViews) SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, spawn repov2.DurableSpawn, tasks []repov2.CreateTaskOpts) error {
+	err := v.ViewController.SpawnDurable(ctx, tenantID, namespace, spawn, tasks)
+
+	once(&v.hook.afterSpawn)
+
+	return err
 }
 
 // TestConcurrentTriggersOfOneChild: two requests spawn the same child of a durable parent (an SDK
 // repeats a trigger whose response was lost), and the first commits after the second has looked
 // the child up. The parent must end up with one child, and both requests answer with it.
 func TestConcurrentTriggersOfOneChild(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	empty := ""
 
-	repo, tenantID, parentID := durableParent(ctx, t)
+	for _, c := range []struct {
+		name string
+		key  *string
+		// parentEnds: the parent completes once the first request has committed
+		parentEnds bool
+	}{
+		{name: "by index"},
+		{name: "by an empty key", key: &empty},
+		{name: "the parent ends after the first request", parentEnds: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
 
-	var first *v2Trigger
+			repo, tenantID, parentID := durableParent(ctx, t)
 
-	one := &AdminServiceImpl{repov2: repo}
-	two := &AdminServiceImpl{repov2: &lookupHook{Repository: repo, after: func() {
-		var err error
+			var first *v2Trigger
 
-		first, err = one.newV2Trigger(ctx, tenantID, spawnFirstChild(parentID))
-		noErr(t, err)
+			one := &AdminServiceImpl{repov2: repo}
+			two := &AdminServiceImpl{repov2: &raceHook{Repository: repo, afterLookup: func() {
+				var err error
 
-		_, _, err = one.createV2(ctx, tenantID, []*v2Trigger{first})
-		noErr(t, err)
-	}}}
+				first, err = one.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, c.key))
+				noErr(t, err)
 
-	second, err := two.newV2Trigger(ctx, tenantID, spawnFirstChild(parentID))
-	noErr(t, err)
+				_, _, err = one.createV2(ctx, tenantID, []*v2Trigger{first})
+				noErr(t, err)
 
-	_, _, err = two.createV2(ctx, tenantID, []*v2Trigger{second})
-	noErr(t, err)
+				if c.parentEnds {
+					_, err = repo.Views().FinalizeTask(ctx, tenantID, repov2.DefaultNamespace, repov2.FinalizeTaskOpts{TaskID: parentID, Status: repov2.TaskFinalStatusCompleted, IsDurable: true})
+					noErr(t, err)
+				}
+			}}}
 
-	if first == nil {
-		t.Fatal("the first request never ran")
-	}
+			second, err := two.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, c.key))
+			noErr(t, err)
 
-	if got := children(ctx, t, parentID); len(got) != 1 || got[0].String() != first.runID() {
-		t.Errorf("parent %s has children %v, want the one the first request created, %s", parentID, got, first.runID())
-	}
+			_, _, err = two.createV2(ctx, tenantID, []*v2Trigger{second})
+			noErr(t, err)
 
-	if second.runID() != first.runID() {
-		t.Errorf("the second request answered with run %s, want the first request's %s", second.runID(), first.runID())
+			if first == nil {
+				t.Fatal("the first request never ran")
+			}
+
+			if got := children(ctx, t, parentID); len(got) != 1 || got[0].String() != first.runID() {
+				t.Errorf("parent %s has children %v, want the one the first request created, %s", parentID, got, first.runID())
+			}
+
+			if second.runID() != first.runID() {
+				t.Errorf("the second request answered with run %s, want the first request's %s", second.runID(), first.runID())
+			}
+		})
 	}
 }
 
-// TestTriggerFromSupersededInvocation: the parent is assigned again between a request's read of
-// it and its write, which starts a new invocation. The request spawned for the invocation it read,
-// so it is refused and the new invocation's log gets no child.
-func TestTriggerFromSupersededInvocation(t *testing.T) {
+// TestBulkTriggerOfOneChildTwice: two items of one request spawn the same child, named by an
+// empty key. They are one child, and both items answer with it.
+func TestBulkTriggerOfOneChildTwice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
 	repo, tenantID, parentID := durableParent(ctx, t)
 	a := &AdminServiceImpl{repov2: repo}
+	empty := ""
 
-	trigger, err := a.newV2Trigger(ctx, tenantID, spawnFirstChild(parentID))
+	res, err := a.bulkTriggerWorkflowV2(ctx, &sqlcv1.Tenant{ID: tenantID}, &contracts.BulkTriggerWorkflowRequest{Workflows: []*v1contracts.TriggerWorkflowRequest{
+		spawnChild(parentID, 0, &empty),
+		spawnChild(parentID, 0, &empty),
+	}})
 	noErr(t, err)
 
-	// what the scheduler does to the log row when it assigns a durable task
-	_, err = pool.Exec(ctx, `UPDATE v2_durable_log_view SET invocation_count = invocation_count + 1 WHERE task_id = $1`, parentID)
-	noErr(t, err)
+	got := children(ctx, t, parentID)
 
-	if _, _, err := a.createV2(ctx, tenantID, []*v2Trigger{trigger}); err == nil {
-		t.Errorf("the spawn from the superseded invocation succeeded, want it refused")
+	if len(got) != 1 {
+		t.Fatalf("parent %s has children %v, want one", parentID, got)
 	}
 
-	if got := children(ctx, t, parentID); len(got) != 0 {
-		t.Errorf("parent %s has children %v, want none", parentID, got)
+	if want := []string{got[0].String(), got[0].String()}; !slices.Equal(res.WorkflowRunIds, want) {
+		t.Errorf("the request answered with runs %v, want %v", res.WorkflowRunIds, want)
 	}
+}
+
+// TestTriggerFromSupersededInvocation: the parent is assigned again, which starts a new
+// invocation, after a request has read it. The request spawned for the invocation it read, so it
+// is refused and the new invocation's log gets no child from it.
+func TestTriggerFromSupersededInvocation(t *testing.T) {
+	t.Run("between the read and the write", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+
+		repo, tenantID, parentID := durableParent(ctx, t)
+		a := &AdminServiceImpl{repov2: repo}
+
+		trigger, err := a.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, nil))
+		noErr(t, err)
+
+		newInvocation(ctx, t, parentID)
+
+		if _, _, err := a.createV2(ctx, tenantID, []*v2Trigger{trigger}); err == nil {
+			t.Errorf("the spawn from the superseded invocation succeeded, want it refused")
+		}
+
+		if got := children(ctx, t, parentID); len(got) != 0 {
+			t.Errorf("parent %s has children %v, want none", parentID, got)
+		}
+	})
+
+	// The write is refused first because another child extended the log, and the new invocation
+	// starts before the request reads the log's end again.
+	t.Run("after the log moved", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+
+		repo, tenantID, parentID := durableParent(ctx, t)
+
+		var other *v2Trigger
+
+		one := &AdminServiceImpl{repov2: repo}
+		two := &AdminServiceImpl{repov2: &raceHook{
+			Repository: repo,
+			afterLookup: func() {
+				var err error
+
+				other, err = one.newV2Trigger(ctx, tenantID, spawnChild(parentID, 1, nil))
+				noErr(t, err)
+
+				_, _, err = one.createV2(ctx, tenantID, []*v2Trigger{other})
+				noErr(t, err)
+			},
+			afterSpawn: func() { newInvocation(ctx, t, parentID) },
+		}}
+
+		trigger, err := two.newV2Trigger(ctx, tenantID, spawnChild(parentID, 0, nil))
+		noErr(t, err)
+
+		if _, _, err := two.createV2(ctx, tenantID, []*v2Trigger{trigger}); err == nil {
+			t.Errorf("the spawn from the superseded invocation succeeded, want it refused")
+		}
+
+		if other == nil {
+			t.Fatal("the other request never ran")
+		}
+
+		if got := children(ctx, t, parentID); len(got) != 1 || got[0].String() != other.runID() {
+			t.Errorf("parent %s has children %v, want only the other request's, %s", parentID, got, other.runID())
+		}
+	})
 }

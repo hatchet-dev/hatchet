@@ -694,6 +694,8 @@ type record struct {
 	orders map[uuid.UUID]map[int64]int64
 	// finalized: how many Complete or Fail calls returned success, per task
 	finalized map[uuid.UUID]int
+	// sent: the tasks a Complete or Fail was sent for
+	sent map[uuid.UUID]struct{}
 	// twice: satisfied entries returned by more than one finish
 	twice []string
 }
@@ -707,6 +709,13 @@ func (r *record) spawned(parent uuid.UUID, s Spawned) {
 	}
 
 	r.spawns[parent][s.NodeID] = s.TaskID
+}
+
+func (r *record) sending(task uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.sent[task] = struct{}{}
 }
 
 func (r *record) finished(task uuid.UUID, s *Satisfied) {
@@ -754,6 +763,7 @@ func TestConcurrency(t *testing.T) {
 		spawns:    map[uuid.UUID]map[int64]uuid.UUID{},
 		orders:    map[uuid.UUID]map[int64]int64{},
 		finalized: map[uuid.UUID]int{},
+		sent:      map[uuid.UUID]struct{}{},
 	}
 
 	sem := make(chan struct{}, parallel)
@@ -790,6 +800,7 @@ func TestConcurrency(t *testing.T) {
 	t.Run("satisfied_order", func(t *testing.T) { checkSatisfiedOrder(ctx, t, topics, rec) })
 	t.Run("views_match_log", func(t *testing.T) { checkViewsMatchLog(ctx, t, tenantID, topics, rec) })
 	t.Run("started_once", func(t *testing.T) { checkStartedOnce(ctx, t, tenantID, topics) })
+	t.Run("one_final_report_applies", func(t *testing.T) { checkOneFinalReportApplies(t, rec) })
 }
 
 // runParent creates a durable parent, spawns and starts its children, then fires the racing
@@ -846,6 +857,8 @@ func runParent(ctx context.Context, d Driver, rng *rand.Rand, i int, rec *record
 	finish := func(task uuid.UUID, fail bool) func() error {
 		// a final report that carries the start, whether or not the start is already written
 		carry := rng.Intn(3) == 0
+
+		rec.sending(task)
 
 		return func() error {
 			var (
@@ -1030,6 +1043,21 @@ func checkStartedOnce(ctx context.Context, t *testing.T, tenantID uuid.UUID, top
 
 		if _, problem := startedOnce(evs, startedAt[topic]); problem != "" {
 			r.fail("task %s: %s", topic, problem)
+		}
+	}
+
+	r.done()
+}
+
+// checkOneFinalReportApplies: every task here is assigned when its final reports are sent, so
+// exactly one of them applies. The others are refused because that one came first; a report
+// refused for any other reason leaves the count at zero.
+func checkOneFinalReportApplies(t *testing.T, rec *record) {
+	r := newReport(t, "one_final_report_applies")
+
+	for task := range rec.sent {
+		if n := rec.finalized[task]; n != 1 {
+			r.fail("task %s was sent a final report and %d of them applied, want 1", task, n)
 		}
 	}
 
