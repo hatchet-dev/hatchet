@@ -410,6 +410,42 @@ type ConfigFileRuntime struct {
 	// database connections.
 	V2IdleInTransactionTimeout time.Duration `mapstructure:"v2IdleInTransactionTimeout" json:"v2IdleInTransactionTimeout,omitempty" default:"10s"`
 
+	// V2ObjectStoreKind is where the v2 engine offloads sealed chunks of the event log (06-offload.md):
+	// "s3" (any S3-compatible endpoint, the v1 payload store's bucket and credentials), "fs" (a
+	// directory, for local runs) or empty, in which case nothing is exported and the log stays in
+	// Postgres.
+	V2ObjectStoreKind            string `mapstructure:"v2ObjectStoreKind" json:"v2ObjectStoreKind,omitempty"`
+	V2ObjectStoreBucket          string `mapstructure:"v2ObjectStoreBucket" json:"v2ObjectStoreBucket,omitempty"`
+	V2ObjectStoreRegion          string `mapstructure:"v2ObjectStoreRegion" json:"v2ObjectStoreRegion,omitempty"`
+	V2ObjectStorePrefix          string `mapstructure:"v2ObjectStorePrefix" json:"v2ObjectStorePrefix,omitempty"`
+	V2ObjectStoreEndpointURL     string `mapstructure:"v2ObjectStoreEndpointURL" json:"v2ObjectStoreEndpointURL,omitempty"`
+	V2ObjectStoreAccessKeyID     string `mapstructure:"v2ObjectStoreAccessKeyID" json:"v2ObjectStoreAccessKeyID,omitempty"`
+	V2ObjectStoreSecretAccessKey string `mapstructure:"v2ObjectStoreSecretAccessKey" json:"-"`
+	V2ObjectStorePathStyle       bool   `mapstructure:"v2ObjectStorePathStyle" json:"v2ObjectStorePathStyle,omitempty" default:"true"`
+	V2ObjectStoreDir             string `mapstructure:"v2ObjectStoreDir" json:"v2ObjectStoreDir,omitempty"`
+
+	// V2HotRetention is how long an uploaded chunk keeps its Postgres copy: reads of recent events
+	// are index probes until then, object store reads after.
+	V2HotRetention time.Duration `mapstructure:"v2HotRetention" json:"v2HotRetention,omitempty" default:"3h"`
+
+	// V2TotalRetention is how long after its upload a chunk's object is kept; zero keeps objects
+	// until a bucket lifecycle rule deletes them.
+	V2TotalRetention time.Duration `mapstructure:"v2TotalRetention" json:"v2TotalRetention,omitempty" default:"0s"`
+
+	// V2ExportInterval is how often the chunk exporter looks for sealed chunks to upload and for
+	// uploaded chunks past their retention.
+	V2ExportInterval time.Duration `mapstructure:"v2ExportInterval" json:"v2ExportInterval,omitempty" default:"10s"`
+
+	// V2ExportBlockSize is the uncompressed size at which the exporter cuts a block of the object:
+	// the unit a cold read fetches.
+	V2ExportBlockSize int `mapstructure:"v2ExportBlockSize" json:"v2ExportBlockSize,omitempty" default:"1048576"`
+
+	// V2ExportConcurrency is how many chunks one exporter process uploads at once.
+	V2ExportConcurrency int `mapstructure:"v2ExportConcurrency" json:"v2ExportConcurrency,omitempty" default:"2"`
+
+	// V2ColdCacheBytes bounds the per-process cache of blocks read from the object store.
+	V2ColdCacheBytes int64 `mapstructure:"v2ColdCacheBytes" json:"v2ColdCacheBytes,omitempty" default:"268435456"`
+
 	// GRPCOperatorsEnabled registers the v1.OperatorService gRPC API for operators running outside the engine
 	// process. Off by default; when disabled the service is not registered and callers receive Unimplemented.
 	GRPCOperatorsEnabled bool `mapstructure:"grpcOperatorsEnabled" json:"grpcOperatorsEnabled,omitempty" default:"false"`
@@ -1167,6 +1203,21 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2TailPage", "SERVER_V2_TAIL_PAGE")
 	_ = v.BindEnv("runtime.v2OLAPTailInterval", "SERVER_V2_OLAP_TAIL_INTERVAL")
 	_ = v.BindEnv("runtime.v2OLAPChunkParallelism", "SERVER_V2_OLAP_CHUNK_PARALLELISM")
+	_ = v.BindEnv("runtime.v2ObjectStoreKind", "SERVER_V2_OBJECT_STORE_KIND")
+	_ = v.BindEnv("runtime.v2ObjectStoreBucket", "SERVER_V2_OBJECT_STORE_BUCKET")
+	_ = v.BindEnv("runtime.v2ObjectStoreRegion", "SERVER_V2_OBJECT_STORE_REGION")
+	_ = v.BindEnv("runtime.v2ObjectStorePrefix", "SERVER_V2_OBJECT_STORE_PREFIX")
+	_ = v.BindEnv("runtime.v2ObjectStoreEndpointURL", "SERVER_V2_OBJECT_STORE_ENDPOINT_URL")
+	_ = v.BindEnv("runtime.v2ObjectStoreAccessKeyID", "SERVER_V2_OBJECT_STORE_ACCESS_KEY_ID")
+	_ = v.BindEnv("runtime.v2ObjectStoreSecretAccessKey", "SERVER_V2_OBJECT_STORE_SECRET_ACCESS_KEY")
+	_ = v.BindEnv("runtime.v2ObjectStorePathStyle", "SERVER_V2_OBJECT_STORE_PATH_STYLE")
+	_ = v.BindEnv("runtime.v2ObjectStoreDir", "SERVER_V2_OBJECT_STORE_DIR")
+	_ = v.BindEnv("runtime.v2HotRetention", "SERVER_V2_HOT_RETENTION")
+	_ = v.BindEnv("runtime.v2TotalRetention", "SERVER_V2_TOTAL_RETENTION")
+	_ = v.BindEnv("runtime.v2ExportInterval", "SERVER_V2_EXPORT_INTERVAL")
+	_ = v.BindEnv("runtime.v2ExportBlockSize", "SERVER_V2_EXPORT_BLOCK_SIZE")
+	_ = v.BindEnv("runtime.v2ExportConcurrency", "SERVER_V2_EXPORT_CONCURRENCY")
+	_ = v.BindEnv("runtime.v2ColdCacheBytes", "SERVER_V2_COLD_CACHE_BYTES")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")

@@ -15,6 +15,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/admin"
 	adminv1 "github.com/hatchet-dev/hatchet/internal/services/admin/v1"
 	metricscontroller "github.com/hatchet-dev/hatchet/internal/services/controllers/metrics"
+	offloadv2 "github.com/hatchet-dev/hatchet/internal/services/controllers/offload/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/olap"
 	olapv2 "github.com/hatchet-dev/hatchet/internal/services/controllers/olap/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/retention"
@@ -976,6 +977,36 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			cleanup.Add(
 				cleanupOlapV2,
 				"olap controller (v2)",
+			)
+
+			// the v2 chunk exporter moves sealed chunks of the event log to the object store and
+			// drops their Postgres copy after the hot retention (06-offload.md); it does nothing
+			// without an object store
+			exporter, err := offloadv2.New(
+				offloadv2.WithRepositoryV2(sc.V2),
+				offloadv2.WithLogger(sc.Logger),
+				offloadv2.WithOpts(offloadv2.Opts{
+					Interval:       sc.Runtime.V2ExportInterval,
+					HotRetention:   sc.Runtime.V2HotRetention,
+					TotalRetention: sc.Runtime.V2TotalRetention,
+					BlockSize:      sc.Runtime.V2ExportBlockSize,
+					Concurrency:    sc.Runtime.V2ExportConcurrency,
+				}),
+			)
+
+			if err != nil {
+				return fmt.Errorf("could not create chunk exporter (v2): %w", err)
+			}
+
+			cleanupExporter, err := exporter.Start()
+
+			if err != nil {
+				return fmt.Errorf("could not start chunk exporter (v2): %w", err)
+			}
+
+			cleanup.Add(
+				cleanupExporter,
+				"chunk exporter (v2)",
 			)
 		}
 

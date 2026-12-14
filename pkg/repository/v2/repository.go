@@ -3,6 +3,8 @@
 package v2
 
 import (
+	"sync/atomic"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
@@ -20,6 +22,13 @@ type Repository interface {
 	Operators() OperatorRepository
 	// OLAP is the API's read model of v2 tenants and the writer that keeps it (05b-olap-core.md).
 	OLAP() OLAPRepository
+	// Offload is the chunk exporter's side of the log and Chunks the cold read path behind every
+	// read of a chunk whose Postgres copy is gone (06-offload.md). SetObjectStore configures the
+	// store both use, once, before the services start; without it nothing is exported and every
+	// read is served from Postgres.
+	Offload() OffloadRepository
+	Chunks() ColdChunkReader
+	SetObjectStore(store ObjectStore, cacheBytes int64)
 }
 
 type sharedRepository struct {
@@ -29,6 +38,18 @@ type sharedRepository struct {
 	celParser *cel.CELParser
 	// configs is the task versions a write may need to read, a DAG's on every step that ends
 	configs *configRepository
+	// store is the object store the exporter writes and the cold reader reads; nil until set
+	store atomic.Pointer[ObjectStore]
+	// cold reads a chunk whose Postgres copy is gone from its object (06-offload.md)
+	cold *chunkReader
+}
+
+func (s *sharedRepository) objectStore() ObjectStore {
+	if p := s.store.Load(); p != nil {
+		return *p
+	}
+
+	return nil
 }
 
 type repositoryImpl struct {
@@ -39,6 +60,9 @@ type repositoryImpl struct {
 	views      ViewController
 	operators  OperatorRepository
 	olap       OLAPRepository
+	offload    OffloadRepository
+	chunks     *chunkReader
+	shared     *sharedRepository
 }
 
 // RepositoryOpt tunes the repository.
@@ -74,6 +98,9 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 
 	views := newViewController(shared, log, partitions, wakeups)
 
+	chunks := newChunkReader(shared, defaultColdCacheBytes)
+	shared.cold = chunks
+
 	return &repositoryImpl{
 		tenants:    tenants,
 		configs:    configs,
@@ -82,8 +109,14 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		views:      views,
 		operators:  newOperatorRepository(shared),
 		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism),
+		offload:    newOffloadRepository(shared),
+		chunks:     chunks,
+		shared:     shared,
 	}
 }
+
+// defaultColdCacheBytes bounds the cold reader's block cache until SetObjectStore sizes it.
+const defaultColdCacheBytes = 256 << 20
 
 func (r *repositoryImpl) Tenants() TenantRepository      { return r.tenants }
 func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
@@ -92,3 +125,13 @@ func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
 func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
 func (r *repositoryImpl) OLAP() OLAPRepository           { return r.olap }
+func (r *repositoryImpl) Offload() OffloadRepository     { return r.offload }
+func (r *repositoryImpl) Chunks() ColdChunkReader        { return r.chunks }
+
+func (r *repositoryImpl) SetObjectStore(store ObjectStore, cacheBytes int64) {
+	if cacheBytes > 0 {
+		r.chunks.cache = newBlockCache(cacheBytes)
+	}
+
+	r.shared.store.Store(&store)
+}

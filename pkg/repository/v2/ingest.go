@@ -1025,17 +1025,13 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 }
 
 func (r *viewController) ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error) {
-	ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, msg.CreatedChunkID), sqlcv2.GetEventParams{
-		TenantNamespaceID: msg.TenantNamespaceID,
-		TopicID:           msg.TaskID,
-		ID:                msg.CreatedEventID,
-	})
+	_, body, err := r.ReadEvent(ctx, msg.TenantNamespaceID, []int64{msg.CreatedChunkID}, msg.TaskID, msg.CreatedEventID)
 
 	if err != nil {
 		return nil, fmt.Errorf("could not read the input of task %s: %w", msg.TaskID, err)
 	}
 
-	return BodyOf(ev.Payload)
+	return body, nil
 }
 
 func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*DispatchMessage) ([]*SatisfiedEntry, error) {
@@ -1511,6 +1507,10 @@ func (r *viewController) LookupRuns(ctx context.Context, tenantID uuid.UUID, ids
 }
 
 func (r *viewController) ReadEvent(ctx context.Context, tenantNamespaceID int64, chunkIDs []int64, topicID uuid.UUID, eventID int64) ([]byte, []byte, error) {
+	// the chunks whose table is gone (dropped since the caller listed them) are read from the
+	// object store once Postgres has been asked
+	var cold []int64
+
 	for _, chunkID := range chunkIDs {
 		ev, err := r.queries.GetEvent(ctx, sqlcv2.ChunkDB(r.pool, chunkID), sqlcv2.GetEventParams{
 			TenantNamespaceID: tenantNamespaceID,
@@ -1523,23 +1523,49 @@ func (r *viewController) ReadEvent(ctx context.Context, tenantNamespaceID int64,
 				continue
 			}
 
+			if isMissingTable(err) {
+				cold = append(cold, chunkID)
+				continue
+			}
+
 			return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, err)
 		}
 
-		header, err := HeaderOf(ev.Payload)
+		return splitFrame(ev.Payload)
+	}
+
+	for _, chunkID := range cold {
+		ev, err := r.cold.ReadEvent(ctx, chunkID, tenantNamespaceID, topicID, eventID)
 
 		if err != nil {
-			return nil, nil, err
+			if errors.Is(err, ErrChunkNotOffloaded) || errors.Is(err, ErrChunkExpired) || errors.Is(err, ErrNoObjectStore) {
+				continue
+			}
+
+			return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, err)
 		}
 
-		body, err := BodyOf(ev.Payload)
-
-		if err != nil {
-			return nil, nil, err
+		if ev != nil {
+			return splitFrame(ev.Payload)
 		}
-
-		return header, body, nil
 	}
 
 	return nil, nil, fmt.Errorf("could not read event %d of topic %s: %w", eventID, topicID, pgx.ErrNoRows)
+}
+
+// splitFrame is a framed payload's header and body.
+func splitFrame(payload []byte) ([]byte, []byte, error) {
+	header, err := HeaderOf(payload)
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	body, err := BodyOf(payload)
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return header, body, nil
 }

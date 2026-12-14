@@ -86,7 +86,8 @@ type pgChunkReader struct {
 }
 
 func (r *olapRepository) chunkReader(db sqlcv2.DBTX) ChunkReader {
-	return &pgChunkReader{db: db, queries: r.queries}
+	// retained chunks from Postgres, dropped ones from the object store (06-offload.md)
+	return withColdReads(&pgChunkReader{db: db, queries: r.queries}, r.cold)
 }
 
 // check refuses a chunk whose rows are not in Postgres.

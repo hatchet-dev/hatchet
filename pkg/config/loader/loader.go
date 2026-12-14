@@ -720,6 +720,37 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		v2Repo = repov2.NewRepository(v2Pool, nil, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism))
 	}
 
+	// the object store the v2 chunk exporter writes and the cold reads read (06-offload.md)
+	switch strings.ToLower(cf.Runtime.V2ObjectStoreKind) {
+	case "":
+	case "s3":
+		store, err := repov2.NewS3ObjectStore(context.Background(), repov2.S3ObjectStoreConfig{
+			Bucket:          cf.Runtime.V2ObjectStoreBucket,
+			Region:          cf.Runtime.V2ObjectStoreRegion,
+			Prefix:          cf.Runtime.V2ObjectStorePrefix,
+			EndpointURL:     cf.Runtime.V2ObjectStoreEndpointURL,
+			AccessKeyID:     cf.Runtime.V2ObjectStoreAccessKeyID,
+			SecretAccessKey: cf.Runtime.V2ObjectStoreSecretAccessKey,
+			PathStyle:       cf.Runtime.V2ObjectStorePathStyle,
+		})
+
+		if err != nil {
+			return nil, nil, fmt.Errorf("could not create the v2 object store: %w", err)
+		}
+
+		v2Repo.SetObjectStore(store, cf.Runtime.V2ColdCacheBytes)
+	case "fs":
+		store, err := repov2.NewFSObjectStore(cf.Runtime.V2ObjectStoreDir)
+
+		if err != nil {
+			return nil, nil, fmt.Errorf("could not create the v2 object store: %w", err)
+		}
+
+		v2Repo.SetObjectStore(store, cf.Runtime.V2ColdCacheBytes)
+	default:
+		return nil, nil, fmt.Errorf("unknown v2 object store kind %q (s3, fs or empty)", cf.Runtime.V2ObjectStoreKind)
+	}
+
 	var alerter errors.Alerter
 
 	if cf.Alerting.Sentry.Enabled {

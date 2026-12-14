@@ -3,6 +3,7 @@ sql:
   - engine: "postgresql"
     queries:
       - accounts.sql
+      - chunks.sql
       - config.sql
       - durable.sql
       - log.sql
