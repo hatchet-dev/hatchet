@@ -2171,6 +2171,11 @@ export interface UpdateUserPreferencesRequest {
   timezone?: string | null;
 }
 
+export interface UserTimezoneList {
+  /** The IANA time zone names a user can save as their time zone preference. */
+  timezones: string[];
+}
+
 export interface UserChangePasswordRequest {
   /** The password of the user. */
   password: string;

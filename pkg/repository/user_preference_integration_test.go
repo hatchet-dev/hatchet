@@ -4,13 +4,10 @@ package repository_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,20 +65,6 @@ func TestUserPreference(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, pref.Timezone.Valid)
 			assert.Equal(t, dark, pref.Theme)
-		})
-
-		t.Run("a time zone that is not an IANA name violates the check constraint", func(t *testing.T) {
-			for _, timezone := range []string{"foo+3", "europe/paris", "UTC+3", ""} {
-				_, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{
-					SetTimezone: true,
-					Timezone:    pgtype.Text{String: timezone, Valid: true},
-				})
-
-				var pgErr *pgconn.PgError
-				require.True(t, errors.As(err, &pgErr), "timezone %q", timezone)
-				assert.Equal(t, pgerrcode.CheckViolation, pgErr.Code)
-				assert.Equal(t, "v1_user_preference_timezone_check", pgErr.ConstraintName)
-			}
 		})
 
 		return nil

@@ -26,6 +26,8 @@ UserPreferences:
   $ref: "./user.yaml#/UserPreferences"
 UpdateUserPreferencesRequest:
   $ref: "./user.yaml#/UpdateUserPreferencesRequest"
+UserTimezoneList:
+  $ref: "./user.yaml#/UserTimezoneList"
 UserLoginRequest:
   $ref: "./user.yaml#/UserLoginRequest"
 UserChangePasswordRequest:
