@@ -1,0 +1,68 @@
+---
+title: "Dynamic Dags"
+---
+
+# Dynamic DAGs Client
+
+The dynamic DAGs client is a client for fetching dynamic DAGs created with `hatchet.dynamic_dag`, or rebuilding them from saved JSON.
+
+Methods:
+
+| Name        | Description                                                                                                                     |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `aio_get`   | Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.                   |
+| `from_json` | Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it. |
+| `get`       | Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.                   |
+
+### Functions
+
+#### `aio_get`
+
+Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name          | Type                                        | Description                                                                                               | Default    |
+| ------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------- |
+| `workflow_id` | `str`                                       | The `workflow_id` of the created DAG.                                                                     | _required_ |
+| `tasks`       | `Sequence[Standalone[TWorkflowInput, Any]]` | The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list. | _required_ |
+
+Returns:
+
+| Type                         | Description       |
+| ---------------------------- | ----------------- |
+| `DynamicDag[TWorkflowInput]` | The `DynamicDag`. |
+
+#### `from_json`
+
+Rebuild a created `DynamicDag` from the output of its `to_json`, without calling Hatchet, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name       | Type                                        | Description                                                                                               | Default    |
+| ---------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------- |
+| `dag_json` | `str \| bytes`                              | The output of `DynamicDag.to_json`.                                                                       | _required_ |
+| `tasks`    | `Sequence[Standalone[TWorkflowInput, Any]]` | The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list. | _required_ |
+
+Returns:
+
+| Type                         | Description       |
+| ---------------------------- | ----------------- |
+| `DynamicDag[TWorkflowInput]` | The `DynamicDag`. |
+
+#### `get`
+
+Fetch a `DynamicDag` by the `workflow_id` of the DAG `create` returned, to run, schedule, or list runs of it.
+
+Parameters:
+
+| Name          | Type                                        | Description                                                                                               | Default    |
+| ------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------- |
+| `workflow_id` | `str`                                       | The `workflow_id` of the created DAG.                                                                     | _required_ |
+| `tasks`       | `Sequence[Standalone[TWorkflowInput, Any]]` | The standalone tasks the DAG runs. Raises a `ValueError` if the DAG runs a task that is not in this list. | _required_ |
+
+Returns:
+
+| Type                         | Description       |
+| ---------------------------- | ----------------- |
+| `DynamicDag[TWorkflowInput]` | The `DynamicDag`. |

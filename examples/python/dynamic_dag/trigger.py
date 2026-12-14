@@ -31,7 +31,7 @@ created = dag.create()
 # > Save and rebuild the DAG
 saved = created.to_json()
 
-rebuilt = hatchet.dynamic_dag_from_json(
+rebuilt = hatchet.dynamic_dags.from_json(
     saved, tasks=[dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped]
 )
 

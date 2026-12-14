@@ -94,7 +94,7 @@ func main() {
 		log.Fatalf("failed to serialize dynamic dag: %v", err)
 	}
 
-	rebuilt, err := client.NewDynamicDagFromJSON(saved, []*hatchet.StandaloneTask{greet, shout, skipped})
+	rebuilt, err := client.DynamicDags().FromJSON(saved, []*hatchet.StandaloneTask{greet, shout, skipped})
 	if err != nil {
 		log.Fatalf("failed to rebuild dynamic dag: %v", err)
 	}

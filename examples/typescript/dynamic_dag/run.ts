@@ -23,7 +23,7 @@ async function main() {
   // > Save and rebuild the DAG
   const saved = created.toJson();
 
-  const rebuilt = hatchet.dynamicDagFromJson(saved, {
+  const rebuilt = hatchet.dynamicDags.fromJson(saved, {
     tasks: [dynamicDagGreet, dynamicDagShout, dynamicDagSkipped],
   });
 

@@ -73,8 +73,8 @@ It's also worth knowing that a dynamic DAG copies each task's configuration at t
 
 Any process that runs a created DAG needs to rebuild it first. For instance, if your application restarts, the DAG you created before the restart won't be in memory anymore. There are two ways to handle this:
 
-- **Save its JSON (highly recommended):** Serialize the created DAG with `to_json`, store it somewhere (your database, for instance), and rebuild it later with `dynamic_dag_from_json`. Rebuilding from JSON doesn't need to call Hatchet at all.
-- **Save its workflow ID:** Store the created DAG's workflow ID, and fetch the DAG from Hatchet later with `get_dynamic_dag`.
+- **Save its JSON (highly recommended):** Serialize the created DAG with `to_json`, store it somewhere (your database, for instance), and rebuild it later with `hatchet.dynamic_dags.from_json`. Rebuilding from JSON doesn't need to call Hatchet at all.
+- **Save its workflow ID:** Store the created DAG's workflow ID, and fetch the DAG from Hatchet later with `hatchet.dynamic_dags.get`.
 
 Saving the JSON directly is highly recommended, since it won't require a round trip to Hatchet to rebuild. Either way, you'll need to pass in the standalone tasks the DAG runs, so the SDK can match each task in the DAG to its code and types.
 

@@ -995,20 +995,20 @@ Bases: `Workflow[TWorkflowInput]`
 
 A DAG of standalone tasks that are already registered, built at runtime. Create it once with
 `create`, then either save the created DAG's `workflow_id` and fetch it later with
-`hatchet.get_dynamic_dag`, or save `to_json` and rebuild it later without calling Hatchet with
-`hatchet.dynamic_dag_from_json`. Either way it can be run, scheduled, or have its runs listed like
+`hatchet.dynamic_dags.get`, or save `to_json` and rebuild it later without calling Hatchet with
+`hatchet.dynamic_dags.from_json`. Either way it can be run, scheduled, or have its runs listed like
 any other workflow. Every run's input is passed to each task.
 
-Create these with `hatchet.dynamic_dag`, `hatchet.get_dynamic_dag`, or `hatchet.dynamic_dag_from_json`.
+Create these with `hatchet.dynamic_dag`, `hatchet.dynamic_dags.get`, or `hatchet.dynamic_dags.from_json`.
 
 Methods:
 
-| Name              | Description                                                                                           |
-| ----------------- | ----------------------------------------------------------------------------------------------------- |
-| `create`          | Register this DAG with Hatchet so it can be run.                                                      |
-| `aio_create`      | Register this DAG with Hatchet so it can be run.                                                      |
-| `to_json`         | Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamic_dag_from_json`. |
-| `get_task_output` | Get one task's output from the result of a run of this DAG.                                           |
+| Name              | Description                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------ |
+| `create`          | Register this DAG with Hatchet so it can be run.                                                       |
+| `aio_create`      | Register this DAG with Hatchet so it can be run.                                                       |
+| `to_json`         | Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamic_dags.from_json`. |
+| `get_task_output` | Get one task's output from the result of a run of this DAG.                                            |
 
 ### Attributes
 
@@ -1044,7 +1044,7 @@ Returns:
 
 #### `to_json`
 
-Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamic_dag_from_json`.
+Serialize this created DAG so it can be saved and rebuilt later with `hatchet.dynamic_dags.from_json`.
 
 Returns:
 

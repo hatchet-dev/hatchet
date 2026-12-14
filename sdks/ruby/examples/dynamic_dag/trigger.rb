@@ -24,7 +24,7 @@ created = dag.create
 # > Save and rebuild the DAG
 saved = created.to_json
 
-rebuilt = HATCHET.dynamic_dag_from_json(saved, tasks: [DYNAMIC_DAG_GREET, DYNAMIC_DAG_SHOUT, DYNAMIC_DAG_SKIPPED])
+rebuilt = HATCHET.dynamic_dags.from_json(saved, tasks: [DYNAMIC_DAG_GREET, DYNAMIC_DAG_SHOUT, DYNAMIC_DAG_SKIPPED])
 # !!
 
 # > Run the DAG
