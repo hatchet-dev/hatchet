@@ -10,35 +10,35 @@ import (
 )
 
 const getShardStreamCredential = `-- name: GetShardStreamCredential :one
-SELECT token, stream_url FROM shard_stream_credential WHERE id
+SELECT token_enc, stream_url FROM shard_stream_credential WHERE id
 `
 
 type GetShardStreamCredentialRow struct {
-	Token     string `json:"token"`
+	TokenEnc  string `json:"token_enc"`
 	StreamUrl string `json:"stream_url"`
 }
 
 func (q *Queries) GetShardStreamCredential(ctx context.Context, db DBTX) (*GetShardStreamCredentialRow, error) {
 	row := db.QueryRow(ctx, getShardStreamCredential)
 	var i GetShardStreamCredentialRow
-	err := row.Scan(&i.Token, &i.StreamUrl)
+	err := row.Scan(&i.TokenEnc, &i.StreamUrl)
 	return &i, err
 }
 
 const setShardStreamCredential = `-- name: SetShardStreamCredential :exec
-INSERT INTO shard_stream_credential (id, token, stream_url)
+INSERT INTO shard_stream_credential (id, token_enc, stream_url)
 VALUES (true, $1, $2)
 ON CONFLICT (id) DO UPDATE
-SET token = EXCLUDED.token,
+SET token_enc = EXCLUDED.token_enc,
     stream_url = EXCLUDED.stream_url
 `
 
 type SetShardStreamCredentialParams struct {
-	Token     string `json:"token"`
+	Tokenenc  string `json:"tokenenc"`
 	Streamurl string `json:"streamurl"`
 }
 
 func (q *Queries) SetShardStreamCredential(ctx context.Context, db DBTX, arg SetShardStreamCredentialParams) error {
-	_, err := db.Exec(ctx, setShardStreamCredential, arg.Token, arg.Streamurl)
+	_, err := db.Exec(ctx, setShardStreamCredential, arg.Tokenenc, arg.Streamurl)
 	return err
 }

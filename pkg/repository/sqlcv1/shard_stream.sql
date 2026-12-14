@@ -1,9 +1,9 @@
 -- name: SetShardStreamCredential :exec
-INSERT INTO shard_stream_credential (id, token, stream_url)
-VALUES (true, @token, @streamUrl)
+INSERT INTO shard_stream_credential (id, token_enc, stream_url)
+VALUES (true, @tokenEnc, @streamUrl)
 ON CONFLICT (id) DO UPDATE
-SET token = EXCLUDED.token,
+SET token_enc = EXCLUDED.token_enc,
     stream_url = EXCLUDED.stream_url;
 
 -- name: GetShardStreamCredential :one
-SELECT token, stream_url FROM shard_stream_credential WHERE id;
+SELECT token_enc, stream_url FROM shard_stream_credential WHERE id;

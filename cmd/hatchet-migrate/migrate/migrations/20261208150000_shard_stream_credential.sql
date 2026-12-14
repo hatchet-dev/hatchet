@@ -2,7 +2,7 @@
 -- +goose StatementBegin
 CREATE TABLE shard_stream_credential (
     id boolean PRIMARY KEY DEFAULT true,
-    token TEXT NOT NULL,
+    token_enc TEXT NOT NULL,
     stream_url TEXT NOT NULL,
     CONSTRAINT shard_stream_credential_singleton CHECK (id)
 );

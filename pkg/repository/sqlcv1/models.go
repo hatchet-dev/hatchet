@@ -2863,7 +2863,7 @@ type ServiceToWorker struct {
 
 type ShardStreamCredential struct {
 	ID        bool   `json:"id"`
-	Token     string `json:"token"`
+	TokenEnc  string `json:"token_enc"`
 	StreamUrl string `json:"stream_url"`
 }
 
