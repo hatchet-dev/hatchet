@@ -45,11 +45,16 @@ class CreateAPITokenRequest(BaseModel):
         description="The duration for which the token is valid.",
         alias="expiresIn",
     )
+    ephemeral: Optional[StrictBool] = Field(
+        default=None,
+        description="Mark the token as short-lived, such as one minted by `hatchet login`, so it does not trigger expiring-token alerts. Defaults to false.",
+    )
     __properties: ClassVar[List[str]] = [
         "name",
         "readOnly",
         "capabilities",
         "expiresIn",
+        "ephemeral",
     ]
 
     model_config = ConfigDict(
@@ -106,6 +111,7 @@ class CreateAPITokenRequest(BaseModel):
                 "readOnly": obj.get("readOnly"),
                 "capabilities": obj.get("capabilities"),
                 "expiresIn": obj.get("expiresIn"),
+                "ephemeral": obj.get("ephemeral"),
             }
         )
         return _obj
