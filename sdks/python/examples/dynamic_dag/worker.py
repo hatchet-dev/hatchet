@@ -13,6 +13,7 @@ class Output(BaseModel):
     message: str
 
 
+# > Define standalone tasks
 @hatchet.task(input_validator=DynamicDagInput)
 def dynamic_dag_greet(input: DynamicDagInput, ctx: Context) -> Output:
     return Output(message=f"Hello, {input.name}!")
@@ -24,6 +25,9 @@ def dynamic_dag_shout(input: DynamicDagInput, ctx: Context) -> Output:
         return Output(message=input.name.upper())
 
     return Output(message=ctx.task_output(dynamic_dag_greet).message.upper())
+
+
+# !!
 
 
 @hatchet.task(input_validator=DynamicDagInput)

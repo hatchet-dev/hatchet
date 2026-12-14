@@ -28,8 +28,9 @@ func TestDynamicDag(t *testing.T) {
 	created, err := dag.Create(ctx)
 	require.NoError(t, err)
 
-	_, err = dag.Create(ctx)
-	require.Error(t, err)
+	recreated, err := dag.Create(ctx)
+	require.NoError(t, err)
+	require.Equal(t, created.GetWorkflowId(), recreated.GetWorkflowId())
 
 	tasks := []*hatchet.StandaloneTask{testDynamicDagGreet, testDynamicDagShout, testDynamicDagSkipped}
 

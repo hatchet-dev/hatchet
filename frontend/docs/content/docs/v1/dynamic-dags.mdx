@@ -1,0 +1,149 @@
+---
+title: "Dynamic DAGs"
+description: "Build a DAG at runtime out of standalone tasks your workers have already registered."
+---
+
+import { snippets } from "@/lib/generated/snippets";
+import { Snippet } from "@/components/code";
+import { Callout, Tabs } from "@/components/nextra-compat";
+import UniversalTabs from "@/components/UniversalTabs";
+
+# Dynamic DAGs
+
+A [DAG](/v1/directed-acyclic-graphs) is normally declared in code: its tasks and the dependencies between them are fixed when a worker registers it. A **dynamic DAG** lets you decide the shape of the graph at runtime instead. You pick which standalone tasks to run, which tasks each one depends on, and any conditions, and Hatchet turns that into a workflow you can run like any other.
+
+Dynamic DAGs are a good fit when the steps of a workflow come from data rather than code: a pipeline a user assembles in your product, a set of processing steps that depends on a customer's configuration, or an agent that plans a series of steps before running them.
+
+Once created, a dynamic DAG behaves like any other DAG. Tasks that don't depend on each other run in parallel, parent outputs are available to their children, every completed task is persisted, and the run shows up in the dashboard with its full graph.
+
+## Defining standalone tasks
+
+A dynamic DAG is built out of [standalone tasks](/v1/tasks), declared and registered on a [worker](/v1/workers) the same way as any other task. Every task in a dynamic DAG receives the DAG's run input, so all of them must take the same input type.
+
+A task reads the output of a parent in the DAG by referring to the parent's standalone task. If the parent can be skipped, check whether it was before reading its output.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]}>
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.dynamic_dag.worker.define_standalone_tasks} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.dynamic_dag.workflow.define_standalone_tasks}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dynamic_dag.main.define_standalone_tasks} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dynamic_dag.worker.define_standalone_tasks} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+Each task keeps the configuration it was registered with, such as retries, timeouts, rate limits, worker labels, and slot requests. You don't set any of these when building the DAG.
+
+## Building a dynamic DAG
+
+To build a dynamic DAG, give it a name and a list of tasks. For each task you can set:
+
+- **Parents**: the tasks in the same DAG that must complete before this one runs.
+- **Wait for**: [conditions](/v1/durable-event-waits) that must be met before the task runs.
+- **Skip if** and **cancel if**: [parent conditions](/v1/directed-acyclic-graphs#branching-with-parent-conditions) that skip or cancel the task based on a parent's output.
+
+Conditions work exactly as they do in a declared DAG, and are written as [CEL expressions](/v1/cel-expressions#task-condition-expressions).
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.dynamic_dag.trigger.build_a_dynamic_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet src={snippets.typescript.dynamic_dag.run.build_a_dynamic_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dynamic_dag.main.build_a_dynamic_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dynamic_dag.trigger.build_a_dynamic_dag} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+## Creating the DAG
+
+Building a DAG only describes it. Before it can run, **create** it, which registers it with Hatchet as a workflow under the DAG's name. Every task in the DAG must already be registered by a worker, or creating the DAG fails.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.dynamic_dag.trigger.create_the_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet src={snippets.typescript.dynamic_dag.run.create_the_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dynamic_dag.main.create_the_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dynamic_dag.trigger.create_the_dag} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+Creating a DAG with the name of an existing dynamic DAG replaces it. If nothing changed, Hatchet keeps the existing version; if the tasks, parents, or conditions changed, it creates a new version, and runs that already started finish on the version they started with. Creating a dynamic DAG with the name of a workflow that isn't a dynamic DAG fails, and so does registering a workflow under a dynamic DAG's name.
+
+A dynamic DAG copies each task's configuration when it is created. If you change a task's configuration, for example its retries, create the DAG again to pick up the change.
+
+<Callout type="info">
+  Reuse names for DAGs that have the same purpose rather than generating a new
+  name for every DAG. Each name is a separate workflow in Hatchet, and creating
+  the same name again updates it in place.
+</Callout>
+
+## Saving and rebuilding the DAG
+
+A created DAG needs to be rebuilt in any process that runs it, for example after your application restarts. There are two ways to do that:
+
+- **Save its JSON.** Serialize the created DAG with `to_json`, store it, for example in your database, and rebuild it later with `dynamic_dag_from_json`. Rebuilding from JSON doesn't call Hatchet.
+- **Save its workflow ID.** Store the created DAG's workflow ID and fetch the DAG from Hatchet later with `get_dynamic_dag`.
+
+Either way, pass the standalone tasks the DAG runs, so the SDK can match each task in the DAG to its code and types. You can also create the DAG again each time instead of saving it, since creating an unchanged DAG keeps the existing version.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={snippets.python.dynamic_dag.trigger.save_and_rebuild_the_dag}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.dynamic_dag.run.save_and_rebuild_the_dag}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dynamic_dag.main.save_and_rebuild_the_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dynamic_dag.trigger.save_and_rebuild_the_dag} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+## Running the DAG
+
+A created dynamic DAG can be run in all the same ways as any other workflow: run it and wait for the result, enqueue it, schedule it, or list its runs. See [Running Tasks](/v1/running-your-task) for the full set of options. To read one task's output from the result, use `get_task_output` with that task's standalone task.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.dynamic_dag.trigger.run_the_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet src={snippets.typescript.dynamic_dag.run.run_the_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dynamic_dag.main.run_the_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dynamic_dag.trigger.run_the_dag} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+## Limitations
+
+- Every task must be a standalone task: a task registered on its own, not a task inside a declared workflow, and without an on-failure task.
+- Tasks with [concurrency](/v1/concurrency) settings and [batch tasks](/v1/batch-tasks) can't be used in a dynamic DAG.
+- Every task must take the same input type, since each run's input is passed to every task.
