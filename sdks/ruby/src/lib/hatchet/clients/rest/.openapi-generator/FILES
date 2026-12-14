@@ -174,13 +174,17 @@ lib/hatchet-sdk-rest/models/update_tenant_entitlements_request.rb
 lib/hatchet-sdk-rest/models/update_tenant_invite_request.rb
 lib/hatchet-sdk-rest/models/update_tenant_member_request.rb
 lib/hatchet-sdk-rest/models/update_tenant_request.rb
+lib/hatchet-sdk-rest/models/update_user_preferences_request.rb
 lib/hatchet-sdk-rest/models/update_worker_request.rb
 lib/hatchet-sdk-rest/models/user.rb
 lib/hatchet-sdk-rest/models/user_change_password_request.rb
 lib/hatchet-sdk-rest/models/user_login_request.rb
+lib/hatchet-sdk-rest/models/user_preferences.rb
 lib/hatchet-sdk-rest/models/user_register_request.rb
 lib/hatchet-sdk-rest/models/user_tenant_memberships_list.rb
 lib/hatchet-sdk-rest/models/user_tenant_public.rb
+lib/hatchet-sdk-rest/models/user_theme.rb
+lib/hatchet-sdk-rest/models/user_timezone_list.rb
 lib/hatchet-sdk-rest/models/v1_additional_metadata_operator.rb
 lib/hatchet-sdk-rest/models/v1_branch_durable_task_request.rb
 lib/hatchet-sdk-rest/models/v1_branch_durable_task_response.rb
