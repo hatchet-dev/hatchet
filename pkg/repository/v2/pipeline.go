@@ -32,6 +32,8 @@ type Pipeline struct {
 	cursor int
 	// skipErr is the first error met while skipping results nobody asked for
 	skipErr error
+	// hasTransactionID is set once takeTransactionID is queued
+	hasTransactionID bool
 }
 
 // advanceTo consumes the results of statements before index.
@@ -54,14 +56,18 @@ func (p *Pipeline) Len() int {
 	return p.batch.Len()
 }
 
-// AssignTransactionID queues SELECT pg_current_xact_id() as the first statement of a batch that
-// has no row to lock ahead of its first event insert: the transaction's xid then exists before its
-// first nextval, so a tail reader's transaction horizon always covers the ids the batch took (tail
-// POC A.5). Batches that lock a row first get this for free.
-func (p *Pipeline) AssignTransactionID() {
-	b := &pgx.Batch{}
-	b.Queue("SELECT pg_current_xact_id()")
-	p.DB().SendBatch(context.Background(), b)
+// takeTransactionID queues SELECT pg_current_xact_id() ahead of the pipeline's first event insert,
+// once. A transaction gets its transaction id at its first write, and an insert takes the event's
+// id from the sequence before it writes; the tail reader decides that no older event is still
+// uncommitted by transaction id, so a writer's transaction id has to exist before its first event
+// id does. A row lock ahead of the insert gives the same, but only when it finds a row.
+func (p *Pipeline) takeTransactionID() {
+	if p.hasTransactionID {
+		return
+	}
+
+	p.hasTransactionID = true
+	p.batch.Queue("SELECT pg_current_xact_id()")
 }
 
 // DB returns a DBTX that queues onto this pipeline.

@@ -470,8 +470,8 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 		keyed++
 	}
 
-	// a batch with keys to claim is an explicit transaction: the claim is its first round trip
-	// (which also assigns the xid), the events and the views its second
+	// a batch with keys to claim is an explicit transaction: the claim is its first round trip,
+	// the events and the views its second
 	var (
 		tx         pgx.Tx
 		collisions []IdempotencyCollision
@@ -511,10 +511,7 @@ func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, na
 	p := NewPipeline()
 	w := r.newWakeup(tenantID, place)
 
-	if spawn == nil {
-		// no row to lock ahead of the first event: assign the xid first
-		p.AssignTransactionID()
-	} else {
+	if spawn != nil {
 		if spawn.StartedAt != nil {
 			// the active row before the durable log row: the order every writer locks them in
 			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: spawn.TaskID, Attempt: nullInt4(spawn.Attempt)}})

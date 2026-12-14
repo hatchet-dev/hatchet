@@ -16,7 +16,8 @@ import (
 type EventLog interface {
 	// Append queues the insert of one framed event of the topic onto p, into the chunk of place,
 	// keyed by place.TenantNamespaceID (the row has no tenant). The handle reads the row back once the
-	// batch is sent; that row is what the wake-up carries.
+	// batch is sent; that row is what the wake-up carries. The first append on p makes the batch
+	// take its transaction id ahead of the insert (Pipeline.takeTransactionID).
 	Append(ctx context.Context, p *Pipeline, place Placement, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent
 	// AppendWhileWaiting is Append onto the topic of a durable task that is waiting on the writer,
 	// conditional on that task's durable log row still existing in the batch's transaction. A task
@@ -65,6 +66,8 @@ func newEventLog(shared *sharedRepository) EventLog {
 }
 
 func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {
+	p.takeTransactionID()
+
 	res := l.queries.InsertEvent(ctx, p.Chunk(place.ChunkID), []sqlcv2.InsertEventParams{{
 		TenantNamespaceID: place.TenantNamespaceID,
 		TopicID:           topicID,
@@ -91,6 +94,8 @@ func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, top
 }
 
 func (l *eventLog) AppendWhileWaiting(ctx context.Context, p *Pipeline, place Placement, tenantID, topicID uuid.UUID, kind EventKind, payload []byte) *AppendedEvent {
+	p.takeTransactionID()
+
 	res := l.queries.InsertEventWhileWaiting(ctx, p.Chunk(place.ChunkID), []sqlcv2.InsertEventWhileWaitingParams{{
 		TenantNamespaceID: place.TenantNamespaceID,
 		TopicID:           topicID,

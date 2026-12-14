@@ -87,9 +87,6 @@ func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID,
 	w := r.newWakeup(tenantID, place)
 	header := workerHeader{Namespace: namespace, Name: opts.Name, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
 
-	// a new row: nothing to lock ahead of the first event, so assign the xid first
-	p.AssignTransactionID()
-
 	if err := w.append(ctx, r.log, p, id, EventKindWorkerRegistered, header, nil); err != nil {
 		return uuid.Nil, err
 	}
@@ -166,8 +163,7 @@ func (r *viewController) GetWorker(ctx context.Context, tenantID, workerID uuid.
 }
 
 // Heartbeat is one batch on any process: the worker's row is locked first (the topic's ids are
-// handed out in commit order, and the batch's xid exists before its first nextval), the event is
-// appended and the row's pointer moves. Nothing else on the row changes, and no heartbeat is ever
+// handed out in commit order), the event is appended and the row's pointer moves. Nothing else on the row changes, and no heartbeat is ever
 // skipped: the scheduler's liveness verdict is computed from these events alone.
 func (r *viewController) Heartbeat(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID) error {
 	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
