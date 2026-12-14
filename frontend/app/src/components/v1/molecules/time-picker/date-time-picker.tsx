@@ -90,6 +90,7 @@ export function DateTimePicker({
         <Calendar
           mode="single"
           selected={date}
+          defaultMonth={date}
           onSelect={(d) => handleSelect(d)}
           modifiers={
             fromDate ? { outsideRetention: { before: fromDate } } : undefined
@@ -104,7 +105,7 @@ export function DateTimePicker({
               blockDate(day);
             }
           }}
-          initialFocus
+          autoFocus
         />
         <div className="border-t border-border p-3">
           <TimePicker setDate={applyDate} date={date} />
