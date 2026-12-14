@@ -201,6 +201,14 @@ const (
 	USEREVENT     V1DurableWaitConditionKind = "USER_EVENT"
 )
 
+// Defines values for V1DynamicDagConditionAction.
+const (
+	V1DynamicDagConditionActionCancel V1DynamicDagConditionAction = "CANCEL"
+	V1DynamicDagConditionActionCreate V1DynamicDagConditionAction = "CREATE"
+	V1DynamicDagConditionActionQueue  V1DynamicDagConditionAction = "QUEUE"
+	V1DynamicDagConditionActionSkip   V1DynamicDagConditionAction = "SKIP"
+)
+
 // Defines values for V1LogLineOrderByDirection.
 const (
 	V1LogLineOrderByDirectionASC  V1LogLineOrderByDirection = "ASC"
@@ -1904,7 +1912,7 @@ type V1DynamicDag struct {
 }
 
 // V1DynamicDagConditionAction defines model for V1DynamicDagConditionAction.
-type V1DynamicDagConditionAction = enums.V1MatchConditionAction
+type V1DynamicDagConditionAction string
 
 // V1DynamicDagParentOverrideCondition defines model for V1DynamicDagParentOverrideCondition.
 type V1DynamicDagParentOverrideCondition struct {

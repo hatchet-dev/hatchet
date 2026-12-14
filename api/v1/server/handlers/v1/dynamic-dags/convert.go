@@ -76,8 +76,8 @@ func toCreateTaskOpts(task *gen.V1DynamicDagTask) (*contracts.CreateTaskOpts, er
 	return opts, nil
 }
 
-func toBaseMatchCondition(readableDataKey string, action enums.V1MatchConditionAction, orGroupId uuid.UUID, expression *string) (*contracts.BaseMatchCondition, error) {
-	protoAction, err := enums.ToProto[contracts.Action](action)
+func toBaseMatchCondition(readableDataKey string, action gen.V1DynamicDagConditionAction, orGroupId uuid.UUID, expression *string) (*contracts.BaseMatchCondition, error) {
+	protoAction, err := enums.ToProto[contracts.Action](enums.V1MatchConditionAction(action))
 
 	if err != nil {
 		return nil, err
@@ -220,7 +220,7 @@ func toV1DynamicDagTask(task *contracts.CreateTaskOpts) (*gen.V1DynamicDagTask, 
 	return res, nil
 }
 
-func fromBaseMatchCondition(base *contracts.BaseMatchCondition) (enums.V1MatchConditionAction, uuid.UUID, error) {
+func fromBaseMatchCondition(base *contracts.BaseMatchCondition) (gen.V1DynamicDagConditionAction, uuid.UUID, error) {
 	action, err := enums.FromProto[enums.V1MatchConditionAction](base.Action)
 
 	if err != nil {
@@ -233,5 +233,5 @@ func fromBaseMatchCondition(base *contracts.BaseMatchCondition) (enums.V1MatchCo
 		return "", uuid.Nil, err
 	}
 
-	return action, orGroupId, nil
+	return gen.V1DynamicDagConditionAction(action), orGroupId, nil
 }
