@@ -223,6 +223,10 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
   );
 }
 
+export function usePostHogStatus() {
+  return useContext(PostHogContext);
+}
+
 function PostHogPageView() {
   const location = useLocation();
   const posthogClient = usePostHog();
