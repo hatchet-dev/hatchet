@@ -95,7 +95,15 @@ func (i *Interval) loadPersistedInterval(ctx context.Context) {
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	currInterval, err := i.repo.ReadInterval(readCtx, i.operationId, uuid.MustParse(i.resourceId))
+	resourceUUID, err := uuid.Parse(i.resourceId)
+	if err != nil {
+		if i.l != nil {
+			i.l.Error().Err(err).Msg(fmt.Sprintf("invalid resource id %s, defaulting to start interval", i.resourceId))
+		}
+		return
+	}
+
+	currInterval, err := i.repo.ReadInterval(readCtx, i.operationId, resourceUUID)
 	if err != nil {
 		if i.l != nil {
 			i.l.Error().Err(err).Msg(fmt.Sprintf("error reading interval for resource %s, defaulting to start interval", i.resourceId))
@@ -230,7 +238,15 @@ func (i *Interval) SetIntervalGauge(rowsModified int) {
 	if i.currInterval != previousInterval {
 		// Use background context since this is for persistence
 		ctx := context.Background()
-		newInterval, err := i.repo.SetInterval(ctx, i.operationId, uuid.MustParse(i.resourceId), i.currInterval)
+		resourceUUID, err := uuid.Parse(i.resourceId)
+		if err != nil {
+			if i.l != nil {
+				i.l.Error().Ctx(ctx).Err(err).Msg(fmt.Sprintf("invalid resource id %s, not persisting interval", i.resourceId))
+			}
+			return
+		}
+
+		newInterval, err := i.repo.SetInterval(ctx, i.operationId, resourceUUID, i.currInterval)
 
 		if err != nil {
 			if i.l != nil {

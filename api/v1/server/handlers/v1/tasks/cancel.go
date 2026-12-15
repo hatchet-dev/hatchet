@@ -80,7 +80,11 @@ func (t *TasksService) V1TaskCancel(ctx echo.Context, request gen.V1TaskCancelRe
 		return nil, err
 	}
 
-	ids := transformers.ToCancelledOrReplayedTaskResponse(resp.CancelledTasks)
+	ids, err := transformers.ToCancelledOrReplayedTaskResponse(resp.CancelledTasks)
+
+	if err != nil {
+		return nil, err
+	}
 
 	return gen.V1TaskCancel200JSONResponse(
 		ids,

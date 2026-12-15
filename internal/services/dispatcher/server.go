@@ -871,7 +871,10 @@ func (b *StreamEventBuffer) processTimeoutEvents() {
 			case <-timer.C:
 				b.mu.Lock()
 				for _, event := range timedOut.events {
-					stepRunId := uuid.MustParse(event.ResourceId)
+					stepRunId, err := uuid.Parse(event.ResourceId)
+					if err != nil {
+						continue
+					}
 
 					if bufferedEvents, exists := b.stepRunIdToWorkflowEvents[stepRunId]; exists {
 						for _, e := range bufferedEvents {
@@ -1044,7 +1047,14 @@ func (b *StreamEventBuffer) AddEvent(event *contracts.WorkflowEvent) {
 		return
 	}
 
-	stepRunId := uuid.MustParse(event.ResourceId)
+	stepRunId, err := uuid.Parse(event.ResourceId)
+	if err != nil {
+		select {
+		case b.eventsChan <- event:
+		case <-b.ctx.Done():
+		}
+		return
+	}
 
 	if event.ResourceType != contracts.ResourceType_RESOURCE_TYPE_STEP_RUN ||
 		event.EventType != contracts.ResourceEventType_RESOURCE_EVENT_TYPE_STREAM {

@@ -123,8 +123,12 @@ func (m *messageQueueRepository) BindQueue(ctx context.Context, queue string, du
 	}
 
 	if exclusiveConsumer != nil {
-		parsedUuid := uuid.MustParse(*exclusiveConsumer)
-		params.ExclusiveConsumerId = &parsedUuid
+		exclusiveConsumerId, err := uuid.Parse(*exclusiveConsumer)
+		if err != nil {
+			return fmt.Errorf("invalid exclusive consumer id %s: %w", *exclusiveConsumer, err)
+		}
+
+		params.ExclusiveConsumerId = &exclusiveConsumerId
 	}
 
 	_, err := m.queries.UpsertMessageQueue(ctx, m.pool.ForShared(), params)
