@@ -4,6 +4,7 @@ from subprocess import Popen
 import pytest
 
 from conftest import _on_demand_worker_fixture
+from tests.lifespan_setup_failure.worker import LIFESPAN_SETUP_FAILURE_EXIT_CODE
 
 
 @pytest.fixture
@@ -21,4 +22,7 @@ def on_demand_worker_without_health_check(
 def test_worker_exits_nonzero_when_lifespan_setup_fails(
     on_demand_worker_without_health_check: Popen[bytes],
 ) -> None:
-    assert on_demand_worker_without_health_check.wait(timeout=30) != 0
+    assert (
+        on_demand_worker_without_health_check.wait(timeout=30)
+        == LIFESPAN_SETUP_FAILURE_EXIT_CODE
+    )
