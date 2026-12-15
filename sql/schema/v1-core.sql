@@ -3792,13 +3792,13 @@ CREATE TABLE shard_stream_credential (
 
 CREATE TYPE v1_user_theme AS ENUM ('light', 'dark', 'system');
 
--- A NULL preference means the user has not chosen one and the client default applies.
+-- A NULL theme means the user has not chosen one and the client default applies.
 CREATE TABLE v1_user_preference (
     user_id UUID NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     theme v1_user_theme,
-    timezone TEXT,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
     CONSTRAINT v1_user_preference_pkey PRIMARY KEY (user_id),
     CONSTRAINT v1_user_preference_user_id_fkey FOREIGN KEY (user_id) REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
