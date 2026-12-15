@@ -125,7 +125,7 @@ func placed(t testing.TB, db sqlcv2.DBTX, tenantID uuid.UUID) bool {
 	return queryOne[bool](t, db, `SELECT EXISTS (SELECT 1 FROM v2_tenant_namespace WHERE tenant_id = $1 AND namespace = $2)`, tenantID, DefaultNamespace)
 }
 
-// A tenant whose placement fails must not keep the tenants after it unplaced.
+// A tenant whose placement fails must not keep the other tenants unplaced.
 func TestPlaceTenants_OneFails_OthersArePlaced(t *testing.T) {
 	t.Parallel()
 
@@ -133,28 +133,36 @@ func TestPlaceTenants_OneFails_OthersArePlaced(t *testing.T) {
 	pool := startPostgres(t)
 	repo := newTestRepository(pool)
 
-	// the refused tenant is written first, so a scan of the tenants meets it first
-	refused, other := uuid.New(), uuid.New()
-	newTenant(t, pool, refused)
-	newTenant(t, pool, other)
+	first, second := uuid.New(), uuid.New()
+	newTenant(t, pool, first)
+	newTenant(t, pool, second)
 
-	// the fault: the database refuses the first tenant's placement row
-	mustExec(t, pool, fmt.Sprintf(`
+	// the fault: the database refuses the first placement it is asked for, whichever tenant that is
+	mustExec(t, pool, `CREATE SEQUENCE test_placement_attempts`)
+	mustExec(t, pool, `
 		CREATE FUNCTION test_refuse_placement() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
-			IF NEW.tenant_id = '%s' THEN
+			IF nextval('test_placement_attempts') = 1 THEN
 				RAISE EXCEPTION 'placement refused';
 			END IF;
 			RETURN NEW;
 		END;
-		$$`, refused))
+		$$`)
 	mustExec(t, pool, `CREATE TRIGGER test_refuse_placement BEFORE INSERT ON v2_tenant_namespace FOR EACH ROW EXECUTE FUNCTION test_refuse_placement()`)
 
 	err := repo.Scheduler().PlaceTenants(ctx)
 	require.Error(t, err, "the refused placement is reported")
 
-	assert.True(t, placed(t, pool, other),
-		"invariant: every tenant that can be placed is placed in one tick, whatever happens to the others; tenant %s is not placed because tenant %s's placement failed", other, refused)
+	placedCount := 0
+
+	for _, tenantID := range []uuid.UUID{first, second} {
+		if placed(t, pool, tenantID) {
+			placedCount++
+		}
+	}
+
+	assert.Equal(t, 1, placedCount,
+		"invariant: every tenant that can be placed is placed in one tick, whatever happens to the others; one placement was refused and %d of the two tenants are placed", placedCount)
 }
 
 // hashAtIntMin is a tenant whose default namespace hashes to the one int4 abs() cannot negate:
@@ -235,7 +243,8 @@ func TestCreateFinalizedPartition_Concurrent_BothSucceed(t *testing.T) {
 	}()
 
 	// the second creation runs while the first is uncommitted
-	waitForLockWait(t, pool, "create_v2_uuid7_range_partition", second)
+	require.True(t, waitForLockWait(t, pool, "create_v2_uuid7_range_partition", second),
+		"precondition: the second creation waits for the first")
 
 	require.NoError(t, first.Commit(ctx))
 
