@@ -22,7 +22,7 @@ The v2 engine keeps worker slots, concurrency groups and rate limits in one sche
 
 The scheduler files are in the pull requests stacked on the ownership one. If the commit in the last column is not an ancestor of your branch, diff the covered files against it before you trust a pass.
 
-Two steps in the models are proposals, not code: the local lease deadline (`SelfFence` in `PartitionOwnership`, `DropLocally` in `OwnershipGeneration`) and every constant a `fixed`, `fix-*`, `keep-*` or `seal-lock*` variant turns on.
+The local lease deadline (`SelfFence` in `PartitionOwnership`, `DropLocally` in `OwnershipGeneration`) is code: `expire` in `pool.go`. Every constant a `fixed`, `fix-*`, `keep-*` or `seal-lock*` variant turns on is a proposal, unless a `today` variant of the same model turns it on too.
 
 ## Run the check
 

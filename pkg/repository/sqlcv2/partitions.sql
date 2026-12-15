@@ -9,8 +9,9 @@ WHERE
     process_id = @process_id::uuid;
 
 -- name: ClaimPartitions :many
+-- Renews the scheduler's lease and claims its fair share, in one transaction.
 SELECT
-    v2_claim_partitions(@process_id::uuid)::smallint AS partition_id;
+    v2_claim_partitions(@process_id::uuid, @ttl::interval)::smallint AS partition_id;
 
 -- name: ReleasePartitions :one
 SELECT
@@ -33,7 +34,8 @@ WHERE
 -- name: ListOwnedPartitions :many
 SELECT
     id,
-    active_chunk_id
+    active_chunk_id,
+    generation
 FROM
     v2_partition
 WHERE
@@ -123,9 +125,10 @@ SELECT
     create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
 
 -- name: AssertPartitionOwner :batchexec
--- Fencing: aborts the batch it rides in when the process no longer owns the partition.
+-- Fencing: aborts the batch it rides in when the process no longer holds the partition under the
+-- generation its claim gave it.
 SELECT
-    v2_assert_partition_owner(@partition_id::smallint, @process_id::uuid);
+    v2_assert_partition_owner(@partition_id::smallint, @process_id::uuid, @generation::bigint);
 
 -- name: ListLiveProcesses :many
 -- The gRPC processes that can still deliver to their workers.

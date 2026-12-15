@@ -12,14 +12,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
 type PoolOpts struct {
-	// OwnershipInterval is how often the process heartbeats and claims partitions. The process
-	// TTL is three intervals.
+	// OwnershipInterval is how often the process claims partitions, which also renews its lease.
+	// The lease is three intervals; the process stops acting for its partitions one interval before
+	// the lease it last renewed expires.
 	OwnershipInterval time.Duration
 	// RollInterval is how often the roller looks at the owned partitions.
 	RollInterval time.Duration
@@ -45,9 +45,17 @@ type SchedulingPool struct {
 	opts      PoolOpts
 	processID uuid.UUID
 
-	mu       sync.Mutex
-	owned    []int16
-	onChange func(owned []int16)
+	// changeMu orders the changes of owned, and the calls of onChange that report them
+	changeMu sync.Mutex
+
+	mu    sync.Mutex
+	owned []repov2.Grant
+	// deadline is the local end of the lease: past it this process acts for no partition until a
+	// claim renews the lease. deadlineTimer drops the partitions at the deadline, even while the
+	// ownership tick is stuck.
+	deadline      time.Time
+	deadlineTimer *time.Timer
+	onChange      func(owned []repov2.Grant)
 
 	// registered is set once the process row exists; only then is there anything to clean up
 	registered atomic.Bool
@@ -69,18 +77,20 @@ func (p *SchedulingPool) ProcessID() uuid.UUID {
 	return p.processID
 }
 
-// Owned returns the partitions this process owns as of its last ownership tick.
-func (p *SchedulingPool) Owned() []int16 {
+// Owned returns the grants this process holds as of its last ownership tick, ordered by partition.
+func (p *SchedulingPool) Owned() []repov2.Grant {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	return p.owned
 }
 
-// OnOwnershipChange registers f, called from the ownership tick with the partitions this process
-// owns whenever that set changes. A partition this process gives up is reported gone before it
-// changes hands, so a namespace loop on it can be stopped first. Set before Start.
-func (p *SchedulingPool) OnOwnershipChange(f func(owned []int16)) {
+// OnOwnershipChange registers f, called with the grants this process holds whenever they change. A
+// partition this process gives up is reported gone before it changes hands, so a namespace loop on
+// it can be stopped first. A partition that changed hands and came back between two ticks is
+// reported under its new generation: what ran for it under the old grant must start over. Set
+// before Start.
+func (p *SchedulingPool) OnOwnershipChange(f func(owned []repov2.Grant)) {
 	p.onChange = f
 }
 
@@ -115,12 +125,18 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer releaseCancel()
 
+		p.mu.Lock()
+		if p.deadlineTimer != nil {
+			p.deadlineTimer.Stop()
+		}
+		p.mu.Unlock()
+
+		p.setOwned(nil)
+
 		// a process that never registered (no v2 tenant) has nothing to release
 		if !p.registered.Load() {
 			return nil
 		}
-
-		p.setOwned(nil)
 
 		if err := p.repo.Scheduler().ReleasePartitions(releaseCtx, p.processID); err != nil {
 			return err
@@ -149,38 +165,97 @@ func (p *SchedulingPool) loop(ctx context.Context, interval time.Duration, f fun
 	}
 }
 
-// reconcile is the ownership tick: stay alive, place new tenants, claim a fair share of
-// partitions and record what this process owns.
+func (p *SchedulingPool) ttl() time.Duration {
+	return 3 * p.opts.OwnershipInterval
+}
+
+// reconcile is the ownership tick: renew the lease and claim a fair share of partitions in one
+// statement, place new tenants, and record what this process owns.
 func (p *SchedulingPool) reconcile(ctx context.Context) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-scheduler-reconcile-ownership")
 	defer span.End()
 
 	sched := p.repo.Scheduler()
 
-	if err := sched.HeartbeatProcess(ctx, p.processID, sqlcv2.V2ProcessKindSCHEDULER, 3*p.opts.OwnershipInterval); err != nil {
-		p.l.Error().Err(err).Msg("v2 scheduler: heartbeat failed")
-		return
-	}
-
-	p.registered.Store(true)
-
-	if err := sched.PlaceTenants(ctx); err != nil {
-		p.l.Error().Err(err).Msg("v2 scheduler: could not place tenants")
-	}
-
-	owned, err := sched.ClaimPartitions(ctx, p.processID)
+	// a claim that has not answered within an interval is given up on; the local deadline then
+	// decides whether this process still acts for its partitions
+	sent := time.Now()
+	claimCtx, cancel := context.WithTimeout(ctx, p.opts.OwnershipInterval)
+	owned, err := sched.ClaimPartitions(claimCtx, p.processID, p.ttl())
+	cancel()
 
 	if err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: could not claim partitions")
 		return
 	}
 
+	p.registered.Store(true)
+	p.renewed(sent)
+
+	if err := sched.PlaceTenants(ctx); err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not place tenants")
+	}
+
 	p.setOwned(p.releaseExcess(ctx, owned))
 }
 
-// setOwned records the owned partitions and reports a change to the ownership callback.
-func (p *SchedulingPool) setOwned(owned []int16) {
+// renewed moves the local deadline after a claim sent at sent renewed the lease. The database set
+// the lease's end to its own clock at the claim plus the TTL, which is no earlier than sent plus
+// the TTL; the deadline is one interval before that, so this process stops acting for its
+// partitions before another process can claim them.
+func (p *SchedulingPool) renewed(sent time.Time) {
+	deadline := sent.Add(p.ttl() - p.opts.OwnershipInterval)
+
 	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.deadline = deadline
+
+	if p.deadlineTimer != nil {
+		p.deadlineTimer.Stop()
+	}
+
+	p.deadlineTimer = time.AfterFunc(time.Until(deadline), func() { p.expire(deadline) })
+}
+
+// expire drops every partition when the deadline passed with no renewal since: the claims are
+// failing or hanging, and another process may claim the partitions once the lease expires.
+func (p *SchedulingPool) expire(deadline time.Time) {
+	p.changeMu.Lock()
+	defer p.changeMu.Unlock()
+
+	p.mu.Lock()
+	renewed := !p.deadline.Equal(deadline)
+	owned := len(p.owned)
+	p.mu.Unlock()
+
+	if renewed {
+		return
+	}
+
+	if owned > 0 {
+		p.l.Warn().Int("partitions", owned).Msg("v2 scheduler: lease not renewed before the local deadline, dropping owned partitions")
+	}
+
+	p.setOwnedLocked(nil)
+}
+
+// setOwned records the grants this process holds and reports a change to the ownership callback.
+func (p *SchedulingPool) setOwned(owned []repov2.Grant) {
+	p.changeMu.Lock()
+	defer p.changeMu.Unlock()
+
+	p.setOwnedLocked(owned)
+}
+
+func (p *SchedulingPool) setOwnedLocked(owned []repov2.Grant) {
+	p.mu.Lock()
+
+	// a tick that reaches this past the deadline (a slow statement after the claim) grants nothing
+	if !time.Now().Before(p.deadline) {
+		owned = nil
+	}
+
 	changed := !slices.Equal(p.owned, owned)
 	p.owned = owned
 	p.mu.Unlock()
@@ -197,7 +272,7 @@ const partitionCount = 64
 // partition from a live owner, so a scheduler that owns more than its fair share (it started
 // first, or a peer just joined) hands the excess back for the peer to claim. Returns what this
 // process still owns.
-func (p *SchedulingPool) releaseExcess(ctx context.Context, owned []int16) []int16 {
+func (p *SchedulingPool) releaseExcess(ctx context.Context, owned []repov2.Grant) []repov2.Grant {
 	fair, err := p.repo.Scheduler().FairShare(ctx, partitionCount)
 
 	if err != nil || len(owned) <= fair {
@@ -209,9 +284,15 @@ func (p *SchedulingPool) releaseExcess(ctx context.Context, owned []int16) []int
 	// whatever follows ownership lets go of the excess before it changes hands
 	p.setOwned(keep)
 
+	ids := make([]int16, len(release))
+
+	for i, grant := range release {
+		ids[i] = grant.PartitionID
+	}
+
 	// on a failed release the database decides: the next tick lists what this process still owns,
 	// and until then it acts only for the partitions it meant to keep
-	if err := p.repo.Scheduler().ReleaseSomePartitions(ctx, p.processID, release); err != nil {
+	if err := p.repo.Scheduler().ReleaseSomePartitions(ctx, p.processID, ids); err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: could not release excess partitions")
 		return keep
 	}

@@ -18,8 +18,9 @@ Init ==
 \* A fenced batch holds the row FOR SHARE until it commits; the claim's FOR UPDATE SKIP LOCKED skips it.
 Locked == \E s \in Procs : writing[s]
 
-\* pool.go reconcile: HeartbeatProcess (renews or re-creates the process row), then ClaimPartitions
-\* (v2_claim_partitions: no owner, or the owner's row expired; then ListOwnedPartitions), then setOwned.
+\* pool.go reconcile: ClaimPartitions (v2_claim_partitions with a TTL: renews or re-creates the
+\* process row, then claims when P has no owner or the owner's row expired; then
+\* ListOwnedPartitions), then setOwned.
 Tick(s) ==
     LET live2 == [live EXCEPT ![s] = TRUE]
         claim == owner # s /\ (owner = None \/ ~live2[owner]) /\ ~Locked
@@ -29,17 +30,17 @@ Tick(s) ==
        /\ believes' = [believes EXCEPT ![s] = (owner2 = s)]
        /\ UNCHANGED writing
 
-\* The local lease deadline (send time of the last successful heartbeat + TTL - margin) passes:
-\* setOwned(nil), whether or not a tick is stuck. The model lets it pass at any time, which only
-\* adds runs.
+\* The local lease deadline (pool.go renewed and expire: send time of the last successful claim + TTL
+\* - one interval) passes: a timer calls setOwned(nil), whether or not a tick is stuck. The model lets
+\* it pass at any time, which only adds runs.
 SelfFence(s) ==
     /\ believes[s]
     /\ believes' = [believes EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<owner, live, writing>>
 
-\* No successful heartbeat for the TTL (3 x OwnershipInterval = 6 s): a stall, a GC pause, the
-\* database unreachable. reconcile returns early on a failed heartbeat, so `owned` stays as it was.
-\* The local deadline passes first: the database sets expires_at after the heartbeat was sent.
+\* No successful claim for the TTL (3 x OwnershipInterval = 6 s): a stall, a GC pause, the database
+\* unreachable. The local deadline passes first: the database sets expires_at after the claim was
+\* sent, and the deadline is one interval before the send time plus the TTL.
 LeaseExpires(s) ==
     /\ live[s] /\ ~believes[s]
     /\ live' = [live EXCEPT ![s] = FALSE]

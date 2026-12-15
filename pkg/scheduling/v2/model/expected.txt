@@ -7,8 +7,8 @@ OwnershipGeneration.tla     OwnershipGeneration.fixed.cfg            holds
 OwnershipGeneration.tla     OwnershipGeneration.fixed-selffence.cfg  holds
 OwnershipGeneration.tla     OwnershipGeneration.fixed-believers.cfg  OneBeliever
 LeaseLiveness.tla           LeaseLiveness.healthy.cfg                holds
-LeaseLiveness.tla           LeaseLiveness.today-b.cfg                temporal
-LeaseLiveness.tla           LeaseLiveness.fix-b.cfg                  holds
+LeaseLiveness.tla           LeaseLiveness.today-b.cfg                holds
+LeaseLiveness.tla           LeaseLiveness.no-lease-in-claim.cfg      temporal
 LeaseLiveness.tla           LeaseLiveness.today-c.cfg                temporal
 LeaseLiveness.tla           LeaseLiveness.fix-c.cfg                  holds
 LeaseLiveness.tla           LeaseLiveness.fix-c-rejoin.cfg           temporal

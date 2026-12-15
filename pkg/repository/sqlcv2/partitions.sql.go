@@ -43,11 +43,17 @@ func (q *Queries) AssignNamespace(ctx context.Context, db DBTX, arg AssignNamesp
 
 const claimPartitions = `-- name: ClaimPartitions :many
 SELECT
-    v2_claim_partitions($1::uuid)::smallint AS partition_id
+    v2_claim_partitions($1::uuid, $2::interval)::smallint AS partition_id
 `
 
-func (q *Queries) ClaimPartitions(ctx context.Context, db DBTX, processID uuid.UUID) ([]int16, error) {
-	rows, err := db.Query(ctx, claimPartitions, processID)
+type ClaimPartitionsParams struct {
+	ProcessID uuid.UUID       `json:"process_id"`
+	Ttl       pgtype.Interval `json:"ttl"`
+}
+
+// Renews the scheduler's lease and claims its fair share, in one transaction.
+func (q *Queries) ClaimPartitions(ctx context.Context, db DBTX, arg ClaimPartitionsParams) ([]int16, error) {
+	rows, err := db.Query(ctx, claimPartitions, arg.ProcessID, arg.Ttl)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +227,8 @@ func (q *Queries) ListNamespacesOnPartitions(ctx context.Context, db DBTX, parti
 const listOwnedPartitions = `-- name: ListOwnedPartitions :many
 SELECT
     id,
-    active_chunk_id
+    active_chunk_id,
+    generation
 FROM
     v2_partition
 WHERE
@@ -233,6 +240,7 @@ ORDER BY
 type ListOwnedPartitionsRow struct {
 	ID            int16 `json:"id"`
 	ActiveChunkID int64 `json:"active_chunk_id"`
+	Generation    int64 `json:"generation"`
 }
 
 func (q *Queries) ListOwnedPartitions(ctx context.Context, db DBTX, processID uuid.UUID) ([]*ListOwnedPartitionsRow, error) {
@@ -244,7 +252,7 @@ func (q *Queries) ListOwnedPartitions(ctx context.Context, db DBTX, processID uu
 	var items []*ListOwnedPartitionsRow
 	for rows.Next() {
 		var i ListOwnedPartitionsRow
-		if err := rows.Scan(&i.ID, &i.ActiveChunkID); err != nil {
+		if err := rows.Scan(&i.ID, &i.ActiveChunkID, &i.Generation); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)

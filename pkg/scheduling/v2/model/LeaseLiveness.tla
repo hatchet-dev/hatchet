@@ -14,7 +14,7 @@ CONSTANTS Procs, None,
           MaxChurn,       \* how many times a process may start, crash or shut down
           NoClaim,        \* mode (b): these heartbeat, but their claim always fails
           Stuck,          \* mode (c): these heartbeat and claim, but their partition loops never poll
-          LeaseInClaim,   \* proposed: the claim renews the lease; there is no separate heartbeat
+          LeaseInClaim,   \* the claim renews the lease; there is no separate heartbeat (the code)
           ProgressLease,  \* proposed: the lease is renewed only while every partition in `owned` polled within the TTL
           StuckRejoins,   \* with ProgressLease: a process whose lease lapsed drops `owned` and ticks on
           SlowRebalance   \* assumption: a tick that starts or stops managers can outlast the TTL
@@ -44,16 +44,18 @@ Lowest(S, k) == {p \in S : Cardinality({q \in S : q < p}) < k}
 \* With ProgressLease a process renews only while every partition it runs a manager for polls.
 Renews(s) == ~(ProgressLease /\ s \in Stuck /\ mem[s] # {})
 
-\* pool.go:160: v2_heartbeat_process (v2.sql:709-724) creates or renews the process row.
+\* Without LeaseInClaim: a separate v2_heartbeat_process ahead of the claim creates or renews the
+\* process row. The code has no such step.
 Heartbeat(s) ==
     /\ up[s] /\ pc[s] = "hb" /\ Renews(s)
     /\ live' = [live EXCEPT ![s] = TRUE]
     /\ pc' = [pc EXCEPT ![s] = "claim"]
     /\ UNCHANGED <<up, owner, seen, mem, churn>>
 
-\* pool.go:171: v2_claim_partitions (v2.sql:594-631) takes up to share - owned of the partitions
-\* with no owner or an expired owner, lowest ids first, then ListOwnedPartitions. The row locks
-\* (SKIP LOCKED) are left out. With LeaseInClaim the same statement renews the lease first.
+\* pool.go reconcile: v2_claim_partitions takes up to share - owned of the partitions with no owner
+\* or an expired owner, lowest ids first, then ListOwnedPartitions. The row locks (SKIP LOCKED) are
+\* left out. With LeaseInClaim the same statement renews the lease first, so a claim that fails
+\* renews nothing and is not a step.
 Claim(s) ==
     /\ up[s] /\ pc[s] = "claim" /\ s \notin NoClaim
     /\ LeaseInClaim => Renews(s)
@@ -68,7 +70,8 @@ Claim(s) ==
     /\ pc' = [pc EXCEPT ![s] = "release"]
     /\ UNCHANGED <<up, mem, churn>>
 
-\* pool.go:173-176: the claim failed, reconcile returns. `owned` stays as it was.
+\* Without LeaseInClaim: the claim failed after the heartbeat renewed, reconcile returns. `owned`
+\* stays as it was.
 ClaimFails(s) ==
     /\ up[s] /\ pc[s] = "claim" /\ s \in NoClaim /\ ~LeaseInClaim
     /\ pc' = [pc EXCEPT ![s] = "hb"]

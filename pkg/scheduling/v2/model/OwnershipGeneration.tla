@@ -49,11 +49,13 @@ Init ==
 
 Locked == \E s \in Procs : writing[s]
 
-\* v2_assert_partition_owner (v2.sql:639): today it compares the process id only.
+\* v2_assert_partition_owner (v2.sql): with Generation the caller passes the generation of its grant
+\* and the fence compares it. The pass on the scheduler branch passes none yet.
 Fence(s) == owner = s /\ (Generation => mgrGen[s] = gen)
 
-\* pool.go:201 reconcile, database half: HeartbeatProcess, then v2_claim_partitions (v2.sql:594:
-\* P has no owner or its owner expired, and the row is not locked), then ListOwnedPartitions.
+\* pool.go reconcile, database half: v2_claim_partitions renews the lease and claims (P has no owner
+\* or its owner expired, and the row is not locked; the claim bumps v2_partition.generation), then
+\* ListOwnedPartitions.
 Claim(s) ==
     LET live2 == [live EXCEPT ![s] = TRUE]
         claim == owner # s /\ (owner = None \/ ~live2[owner]) /\ ~Locked
@@ -134,8 +136,9 @@ RunCancels(s) ==
             /\ foreignWrite' = (foreignWrite \/ owner # s)
     /\ UNCHANGED <<owner, gen, live, listed, believes, mgrGen, pass, writing, staleWrite>>
 
-\* The proposed local deadline (last successful heartbeat's send time + TTL - margin): stop P's
-\* loops. Atomic here; in the code stopping takes time, and a paused process runs no timer.
+\* The local deadline (pool.go expire: last successful claim's send time + TTL - one interval): stop
+\* P's loops. Atomic here; in the code stopping takes time, and a paused process runs no timer, so
+\* SelfFence = FALSE stands for a process paused past its deadline.
 DropLocally(s) ==
     /\ SelfFence /\ believes[s] /\ listed[s] = NoTick
     /\ believes' = [believes EXCEPT ![s] = FALSE]
@@ -144,8 +147,8 @@ DropLocally(s) ==
     /\ cancels' = [cancels EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<owner, gen, live, listed, memv, writing, dbv, staleWrite, foreignWrite>>
 
-\* No successful heartbeat for the TTL. Today nothing stops the scheduler's loops (pool.go:207
-\* returns early on a failed heartbeat and leaves `owned` as it was).
+\* No successful claim for the TTL. Without SelfFence nothing stops the scheduler's loops first: the
+\* process was paused past its local deadline.
 LeaseExpires(s) ==
     /\ live[s] /\ listed[s] = NoTick
     /\ SelfFence => ~believes[s]

@@ -8,7 +8,7 @@ Each model has variants. A variant named `today` (or `today-*`) describes the co
 |---|---|---|---|
 | `PartitionOwnership` | Can a batch commit for a partition its process no longer owns? | `pool.go`, `v2_claim_partitions`, `v2_assert_partition_owner` at `aedd8549c` | No. The fence holds. |
 | `OwnershipGeneration` | What does a scheduler write after it lost a partition, or lost it and claimed it back? | `pool.go`, `namespace_manager.go`, `pass.go` at `0c0e6a67f` | Cancels commit under the next owner, and a pass computed before the loss passes the fence. A claim generation plus fenced cancels closes both. |
-| `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `0c0e6a67f` | Not when a process heartbeats without claiming, or owns partitions without polling them. |
+| `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `0c0e6a67f` | Not when a process owns partitions without polling them. A process whose claim fails no longer counts: the claim renews the lease. |
 | `TailReader` | Can the reader move past an event it never delivered? | `reader.go`, `PollNamespaces` at `0c0e6a67f` | Yes, for a writer whose first statement is the event insert. |
 | `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go`, `v2_seal_chunk` at `0c0e6a67f` | Not after a graceful release, and not for a row that commits into a sealed chunk. |
 | `AsyncCommit` | Is a worker's report accepted only for an assignment the database still has? | `pass.go`, `AssignTaskGuarded`, `v2_lock_task` at `0c0e6a67f` | No. After a lost asynchronous commit a report is accepted on a queued row. |
@@ -45,9 +45,9 @@ java -cp tla2tools.jar tlc2.TLC -config OwnershipGeneration.today-cancel.cfg Own
 
 | Step | Code |
 |---|---|
-| `Tick(s)` | one `reconcile` that gets all the way through: `HeartbeatProcess`, then `v2_claim_partitions` (P has no owner or its owner expired, and the row is not locked), then `setOwned` |
-| `SelfFence(s)` | the local lease deadline passes (send time of the last successful heartbeat, plus the TTL, minus a margin): `setOwned(nil)`, which stops the partition's loops. The model lets it happen at any time, which only adds runs |
-| `LeaseExpires(s)` | the TTL passes with no successful heartbeat. Allowed only once `s` has dropped P: the database sets `expires_at` after the heartbeat was sent, so the local deadline passes first |
+| `Tick(s)` | one `reconcile` that gets all the way through: `v2_claim_partitions`, which renews the lease and claims (P has no owner or its owner expired, and the row is not locked), then `setOwned` |
+| `SelfFence(s)` | the local lease deadline passes (send time of the last successful claim, plus the TTL, minus one interval): a timer (`expire`) calls `setOwned(nil)`, which stops the partition's loops. The model lets it happen at any time, which only adds runs |
+| `LeaseExpires(s)` | the TTL passes with no successful claim. Allowed only once `s` has dropped P: the database sets `expires_at` after the claim was sent, so the local deadline passes first |
 | `BeginWrite(s)` / `CommitWrite(s)` | a batch passes the fence, then commits. A batch the fence refuses (`V2P01`) changes nothing, so it is not a step |
 | `ShutDown(s)` | `Start`'s stop function: `setOwned(nil)`, `ReleasePartitions`, `DeleteProcess` |
 
@@ -112,7 +112,7 @@ stateDiagram-v2
 | Model | Code |
 |---|---|
 | `owner`, `live` | `v2_partition.owner_process_id`, `v2_process.expires_at > now()` |
-| `gen` | proposed: a generation on the partition row, bumped by every claim |
+| `gen` | `v2_partition.generation`, bumped by every claim; the fence compares it when the caller passes one |
 | `listed[s]` | `reconcile` has claimed and listed, and has not run `setOwned` yet |
 | `mgrGen[s]` | the partition manager, and the generation it was started under |
 | `memv[s]`, `dbv` | how many commits for P the manager's memory reflects, and how many the database holds |
@@ -120,13 +120,13 @@ stateDiagram-v2
 
 | Step | Code |
 |---|---|
-| `Claim(s)` | `reconcile` (`pool.go:201`): `HeartbeatProcess`, `v2_claim_partitions`, `ListOwnedPartitions` |
-| `SetOwned(s)` | `setOwned` (`pool.go:315`): restarts managers only when the set of owned ids changed |
+| `Claim(s)` | `reconcile`: `v2_claim_partitions`, which renews the lease, then `ListOwnedPartitions` |
+| `SetOwned(s)` | `setOwned`: the pool reports a change when a generation changed; the managers on the scheduler branch restart only when the set of owned ids changed |
 | `Poll(s)` | the tail reader applies what others committed; reads are not fenced |
 | `BuildPass(s)` | `namespaceManager.pass` decides from memory |
 | `BeginWrite(s)`, `Refused(s)`, `CommitWrite(s)` | `WriteDecisions` (`pass.go:124`, `:528`): the fence passes or raises `V2P01` |
 | `RunCancels(s)` | `cancel` (`pass.go:159`): its own transaction, guarded by the task's attempt only |
-| `DropLocally(s)` | proposed: the local lease deadline stops P's loops |
+| `DropLocally(s)` | the local lease deadline (`expire` in `pool.go`) stops P's loops |
 
 ### Rules
 
@@ -152,6 +152,8 @@ The second path needs the pass to be written before the reader has applied B's c
 
 The local deadline alone also satisfies the rules in the model, because the model stops the loops in one step before the database expires the lease. A paused process runs no timer, so the generation is what the design should rest on.
 
+The ownership branch has the generation in the schema, the claim, the fence and the pool's report, and the local deadline. The `today` variants still describe the code: the managers and the pass on the scheduler branch do not carry the generation yet, and `SelfFence = FALSE` stands for a process paused past its deadline.
+
 ### What it leaves out
 
 - Several partitions, chunks, and the reader's positions: memory is a counter.
@@ -173,9 +175,9 @@ The local deadline alone also satisfies the rules in the model, because the mode
 
 | Step | Code |
 |---|---|
-| `Heartbeat(s)` | `HeartbeatProcess` creates or renews the process row |
-| `Claim(s)` | `v2_claim_partitions`: share = ceil(partitions / live schedulers); takes up to share − owned partitions with no owner or an expired owner, lowest ids first |
-| `ClaimFails(s)` | the claim fails and `reconcile` returns; `owned` stays as it was |
+| `Heartbeat(s)` | with `LeaseInClaim` off only: a separate heartbeat that creates or renews the process row. The code has none |
+| `Claim(s)` | `v2_claim_partitions`: renews the lease, then share = ceil(partitions / live schedulers); takes up to share − owned partitions with no owner or an expired owner, lowest ids first |
+| `ClaimFails(s)` | with `LeaseInClaim` off only: the claim fails after the heartbeat renewed, and `reconcile` returns; `owned` stays as it was. With it on, a failed claim renews nothing and is not a step |
 | `ReleaseExcess(s)` | `FairShare` counts the live rows again; above the share the process keeps `owned[:fair]`, releases the rest, then `setOwned` |
 | `Expire(s)` | the TTL passes with no renewal |
 | `Crash(s)`, `ShutDown(s)`, `Start(s)` | a process dies, hands its partitions back, or starts; bounded by `MaxChurn` |
@@ -187,9 +189,9 @@ The local deadline alone also satisfies the rules in the model, because the mode
 
 | Variant | Fault and change | Result |
 |---|---|---|
-| `healthy` | none; processes join and leave | **holds**, 2,462 states |
-| `today-b` | C heartbeats, its claim always fails | **breaks**: A releases down to its share of two live rows and nobody takes the rest |
-| `fix-b` | the claim renews the lease, so only a process that claims counts | **holds** |
+| `healthy` | none; processes join and leave | **holds**, 1,152 states |
+| `today-b` | C's claim always fails; the claim renews the lease, so C never counts | **holds**, 162 states |
+| `no-lease-in-claim` | as `today-b`, with a separate heartbeat that renews while the claim fails | **breaks**: A releases down to its share of two live rows and nobody takes the rest |
 | `today-c` | C's partition loops never poll | **breaks**: C's partitions keep a live owner that makes no progress |
 | `fix-c` | the lease is renewed only while every partition in `owned` polled within the TTL | **holds** |
 | `fix-c-rejoin` | as `fix-c`, but the process drops `owned` when its lease lapses and ticks on | **breaks**: with nothing owned it renews, claims again and gets stuck again |

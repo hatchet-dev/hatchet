@@ -30,15 +30,26 @@ type RollPolicy struct {
 	SealGrace time.Duration
 }
 
+// Grant is one claim of a partition: the partition and the generation the claim gave it. Every
+// claim of a partition, by any process, bumps its generation, so a process's grant names one
+// uninterrupted stretch of its ownership: a process that loses a partition and claims it back holds
+// a new grant, and the fence refuses work decided under the old one.
+type Grant struct {
+	PartitionID int16
+	Generation  int64
+}
+
 // SchedulerRepository is the scheduling layer's database access to everything about partitions:
 // the process heartbeat, partition claims, namespace placement and chunk rolling.
 type SchedulerRepository interface {
 	HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error
 	DeleteProcess(ctx context.Context, processID uuid.UUID) error
 
-	// ClaimPartitions takes this process's fair share of unowned partitions and returns
-	// everything it owns afterwards.
-	ClaimPartitions(ctx context.Context, processID uuid.UUID) ([]int16, error)
+	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
+	// partitions and returns everything it owns afterwards, ordered by partition. It is a
+	// scheduler's only lease renewal: a scheduler counts toward the fair share only while its
+	// claims succeed.
+	ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error)
 	ReleasePartitions(ctx context.Context, processID uuid.UUID) error
 	// ReleaseSomePartitions hands the given partitions back: the cooperative half of rebalancing.
 	ReleaseSomePartitions(ctx context.Context, processID uuid.UUID, partitionIDs []int16) error
@@ -50,12 +61,12 @@ type SchedulerRepository interface {
 	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
 
 	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no
-	// longer owns the partition; a batch that acts for a partition runs it first.
-	Fence(ctx context.Context, db sqlcv2.DBTX, partitionID int16, processID uuid.UUID) error
+	// longer holds the grant; a batch that acts for a partition runs it first.
+	Fence(ctx context.Context, db sqlcv2.DBTX, grant Grant, processID uuid.UUID) error
 
-	// RollChunks applies the roll policy to the partitions this process owns and seals chunks
-	// past their grace. Each roll is fenced on the process's ownership.
-	RollChunks(ctx context.Context, processID uuid.UUID, partitionIDs []int16, policy RollPolicy) (rolled int, err error)
+	// RollChunks applies the roll policy to the partitions this process holds and seals chunks
+	// past their grace. Each roll is fenced on the process's grant.
+	RollChunks(ctx context.Context, processID uuid.UUID, grants []Grant, policy RollPolicy) (rolled int, err error)
 	// EnsureFinalizedPartitions creates the finalized view's daily partitions around today.
 	EnsureFinalizedPartitions(ctx context.Context) error
 }
@@ -80,8 +91,8 @@ func (r *schedulerRepository) DeleteProcess(ctx context.Context, processID uuid.
 	return r.queries.DeleteProcess(ctx, r.pool, processID)
 }
 
-func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID) ([]int16, error) {
-	if _, err := r.queries.ClaimPartitions(ctx, r.pool, processID); err != nil {
+func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error) {
+	if _, err := r.queries.ClaimPartitions(ctx, r.pool, sqlcv2.ClaimPartitionsParams{ProcessID: processID, Ttl: interval(ttl)}); err != nil {
 		return nil, fmt.Errorf("could not claim partitions: %w", err)
 	}
 
@@ -91,13 +102,13 @@ func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uui
 		return nil, err
 	}
 
-	ids := make([]int16, len(owned))
+	grants := make([]Grant, len(owned))
 
 	for i, p := range owned {
-		ids[i] = p.ID
+		grants[i] = Grant{PartitionID: p.ID, Generation: p.Generation}
 	}
 
-	return ids, nil
+	return grants, nil
 }
 
 func (r *schedulerRepository) ReleasePartitions(ctx context.Context, processID uuid.UUID) error {
@@ -163,10 +174,10 @@ var ErrNotOwner = errors.New("process does not own the partition")
 // notOwnerErrCode is the ERRCODE v2_assert_partition_owner raises with.
 const notOwnerErrCode = "V2P01"
 
-func (r *schedulerRepository) Fence(ctx context.Context, db sqlcv2.DBTX, partitionID int16, processID uuid.UUID) error {
+func (r *schedulerRepository) Fence(ctx context.Context, db sqlcv2.DBTX, grant Grant, processID uuid.UUID) error {
 	var err error
 
-	res := r.queries.AssertPartitionOwner(ctx, db, []sqlcv2.AssertPartitionOwnerParams{{PartitionID: partitionID, ProcessID: processID}})
+	res := r.queries.AssertPartitionOwner(ctx, db, []sqlcv2.AssertPartitionOwnerParams{{PartitionID: grant.PartitionID, ProcessID: processID, Generation: grant.Generation}})
 	res.Exec(func(_ int, e error) { err = e })
 
 	if closeErr := res.Close(); err == nil {
@@ -176,17 +187,22 @@ func (r *schedulerRepository) Fence(ctx context.Context, db sqlcv2.DBTX, partiti
 	var pgErr *pgconn.PgError
 
 	if errors.As(err, &pgErr) && pgErr.Code == notOwnerErrCode {
-		return fmt.Errorf("%w: partition %d", ErrNotOwner, partitionID)
+		return fmt.Errorf("%w: partition %d generation %d", ErrNotOwner, grant.PartitionID, grant.Generation)
 	}
 
 	return err
 }
 
-func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUID, partitionIDs []int16, policy RollPolicy) (int, error) {
+func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUID, grants []Grant, policy RollPolicy) (int, error) {
 	rolled := 0
+	partitionIDs := make([]int16, len(grants))
 
-	for _, partitionID := range partitionIDs {
-		didRoll, err := r.rollPartition(ctx, processID, partitionID, policy)
+	for i, grant := range grants {
+		partitionIDs[i] = grant.PartitionID
+	}
+
+	for _, grant := range grants {
+		didRoll, err := r.rollPartition(ctx, processID, grant, policy)
 
 		if err != nil {
 			return rolled, err
@@ -208,7 +224,9 @@ func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUI
 // rollPartition activates the partition's next chunk when the open one is past the policy. The
 // decision and the activation share one transaction fenced on ownership, so a partition this
 // process has just released cannot be rolled by it under its new owner.
-func (r *schedulerRepository) rollPartition(ctx context.Context, processID uuid.UUID, partitionID int16, policy RollPolicy) (bool, error) {
+func (r *schedulerRepository) rollPartition(ctx context.Context, processID uuid.UUID, grant Grant, policy RollPolicy) (bool, error) {
+	partitionID := grant.PartitionID
+
 	tx, err := r.pool.Begin(ctx)
 
 	if err != nil {
@@ -218,7 +236,7 @@ func (r *schedulerRepository) rollPartition(ctx context.Context, processID uuid.
 	defer tx.Rollback(context.Background()) // nolint: errcheck
 
 	// a partition that changed hands since the tick began is its new owner's to roll
-	if err := r.Fence(ctx, tx, partitionID, processID); errors.Is(err, ErrNotOwner) {
+	if err := r.Fence(ctx, tx, grant, processID); errors.Is(err, ErrNotOwner) {
 		return false, nil
 	} else if err != nil {
 		return false, err

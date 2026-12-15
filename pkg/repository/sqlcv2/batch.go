@@ -20,7 +20,7 @@ var (
 
 const assertPartitionOwner = `-- name: AssertPartitionOwner :batchexec
 SELECT
-    v2_assert_partition_owner($1::smallint, $2::uuid)
+    v2_assert_partition_owner($1::smallint, $2::uuid, $3::bigint)
 `
 
 type AssertPartitionOwnerBatchResults struct {
@@ -32,15 +32,18 @@ type AssertPartitionOwnerBatchResults struct {
 type AssertPartitionOwnerParams struct {
 	PartitionID int16     `json:"partition_id"`
 	ProcessID   uuid.UUID `json:"process_id"`
+	Generation  int64     `json:"generation"`
 }
 
-// Fencing: aborts the batch it rides in when the process no longer owns the partition.
+// Fencing: aborts the batch it rides in when the process no longer holds the partition under the
+// generation its claim gave it.
 func (q *Queries) AssertPartitionOwner(ctx context.Context, db DBTX, arg []AssertPartitionOwnerParams) *AssertPartitionOwnerBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
 			a.PartitionID,
 			a.ProcessID,
+			a.Generation,
 		}
 		batch.Queue(assertPartitionOwner, vals...)
 	}
