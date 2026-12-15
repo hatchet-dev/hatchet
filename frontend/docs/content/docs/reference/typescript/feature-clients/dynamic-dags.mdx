@@ -1,0 +1,54 @@
+---
+title: "Dynamic Dags"
+---
+
+<a id="dynamicdagsclient"></a>
+
+### Dynamic Dags Client
+
+The dynamic DAGs client is a client for fetching dynamic DAGs created with `hatchet.dynamicDag`,
+or rebuilding them from saved JSON.
+
+#### Methods
+
+<a id="fromjson"></a>
+
+##### `fromJson()`
+
+Rebuilds a created DynamicDagDeclaration from the output of its `toJson`, without calling
+Hatchet, to run, schedule, or list runs of it.
+
+Parameters
+
+| Parameter       | Type                                      | Description                                                                                |
+| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `dagJson`       | `string`                                  | The output of `DynamicDagDeclaration.toJson`.                                              |
+| `options`       | \{ `tasks`: `StandaloneTask`\<`I`\>[]; \} | -                                                                                          |
+| `options.tasks` | `StandaloneTask`\<`I`\>[]                 | The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list. |
+
+Returns
+
+`DynamicDagDeclaration`\<`I`\>
+
+The DynamicDagDeclaration.
+
+<a id="get"></a>
+
+##### `get()`
+
+Fetches a DynamicDagDeclaration by the `workflowId` of the DAG `create` returned, to run,
+schedule, or list runs of it.
+
+Parameters
+
+| Parameter       | Type                                      | Description                                                                                |
+| --------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `workflowId`    | `string`                                  | The `workflowId` of the created DAG.                                                       |
+| `options`       | \{ `tasks`: `StandaloneTask`\<`I`\>[]; \} | -                                                                                          |
+| `options.tasks` | `StandaloneTask`\<`I`\>[]                 | The standalone tasks the DAG runs. Throws if the DAG runs a task that is not in this list. |
+
+Returns
+
+`Promise`\<`DynamicDagDeclaration`\<`I`\>\>
+
+The DynamicDagDeclaration.

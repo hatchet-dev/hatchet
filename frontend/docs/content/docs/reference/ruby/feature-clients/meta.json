@@ -2,6 +2,7 @@
   "pages": [
     "cel",
     "cron",
+    "dynamic_dags",
     "events",
     "filters",
     "logs",

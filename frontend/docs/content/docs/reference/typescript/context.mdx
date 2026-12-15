@@ -172,9 +172,9 @@ Retrieves the output of a parent task.
 
 Parameters
 
-| Parameter    | Type                                                                                                   | Description                                             |
-| ------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| `parentTask` | \| `string` \| `CreateWorkflowTaskOpts`\<`any`, `L`\> \| `CreateWorkflowDurableTaskOpts`\<`any`, `L`\> | The a CreateTaskOpts or string of the parent task name. |
+| Parameter    | Type                                                                                                                                                                                                                                     | Description                                                                                                     |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `parentTask` | \| `string` \| `CreateWorkflowTaskOpts`\<`any`, `L`\> \| `CreateWorkflowDurableTaskOpts`\<`any`, `L`\> \| [`TaskWorkflowDeclaration`](/reference/typescript/runnables#taskworkflowdeclaration)\<`any`, `L`, `any`, `any`, `any`, `any`\> | The a CreateTaskOpts or string of the parent task name. A standalone task refers to that task in a dynamic DAG. |
 
 Returns
 

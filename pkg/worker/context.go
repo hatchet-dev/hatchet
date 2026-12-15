@@ -141,10 +141,12 @@ type HatchetContext interface {
 	RetryCount() int
 
 	// ParentOutput decodes the output of a parent task into output, which must be a
-	// pointer. Pass the task reference returned by NewTask.
+	// pointer. Pass the task reference returned by NewTask, or a standalone task to
+	// refer to its task in a dynamic DAG.
 	ParentOutput(parent create.NamedTask, output interface{}) error
 
-	// WasSkipped reports whether the given parent task was skipped.
+	// WasSkipped reports whether the given parent task was skipped. A standalone task
+	// refers to its task in a dynamic DAG.
 	WasSkipped(parent create.NamedTask) bool
 
 	// TenantId returns the ID of the tenant the run is executing in.
@@ -386,8 +388,18 @@ func (h *hatchetContext) TriggerData(key string, target interface{}) error {
 	return fmt.Errorf("trigger %s not found in action payload", key)
 }
 
+// parentTaskName returns the name a parent's output is stored under. A standalone task's GetName is
+// its workflow name, which includes the client's namespace, so it reports its task name separately.
+func parentTaskName(parent create.NamedTask) string {
+	if standaloneTask, ok := parent.(interface{ GetTaskName() string }); ok {
+		return standaloneTask.GetTaskName()
+	}
+
+	return parent.GetName()
+}
+
 func (h *hatchetContext) ParentOutput(parent create.NamedTask, output interface{}) error {
-	stepName := parent.GetName()
+	stepName := parentTaskName(parent)
 
 	if val, ok := h.stepData.Parents[stepName]; ok {
 		return toTarget(val, output)
@@ -397,7 +409,7 @@ func (h *hatchetContext) ParentOutput(parent create.NamedTask, output interface{
 }
 
 func (h *hatchetContext) WasSkipped(parent create.NamedTask) bool {
-	stepName := parent.GetName()
+	stepName := parentTaskName(parent)
 
 	if val, ok := h.stepData.Parents[stepName]; ok {
 		if skipped, ok := val["skipped"]; ok {

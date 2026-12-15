@@ -2,6 +2,7 @@
   "pages": [
     "cel",
     "crons",
+    "dynamic-dags",
     "filters",
     "logs",
     "metrics",

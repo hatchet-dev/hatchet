@@ -11,11 +11,41 @@ module Hatchet
   module ConditionConverter
     module_function
 
+    # Convert a task's wait_for, skip_if, and cancel_if conditions into a TaskConditions proto.
+    #
+    # @param wait_for [Array, nil] Conditions that must be met before the task runs
+    # @param skip_if [Array, nil] Conditions that skip the task
+    # @param cancel_if [Array, nil] Conditions that cancel the task
+    # @param config [Hatchet::Config, nil] Config for namespace resolution
+    # @return [V1::TaskConditions, nil] nil when there are no conditions
+    def build_task_conditions_proto(wait_for:, skip_if:, cancel_if: [], config: nil)
+      sleep_conditions = []
+      user_event_conditions = []
+      parent_override_conditions = []
+
+      { QUEUE: wait_for, SKIP: skip_if, CANCEL: cancel_if }.each do |action, conditions|
+        (conditions || []).each do |cond|
+          convert_condition(cond, action: action, sleep_conditions: sleep_conditions,
+                                  user_event_conditions: user_event_conditions,
+                                  parent_override_conditions: parent_override_conditions,
+                                  proto_method: :to_proto, proto_arg: action, config: config,)
+        end
+      end
+
+      return nil if sleep_conditions.empty? && user_event_conditions.empty? && parent_override_conditions.empty?
+
+      ::V1::TaskConditions.new(
+        sleep_conditions: sleep_conditions,
+        user_event_conditions: user_event_conditions,
+        parent_override_conditions: parent_override_conditions,
+      )
+    end
+
     # Convert a single condition into the appropriate protobuf message and
     # append it to the provided accumulator arrays.
     #
     # @param cond [Object] The condition (SleepCondition, UserEventCondition, ParentCondition, OrCondition, Hash, or duck-typed)
-    # @param action [Symbol] Proto action (:QUEUE or :SKIP)
+    # @param action [Symbol] Proto action (:QUEUE, :SKIP, or :CANCEL)
     # @param sleep_conditions [Array] Accumulator for sleep condition protos
     # @param user_event_conditions [Array] Accumulator for user event condition protos
     # @param or_group_id [String, nil] Shared OR group ID (defaults to a new UUID)

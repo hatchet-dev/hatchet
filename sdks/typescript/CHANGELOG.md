@@ -5,6 +5,13 @@ All notable changes to Hatchet's TypeScript SDK will be documented in this chang
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.0] - 2026-12-10
+
+### Added
+
+- `hatchet.dynamicDag` and `DynamicDagDeclaration`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and conditions. Every task must take the DAG's input type. `create` registers the DAG with Hatchet, replacing an existing dynamic DAG with the same name and throwing if the name belongs to any other workflow, and returns the DAG with its `workflowId` set. Save either that `workflowId`, to fetch the DAG later with `hatchet.dynamicDags.get`, or `toJson`, to rebuild it later without calling Hatchet with `hatchet.dynamicDags.fromJson`, then run, schedule, or list runs of it like any other workflow. `getTaskOutput` returns one task's typed output from a run's result. Requires an engine that supports `CreateDynamicDag` and `GetDynamicDag`.
+- `ctx.parentOutput` and `ParentCondition` accept a standalone task, which refers to that task in a dynamic DAG.
+
 ## [1.50.1] - 2026-12-10
 
 ### Fixed

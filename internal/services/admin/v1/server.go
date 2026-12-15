@@ -10,6 +10,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
@@ -845,11 +846,201 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 }
 
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
+	workflowVersion, err := a.putWorkflow(ctx, req, false)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &contracts.CreateWorkflowVersionResponse{
+		Id:         workflowVersion.WorkflowVersion.ID.String(),
+		WorkflowId: workflowVersion.WorkflowVersion.WorkflowId.String(),
+	}, nil
+}
+
+func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
+	}
+
+	workflowVersion, err := a.putWorkflow(ctx, req, true)
+
+	if err != nil {
+		return nil, err
+	}
+
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
+}
+
+func unsupportedDynamicDagFields(req *contracts.CreateWorkflowVersionRequest) []string {
+	var fields []string
+
+	if len(req.EventTriggers) > 0 {
+		fields = append(fields, "event_triggers")
+	}
+
+	if len(req.CronTriggers) > 0 || req.CronInput != nil {
+		fields = append(fields, "cron_triggers")
+	}
+
+	if req.Sticky != nil {
+		fields = append(fields, "sticky")
+	}
+
+	if req.Idempotency != nil {
+		fields = append(fields, "idempotency")
+	}
+
+	if len(req.DefaultFilters) > 0 {
+		fields = append(fields, "default_filters")
+	}
+
+	if req.RequiresAuth {
+		fields = append(fields, "requires_auth")
+	}
+
+	return fields
+}
+
+func (a *AdminServiceImpl) GetDynamicDag(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	workflowId, err := uuid.Parse(req.WorkflowId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+	}
+
+	workflowVersion, err := a.repo.Workflows().GetLatestWorkflowVersion(ctx, tenant.ID, workflowId)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	if !workflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
+}
+
+func (a *AdminServiceImpl) buildDynamicDag(ctx context.Context, tenantId uuid.UUID, workflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*contracts.DynamicDag, error) {
+	steps, err := a.repo.Workflows().ListStepsByWorkflowVersionId(ctx, tenantId, workflowVersion.WorkflowVersion.ID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	stepIdToReadableId := make(map[uuid.UUID]string, len(steps))
+	stepIds := make([]uuid.UUID, len(steps))
+
+	for i, step := range steps {
+		stepIdToReadableId[step.ID] = step.ReadableId.String
+		stepIds[i] = step.ID
+	}
+
+	matchConditions, err := a.repo.Workflows().ListStepMatchConditions(ctx, tenantId, stepIds)
+
+	if err != nil {
+		return nil, err
+	}
+
+	stepIdToConditions := make(map[uuid.UUID]*contracts.TaskConditions)
+
+	for _, matchCondition := range matchConditions {
+		conditions, ok := stepIdToConditions[matchCondition.StepID]
+
+		if !ok {
+			conditions = &contracts.TaskConditions{}
+			stepIdToConditions[matchCondition.StepID] = conditions
+		}
+
+		action, err := enums.ToProto[contracts.Action](matchCondition.Action)
+
+		if err != nil {
+			return nil, err
+		}
+
+		base := &contracts.BaseMatchCondition{
+			ReadableDataKey: matchCondition.ReadableDataKey,
+			Action:          action,
+			OrGroupId:       matchCondition.OrGroupID.String(),
+			Expression:      matchCondition.Expression.String,
+		}
+
+		switch matchCondition.Kind {
+		case enums.V1StepMatchConditionKindPARENTOVERRIDE:
+			conditions.ParentOverrideConditions = append(conditions.ParentOverrideConditions, &contracts.ParentOverrideMatchCondition{
+				Base:             base,
+				ParentReadableId: matchCondition.ParentReadableID.String,
+			})
+		case enums.V1StepMatchConditionKindSLEEP:
+			conditions.SleepConditions = append(conditions.SleepConditions, &contracts.SleepMatchCondition{
+				Base:     base,
+				SleepFor: matchCondition.SleepDuration.String,
+			})
+		case enums.V1StepMatchConditionKindUSEREVENT:
+			conditions.UserEventConditions = append(conditions.UserEventConditions, &contracts.UserEventMatchCondition{
+				Base:         base,
+				UserEventKey: matchCondition.EventKey.String,
+			})
+		default:
+			return nil, fmt.Errorf("unknown match condition kind %q", matchCondition.Kind)
+		}
+	}
+
+	tasks := make([]*contracts.CreateTaskOpts, 0, len(steps))
+	var onFailureTask *contracts.CreateTaskOpts
+
+	for _, step := range steps {
+		if step.IsDagOrchestrator {
+			continue
+		}
+
+		parents := make([]string, len(step.Parents))
+
+		for i, parentId := range step.Parents {
+			parents[i] = stepIdToReadableId[parentId]
+		}
+
+		task := &contracts.CreateTaskOpts{
+			ReadableId: step.ReadableId.String,
+			Action:     step.ActionId,
+			Parents:    parents,
+			Conditions: stepIdToConditions[step.ID],
+		}
+
+		if step.JobKind == sqlcv1.JobKindONFAILURE {
+			onFailureTask = task
+		} else {
+			tasks = append(tasks, task)
+		}
+	}
+
+	return &contracts.DynamicDag{
+		Dag: &contracts.CreateWorkflowVersionRequest{
+			Name:            workflowVersion.WorkflowName,
+			Tasks:           tasks,
+			OnFailureTask:   onFailureTask,
+			InputJsonSchema: workflowVersion.WorkflowVersion.InputJsonSchema,
+		},
+		WorkflowId:        workflowVersion.WorkflowVersion.WorkflowId.String(),
+		WorkflowVersionId: workflowVersion.WorkflowVersion.ID.String(),
+	}, nil
+}
+
+func (a *AdminServiceImpl) putWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest, isDynamicDag bool) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 	a.analytics.Count(ctx, analytics.Workflow, analytics.Create, putWorkflowFeatureFlags(req))
 
-	createOpts, err := getCreateWorkflowOpts(req)
+	createOpts, err := getCreateWorkflowOpts(req, isDynamicDag)
 
 	if err != nil {
 		// the request could not be turned into workflow options: a malformed duration,
@@ -889,6 +1080,12 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 
 		if errors.As(err, &cycleErr) {
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(cycleErr.Error()))
+		}
+
+		var dynamicDagErr *v1.DynamicDagError
+
+		if errors.As(err, &dynamicDagErr) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(dynamicDagErr.Error()))
 		}
 
 		return nil, err
@@ -940,10 +1137,7 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 		}()
 	}
 
-	return &contracts.CreateWorkflowVersionResponse{
-		Id:         currWorkflow.WorkflowVersion.ID.String(),
-		WorkflowId: currWorkflow.WorkflowVersion.WorkflowId.String(),
-	}, nil
+	return currWorkflow, nil
 }
 
 func getActionsForTasks(tasks []*contracts.CreateTaskOpts) ([]string, error) {
@@ -989,7 +1183,7 @@ func validateTaskMaxReassignmentsAllowed(task v1.CreateStepOpts, maxInternalRetr
 	return nil
 }
 
-func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.CreateWorkflowVersionOpts, error) {
+func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest, isDynamicDag bool) (*v1.CreateWorkflowVersionOpts, error) {
 	tasks, err := getCreateTaskOpts(req.Tasks, "DEFAULT")
 
 	if err != nil {
@@ -1151,6 +1345,7 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		DefaultFilters:  defaultFilters,
 		InputJsonSchema: req.InputJsonSchema,
 		Idempotency:     idempotency,
+		IsDynamicDag:    isDynamicDag,
 	}, nil
 }
 
@@ -1311,7 +1506,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 
 					eventKey := userEventCondition.UserEventKey
 
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](userEventCondition.Base.Action)
+					action, err := enums.FromProto[enums.V1MatchConditionAction](userEventCondition.Base.Action)
 					if err != nil {
 						return nil, err
 					}
@@ -1348,7 +1543,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 						return nil, fmt.Errorf("invalid OrGroupId in SleepCondition for step %s: %w", stepCp.ReadableId, err)
 					}
 
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](sleepCondition.Base.Action)
+					action, err := enums.FromProto[enums.V1MatchConditionAction](sleepCondition.Base.Action)
 					if err != nil {
 						return nil, err
 					}
@@ -1385,7 +1580,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 						return nil, fmt.Errorf("invalid OrGroupId in ParentOverrideCondition for step %s: %w", stepCp.ReadableId, err)
 					}
 
-					action, err := enums.FromProto[sqlcv1.V1MatchConditionAction](parentOverrideCondition.Base.Action)
+					action, err := enums.FromProto[enums.V1MatchConditionAction](parentOverrideCondition.Base.Action)
 					if err != nil {
 						return nil, err
 					}

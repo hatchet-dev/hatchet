@@ -1,0 +1,99 @@
+createDynamicDag:
+  post:
+    x-resources: ["tenant"]
+    description: Create a DAG out of registered standalone tasks. The DAG can then be triggered by name like any other workflow.
+    operationId: v1-dynamic-dag:create
+    x-payloads: false
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    requestBody:
+      content:
+        application/json:
+          schema:
+            $ref: "../../../components/schemas/_index.yaml#/V1CreateDynamicDagRequest"
+      description: The DAG to create
+      required: true
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1DynamicDag"
+        description: Successfully created the DAG
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+    summary: Create dynamic DAG
+    tags:
+      - Workflow
+
+getDynamicDag:
+  get:
+    x-resources: ["tenant"]
+    description: Get a dynamic DAG by its workflow id
+    operationId: v1-dynamic-dag:get
+    x-payloads: false
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+      - description: The workflow id of the dynamic DAG
+        in: path
+        name: dynamic-dag
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1DynamicDag"
+        description: Successfully retrieved the DAG
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "404":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: The dynamic DAG was not found
+    summary: Get dynamic DAG
+    tags:
+      - Workflow
