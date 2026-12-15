@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
@@ -40,15 +41,16 @@ type OAuthOpts struct {
 	ExpiresAt      *time.Time // optional
 }
 
-// DefaultUserTimezone matches the column default of v1_user_preference.timezone.
-const DefaultUserTimezone = "UTC"
+// The defaults match the column defaults of v1_user_preference and the UpsertUserPreference query.
+const (
+	DefaultUserTheme    = sqlcv1.V1UserThemeSystem
+	DefaultUserTimezone = "UTC"
+)
 
-// A preference is written only when its Set flag is true; writing a NULL theme unsets it.
+// A nil preference is left unchanged.
 type UpdateUserPreferenceOpts struct {
-	SetTheme    bool
-	Theme       sqlcv1.NullV1UserTheme
-	SetTimezone bool
-	Timezone    string
+	Theme    *sqlcv1.V1UserTheme
+	Timezone *string
 }
 
 type UpdateUserOpts struct {
@@ -239,26 +241,24 @@ func (r *userRepository) GetUserPreference(ctx context.Context, userId uuid.UUID
 	pref, err := r.queries.GetUserPreference(ctx, r.pool.ForShared(), userId)
 
 	if errors.Is(err, pgx.ErrNoRows) {
-		return &sqlcv1.V1UserPreference{UserID: userId, Timezone: DefaultUserTimezone}, nil
+		return &sqlcv1.V1UserPreference{UserID: userId, Theme: DefaultUserTheme, Timezone: DefaultUserTimezone}, nil
 	}
 
 	return pref, err
 }
 
 func (r *userRepository) UpdateUserPreference(ctx context.Context, userId uuid.UUID, opts *UpdateUserPreferenceOpts) (*sqlcv1.V1UserPreference, error) {
-	tz := DefaultUserTimezone
+	params := sqlcv1.UpsertUserPreferenceParams{Userid: userId}
 
-	if opts.SetTimezone {
-		tz = opts.Timezone
+	if opts.Theme != nil {
+		params.Theme = sqlcv1.NullV1UserTheme{V1UserTheme: *opts.Theme, Valid: true}
 	}
 
-	return r.queries.UpsertUserPreference(ctx, r.pool.ForShared(), sqlcv1.UpsertUserPreferenceParams{
-		Userid:      userId,
-		Settheme:    opts.SetTheme,
-		Theme:       opts.Theme,
-		Settimezone: opts.SetTimezone,
-		Timezone:    tz,
-	})
+	if opts.Timezone != nil {
+		params.Timezone = pgtype.Text{String: *opts.Timezone, Valid: true}
+	}
+
+	return r.queries.UpsertUserPreference(ctx, r.pool.ForShared(), params)
 }
 
 func (r *userRepository) CreateUser(ctx context.Context, opts *CreateUserOpts) (*sqlcv1.User, error) {

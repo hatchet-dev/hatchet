@@ -586,33 +586,25 @@ INSERT INTO v1_user_preference (
     timezone
 ) VALUES (
     $1::uuid,
-    $2::v1_user_theme,
-    $3::text
+    COALESCE($2::v1_user_theme, 'system'),
+    COALESCE($3::text, 'UTC')
 )
 ON CONFLICT (user_id) DO UPDATE SET
-    theme = CASE WHEN $4::boolean THEN EXCLUDED.theme ELSE v1_user_preference.theme END,
-    timezone = CASE WHEN $5::boolean THEN EXCLUDED.timezone ELSE v1_user_preference.timezone END,
+    theme = COALESCE($2::v1_user_theme, v1_user_preference.theme),
+    timezone = COALESCE($3::text, v1_user_preference.timezone),
     updated_at = CURRENT_TIMESTAMP
 RETURNING
     user_id, created_at, updated_at, theme, timezone
 `
 
 type UpsertUserPreferenceParams struct {
-	Userid      uuid.UUID       `json:"userid"`
-	Theme       NullV1UserTheme `json:"theme"`
-	Timezone    string          `json:"timezone"`
-	Settheme    bool            `json:"settheme"`
-	Settimezone bool            `json:"settimezone"`
+	Userid   uuid.UUID       `json:"userid"`
+	Theme    NullV1UserTheme `json:"theme"`
+	Timezone pgtype.Text     `json:"timezone"`
 }
 
 func (q *Queries) UpsertUserPreference(ctx context.Context, db DBTX, arg UpsertUserPreferenceParams) (*V1UserPreference, error) {
-	row := db.QueryRow(ctx, upsertUserPreference,
-		arg.Userid,
-		arg.Theme,
-		arg.Timezone,
-		arg.Settheme,
-		arg.Settimezone,
-	)
+	row := db.QueryRow(ctx, upsertUserPreference, arg.Userid, arg.Theme, arg.Timezone)
 	var i V1UserPreference
 	err := row.Scan(
 		&i.UserID,
