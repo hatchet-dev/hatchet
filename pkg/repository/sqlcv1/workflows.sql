@@ -109,7 +109,9 @@ INSERT INTO "Workflow" (
     @tenantId::uuid,
     @name::text,
     @description::text
-) RETURNING *;
+)
+ON CONFLICT ("tenantId", "name") DO NOTHING
+RETURNING *;
 
 -- name: CreateWorkflowVersion :one
 INSERT INTO "WorkflowVersion" (
@@ -130,7 +132,9 @@ INSERT INTO "WorkflowVersion" (
     "dagShape",
     "idempotencyKeyExpression",
     "idempotencyKeyTtlMs",
-    "idempotencyMethod"
+    "idempotencyMethod",
+    "requiresAuth",
+    "isDynamicDag"
 ) VALUES (
     @id::uuid,
     coalesce(sqlc.narg('createdAt')::timestamp, CURRENT_TIMESTAMP),
@@ -150,7 +154,9 @@ INSERT INTO "WorkflowVersion" (
     coalesce(sqlc.narg('dagShape')::jsonb, NULL),
     sqlc.narg('idempotencyKeyExpression')::text,
     sqlc.narg('idempotencyKeyTtlMs')::bigint,
-    sqlc.narg('idempotencyMethod')::idempotency_method
+    sqlc.narg('idempotencyMethod')::idempotency_method,
+    @requiresAuth::boolean,
+    @isDynamicDag::boolean
 ) RETURNING *;
 
 -- name: CreateJob :one
@@ -302,7 +308,8 @@ INSERT INTO "Step" (
     "retryBackoffFactor",
     "retryMaxBackoff",
     "isDurable",
-    "isDagOrchestrator"
+    "isDagOrchestrator",
+    "maxReassignmentsAllowed"
 ) VALUES (
     @id::uuid,
     coalesce(sqlc.narg('createdAt')::timestamp, CURRENT_TIMESTAMP),
@@ -319,7 +326,8 @@ INSERT INTO "Step" (
     sqlc.narg('retryBackoffFactor'),
     sqlc.narg('retryMaxBackoff'),
     coalesce(sqlc.narg('isDurable')::boolean, false),
-    coalesce(sqlc.narg('isDagOrchestrator')::boolean, false)
+    coalesce(sqlc.narg('isDagOrchestrator')::boolean, false),
+    sqlc.narg('maxReassignmentsAllowed')::integer
 ) RETURNING *;
 
 -- name: CreateStepBatchConfig :exec
@@ -365,6 +373,110 @@ SELECT
 -- The conflict handling is only here because of that trigger.
 ON CONFLICT (tenant_id, step_id, slot_type) DO UPDATE
     SET units = EXCLUDED.units, updated_at = CURRENT_TIMESTAMP;
+
+-- name: ListLatestStepsByActionIds :many
+WITH latest_workflow_versions AS (
+    SELECT DISTINCT ON (wv."workflowId")
+        wv."id",
+        wv."workflowId",
+        wv."createWorkflowVersionOpts"
+    FROM "Workflow" w
+    JOIN "WorkflowVersion" wv ON wv."workflowId" = w."id"
+    WHERE
+        w."tenantId" = @tenantId::uuid
+        AND w."deletedAt" IS NULL
+        AND wv."deletedAt" IS NULL
+        AND NOT wv."isDynamicDag"
+    ORDER BY wv."workflowId", wv."order" DESC
+)
+
+SELECT
+    s."id",
+    s."actionId",
+    (
+        SELECT COUNT(*)
+        FROM "Job" version_job
+        JOIN "Step" version_step ON version_step."jobId" = version_job."id"
+        WHERE version_job."workflowVersionId" = lwv."id"
+    ) AS "versionStepCount",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_concurrency sc
+        WHERE
+            sc.workflow_id = lwv."workflowId"
+            AND sc.workflow_version_id = lwv."id"
+            AND sc.step_id = s."id"
+    ) AS "hasConcurrency",
+    EXISTS (
+        SELECT 1
+        FROM v1_step_batch_config bc
+        WHERE bc.step_id = s."id"
+    ) AS "hasBatchConfig",
+    lwv."createWorkflowVersionOpts" AS "registeredWorkflowVersionOpts"
+FROM latest_workflow_versions lwv
+JOIN "Job" j ON j."workflowVersionId" = lwv."id"
+JOIN "Step" s ON s."jobId" = j."id"
+WHERE s."actionId" = ANY(@actionIds::text[]);
+
+-- name: CopyStepConfig :exec
+WITH source_step AS (
+    SELECT *
+    FROM "Step"
+    WHERE "id" = @sourceStepId::uuid AND "tenantId" = @tenantId::uuid
+), copied_step AS (
+    INSERT INTO "Step" (
+        "id",
+        "readableId",
+        "tenantId",
+        "jobId",
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    )
+    SELECT
+        @stepId::uuid,
+        @readableId::text,
+        "tenantId",
+        @jobId::uuid,
+        "actionId",
+        "timeout",
+        "customUserData",
+        "retries",
+        "retryBackoffFactor",
+        "retryMaxBackoff",
+        "scheduleTimeout",
+        "isDurable",
+        "isDagOrchestrator",
+        "maxReassignmentsAllowed"
+    FROM source_step
+    RETURNING "id"
+), copied_desired_worker_labels AS (
+    INSERT INTO "StepDesiredWorkerLabel" ("stepId", "key", "strValue", "intValue", "required", "comparator", "weight")
+    SELECT copied_step."id", l."key", l."strValue", l."intValue", l."required", l."comparator", l."weight"
+    FROM "StepDesiredWorkerLabel" l, copied_step
+    WHERE l."stepId" = @sourceStepId::uuid
+), copied_rate_limits AS (
+    INSERT INTO "StepRateLimit" ("units", "stepId", "rateLimitKey", "tenantId", "kind")
+    SELECT rl."units", copied_step."id", rl."rateLimitKey", rl."tenantId", rl."kind"
+    FROM "StepRateLimit" rl, copied_step
+    WHERE rl."stepId" = @sourceStepId::uuid
+), copied_expressions AS (
+    INSERT INTO "StepExpression" ("key", "stepId", "expression", "kind")
+    SELECT e."key", copied_step."id", e."expression", e."kind"
+    FROM "StepExpression" e, copied_step
+    WHERE e."stepId" = @sourceStepId::uuid
+)
+INSERT INTO v1_step_slot_request (tenant_id, step_id, slot_type, units)
+SELECT sr.tenant_id, copied_step."id", sr.slot_type, sr.units
+FROM v1_step_slot_request sr, copied_step
+WHERE sr.tenant_id = @tenantId::uuid AND sr.step_id = @sourceStepId::uuid;
 
 -- name: AddStepParents :exec
 INSERT INTO "_StepOrder" ("A", "B")
@@ -775,6 +887,7 @@ FROM
 JOIN "Workflow" as w on w."id" = wv."workflowId"
 WHERE
     wv."id" = @id::uuid AND
+    w."tenantId" = @tenantId::uuid AND
     wv."deletedAt" IS NULL
 LIMIT 1;
 
@@ -792,24 +905,77 @@ WHERE
 ORDER BY wc.id ASC;
 
 -- name: ListWorkflows :many
+-- Pages over "Workflow" first so the latest-version lookup and trigger aggregates only run for the
+-- returned rows. Triggers only include those declared on the latest version; crons created through
+-- the API are listed on the crons page.
+WITH page AS (
+    SELECT w."id"
+    FROM "Workflow" w
+    WHERE
+        w."tenantId" = @tenantId::uuid AND
+        w."deletedAt" IS NULL AND
+        (
+            sqlc.narg('search')::text IS NULL OR
+            w.name iLIKE concat('%', sqlc.narg('search')::TEXT, '%')
+        )
+    ORDER BY
+        case when @orderBy = 'createdAt ASC' THEN w."createdAt" END ASC ,
+        case when @orderBy = 'createdAt DESC' then w."createdAt" END DESC,
+        w."id"
+    OFFSET
+        COALESCE(sqlc.narg('offset'), 0)
+    LIMIT
+        COALESCE(sqlc.narg('limit'), 50)
+), latest_versions AS (
+    SELECT DISTINCT ON (wv."workflowId")
+        wv."workflowId",
+        wv."id",
+        wv."version",
+        wv."order",
+        wv."createdAt"
+    FROM "WorkflowVersion" wv
+    WHERE
+        -- an array instead of a join to page: a join lets the planner hash-join a full scan of
+        -- "WorkflowVersion" once the page holds ~100 rows; the array keeps it on the index
+        wv."workflowId" = ANY(ARRAY(SELECT page."id" FROM page))
+        AND wv."deletedAt" IS NULL
+    ORDER BY wv."workflowId", wv."order" DESC
+), event_triggers AS (
+    SELECT
+        lv."id" AS "workflowVersionId",
+        ARRAY_AGG(DISTINCT er."eventKey" ORDER BY er."eventKey")::text[] AS event_keys
+    FROM latest_versions lv
+    JOIN "WorkflowTriggers" wt ON wt."workflowVersionId" = lv."id"
+    JOIN "WorkflowTriggerEventRef" er ON er."parentId" = wt."id"
+    GROUP BY lv."id"
+), cron_triggers AS (
+    SELECT
+        lv."id" AS "workflowVersionId",
+        ARRAY_AGG(DISTINCT cr."cron" ORDER BY cr."cron")::text[] AS crons
+    FROM latest_versions lv
+    JOIN "WorkflowTriggers" wt ON wt."workflowVersionId" = lv."id"
+    JOIN "WorkflowTriggerCronRef" cr ON cr."parentId" = wt."id"
+    WHERE
+        cr."deletedAt" IS NULL
+        AND cr."method" = 'DEFAULT'
+    GROUP BY lv."id"
+)
 SELECT
-    sqlc.embed(workflows)
-FROM
-    "Workflow" as workflows
-WHERE
-    workflows."tenantId" = @tenantId::uuid AND
-    workflows."deletedAt" IS NULL AND
-    (
-        sqlc.narg('search')::text IS NULL OR
-        workflows.name iLIKE concat('%', sqlc.narg('search')::TEXT, '%')
-    )
+    sqlc.embed(workflows),
+    lv."id" AS latest_version_id,
+    lv."version" AS latest_version,
+    lv."order" AS latest_version_order,
+    lv."createdAt" AS latest_version_created_at,
+    COALESCE(et.event_keys, '{}')::text[] AS event_keys,
+    COALESCE(ct.crons, '{}')::text[] AS crons
+FROM "Workflow" as workflows
+JOIN latest_versions lv ON lv."workflowId" = workflows."id"
+LEFT JOIN event_triggers et ON et."workflowVersionId" = lv."id"
+LEFT JOIN cron_triggers ct ON ct."workflowVersionId" = lv."id"
 ORDER BY
     case when @orderBy = 'createdAt ASC' THEN workflows."createdAt" END ASC ,
-    case when @orderBy = 'createdAt DESC' then workflows."createdAt" END DESC
-OFFSET
-    COALESCE(sqlc.narg('offset'), 0)
-LIMIT
-    COALESCE(sqlc.narg('limit'), 50);
+    case when @orderBy = 'createdAt DESC' then workflows."createdAt" END DESC,
+    workflows."id";
 
 -- name: CountWorkflows :one
 SELECT COUNT(w.*)

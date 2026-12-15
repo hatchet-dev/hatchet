@@ -22,7 +22,8 @@ import {
   useSsoSetupFormMetadata,
 } from '@/hooks/sso/SsoSetupHooks';
 import { PROVIDER_CONFIG } from '@/lib/sso/sso-constants';
-import { SsoSetupProps, SsoSetupStep } from '@/lib/sso/sso-types';
+import type { SsoSetupProps } from '@/lib/sso/sso-types';
+import { SsoSetupStep } from '@/lib/sso/sso-types';
 import { Loader2, ShieldCheck, X } from 'lucide-react';
 
 export default function SsoSetup({
@@ -80,8 +81,8 @@ function SsoSetupDialogWrapper() {
           {loading
             ? 'Loading...'
             : hasExistingConfig
-              ? 'Edit SSO Config'
-              : 'Set up SSO'}
+              ? 'Edit Single Sign-On Config'
+              : 'Set up Single Sign-On'}
         </Button>
       </DialogTrigger>
       <DialogContent className="!max-w-[80vw] max-h-[90vh] overflow-y-auto sm:!max-w-[600px]">

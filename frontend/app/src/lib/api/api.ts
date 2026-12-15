@@ -1,14 +1,16 @@
 import { inferControlPlaneEnabled } from './control-plane-status';
 import {
   ExchangeTokenFetchError,
+  exchangeTokenIsUsable,
   exchangeTokenQueryOptions,
 } from './exchange-token';
 import { Api } from './generated/Api';
 import { Api as CloudApi } from './generated/cloud/Api';
 import { Api as ControlPlaneApi } from './generated/control-plane/Api';
+import { config } from '@/config';
 import { isRetryableRequestError } from '@/lib/query-retry';
 import queryClient from '@/query-client';
-import { InternalAxiosRequestConfig } from 'axios';
+import type { InternalAxiosRequestConfig } from 'axios';
 import qs from 'qs';
 import { validate as validateUuid } from 'uuid';
 
@@ -39,7 +41,8 @@ declare module 'axios' {
   interface AxiosRequestConfig {
     xResources?: string[];
     // Explicitly identifies which tenant's exchange token should be used.
-    // When set, the interceptor skips the localStorage fallback.
+    // When set, the interceptor skips the request-path, location, and
+    // localStorage lookups.
     xTenantId?: string;
     // Forces the exchange token interceptor to run even for non-tenant-scoped
     // endpoints (e.g. /api/v1/billing/plans).
@@ -73,6 +76,29 @@ export const controlPlaneApi = new ControlPlaneApi({
   paramsSerializer: (params) => qs.stringify(params, { arrayFormat: 'repeat' }),
   timeout: CONTROL_PLANE_REQUEST_TIMEOUT_MS,
 });
+
+export function isMfaRequiredResponse(data: unknown): boolean {
+  if (!data || typeof data !== 'object') {
+    return false;
+  }
+  const body = data as { code?: unknown; message?: unknown };
+  return body.code === 'mfa_required' || body.message === 'mfa_required';
+}
+
+// Pending primary logins have no access to user or tenant resources.
+controlPlaneApi.instance.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const target = `${config.BASE_PATH.replace(/\/$/, '')}/auth/mfa`;
+    if (
+      isMfaRequiredResponse(error.response?.data) &&
+      window.location.pathname !== target
+    ) {
+      window.location.assign(target);
+    }
+    return Promise.reject(error);
+  },
+);
 
 export const SELF_HOSTED_LIST_TIMEOUT_MS =
   api.instance.defaults.timeout || 30_000;
@@ -124,10 +150,27 @@ export function readTenantIdFromLocation(): string | null {
   return readTenantIdFromPathname(window.location.pathname);
 }
 
+function readTenantIdFromRequestUrl(url: string | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+
+  return readTenantIdFromPathname(url.split(/[?#]/, 1)[0]);
+}
+
+// The API rejects an exchange token whose tenant differs from the tenant in
+// the request path, so the path is authoritative whenever it names one. The
+// page location and storage can point at a different tenant than the request,
+// e.g. while a tenant switch is still loading.
 export function resolveExchangeTokenTenantId(
-  config: Pick<InternalAxiosRequestConfig, 'xTenantId'>,
+  config: Pick<InternalAxiosRequestConfig, 'xTenantId' | 'url'>,
 ): string | null {
-  return config.xTenantId ?? readTenantIdFromLocation() ?? readStoredTenantId();
+  return (
+    config.xTenantId ??
+    readTenantIdFromRequestUrl(config.url) ??
+    readTenantIdFromLocation() ??
+    readStoredTenantId()
+  );
 }
 
 const CONTROL_PLANE_META_QUERY_KEY = ['control-plane-metadata:get'] as const;
@@ -146,7 +189,7 @@ export const controlPlaneMetaQuery = {
   queryFn: async (): Promise<ControlPlaneMetaResponse | null> => {
     try {
       return await controlPlaneApi.metadataGet();
-    } catch (err) {
+    } catch (error) {
       // The control plane doesn't appear or disappear at runtime; once we
       // have an answer (including a definitive null), keep serving it so a
       // transient failure can't flip the app into "control plane disabled"
@@ -164,12 +207,12 @@ export const controlPlaneMetaQuery = {
       // First load: a non-retryable 4xx (404 on OSS deployments without a
       // control plane) is a definitive "no control plane" answer. Retryable
       // statuses (408/429) are transient and must not be cached as one.
-      const status = getApiErrorStatus(err);
+      const status = getApiErrorStatus(error);
       if (
         status &&
         status >= 400 &&
         status < 500 &&
-        !isRetryableRequestError(err)
+        !isRetryableRequestError(error)
       ) {
         return null;
       }
@@ -177,7 +220,7 @@ export const controlPlaneMetaQuery = {
       // First load with a transient error (network, timeout, 408/429, 5xx):
       // fail so React Query retries, rather than caching "disabled" for
       // staleTime.
-      throw err;
+      throw error;
     }
   },
   // Whether the control plane exists doesn't change at runtime, so a longer
@@ -222,7 +265,8 @@ export async function exchangeTokenInterceptor(
 
   // xTenantId takes precedence — callers that intentionally target a tenant
   // other than the current page tenant set it explicitly. Otherwise the
-  // interceptor uses the tenant encoded in window.location, then storage.
+  // interceptor uses the tenant in the request path, then the one encoded in
+  // window.location, then storage.
   const tenantId = resolveExchangeTokenTenantId(config);
 
   if (!cpEnabled) {
@@ -233,23 +277,29 @@ export async function exchangeTokenInterceptor(
   }
 
   try {
-    const exchangeToken = await queryClient.fetchQuery(
-      exchangeTokenQueryOptions(tenantId, () =>
-        controlPlaneApi.exchangeTokenCreate(tenantId).then((r) => r.data),
-      ),
+    const options = exchangeTokenQueryOptions(tenantId, () =>
+      controlPlaneApi.exchangeTokenCreate(tenantId).then((r) => r.data),
     );
+    let exchangeToken = await queryClient.fetchQuery(options);
+
+    // A token fetch that was in flight while the tab was frozen resolves to
+    // every waiter with no expiry check. The cache marks that token stale on
+    // arrival, so asking once more mints a new one.
+    if (!exchangeTokenIsUsable(exchangeToken.expiresAt)) {
+      exchangeToken = await queryClient.fetchQuery(options);
+    }
 
     config.baseURL = exchangeToken.apiUrl;
     config.withCredentials = false;
     config.headers.set('Authorization', `Bearer ${exchangeToken.token}`);
     config.headers.set('X-Exchange-Token', 'true');
-  } catch (err) {
+  } catch (error) {
     console.error('[exchange-token interceptor] failed to get token', {
       url: config.url,
       tenantId,
-      err,
+      err: error,
     });
-    throw new ExchangeTokenFetchError(tenantId, err);
+    throw new ExchangeTokenFetchError(tenantId, error);
   }
 
   return config;

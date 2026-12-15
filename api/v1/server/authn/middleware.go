@@ -16,8 +16,11 @@ import (
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/middleware"
 	"github.com/hatchet-dev/hatchet/api/v1/server/middleware/redirect"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
+	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -74,8 +77,9 @@ func (a *AuthN) authenticate(c echo.Context, r *middleware.RouteInfo) error {
 
 		c.Set("auth_strategy", "bearer")
 
-		if bearerErr == nil {
-			return nil
+		var limitErr *fairpool.LimitError
+		if bearerErr == nil || errors.As(bearerErr, &limitErr) {
+			return bearerErr
 		}
 	}
 
@@ -133,10 +137,14 @@ func (a *AuthN) handleNoAuth(c echo.Context) error {
 		return redirect.GetRedirectWithError(c, a.l, err, "Could not log in. Please try again and make sure cookies are enabled.")
 	}
 
-	if auth, ok := session.Values["authenticated"].(bool); ok && auth {
-		a.l.Debug().Ctx(ctx).Msgf("user was authenticated when no security schemes permit auth")
+	// A leftover session cookie is not a login on a control-plane shard, so don't
+	// send the request into the app.
+	if !a.config.Auth.ConfigFile.DirectUserLoginDisabled() {
+		if auth, ok := session.Values["authenticated"].(bool); ok && auth {
+			a.l.Debug().Ctx(ctx).Msgf("user was authenticated when no security schemes permit auth")
 
-		return redirect.GetRedirectNoError(c, a.config.Runtime.ServerURL)
+			return redirect.GetRedirectNoError(c, a.config.Runtime.ServerURL)
+		}
 	}
 
 	// set unauthenticated session in context
@@ -147,6 +155,12 @@ func (a *AuthN) handleNoAuth(c echo.Context) error {
 
 func (a *AuthN) handleCookieAuth(c echo.Context) error {
 	forbidden := echo.NewHTTPError(http.StatusForbidden, "Please provide valid credentials")
+
+	// Control-plane shards authenticate the dashboard with exchange tokens.
+	// Reject the cookie before touching the session store.
+	if a.config.Auth.ConfigFile.DirectUserLoginDisabled() {
+		return forbidden
+	}
 
 	store := a.config.SessionStore
 
@@ -201,11 +215,16 @@ func (a *AuthN) handleCookieAuth(c echo.Context) error {
 		return fmt.Errorf("error getting user by id: %w", err)
 	}
 
+	if sessionKeepsUserUnverified(session) {
+		user.EmailVerified = false
+	}
+
 	c.Set("user", user)
 	c.Set("session", session)
 
 	ctx = context.WithValue(ctx, analytics.UserIDKey, userIdUUID)
 	ctx = context.WithValue(ctx, analytics.SourceKey, analytics.SourceUI)
+	ctx = authz.WithPrincipal(ctx, authz.UserPrincipal{UserID: user.ID, EmailVerified: user.EmailVerified, Via: authz.ViaCookie})
 
 	span := trace.SpanFromContext(ctx)
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "user.id", Value: userIdUUID})
@@ -294,6 +313,7 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 		ctx = context.WithValue(ctx, analytics.UserIDKey, *userId)
 		ctx = context.WithValue(ctx, analytics.TenantIDKey, *tenantId)
 		ctx = context.WithValue(ctx, analytics.SourceKey, analytics.SourceAPI)
+		ctx = authz.WithPrincipal(ctx, authz.UserPrincipal{UserID: user.ID, EmailVerified: user.EmailVerified, Via: authz.ViaExchangeToken})
 
 		span := trace.SpanFromContext(ctx)
 		telemetry.WithAttributes(span,
@@ -316,6 +336,11 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 	// Validate the token.
 	tenantId, tokenUUID, err := a.config.Auth.JWTManager.ValidateTenantToken(c.Request().Context(), token)
 
+	var limitErr *fairpool.LimitError
+	if errors.As(err, &limitErr) {
+		return err
+	}
+
 	if err != nil {
 		a.l.Debug().Ctx(ctx).Err(err).Msg("error validating tenant token")
 
@@ -330,11 +355,37 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 		return forbidden
 	}
 
+	// ValidateTenantToken already read this row, so this is served from the token cache.
+	dbToken, err := a.config.V1.APIToken().GetAPITokenById(ctx, tokenUUID)
+
+	if errors.As(err, &limitErr) {
+		return err
+	}
+
+	if err != nil {
+		a.l.Debug().Ctx(ctx).Err(err).Msg("error getting api token")
+
+		return forbidden
+	}
+
 	c.Set(string(analytics.APITokenIDKey), tokenUUID)
 
 	ctx = context.WithValue(ctx, analytics.APITokenIDKey, tokenUUID)
 	ctx = context.WithValue(ctx, analytics.TenantIDKey, tenantId)
 	ctx = context.WithValue(ctx, analytics.SourceKey, analytics.SourceAPI)
+	principal, err := authz.TokenPrincipalFromRow(tokenUUID, tenantId, dbToken.ReadOnly, dbToken.Capabilities, dbToken.RunContext)
+	if err != nil {
+		a.l.Error().Ctx(ctx).Err(err).Msg("could not decode the run context of the token")
+		return forbidden
+	}
+
+	if err := runtoken.CheckOwningRun(ctx, a.config.V1, principal); err != nil {
+		a.l.Debug().Ctx(ctx).Err(err).Msg("run token refused")
+
+		return forbidden
+	}
+
+	ctx = authz.WithPrincipal(ctx, principal)
 
 	span := trace.SpanFromContext(ctx)
 	telemetry.WithAttributes(span,
@@ -351,7 +402,16 @@ func (a *AuthN) handleCustomAuth(c echo.Context, r *middleware.RouteInfo) error 
 		return fmt.Errorf("custom auth handler is not set")
 	}
 
-	return a.config.Auth.CustomAuthenticator.Authenticate(c, r)
+	if err := a.config.Auth.CustomAuthenticator.Authenticate(c, r); err != nil {
+		return err
+	}
+
+	// The only custom authenticator today validates management tokens; it may set a richer principal itself.
+	if authz.PrincipalFrom(c.Request().Context()) == nil {
+		c.SetRequest(c.Request().WithContext(authz.WithPrincipal(c.Request().Context(), authz.TokenPrincipal{Kind: authz.ManagementToken})))
+	}
+
+	return nil
 }
 
 const exchangeTokenHeader = "X-Exchange-Token"

@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/randomticker"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -86,10 +87,11 @@ func (s *Scheduler) buildSnapshotInput() *SnapshotInput {
 		}
 
 		res.Workers[workerId] = &WorkerCp{
-			WorkerId: workerId,
-			Labels:   worker.Labels,
-			Name:     worker.Name,
-			MaxRuns:  totalSlots,
+			WorkerId:            workerId,
+			Labels:              worker.Labels,
+			Name:                worker.Name,
+			MaxRuns:             totalSlots,
+			IsDagOperatorWorker: worker.IsDagOperatorWorker,
 		}
 	}
 
@@ -157,12 +159,13 @@ func (s *Scheduler) buildSnapshotInput() *SnapshotInput {
 		aggregate := &SlotUtilization{}
 
 		for slotType, utilization := range byType {
-			_, isWarmed := warmed[slotType]
+			isWarmed := enumerables.HasKey(warmed, slotType)
 
-			// Only derive from capacity once the slot type has had slots in the pool:
-			// a never-replenished worker would otherwise report full utilization
-			// between registration and its first replenish. Un-warmed types report
-			// zero slots, which extensions treat as a transient state.
+			// Only derive from capacity once the slot type has warmed up (see
+			// warmedSlotTypes): a never-replenished worker would otherwise report
+			// full utilization between registration and its first replenish.
+			// Un-warmed types report zero slots, which extensions treat as a
+			// transient state.
 			if capacity := capacities[slotType]; capacity > 0 && isWarmed {
 				used := capacity - utilization.NonUtilizedSlots
 				if used < 0 {

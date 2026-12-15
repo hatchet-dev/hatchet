@@ -1,6 +1,6 @@
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
+import type { PropsWithChildren } from 'react';
 import {
-  PropsWithChildren,
   createContext,
   useCallback,
   useContext,
@@ -29,9 +29,7 @@ export const COLLAPSE_SNAP_AT = MIN_EXPANDED_SIDEBAR_WIDTH;
 export const EXPAND_SNAP_AT = MIN_EXPANDED_SIDEBAR_WIDTH - 100;
 export const RESIZE_DRAG_THRESHOLD_PX = 3;
 
-type SidebarProviderProps = PropsWithChildren & {
-  defaultSidebarOpen?: SidebarState;
-};
+type SidebarProviderProps = PropsWithChildren;
 
 type SidebarProviderState = {
   sidebarOpen: SidebarState;
@@ -62,16 +60,7 @@ const initialState: SidebarProviderState = {
 const SidebarProviderContext =
   createContext<SidebarProviderState>(initialState);
 
-export function SidebarProvider({
-  children,
-  defaultSidebarOpen = 'closed',
-
-  ...props
-}: SidebarProviderProps) {
-  const [sidebarOpen, setSidebarOpen] = useState<SidebarState>(
-    () => defaultSidebarOpen,
-  );
-
+export function SidebarProvider({ children, ...props }: SidebarProviderProps) {
   // Initialize from the current viewport so we don't "animate" from mobile->desktop
   // width on first load (the resize effect will keep it updated).
   const [isWide, setIsWide] = useState(() =>
@@ -79,6 +68,17 @@ export function SidebarProvider({
       ? window.innerWidth >= WIDE_BREAKPOINT_PX
       : false,
   );
+
+  // Desktop: the sidebar participates in the layout grid, so it stays open.
+  // Mobile: it's an overlay and starts closed.
+  const [sidebarOpen, setSidebarOpen] = useState<SidebarState>(
+    isWide ? 'open' : 'closed',
+  );
+  const [prevIsWide, setPrevIsWide] = useState(isWide);
+  if (isWide !== prevIsWide) {
+    setPrevIsWide(isWide);
+    setSidebarOpen(isWide ? 'open' : 'closed');
+  }
 
   const defaultExpandedWidth = useMemo(() => {
     if (typeof window === 'undefined') {
@@ -129,16 +129,6 @@ export function SidebarProvider({
       window.removeEventListener('resize', handleResize);
     };
   }, []);
-
-  useEffect(() => {
-    if (isWide) {
-      // Desktop: sidebar participates in the layout grid; keep it open.
-      setSidebarOpen('open');
-    } else {
-      // Mobile: default to closed (overlay sidebar).
-      setSidebarOpen('closed');
-    }
-  }, [isWide]);
 
   return (
     <SidebarProviderContext.Provider

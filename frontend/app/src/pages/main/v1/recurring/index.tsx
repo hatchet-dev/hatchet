@@ -8,19 +8,17 @@ import {
 } from './components/recurring-columns';
 import { useCrons } from './hooks/use-crons';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table';
-import {
-  ToolbarFilters,
-  ToolbarType,
-} from '@/components/v1/molecules/data-table/data-table-toolbar';
+import type { ToolbarFilters } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import { ToolbarType } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { WorkflowsGuard } from '@/components/v1/molecules/empty-state/workflows-guard';
 import { Button } from '@/components/v1/ui/button';
 import useCanWrite from '@/hooks/use-can-write';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import { CronWorkflows } from '@/lib/api';
+import type { CronWorkflows } from '@/lib/api';
 import { docsPages } from '@/lib/generated/docs';
-import { VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 import { useMemo, useState } from 'react';
 
 export default function CronsPage() {
@@ -86,7 +84,7 @@ function CronsTable() {
   const handleConfirmDelete = () => {
     if (showDeleteCron) {
       setShowDeleteCron(undefined);
-      refetch();
+      void refetch();
     }
   };
 
@@ -176,7 +174,7 @@ function CronsTable() {
         columnKeyToName={CronColumn}
         refetchProps={{
           isRefetching,
-          onRefetch: refetch,
+          onRefetch: () => void refetch(),
         }}
         onResetFilters={resetFilters}
         showSelectedRows={false}

@@ -12,7 +12,7 @@ export function formatDuration(
 
   if (precise) {
     if (unit === 'ns' && ms < 1) {
-      const us = value / 1_000;
+      const us = value / 1000;
       return us < 1 ? '<1µs' : `${Math.round(us)}µs`;
     }
     if (ms < 1) {
@@ -46,9 +46,10 @@ export function formatDuration(
   return s > 0 ? `${m}m${s}s` : `${m}m`;
 }
 
+const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+
 export function formatTimestamp(iso: string, opts?: { ms?: boolean }): string {
   const d = new Date(iso);
-  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
   const date = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
   const time = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
   if (opts?.ms) {

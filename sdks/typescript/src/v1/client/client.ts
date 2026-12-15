@@ -12,6 +12,7 @@ import {
   LegacyHatchetClient,
   TaskMiddleware,
   InferMiddlewareBefore,
+  AuthHandlerFn,
   InferMiddlewareAfter,
 } from '@hatchet/clients/hatchet-client';
 import { AxiosRequestConfig } from 'axios';
@@ -26,6 +27,7 @@ import { Logger } from '@hatchet/util/logger';
 import { RunListenerClient } from '@hatchet/clients/listeners/run-listener/child-listener-client';
 import { DurableListenerClient } from '@hatchet/clients/listeners/durable-listener/durable-listener-client';
 import { addTokenMiddleware, channelFactory } from '@hatchet/util/grpc-helpers';
+import { createNodeTransport, type Transport } from '@hatchet/clients/transport';
 import { ChannelCredentials, ClientFactory, createClientFactory } from 'nice-grpc';
 import {
   CreateTaskWorkflowOpts,
@@ -42,19 +44,23 @@ import {
   CreateBatchTaskWorkflowOpts,
 } from '../declaration';
 import { BatchTaskFn } from '../task';
+import { DynamicDagDeclaration, DynamicDagTask, dynamicDagFromTasks } from '../dynamic-dag';
 import type { LegacyWorkflow } from '../../legacy/legacy-transformer';
 import { getWorkflowName } from '../../legacy/legacy-transformer';
 import { IHatchetClient } from './client.interface';
 import { CreateWorkerOpts, Worker } from './worker/worker';
+import { fetchEngineVersion } from './worker/deprecated/legacy-worker';
 import {
   CELClient,
   CronClient,
+  DynamicDagsClient,
   FiltersClient,
   LogsClient,
   MetricsClient,
   RatelimitsClient,
   RunsClient,
   ScheduleClient,
+  StreamsClient,
   TenantClient,
   WebhooksClient,
   WorkersClient,
@@ -95,6 +101,7 @@ export class HatchetClient<
   private _axiosConfig: AxiosRequestConfig | undefined;
   private _clientFactory: ClientFactory;
   private _credentials: ChannelCredentials;
+  private _transport: Transport;
 
   /**
    * @deprecated v0 client will be removed in a future release, please upgrade to v1
@@ -102,9 +109,10 @@ export class HatchetClient<
    */
   get v0() {
     if (!this._v0) {
+      // The legacy facade shares this client's unary transport rather than building its own.
       this._v0 = new LegacyHatchetClient(
         this._config,
-        this._options,
+        { ...this._options, transport: this._transport },
         this._axiosConfig,
         this.runs,
         this._listener,
@@ -161,6 +169,7 @@ export class HatchetClient<
       this._clientFactory = createClientFactory().use(addTokenMiddleware(this.config.token));
       this._credentials =
         options?.credentials ?? ConfigLoader.createCredentials(this.config.tls_config);
+      this._transport = options?.transport ?? createNodeTransport(this.config);
 
       this._listener = new RunListenerClient(
         this.config,
@@ -258,6 +267,25 @@ export class HatchetClient<
       GlobalOutput,
       MiddlewareBefore & InferMiddlewareBefore<M>,
       MiddlewareAfter & InferMiddlewareAfter<M>
+    >;
+  }
+
+  /**
+   * Marks every workflow declared on the returned client as requiring auth and runs `handler`
+   * on the worker before each task, ahead of any middleware. Only a sandbox granted access can
+   * trigger workflows registered this way, and the handler's result overwrites same-named input keys.
+   */
+  withAuth<P extends Record<string, any>>(
+    handler: AuthHandlerFn<P>
+  ): HatchetClient<GlobalInput, GlobalOutput, MiddlewareBefore & P, MiddlewareAfter> {
+    this._config.authHandler = handler;
+    this._config.requiresAuth = true;
+
+    return this as unknown as HatchetClient<
+      GlobalInput,
+      GlobalOutput,
+      MiddlewareBefore & P,
+      MiddlewareAfter
     >;
   }
 
@@ -428,6 +456,22 @@ export class HatchetClient<
   }
 
   /**
+   * Defines a DAG of standalone tasks that workers have already registered. Call `create` on the
+   * result to register it, then save the created DAG's `workflowId` to fetch it later with
+   * `hatchet.dynamicDags.get`, or its `toJson` to rebuild it later with `hatchet.dynamicDags.fromJson`.
+   * @template I The input type of the DAG. Every task must take this input, since each run's input is passed to every task.
+   * @param options.name The name of the DAG.
+   * @param options.tasks The standalone tasks in the DAG, each with its parents and conditions.
+   * @returns The DynamicDagDeclaration, which can be created, run, scheduled, and so on.
+   */
+  dynamicDag<I extends InputType>(options: {
+    name: string;
+    tasks: DynamicDagTask<I>[];
+  }): DynamicDagDeclaration<I> {
+    return dynamicDagFromTasks(options.name, options.tasks, this);
+  }
+
+  /**
    * Triggers a workflow run without waiting for completion.
    * @template I - The input type for the workflow
    * @template O - The return type of the workflow
@@ -508,6 +552,19 @@ export class HatchetClient<
     return this._crons;
   }
 
+  private _dynamicDags: DynamicDagsClient | undefined;
+
+  /**
+   * Get the dynamic DAGs client for fetching dynamic DAGs or rebuilding them from saved JSON
+   * @returns A dynamic DAGs client instance
+   */
+  get dynamicDags() {
+    if (!this._dynamicDags) {
+      this._dynamicDags = new DynamicDagsClient(this);
+    }
+    return this._dynamicDags;
+  }
+
   /**
    * Get the cron client for creating and managing cron workflow runs
    * @returns A cron client instance
@@ -566,6 +623,20 @@ export class HatchetClient<
     return this._dispatcher;
   }
 
+  private _engineVersion: string | undefined;
+
+  /**
+   * Fetches the engine version the first time it is needed and reuses it afterwards.
+   * @returns The engine version, or undefined if the engine is too old to report it.
+   * @internal
+   */
+  async getEngineVersion(): Promise<string | undefined> {
+    if (!this._engineVersion) {
+      this._engineVersion = await fetchEngineVersion(this);
+    }
+    return this._engineVersion;
+  }
+
   private _event: EventClient | undefined;
 
   /**
@@ -578,7 +649,8 @@ export class HatchetClient<
         this._config,
         channelFactory(this._config, this._credentials),
         this._clientFactory,
-        this.api
+        this.api,
+        this._transport
       );
     }
     return this._event;
@@ -609,6 +681,14 @@ export class HatchetClient<
    */
   get listener() {
     return this._listener;
+  }
+
+  /**
+   * The Connect transport the client's unary RPCs go through
+   * @internal
+   */
+  get transport() {
+    return this._transport;
   }
 
   /**
@@ -709,6 +789,20 @@ export class HatchetClient<
     return this._runs;
   }
 
+  private _streams: StreamsClient | undefined;
+
+  /**
+   * Get the streams client for publishing to and reading from durable,
+   * topic-based streams
+   * @returns A streams client instance
+   */
+  get streams() {
+    if (!this._streams) {
+      this._streams = new StreamsClient(this);
+    }
+    return this._streams;
+  }
+
   private _workflows: WorkflowsClient | undefined;
 
   /**
@@ -761,7 +855,7 @@ export class HatchetClient<
    */
   get admin() {
     if (!this._admin) {
-      this._admin = new AdminClient(this._config, this.api, this.runs);
+      this._admin = new AdminClient(this._config, this.api, this.runs, this._transport);
     }
     return this._admin;
   }

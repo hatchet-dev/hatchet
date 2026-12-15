@@ -2,6 +2,7 @@
   "pages": [
     "cel",
     "cron",
+    "dynamic_dags",
     "events",
     "filters",
     "logs",
@@ -9,6 +10,7 @@
     "rate_limits",
     "runs",
     "scheduled",
+    "streams",
     "tenant",
     "workers",
     "workflows"

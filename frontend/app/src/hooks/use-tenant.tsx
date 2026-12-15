@@ -1,12 +1,13 @@
 import useControlPlane from '@/hooks/use-control-plane';
-import api, {
+import type {
   UpdateTenantRequest,
   Tenant,
   CreateTenantRequest,
-  queries,
 } from '@/lib/api';
-import { BillingContext, lastTenantAtom } from '@/lib/atoms';
-import { Evaluate } from '@/lib/can/shared/permission.base';
+import api, { queries } from '@/lib/api';
+import type { BillingContext } from '@/lib/atoms';
+import { lastTenantAtom } from '@/lib/atoms';
+import type { Evaluate } from '@/lib/can/shared/permission.base';
 import { useAppContext } from '@/providers/app-context';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
@@ -97,7 +98,7 @@ export function useTenantDetails() {
     mutationFn: async ({ name }: { name: string }): Promise<Tenant> => {
       const tenantData: CreateTenantRequest = {
         name,
-        slug: name.toLowerCase().replace(/\s+/g, '-'),
+        slug: name.toLowerCase().replaceAll(/\s+/g, '-'),
       };
 
       const response = await api.tenantCreate(tenantData);
@@ -128,12 +129,12 @@ export function useTenantDetails() {
     },
   });
 
+  // Shares its key with every other reader of the resource policy, so it has
+  // to cache the same shape they do: caching the bare `limits` array here left
+  // the others reading `undefined` whenever this observer fetched last.
   const resourcePolicyQuery = useQuery({
-    queryKey: ['tenant-resource-policy:get', tenant?.metadata.id],
-    queryFn: async () => {
-      return (await api.tenantResourcePolicyGet(tenant?.metadata.id ?? '')).data
-        .limits;
-    },
+    ...queries.tenantResourcePolicy.get(tenant?.metadata.id ?? ''),
+    select: (policy) => policy.limits,
     enabled: !!tenant?.metadata.id,
   });
 

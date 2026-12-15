@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/cache"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -31,13 +32,16 @@ type CreateTenantOpts struct {
 	DataRetentionPeriod *string `validate:"omitempty,duration"`
 
 	// (optional) the tenant engine version
-	EngineVersion *sqlcv1.TenantMajorEngineVersion `validate:"omitempty"`
+	EngineVersion *enums.TenantMajorEngineVersion `validate:"omitempty"`
 
 	// (optional) the tenant environment type
 	Environment *string `validate:"omitempty,oneof=local development production"`
 
 	// (optional) additional onboarding data
 	OnboardingData map[string]interface{}
+
+	// (optional) the entitlements to create the tenant with; all disabled if unset
+	Entitlements *TenantEntitlements
 }
 
 type UpdateTenantOpts struct {
@@ -47,7 +51,9 @@ type UpdateTenantOpts struct {
 
 	AlertMemberEmails *bool `validate:"omitempty"`
 
-	Version *sqlcv1.NullTenantMajorEngineVersion `validate:"omitempty"`
+	Version *enums.TenantMajorEngineVersion `validate:"omitempty"`
+
+	DataRetentionPeriod *string `validate:"omitempty,duration"`
 }
 
 type CreateTenantMemberOpts struct {
@@ -123,10 +129,10 @@ type TenantRepository interface {
 	ListTenantMembers(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.PopulateTenantMembersRow, error)
 
 	// UpdateTenantMember updates the tenant member with the given id
-	UpdateTenantMember(ctx context.Context, memberId uuid.UUID, opts *UpdateTenantMemberOpts) (*sqlcv1.PopulateTenantMembersRow, error)
+	UpdateTenantMember(ctx context.Context, tenantId uuid.UUID, memberId uuid.UUID, opts *UpdateTenantMemberOpts) (*sqlcv1.PopulateTenantMembersRow, error)
 
 	// DeleteTenantMember deletes the tenant member with the given id
-	DeleteTenantMember(ctx context.Context, memberId uuid.UUID) error
+	DeleteTenantMember(ctx context.Context, tenantId uuid.UUID, memberId uuid.UUID) error
 
 	// GetQueueMetrics returns the queue metrics for the given tenant
 	GetQueueMetrics(ctx context.Context, tenantId uuid.UUID, opts *GetQueueMetricsOpts) (*GetQueueMetricsResponse, error)
@@ -160,7 +166,9 @@ type TenantRepository interface {
 
 	CreateSchedulerPartition(ctx context.Context) (string, error)
 
-	UpdateSchedulerPartitionHeartbeat(ctx context.Context, partitionId string) (string, error)
+	// UpdateSchedulerPartitionHeartbeat updates the heartbeat for the given partition, recreating it under the
+	// same id if it no longer exists. The scheduler's wake-up subscription is keyed by this id.
+	UpdateSchedulerPartitionHeartbeat(ctx context.Context, partitionId string) error
 
 	DeleteSchedulerPartition(ctx context.Context, id string) error
 
@@ -181,13 +189,15 @@ type TenantRepository interface {
 	DeleteTenant(ctx context.Context, id uuid.UUID) error
 
 	GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error)
+
+	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
 }
 
 type tenantRepository struct {
 	*sharedRepository
 
 	cache                cache.Cacheable
-	defaultTenantVersion sqlcv1.TenantMajorEngineVersion
+	defaultTenantVersion enums.TenantMajorEngineVersion
 	createCallbacks      []UnscopedCallback[*sqlcv1.Tenant]
 	updateCallbacks      []UnscopedCallback[*sqlcv1.Tenant]
 	deleteCallbacks      []UnscopedCallback[*sqlcv1.Tenant]
@@ -201,7 +211,7 @@ func newTenantRepository(shared *sharedRepository, cacheDuration time.Duration) 
 	return &tenantRepository{
 		sharedRepository:     shared,
 		cache:                cache.New(cacheDuration),
-		defaultTenantVersion: sqlcv1.TenantMajorEngineVersionV1,
+		defaultTenantVersion: enums.TenantMajorEngineVersionV1,
 	}
 }
 
@@ -275,7 +285,7 @@ func (r *tenantRepository) CreateTenant(ctx context.Context, opts *CreateTenantO
 		engineVersion = *opts.EngineVersion
 	}
 
-	tx, err := r.pool.Begin(ctx)
+	tx, err := r.pool.ForShared().Begin(ctx)
 
 	if err != nil {
 		return nil, err
@@ -283,18 +293,9 @@ func (r *tenantRepository) CreateTenant(ctx context.Context, opts *CreateTenantO
 
 	defer sqlchelpers.DeferRollback(context.Background(), r.l, tx.Rollback)
 
-	var environment sqlcv1.NullTenantEnvironment
+	environment := enums.TenantEnvironmentDevelopment
 	if opts.Environment != nil {
-		environment = sqlcv1.NullTenantEnvironment{
-			TenantEnvironment: sqlcv1.TenantEnvironment(*opts.Environment),
-			Valid:             true,
-		}
-	} else {
-		// Default to development environment if none is specified
-		environment = sqlcv1.NullTenantEnvironment{
-			TenantEnvironment: sqlcv1.TenantEnvironmentDevelopment,
-			Valid:             true,
-		}
+		environment = enums.TenantEnvironment(*opts.Environment)
 	}
 
 	var onboardingData []byte
@@ -310,12 +311,9 @@ func (r *tenantRepository) CreateTenant(ctx context.Context, opts *CreateTenantO
 		Slug:                opts.Slug,
 		Name:                opts.Name,
 		DataRetentionPeriod: dataRetentionPeriod,
-		Version: sqlcv1.NullTenantMajorEngineVersion{
-			TenantMajorEngineVersion: engineVersion,
-			Valid:                    true,
-		},
-		OnboardingData: onboardingData,
-		Environment:    environment,
+		Version:             &engineVersion,
+		OnboardingData:      onboardingData,
+		Environment:         &environment,
 	})
 
 	if err != nil {
@@ -323,6 +321,27 @@ func (r *tenantRepository) CreateTenant(ctx context.Context, opts *CreateTenantO
 	}
 
 	_, err = r.queries.CreateTenantAlertingSettings(ctx, tx, tenantId)
+
+	if err != nil {
+		return nil, err
+	}
+
+	entitlements := TenantEntitlements{}
+
+	if opts.Entitlements != nil {
+		entitlements = *opts.Entitlements
+	}
+
+	_, err = r.queries.UpsertTenantEntitlement(ctx, tx, sqlcv1.UpsertTenantEntitlementParams{
+		Tenantid:                        tenantId,
+		Auditlogs:                       entitlements.AuditLogs,
+		Prometheusmetrics:               entitlements.PrometheusMetrics,
+		Strictadditionalmetadatafilters: entitlements.StrictAdditionalMetadataFilters,
+		Durablestreams:                  entitlements.DurableStreams,
+		Serverlessoperator:              entitlements.ServerlessOperator,
+		Sandboxoperator:                 entitlements.SandboxOperator,
+		Operatorstepdirectcompletion:    entitlements.OperatorStepDirectCompletion,
+	})
 
 	if err != nil {
 		return nil, err
@@ -352,21 +371,21 @@ func (r *tenantRepository) UpdateTenant(ctx context.Context, id uuid.UUID, opts 
 		params.Name = sqlchelpers.TextFromStr(*opts.Name)
 	}
 
-	if opts.AnalyticsOptOut != nil {
-		params.AnalyticsOptOut = sqlchelpers.BoolFromBoolean(*opts.AnalyticsOptOut)
+	params.AnalyticsOptOut = opts.AnalyticsOptOut
+
+	params.AlertMemberEmails = opts.AlertMemberEmails
+
+	if opts.Version != nil {
+		params.Version = opts.Version
 	}
 
-	if opts.AlertMemberEmails != nil {
-		params.AlertMemberEmails = sqlchelpers.BoolFromBoolean(*opts.AlertMemberEmails)
-	}
-
-	if opts.Version != nil && opts.Version.Valid {
-		params.Version = *opts.Version
+	if opts.DataRetentionPeriod != nil {
+		params.DataRetentionPeriod = sqlchelpers.TextFromStr(*opts.DataRetentionPeriod)
 	}
 
 	updated, err := r.queries.UpdateTenant(
 		ctx,
-		r.pool,
+		r.pool.ForTenant(id),
 		params,
 	)
 
@@ -383,31 +402,33 @@ func (r *tenantRepository) UpdateTenant(ctx context.Context, id uuid.UUID, opts 
 
 func (r *tenantRepository) GetTenantByID(ctx context.Context, id uuid.UUID) (*sqlcv1.Tenant, error) {
 	return cache.MakeCacheable(r.cache, "api"+id.String(), func() (*sqlcv1.Tenant, error) {
-		return r.queries.GetTenantByID(ctx, r.pool, id)
+		return r.queries.GetTenantByID(ctx, r.pool.ForTenant(id), id)
 	})
 }
 
 func (r *tenantRepository) GetTenantBySlug(ctx context.Context, slug string) (*sqlcv1.Tenant, error) {
 	return r.queries.GetTenantBySlug(
 		ctx,
-		r.pool,
+		r.pool.ForShared(),
 		slug,
 	)
 }
 
 func (r *tenantRepository) CreateTenantMember(ctx context.Context, tenantId uuid.UUID, opts *CreateTenantMemberOpts) (*sqlcv1.PopulateTenantMembersRow, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
 
 	createdMember, err := r.queries.CreateTenantMember(
 		ctx,
-		r.pool,
+		db,
 		sqlcv1.CreateTenantMemberParams{
 			Tenantid:        tenantId,
 			Userid:          opts.UserId,
-			Role:            sqlcv1.TenantMemberRole(opts.Role),
-			CanViewPayloads: canViewPayloadsParam(opts.CanViewPayloads),
+			Role:            enums.TenantMemberRole(opts.Role),
+			CanViewPayloads: opts.CanViewPayloads,
 		},
 	)
 
@@ -415,7 +436,7 @@ func (r *tenantRepository) CreateTenantMember(ctx context.Context, tenantId uuid
 		return nil, err
 	}
 
-	populated, err := r.populateSingleTenantMember(ctx, createdMember.ID)
+	populated, err := r.populateSingleTenantMember(ctx, db, createdMember.ID)
 
 	if err != nil {
 		return nil, err
@@ -431,7 +452,7 @@ func (r *tenantRepository) CreateTenantMember(ctx context.Context, tenantId uuid
 func (r *tenantRepository) GetTenantMemberByID(ctx context.Context, memberId uuid.UUID) (*sqlcv1.PopulateTenantMembersRow, error) {
 	member, err := r.queries.GetTenantMemberByID(
 		ctx,
-		r.pool,
+		r.pool.ForShared(),
 		memberId,
 	)
 
@@ -439,13 +460,15 @@ func (r *tenantRepository) GetTenantMemberByID(ctx context.Context, memberId uui
 		return nil, err
 	}
 
-	return r.populateSingleTenantMember(ctx, member.ID)
+	return r.populateSingleTenantMember(ctx, r.pool.ForShared(), member.ID)
 }
 
 func (r *tenantRepository) GetTenantMemberByUserID(ctx context.Context, tenantId uuid.UUID, userId uuid.UUID) (*sqlcv1.PopulateTenantMembersRow, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	member, err := r.queries.GetTenantMemberByUserID(
 		ctx,
-		r.pool,
+		db,
 		sqlcv1.GetTenantMemberByUserIDParams{
 			Tenantid: tenantId,
 			Userid:   userId,
@@ -456,13 +479,15 @@ func (r *tenantRepository) GetTenantMemberByUserID(ctx context.Context, tenantId
 		return nil, err
 	}
 
-	return r.populateSingleTenantMember(ctx, member.ID)
+	return r.populateSingleTenantMember(ctx, db, member.ID)
 }
 
 func (r *tenantRepository) ListTenantMembers(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.PopulateTenantMembersRow, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	members, err := r.queries.ListTenantMembers(
 		ctx,
-		r.pool,
+		db,
 		tenantId,
 	)
 
@@ -476,13 +501,15 @@ func (r *tenantRepository) ListTenantMembers(ctx context.Context, tenantId uuid.
 		ids[i] = member.ID
 	}
 
-	return r.populateTenantMembers(ctx, ids)
+	return r.populateTenantMembers(ctx, db, ids)
 }
 
 func (r *tenantRepository) GetTenantMemberByEmail(ctx context.Context, tenantId uuid.UUID, email string) (*sqlcv1.PopulateTenantMembersRow, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	member, err := r.queries.GetTenantMemberByEmail(
 		ctx,
-		r.pool,
+		db,
 		sqlcv1.GetTenantMemberByEmailParams{
 			Tenantid: tenantId,
 			Email:    email,
@@ -493,10 +520,12 @@ func (r *tenantRepository) GetTenantMemberByEmail(ctx context.Context, tenantId 
 		return nil, err
 	}
 
-	return r.populateSingleTenantMember(ctx, member.ID)
+	return r.populateSingleTenantMember(ctx, db, member.ID)
 }
 
-func (r *tenantRepository) UpdateTenantMember(ctx context.Context, memberId uuid.UUID, opts *UpdateTenantMemberOpts) (*sqlcv1.PopulateTenantMembersRow, error) {
+func (r *tenantRepository) UpdateTenantMember(ctx context.Context, tenantId uuid.UUID, memberId uuid.UUID, opts *UpdateTenantMemberOpts) (*sqlcv1.PopulateTenantMembersRow, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
@@ -506,19 +535,14 @@ func (r *tenantRepository) UpdateTenantMember(ctx context.Context, memberId uuid
 	}
 
 	if opts.Role != nil {
-		params.Role = sqlcv1.NullTenantMemberRole{
-			TenantMemberRole: sqlcv1.TenantMemberRole(*opts.Role),
-			Valid:            true,
-		}
+		params.Role = new(enums.TenantMemberRole(*opts.Role))
 	}
 
-	if opts.CanViewPayloads != nil {
-		params.CanViewPayloads = sqlchelpers.BoolFromBoolean(*opts.CanViewPayloads)
-	}
+	params.CanViewPayloads = opts.CanViewPayloads
 
 	updatedMember, err := r.queries.UpdateTenantMember(
 		ctx,
-		r.pool,
+		db,
 		params,
 	)
 
@@ -526,7 +550,7 @@ func (r *tenantRepository) UpdateTenantMember(ctx context.Context, memberId uuid
 		return nil, err
 	}
 
-	populated, err := r.populateSingleTenantMember(ctx, updatedMember.ID)
+	populated, err := r.populateSingleTenantMember(ctx, db, updatedMember.ID)
 
 	if err != nil {
 		return nil, err
@@ -539,8 +563,8 @@ func (r *tenantRepository) UpdateTenantMember(ctx context.Context, memberId uuid
 	return populated, nil
 }
 
-func (r *sharedRepository) populateSingleTenantMember(ctx context.Context, ids uuid.UUID) (*sqlcv1.PopulateTenantMembersRow, error) {
-	res, err := r.populateTenantMembers(ctx, []uuid.UUID{ids})
+func (r *sharedRepository) populateSingleTenantMember(ctx context.Context, db sqlcv1.DBTX, id uuid.UUID) (*sqlcv1.PopulateTenantMembersRow, error) {
+	res, err := r.populateTenantMembers(ctx, db, []uuid.UUID{id})
 
 	if err != nil {
 		return nil, err
@@ -553,27 +577,29 @@ func (r *sharedRepository) populateSingleTenantMember(ctx context.Context, ids u
 	return res[0], nil
 }
 
-func (r *sharedRepository) populateTenantMembers(ctx context.Context, ids []uuid.UUID) ([]*sqlcv1.PopulateTenantMembersRow, error) {
+func (r *sharedRepository) populateTenantMembers(ctx context.Context, db sqlcv1.DBTX, ids []uuid.UUID) ([]*sqlcv1.PopulateTenantMembersRow, error) {
 	return r.queries.PopulateTenantMembers(
 		ctx,
-		r.pool,
+		db,
 		ids,
 	)
 }
 
-func (r *tenantRepository) DeleteTenantMember(ctx context.Context, memberId uuid.UUID) error {
+func (r *tenantRepository) DeleteTenantMember(ctx context.Context, tenantId uuid.UUID, memberId uuid.UUID) error {
+	db := r.pool.ForTenant(tenantId)
+
 	var populated *sqlcv1.PopulateTenantMembersRow
 
 	if len(r.deleteMemberCallbacks) > 0 {
 		var err error
-		populated, err = r.populateSingleTenantMember(ctx, memberId)
+		populated, err = r.populateSingleTenantMember(ctx, db, memberId)
 
 		if err != nil {
 			return err
 		}
 	}
 
-	if err := r.queries.DeleteTenantMember(ctx, r.pool, memberId); err != nil {
+	if err := r.queries.DeleteTenantMember(ctx, db, memberId); err != nil {
 		return err
 	}
 
@@ -585,6 +611,8 @@ func (r *tenantRepository) DeleteTenantMember(ctx context.Context, memberId uuid
 }
 
 func (r *tenantRepository) GetQueueMetrics(ctx context.Context, tenantId uuid.UUID, opts *GetQueueMetricsOpts) (*GetQueueMetricsResponse, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
@@ -612,7 +640,7 @@ func (r *tenantRepository) GetQueueMetrics(ctx context.Context, tenantId uuid.UU
 		totalParams.WorkflowIds = opts.WorkflowIds
 	}
 
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool, r.l)
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
 
 	if err != nil {
 		return nil, err
@@ -659,11 +687,11 @@ func (r *tenantRepository) GetQueueMetrics(ctx context.Context, tenantId uuid.UU
 }
 
 func (r *tenantRepository) ListTenants(ctx context.Context) ([]*sqlcv1.Tenant, error) {
-	return r.queries.ListTenants(ctx, r.pool)
+	return r.queries.ListTenants(ctx, r.pool.ForShared())
 }
 
 func (r *tenantRepository) UpdateControllerPartitionHeartbeat(ctx context.Context, partitionId string) (string, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := r.pool.ForShared().Begin(ctx)
 
 	if err != nil {
 		return "", err
@@ -672,13 +700,13 @@ func (r *tenantRepository) UpdateControllerPartitionHeartbeat(ctx context.Contex
 	defer sqlchelpers.DeferRollback(ctx, r.l, tx.Rollback)
 
 	// set tx timeouts to 5 seconds to avoid deadlocks
-	_, err = tx.Exec(ctx, "SET statement_timeout=5000")
+	_, err = tx.Exec(ctx, "SET LOCAL statement_timeout=5000")
 
 	if err != nil {
 		return "", err
 	}
 
-	_, err = tx.Exec(ctx, "SET idle_in_transaction_session_timeout=5000")
+	_, err = tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout=5000")
 
 	if err != nil {
 		return "", err
@@ -707,7 +735,7 @@ func (r *tenantRepository) UpdateControllerPartitionHeartbeat(ctx context.Contex
 }
 
 func (r *tenantRepository) UpdateWorkerPartitionHeartbeat(ctx context.Context, partitionId string) (string, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := r.pool.ForShared().Begin(ctx)
 
 	if err != nil {
 		return "", err
@@ -716,13 +744,13 @@ func (r *tenantRepository) UpdateWorkerPartitionHeartbeat(ctx context.Context, p
 	defer sqlchelpers.DeferRollback(ctx, r.l, tx.Rollback)
 
 	// set tx timeouts to 5 seconds to avoid deadlocks
-	_, err = tx.Exec(ctx, "SET statement_timeout=5000")
+	_, err = tx.Exec(ctx, "SET LOCAL statement_timeout=5000")
 
 	if err != nil {
 		return "", err
 	}
 
-	_, err = tx.Exec(ctx, "SET idle_in_transaction_session_timeout=5000")
+	_, err = tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout=5000")
 
 	if err != nil {
 		return "", err
@@ -751,7 +779,7 @@ func (r *tenantRepository) UpdateWorkerPartitionHeartbeat(ctx context.Context, p
 }
 
 func (r *tenantRepository) GetInternalTenantForController(ctx context.Context, controllerPartitionId string) (*sqlcv1.Tenant, error) {
-	tenant, err := r.queries.GetInternalTenantForController(ctx, r.pool, controllerPartitionId)
+	tenant, err := r.queries.GetInternalTenantForController(ctx, r.pool.ForShared(), controllerPartitionId)
 
 	if err != nil && errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -767,7 +795,7 @@ func (r *tenantRepository) ListTenantsByControllerPartition(ctx context.Context,
 		return nil, fmt.Errorf("partitionId is required")
 	}
 
-	return r.queries.ListTenantsByControllerPartitionId(ctx, r.pool, controllerPartitionId)
+	return r.queries.ListTenantsByControllerPartitionId(ctx, r.pool.ForShared(), controllerPartitionId)
 }
 
 func (r *tenantRepository) ListTenantsByWorkerPartition(ctx context.Context, workerPartitionId string) ([]*sqlcv1.Tenant, error) {
@@ -775,12 +803,40 @@ func (r *tenantRepository) ListTenantsByWorkerPartition(ctx context.Context, wor
 		return nil, fmt.Errorf("partitionId is required")
 	}
 
-	return r.queries.ListTenantsByTenantWorkerPartitionId(ctx, r.pool, workerPartitionId)
+	return r.queries.ListTenantsByTenantWorkerPartitionId(ctx, r.pool.ForShared(), workerPartitionId)
+}
+
+// withRebalanceLock runs fn in a transaction that holds the advisory lock for one partition kind, so
+// rebalances started at the same time by several instances run one after another. The later one then
+// sees the tenants the earlier one assigned and leaves them alone, instead of re-evaluating its own
+// stale selection against the updated rows and moving them a second time.
+func (r *tenantRepository) withRebalanceLock(ctx context.Context, partitionKind string, fn func(tx sqlcv1.DBTX) error) error {
+	tx, err := r.pool.ForShared().Begin(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	defer sqlchelpers.DeferRollback(ctx, r.l, tx.Rollback)
+
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout=5000"); err != nil {
+		return err
+	}
+
+	if err := r.queries.LockPartitionRebalance(ctx, tx, partitionKind); err != nil {
+		return err
+	}
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
 }
 
 func (r *tenantRepository) CreateControllerPartition(ctx context.Context) (string, error) {
 
-	partition, err := r.queries.CreateControllerPartition(ctx, r.pool, getPartitionName())
+	partition, err := r.queries.CreateControllerPartition(ctx, r.pool.ForShared(), getPartitionName())
 
 	if err != nil {
 		return "", err
@@ -790,20 +846,24 @@ func (r *tenantRepository) CreateControllerPartition(ctx context.Context) (strin
 }
 
 func (r *tenantRepository) DeleteControllerPartition(ctx context.Context, id string) error {
-	_, err := r.queries.DeleteControllerPartition(ctx, r.pool, id)
+	_, err := r.queries.DeleteControllerPartition(ctx, r.pool.ForShared(), id)
 	return err
 }
 
 func (r *tenantRepository) RebalanceAllControllerPartitions(ctx context.Context) error {
-	return r.queries.RebalanceAllControllerPartitions(ctx, r.pool)
+	return r.withRebalanceLock(ctx, "controller", func(tx sqlcv1.DBTX) error {
+		return r.queries.RebalanceAllControllerPartitions(ctx, tx)
+	})
 }
 
 func (r *tenantRepository) RebalanceInactiveControllerPartitions(ctx context.Context) error {
-	return r.queries.RebalanceInactiveControllerPartitions(ctx, r.pool)
+	return r.withRebalanceLock(ctx, "controller", func(tx sqlcv1.DBTX) error {
+		return r.queries.RebalanceInactiveControllerPartitions(ctx, tx)
+	})
 }
 
 func (r *tenantRepository) CreateTenantWorkerPartition(ctx context.Context) (string, error) {
-	partition, err := r.queries.CreateTenantWorkerPartition(ctx, r.pool, getPartitionName())
+	partition, err := r.queries.CreateTenantWorkerPartition(ctx, r.pool.ForShared(), getPartitionName())
 
 	if err != nil {
 		return "", err
@@ -813,60 +873,27 @@ func (r *tenantRepository) CreateTenantWorkerPartition(ctx context.Context) (str
 }
 
 func (r *tenantRepository) DeleteTenantWorkerPartition(ctx context.Context, id string) error {
-	_, err := r.queries.DeleteTenantWorkerPartition(ctx, r.pool, id)
+	_, err := r.queries.DeleteTenantWorkerPartition(ctx, r.pool.ForShared(), id)
 	return err
 }
 
 func (r *tenantRepository) RebalanceAllTenantWorkerPartitions(ctx context.Context) error {
-	return r.queries.RebalanceAllTenantWorkerPartitions(ctx, r.pool)
+	return r.withRebalanceLock(ctx, "worker", func(tx sqlcv1.DBTX) error {
+		return r.queries.RebalanceAllTenantWorkerPartitions(ctx, tx)
+	})
 }
 
 func (r *tenantRepository) RebalanceInactiveTenantWorkerPartitions(ctx context.Context) error {
-	return r.queries.RebalanceInactiveTenantWorkerPartitions(ctx, r.pool)
+	return r.withRebalanceLock(ctx, "worker", func(tx sqlcv1.DBTX) error {
+		return r.queries.RebalanceInactiveTenantWorkerPartitions(ctx, tx)
+	})
 }
 
-func (r *tenantRepository) UpdateSchedulerPartitionHeartbeat(ctx context.Context, partitionId string) (string, error) {
-	tx, err := r.pool.Begin(ctx)
-
-	if err != nil {
-		return "", err
-	}
-
-	defer sqlchelpers.DeferRollback(ctx, r.l, tx.Rollback)
-
-	// set tx timeouts to 5 seconds to avoid deadlocks
-	_, err = tx.Exec(ctx, "SET statement_timeout=5000")
-
-	if err != nil {
-		return "", err
-	}
-
-	_, err = tx.Exec(ctx, "SET idle_in_transaction_session_timeout=5000")
-
-	if err != nil {
-		return "", err
-	}
-
-	partition, err := r.queries.SchedulerPartitionHeartbeat(ctx, tx, partitionId)
-
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			// create a new partition
-			partition, err = r.queries.CreateSchedulerPartition(ctx, tx, getPartitionName())
-
-			if err != nil {
-				return "", err
-			}
-		} else {
-			return "", err
-		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return "", err
-	}
-
-	return partition.ID, nil
+func (r *tenantRepository) UpdateSchedulerPartitionHeartbeat(ctx context.Context, partitionId string) error {
+	return r.queries.SchedulerPartitionHeartbeat(ctx, r.pool.ForShared(), sqlcv1.SchedulerPartitionHeartbeatParams{
+		SchedulerPartitionId: partitionId,
+		Name:                 getPartitionName(),
+	})
 }
 
 func (r *tenantRepository) ListTenantsBySchedulerPartition(ctx context.Context, schedulerPartitionId string) ([]*sqlcv1.Tenant, error) {
@@ -874,12 +901,12 @@ func (r *tenantRepository) ListTenantsBySchedulerPartition(ctx context.Context, 
 		return nil, fmt.Errorf("partitionId is required")
 	}
 
-	return r.queries.ListTenantsBySchedulerPartitionId(ctx, r.pool, schedulerPartitionId)
+	return r.queries.ListTenantsBySchedulerPartitionId(ctx, r.pool.ForShared(), schedulerPartitionId)
 }
 
 func (r *tenantRepository) CreateSchedulerPartition(ctx context.Context) (string, error) {
 
-	partition, err := r.queries.CreateSchedulerPartition(ctx, r.pool, getPartitionName())
+	partition, err := r.queries.CreateSchedulerPartition(ctx, r.pool.ForShared(), getPartitionName())
 
 	if err != nil {
 		return "", err
@@ -889,20 +916,24 @@ func (r *tenantRepository) CreateSchedulerPartition(ctx context.Context) (string
 }
 
 func (r *tenantRepository) DeleteSchedulerPartition(ctx context.Context, id string) error {
-	_, err := r.queries.DeleteSchedulerPartition(ctx, r.pool, id)
+	_, err := r.queries.DeleteSchedulerPartition(ctx, r.pool.ForShared(), id)
 	return err
 }
 
 func (r *tenantRepository) RebalanceAllSchedulerPartitions(ctx context.Context) error {
-	return r.queries.RebalanceAllSchedulerPartitions(ctx, r.pool)
+	return r.withRebalanceLock(ctx, "scheduler", func(tx sqlcv1.DBTX) error {
+		return r.queries.RebalanceAllSchedulerPartitions(ctx, tx)
+	})
 }
 
 func (r *tenantRepository) RebalanceInactiveSchedulerPartitions(ctx context.Context) error {
-	return r.queries.RebalanceInactiveSchedulerPartitions(ctx, r.pool)
+	return r.withRebalanceLock(ctx, "scheduler", func(tx sqlcv1.DBTX) error {
+		return r.queries.RebalanceInactiveSchedulerPartitions(ctx, tx)
+	})
 }
 
 func (r *tenantRepository) DeleteTenant(ctx context.Context, id uuid.UUID) error {
-	tenant, err := r.queries.DeleteTenant(ctx, r.pool, id)
+	tenant, err := r.queries.DeleteTenant(ctx, r.pool.ForTenant(id), id)
 
 	if err != nil {
 		return err
@@ -916,7 +947,9 @@ func (r *tenantRepository) DeleteTenant(ctx context.Context, id uuid.UUID) error
 }
 
 func (r *tenantRepository) GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error) {
-	return r.queries.GetTenantUsageData(ctx, r.pool, tenantId)
+	db := r.pool.ForTenant(tenantId)
+
+	return r.queries.GetTenantUsageData(ctx, db, tenantId)
 }
 
 func getPartitionName() pgtype.Text {
@@ -929,10 +962,6 @@ func getPartitionName() pgtype.Text {
 	return sqlchelpers.TextFromStr(hostname)
 }
 
-func canViewPayloadsParam(v *bool) pgtype.Bool {
-	if v == nil {
-		return pgtype.Bool{}
-	}
-
-	return sqlchelpers.BoolFromBoolean(*v)
+func (r *tenantRepository) CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error) {
+	return r.queries.CountTenantFeatureUsage(ctx, r.pool.ForShared(), tenantIds)
 }

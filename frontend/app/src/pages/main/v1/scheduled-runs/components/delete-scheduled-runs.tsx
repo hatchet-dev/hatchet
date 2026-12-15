@@ -7,7 +7,8 @@ import {
 } from '@/components/v1/ui/dialog';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, { ScheduledWorkflows } from '@/lib/api';
+import type { ScheduledWorkflows } from '@/lib/api';
+import api from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
 
@@ -39,9 +40,14 @@ export function DeleteScheduledRun({
       }
       await api.workflowScheduledDelete(tenantId, scheduledRun.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
+
+  const isFutureRun =
+    !!scheduledRun?.triggerAt &&
+    // oxlint-disable-next-line react/purity -- compared against the time the dialog renders
+    new Date(scheduledRun.triggerAt) > new Date();
 
   return (
     <Dialog
@@ -54,11 +60,7 @@ export function DeleteScheduledRun({
         isLoading={deleteMutation.isPending}
         onSubmit={() => deleteMutation.mutate()}
         onCancel={() => setShowScheduledRunRevoke(undefined)}
-        isFutureRun={
-          scheduledRun?.triggerAt
-            ? new Date(scheduledRun.triggerAt) > new Date()
-            : false
-        }
+        isFutureRun={isFutureRun}
       />
     </Dialog>
   );

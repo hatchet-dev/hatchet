@@ -13,6 +13,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -160,7 +161,7 @@ type GroupMatchCondition struct {
 
 	Expression string
 
-	Action sqlcv1.V1MatchConditionAction
+	Action enums.V1MatchConditionAction
 
 	// (optional) the data which was used to satisfy the condition (relevant for replays)
 	Data []byte
@@ -177,6 +178,9 @@ type SatisfiedEntry struct {
 	SatisfiedOrder        *int64
 	InvocationCount       int32
 	DurableTaskExternalId uuid.UUID
+	// RedeliveryCount is non-zero only when this entry is being re-dispatched from the
+	// dead-letter path; it bounds that retry loop.
+	RedeliveryCount int32
 }
 
 type MatchRepository interface {
@@ -222,7 +226,7 @@ func (r *sharedRepository) registerSignalMatchConditions(ctx context.Context, tx
 					condition.OrGroupId,
 					condition.ReadableDataKey,
 					*condition.SleepFor,
-					sqlcv1.V1MatchConditionActionCREATE,
+					enums.V1MatchConditionActionCREATE,
 				)
 
 				if err != nil {
@@ -240,7 +244,7 @@ func (r *sharedRepository) registerSignalMatchConditions(ctx context.Context, tx
 					condition.ReadableDataKey,
 					*condition.UserEventKey,
 					condition.Expression,
-					sqlcv1.V1MatchConditionActionCREATE,
+					enums.V1MatchConditionActionCREATE,
 				)
 				userEventCondition.EventResourceHint = condition.UserEventScope
 				conditions = append(conditions, userEventCondition)
@@ -268,12 +272,14 @@ func (r *sharedRepository) registerSignalMatchConditions(ctx context.Context, tx
 }
 
 func (m *MatchRepositoryImpl) RegisterSignalMatchConditions(ctx context.Context, tenantId uuid.UUID, signalMatches []ExternalCreateSignalMatchOpts) error {
+	db := m.pool.ForTenant(tenantId)
+
 	// TODO: ADD BACK VALIDATION
 	// if err := m.v.Validate(signalMatches); err != nil {
 	// 	return err
 	// }
 
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, m.pool, m.l)
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, m.l)
 
 	if err != nil {
 		return err
@@ -292,9 +298,31 @@ func (m *MatchRepositoryImpl) RegisterSignalMatchConditions(ctx context.Context,
 	return nil
 }
 
+// ownedTaskInputStoreOpts skips tasks that read their input from their run's payload row.
+func ownedTaskInputStoreOpts(tasks []*V1TaskWithPayload) []StorePayloadOpts {
+	storePayloadOpts := make([]StorePayloadOpts, 0, len(tasks))
+
+	for _, task := range tasks {
+		if task.PayloadReferenceID != nil {
+			continue
+		}
+
+		storePayloadOpts = append(storePayloadOpts, PayloadRef[TaskInputShape]{
+			Id:         task.ID,
+			InsertedAt: task.InsertedAt,
+			ExternalId: task.ExternalID,
+			TenantId:   task.TenantID,
+		}.StoreOpts(NewPayload[TaskInputShape](task.TaskInputPayload)))
+	}
+
+	return storePayloadOpts
+}
+
 // ProcessInternalEventMatches processes a list of internal events
 func (m *MatchRepositoryImpl) ProcessInternalEventMatches(ctx context.Context, tenantId uuid.UUID, events []CandidateEventMatch) (*EventMatchResults, error) {
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, m.pool, m.l)
+	db := m.pool.ForTenant(tenantId)
+
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, m.l)
 
 	if err != nil {
 		return nil, err
@@ -308,18 +336,7 @@ func (m *MatchRepositoryImpl) ProcessInternalEventMatches(ctx context.Context, t
 		return nil, err
 	}
 
-	storePayloadOpts := make([]StorePayloadOpts, len(res.CreatedTasks))
-
-	for i, task := range res.CreatedTasks {
-		storePayloadOpts[i] = StorePayloadOpts{
-			Id:         task.ID,
-			InsertedAt: task.InsertedAt,
-			ExternalId: task.ExternalID,
-			Type:       sqlcv1.V1PayloadTypeTASKINPUT,
-			Payload:    task.Payload,
-			TenantId:   task.TenantID,
-		}
-	}
+	storePayloadOpts := ownedTaskInputStoreOpts(res.CreatedTasks)
 
 	if len(storePayloadOpts) > 0 {
 		err = m.payloadStore.Store(ctx, tx, storePayloadOpts...)
@@ -338,7 +355,9 @@ func (m *MatchRepositoryImpl) ProcessInternalEventMatches(ctx context.Context, t
 
 // ProcessUserEventMatches processes a list of user events
 func (m *MatchRepositoryImpl) ProcessUserEventMatches(ctx context.Context, tenantId uuid.UUID, events []CandidateEventMatch) (*EventMatchResults, error) {
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, m.pool, m.l)
+	db := m.pool.ForTenant(tenantId)
+
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, m.l)
 
 	if err != nil {
 		return nil, err
@@ -352,17 +371,7 @@ func (m *MatchRepositoryImpl) ProcessUserEventMatches(ctx context.Context, tenan
 		return nil, err
 	}
 
-	storePayloadOpts := make([]StorePayloadOpts, len(res.CreatedTasks))
-	for i, task := range res.CreatedTasks {
-		storePayloadOpts[i] = StorePayloadOpts{
-			Id:         task.ID,
-			InsertedAt: task.InsertedAt,
-			ExternalId: task.ExternalID,
-			Type:       sqlcv1.V1PayloadTypeTASKINPUT,
-			Payload:    task.Payload,
-			TenantId:   task.TenantID,
-		}
-	}
+	storePayloadOpts := ownedTaskInputStoreOpts(res.CreatedTasks)
 
 	if len(storePayloadOpts) > 0 {
 		err = m.payloadStore.Store(ctx, tx, storePayloadOpts...)
@@ -546,6 +555,10 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 	satisfiedMatches := make([]*sqlcv1.SaveSatisfiedMatchConditionsRow, 0)
 
 	if len(satisfiedMatchIds) > 0 {
+		if err := sqlchelpers.DisableJITForTransaction(ctx, tx); err != nil {
+			return nil, err
+		}
+
 		satisfiedMatches, err = m.queries.SaveSatisfiedMatchConditions(
 			ctx,
 			tx,
@@ -578,26 +591,27 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 
 	if len(dagIds) > 0 {
 		dagInputDatas, err := m.queries.GetDAGData(ctx, tx, sqlcv1.GetDAGDataParams{
-			Dagids:         dagIds,
-			Daginsertedats: dagInsertedAts,
+			Dagids:           dagIds,
+			Daginsertedats:   dagInsertedAts,
+			Mindaginsertedat: sqlchelpers.MinTimestamptz(dagInsertedAts),
 		})
 
 		if err != nil {
 			return nil, fmt.Errorf("failed to get DAG data: %w", err)
 		}
 
-		retrievePayloadOpts := make([]RetrievePayloadOpts, len(dagInputDatas))
+		retrievePayloadOpts := make([]PayloadRef[DAGInputShape], len(dagInputDatas))
 		for i, dagData := range dagInputDatas {
-			retrievePayloadOpts[i] = RetrievePayloadOpts{
-				Id:         dagData.DagID,
-				InsertedAt: dagData.DagInsertedAt,
-				Type:       sqlcv1.V1PayloadTypeDAGINPUT,
-				TenantId:   tenantId,
-				ExternalId: dagData.ExternalID,
+			retrievePayloadOpts[i] = PayloadRef[DAGInputShape]{
+				Id:                 dagData.DagID,
+				InsertedAt:         dagData.DagInsertedAt,
+				TenantId:           tenantId,
+				ExternalId:         dagData.ExternalID,
+				PayloadReferenceId: dagData.PayloadReferenceID,
 			}
 		}
 
-		payloads, err := m.payloadStore.Retrieve(ctx, tx, retrievePayloadOpts...)
+		payloads, err := m.payloadStore.DAGInputs().Retrieve(ctx, tx, retrievePayloadOpts...)
 
 		if err != nil {
 			return nil, fmt.Errorf("failed to retrieve dag input payloads: %w", err)
@@ -606,25 +620,21 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 		dagIdsToInput := make(map[int64][]byte)
 		dagIdsToMetadata := make(map[int64][]byte)
 		dagIdsToDesiredWorkerLabels := make(map[int64][]byte)
+		dagIdsToPayloadReferenceId := make(map[int64]*uuid.UUID)
 
 		for _, dagData := range dagInputDatas {
-			retrieveOpts := RetrievePayloadOpts{
-				Id:         dagData.DagID,
-				InsertedAt: dagData.DagInsertedAt,
-				Type:       sqlcv1.V1PayloadTypeDAGINPUT,
-				TenantId:   tenantId,
-				ExternalId: dagData.ExternalID,
+			retrieveOpts := PayloadRef[DAGInputShape]{
+				Id:                 dagData.DagID,
+				InsertedAt:         dagData.DagInsertedAt,
+				TenantId:           tenantId,
+				ExternalId:         dagData.ExternalID,
+				PayloadReferenceId: dagData.PayloadReferenceID,
 			}
 
-			payload, ok := payloads[retrieveOpts]
-
-			if !ok {
-				payload = dagData.Input
-			}
-
-			dagIdsToInput[dagData.DagID] = payload
+			dagIdsToInput[dagData.DagID] = RetrievePayloadOrFallback(payloads, retrieveOpts, dagData.Input).Bytes()
 			dagIdsToMetadata[dagData.DagID] = dagData.AdditionalMetadata
 			dagIdsToDesiredWorkerLabels[dagData.DagID] = dagData.DesiredWorkerLabels
+			dagIdsToPayloadReferenceId[dagData.DagID] = dagData.PayloadReferenceID
 		}
 
 		// determine which tasks to create based on step ids
@@ -635,7 +645,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 
 		for _, match := range satisfiedMatches {
 			if match.TriggerStepID != nil && match.TriggerExternalID != nil {
-				if match.Action == sqlcv1.V1MatchConditionActionCREATEMATCH {
+				if match.Action == enums.V1MatchConditionActionCREATEMATCH {
 					dependentMatches = append(dependentMatches, match)
 					continue
 				}
@@ -664,13 +674,14 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 					}
 
 					switch matchData.Action() {
-					case sqlcv1.V1MatchConditionActionQUEUE:
+					case enums.V1MatchConditionActionQUEUE:
 						opt.Input = m.newTaskInput(input, matchData, nil, nil)
 						opt.InitialState = sqlcv1.V1TaskInitialStateQUEUED
-					case sqlcv1.V1MatchConditionActionCANCEL:
+					case enums.V1MatchConditionActionCANCEL:
 						opt.InitialState = sqlcv1.V1TaskInitialStateCANCELLED
-					case sqlcv1.V1MatchConditionActionSKIP:
+					case enums.V1MatchConditionActionSKIP:
 						opt.InitialState = sqlcv1.V1TaskInitialStateSKIPPED
+					case enums.V1MatchConditionActionCREATE, enums.V1MatchConditionActionCREATEMATCH:
 					}
 
 					replayTaskOpts = append(replayTaskOpts, opt)
@@ -686,19 +697,21 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 					}
 
 					switch matchData.Action() {
-					case sqlcv1.V1MatchConditionActionQUEUE:
+					case enums.V1MatchConditionActionQUEUE:
 						opt.Input = m.newTaskInput(input, matchData, nil, nil)
 						opt.DesiredWorkerId = m.DesiredWorkerId(opt.Input)
 						opt.InitialState = sqlcv1.V1TaskInitialStateQUEUED
-					case sqlcv1.V1MatchConditionActionCANCEL:
+					case enums.V1MatchConditionActionCANCEL:
 						opt.InitialState = sqlcv1.V1TaskInitialStateCANCELLED
-					case sqlcv1.V1MatchConditionActionSKIP:
+					case enums.V1MatchConditionActionSKIP:
 						opt.InitialState = sqlcv1.V1TaskInitialStateSKIPPED
+					case enums.V1MatchConditionActionCREATE, enums.V1MatchConditionActionCREATEMATCH:
 					}
 
 					if match.TriggerDagID.Valid && match.TriggerDagInsertedAt.Valid {
 						opt.DagId = &match.TriggerDagID.Int64
 						opt.DagInsertedAt = match.TriggerDagInsertedAt
+						opt.PayloadReferenceId = m.sharedRunInputPayloadReferenceId(dagIdsToPayloadReferenceId[match.TriggerDagID.Int64])
 
 						// Prefer labels stored on the match; fall back to the DAG for rows
 						// created before the migration added trigger_desired_worker_labels.
@@ -793,6 +806,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 	durableTaskBranchIds := make([]int64, 0)
 	isFailures := make([]bool, 0)
 	errorMessages := make([]string, 0)
+	satisfiedKeys := make([][]byte, 0)
 	payloadsToStore := make([]StorePayloadOpts, 0)
 	idInsertedAtNodeIdToSatisfiedEntry := make(map[DurableTaskNodeIdKey]SatisfiedEntry)
 
@@ -816,6 +830,13 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 
 			if extractErr != nil {
 				return nil, fmt.Errorf("failed to extract failure information from match data for durable task with external id %s, durable task id %d and durable task inserted at %s: %w", *durableTaskExternalId, durableTaskId.Int64, durableTaskInsertedAt.Time, extractErr)
+			}
+
+			keys, keysErr := satisfiedKeysFromMatchData(match.McAggregatedData)
+
+			if keysErr != nil {
+				m.l.Error().Err(keysErr).Msgf("failed to extract satisfied keys from match data for durable task with external id %s", *durableTaskExternalId)
+				keys = nil
 			}
 
 			cb := SatisfiedEntry{
@@ -843,16 +864,42 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 			}
 
 			errorMessages = append(errorMessages, errorMsgToInsert)
+			satisfiedKeys = append(satisfiedKeys, keys)
+		}
+	}
+
+	durableTaskInsertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(durableTaskInsertedAts)
+
+	// NOTE: need an explicit lock here to prevent segfault caused by Postgres bug, see this issue: https://github.com/hatchet-dev/hatchet/issues/5101
+	if len(durableTaskIds) > 0 {
+		tenantIds := make([]uuid.UUID, len(durableTaskIds))
+		for i := range tenantIds {
+			tenantIds[i] = tenantId
+		}
+
+		_, err := m.queries.GetAndLockLogFilesWithBranchPoints(ctx, tx, sqlcv1.GetAndLockLogFilesWithBranchPointsParams{
+			Durabletaskids:           durableTaskIds,
+			Durabletaskinsertedats:   durableTaskInsertedAts,
+			Tenantids:                tenantIds,
+			Mindurabletaskinsertedat: durableTaskInsertedAtBounds.Min,
+			Maxdurabletaskinsertedat: durableTaskInsertedAtBounds.Max,
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("failed to lock durable event log files: %w", err)
 		}
 	}
 
 	entries, err := m.queries.UpdateDurableEventLogEntriesSatisfied(ctx, tx, sqlcv1.UpdateDurableEventLogEntriesSatisfiedParams{
-		Nodeids:                durableTaskNodeIds,
-		Branchids:              durableTaskBranchIds,
-		Durabletaskids:         durableTaskIds,
-		Durabletaskinsertedats: durableTaskInsertedAts,
-		Childtaskisfailures:    isFailures,
-		Childtaskerrormessages: errorMessages,
+		Nodeids:                  durableTaskNodeIds,
+		Branchids:                durableTaskBranchIds,
+		Durabletaskids:           durableTaskIds,
+		Durabletaskinsertedats:   durableTaskInsertedAts,
+		Childtaskisfailures:      isFailures,
+		Childtaskerrormessages:   errorMessages,
+		Satisfiedkeys:            satisfiedKeys,
+		Mindurabletaskinsertedat: durableTaskInsertedAtBounds.Min,
+		Maxdurabletaskinsertedat: durableTaskInsertedAtBounds.Max,
 	})
 
 	if err != nil {
@@ -876,7 +923,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 			continue
 		}
 
-		if cb.Kind == sqlcv1.V1DurableEventLogKindRUN {
+		if cb.Kind == enums.V1DurableEventLogKindRUN {
 			if extracted, extractErr := ExtractOutputFromMatchData(initialEntry.Data); extractErr != nil {
 				m.l.Error().Err(extractErr).Msgf("failed to extract output from RUN_COMPLETED match data for entry %d", cb.NodeID)
 			} else {
@@ -889,14 +936,12 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 		initialEntry.SatisfiedOrder = satisfiedOrderPtr(cb.SatisfiedOrder)
 
 		if len(initialEntry.Data) > 0 {
-			payloadsToStore = append(payloadsToStore, StorePayloadOpts{
+			payloadsToStore = append(payloadsToStore, PayloadRef[DurableEventLogEntryResultDataShape]{
 				Id:         cb.ID,
 				InsertedAt: cb.InsertedAt,
-				Type:       sqlcv1.V1PayloadTypeDURABLEEVENTLOGENTRYRESULTDATA,
-				Payload:    initialEntry.Data,
 				ExternalId: cb.ResultPayloadExternalID,
 				TenantId:   tenantId,
-			})
+			}.StoreOpts(NewPayload[DurableEventLogEntryResultDataShape](initialEntry.Data)))
 		}
 
 		satisfiedEntries = append(satisfiedEntries, initialEntry)
@@ -946,6 +991,7 @@ func (m *sharedRepository) processEventMatchesForTarget(ctx context.Context, tx 
 			datas,
 			makeEventTypeArr(sqlcv1.V1TaskEventTypeSIGNALCOMPLETED, len(taskIds)),
 			eventKeys,
+			nil,
 			nil,
 			nil,
 		)
@@ -1290,6 +1336,11 @@ func (m *sharedRepository) createEventMatches(ctx context.Context, tx sqlcv1.DBT
 		}
 	}
 
+	// a COPY with zero rows still costs a round trip (CopyIn + CopyDone) and writes nothing
+	if len(matchConditionParams) == 0 {
+		return nil
+	}
+
 	_, err := m.queries.CreateMatchConditions(ctx, tx, matchConditionParams)
 
 	if err != nil {
@@ -1378,7 +1429,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 	additionalMatchStepIds := make([]uuid.UUID, 0, len(satisfiedMatches))
 
 	for _, match := range satisfiedMatches {
-		if match.Action == sqlcv1.V1MatchConditionActionCREATEMATCH && match.TriggerStepID != nil {
+		if match.Action == enums.V1MatchConditionActionCREATEMATCH && match.TriggerStepID != nil {
 			additionalMatchStepIds = append(additionalMatchStepIds, *match.TriggerStepID)
 		}
 	}
@@ -1411,7 +1462,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 	additionalMatches := make([]CreateMatchOpts, 0, len(satisfiedMatches))
 
 	for _, match := range satisfiedMatches {
-		if match.TriggerStepID != nil && match.Action == sqlcv1.V1MatchConditionActionCREATEMATCH {
+		if match.TriggerStepID != nil && match.Action == enums.V1MatchConditionActionCREATEMATCH {
 			conditions, ok := stepIdsToConditions[match.TriggerStepID.String()]
 
 			if !ok {
@@ -1453,7 +1504,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 
 			for _, condition := range conditions {
 				switch condition.Kind {
-				case sqlcv1.V1StepMatchConditionKindSLEEP:
+				case enums.V1StepMatchConditionKindSLEEP:
 					c, err := m.durableSleepCondition(
 						ctx,
 						tx,
@@ -1469,7 +1520,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 					}
 
 					opt.Conditions = append(opt.Conditions, *c)
-				case sqlcv1.V1StepMatchConditionKindUSEREVENT:
+				case enums.V1StepMatchConditionKindUSEREVENT:
 					opt.Conditions = append(opt.Conditions, m.userEventCondition(
 						condition.OrGroupID,
 						condition.ReadableDataKey,
@@ -1477,8 +1528,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 						condition.Expression.String,
 						condition.Action,
 					))
-				default:
-					// PARENT_OVERRIDE is another kind, but it isn't processed here
+				case enums.V1StepMatchConditionKindPARENTOVERRIDE:
 					continue
 				}
 			}
@@ -1498,7 +1548,7 @@ func (m *sharedRepository) createAdditionalMatches(ctx context.Context, tx sqlcv
 	return nil
 }
 
-func (m *sharedRepository) durableSleepCondition(ctx context.Context, tx sqlcv1.DBTX, tenantId uuid.UUID, orGroupId uuid.UUID, readableDataKey, sleepDuration string, action sqlcv1.V1MatchConditionAction) (*GroupMatchCondition, error) {
+func (m *sharedRepository) durableSleepCondition(ctx context.Context, tx sqlcv1.DBTX, tenantId uuid.UUID, orGroupId uuid.UUID, readableDataKey, sleepDuration string, action enums.V1MatchConditionAction) (*GroupMatchCondition, error) {
 	// FIXME: make this a proper bulk write
 	sleep, err := m.queries.CreateDurableSleep(ctx, tx, sqlcv1.CreateDurableSleepParams{
 		TenantID:       tenantId,
@@ -1527,7 +1577,7 @@ func (m *sharedRepository) durableSleepCondition(ctx context.Context, tx sqlcv1.
 	}, nil
 }
 
-func (m *sharedRepository) userEventCondition(orGroupId uuid.UUID, readableDataKey, eventKey, expression string, action sqlcv1.V1MatchConditionAction) GroupMatchCondition {
+func (m *sharedRepository) userEventCondition(orGroupId uuid.UUID, readableDataKey, eventKey, expression string, action enums.V1MatchConditionAction) GroupMatchCondition {
 	return GroupMatchCondition{
 		GroupId:         orGroupId,
 		EventType:       sqlcv1.V1EventTypeUSER,

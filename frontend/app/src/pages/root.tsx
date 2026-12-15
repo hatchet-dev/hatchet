@@ -1,3 +1,4 @@
+import { BananaMode } from '@/banana-mode/banana-mode';
 import { SidebarProvider } from '@/components/hooks/use-sidebar';
 import { ThemeProvider } from '@/components/hooks/use-theme';
 import { DomainRedirectModal } from '@/components/modals/domain-redirect-modal';
@@ -8,7 +9,7 @@ import { AppContextProvider } from '@/providers/app-context';
 import { PostHogProvider } from '@/providers/posthog';
 import { UserUniverseProvider } from '@/providers/user-universe';
 import { Outlet } from '@tanstack/react-router';
-import { PropsWithChildren } from 'react';
+import type { PropsWithChildren } from 'react';
 
 function Root({ children }: PropsWithChildren) {
   return (
@@ -21,6 +22,7 @@ function Root({ children }: PropsWithChildren) {
                 <SidebarProvider>
                   {/* Root should not own scrolling; route shells decide their scroll behavior. */}
                   <div className="h-full w-full overflow-hidden">
+                    <BananaMode />
                     <Toaster />
                     <DomainRedirectModal />
                     {children ?? <Outlet />}

@@ -125,11 +125,11 @@ const getDisplayValue = (value: any): string => {
     return 'undefined';
   }
   if (typeof value === 'string') {
-    return value.length > 50 ? `${value.substring(0, 50)}...` : value;
+    return value.length > 50 ? `${value.slice(0, 50)}...` : value;
   }
   if (typeof value === 'object') {
     const jsonStr = JSON.stringify(value);
-    return jsonStr.length > 50 ? `${jsonStr.substring(0, 50)}...` : jsonStr;
+    return jsonStr.length > 50 ? `${jsonStr.slice(0, 50)}...` : jsonStr;
   }
   return String(value);
 };

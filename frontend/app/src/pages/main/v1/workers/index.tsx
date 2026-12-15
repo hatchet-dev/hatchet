@@ -8,19 +8,18 @@ import { ToolbarType } from '@/components/v1/molecules/data-table/data-table-too
 import { DataTable } from '@/components/v1/molecules/data-table/data-table.tsx';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { WorkflowsGuard } from '@/components/v1/molecules/empty-state/workflows-guard';
-import { Loading } from '@/components/v1/ui/loading.tsx';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { usePagination } from '@/hooks/use-pagination';
 import { useZodColumnFilters } from '@/hooks/use-zod-column-filters';
 import { queries } from '@/lib/api';
-import { WorkerStatus } from '@/lib/api/generated/data-contracts';
+import type { WorkerStatus } from '@/lib/api/generated/data-contracts';
 import { docsPages } from '@/lib/generated/docs';
 import { appRoutes } from '@/router';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 import { useMemo, useState, useCallback } from 'react';
 import { z } from 'zod';
 
@@ -102,6 +101,7 @@ function WorkersTable() {
       includeOperators: showOperators || undefined,
     }),
     refetchInterval,
+    placeholderData: keepPreviousData,
   });
 
   const rows = listWorkersQuery.data?.rows ?? [];
@@ -109,14 +109,12 @@ function WorkersTable() {
     listWorkersQuery.data?.pagination?.num_pages ??
     Math.ceil(rows.length / limit);
 
-  if (listWorkersQuery.isLoading) {
-    return <Loading />;
-  }
-
   return (
     <DataTable
       columns={tableColumns}
       data={rows}
+      isLoading={listWorkersQuery.isLoading}
+      isPlaceholderData={listWorkersQuery.isPlaceholderData}
       filters={[
         {
           columnId: 'status',
@@ -151,7 +149,7 @@ function WorkersTable() {
       columnKeyToName={WorkerColumn}
       refetchProps={{
         isRefetching: listWorkersQuery.isRefetching,
-        onRefetch: listWorkersQuery.refetch,
+        onRefetch: () => void listWorkersQuery.refetch(),
       }}
       onResetFilters={resetFilters}
       pagination={pagination}

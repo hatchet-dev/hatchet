@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,7 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hatchet-dev/hatchet/pkg/config/limits"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/cache"
+	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -33,13 +36,19 @@ type upsertAffectedFields struct {
 func createTenantLimitRepositoryForTest(t *testing.T, pool *pgxpool.Pool, config limits.LimitConfigFile) *tenantLimitRepository {
 	t.Helper()
 
+	repo := newTestTenantLimitRepository(pool, config)
+	t.Cleanup(repo.c.Stop)
+
+	return repo
+}
+
+func newTestTenantLimitRepository(pool *pgxpool.Pool, config limits.LimitConfigFile) *tenantLimitRepository {
 	logger := zerolog.Nop()
 	c := cache.New(time.Minute)
-	t.Cleanup(c.Stop)
 
 	return &tenantLimitRepository{
 		sharedRepository: &sharedRepository{
-			pool:    pool,
+			pool:    fairpool.Ungated(pool),
 			ddlPool: pool,
 			l:       &logger,
 			queries: sqlcv1.New(),
@@ -65,6 +74,7 @@ func defaultLimitTestConfig() limits.LimitConfigFile {
 		DefaultWorkerSlotAlarmLimit:      80,
 		DefaultIncomingWebhookLimit:      5,
 		DefaultIncomingWebhookAlarmLimit: 4,
+		DefaultTenantRetentionPeriod:     "720h",
 	}
 }
 
@@ -81,7 +91,7 @@ func createLimitTestTenant(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	return tenantID
 }
 
-func loadUpsertAffectedFields(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, resource sqlcv1.LimitResource) (upsertAffectedFields, error) {
+func loadUpsertAffectedFields(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID, resource enums.LimitResource) (upsertAffectedFields, error) {
 	var fields upsertAffectedFields
 	var updatedAt pgtype.Timestamp
 
@@ -102,7 +112,7 @@ func loadUpsertAffectedFields(ctx context.Context, pool *pgxpool.Pool, tenantID 
 	return fields, nil
 }
 
-func requireUpsertAffectedFields(t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID, resource sqlcv1.LimitResource) upsertAffectedFields {
+func requireUpsertAffectedFields(t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID, resource enums.LimitResource) upsertAffectedFields {
 	t.Helper()
 
 	fields, err := loadUpsertAffectedFields(context.Background(), pool, tenantID, resource)
@@ -142,17 +152,17 @@ func TestCanCreate_MissingIncomingWebhook_PreservesPaidLimits(t *testing.T) {
 	require.Less(t, cfg.DefaultEventLimit, paidEventLimit)
 	require.Less(t, cfg.DefaultEventAlarmLimit, paidEventAlarm)
 
-	beforeTaskRun := requireUpsertAffectedFields(t, pool, tenantID, sqlcv1.LimitResourceTASKRUN)
-	beforeEvent := requireUpsertAffectedFields(t, pool, tenantID, sqlcv1.LimitResourceEVENT)
+	beforeTaskRun := requireUpsertAffectedFields(t, pool, tenantID, enums.LimitResourceTASKRUN)
+	beforeEvent := requireUpsertAffectedFields(t, pool, tenantID, enums.LimitResourceEVENT)
 
 	repo := createTenantLimitRepositoryForTest(t, pool, cfg)
 
-	ok, _, err := repo.canCreate(ctx, nil, sqlcv1.LimitResourceINCOMINGWEBHOOK, tenantID, 1)
+	ok, _, err := repo.canCreate(ctx, nil, enums.LimitResourceINCOMINGWEBHOOK, tenantID, 1)
 	require.NoError(t, err)
 	assert.True(t, ok)
 
-	afterTaskRun := requireUpsertAffectedFields(t, pool, tenantID, sqlcv1.LimitResourceTASKRUN)
-	afterEvent := requireUpsertAffectedFields(t, pool, tenantID, sqlcv1.LimitResourceEVENT)
+	afterTaskRun := requireUpsertAffectedFields(t, pool, tenantID, enums.LimitResourceTASKRUN)
+	afterEvent := requireUpsertAffectedFields(t, pool, tenantID, enums.LimitResourceEVENT)
 
 	assert.Equal(t, beforeTaskRun, afterTaskRun, "insert-only self-heal must not change upsert-affected TASK_RUN fields")
 	assert.Equal(t, beforeEvent, afterEvent, "insert-only self-heal must not change upsert-affected EVENT fields")
@@ -163,7 +173,7 @@ func TestCanCreate_MissingIncomingWebhook_PreservesPaidLimits(t *testing.T) {
 	assert.Equal(t, paidEventAlarm, afterEvent.AlarmValue.Int32)
 	assert.True(t, afterEvent.AlarmValue.Valid)
 
-	webhook, err := loadUpsertAffectedFields(ctx, pool, tenantID, sqlcv1.LimitResourceINCOMINGWEBHOOK)
+	webhook, err := loadUpsertAffectedFields(ctx, pool, tenantID, enums.LimitResourceINCOMINGWEBHOOK)
 	require.NoError(t, err)
 	assert.Equal(t, cfg.DefaultIncomingWebhookLimit, webhook.LimitValue)
 }
@@ -177,18 +187,100 @@ func TestCanCreate_MissingIncomingWebhook_ReReadsAndEnforcesDefault(t *testing.T
 	cfg := defaultLimitTestConfig()
 	repo := createTenantLimitRepositoryForTest(t, pool, cfg)
 
-	_, err := loadUpsertAffectedFields(ctx, pool, tenantID, sqlcv1.LimitResourceINCOMINGWEBHOOK)
+	_, err := loadUpsertAffectedFields(ctx, pool, tenantID, enums.LimitResourceINCOMINGWEBHOOK)
 	require.ErrorIs(t, err, pgx.ErrNoRows, "webhook limit must be absent before self-heal")
 
 	// Old bug returned true immediately after inserting defaults. With value=0 and
 	// limit=5, requesting 6 must deny: value+n-1 = 5 >= 5.
-	ok, percent, err := repo.canCreate(ctx, nil, sqlcv1.LimitResourceINCOMINGWEBHOOK, tenantID, 6)
+	ok, percent, err := repo.canCreate(ctx, nil, enums.LimitResourceINCOMINGWEBHOOK, tenantID, 6)
 	require.NoError(t, err)
 	assert.False(t, ok, "inserted default must be re-read and enforced, not auto-allowed")
 	assert.Equal(t, 100, percent)
 
-	webhook := requireUpsertAffectedFields(t, pool, tenantID, sqlcv1.LimitResourceINCOMINGWEBHOOK)
+	webhook := requireUpsertAffectedFields(t, pool, tenantID, enums.LimitResourceINCOMINGWEBHOOK)
 	assert.Equal(t, cfg.DefaultIncomingWebhookLimit, webhook.LimitValue)
 	assert.True(t, webhook.AlarmValue.Valid)
 	assert.Equal(t, cfg.DefaultIncomingWebhookAlarmLimit, webhook.AlarmValue.Int32)
+}
+
+func setStreamRetentionHours(t *testing.T, pool *pgxpool.Pool, tenantID uuid.UUID, hours int32) {
+	t.Helper()
+
+	err := newTestTenantLimitRepository(pool, defaultLimitTestConfig()).UpdateLimits(context.Background(), tenantID, []Limit{
+		{Resource: enums.LimitResourceSTREAMRETENTION, Limit: hours},
+	})
+	require.NoError(t, err)
+}
+
+// Topic creation isn't metered, so the limit must count live topics, including
+// the one EnsureTopic just inserted, and free capacity when topics are deleted.
+func TestEnsureTopic_EnforcesTopicLimitOnLiveCount(t *testing.T) {
+	pool, cleanup := setupPostgresWithMigration(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	config := defaultLimitTestConfig()
+	config.DefaultStreamTopicLimit = 2
+	config.DefaultStreamTopicAlarmLimit = 1
+
+	limitRepo := createTenantLimitRepositoryForTest(t, pool, config)
+	streams := createStreamsRepository(t, pool)
+	streams.m = limitRepo
+	streams.streamTopicSeenCache = expirable.NewLRU(100, func(streamTopicKey, struct{}) {}, time.Hour)
+
+	tenantID := createLimitTestTenant(t, pool)
+
+	require.NoError(t, streams.EnsureTopic(ctx, tenantID, "", "a"))
+	require.NoError(t, streams.EnsureTopic(ctx, tenantID, "", "b"))
+	require.ErrorIs(t, streams.EnsureTopic(ctx, tenantID, "", "c"), ErrResourceExhausted)
+
+	count, err := streams.queries.CountStreamTopics(ctx, pool, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), count, "the rejected topic must be rolled back")
+
+	// retention deleting a topic frees its slot
+	require.NoError(t, streams.queries.DeleteStreamTopic(ctx, pool, sqlcv1.DeleteStreamTopicParams{Tenantid: tenantID, Namespace: "", Topic: "a"}))
+	require.NoError(t, streams.EnsureTopic(ctx, tenantID, "", "c"))
+}
+
+// A tenant's stream retention defaults to the tenant data retention period and
+// is stored as its STREAM_RETENTION limit, so the database holds the value.
+func TestStreamRetention_DefaultsToTenantRetentionAndIsStored(t *testing.T) {
+	pool, cleanup := setupPostgresWithMigration(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	config := defaultLimitTestConfig()
+	config.DefaultTenantRetentionPeriod = "48h"
+	repo := createTenantLimitRepositoryForTest(t, pool, config)
+	tenantID := createLimitTestTenant(t, pool)
+
+	retention, err := repo.StreamRetention(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Equal(t, 48*time.Hour, retention)
+
+	stored, err := repo.GetLimits(ctx, tenantID)
+	require.NoError(t, err)
+
+	var retentionLimit *sqlcv1.TenantResourceLimit
+	for _, l := range stored {
+		if l.Resource == enums.LimitResourceSTREAMRETENTION {
+			retentionLimit = l
+		}
+	}
+
+	require.NotNil(t, retentionLimit)
+	assert.Equal(t, int32(48), retentionLimit.LimitValue)
+}
+
+func TestMeter_ZeroChargePassesAtCap(t *testing.T) {
+	repo := createTenantLimitRepositoryForTest(t, nil, defaultLimitTestConfig())
+	tenantID := uuid.New()
+	repo.c.Set(meterKey{tenantId: tenantID, resource: enums.LimitResourceTASKRUN}.cacheKey(), false)
+
+	zero, _ := repo.Meter(context.Background(), nil, enums.LimitResourceTASKRUN, tenantID, 0)
+	require.NoError(t, zero())
+
+	one, _ := repo.Meter(context.Background(), nil, enums.LimitResourceTASKRUN, tenantID, 1)
+	require.ErrorIs(t, one(), ErrResourceExhausted)
 }

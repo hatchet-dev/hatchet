@@ -15,16 +15,20 @@ const (
 	Token    Resource = "api-token"
 	Workflow Resource = "workflow"
 
-	Event       Resource = "event"
-	WorkflowRun Resource = "workflow-run"
-	TaskRun     Resource = "task-run"
-	DurableTask Resource = "durable-task"
-	Worker      Resource = "worker"
-	RateLimit   Resource = "rate-limit"
-	Webhook     Resource = "webhook"
-	Log         Resource = "log"
-	StreamEvent Resource = "stream-event"
-	OtelSpan    Resource = "otel-span"
+	Event         Resource = "event"
+	WorkflowRun   Resource = "workflow-run"
+	TaskRun       Resource = "task-run"
+	DurableTask   Resource = "durable-task"
+	Worker        Resource = "worker"
+	RateLimit     Resource = "rate-limit"
+	Webhook       Resource = "webhook"
+	Log           Resource = "log"
+	StreamEvent   Resource = "stream-event"
+	DurableStream Resource = "durable-stream"
+	OtelSpan      Resource = "otel-span"
+
+	Sandbox         Resource = "sandbox"
+	SandboxProvider Resource = "sandbox-provider"
 )
 
 type Action string
@@ -53,7 +57,14 @@ const (
 	Memo      Action = "memo"
 	WaitFor   Action = "wait-for"
 	Connect   Action = "connect"
+	Publish   Action = "publish"
+	Turn      Action = "turn"
 )
+
+// Totals are additive integers summed into one aggregated event. They are flushed
+// as properties and are not part of the bucket key, so calls that differ only in
+// their totals share a bucket.
+type Totals map[string]int64
 
 type Properties map[string]interface{}
 
@@ -86,13 +97,20 @@ const (
 	CLICommandMetadataKey = "x-hatchet-cli-command"
 )
 
+type FeatureFlagUser struct {
+	ID    uuid.UUID
+	Email string
+}
+
 type Analytics interface {
 	Enqueue(ctx context.Context, resource Resource, action Action, resourceId string, properties Properties)
 	Count(ctx context.Context, resource Resource, action Action, props ...Properties)
+	// CountN records n occurrences, plus totals summed into the same bucket as Count.
+	CountN(ctx context.Context, resource Resource, action Action, n int64, totals Totals, props ...Properties)
 	Identify(userId uuid.UUID, properties Properties)
 	Tenant(tenantId uuid.UUID, data Properties)
 	Group(groupType string, groupKey string, data Properties)
-	IsFeatureEnabled(ctx context.Context, flagKey string, tenantID uuid.UUID, isEnabledIfNoPosthog bool) (bool, error)
+	IsFeatureEnabled(ctx context.Context, flagKey string, tenantID uuid.UUID, user *FeatureFlagUser, isEnabledIfNoPosthog bool) (bool, error)
 	Close() error
 }
 
@@ -189,13 +207,16 @@ func (a NoOpAnalytics) Enqueue(ctx context.Context, resource Resource, action Ac
 func (a NoOpAnalytics) Count(ctx context.Context, resource Resource, action Action, props ...Properties) {
 }
 
+func (a NoOpAnalytics) CountN(ctx context.Context, resource Resource, action Action, n int64, totals Totals, props ...Properties) {
+}
+
 func (a NoOpAnalytics) Identify(userId uuid.UUID, properties Properties) {}
 
 func (a NoOpAnalytics) Tenant(tenantId uuid.UUID, data Properties) {}
 
 func (a NoOpAnalytics) Group(groupType string, groupKey string, data Properties) {}
 
-func (a NoOpAnalytics) IsFeatureEnabled(_ context.Context, _ string, _ uuid.UUID, isEnabledIfNoPosthog bool) (bool, error) {
+func (a NoOpAnalytics) IsFeatureEnabled(_ context.Context, _ string, _ uuid.UUID, _ *FeatureFlagUser, isEnabledIfNoPosthog bool) (bool, error) {
 	return isEnabledIfNoPosthog, nil
 }
 

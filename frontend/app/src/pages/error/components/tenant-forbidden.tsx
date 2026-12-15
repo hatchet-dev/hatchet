@@ -1,13 +1,16 @@
 import { ErrorPageLayout } from './layout';
+import { InviteModal } from '@/components/modals/invite-modal';
 import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { useOrganizations } from '@/hooks/use-organizations';
-import { TenantMember } from '@/lib/api';
-import { OrganizationForUser } from '@/lib/api/generated/cloud/data-contracts';
+import { usePendingInvites } from '@/hooks/use-pending-invites';
+import type { TenantMember } from '@/lib/api';
+import type { OrganizationForUser } from '@/lib/api/generated/control-plane/data-contracts';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import { lastTenantAtom } from '@/lib/atoms';
+import { reloadToLogin } from '@/lib/redirect';
 import { getOptionalStringParam } from '@/lib/router-helpers';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
@@ -17,10 +20,10 @@ import {
   ChevronRightIcon,
 } from '@heroicons/react/24/outline';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useParams } from '@tanstack/react-router';
+import { useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import { useSetAtom } from 'jotai';
 import { LogOut, ShieldX, Undo2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 function TenantPickerItem({
   membership,
@@ -110,12 +113,52 @@ export function TenantForbidden() {
   const { organizations, getOrganizationForTenant, isTenantArchivedInOrg } =
     useOrganizations();
 
+  // A 403 on a tenant route is rendered by the root error boundary, which
+  // replaces the authenticated layout and the InviteModal it mounts. Without
+  // this, a user who was just invited to the tenant would only see "Access
+  // denied" with no way to accept the invite.
+  const { pendingInvitesQuery } = usePendingInvites();
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const hasSettledInvites =
+    pendingInvitesQuery.isSuccess &&
+    !pendingInvitesQuery.isFetching &&
+    (pendingInvitesQuery.data?.inviteCount ?? 0) > 0;
+  const [prevHasSettledInvites, setPrevHasSettledInvites] = useState(false);
+  if (hasSettledInvites !== prevHasSettledInvites) {
+    setPrevHasSettledInvites(hasSettledInvites);
+    if (hasSettledInvites) {
+      setInviteModalOpen(true);
+    }
+  }
+
+  // Accepting an org invite, or picking "Maybe later" after a tenant invite,
+  // grants access without navigating, and closing the modal alone leaves this
+  // error rendered. Re-run the route loader once access appears. Only on a
+  // transition from no access: if the membership was already there when the
+  // memberships loaded, the 403 has another cause and retrying would loop.
+  const router = useRouter();
+  const hadAccessOnLoad = useRef<boolean>();
+  useEffect(() => {
+    if (!tenant || !tenantMemberships) {
+      return;
+    }
+    const hasAccess = tenantMemberships.some(
+      (m) => m.tenant?.metadata.id === tenant,
+    );
+    if (hadAccessOnLoad.current === undefined) {
+      hadAccessOnLoad.current = hasAccess;
+      return;
+    }
+    if (hasAccess && !hadAccessOnLoad.current) {
+      void router.invalidate();
+    }
+  }, [tenant, tenantMemberships, router]);
+
   const { userUpdateLogoutMutation } = useUserApi();
   const logoutMutation = useMutation({
     ...userUpdateLogoutMutation(),
     onSuccess: () => {
-      queryClient.clear();
-      navigate({ to: appRoutes.authLoginRoute.to, replace: true });
+      reloadToLogin();
     },
   });
 
@@ -159,11 +202,12 @@ export function TenantForbidden() {
       const tenantId = membership.tenant?.metadata.id || '';
       const org = getOrganizationForTenant(tenantId);
       if (org) {
-        const orgId = org.metadata.id;
-        if (!orgMap.has(orgId)) {
-          orgMap.set(orgId, []);
+        const memberships = orgMap.get(org.metadata.id);
+        if (memberships) {
+          memberships.push(membership);
+        } else {
+          orgMap.set(org.metadata.id, [membership]);
         }
-        orgMap.get(orgId)!.push(membership);
       } else {
         standalone.push(membership);
       }
@@ -191,11 +235,12 @@ export function TenantForbidden() {
 
   return (
     <ErrorPageLayout
-      icon={<ShieldX className="h-6 w-6" />}
+      icon={<ShieldX className="size-4" />}
       title="Access denied"
       description="You don't have permission to view this tenant."
       actions={
         <Button
+          size="sm"
           leftIcon={<Undo2 className="h-4 w-4" />}
           onClick={() => window.history.back()}
           variant="outline"
@@ -204,13 +249,13 @@ export function TenantForbidden() {
         </Button>
       }
     >
-      <div className="flex justify-center">
+      <div className="flex">
         <Badge variant="secondary" className="font-mono">
           403
         </Badge>
       </div>
 
-      <div className="mx-auto w-full max-w-prose rounded-md border bg-muted/20 p-3 text-left font-mono text-xs text-muted-foreground">
+      <div className="w-full rounded-md border bg-muted/20 p-3 text-left font-mono text-xs text-muted-foreground">
         <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground/70">
           Requested Tenant
         </div>
@@ -220,7 +265,7 @@ export function TenantForbidden() {
       </div>
 
       {availableTenants.length > 0 && (
-        <div className="mx-auto w-full max-w-prose rounded-md border bg-muted/20 p-1">
+        <div className="w-full rounded-md border bg-muted/20 p-1">
           <div className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wide text-muted-foreground/70">
             Switch to another tenant
           </div>
@@ -251,7 +296,7 @@ export function TenantForbidden() {
         </div>
       )}
 
-      <div className="flex flex-row flex-wrap items-center justify-center gap-2">
+      <div className="flex flex-row flex-wrap items-center justify-between gap-2">
         {!!currentUser?.email && (
           <div className="text-xs text-muted-foreground">
             Signed in as <span className="font-mono">{currentUser.email}</span>
@@ -266,6 +311,10 @@ export function TenantForbidden() {
           Sign out
         </Button>
       </div>
+      <InviteModal
+        isOpen={inviteModalOpen}
+        onClose={() => setInviteModalOpen(false)}
+      />
     </ErrorPageLayout>
   );
 }

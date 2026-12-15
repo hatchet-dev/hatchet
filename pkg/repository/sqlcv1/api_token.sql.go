@@ -20,7 +20,11 @@ INSERT INTO "APIToken" (
     "tenantId",
     "name",
     "expiresAt",
-    "internal"
+    "internal",
+    "readOnly",
+    "capabilities",
+    "runContext",
+    "ephemeral"
 ) VALUES (
     coalesce($1::uuid, gen_random_uuid()),
     CURRENT_TIMESTAMP,
@@ -28,16 +32,24 @@ INSERT INTO "APIToken" (
     $2::uuid,
     $3::text,
     $4::timestamp,
-    COALESCE($5::boolean, FALSE)
-) RETURNING id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal
+    COALESCE($5::boolean, FALSE),
+    $6::boolean,
+    $7::text[],
+    $8::jsonb,
+    $9::boolean
+) RETURNING id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt", "runContext", "spawnCount", ephemeral
 `
 
 type CreateAPITokenParams struct {
-	ID        uuid.UUID        `json:"id"`
-	TenantId  *uuid.UUID       `json:"tenantId"`
-	Name      pgtype.Text      `json:"name"`
-	Expiresat pgtype.Timestamp `json:"expiresat"`
-	Internal  pgtype.Bool      `json:"internal"`
+	ID           uuid.UUID        `json:"id"`
+	TenantId     *uuid.UUID       `json:"tenantId"`
+	Name         pgtype.Text      `json:"name"`
+	Expiresat    pgtype.Timestamp `json:"expiresat"`
+	Internal     *bool            `json:"internal"`
+	Readonly     bool             `json:"readonly"`
+	Capabilities []string         `json:"capabilities"`
+	RunContext   []byte           `json:"runContext"`
+	Ephemeral    bool             `json:"ephemeral"`
 }
 
 func (q *Queries) CreateAPIToken(ctx context.Context, db DBTX, arg CreateAPITokenParams) (*APIToken, error) {
@@ -47,6 +59,10 @@ func (q *Queries) CreateAPIToken(ctx context.Context, db DBTX, arg CreateAPIToke
 		arg.Name,
 		arg.Expiresat,
 		arg.Internal,
+		arg.Readonly,
+		arg.Capabilities,
+		arg.RunContext,
+		arg.Ephemeral,
 	)
 	var i APIToken
 	err := row.Scan(
@@ -59,6 +75,12 @@ func (q *Queries) CreateAPIToken(ctx context.Context, db DBTX, arg CreateAPIToke
 		&i.TenantId,
 		&i.NextAlertAt,
 		&i.Internal,
+		&i.ReadOnly,
+		&i.Capabilities,
+		&i.RevokedAt,
+		&i.RunContext,
+		&i.SpawnCount,
+		&i.Ephemeral,
 	)
 	return &i, err
 }
@@ -83,7 +105,7 @@ func (q *Queries) DeleteAPIToken(ctx context.Context, db DBTX, arg DeleteAPIToke
 
 const getAPITokenById = `-- name: GetAPITokenById :one
 SELECT
-    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal
+    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt", "runContext", "spawnCount", ephemeral
 FROM
     "APIToken"
 WHERE
@@ -103,13 +125,36 @@ func (q *Queries) GetAPITokenById(ctx context.Context, db DBTX, id uuid.UUID) (*
 		&i.TenantId,
 		&i.NextAlertAt,
 		&i.Internal,
+		&i.ReadOnly,
+		&i.Capabilities,
+		&i.RevokedAt,
+		&i.RunContext,
+		&i.SpawnCount,
+		&i.Ephemeral,
 	)
 	return &i, err
 }
 
+const incrementAPITokenSpawnCount = `-- name: IncrementAPITokenSpawnCount :one
+UPDATE
+    "APIToken"
+SET
+    "spawnCount" = "spawnCount" + 1
+WHERE
+    "id" = $1::uuid
+RETURNING "spawnCount"
+`
+
+func (q *Queries) IncrementAPITokenSpawnCount(ctx context.Context, db DBTX, id uuid.UUID) (int32, error) {
+	row := db.QueryRow(ctx, incrementAPITokenSpawnCount, id)
+	var spawnCount int32
+	err := row.Scan(&spawnCount)
+	return spawnCount, err
+}
+
 const listAPITokensByTenant = `-- name: ListAPITokensByTenant :many
 SELECT
-    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal
+    id, "createdAt", "updatedAt", "expiresAt", revoked, name, "tenantId", "nextAlertAt", internal, "readOnly", capabilities, "revokedAt", "runContext", "spawnCount", ephemeral
 FROM
     "APIToken"
 WHERE
@@ -137,6 +182,12 @@ func (q *Queries) ListAPITokensByTenant(ctx context.Context, db DBTX, tenantid u
 			&i.TenantId,
 			&i.NextAlertAt,
 			&i.Internal,
+			&i.ReadOnly,
+			&i.Capabilities,
+			&i.RevokedAt,
+			&i.RunContext,
+			&i.SpawnCount,
+			&i.Ephemeral,
 		); err != nil {
 			return nil, err
 		}
@@ -148,12 +199,32 @@ func (q *Queries) ListAPITokensByTenant(ctx context.Context, db DBTX, tenantid u
 	return items, nil
 }
 
+const pruneRunTokens = `-- name: PruneRunTokens :execrows
+DELETE FROM "APIToken" t
+WHERE
+    t."runContext" IS NOT NULL
+    AND t."createdAt" < $1::timestamp
+    AND (t."revokedAt" IS NULL OR t."revokedAt" < $1::timestamp)
+    AND NOT EXISTS (
+        SELECT 1 FROM v1_sandbox s WHERE s.run_token_id = t."id" AND s.deleted_at IS NULL
+    )
+`
+
+func (q *Queries) PruneRunTokens(ctx context.Context, db DBTX, cutoff pgtype.Timestamp) (int64, error) {
+	result, err := db.Exec(ctx, pruneRunTokens, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeAPIToken = `-- name: RevokeAPIToken :exec
 UPDATE
     "APIToken"
 SET
     "expiresAt" = CURRENT_TIMESTAMP - INTERVAL '1 second',
-    "revoked" = TRUE
+    "revoked" = TRUE,
+    "revokedAt" = CURRENT_TIMESTAMP
 WHERE
     "id" = $1::uuid
 `

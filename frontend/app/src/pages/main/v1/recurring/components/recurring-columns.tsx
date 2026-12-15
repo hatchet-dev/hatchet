@@ -1,14 +1,17 @@
 import { AdditionalMetadata } from '../../events/components/additional-metadata';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
 import { TableRowActions } from '@/components/v1/molecules/data-table/data-table-row-actions';
-import RelativeDate from '@/components/v1/molecules/relative-date';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
 import { Badge } from '@/components/v1/ui/badge';
 import { Spinner } from '@/components/v1/ui/loading';
-import { CronWorkflows } from '@/lib/api';
+import type { CronWorkflows } from '@/lib/api';
 import { extractCronTz, formatCron } from '@/lib/cron';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 import { Check, X } from 'lucide-react';
 
 export const CronColumn = {
@@ -190,9 +193,10 @@ export const columns = ({
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title={CronColumn.createdAt} />
       ),
+      meta: timestampColumnMeta,
       cell: ({ row }) => (
         <div className="flex flex-row items-center gap-4">
-          <RelativeDate date={row.original.metadata.createdAt} />
+          <DataTableTimestamp date={row.original.metadata.createdAt} />
         </div>
       ),
       enableSorting: true,

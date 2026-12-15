@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -82,7 +83,7 @@ WITH active_controller_partitions AS (
     FROM
         "ControllerPartition"
     WHERE
-        "lastHeartbeat" > NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" > NOW() - INTERVAL '20 seconds'
 )
 INSERT INTO "Tenant" ("id", "name", "slug", "controllerPartitionId", "dataRetentionPeriod", "version", "onboardingData", "environment")
 VALUES (
@@ -107,13 +108,13 @@ RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name,
 `
 
 type CreateTenantParams struct {
-	ID                  uuid.UUID                    `json:"id"`
-	Name                string                       `json:"name"`
-	Slug                string                       `json:"slug"`
-	DataRetentionPeriod pgtype.Text                  `json:"dataRetentionPeriod"`
-	Version             NullTenantMajorEngineVersion `json:"version"`
-	OnboardingData      []byte                       `json:"onboardingData"`
-	Environment         NullTenantEnvironment        `json:"environment"`
+	ID                  uuid.UUID                       `json:"id"`
+	Name                string                          `json:"name"`
+	Slug                string                          `json:"slug"`
+	DataRetentionPeriod pgtype.Text                     `json:"dataRetentionPeriod"`
+	Version             *enums.TenantMajorEngineVersion `json:"version"`
+	OnboardingData      []byte                          `json:"onboardingData"`
+	Environment         *enums.TenantEnvironment        `json:"environment"`
 }
 
 func (q *Queries) CreateTenant(ctx context.Context, db DBTX, arg CreateTenantParams) (*Tenant, error) {
@@ -225,10 +226,10 @@ RETURNING id, "createdAt", "updatedAt", "tenantId", "userId", role, "canViewPayl
 `
 
 type CreateTenantMemberParams struct {
-	Tenantid        uuid.UUID        `json:"tenantid"`
-	Userid          uuid.UUID        `json:"userid"`
-	Role            TenantMemberRole `json:"role"`
-	CanViewPayloads pgtype.Bool      `json:"canViewPayloads"`
+	Tenantid        uuid.UUID              `json:"tenantid"`
+	Userid          uuid.UUID              `json:"userid"`
+	Role            enums.TenantMemberRole `json:"role"`
+	CanViewPayloads *bool                  `json:"canViewPayloads"`
 }
 
 func (q *Queries) CreateTenantMember(ctx context.Context, db DBTX, arg CreateTenantMemberParams) (*TenantMember, error) {
@@ -1155,6 +1156,17 @@ func (q *Queries) ListTenantsByTenantWorkerPartitionId(ctx context.Context, db D
 	return items, nil
 }
 
+const lockPartitionRebalance = `-- name: LockPartitionRebalance :exec
+SELECT pg_advisory_xact_lock(hashtext($1::text)::bigint)
+`
+
+// Serializes the rebalance statements of one partition kind for the rest of the transaction, so two
+// instances rebalancing at once do not move the same tenant twice.
+func (q *Queries) LockPartitionRebalance(ctx context.Context, db DBTX, partitionkind string) error {
+	_, err := db.Exec(ctx, lockPartitionRebalance, partitionkind)
+	return err
+}
+
 const populateTenantMembers = `-- name: PopulateTenantMembers :many
 SELECT
     tm.id, tm."createdAt", tm."updatedAt", tm."tenantId", tm."userId", tm.role, tm."canViewPayloads",
@@ -1168,7 +1180,8 @@ SELECT
     t."alertMemberEmails" as "alertMemberEmails",
     t."analyticsOptOut" as "analyticsOptOut",
     t."version" as "tenantVersion",
-    t."environment" as "tenantEnvironment"
+    t."environment" as "tenantEnvironment",
+    t."dataRetentionPeriod" as "tenantDataRetentionPeriod"
 FROM
     "TenantMember" tm
 JOIN
@@ -1180,24 +1193,25 @@ WHERE
 `
 
 type PopulateTenantMembersRow struct {
-	ID                uuid.UUID                `json:"id"`
-	CreatedAt         pgtype.Timestamp         `json:"createdAt"`
-	UpdatedAt         pgtype.Timestamp         `json:"updatedAt"`
-	TenantId          uuid.UUID                `json:"tenantId"`
-	UserId            uuid.UUID                `json:"userId"`
-	Role              TenantMemberRole         `json:"role"`
-	CanViewPayloads   bool                     `json:"canViewPayloads"`
-	Email             string                   `json:"email"`
-	Name              pgtype.Text              `json:"name"`
-	TenantId_2        uuid.UUID                `json:"tenantId_2"`
-	TenantCreatedAt   pgtype.Timestamp         `json:"tenantCreatedAt"`
-	TenantUpdatedAt   pgtype.Timestamp         `json:"tenantUpdatedAt"`
-	TenantName        string                   `json:"tenantName"`
-	TenantSlug        string                   `json:"tenantSlug"`
-	AlertMemberEmails bool                     `json:"alertMemberEmails"`
-	AnalyticsOptOut   bool                     `json:"analyticsOptOut"`
-	TenantVersion     TenantMajorEngineVersion `json:"tenantVersion"`
-	TenantEnvironment NullTenantEnvironment    `json:"tenantEnvironment"`
+	ID                        uuid.UUID                      `json:"id"`
+	CreatedAt                 pgtype.Timestamp               `json:"createdAt"`
+	UpdatedAt                 pgtype.Timestamp               `json:"updatedAt"`
+	TenantId                  uuid.UUID                      `json:"tenantId"`
+	UserId                    uuid.UUID                      `json:"userId"`
+	Role                      enums.TenantMemberRole         `json:"role"`
+	CanViewPayloads           bool                           `json:"canViewPayloads"`
+	Email                     string                         `json:"email"`
+	Name                      pgtype.Text                    `json:"name"`
+	TenantId_2                uuid.UUID                      `json:"tenantId_2"`
+	TenantCreatedAt           pgtype.Timestamp               `json:"tenantCreatedAt"`
+	TenantUpdatedAt           pgtype.Timestamp               `json:"tenantUpdatedAt"`
+	TenantName                string                         `json:"tenantName"`
+	TenantSlug                string                         `json:"tenantSlug"`
+	AlertMemberEmails         bool                           `json:"alertMemberEmails"`
+	AnalyticsOptOut           bool                           `json:"analyticsOptOut"`
+	TenantVersion             enums.TenantMajorEngineVersion `json:"tenantVersion"`
+	TenantEnvironment         *enums.TenantEnvironment       `json:"tenantEnvironment"`
+	TenantDataRetentionPeriod string                         `json:"tenantDataRetentionPeriod"`
 }
 
 func (q *Queries) PopulateTenantMembers(ctx context.Context, db DBTX, ids []uuid.UUID) ([]*PopulateTenantMembersRow, error) {
@@ -1228,6 +1242,7 @@ func (q *Queries) PopulateTenantMembers(ctx context.Context, db DBTX, ids []uuid
 			&i.AnalyticsOptOut,
 			&i.TenantVersion,
 			&i.TenantEnvironment,
+			&i.TenantDataRetentionPeriod,
 		); err != nil {
 			return nil, err
 		}
@@ -1247,7 +1262,7 @@ WITH active_partitions AS (
     FROM
         "ControllerPartition"
     WHERE
-        "lastHeartbeat" > NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" > NOW() - INTERVAL '20 seconds'
 ),
 tenants_to_update AS (
     SELECT
@@ -1266,7 +1281,7 @@ FROM
     active_partitions AS partitions
 WHERE
     tenants."id" = tenants_to_update."id" AND
-    partitions.row_number = (tenants_to_update.row_number - 1) % (SELECT COUNT(*) FROM active_partitions) + 1
+    partitions.row_number = (tenants_to_update.row_number - 1) % NULLIF((SELECT COUNT(*) FROM active_partitions), 0) + 1
 `
 
 func (q *Queries) RebalanceAllControllerPartitions(ctx context.Context, db DBTX) error {
@@ -1282,7 +1297,7 @@ WITH active_partitions AS (
     FROM
         "SchedulerPartition"
     WHERE
-        "lastHeartbeat" > NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" > NOW() - INTERVAL '20 seconds'
 ),
 tenants_to_update AS (
     SELECT
@@ -1302,7 +1317,7 @@ FROM
     active_partitions AS partitions
 WHERE
     tenants."id" = tenants_to_update."id" AND
-    partitions.row_number = (tenants_to_update.row_number - 1) % (SELECT COUNT(*) FROM active_partitions) + 1
+    partitions.row_number = (tenants_to_update.row_number - 1) % NULLIF((SELECT COUNT(*) FROM active_partitions), 0) + 1
 `
 
 func (q *Queries) RebalanceAllSchedulerPartitions(ctx context.Context, db DBTX) error {
@@ -1318,7 +1333,7 @@ WITH active_partitions AS (
     FROM
         "TenantWorkerPartition"
     WHERE
-        "lastHeartbeat" > NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" > NOW() - INTERVAL '20 seconds'
 ),
 tenants_to_update AS (
     SELECT
@@ -1338,7 +1353,7 @@ FROM
     active_partitions AS partitions
 WHERE
     tenants."id" = tenants_to_update."id" AND
-    partitions.row_number = (tenants_to_update.row_number - 1) % (SELECT COUNT(*) FROM active_partitions) + 1
+    partitions.row_number = (tenants_to_update.row_number - 1) % NULLIF((SELECT COUNT(*) FROM active_partitions), 0) + 1
 `
 
 func (q *Queries) RebalanceAllTenantWorkerPartitions(ctx context.Context, db DBTX) error {
@@ -1354,14 +1369,14 @@ WITH active_partitions AS (
     FROM
         "ControllerPartition"
     WHERE
-        "lastHeartbeat" > NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" > NOW() - INTERVAL '20 seconds'
 ), inactive_partitions AS (
     SELECT
         "id"
     FROM
         "ControllerPartition"
     WHERE
-        "lastHeartbeat" <= NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" <= NOW() - INTERVAL '20 seconds'
 ), tenants_to_update AS (
     SELECT
         tenants."id" AS "id",
@@ -1379,7 +1394,7 @@ WITH active_partitions AS (
         active_partitions AS partitions
     WHERE
     tenants."id" = tenants_to_update."id" AND
-    partitions.row_number = (tenants_to_update.row_number - 1) % (SELECT COUNT(*) FROM active_partitions) + 1
+    partitions.row_number = (tenants_to_update.row_number - 1) % NULLIF((SELECT COUNT(*) FROM active_partitions), 0) + 1
 )
 DELETE FROM "ControllerPartition"
 WHERE "id" IN (SELECT "id" FROM inactive_partitions)
@@ -1398,14 +1413,14 @@ WITH active_partitions AS (
     FROM
         "SchedulerPartition"
     WHERE
-        "lastHeartbeat" > NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" > NOW() - INTERVAL '20 seconds'
 ), inactive_partitions AS (
     SELECT
         "id"
     FROM
         "SchedulerPartition"
     WHERE
-        "lastHeartbeat" <= NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" <= NOW() - INTERVAL '20 seconds'
 ), tenants_to_update AS (
     SELECT
         tenants."id" AS "id",
@@ -1426,7 +1441,7 @@ WITH active_partitions AS (
         active_partitions AS partitions
     WHERE
     tenants."id" = tenants_to_update."id" AND
-    partitions.row_number = (tenants_to_update.row_number - 1) % (SELECT COUNT(*) FROM active_partitions) + 1
+    partitions.row_number = (tenants_to_update.row_number - 1) % NULLIF((SELECT COUNT(*) FROM active_partitions), 0) + 1
 )
 DELETE FROM "SchedulerPartition"
 WHERE "id" IN (SELECT "id" FROM inactive_partitions)
@@ -1445,14 +1460,14 @@ WITH active_partitions AS (
     FROM
         "TenantWorkerPartition"
     WHERE
-        "lastHeartbeat" > NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" > NOW() - INTERVAL '20 seconds'
 ), inactive_partitions AS (
     SELECT
         "id"
     FROM
         "TenantWorkerPartition"
     WHERE
-        "lastHeartbeat" <= NOW() - INTERVAL '1 minute'
+        "lastHeartbeat" <= NOW() - INTERVAL '20 seconds'
 ), tenants_to_update AS (
     SELECT
         tenants."id" AS "id",
@@ -1473,7 +1488,7 @@ WITH active_partitions AS (
         active_partitions AS partitions
     WHERE
     tenants."id" = tenants_to_update."id" AND
-    partitions.row_number = (tenants_to_update.row_number - 1) % (SELECT COUNT(*) FROM active_partitions) + 1
+    partitions.row_number = (tenants_to_update.row_number - 1) % NULLIF((SELECT COUNT(*) FROM active_partitions), 0) + 1
 )
 DELETE FROM "TenantWorkerPartition"
 WHERE "id" IN (SELECT "id" FROM inactive_partitions)
@@ -1484,27 +1499,25 @@ func (q *Queries) RebalanceInactiveTenantWorkerPartitions(ctx context.Context, d
 	return err
 }
 
-const schedulerPartitionHeartbeat = `-- name: SchedulerPartitionHeartbeat :one
-UPDATE
-    "SchedulerPartition" p
-SET
-    "lastHeartbeat" = NOW()
-WHERE
-    p."id" = $1::text
-RETURNING id, "createdAt", "updatedAt", "lastHeartbeat", name
+const schedulerPartitionHeartbeat = `-- name: SchedulerPartitionHeartbeat :exec
+INSERT INTO "SchedulerPartition" ("id", "createdAt", "lastHeartbeat", "name")
+VALUES ($1::text, NOW(), NOW(), $2::text)
+ON CONFLICT ("id") DO UPDATE
+SET "lastHeartbeat" = NOW()
 `
 
-func (q *Queries) SchedulerPartitionHeartbeat(ctx context.Context, db DBTX, schedulerpartitionid string) (*SchedulerPartition, error) {
-	row := db.QueryRow(ctx, schedulerPartitionHeartbeat, schedulerpartitionid)
-	var i SchedulerPartition
-	err := row.Scan(
-		&i.ID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastHeartbeat,
-		&i.Name,
-	)
-	return &i, err
+type SchedulerPartitionHeartbeatParams struct {
+	SchedulerPartitionId string      `json:"schedulerPartitionId"`
+	Name                 pgtype.Text `json:"name"`
+}
+
+// A scheduler subscribes to its partition topic once, by partition id, so the id must stay the same
+// for the life of the process. If a rebalance deleted the partition as inactive (for example after
+// the database was unreachable for longer than the staleness threshold), the heartbeat recreates it
+// under the same id, and the next rebalance hands tenants back to the topic the scheduler listens on.
+func (q *Queries) SchedulerPartitionHeartbeat(ctx context.Context, db DBTX, arg SchedulerPartitionHeartbeatParams) error {
+	_, err := db.Exec(ctx, schedulerPartitionHeartbeat, arg.SchedulerPartitionId, arg.Name)
+	return err
 }
 
 const updateTenant = `-- name: UpdateTenant :one
@@ -1514,18 +1527,20 @@ SET
     "name" = COALESCE($1::text, "name"),
     "analyticsOptOut" = COALESCE($2::boolean, "analyticsOptOut"),
     "alertMemberEmails" = COALESCE($3::boolean, "alertMemberEmails"),
-    "version" = COALESCE($4::"TenantMajorEngineVersion", "version")
+    "version" = COALESCE($4::"TenantMajorEngineVersion", "version"),
+    "dataRetentionPeriod" = COALESCE($5::text, "dataRetentionPeriod")
 WHERE
-    "id" = $5::uuid
+    "id" = $6::uuid
 RETURNING id, "createdAt", "updatedAt", "deletedAt", version, "uiVersion", name, slug, "analyticsOptOut", "alertMemberEmails", "controllerPartitionId", "workerPartitionId", "dataRetentionPeriod", "schedulerPartitionId", "canUpgradeV1", "onboardingData", environment
 `
 
 type UpdateTenantParams struct {
-	Name              pgtype.Text                  `json:"name"`
-	AnalyticsOptOut   pgtype.Bool                  `json:"analyticsOptOut"`
-	AlertMemberEmails pgtype.Bool                  `json:"alertMemberEmails"`
-	Version           NullTenantMajorEngineVersion `json:"version"`
-	ID                uuid.UUID                    `json:"id"`
+	Name                pgtype.Text                     `json:"name"`
+	AnalyticsOptOut     *bool                           `json:"analyticsOptOut"`
+	AlertMemberEmails   *bool                           `json:"alertMemberEmails"`
+	Version             *enums.TenantMajorEngineVersion `json:"version"`
+	DataRetentionPeriod pgtype.Text                     `json:"dataRetentionPeriod"`
+	ID                  uuid.UUID                       `json:"id"`
 }
 
 func (q *Queries) UpdateTenant(ctx context.Context, db DBTX, arg UpdateTenantParams) (*Tenant, error) {
@@ -1534,6 +1549,7 @@ func (q *Queries) UpdateTenant(ctx context.Context, db DBTX, arg UpdateTenantPar
 		arg.AnalyticsOptOut,
 		arg.AlertMemberEmails,
 		arg.Version,
+		arg.DataRetentionPeriod,
 		arg.ID,
 	)
 	var i Tenant
@@ -1629,9 +1645,9 @@ RETURNING id, "createdAt", "updatedAt", "tenantId", "userId", role, "canViewPayl
 `
 
 type UpdateTenantMemberParams struct {
-	Role            NullTenantMemberRole `json:"role"`
-	CanViewPayloads pgtype.Bool          `json:"canViewPayloads"`
-	ID              uuid.UUID            `json:"id"`
+	Role            *enums.TenantMemberRole `json:"role"`
+	CanViewPayloads *bool                   `json:"canViewPayloads"`
+	ID              uuid.UUID               `json:"id"`
 }
 
 func (q *Queries) UpdateTenantMember(ctx context.Context, db DBTX, arg UpdateTenantMemberParams) (*TenantMember, error) {
@@ -1675,9 +1691,9 @@ RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "maxFrequency",
 type UpsertTenantAlertingSettingsParams struct {
 	Tenantid                        uuid.UUID   `json:"tenantid"`
 	MaxFrequency                    pgtype.Text `json:"maxFrequency"`
-	EnableExpiringTokenAlerts       pgtype.Bool `json:"enableExpiringTokenAlerts"`
-	EnableWorkflowRunFailureAlerts  pgtype.Bool `json:"enableWorkflowRunFailureAlerts"`
-	EnableTenantResourceLimitAlerts pgtype.Bool `json:"enableTenantResourceLimitAlerts"`
+	EnableExpiringTokenAlerts       *bool       `json:"enableExpiringTokenAlerts"`
+	EnableWorkflowRunFailureAlerts  *bool       `json:"enableWorkflowRunFailureAlerts"`
+	EnableTenantResourceLimitAlerts *bool       `json:"enableTenantResourceLimitAlerts"`
 }
 
 func (q *Queries) UpsertTenantAlertingSettings(ctx context.Context, db DBTX, arg UpsertTenantAlertingSettingsParams) (*TenantAlertingSettings, error) {

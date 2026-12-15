@@ -8,24 +8,24 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import useCanWrite from '@/hooks/use-can-write';
-import { V1Webhook } from '@/lib/api';
+import type { V1Webhook } from '@/lib/api';
 import { DotsVerticalIcon } from '@radix-ui/react-icons';
 import { Check, Copy, Edit, Loader, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
 export const WebhookActionsCell = ({ webhook }: { webhook: V1Webhook }) => {
   const canWrite = useCanWrite();
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const { mutations, createWebhookURL } = useWebhooks(() =>
     setIsDropdownOpen(false),
   );
   const [isCopied, setIsCopied] = useState(false);
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
   const webhookUrl = createWebhookURL(webhook.name);
 
   const handleCopy = (url: string) => {
-    navigator.clipboard.writeText(url);
+    void navigator.clipboard.writeText(url);
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 1000);
     setTimeout(() => setIsDropdownOpen(false), 400);

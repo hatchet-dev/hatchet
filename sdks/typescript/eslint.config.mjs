@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint';
 
 export default [
   {
-    ignores: ['dist/**', '**/generated/**/*', 'node_modules/**', '**/*.test-d.ts'],
+    ignores: ['dist/**', '**/generated/**/*', '**/generated-fetch/**/*', 'src/protoc-es/**', 'node_modules/**', '**/*.test-d.ts'],
   },
 
   eslint.configs.recommended,
@@ -50,6 +50,7 @@ export default [
     files: [
       'src/v1/types.ts',
       'src/v1/declaration.ts',
+      'src/v1/dynamic-dag.ts',
       'src/v1/client/client.ts',
       'src/v1/task.ts',
       'src/clients/hatchet-client/client-config.ts',
@@ -57,6 +58,8 @@ export default [
       'src/legacy/workflow.ts',
       'src/legacy/legacy-transformer.ts',
       'src/v1/client/worker/worker-internal.ts',
+      'src/v1/client/worker/workflow-proto.ts',
+      'src/edge/declarations.ts',
       'src/v1/client/worker/context.ts',
       'src/v1/client/worker/slot-utils.ts',
       'src/v1/client/admin.ts',

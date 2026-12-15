@@ -3,18 +3,18 @@ package repository
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
 var ErrInviteAlreadyExists = errors.New("invite already exists for this email")
+var ErrMaxPendingInvites = errors.New("max pending invites reached")
 
 type CreateTenantInviteOpts struct {
 	// (required) the invitee email
@@ -73,10 +73,10 @@ type TenantInviteRepository interface {
 	ListTenantInvitesByTenantId(ctx context.Context, tenantId uuid.UUID, opts *ListTenantInvitesOpts) ([]*sqlcv1.TenantInviteLink, error)
 
 	// UpdateTenantInvite updates the tenant invite with the given id
-	UpdateTenantInvite(ctx context.Context, id uuid.UUID, opts *UpdateTenantInviteOpts) (*sqlcv1.TenantInviteLink, error)
+	UpdateTenantInvite(ctx context.Context, tenantId uuid.UUID, id uuid.UUID, opts *UpdateTenantInviteOpts) (*sqlcv1.TenantInviteLink, error)
 
 	// DeleteTenantInvite deletes the tenant invite with the given id
-	DeleteTenantInvite(ctx context.Context, id uuid.UUID) error
+	DeleteTenantInvite(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error
 }
 
 type tenantInviteRepository struct {
@@ -118,11 +118,13 @@ func (r *tenantInviteRepository) RegisterDeleteCallback(callback UnscopedCallbac
 }
 
 func (r *tenantInviteRepository) CreateTenantInvite(ctx context.Context, tenantId uuid.UUID, opts *CreateTenantInviteOpts) (*sqlcv1.TenantInviteLink, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
 
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool, r.l)
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
 
 	if err != nil {
 		return nil, err
@@ -144,7 +146,7 @@ func (r *tenantInviteRepository) CreateTenantInvite(ctx context.Context, tenantI
 
 		if invites >= int64(opts.MaxPending) {
 			r.l.Error().Ctx(ctx).Msg("max pending invites reached")
-			return nil, fmt.Errorf("max pending invites reached")
+			return nil, ErrMaxPendingInvites
 		}
 	}
 
@@ -171,8 +173,8 @@ func (r *tenantInviteRepository) CreateTenantInvite(ctx context.Context, tenantI
 			Inviteremail:    opts.InviterEmail,
 			Inviteeemail:    opts.InviteeEmail,
 			Expires:         sqlchelpers.TimestampFromTime(opts.ExpiresAt),
-			Role:            sqlcv1.TenantMemberRole(opts.Role),
-			CanViewPayloads: canViewPayloadsParam(opts.CanViewPayloads),
+			Role:            enums.TenantMemberRole(opts.Role),
+			CanViewPayloads: opts.CanViewPayloads,
 		},
 	)
 
@@ -194,7 +196,7 @@ func (r *tenantInviteRepository) CreateTenantInvite(ctx context.Context, tenantI
 func (r *tenantInviteRepository) GetTenantInvite(ctx context.Context, id uuid.UUID) (*sqlcv1.TenantInviteLink, error) {
 	return r.queries.GetInviteById(
 		ctx,
-		r.pool,
+		r.pool.ForShared(),
 		id,
 	)
 }
@@ -202,12 +204,14 @@ func (r *tenantInviteRepository) GetTenantInvite(ctx context.Context, id uuid.UU
 func (r *tenantInviteRepository) ListTenantInvitesByEmail(ctx context.Context, email string) ([]*sqlcv1.ListTenantInvitesByEmailRow, error) {
 	return r.queries.ListTenantInvitesByEmail(
 		ctx,
-		r.pool,
+		r.pool.ForShared(),
 		email,
 	)
 }
 
 func (r *tenantInviteRepository) ListTenantInvitesByTenantId(ctx context.Context, tenantId uuid.UUID, opts *ListTenantInvitesOpts) ([]*sqlcv1.TenantInviteLink, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
@@ -223,21 +227,16 @@ func (r *tenantInviteRepository) ListTenantInvitesByTenantId(ctx context.Context
 		}
 	}
 
-	if opts.Expired != nil {
-		params.Expired = pgtype.Bool{
-			Bool:  *opts.Expired,
-			Valid: true,
-		}
-	}
+	params.Expired = opts.Expired
 
 	return r.queries.ListInvitesByTenantId(
 		ctx,
-		r.pool,
+		db,
 		params,
 	)
 }
 
-func (r *tenantInviteRepository) UpdateTenantInvite(ctx context.Context, id uuid.UUID, opts *UpdateTenantInviteOpts) (*sqlcv1.TenantInviteLink, error) {
+func (r *tenantInviteRepository) UpdateTenantInvite(ctx context.Context, tenantId uuid.UUID, id uuid.UUID, opts *UpdateTenantInviteOpts) (*sqlcv1.TenantInviteLink, error) {
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
@@ -247,10 +246,7 @@ func (r *tenantInviteRepository) UpdateTenantInvite(ctx context.Context, id uuid
 	}
 
 	if opts.Role != nil {
-		params.Role = sqlcv1.NullTenantMemberRole{
-			TenantMemberRole: sqlcv1.TenantMemberRole(*opts.Role),
-			Valid:            true,
-		}
+		params.Role = new(enums.TenantMemberRole(*opts.Role))
 	}
 
 	if opts.Status != nil {
@@ -260,13 +256,11 @@ func (r *tenantInviteRepository) UpdateTenantInvite(ctx context.Context, id uuid
 		}
 	}
 
-	if opts.CanViewPayloads != nil {
-		params.CanViewPayloads = sqlchelpers.BoolFromBoolean(*opts.CanViewPayloads)
-	}
+	params.CanViewPayloads = opts.CanViewPayloads
 
 	updated, err := r.queries.UpdateTenantInvite(
 		ctx,
-		r.pool,
+		r.pool.ForTenant(tenantId),
 		params,
 	)
 
@@ -281,19 +275,21 @@ func (r *tenantInviteRepository) UpdateTenantInvite(ctx context.Context, id uuid
 	return updated, nil
 }
 
-func (r *tenantInviteRepository) DeleteTenantInvite(ctx context.Context, id uuid.UUID) error {
+func (r *tenantInviteRepository) DeleteTenantInvite(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error {
+	db := r.pool.ForTenant(tenantId)
+
 	var invite *sqlcv1.TenantInviteLink
 
 	if len(r.deleteCallbacks) > 0 {
 		var err error
-		invite, err = r.queries.GetInviteById(ctx, r.pool, id)
+		invite, err = r.queries.GetInviteById(ctx, db, id)
 
 		if err != nil {
 			return err
 		}
 	}
 
-	if err := r.queries.DeleteTenantInvite(ctx, r.pool, id); err != nil {
+	if err := r.queries.DeleteTenantInvite(ctx, db, id); err != nil {
 		return err
 	}
 

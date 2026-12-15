@@ -133,14 +133,20 @@ type HatchetContext interface {
 	// duration string, such as "5m".
 	RefreshTimeout(incrementTimeoutBy string) error
 
+	// PauseRateLimit keeps queued runs that use the rate limit key from starting until the given time.
+	// It returns the time the key is paused until.
+	PauseRateLimit(key string, until time.Time) (time.Time, error)
+
 	// RetryCount returns the number of times the current task run has been retried.
 	RetryCount() int
 
 	// ParentOutput decodes the output of a parent task into output, which must be a
-	// pointer. Pass the task reference returned by NewTask.
+	// pointer. Pass the task reference returned by NewTask, or a standalone task to
+	// refer to its task in a dynamic DAG.
 	ParentOutput(parent create.NamedTask, output interface{}) error
 
-	// WasSkipped reports whether the given parent task was skipped.
+	// WasSkipped reports whether the given parent task was skipped. A standalone task
+	// refers to its task in a dynamic DAG.
 	WasSkipped(parent create.NamedTask) bool
 
 	// TenantId returns the ID of the tenant the run is executing in.
@@ -382,8 +388,18 @@ func (h *hatchetContext) TriggerData(key string, target interface{}) error {
 	return fmt.Errorf("trigger %s not found in action payload", key)
 }
 
+// parentTaskName returns the name a parent's output is stored under. A standalone task's GetName is
+// its workflow name, which includes the client's namespace, so it reports its task name separately.
+func parentTaskName(parent create.NamedTask) string {
+	if standaloneTask, ok := parent.(interface{ GetTaskName() string }); ok {
+		return standaloneTask.GetTaskName()
+	}
+
+	return parent.GetName()
+}
+
 func (h *hatchetContext) ParentOutput(parent create.NamedTask, output interface{}) error {
-	stepName := parent.GetName()
+	stepName := parentTaskName(parent)
 
 	if val, ok := h.stepData.Parents[stepName]; ok {
 		return toTarget(val, output)
@@ -393,7 +409,7 @@ func (h *hatchetContext) ParentOutput(parent create.NamedTask, output interface{
 }
 
 func (h *hatchetContext) WasSkipped(parent create.NamedTask) bool {
-	stepName := parent.GetName()
+	stepName := parentTaskName(parent)
 
 	if val, ok := h.stepData.Parents[stepName]; ok {
 		if skipped, ok := val["skipped"]; ok {
@@ -610,6 +626,16 @@ func (h *hatchetContext) RefreshTimeout(incrementTimeoutBy string) error {
 	return nil
 }
 
+func (h *hatchetContext) PauseRateLimit(key string, until time.Time) (time.Time, error) {
+	pausedUntil, err := h.c.Admin().PauseRateLimit(h, key, until)
+
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to pause rate limit: %w", err)
+	}
+
+	return pausedUntil, nil
+}
+
 // Deprecated: StreamEvent is an internal method used by the new Go SDK.
 // Use the new Go SDK at github.com/hatchet-dev/hatchet/sdks/go instead of using this directly. Migration guide: https://docs.hatchet.run/home/migration-guide-go
 func (h *hatchetContext) StreamEvent(message []byte) {
@@ -768,6 +794,7 @@ type SpawnWorkflowsOpts struct {
 	Input               any
 	Key                 *string
 	Sticky              *bool
+	Priority            *int32
 	AdditionalMetadata  *map[string]string
 	DesiredWorkerLabels map[string]*types.DesiredWorkerLabel
 }
@@ -818,6 +845,7 @@ func (h *hatchetContext) SpawnWorkflows(childWorkflows []*SpawnWorkflowsOpts) ([
 				ChildKey:            c.Key,
 				DesiredWorkerId:     desiredWorker,
 				AdditionalMetadata:  c.AdditionalMetadata,
+				Priority:            c.Priority,
 				DesiredWorkerLabels: c.DesiredWorkerLabels,
 			},
 		}
@@ -827,14 +855,14 @@ func (h *hatchetContext) SpawnWorkflows(childWorkflows []*SpawnWorkflowsOpts) ([
 		triggerWorkflows,
 	)
 
-	if err != nil {
-		return nil, fmt.Errorf("failed to spawn workflow: %w", err)
-	}
-
 	createdWorkflows := make([]*client.Workflow, len(workflowRunIds))
 
 	for i, workflowRunId := range workflowRunIds {
 		createdWorkflows[i] = client.NewWorkflow(workflowRunId, listener)
+	}
+
+	if err != nil {
+		return createdWorkflows, fmt.Errorf("failed to spawn workflow: %w", err)
 	}
 
 	return createdWorkflows, nil
@@ -1302,7 +1330,9 @@ func (d *durableHatchetContext) Memo(key string, fn func() (any, error)) (json.R
 			return nil, fmt.Errorf("failed to marshal memo result: %w", err)
 		}
 
-		listener.SendMemoCompleted(ack.Ref, memoKey, payload)
+		if err := listener.SendMemoCompleted(d.GetContext(), ack.Ref, memoKey, payload); err != nil {
+			return nil, fmt.Errorf("failed to send memo completion: %w", err)
+		}
 
 		d.memoMu.Lock()
 		d.memoCache[key] = payload

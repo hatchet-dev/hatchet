@@ -1,13 +1,17 @@
 import { AdditionalMetadata } from '../../events/components/additional-metadata';
 import { SdkInfo } from './sdk-info';
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
-import RelativeDate from '@/components/v1/molecules/relative-date';
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
-import { Worker } from '@/lib/api';
-import { cn } from '@/lib/utils';
+import {
+  DataTableTimestamp,
+  timestampColumnMeta,
+} from '@/components/v1/molecules/data-table/data-table-timestamp';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
+import type { Worker } from '@/lib/api';
+import { cn, lookup } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';
-import { ColumnDef } from '@tanstack/react-table';
+import type { ColumnDef } from '@tanstack/react-table';
 
 export const WorkerColumn = {
   status: 'Status',
@@ -44,7 +48,7 @@ type StatusConfig = {
   label: string;
 };
 
-const WorkerStatusConfigs: Record<string, StatusConfig> = {
+const WorkerStatusConfigs = {
   ACTIVE: {
     colors:
       'text-green-800 dark:text-green-300 bg-green-500/20 ring-green-500/30',
@@ -65,9 +69,9 @@ const WorkerStatusConfigs: Record<string, StatusConfig> = {
     primaryOKLCH: 'oklch(0.795 0.184 86.047)',
     label: 'Paused',
   },
-};
+} satisfies Record<string, StatusConfig>;
 
-function WorkerStatusBadge({
+export function WorkerStatusBadge({
   status,
   count,
   variant,
@@ -84,7 +88,7 @@ function WorkerStatusBadge({
         primaryOKLCH: 'oklch(0.551 0.027 264.364)',
         label: 'Unknown',
       }
-    : WorkerStatusConfigs[status] || {
+    : lookup(WorkerStatusConfigs, status) || {
         colors:
           'text-gray-800 dark:text-gray-300 bg-gray-500/20 ring-gray-500/30',
         primary: 'text-gray-500 bg-gray-500',
@@ -180,10 +184,11 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
-          <RelativeDate date={row.original.metadata.createdAt} />
+          <DataTableTimestamp date={row.original.metadata.createdAt} />
         </div>
       );
     },
@@ -235,11 +240,12 @@ export const columns: (
         className="whitespace-nowrap"
       />
     ),
+    meta: timestampColumnMeta,
     cell: ({ row }) => {
       return (
         <div className="whitespace-nowrap">
           {row.original.lastHeartbeatAt && (
-            <RelativeDate date={row.original.lastHeartbeatAt} />
+            <DataTableTimestamp date={row.original.lastHeartbeatAt} />
           )}
         </div>
       );

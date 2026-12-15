@@ -1,15 +1,15 @@
 import { workflowKey, metadataKey } from '../components/recurring-columns';
 import { useToast } from '@/components/v1/hooks/use-toast';
-import { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import type { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { useZodColumnFilters } from '@/hooks/use-zod-column-filters';
+import type { UpdateCronWorkflowTriggerRequest } from '@/lib/api';
 import api, {
   queries,
   CronWorkflowsOrderByField,
   WorkflowRunOrderByDirection,
-  UpdateCronWorkflowTriggerRequest,
 } from '@/lib/api';
 import queryClient from '@/query-client';
 import { appRoutes } from '@/router';
@@ -116,9 +116,9 @@ export const useCrons = ({ key }: UseCronsProps) => {
       data: UpdateCronWorkflowTriggerRequest,
     ) =>
       updateCronMutation.mutate({
-        tenantId: tenantId,
-        cronId: cronId,
-        data: data,
+        tenantId,
+        cronId,
+        data,
       }),
     [updateCronMutation],
   );

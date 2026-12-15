@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/openapi"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
@@ -26,22 +27,19 @@ const (
 
 // Defines values for ConcurrencyLimitStrategy.
 const (
-	CANCELINPROGRESS ConcurrencyLimitStrategy = "CANCEL_IN_PROGRESS"
-	DROPNEWEST       ConcurrencyLimitStrategy = "DROP_NEWEST"
-	GROUPROUNDROBIN  ConcurrencyLimitStrategy = "GROUP_ROUND_ROBIN"
-	QUEUENEWEST      ConcurrencyLimitStrategy = "QUEUE_NEWEST"
+	CANCELINPROGRESS         ConcurrencyLimitStrategy = "CANCEL_IN_PROGRESS"
+	CANCELNEWEST             ConcurrencyLimitStrategy = "CANCEL_NEWEST"
+	CANCELQUEUEDEXCEPTNEWEST ConcurrencyLimitStrategy = "CANCEL_QUEUED_EXCEPT_NEWEST"
+	CANCELQUEUEDEXCEPTOLDEST ConcurrencyLimitStrategy = "CANCEL_QUEUED_EXCEPT_OLDEST"
+	DROPNEWEST               ConcurrencyLimitStrategy = "DROP_NEWEST"
+	GROUPROUNDROBIN          ConcurrencyLimitStrategy = "GROUP_ROUND_ROBIN"
+	QUEUENEWEST              ConcurrencyLimitStrategy = "QUEUE_NEWEST"
 )
 
 // Defines values for ConcurrencyScope.
 const (
-	ConcurrencyScopeTASK     ConcurrencyScope = "TASK"
-	ConcurrencyScopeWORKFLOW ConcurrencyScope = "WORKFLOW"
-)
-
-// Defines values for CronWorkflowsMethod.
-const (
-	CronWorkflowsMethodAPI     CronWorkflowsMethod = "API"
-	CronWorkflowsMethodDEFAULT CronWorkflowsMethod = "DEFAULT"
+	TASK     ConcurrencyScope = "TASK"
+	WORKFLOW ConcurrencyScope = "WORKFLOW"
 )
 
 // Defines values for CronWorkflowsOrderByField.
@@ -63,8 +61,10 @@ const (
 
 // Defines values for FeatureFlagId.
 const (
+	ConcurrencyPageEnabled         FeatureFlagId = "concurrency-page-enabled"
 	OperatorDetailsEnabled         FeatureFlagId = "operator-details-enabled"
 	OrganizationSsoEnabled         FeatureFlagId = "organization-sso-enabled"
+	RunsFilterSidebarEnabled       FeatureFlagId = "runs-filter-sidebar-enabled"
 	TenantLogWorkflowFilterEnabled FeatureFlagId = "tenant-log-workflow-filter-enabled"
 	TraceMinimapEnabled            FeatureFlagId = "trace-minimap-enabled"
 )
@@ -77,23 +77,6 @@ const (
 	JobRunStatusPENDING   JobRunStatus = "PENDING"
 	JobRunStatusRUNNING   JobRunStatus = "RUNNING"
 	JobRunStatusSUCCEEDED JobRunStatus = "SUCCEEDED"
-)
-
-// Defines values for OtelSpanKind.
-const (
-	CLIENT      OtelSpanKind = "CLIENT"
-	CONSUMER    OtelSpanKind = "CONSUMER"
-	INTERNAL    OtelSpanKind = "INTERNAL"
-	PRODUCER    OtelSpanKind = "PRODUCER"
-	SERVER      OtelSpanKind = "SERVER"
-	UNSPECIFIED OtelSpanKind = "UNSPECIFIED"
-)
-
-// Defines values for OtelStatusCode.
-const (
-	OtelStatusCodeERROR OtelStatusCode = "ERROR"
-	OtelStatusCodeOK    OtelStatusCode = "OK"
-	OtelStatusCodeUNSET OtelStatusCode = "UNSET"
 )
 
 // Defines values for PauseWorkflowRequestPauseAction.
@@ -130,12 +113,6 @@ const (
 	ScheduledRunStatusSUCCEEDED ScheduledRunStatus = "SUCCEEDED"
 )
 
-// Defines values for ScheduledWorkflowsMethod.
-const (
-	ScheduledWorkflowsMethodAPI     ScheduledWorkflowsMethod = "API"
-	ScheduledWorkflowsMethodDEFAULT ScheduledWorkflowsMethod = "DEFAULT"
-)
-
 // Defines values for ScheduledWorkflowsOrderByField.
 const (
 	ScheduledWorkflowsOrderByFieldCreatedAt ScheduledWorkflowsOrderByField = "createdAt"
@@ -165,9 +142,9 @@ const (
 
 // Defines values for StepRunEventSeverity.
 const (
-	StepRunEventSeverityCRITICAL StepRunEventSeverity = "CRITICAL"
-	StepRunEventSeverityINFO     StepRunEventSeverity = "INFO"
-	StepRunEventSeverityWARNING  StepRunEventSeverity = "WARNING"
+	CRITICAL StepRunEventSeverity = "CRITICAL"
+	INFO     StepRunEventSeverity = "INFO"
+	WARNING  StepRunEventSeverity = "WARNING"
 )
 
 // Defines values for StepRunStatus.
@@ -183,38 +160,6 @@ const (
 	StepRunStatusSUCCEEDED         StepRunStatus = "SUCCEEDED"
 )
 
-// Defines values for TenantEnvironment.
-const (
-	Development TenantEnvironment = "development"
-	Local       TenantEnvironment = "local"
-	Production  TenantEnvironment = "production"
-)
-
-// Defines values for TenantMemberRole.
-const (
-	ADMIN  TenantMemberRole = "ADMIN"
-	MEMBER TenantMemberRole = "MEMBER"
-	OWNER  TenantMemberRole = "OWNER"
-	VIEWER TenantMemberRole = "VIEWER"
-)
-
-// Defines values for TenantResource.
-const (
-	CRON            TenantResource = "CRON"
-	EVENT           TenantResource = "EVENT"
-	INCOMINGWEBHOOK TenantResource = "INCOMING_WEBHOOK"
-	SCHEDULE        TenantResource = "SCHEDULE"
-	TASKRUN         TenantResource = "TASK_RUN"
-	WORKER          TenantResource = "WORKER"
-	WORKERSLOT      TenantResource = "WORKER_SLOT"
-)
-
-// Defines values for TenantVersion.
-const (
-	V0 TenantVersion = "V0"
-	V1 TenantVersion = "V1"
-)
-
 // Defines values for V1AdditionalMetadataOperator.
 const (
 	AND V1AdditionalMetadataOperator = "AND"
@@ -223,13 +168,20 @@ const (
 
 // Defines values for V1CELDebugResponseStatus.
 const (
-	V1CELDebugResponseStatusERROR   V1CELDebugResponseStatus = "ERROR"
-	V1CELDebugResponseStatusSUCCESS V1CELDebugResponseStatus = "SUCCESS"
+	ERROR   V1CELDebugResponseStatus = "ERROR"
+	SUCCESS V1CELDebugResponseStatus = "SUCCESS"
+)
+
+// Defines values for V1ConcurrencyScope.
+const (
+	V1ConcurrencyScopeShared   V1ConcurrencyScope = "SHARED"
+	V1ConcurrencyScopeTask     V1ConcurrencyScope = "TASK"
+	V1ConcurrencyScopeWorkflow V1ConcurrencyScope = "WORKFLOW"
 )
 
 // Defines values for V1CreateWebhookRequestAPIKeyAuthType.
 const (
-	V1CreateWebhookRequestAPIKeyAuthTypeAPIKEY V1CreateWebhookRequestAPIKeyAuthType = "API_KEY"
+	APIKEY V1CreateWebhookRequestAPIKeyAuthType = "API_KEY"
 )
 
 // Defines values for V1CreateWebhookRequestBasicAuthAuthType.
@@ -242,13 +194,6 @@ const (
 	HMAC V1CreateWebhookRequestHMACAuthType = "HMAC"
 )
 
-// Defines values for V1DurableEventLogKind.
-const (
-	MEMO    V1DurableEventLogKind = "MEMO"
-	RUN     V1DurableEventLogKind = "RUN"
-	WAITFOR V1DurableEventLogKind = "WAIT_FOR"
-)
-
 // Defines values for V1DurableWaitConditionKind.
 const (
 	CHILDWORKFLOW V1DurableWaitConditionKind = "CHILD_WORKFLOW"
@@ -256,12 +201,12 @@ const (
 	USEREVENT     V1DurableWaitConditionKind = "USER_EVENT"
 )
 
-// Defines values for V1LogLineLevel.
+// Defines values for V1DynamicDagConditionAction.
 const (
-	V1LogLineLevelDEBUG V1LogLineLevel = "DEBUG"
-	V1LogLineLevelERROR V1LogLineLevel = "ERROR"
-	V1LogLineLevelINFO  V1LogLineLevel = "INFO"
-	V1LogLineLevelWARN  V1LogLineLevel = "WARN"
+	V1DynamicDagConditionActionCancel V1DynamicDagConditionAction = "CANCEL"
+	V1DynamicDagConditionActionCreate V1DynamicDagConditionAction = "CREATE"
+	V1DynamicDagConditionActionQueue  V1DynamicDagConditionAction = "QUEUE"
+	V1DynamicDagConditionActionSkip   V1DynamicDagConditionAction = "SKIP"
 )
 
 // Defines values for V1LogLineOrderByDirection.
@@ -277,80 +222,12 @@ const (
 	ONWORKER V1RunningFilter = "ON_WORKER"
 )
 
-// Defines values for V1TaskEventType.
+// Defines values for V1ServerlessEndpointCheckStage.
 const (
-	V1TaskEventTypeACKNOWLEDGED         V1TaskEventType = "ACKNOWLEDGED"
-	V1TaskEventTypeASSIGNED             V1TaskEventType = "ASSIGNED"
-	V1TaskEventTypeBATCHFLUSHED         V1TaskEventType = "BATCH_FLUSHED"
-	V1TaskEventTypeCANCELLED            V1TaskEventType = "CANCELLED"
-	V1TaskEventTypeCOULDNOTSENDTOWORKER V1TaskEventType = "COULD_NOT_SEND_TO_WORKER"
-	V1TaskEventTypeCREATED              V1TaskEventType = "CREATED"
-	V1TaskEventTypeDURABLEEVICTED       V1TaskEventType = "DURABLE_EVICTED"
-	V1TaskEventTypeDURABLERESTORING     V1TaskEventType = "DURABLE_RESTORING"
-	V1TaskEventTypeFAILED               V1TaskEventType = "FAILED"
-	V1TaskEventTypeFINISHED             V1TaskEventType = "FINISHED"
-	V1TaskEventTypeQUEUED               V1TaskEventType = "QUEUED"
-	V1TaskEventTypeRATELIMITERROR       V1TaskEventType = "RATE_LIMIT_ERROR"
-	V1TaskEventTypeREASSIGNED           V1TaskEventType = "REASSIGNED"
-	V1TaskEventTypeREQUEUEDNOWORKER     V1TaskEventType = "REQUEUED_NO_WORKER"
-	V1TaskEventTypeREQUEUEDRATELIMIT    V1TaskEventType = "REQUEUED_RATE_LIMIT"
-	V1TaskEventTypeRETRIEDBYUSER        V1TaskEventType = "RETRIED_BY_USER"
-	V1TaskEventTypeRETRYING             V1TaskEventType = "RETRYING"
-	V1TaskEventTypeSCHEDULINGTIMEDOUT   V1TaskEventType = "SCHEDULING_TIMED_OUT"
-	V1TaskEventTypeSENTTOWORKER         V1TaskEventType = "SENT_TO_WORKER"
-	V1TaskEventTypeSKIPPED              V1TaskEventType = "SKIPPED"
-	V1TaskEventTypeSLOTRELEASED         V1TaskEventType = "SLOT_RELEASED"
-	V1TaskEventTypeSTARTED              V1TaskEventType = "STARTED"
-	V1TaskEventTypeTIMEDOUT             V1TaskEventType = "TIMED_OUT"
-	V1TaskEventTypeTIMEOUTREFRESHED     V1TaskEventType = "TIMEOUT_REFRESHED"
-	V1TaskEventTypeWAITINGFORBATCH      V1TaskEventType = "WAITING_FOR_BATCH"
-)
-
-// Defines values for V1TaskStatus.
-const (
-	V1TaskStatusCANCELLED V1TaskStatus = "CANCELLED"
-	V1TaskStatusCOMPLETED V1TaskStatus = "COMPLETED"
-	V1TaskStatusFAILED    V1TaskStatus = "FAILED"
-	V1TaskStatusQUEUED    V1TaskStatus = "QUEUED"
-	V1TaskStatusRUNNING   V1TaskStatus = "RUNNING"
-)
-
-// Defines values for V1WebhookAuthType.
-const (
-	V1WebhookAuthTypeAPIKEY V1WebhookAuthType = "API_KEY"
-	V1WebhookAuthTypeBASIC  V1WebhookAuthType = "BASIC"
-	V1WebhookAuthTypeHMAC   V1WebhookAuthType = "HMAC"
-)
-
-// Defines values for V1WebhookHMACAlgorithm.
-const (
-	MD5    V1WebhookHMACAlgorithm = "MD5"
-	SHA1   V1WebhookHMACAlgorithm = "SHA1"
-	SHA256 V1WebhookHMACAlgorithm = "SHA256"
-	SHA512 V1WebhookHMACAlgorithm = "SHA512"
-)
-
-// Defines values for V1WebhookHMACEncoding.
-const (
-	BASE64    V1WebhookHMACEncoding = "BASE64"
-	BASE64URL V1WebhookHMACEncoding = "BASE64URL"
-	HEX       V1WebhookHMACEncoding = "HEX"
-)
-
-// Defines values for V1WebhookSourceName.
-const (
-	GENERIC V1WebhookSourceName = "GENERIC"
-	GITHUB  V1WebhookSourceName = "GITHUB"
-	LINEAR  V1WebhookSourceName = "LINEAR"
-	SLACK   V1WebhookSourceName = "SLACK"
-	STRIPE  V1WebhookSourceName = "STRIPE"
-	SVIX    V1WebhookSourceName = "SVIX"
-)
-
-// Defines values for V1WorkflowType.
-const (
-	V1WorkflowTypeDAG  V1WorkflowType = "DAG"
-	V1WorkflowTypeTASK V1WorkflowType = "TASK"
+	CATALOG V1ServerlessEndpointCheckStage = "CATALOG"
+	PARSE   V1ServerlessEndpointCheckStage = "PARSE"
+	REQUEST V1ServerlessEndpointCheckStage = "REQUEST"
+	STATUS  V1ServerlessEndpointCheckStage = "STATUS"
 )
 
 // Defines values for WorkerRuntimeSDKs.
@@ -368,24 +245,11 @@ const (
 	PAUSED   WorkerStatus = "PAUSED"
 )
 
-// Defines values for WorkerType.
-const (
-	MANAGED    WorkerType = "MANAGED"
-	SELFHOSTED WorkerType = "SELFHOSTED"
-	WEBHOOK    WorkerType = "WEBHOOK"
-)
-
 // Defines values for WorkflowKind.
 const (
 	DAG      WorkflowKind = "DAG"
 	DURABLE  WorkflowKind = "DURABLE"
 	FUNCTION WorkflowKind = "FUNCTION"
-)
-
-// Defines values for WorkflowPauseScheduledCronRunQueueBehavior.
-const (
-	DROP  WorkflowPauseScheduledCronRunQueueBehavior = "DROP"
-	QUEUE WorkflowPauseScheduledCronRunQueueBehavior = "QUEUE"
 )
 
 // Defines values for WorkflowRunOrderByDirection.
@@ -506,12 +370,18 @@ type APIResourceMeta struct {
 
 // APIToken defines model for APIToken.
 type APIToken struct {
+	// Capabilities The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold "all", or "read-only" if they are read-only.
+	Capabilities *[]string `json:"capabilities,omitempty"`
+
 	// ExpiresAt When the API token expires.
 	ExpiresAt time.Time       `json:"expiresAt"`
 	Metadata  APIResourceMeta `json:"metadata"`
 
 	// Name The name of the API token.
 	Name string `json:"name"`
+
+	// ReadOnly Whether the token is limited to viewer access over REST and cannot use gRPC.
+	ReadOnly bool `json:"readOnly"`
 }
 
 // AcceptInviteRequest defines model for AcceptInviteRequest.
@@ -558,11 +428,20 @@ type ConcurrencyStat struct {
 
 // CreateAPITokenRequest defines model for CreateAPITokenRequest.
 type CreateAPITokenRequest struct {
+	// Capabilities The capabilities that decide which REST operations and gRPC procedures the token can call, e.g. ["worker"] or ["events:push"]. Defaults to ["all"].
+	Capabilities *[]string `json:"capabilities,omitempty"`
+
+	// Ephemeral Mark the token as short-lived, such as one minted by `hatchet login`, so it does not trigger expiring-token alerts. Defaults to false.
+	Ephemeral *bool `json:"ephemeral,omitempty"`
+
 	// ExpiresIn The duration for which the token is valid.
 	ExpiresIn *string `json:"expiresIn,omitempty" validate:"omitnil,duration"`
 
 	// Name A name for the API token.
 	Name string `json:"name"`
+
+	// ReadOnly Limit the token to viewer access over REST and deny all gRPC calls. Defaults to false.
+	ReadOnly *bool `json:"readOnly,omitempty"`
 }
 
 // CreateAPITokenResponse defines model for CreateAPITokenResponse.
@@ -658,7 +537,7 @@ type CronWorkflowsList struct {
 }
 
 // CronWorkflowsMethod defines model for CronWorkflowsMethod.
-type CronWorkflowsMethod string
+type CronWorkflowsMethod = enums.WorkflowTriggerCronRefMethods
 
 // CronWorkflowsOrderByField defines model for CronWorkflowsOrderByField.
 type CronWorkflowsOrderByField string
@@ -823,7 +702,7 @@ type OtelSpan struct {
 }
 
 // OtelSpanKind defines model for OtelSpanKind.
-type OtelSpanKind string
+type OtelSpanKind = enums.V1OtelSpanKind
 
 // OtelSpanList defines model for OtelSpanList.
 type OtelSpanList struct {
@@ -833,7 +712,7 @@ type OtelSpanList struct {
 }
 
 // OtelStatusCode defines model for OtelStatusCode.
-type OtelStatusCode string
+type OtelStatusCode = enums.V1OtelStatusCode
 
 // PaginationResponse defines model for PaginationResponse.
 type PaginationResponse struct {
@@ -897,6 +776,9 @@ type RateLimit struct {
 
 	// LimitValue The maximum number of requests allowed within the window.
 	LimitValue int `json:"limitValue"`
+
+	// PausedUntil When the rate limit's pause ends, if it is paused. Runs that consume a paused key stay queued until then.
+	PausedUntil *time.Time `json:"pausedUntil,omitempty"`
 
 	// TenantId The ID of the tenant associated with this rate limit.
 	TenantId string `json:"tenantId"`
@@ -1059,7 +941,7 @@ type ScheduledWorkflowsList struct {
 }
 
 // ScheduledWorkflowsMethod defines model for ScheduledWorkflowsMethod.
-type ScheduledWorkflowsMethod string
+type ScheduledWorkflowsMethod = enums.WorkflowTriggerScheduledRefMethods
 
 // ScheduledWorkflowsOrderByField defines model for ScheduledWorkflowsOrderByField.
 type ScheduledWorkflowsOrderByField string
@@ -1234,9 +1116,12 @@ type Tenant struct {
 	AlertMemberEmails *bool `json:"alertMemberEmails,omitempty"`
 
 	// AnalyticsOptOut Whether the tenant has opted out of analytics.
-	AnalyticsOptOut *bool              `json:"analyticsOptOut,omitempty"`
-	Environment     *TenantEnvironment `json:"environment,omitempty"`
-	Metadata        APIResourceMeta    `json:"metadata"`
+	AnalyticsOptOut *bool `json:"analyticsOptOut,omitempty"`
+
+	// DataRetentionPeriod The data retention period for the tenant, e.g. 720h.
+	DataRetentionPeriod *string            `json:"dataRetentionPeriod,omitempty"`
+	Environment         *TenantEnvironment `json:"environment,omitempty"`
+	Metadata            APIResourceMeta    `json:"metadata"`
 
 	// Name The name of the tenant.
 	Name string `json:"name"`
@@ -1287,8 +1172,19 @@ type TenantAlertingSettings struct {
 	Metadata             APIResourceMeta `json:"metadata"`
 }
 
+// TenantEntitlements defines model for TenantEntitlements.
+type TenantEntitlements struct {
+	AuditLogs                       bool `json:"auditLogs"`
+	DagOperator                     bool `json:"dagOperator"`
+	DurableStreams                  bool `json:"durableStreams"`
+	PrometheusMetrics               bool `json:"prometheusMetrics"`
+	SandboxOperator                 bool `json:"sandboxOperator"`
+	ServerlessOperator              bool `json:"serverlessOperator"`
+	StrictAdditionalMetadataFilters bool `json:"strictAdditionalMetadataFilters"`
+}
+
 // TenantEnvironment defines model for TenantEnvironment.
-type TenantEnvironment string
+type TenantEnvironment = enums.TenantEnvironment
 
 // TenantInvite defines model for TenantInvite.
 type TenantInvite struct {
@@ -1336,7 +1232,7 @@ type TenantMemberList struct {
 }
 
 // TenantMemberRole defines model for TenantMemberRole.
-type TenantMemberRole string
+type TenantMemberRole = enums.TenantMemberRole
 
 // TenantQueueMetrics defines model for TenantQueueMetrics.
 type TenantQueueMetrics struct {
@@ -1346,7 +1242,7 @@ type TenantQueueMetrics struct {
 }
 
 // TenantResource defines model for TenantResource.
-type TenantResource string
+type TenantResource = enums.LimitResource
 
 // TenantResourceLimit defines model for TenantResourceLimit.
 type TenantResourceLimit struct {
@@ -1374,13 +1270,59 @@ type TenantResourcePolicy struct {
 	Limits []TenantResourceLimit `json:"limits"`
 }
 
+// TenantRole defines model for TenantRole.
+type TenantRole struct {
+	// Description What a member with the role can do.
+	Description string `json:"description"`
+
+	// Label A short display name, e.g. "Admin".
+	Label string `json:"label"`
+
+	// Name The role's name, as a tenant member's role.
+	Name string `json:"name"`
+
+	// Operations The REST operations the role allows, by operation id.
+	Operations []string `json:"operations"`
+}
+
+// TenantRoleList defines model for TenantRoleList.
+type TenantRoleList struct {
+	Rows []TenantRole `json:"rows"`
+}
+
 // TenantStepRunQueueMetrics defines model for TenantStepRunQueueMetrics.
 type TenantStepRunQueueMetrics struct {
 	Queues *map[string]interface{} `json:"queues,omitempty"`
 }
 
 // TenantVersion defines model for TenantVersion.
-type TenantVersion string
+type TenantVersion = enums.TenantMajorEngineVersion
+
+// TokenCapability defines model for TokenCapability.
+type TokenCapability struct {
+	// Bundle Whether the capability only stands for the capabilities in includes.
+	Bundle bool `json:"bundle"`
+
+	// Description What the capability lets a token do.
+	Description string `json:"description"`
+
+	// Group The section the capability is listed under.
+	Group *string `json:"group,omitempty"`
+
+	// Includes The listed capabilities this one grants through inheritance, for a bundle every one it stands for.
+	Includes []string `json:"includes"`
+
+	// Label A short display name for a bundle, e.g. "Read".
+	Label *string `json:"label,omitempty"`
+
+	// Name The name to pass in an API token's capabilities.
+	Name string `json:"name"`
+}
+
+// TokenCapabilityList defines model for TokenCapabilityList.
+type TokenCapabilityList struct {
+	Rows []TokenCapability `json:"rows"`
+}
 
 // TriggerRunResult defines model for TriggerRunResult.
 type TriggerRunResult struct {
@@ -1408,6 +1350,18 @@ type UpdateScheduledWorkflowRunRequest struct {
 type UpdateTenantAlertEmailGroupRequest struct {
 	// Emails A list of emails for users
 	Emails []string `json:"emails" validate:"required,dive,email"`
+}
+
+// UpdateTenantEntitlementsRequest defines model for UpdateTenantEntitlementsRequest.
+type UpdateTenantEntitlementsRequest struct {
+	// DurableStreams Whether the tenant has opted into durable streams.
+	DurableStreams *bool `json:"durableStreams,omitempty"`
+
+	// SandboxOperator Whether the tenant has opted into the sandbox operator.
+	SandboxOperator *bool `json:"sandboxOperator,omitempty"`
+
+	// ServerlessOperator Whether the tenant has opted into the serverless operator.
+	ServerlessOperator *bool `json:"serverlessOperator,omitempty"`
 }
 
 // UpdateTenantInviteRequest defines model for UpdateTenantInviteRequest.
@@ -1589,6 +1543,137 @@ type V1CancelledTasks struct {
 	Ids *[]openapi_types.UUID `json:"ids,omitempty"`
 }
 
+// V1ConcurrencyKey defines model for V1ConcurrencyKey.
+type V1ConcurrencyKey struct {
+	Key string `json:"key"`
+
+	// MaxRuns The effective max runs for this key. With a max runs expression, this is the value evaluated for the key's most recent run.
+	MaxRuns int32 `json:"maxRuns"`
+
+	// OldestQueuedAt When the longest-queued run on this key was created. Unset when nothing is queued.
+	OldestQueuedAt *time.Time `json:"oldestQueuedAt,omitempty"`
+	QueuedCount    int64      `json:"queuedCount"`
+
+	// RunningCount Slots in use on this key, including runs waiting at a later strategy of their chain.
+	RunningCount int64 `json:"runningCount"`
+}
+
+// V1ConcurrencyKeyList defines model for V1ConcurrencyKeyList.
+type V1ConcurrencyKeyList struct {
+	Pagination *PaginationResponse `json:"pagination,omitempty"`
+	Rows       []V1ConcurrencyKey  `json:"rows"`
+
+	// Total The number of keys matching the filters, across all pages.
+	Total int64 `json:"total"`
+}
+
+// V1ConcurrencyLimitStrategy What happens to a run when its key has no free slot. NONE is the database default and is not set on registered strategies.
+type V1ConcurrencyLimitStrategy = enums.V1ConcurrencyStrategy
+
+// V1ConcurrencyScope Where a concurrency strategy is defined. SHARED strategies are named, tenant-wide and can be used by tasks in several workflows.
+type V1ConcurrencyScope string
+
+// V1ConcurrencyStrategy defines model for V1ConcurrencyStrategy.
+type V1ConcurrencyStrategy struct {
+	// Expression The CEL expression that computes a run's key.
+	Expression string `json:"expression"`
+
+	// Id The strategy id. Unique within a scope; WORKFLOW ids can collide with SHARED and TASK ids.
+	Id int64 `json:"id"`
+
+	// IsDraining Whether no latest workflow version uses this strategy, and it is only listed because runs of an older version still hold or wait for its slots.
+	IsDraining bool `json:"isDraining"`
+
+	// KeyCount Keys with at least one run running or queued.
+	KeyCount int64 `json:"keyCount"`
+
+	// LimitStrategy What happens to a run when its key has no free slot. NONE is the database default and is not set on registered strategies.
+	LimitStrategy V1ConcurrencyLimitStrategy `json:"limitStrategy"`
+
+	// MaxRuns The static max runs per key.
+	MaxRuns int32 `json:"maxRuns"`
+
+	// MaxRunsExpression CEL expression computing max runs per key from the task input, when set. Overrides maxRuns.
+	MaxRunsExpression *string `json:"maxRunsExpression,omitempty"`
+
+	// Name The shared strategy's name, the workflow name for WORKFLOW strategies, or the task name for TASK strategies.
+	Name string `json:"name"`
+
+	// OldestQueuedAt When the longest-queued run was created. Unset when nothing is queued.
+	OldestQueuedAt *time.Time `json:"oldestQueuedAt,omitempty"`
+
+	// OldestQueuedKey The key of the longest-queued run. Unset when nothing is queued.
+	OldestQueuedKey *string `json:"oldestQueuedKey,omitempty"`
+
+	// QueuedCount Queued runs.
+	QueuedCount int64 `json:"queuedCount"`
+
+	// QueuedKeyCount Keys with at least one queued run.
+	QueuedKeyCount int64 `json:"queuedKeyCount"`
+
+	// RunningCount Slots in use. A run keeps its slot until it finishes, so this includes runs waiting at a later strategy of their chain.
+	RunningCount int64 `json:"runningCount"`
+
+	// Scope Where a concurrency strategy is defined. SHARED strategies are named, tenant-wide and can be used by tasks in several workflows.
+	Scope V1ConcurrencyScope `json:"scope"`
+
+	// TaskName The task the strategy is defined on. Only set for TASK strategies.
+	TaskName *string `json:"taskName,omitempty"`
+
+	// UsedBy Tasks on their workflow's latest version that use this strategy. Only set for SHARED strategies.
+	UsedBy *[]V1ConcurrencyStrategyUsage `json:"usedBy,omitempty"`
+
+	// WorkflowId The workflow the strategy is defined on. Unset for SHARED strategies.
+	WorkflowId *openapi_types.UUID `json:"workflowId,omitempty"`
+
+	// WorkflowName Unset for SHARED strategies.
+	WorkflowName *string `json:"workflowName,omitempty"`
+
+	// WorkflowVersion The workflow version's user-defined label, when one was set. Unset for SHARED strategies.
+	WorkflowVersion *string `json:"workflowVersion,omitempty"`
+
+	// WorkflowVersionId The workflow version the strategy is attached to. Unset for SHARED strategies.
+	WorkflowVersionId *openapi_types.UUID `json:"workflowVersionId,omitempty"`
+}
+
+// V1ConcurrencyStrategyList defines model for V1ConcurrencyStrategyList.
+type V1ConcurrencyStrategyList struct {
+	Rows []V1ConcurrencyStrategy `json:"rows"`
+}
+
+// V1ConcurrencyStrategyUsage defines model for V1ConcurrencyStrategyUsage.
+type V1ConcurrencyStrategyUsage struct {
+	TaskName     string             `json:"taskName"`
+	WorkflowId   openapi_types.UUID `json:"workflowId"`
+	WorkflowName string             `json:"workflowName"`
+}
+
+// V1ConcurrencyTotals Tenant-wide counts. A run in a chain of strategies holds a slot in each of them, so these are not the sums of the per-strategy counts.
+type V1ConcurrencyTotals struct {
+	// KeyCount Keys with a slot in use or a queued run, across all strategies.
+	KeyCount int64 `json:"keyCount"`
+
+	// QueuedCount Runs waiting at a strategy. A run waits at one strategy at a time.
+	QueuedCount int64 `json:"queuedCount"`
+
+	// QueuedKeyCount Keys with at least one queued run, across all strategies.
+	QueuedKeyCount int64 `json:"queuedKeyCount"`
+
+	// RunningCount Runs that passed every strategy of their chain, each counted once.
+	RunningCount int64 `json:"runningCount"`
+}
+
+// V1CreateDynamicDagRequest defines model for V1CreateDynamicDagRequest.
+type V1CreateDynamicDagRequest struct {
+	// InputJsonSchema The JSON schema for the DAG's input.
+	InputJsonSchema *map[string]interface{} `json:"inputJsonSchema,omitempty"`
+
+	// Name The name of the DAG. Creating a DAG with the name of an existing dynamic DAG replaces it; a name taken by any other workflow fails.
+	Name          string             `json:"name"`
+	OnFailureTask *V1DynamicDagTask  `json:"onFailureTask,omitempty"`
+	Tasks         []V1DynamicDagTask `json:"tasks"`
+}
+
 // V1CreateFilterRequest defines model for V1CreateFilterRequest.
 type V1CreateFilterRequest struct {
 	// Expression The expression for the filter
@@ -1604,22 +1689,62 @@ type V1CreateFilterRequest struct {
 	WorkflowId openapi_types.UUID `json:"workflowId"`
 }
 
-// V1CreateHTTPOperatorRequest defines model for V1CreateHTTPOperatorRequest.
-type V1CreateHTTPOperatorRequest struct {
-	// HealthcheckEndpoint The HTTPS endpoint polled periodically to discover the actions this operator handles.
-	HealthcheckEndpoint string `json:"healthcheckEndpoint"`
+// V1CreateSandboxProviderRequest defines model for V1CreateSandboxProviderRequest.
+type V1CreateSandboxProviderRequest struct {
+	// ApiKey The sandbox provider API key. It is write-only, stored encrypted and never returned.
+	ApiKey string `json:"apiKey"`
 
-	// Name The name of the operator.
+	// Config Provider settings as JSON. Unknown keys are rejected.
+	Config          *map[string]interface{} `json:"config,omitempty"`
+	DefaultTemplate *string                 `json:"defaultTemplate,omitempty"`
+
+	// Enabled Defaults to true.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Kind The kind of sandbox provider.
+	Kind V1SandboxProviderKind `json:"kind"`
+
+	// Labels Default metadata for every sandbox this provider creates.
+	Labels *map[string]string `json:"labels,omitempty"`
+
+	// MaxIdleTtlSeconds Defaults to 900.
+	MaxIdleTtlSeconds *int32 `json:"maxIdleTtlSeconds,omitempty"`
+
+	// Name The name of the provider. Unique within the tenant.
+	Name string `json:"name"`
+}
+
+// V1CreateServerlessEndpointRequest defines model for V1CreateServerlessEndpointRequest.
+type V1CreateServerlessEndpointRequest struct {
+	// Enabled Whether the operator polls and dispatches to this endpoint. Defaults to true.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// HealthcheckUrl The HTTPS URL (port 443) polled periodically to discover the workflows this endpoint serves.
+	HealthcheckUrl string `json:"healthcheckUrl"`
+
+	// InlineWaitBudgetMs The inline wait budget for durable results, in milliseconds. Defaults to 5000.
+	InlineWaitBudgetMs *int32 `json:"inlineWaitBudgetMs,omitempty"`
+
+	// Kind The kind of serverless endpoint. GENERIC_HTTP is any HTTPS endpoint that implements the serverless endpoint contract; CLOUDFLARE_WORKERS and VERCEL name the platform the endpoint is deployed on, which the dashboard uses to guide setup and diagnose failures.
+	Kind *V1ServerlessEndpointKind `json:"kind,omitempty"`
+
+	// Labels Worker labels applied to the worker the operator creates for this endpoint.
+	Labels *map[string]interface{} `json:"labels,omitempty"`
+
+	// Name The name of the endpoint. Unique within the tenant.
 	Name string `json:"name"`
 
-	// RequestTimeoutSeconds The per-request timeout backstop, in seconds.
-	RequestTimeoutSeconds int32 `json:"requestTimeoutSeconds"`
+	// PollIntervalSeconds How often the healthcheck URL is polled, in seconds. Defaults to 30.
+	PollIntervalSeconds *int32 `json:"pollIntervalSeconds,omitempty"`
 
-	// SigningSecret The secret used to HMAC-sign delivered requests (sent in the X-Hatchet-Signature header). Write-only: it is never returned in responses.
+	// RequestTimeoutSeconds The per-request timeout backstop for trigger requests, in seconds. Defaults to 300.
+	RequestTimeoutSeconds *int32 `json:"requestTimeoutSeconds,omitempty"`
+
+	// SigningSecret The secret used to HMAC-sign requests delivered to the endpoint. At least 32 characters. Write-only: it is stored encrypted and never returned in responses.
 	SigningSecret string `json:"signingSecret"`
 
-	// TriggerEndpoint The HTTPS endpoint (https, port 443) that assigned tasks are delivered to.
-	TriggerEndpoint string `json:"triggerEndpoint"`
+	// TriggerUrl The HTTPS URL (port 443) that assigned tasks are delivered to.
+	TriggerUrl string `json:"triggerUrl"`
 }
 
 // V1CreateWebhookRequest defines model for V1CreateWebhookRequest.
@@ -1763,7 +1888,7 @@ type V1DurableEventLogEntry struct {
 }
 
 // V1DurableEventLogKind defines model for V1DurableEventLogKind.
-type V1DurableEventLogKind string
+type V1DurableEventLogKind = enums.V1DurableEventLogKind
 
 // V1DurableEventLogList defines model for V1DurableEventLogList.
 type V1DurableEventLogList = []V1DurableEventLogEntry
@@ -1778,6 +1903,79 @@ type V1DurableWaitCondition struct {
 
 // V1DurableWaitConditionKind defines model for V1DurableWaitConditionKind.
 type V1DurableWaitConditionKind string
+
+// V1DynamicDag defines model for V1DynamicDag.
+type V1DynamicDag struct {
+	InputJsonSchema   *map[string]interface{} `json:"inputJsonSchema,omitempty"`
+	Name              string                  `json:"name"`
+	OnFailureTask     *V1DynamicDagTask       `json:"onFailureTask,omitempty"`
+	Tasks             []V1DynamicDagTask      `json:"tasks"`
+	WorkflowId        openapi_types.UUID      `json:"workflowId"`
+	WorkflowVersionId openapi_types.UUID      `json:"workflowVersionId"`
+}
+
+// V1DynamicDagConditionAction defines model for V1DynamicDagConditionAction.
+type V1DynamicDagConditionAction string
+
+// V1DynamicDagParentOverrideCondition defines model for V1DynamicDagParentOverrideCondition.
+type V1DynamicDagParentOverrideCondition struct {
+	Action V1DynamicDagConditionAction `json:"action"`
+
+	// Expression A CEL expression evaluated against the parent's output.
+	Expression *string `json:"expression,omitempty"`
+
+	// OrGroupId Conditions that share an or group id are combined with OR; groups are combined with AND.
+	OrGroupId openapi_types.UUID `json:"orGroupId"`
+
+	// ParentReadableId The readable id of the parent task whose output the expression reads.
+	ParentReadableId string `json:"parentReadableId"`
+	ReadableDataKey  string `json:"readableDataKey"`
+}
+
+// V1DynamicDagSleepCondition defines model for V1DynamicDagSleepCondition.
+type V1DynamicDagSleepCondition struct {
+	Action V1DynamicDagConditionAction `json:"action"`
+
+	// OrGroupId Conditions that share an or group id are combined with OR; groups are combined with AND.
+	OrGroupId       openapi_types.UUID `json:"orGroupId"`
+	ReadableDataKey string             `json:"readableDataKey"`
+
+	// SleepFor A duration string, e.g. "10s" or "5m".
+	SleepFor string `json:"sleepFor"`
+}
+
+// V1DynamicDagTask defines model for V1DynamicDagTask.
+type V1DynamicDagTask struct {
+	// Action The action id of a registered standalone task. The task's configuration (retries, timeouts, rate limits, worker labels, and so on) is copied from that standalone task.
+	Action     string                      `json:"action"`
+	Conditions *V1DynamicDagTaskConditions `json:"conditions,omitempty"`
+
+	// Parents The readable ids of this task's parents. A task with no parents is a root task.
+	Parents *[]string `json:"parents,omitempty"`
+
+	// ReadableId The name of the task within the DAG.
+	ReadableId string `json:"readableId"`
+}
+
+// V1DynamicDagTaskConditions defines model for V1DynamicDagTaskConditions.
+type V1DynamicDagTaskConditions struct {
+	ParentOverrideConditions *[]V1DynamicDagParentOverrideCondition `json:"parentOverrideConditions,omitempty"`
+	SleepConditions          *[]V1DynamicDagSleepCondition          `json:"sleepConditions,omitempty"`
+	UserEventConditions      *[]V1DynamicDagUserEventCondition      `json:"userEventConditions,omitempty"`
+}
+
+// V1DynamicDagUserEventCondition defines model for V1DynamicDagUserEventCondition.
+type V1DynamicDagUserEventCondition struct {
+	Action V1DynamicDagConditionAction `json:"action"`
+
+	// Expression A CEL expression evaluated against the event payload.
+	Expression *string `json:"expression,omitempty"`
+
+	// OrGroupId Conditions that share an or group id are combined with OR; groups are combined with AND.
+	OrGroupId       openapi_types.UUID `json:"orGroupId"`
+	ReadableDataKey string             `json:"readableDataKey"`
+	UserEventKey    string             `json:"userEventKey"`
+}
 
 // V1Event defines model for V1Event.
 type V1Event struct {
@@ -1873,31 +2071,6 @@ type V1FilterList struct {
 	Rows       *[]V1Filter         `json:"rows,omitempty"`
 }
 
-// V1HTTPOperator defines model for V1HTTPOperator.
-type V1HTTPOperator struct {
-	// HealthcheckEndpoint The HTTPS endpoint polled periodically to discover the actions this operator handles.
-	HealthcheckEndpoint string          `json:"healthcheckEndpoint"`
-	Metadata            APIResourceMeta `json:"metadata"`
-
-	// Name The name of the operator.
-	Name string `json:"name"`
-
-	// RequestTimeoutSeconds The per-request timeout backstop, in seconds.
-	RequestTimeoutSeconds int32 `json:"requestTimeoutSeconds"`
-
-	// TenantId The ID of the tenant associated with this operator.
-	TenantId openapi_types.UUID `json:"tenantId"`
-
-	// TriggerEndpoint The HTTPS endpoint (https, port 443) that assigned tasks are delivered to.
-	TriggerEndpoint string `json:"triggerEndpoint"`
-}
-
-// V1HTTPOperatorList defines model for V1HTTPOperatorList.
-type V1HTTPOperatorList struct {
-	Pagination *PaginationResponse `json:"pagination,omitempty"`
-	Rows       *[]V1HTTPOperator   `json:"rows,omitempty"`
-}
-
 // V1LogLine defines model for V1LogLine.
 type V1LogLine struct {
 	// Attempt The attempt number of the log line.
@@ -1924,7 +2097,7 @@ type V1LogLine struct {
 }
 
 // V1LogLineLevel defines model for V1LogLineLevel.
-type V1LogLineLevel string
+type V1LogLineLevel = enums.V1LogLineLevel
 
 // V1LogLineList defines model for V1LogLineList.
 type V1LogLineList struct {
@@ -1979,6 +2152,215 @@ type V1RunningDetailCount struct {
 // V1RunningFilter defines model for V1RunningFilter.
 type V1RunningFilter string
 
+// V1SandboxProvider defines model for V1SandboxProvider.
+type V1SandboxProvider struct {
+	// Config Provider settings as JSON.
+	Config map[string]interface{} `json:"config"`
+
+	// DefaultTemplate The template or image a sandbox is created from when the SDK names none.
+	DefaultTemplate *string `json:"defaultTemplate,omitempty"`
+
+	// Enabled Whether the operator serves sandboxes on this provider.
+	Enabled bool `json:"enabled"`
+
+	// Kind The kind of sandbox provider.
+	Kind V1SandboxProviderKind `json:"kind"`
+
+	// Labels Default metadata for every sandbox this provider creates. The SDK's metadata overrides it key by key.
+	Labels map[string]string `json:"labels"`
+
+	// MaxIdleTtlSeconds The longest idle time a sandbox may ask for before the sandbox provider removes it, in seconds.
+	MaxIdleTtlSeconds int32           `json:"maxIdleTtlSeconds"`
+	Metadata          APIResourceMeta `json:"metadata"`
+
+	// Name The name of the provider. Unique within the tenant; the SDK selects it with metadata.provider.
+	Name string `json:"name"`
+
+	// Status The health of the provider as last observed by the sandbox operator, which is whether its credentials were accepted. Written on transitions only.
+	Status   V1SandboxProviderStatus `json:"status"`
+	TenantId openapi_types.UUID      `json:"tenantId"`
+}
+
+// V1SandboxProviderEvent defines model for V1SandboxProviderEvent.
+type V1SandboxProviderEvent struct {
+	CreatedAt time.Time                  `json:"createdAt"`
+	Details   map[string]interface{}     `json:"details"`
+	Id        int64                      `json:"id"`
+	Kind      V1SandboxProviderEventKind `json:"kind"`
+	Message   string                     `json:"message"`
+	SandboxId *string                    `json:"sandboxId,omitempty"`
+}
+
+// V1SandboxProviderEventKind defines model for V1SandboxProviderEventKind.
+type V1SandboxProviderEventKind = enums.V1SandboxEventKind
+
+// V1SandboxProviderEventList defines model for V1SandboxProviderEventList.
+type V1SandboxProviderEventList struct {
+	Rows []V1SandboxProviderEvent `json:"rows"`
+}
+
+// V1SandboxProviderKind The kind of sandbox provider.
+type V1SandboxProviderKind = enums.V1SandboxProviderKind
+
+// V1SandboxProviderList defines model for V1SandboxProviderList.
+type V1SandboxProviderList struct {
+	Pagination *PaginationResponse  `json:"pagination,omitempty"`
+	Rows       *[]V1SandboxProvider `json:"rows,omitempty"`
+}
+
+// V1SandboxProviderStatus The health of the provider as last observed by the sandbox operator, which is whether its credentials were accepted. Written on transitions only.
+type V1SandboxProviderStatus struct {
+	// ChangedAt When the healthy flag last changed.
+	ChangedAt *time.Time `json:"changedAt,omitempty"`
+
+	// Error The error from the last failed check, if the provider is unhealthy.
+	Error *string `json:"error,omitempty"`
+
+	// Healthy Whether the last credential check succeeded. Absent until the operator has checked the provider.
+	Healthy *bool `json:"healthy,omitempty"`
+}
+
+// V1ServerlessEndpoint defines model for V1ServerlessEndpoint.
+type V1ServerlessEndpoint struct {
+	// Enabled Whether the operator polls and dispatches to this endpoint.
+	Enabled bool `json:"enabled"`
+
+	// HealthcheckUrl The HTTPS URL (port 443) polled periodically to discover the workflows this endpoint serves.
+	HealthcheckUrl string `json:"healthcheckUrl"`
+
+	// InlineWaitBudgetMs How long a trigger request may block waiting for a durable result before the operator falls back to the websocket durable protocol, in milliseconds.
+	InlineWaitBudgetMs int32 `json:"inlineWaitBudgetMs"`
+
+	// Kind The kind of serverless endpoint. GENERIC_HTTP is any HTTPS endpoint that implements the serverless endpoint contract; CLOUDFLARE_WORKERS and VERCEL name the platform the endpoint is deployed on, which the dashboard uses to guide setup and diagnose failures.
+	Kind V1ServerlessEndpointKind `json:"kind"`
+
+	// Labels Worker labels applied to the connection-backed worker the operator creates for this endpoint.
+	Labels   map[string]interface{} `json:"labels"`
+	Metadata APIResourceMeta        `json:"metadata"`
+
+	// Name The name of the endpoint. Unique within the tenant.
+	Name string `json:"name"`
+
+	// PollIntervalSeconds How often the healthcheck URL is polled, in seconds.
+	PollIntervalSeconds int32 `json:"pollIntervalSeconds"`
+
+	// RequestTimeoutSeconds The per-request timeout backstop for trigger requests, in seconds.
+	RequestTimeoutSeconds int32 `json:"requestTimeoutSeconds"`
+
+	// Status The health of the endpoint as last observed by the serverless operator. Written on state transitions only, so changedAt is the time the endpoint last flipped between healthy and unhealthy.
+	Status V1ServerlessEndpointStatus `json:"status"`
+
+	// TenantId The ID of the tenant that owns this endpoint.
+	TenantId openapi_types.UUID `json:"tenantId"`
+
+	// TriggerUrl The HTTPS URL (port 443) that assigned tasks are delivered to.
+	TriggerUrl string `json:"triggerUrl"`
+}
+
+// V1ServerlessEndpointCheckStage How far a failed healthcheck got. REQUEST: no HTTP response (DNS, TLS, connection, timeout or a blocked destination). STATUS: the endpoint answered with a non-2xx status. PARSE: the body is not a healthcheck response. CATALOG: the response parsed but the workflows or actions it declares were refused.
+type V1ServerlessEndpointCheckStage string
+
+// V1ServerlessEndpointEvent defines model for V1ServerlessEndpointEvent.
+type V1ServerlessEndpointEvent struct {
+	CreatedAt time.Time                        `json:"createdAt"`
+	Details   V1ServerlessEndpointEventDetails `json:"details"`
+	Id        int64                            `json:"id"`
+
+	// Kind HEALTHCHECK_FAILED: a healthcheck failed; recorded at the start of a failure streak and whenever the error changes. UNHEALTHY: the endpoint's health flipped to unhealthy. HEALTHY: the endpoint's health flipped to healthy, or its healthchecks succeed again after a streak of failures too short to flip it. CATALOG_REGISTERED: a changed set of workflows and actions was registered. CATALOG_REJECTED: the engine refused the declared workflows. DELIVERY_FAILED: a task delivered to the endpoint failed. HEALTHCHECK_FAILED, CATALOG_REJECTED, DELIVERY_FAILED and HEALTHY are each recorded at most once per endpoint every 30 seconds, and an endpoint records at most 120 events an hour; what is held back is counted in details.suppressed of the next event of the same kind.
+	Kind    V1ServerlessEndpointEventKind `json:"kind"`
+	Message string                        `json:"message"`
+}
+
+// V1ServerlessEndpointEventDetails defines model for V1ServerlessEndpointEventDetails.
+type V1ServerlessEndpointEventDetails struct {
+	ActionId   *string   `json:"actionId,omitempty"`
+	Actions    *[]string `json:"actions,omitempty"`
+	DurationMs *int32    `json:"durationMs,omitempty"`
+
+	// ResponseExcerpt The start of the response body, at most 1 KiB. Omitted for members who cannot view payloads.
+	ResponseExcerpt *string `json:"responseExcerpt,omitempty"`
+	RetryCount      *int32  `json:"retryCount,omitempty"`
+
+	// Retryable Whether the engine will retry the failed delivery.
+	Retryable *bool `json:"retryable,omitempty"`
+
+	// Stage How far a failed healthcheck got. REQUEST: no HTTP response (DNS, TLS, connection, timeout or a blocked destination). STATUS: the endpoint answered with a non-2xx status. PARSE: the body is not a healthcheck response. CATALOG: the response parsed but the workflows or actions it declares were refused.
+	Stage      *V1ServerlessEndpointCheckStage `json:"stage,omitempty"`
+	StatusCode *int32                          `json:"statusCode,omitempty"`
+
+	// Suppressed Events of this kind since the previous one that were not recorded on their own, because they came too soon after it or past the endpoint's event budget.
+	Suppressed        *int32              `json:"suppressed,omitempty"`
+	TaskRunExternalId *openapi_types.UUID `json:"taskRunExternalId,omitempty"`
+
+	// Truncated Whether the details were cut to bound the event's size: the workflows and actions lists keep their first 50 entries, and long names are shortened.
+	Truncated *bool     `json:"truncated,omitempty"`
+	Url       *string   `json:"url,omitempty"`
+	Workflows *[]string `json:"workflows,omitempty"`
+}
+
+// V1ServerlessEndpointEventKind HEALTHCHECK_FAILED: a healthcheck failed; recorded at the start of a failure streak and whenever the error changes. UNHEALTHY: the endpoint's health flipped to unhealthy. HEALTHY: the endpoint's health flipped to healthy, or its healthchecks succeed again after a streak of failures too short to flip it. CATALOG_REGISTERED: a changed set of workflows and actions was registered. CATALOG_REJECTED: the engine refused the declared workflows. DELIVERY_FAILED: a task delivered to the endpoint failed. HEALTHCHECK_FAILED, CATALOG_REJECTED, DELIVERY_FAILED and HEALTHY are each recorded at most once per endpoint every 30 seconds, and an endpoint records at most 120 events an hour; what is held back is counted in details.suppressed of the next event of the same kind.
+type V1ServerlessEndpointEventKind = enums.V1ServerlessEndpointEventKind
+
+// V1ServerlessEndpointEventList defines model for V1ServerlessEndpointEventList.
+type V1ServerlessEndpointEventList struct {
+	Rows []V1ServerlessEndpointEvent `json:"rows"`
+}
+
+// V1ServerlessEndpointKind The kind of serverless endpoint. GENERIC_HTTP is any HTTPS endpoint that implements the serverless endpoint contract; CLOUDFLARE_WORKERS and VERCEL name the platform the endpoint is deployed on, which the dashboard uses to guide setup and diagnose failures.
+type V1ServerlessEndpointKind = enums.V1ServerlessEndpointKind
+
+// V1ServerlessEndpointList defines model for V1ServerlessEndpointList.
+type V1ServerlessEndpointList struct {
+	Pagination *PaginationResponse     `json:"pagination,omitempty"`
+	Rows       *[]V1ServerlessEndpoint `json:"rows,omitempty"`
+}
+
+// V1ServerlessEndpointStatus The health of the endpoint as last observed by the serverless operator. Written on state transitions only, so changedAt is the time the endpoint last flipped between healthy and unhealthy.
+type V1ServerlessEndpointStatus struct {
+	// ChangedAt When the healthy flag last changed.
+	ChangedAt *time.Time `json:"changedAt,omitempty"`
+
+	// Error The error from the last failed healthcheck, if the endpoint is unhealthy.
+	Error *string `json:"error,omitempty"`
+
+	// Healthy Whether the last healthcheck succeeded. Absent until the operator has polled the endpoint at least once.
+	Healthy *bool `json:"healthy,omitempty"`
+
+	// RegisteredActions The action ids the operator registered for this endpoint from its last healthcheck, as the endpoint declared them. Several endpoints of a tenant may register the same action; each then serves it.
+	RegisteredActions []string `json:"registeredActions"`
+}
+
+// V1StreamPayloadRef defines model for V1StreamPayloadRef.
+type V1StreamPayloadRef struct {
+	// Ref Publish the message with this as its payload_ref
+	Ref string `json:"ref"`
+}
+
+// V1StreamTopic defines model for V1StreamTopic.
+type V1StreamTopic struct {
+	CreatedAt       time.Time `json:"createdAt"`
+	LastPublishedAt time.Time `json:"lastPublishedAt"`
+
+	// MessageCount The number of messages within the tenant's retention
+	MessageCount int64 `json:"messageCount"`
+
+	// Namespace The topic's namespace, empty for the default namespace
+	Namespace string `json:"namespace"`
+
+	// StartingOffset Subscribers without a cursor start after this offset, 0 to start from the oldest retained message
+	StartingOffset int64  `json:"startingOffset"`
+	Topic          string `json:"topic"`
+}
+
+// V1StreamTopicList defines model for V1StreamTopicList.
+type V1StreamTopicList struct {
+	Pagination PaginationResponse `json:"pagination"`
+
+	// RetentionHours How long messages are kept, and how long a topic is kept after its last publish
+	RetentionHours int             `json:"retentionHours"`
+	Rows           []V1StreamTopic `json:"rows"`
+}
+
 // V1TaskEvent defines model for V1TaskEvent.
 type V1TaskEvent struct {
 	// Attempt The attempt number of the task.
@@ -2004,7 +2386,7 @@ type V1TaskEventList struct {
 }
 
 // V1TaskEventType defines model for V1TaskEventType.
-type V1TaskEventType string
+type V1TaskEventType = enums.V1EventTypeOlap
 
 // V1TaskFilter defines model for V1TaskFilter.
 type V1TaskFilter struct {
@@ -2038,7 +2420,7 @@ type V1TaskRunMetric struct {
 type V1TaskRunMetrics = []V1TaskRunMetric
 
 // V1TaskStatus defines model for V1TaskStatus.
-type V1TaskStatus string
+type V1TaskStatus = enums.V1TaskStatus
 
 // V1TaskSummary defines model for V1TaskSummary.
 type V1TaskSummary struct {
@@ -2217,19 +2599,53 @@ type V1UpdateFilterRequest struct {
 	Scope *string `json:"scope,omitempty"`
 }
 
-// V1UpdateHTTPOperatorRequest Fields to update on an HTTP operator. Omitted fields are left unchanged.
-type V1UpdateHTTPOperatorRequest struct {
-	// HealthcheckEndpoint An optional HTTPS endpoint polled to verify the operator endpoint is reachable.
-	HealthcheckEndpoint *string `json:"healthcheckEndpoint,omitempty"`
+// V1UpdateSandboxProviderRequest Fields to update on a sandbox provider. Omitted fields are left unchanged.
+type V1UpdateSandboxProviderRequest struct {
+	// ApiKey A new sandbox provider API key. Provide a value to rotate the key. It is never returned.
+	ApiKey *string `json:"apiKey,omitempty"`
 
-	// RequestTimeoutSeconds Optional override for the per-request timeout backstop, in seconds.
+	// Config Replaces the existing config.
+	Config          *map[string]interface{} `json:"config,omitempty"`
+	DefaultTemplate *string                 `json:"defaultTemplate,omitempty"`
+	Enabled         *bool                   `json:"enabled,omitempty"`
+
+	// Labels Replaces the default sandbox metadata.
+	Labels            *map[string]string `json:"labels,omitempty"`
+	MaxIdleTtlSeconds *int32             `json:"maxIdleTtlSeconds,omitempty"`
+	Name              *string            `json:"name,omitempty"`
+}
+
+// V1UpdateServerlessEndpointRequest Fields to update on a serverless endpoint. Omitted fields are left unchanged.
+type V1UpdateServerlessEndpointRequest struct {
+	// Enabled Whether the operator polls and dispatches to this endpoint.
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// HealthcheckUrl The HTTPS URL (port 443) polled periodically to discover the workflows this endpoint serves.
+	HealthcheckUrl *string `json:"healthcheckUrl,omitempty"`
+
+	// InlineWaitBudgetMs The inline wait budget for durable results, in milliseconds.
+	InlineWaitBudgetMs *int32 `json:"inlineWaitBudgetMs,omitempty"`
+
+	// Kind The kind of serverless endpoint. GENERIC_HTTP is any HTTPS endpoint that implements the serverless endpoint contract; CLOUDFLARE_WORKERS and VERCEL name the platform the endpoint is deployed on, which the dashboard uses to guide setup and diagnose failures.
+	Kind *V1ServerlessEndpointKind `json:"kind,omitempty"`
+
+	// Labels Worker labels applied to the worker the operator creates for this endpoint. Replaces the existing labels.
+	Labels *map[string]interface{} `json:"labels,omitempty"`
+
+	// Name The name of the endpoint. Unique within the tenant.
+	Name *string `json:"name,omitempty"`
+
+	// PollIntervalSeconds How often the healthcheck URL is polled, in seconds.
+	PollIntervalSeconds *int32 `json:"pollIntervalSeconds,omitempty"`
+
+	// RequestTimeoutSeconds The per-request timeout backstop for trigger requests, in seconds.
 	RequestTimeoutSeconds *int32 `json:"requestTimeoutSeconds,omitempty"`
 
-	// SigningSecret The secret used to HMAC-sign delivered requests. Write-only: it is never returned in responses. Provide a new value to rotate it.
+	// SigningSecret A new secret used to HMAC-sign requests delivered to the endpoint. At least 32 characters. Provide a value to rotate the secret; it is never returned in responses.
 	SigningSecret *string `json:"signingSecret,omitempty"`
 
-	// TriggerEndpoint The HTTPS endpoint (https, port 443) that assigned tasks are delivered to.
-	TriggerEndpoint *string `json:"triggerEndpoint,omitempty"`
+	// TriggerUrl The HTTPS URL (port 443) that assigned tasks are delivered to.
+	TriggerUrl *string `json:"triggerUrl,omitempty"`
 }
 
 // V1UpdateWebhookRequest defines model for V1UpdateWebhookRequest.
@@ -2294,7 +2710,7 @@ type V1WebhookAPIKeyAuth struct {
 }
 
 // V1WebhookAuthType defines model for V1WebhookAuthType.
-type V1WebhookAuthType string
+type V1WebhookAuthType = enums.V1IncomingWebhookAuthType
 
 // V1WebhookBasicAuth defines model for V1WebhookBasicAuth.
 type V1WebhookBasicAuth struct {
@@ -2306,7 +2722,7 @@ type V1WebhookBasicAuth struct {
 }
 
 // V1WebhookHMACAlgorithm defines model for V1WebhookHMACAlgorithm.
-type V1WebhookHMACAlgorithm string
+type V1WebhookHMACAlgorithm = enums.V1IncomingWebhookHmacAlgorithm
 
 // V1WebhookHMACAuth defines model for V1WebhookHMACAuth.
 type V1WebhookHMACAuth struct {
@@ -2321,7 +2737,7 @@ type V1WebhookHMACAuth struct {
 }
 
 // V1WebhookHMACEncoding defines model for V1WebhookHMACEncoding.
-type V1WebhookHMACEncoding string
+type V1WebhookHMACEncoding = enums.V1IncomingWebhookHmacEncoding
 
 // V1WebhookList defines model for V1WebhookList.
 type V1WebhookList struct {
@@ -2339,7 +2755,7 @@ type V1WebhookResponse struct {
 }
 
 // V1WebhookSourceName defines model for V1WebhookSourceName.
-type V1WebhookSourceName string
+type V1WebhookSourceName = enums.V1IncomingWebhookSourceName
 
 // V1WorkflowRun defines model for V1WorkflowRun.
 type V1WorkflowRun struct {
@@ -2384,6 +2800,12 @@ type V1WorkflowRun struct {
 	WorkflowVersionId *openapi_types.UUID `json:"workflowVersionId,omitempty"`
 }
 
+// V1WorkflowRunCount defines model for V1WorkflowRunCount.
+type V1WorkflowRunCount struct {
+	// Count The number of workflow runs matching the filters
+	Count int64 `json:"count"`
+}
+
 // V1WorkflowRunDetails defines model for V1WorkflowRunDetails.
 type V1WorkflowRunDetails struct {
 	Run   V1WorkflowRun                         `json:"run"`
@@ -2413,7 +2835,7 @@ type V1WorkflowRunDisplayNameList struct {
 type V1WorkflowRunExternalIdList = []openapi_types.UUID
 
 // V1WorkflowType defines model for V1WorkflowType.
-type V1WorkflowType string
+type V1WorkflowType = enums.V1RunKind
 
 // WebhookWorker defines model for WebhookWorker.
 type WebhookWorker struct {
@@ -2567,7 +2989,7 @@ type WorkerSlotConfig struct {
 type WorkerStatus string
 
 // WorkerType defines model for WorkerType.
-type WorkerType string
+type WorkerType = enums.WorkerType
 
 // Workflow defines model for Workflow.
 type Workflow struct {
@@ -2591,6 +3013,7 @@ type Workflow struct {
 
 	// TenantId The tenant id of the workflow.
 	TenantId string                 `json:"tenantId"`
+	Triggers *WorkflowTriggers      `json:"triggers,omitempty"`
 	Versions *[]WorkflowVersionMeta `json:"versions,omitempty"`
 }
 
@@ -2630,7 +3053,7 @@ type WorkflowMetrics struct {
 }
 
 // WorkflowPauseScheduledCronRunQueueBehavior defines model for WorkflowPauseScheduledCronRunQueueBehavior.
-type WorkflowPauseScheduledCronRunQueueBehavior string
+type WorkflowPauseScheduledCronRunQueueBehavior = enums.WorkflowPauseQueueBehavior
 
 // WorkflowRun defines model for WorkflowRun.
 type WorkflowRun struct {
@@ -2810,6 +3233,9 @@ type WorkflowWorkersCount struct {
 	WorkflowRunId *string `json:"workflowRunId,omitempty"`
 }
 
+// TooManyRequests defines model for TooManyRequests.
+type TooManyRequests = APIErrors
+
 // V1DagListTasksParams defines parameters for V1DagListTasks.
 type V1DagListTasksParams struct {
 	// DagIds The external id of the DAG
@@ -2817,6 +3243,24 @@ type V1DagListTasksParams struct {
 
 	// Tenant The tenant id
 	Tenant openapi_types.UUID `form:"tenant" json:"tenant"`
+}
+
+// V1SandboxProviderEventsListParams defines parameters for V1SandboxProviderEventsList.
+type V1SandboxProviderEventsListParams struct {
+	// Limit The number of events to return, at most 500. Defaults to 100.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Since Only return events created after this time
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+}
+
+// V1ServerlessEndpointEventListParams defines parameters for V1ServerlessEndpointEventList.
+type V1ServerlessEndpointEventListParams struct {
+	// Limit The number of events to return, at most 500. Defaults to 100.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Since Only return events created after this time
+	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
 }
 
 // V1TaskGetParams defines parameters for V1TaskGet.
@@ -2851,6 +3295,21 @@ type V1LogLineListParams struct {
 
 // V1TaskEventListParams defines parameters for V1TaskEventList.
 type V1TaskEventListParams struct {
+	// Offset The number to skip
+	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit The number to limit by
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// V1ConcurrencyKeyListParams defines parameters for V1ConcurrencyKeyList.
+type V1ConcurrencyKeyListParams struct {
+	// Search Only return keys containing this string (case-insensitive)
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// OnlyQueued Only return keys with at least one queued run
+	OnlyQueued *bool `form:"onlyQueued,omitempty" json:"onlyQueued,omitempty"`
+
 	// Offset The number to skip
 	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
 
@@ -2972,13 +3431,45 @@ type V1TenantLogLineListParams struct {
 	StepIds *[]openapi_types.UUID `form:"step_ids,omitempty" json:"step_ids,omitempty"`
 }
 
-// V1HttpOperatorListParams defines parameters for V1HttpOperatorList.
-type V1HttpOperatorListParams struct {
+// V1SandboxProviderListParams defines parameters for V1SandboxProviderList.
+type V1SandboxProviderListParams struct {
 	// Offset The number to skip
 	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
 
 	// Limit The number to limit by
 	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// V1ServerlessEndpointListParams defines parameters for V1ServerlessEndpointList.
+type V1ServerlessEndpointListParams struct {
+	// Offset The number to skip
+	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit The number to limit by
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// V1StreamPayloadGetParams defines parameters for V1StreamPayloadGet.
+type V1StreamPayloadGetParams struct {
+	// Ref The payload_ref of the stream message
+	Ref string `form:"ref" json:"ref"`
+}
+
+// V1StreamPayloadUploadMultipartBody defines parameters for V1StreamPayloadUpload.
+type V1StreamPayloadUploadMultipartBody struct {
+	Payload openapi_types.File `json:"payload"`
+}
+
+// V1StreamTopicListParams defines parameters for V1StreamTopicList.
+type V1StreamTopicListParams struct {
+	// Offset The number to skip
+	Offset *int64 `form:"offset,omitempty" json:"offset,omitempty"`
+
+	// Limit The number to limit by
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Search Matches topics or namespaces containing it
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
 }
 
 // V1TaskListStatusMetricsParams defines parameters for V1TaskListStatusMetrics.
@@ -3078,6 +3569,48 @@ type V1WorkflowRunListParams struct {
 
 	// IncludePayloads A flag for whether or not to include the input and output payloads in the response. Defaults to `true` if unset.
 	IncludePayloads *bool `form:"include_payloads,omitempty" json:"include_payloads,omitempty"`
+
+	// RunningFilter Filter within the RUNNING status bucket. ALL returns both on-worker and evicted tasks, ON_WORKER returns only tasks running on a worker, EVICTED returns only evicted tasks. Defaults to ALL.
+	RunningFilter *V1RunningFilter `form:"running_filter,omitempty" json:"running_filter,omitempty"`
+
+	// IdempotencyKeys The idempotency key(s) to filter for
+	IdempotencyKeys *[]string `form:"idempotency_keys,omitempty" json:"idempotency_keys,omitempty"`
+
+	// IncludeNumPages A flag for whether or not to count the matching runs in order to populate `pagination.num_pages`. Defaults to `true` if unset. When `false`, `pagination.num_pages` is `0`, and the count can be fetched separately from the count endpoint.
+	IncludeNumPages *bool `form:"include_num_pages,omitempty" json:"include_num_pages,omitempty"`
+}
+
+// V1WorkflowRunCountGetParams defines parameters for V1WorkflowRunCountGet.
+type V1WorkflowRunCountGetParams struct {
+	// Statuses A list of statuses to filter by
+	Statuses *[]V1TaskStatus `form:"statuses,omitempty" json:"statuses,omitempty"`
+
+	// Since The earliest date to filter by
+	Since time.Time `form:"since" json:"since"`
+
+	// Until The latest date to filter by
+	Until *time.Time `form:"until,omitempty" json:"until,omitempty"`
+
+	// AdditionalMetadata Additional metadata k-v pairs to filter by
+	AdditionalMetadata *[]string `form:"additional_metadata,omitempty" json:"additional_metadata,omitempty"`
+
+	// AdditionalMetadataOperator How to combine multiple additional_metadata pairs. OR matches runs containing any pair, AND matches runs containing all pairs. Defaults to OR.
+	AdditionalMetadataOperator *V1AdditionalMetadataOperator `form:"additional_metadata_operator,omitempty" json:"additional_metadata_operator,omitempty"`
+
+	// WorkflowIds The workflow ids to find runs for
+	WorkflowIds *[]openapi_types.UUID `form:"workflow_ids,omitempty" json:"workflow_ids,omitempty"`
+
+	// WorkerId The worker id to filter by
+	WorkerId *openapi_types.UUID `form:"worker_id,omitempty" json:"worker_id,omitempty"`
+
+	// OnlyTasks Whether to include DAGs or only to include tasks
+	OnlyTasks bool `form:"only_tasks" json:"only_tasks"`
+
+	// ParentTaskExternalId The parent task external id to filter by
+	ParentTaskExternalId *openapi_types.UUID `form:"parent_task_external_id,omitempty" json:"parent_task_external_id,omitempty"`
+
+	// TriggeringEventExternalId The external id of the event that triggered the workflow run
+	TriggeringEventExternalId *openapi_types.UUID `form:"triggering_event_external_id,omitempty" json:"triggering_event_external_id,omitempty"`
 
 	// RunningFilter Filter within the RUNNING status bucket. ALL returns both on-worker and evicted tasks, ON_WORKER returns only tasks running on a worker, EVICTED returns only evicted tasks. Defaults to ALL.
 	RunningFilter *V1RunningFilter `form:"running_filter,omitempty" json:"running_filter,omitempty"`
@@ -3422,8 +3955,11 @@ type WorkflowVersionGetParams struct {
 // AlertEmailGroupUpdateJSONRequestBody defines body for AlertEmailGroupUpdate for application/json ContentType.
 type AlertEmailGroupUpdateJSONRequestBody = UpdateTenantAlertEmailGroupRequest
 
-// V1HttpOperatorUpdateJSONRequestBody defines body for V1HttpOperatorUpdate for application/json ContentType.
-type V1HttpOperatorUpdateJSONRequestBody = V1UpdateHTTPOperatorRequest
+// V1SandboxProviderUpdateJSONRequestBody defines body for V1SandboxProviderUpdate for application/json ContentType.
+type V1SandboxProviderUpdateJSONRequestBody = V1UpdateSandboxProviderRequest
+
+// V1ServerlessEndpointUpdateJSONRequestBody defines body for V1ServerlessEndpointUpdate for application/json ContentType.
+type V1ServerlessEndpointUpdateJSONRequestBody = V1UpdateServerlessEndpointRequest
 
 // V1CelDebugJSONRequestBody defines body for V1CelDebug for application/json ContentType.
 type V1CelDebugJSONRequestBody = V1CELDebugRequest
@@ -3431,14 +3967,23 @@ type V1CelDebugJSONRequestBody = V1CELDebugRequest
 // V1DurableTaskBranchJSONRequestBody defines body for V1DurableTaskBranch for application/json ContentType.
 type V1DurableTaskBranchJSONRequestBody = V1BranchDurableTaskRequest
 
+// V1DynamicDagCreateJSONRequestBody defines body for V1DynamicDagCreate for application/json ContentType.
+type V1DynamicDagCreateJSONRequestBody = V1CreateDynamicDagRequest
+
 // V1FilterCreateJSONRequestBody defines body for V1FilterCreate for application/json ContentType.
 type V1FilterCreateJSONRequestBody = V1CreateFilterRequest
 
 // V1FilterUpdateJSONRequestBody defines body for V1FilterUpdate for application/json ContentType.
 type V1FilterUpdateJSONRequestBody = V1UpdateFilterRequest
 
-// V1HttpOperatorCreateJSONRequestBody defines body for V1HttpOperatorCreate for application/json ContentType.
-type V1HttpOperatorCreateJSONRequestBody = V1CreateHTTPOperatorRequest
+// V1SandboxProviderCreateJSONRequestBody defines body for V1SandboxProviderCreate for application/json ContentType.
+type V1SandboxProviderCreateJSONRequestBody = V1CreateSandboxProviderRequest
+
+// V1ServerlessEndpointCreateJSONRequestBody defines body for V1ServerlessEndpointCreate for application/json ContentType.
+type V1ServerlessEndpointCreateJSONRequestBody = V1CreateServerlessEndpointRequest
+
+// V1StreamPayloadUploadMultipartRequestBody defines body for V1StreamPayloadUpload for multipart/form-data ContentType.
+type V1StreamPayloadUploadMultipartRequestBody V1StreamPayloadUploadMultipartBody
 
 // V1TaskCancelJSONRequestBody defines body for V1TaskCancel for application/json ContentType.
 type V1TaskCancelJSONRequestBody = V1CancelTaskRequest
@@ -3466,6 +4011,9 @@ type AlertEmailGroupCreateJSONRequestBody = CreateTenantAlertEmailGroupRequest
 
 // ApiTokenCreateJSONRequestBody defines body for ApiTokenCreate for application/json ContentType.
 type ApiTokenCreateJSONRequestBody = CreateAPITokenRequest
+
+// TenantEntitlementsUpdateJSONRequestBody defines body for TenantEntitlementsUpdate for application/json ContentType.
+type TenantEntitlementsUpdateJSONRequestBody = UpdateTenantEntitlementsRequest
 
 // EventCreateJSONRequestBody defines body for EventCreate for application/json ContentType.
 type EventCreateJSONRequestBody = CreateEventRequest
@@ -3815,16 +4363,33 @@ type ClientInterface interface {
 	// V1DagListTasks request
 	V1DagListTasks(ctx context.Context, params *V1DagListTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// V1HttpOperatorDelete request
-	V1HttpOperatorDelete(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// V1SandboxProviderDelete request
+	V1SandboxProviderDelete(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// V1HttpOperatorGet request
-	V1HttpOperatorGet(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// V1SandboxProviderGet request
+	V1SandboxProviderGet(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// V1HttpOperatorUpdateWithBody request with any body
-	V1HttpOperatorUpdateWithBody(ctx context.Context, v1HttpOperator openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// V1SandboxProviderUpdateWithBody request with any body
+	V1SandboxProviderUpdateWithBody(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	V1HttpOperatorUpdate(ctx context.Context, v1HttpOperator openapi_types.UUID, body V1HttpOperatorUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	V1SandboxProviderUpdate(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1SandboxProviderEventsList request
+	V1SandboxProviderEventsList(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ServerlessEndpointDelete request
+	V1ServerlessEndpointDelete(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ServerlessEndpointGet request
+	V1ServerlessEndpointGet(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ServerlessEndpointUpdateWithBody request with any body
+	V1ServerlessEndpointUpdateWithBody(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	V1ServerlessEndpointUpdate(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, body V1ServerlessEndpointUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ServerlessEndpointEventList request
+	V1ServerlessEndpointEventList(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, params *V1ServerlessEndpointEventListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// V1TaskGet request
 	V1TaskGet(ctx context.Context, task openapi_types.UUID, params *V1TaskGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3843,6 +4408,15 @@ type ClientInterface interface {
 
 	V1CelDebug(ctx context.Context, tenant openapi_types.UUID, body V1CelDebugJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// V1ConcurrencyStrategyList request
+	V1ConcurrencyStrategyList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ConcurrencyKeyList request
+	V1ConcurrencyKeyList(ctx context.Context, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ConcurrencyTotalsGet request
+	V1ConcurrencyTotalsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// V1DurableTaskBranchWithBody request with any body
 	V1DurableTaskBranchWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -3850,6 +4424,14 @@ type ClientInterface interface {
 
 	// V1DurableTaskEventLogList request
 	V1DurableTaskEventLogList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1DynamicDagCreateWithBody request with any body
+	V1DynamicDagCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	V1DynamicDagCreate(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1DynamicDagGet request
+	V1DynamicDagGet(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// V1EventList request
 	V1EventList(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3885,13 +4467,30 @@ type ClientInterface interface {
 	// V1TenantLogLineList request
 	V1TenantLogLineList(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// V1HttpOperatorList request
-	V1HttpOperatorList(ctx context.Context, tenant openapi_types.UUID, params *V1HttpOperatorListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// V1SandboxProviderList request
+	V1SandboxProviderList(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// V1HttpOperatorCreateWithBody request with any body
-	V1HttpOperatorCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// V1SandboxProviderCreateWithBody request with any body
+	V1SandboxProviderCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	V1HttpOperatorCreate(ctx context.Context, tenant openapi_types.UUID, body V1HttpOperatorCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	V1SandboxProviderCreate(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ServerlessEndpointList request
+	V1ServerlessEndpointList(ctx context.Context, tenant openapi_types.UUID, params *V1ServerlessEndpointListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1ServerlessEndpointCreateWithBody request with any body
+	V1ServerlessEndpointCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	V1ServerlessEndpointCreate(ctx context.Context, tenant openapi_types.UUID, body V1ServerlessEndpointCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1StreamPayloadGet request
+	V1StreamPayloadGet(ctx context.Context, tenant openapi_types.UUID, params *V1StreamPayloadGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1StreamPayloadUploadWithBody request with any body
+	V1StreamPayloadUploadWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1StreamTopicList request
+	V1StreamTopicList(ctx context.Context, tenant openapi_types.UUID, params *V1StreamTopicListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// V1TaskListStatusMetrics request
 	V1TaskListStatusMetrics(ctx context.Context, tenant openapi_types.UUID, params *V1TaskListStatusMetricsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3936,6 +4535,9 @@ type ClientInterface interface {
 
 	// V1WorkflowRunList request
 	V1WorkflowRunList(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// V1WorkflowRunCountGet request
+	V1WorkflowRunCountGet(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunCountGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// V1WorkflowRunDisplayNamesList request
 	V1WorkflowRunDisplayNamesList(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunDisplayNamesListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3997,6 +4599,17 @@ type ClientInterface interface {
 	ApiTokenCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	ApiTokenCreate(ctx context.Context, tenant openapi_types.UUID, body ApiTokenCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ApiTokenCapabilityList request
+	ApiTokenCapabilityList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TenantEntitlementsGet request
+	TenantEntitlementsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TenantEntitlementsUpdateWithBody request with any body
+	TenantEntitlementsUpdateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	TenantEntitlementsUpdate(ctx context.Context, tenant openapi_types.UUID, body TenantEntitlementsUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// EventList request
 	EventList(ctx context.Context, tenant openapi_types.UUID, params *EventListParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -4071,6 +4684,9 @@ type ClientInterface interface {
 
 	// TenantResourcePolicyGet request
 	TenantResourcePolicyGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// TenantRoleList request
+	TenantRoleList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// SlackWebhookList request
 	SlackWebhookList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -4489,8 +5105,8 @@ func (c *Client) V1DagListTasks(ctx context.Context, params *V1DagListTasksParam
 	return c.Client.Do(req)
 }
 
-func (c *Client) V1HttpOperatorDelete(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewV1HttpOperatorDeleteRequest(c.Server, v1HttpOperator)
+func (c *Client) V1SandboxProviderDelete(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderDeleteRequest(c.Server, v1SandboxProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -4501,8 +5117,8 @@ func (c *Client) V1HttpOperatorDelete(ctx context.Context, v1HttpOperator openap
 	return c.Client.Do(req)
 }
 
-func (c *Client) V1HttpOperatorGet(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewV1HttpOperatorGetRequest(c.Server, v1HttpOperator)
+func (c *Client) V1SandboxProviderGet(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderGetRequest(c.Server, v1SandboxProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -4513,8 +5129,8 @@ func (c *Client) V1HttpOperatorGet(ctx context.Context, v1HttpOperator openapi_t
 	return c.Client.Do(req)
 }
 
-func (c *Client) V1HttpOperatorUpdateWithBody(ctx context.Context, v1HttpOperator openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewV1HttpOperatorUpdateRequestWithBody(c.Server, v1HttpOperator, contentType, body)
+func (c *Client) V1SandboxProviderUpdateWithBody(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderUpdateRequestWithBody(c.Server, v1SandboxProvider, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -4525,8 +5141,80 @@ func (c *Client) V1HttpOperatorUpdateWithBody(ctx context.Context, v1HttpOperato
 	return c.Client.Do(req)
 }
 
-func (c *Client) V1HttpOperatorUpdate(ctx context.Context, v1HttpOperator openapi_types.UUID, body V1HttpOperatorUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewV1HttpOperatorUpdateRequest(c.Server, v1HttpOperator, body)
+func (c *Client) V1SandboxProviderUpdate(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderUpdateRequest(c.Server, v1SandboxProvider, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1SandboxProviderEventsList(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderEventsListRequest(c.Server, v1SandboxProvider, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointDelete(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointDeleteRequest(c.Server, v1ServerlessEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointGet(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointGetRequest(c.Server, v1ServerlessEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointUpdateWithBody(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointUpdateRequestWithBody(c.Server, v1ServerlessEndpoint, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointUpdate(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, body V1ServerlessEndpointUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointUpdateRequest(c.Server, v1ServerlessEndpoint, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointEventList(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, params *V1ServerlessEndpointEventListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointEventListRequest(c.Server, v1ServerlessEndpoint, params)
 	if err != nil {
 		return nil, err
 	}
@@ -4609,6 +5297,42 @@ func (c *Client) V1CelDebug(ctx context.Context, tenant openapi_types.UUID, body
 	return c.Client.Do(req)
 }
 
+func (c *Client) V1ConcurrencyStrategyList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ConcurrencyStrategyListRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ConcurrencyKeyList(ctx context.Context, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ConcurrencyKeyListRequest(c.Server, tenant, scope, strategy, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ConcurrencyTotalsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ConcurrencyTotalsGetRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) V1DurableTaskBranchWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1DurableTaskBranchRequestWithBody(c.Server, tenant, contentType, body)
 	if err != nil {
@@ -4635,6 +5359,42 @@ func (c *Client) V1DurableTaskBranch(ctx context.Context, tenant openapi_types.U
 
 func (c *Client) V1DurableTaskEventLogList(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1DurableTaskEventLogListRequest(c.Server, tenant, durableTask, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1DynamicDagCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1DynamicDagCreateRequestWithBody(c.Server, tenant, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1DynamicDagCreate(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1DynamicDagCreateRequest(c.Server, tenant, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1DynamicDagGet(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1DynamicDagGetRequest(c.Server, tenant, dynamicDag)
 	if err != nil {
 		return nil, err
 	}
@@ -4789,8 +5549,8 @@ func (c *Client) V1TenantLogLineList(ctx context.Context, tenant openapi_types.U
 	return c.Client.Do(req)
 }
 
-func (c *Client) V1HttpOperatorList(ctx context.Context, tenant openapi_types.UUID, params *V1HttpOperatorListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewV1HttpOperatorListRequest(c.Server, tenant, params)
+func (c *Client) V1SandboxProviderList(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderListRequest(c.Server, tenant, params)
 	if err != nil {
 		return nil, err
 	}
@@ -4801,8 +5561,8 @@ func (c *Client) V1HttpOperatorList(ctx context.Context, tenant openapi_types.UU
 	return c.Client.Do(req)
 }
 
-func (c *Client) V1HttpOperatorCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewV1HttpOperatorCreateRequestWithBody(c.Server, tenant, contentType, body)
+func (c *Client) V1SandboxProviderCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderCreateRequestWithBody(c.Server, tenant, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -4813,8 +5573,80 @@ func (c *Client) V1HttpOperatorCreateWithBody(ctx context.Context, tenant openap
 	return c.Client.Do(req)
 }
 
-func (c *Client) V1HttpOperatorCreate(ctx context.Context, tenant openapi_types.UUID, body V1HttpOperatorCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewV1HttpOperatorCreateRequest(c.Server, tenant, body)
+func (c *Client) V1SandboxProviderCreate(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1SandboxProviderCreateRequest(c.Server, tenant, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointList(ctx context.Context, tenant openapi_types.UUID, params *V1ServerlessEndpointListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointListRequest(c.Server, tenant, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointCreateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointCreateRequestWithBody(c.Server, tenant, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1ServerlessEndpointCreate(ctx context.Context, tenant openapi_types.UUID, body V1ServerlessEndpointCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1ServerlessEndpointCreateRequest(c.Server, tenant, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1StreamPayloadGet(ctx context.Context, tenant openapi_types.UUID, params *V1StreamPayloadGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1StreamPayloadGetRequest(c.Server, tenant, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1StreamPayloadUploadWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1StreamPayloadUploadRequestWithBody(c.Server, tenant, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1StreamTopicList(ctx context.Context, tenant openapi_types.UUID, params *V1StreamTopicListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1StreamTopicListRequest(c.Server, tenant, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5007,6 +5839,18 @@ func (c *Client) V1WebhookReceiveWithBody(ctx context.Context, tenant openapi_ty
 
 func (c *Client) V1WorkflowRunList(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunListParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewV1WorkflowRunListRequest(c.Server, tenant, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) V1WorkflowRunCountGet(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunCountGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewV1WorkflowRunCountGetRequest(c.Server, tenant, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5271,6 +6115,54 @@ func (c *Client) ApiTokenCreateWithBody(ctx context.Context, tenant openapi_type
 
 func (c *Client) ApiTokenCreate(ctx context.Context, tenant openapi_types.UUID, body ApiTokenCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewApiTokenCreateRequest(c.Server, tenant, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ApiTokenCapabilityList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApiTokenCapabilityListRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) TenantEntitlementsGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTenantEntitlementsGetRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) TenantEntitlementsUpdateWithBody(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTenantEntitlementsUpdateRequestWithBody(c.Server, tenant, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) TenantEntitlementsUpdate(ctx context.Context, tenant openapi_types.UUID, body TenantEntitlementsUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTenantEntitlementsUpdateRequest(c.Server, tenant, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5595,6 +6487,18 @@ func (c *Client) RateLimitList(ctx context.Context, tenant openapi_types.UUID, p
 
 func (c *Client) TenantResourcePolicyGet(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewTenantResourcePolicyGetRequest(c.Server, tenant)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) TenantRoleList(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewTenantRoleListRequest(c.Server, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -7095,13 +7999,13 @@ func NewV1DagListTasksRequest(server string, params *V1DagListTasksParams) (*htt
 	return req, nil
 }
 
-// NewV1HttpOperatorDeleteRequest generates requests for V1HttpOperatorDelete
-func NewV1HttpOperatorDeleteRequest(server string, v1HttpOperator openapi_types.UUID) (*http.Request, error) {
+// NewV1SandboxProviderDeleteRequest generates requests for V1SandboxProviderDelete
+func NewV1SandboxProviderDeleteRequest(server string, v1SandboxProvider openapi_types.UUID) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
 
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-http-operator", runtime.ParamLocationPath, v1HttpOperator)
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -7111,7 +8015,7 @@ func NewV1HttpOperatorDeleteRequest(server string, v1HttpOperator openapi_types.
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/api/v1/stable/operators/http/%s", pathParam0)
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -7129,13 +8033,13 @@ func NewV1HttpOperatorDeleteRequest(server string, v1HttpOperator openapi_types.
 	return req, nil
 }
 
-// NewV1HttpOperatorGetRequest generates requests for V1HttpOperatorGet
-func NewV1HttpOperatorGetRequest(server string, v1HttpOperator openapi_types.UUID) (*http.Request, error) {
+// NewV1SandboxProviderGetRequest generates requests for V1SandboxProviderGet
+func NewV1SandboxProviderGetRequest(server string, v1SandboxProvider openapi_types.UUID) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
 
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-http-operator", runtime.ParamLocationPath, v1HttpOperator)
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -7145,7 +8049,7 @@ func NewV1HttpOperatorGetRequest(server string, v1HttpOperator openapi_types.UUI
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/api/v1/stable/operators/http/%s", pathParam0)
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -7163,24 +8067,24 @@ func NewV1HttpOperatorGetRequest(server string, v1HttpOperator openapi_types.UUI
 	return req, nil
 }
 
-// NewV1HttpOperatorUpdateRequest calls the generic V1HttpOperatorUpdate builder with application/json body
-func NewV1HttpOperatorUpdateRequest(server string, v1HttpOperator openapi_types.UUID, body V1HttpOperatorUpdateJSONRequestBody) (*http.Request, error) {
+// NewV1SandboxProviderUpdateRequest calls the generic V1SandboxProviderUpdate builder with application/json body
+func NewV1SandboxProviderUpdateRequest(server string, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewV1HttpOperatorUpdateRequestWithBody(server, v1HttpOperator, "application/json", bodyReader)
+	return NewV1SandboxProviderUpdateRequestWithBody(server, v1SandboxProvider, "application/json", bodyReader)
 }
 
-// NewV1HttpOperatorUpdateRequestWithBody generates requests for V1HttpOperatorUpdate with any type of body
-func NewV1HttpOperatorUpdateRequestWithBody(server string, v1HttpOperator openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+// NewV1SandboxProviderUpdateRequestWithBody generates requests for V1SandboxProviderUpdate with any type of body
+func NewV1SandboxProviderUpdateRequestWithBody(server string, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
 
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-http-operator", runtime.ParamLocationPath, v1HttpOperator)
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
 	if err != nil {
 		return nil, err
 	}
@@ -7190,7 +8094,7 @@ func NewV1HttpOperatorUpdateRequestWithBody(server string, v1HttpOperator openap
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/api/v1/stable/operators/http/%s", pathParam0)
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -7206,6 +8110,265 @@ func NewV1HttpOperatorUpdateRequestWithBody(server string, v1HttpOperator openap
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1SandboxProviderEventsListRequest generates requests for V1SandboxProviderEventsList
+func NewV1SandboxProviderEventsListRequest(server string, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-sandbox-provider", runtime.ParamLocationPath, v1SandboxProvider)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/sandbox/providers/%s/events", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Since != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1ServerlessEndpointDeleteRequest generates requests for V1ServerlessEndpointDelete
+func NewV1ServerlessEndpointDeleteRequest(server string, v1ServerlessEndpoint openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-serverless-endpoint", runtime.ParamLocationPath, v1ServerlessEndpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/serverless/endpoints/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1ServerlessEndpointGetRequest generates requests for V1ServerlessEndpointGet
+func NewV1ServerlessEndpointGetRequest(server string, v1ServerlessEndpoint openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-serverless-endpoint", runtime.ParamLocationPath, v1ServerlessEndpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/serverless/endpoints/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1ServerlessEndpointUpdateRequest calls the generic V1ServerlessEndpointUpdate builder with application/json body
+func NewV1ServerlessEndpointUpdateRequest(server string, v1ServerlessEndpoint openapi_types.UUID, body V1ServerlessEndpointUpdateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewV1ServerlessEndpointUpdateRequestWithBody(server, v1ServerlessEndpoint, "application/json", bodyReader)
+}
+
+// NewV1ServerlessEndpointUpdateRequestWithBody generates requests for V1ServerlessEndpointUpdate with any type of body
+func NewV1ServerlessEndpointUpdateRequestWithBody(server string, v1ServerlessEndpoint openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-serverless-endpoint", runtime.ParamLocationPath, v1ServerlessEndpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/serverless/endpoints/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1ServerlessEndpointEventListRequest generates requests for V1ServerlessEndpointEventList
+func NewV1ServerlessEndpointEventListRequest(server string, v1ServerlessEndpoint openapi_types.UUID, params *V1ServerlessEndpointEventListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "v1-serverless-endpoint", runtime.ParamLocationPath, v1ServerlessEndpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/serverless/endpoints/%s/events", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Since != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -7571,6 +8734,192 @@ func NewV1CelDebugRequestWithBody(server string, tenant openapi_types.UUID, cont
 	return req, nil
 }
 
+// NewV1ConcurrencyStrategyListRequest generates requests for V1ConcurrencyStrategyList
+func NewV1ConcurrencyStrategyListRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/concurrency/strategies", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1ConcurrencyKeyListRequest generates requests for V1ConcurrencyKeyList
+func NewV1ConcurrencyKeyListRequest(server string, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "scope", runtime.ParamLocationPath, scope)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithLocation("simple", false, "strategy", runtime.ParamLocationPath, strategy)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/concurrency/strategies/%s/%s/keys", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Search != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "search", runtime.ParamLocationQuery, *params.Search); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.OnlyQueued != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "onlyQueued", runtime.ParamLocationQuery, *params.OnlyQueued); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1ConcurrencyTotalsGetRequest generates requests for V1ConcurrencyTotalsGet
+func NewV1ConcurrencyTotalsGetRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/concurrency/totals", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewV1DurableTaskBranchRequest calls the generic V1DurableTaskBranch builder with application/json body
 func NewV1DurableTaskBranchRequest(server string, tenant openapi_types.UUID, body V1DurableTaskBranchJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -7687,6 +9036,94 @@ func NewV1DurableTaskEventLogListRequest(server string, tenant openapi_types.UUI
 		}
 
 		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1DynamicDagCreateRequest calls the generic V1DynamicDagCreate builder with application/json body
+func NewV1DynamicDagCreateRequest(server string, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewV1DynamicDagCreateRequestWithBody(server, tenant, "application/json", bodyReader)
+}
+
+// NewV1DynamicDagCreateRequestWithBody generates requests for V1DynamicDagCreate with any type of body
+func NewV1DynamicDagCreateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/dynamic-dags", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1DynamicDagGetRequest generates requests for V1DynamicDagGet
+func NewV1DynamicDagGetRequest(server string, tenant openapi_types.UUID, dynamicDag openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "dynamic-dag", runtime.ParamLocationPath, dynamicDag)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/dynamic-dags/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -8611,8 +10048,8 @@ func NewV1TenantLogLineListRequest(server string, tenant openapi_types.UUID, par
 	return req, nil
 }
 
-// NewV1HttpOperatorListRequest generates requests for V1HttpOperatorList
-func NewV1HttpOperatorListRequest(server string, tenant openapi_types.UUID, params *V1HttpOperatorListParams) (*http.Request, error) {
+// NewV1SandboxProviderListRequest generates requests for V1SandboxProviderList
+func NewV1SandboxProviderListRequest(server string, tenant openapi_types.UUID, params *V1SandboxProviderListParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -8627,7 +10064,7 @@ func NewV1HttpOperatorListRequest(server string, tenant openapi_types.UUID, para
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/operators/http", pathParam0)
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/sandbox/providers", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -8683,19 +10120,19 @@ func NewV1HttpOperatorListRequest(server string, tenant openapi_types.UUID, para
 	return req, nil
 }
 
-// NewV1HttpOperatorCreateRequest calls the generic V1HttpOperatorCreate builder with application/json body
-func NewV1HttpOperatorCreateRequest(server string, tenant openapi_types.UUID, body V1HttpOperatorCreateJSONRequestBody) (*http.Request, error) {
+// NewV1SandboxProviderCreateRequest calls the generic V1SandboxProviderCreate builder with application/json body
+func NewV1SandboxProviderCreateRequest(server string, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewV1HttpOperatorCreateRequestWithBody(server, tenant, "application/json", bodyReader)
+	return NewV1SandboxProviderCreateRequestWithBody(server, tenant, "application/json", bodyReader)
 }
 
-// NewV1HttpOperatorCreateRequestWithBody generates requests for V1HttpOperatorCreate with any type of body
-func NewV1HttpOperatorCreateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+// NewV1SandboxProviderCreateRequestWithBody generates requests for V1SandboxProviderCreate with any type of body
+func NewV1SandboxProviderCreateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -8710,7 +10147,7 @@ func NewV1HttpOperatorCreateRequestWithBody(server string, tenant openapi_types.
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/operators/http", pathParam0)
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/sandbox/providers", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -8726,6 +10163,301 @@ func NewV1HttpOperatorCreateRequestWithBody(server string, tenant openapi_types.
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1ServerlessEndpointListRequest generates requests for V1ServerlessEndpointList
+func NewV1ServerlessEndpointListRequest(server string, tenant openapi_types.UUID, params *V1ServerlessEndpointListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/serverless/endpoints", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1ServerlessEndpointCreateRequest calls the generic V1ServerlessEndpointCreate builder with application/json body
+func NewV1ServerlessEndpointCreateRequest(server string, tenant openapi_types.UUID, body V1ServerlessEndpointCreateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewV1ServerlessEndpointCreateRequestWithBody(server, tenant, "application/json", bodyReader)
+}
+
+// NewV1ServerlessEndpointCreateRequestWithBody generates requests for V1ServerlessEndpointCreate with any type of body
+func NewV1ServerlessEndpointCreateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/serverless/endpoints", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1StreamPayloadGetRequest generates requests for V1StreamPayloadGet
+func NewV1StreamPayloadGetRequest(server string, tenant openapi_types.UUID, params *V1StreamPayloadGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/streams/payloads", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "ref", runtime.ParamLocationQuery, params.Ref); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1StreamPayloadUploadRequestWithBody generates requests for V1StreamPayloadUpload with any type of body
+func NewV1StreamPayloadUploadRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/streams/payloads", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewV1StreamTopicListRequest generates requests for V1StreamTopicList
+func NewV1StreamTopicListRequest(server string, tenant openapi_types.UUID, params *V1StreamTopicListParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/streams/topics", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Offset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "offset", runtime.ParamLocationQuery, *params.Offset); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Search != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "search", runtime.ParamLocationQuery, *params.Search); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -9703,6 +11435,246 @@ func NewV1WorkflowRunListRequest(server string, tenant openapi_types.UUID, param
 
 		}
 
+		if params.IncludeNumPages != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "include_num_pages", runtime.ParamLocationQuery, *params.IncludeNumPages); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewV1WorkflowRunCountGetRequest generates requests for V1WorkflowRunCountGet
+func NewV1WorkflowRunCountGetRequest(server string, tenant openapi_types.UUID, params *V1WorkflowRunCountGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/stable/tenants/%s/workflow-runs/count", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Statuses != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "statuses", runtime.ParamLocationQuery, *params.Statuses); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, params.Since); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if params.Until != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "until", runtime.ParamLocationQuery, *params.Until); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.AdditionalMetadata != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "additional_metadata", runtime.ParamLocationQuery, *params.AdditionalMetadata); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.AdditionalMetadataOperator != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "additional_metadata_operator", runtime.ParamLocationQuery, *params.AdditionalMetadataOperator); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.WorkflowIds != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "workflow_ids", runtime.ParamLocationQuery, *params.WorkflowIds); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.WorkerId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "worker_id", runtime.ParamLocationQuery, *params.WorkerId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "only_tasks", runtime.ParamLocationQuery, params.OnlyTasks); err != nil {
+			return nil, err
+		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+			return nil, err
+		} else {
+			for k, v := range parsed {
+				for _, v2 := range v {
+					queryValues.Add(k, v2)
+				}
+			}
+		}
+
+		if params.ParentTaskExternalId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "parent_task_external_id", runtime.ParamLocationQuery, *params.ParentTaskExternalId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.TriggeringEventExternalId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "triggering_event_external_id", runtime.ParamLocationQuery, *params.TriggeringEventExternalId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.RunningFilter != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "running_filter", runtime.ParamLocationQuery, *params.RunningFilter); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.IdempotencyKeys != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "idempotency_keys", runtime.ParamLocationQuery, *params.IdempotencyKeys); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -10615,6 +12587,121 @@ func NewApiTokenCreateRequestWithBody(server string, tenant openapi_types.UUID, 
 	}
 
 	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewApiTokenCapabilityListRequest generates requests for ApiTokenCapabilityList
+func NewApiTokenCapabilityListRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/%s/api-tokens/capabilities", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewTenantEntitlementsGetRequest generates requests for TenantEntitlementsGet
+func NewTenantEntitlementsGetRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/%s/entitlements", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewTenantEntitlementsUpdateRequest calls the generic TenantEntitlementsUpdate builder with application/json body
+func NewTenantEntitlementsUpdateRequest(server string, tenant openapi_types.UUID, body TenantEntitlementsUpdateJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewTenantEntitlementsUpdateRequestWithBody(server, tenant, "application/json", bodyReader)
+}
+
+// NewTenantEntitlementsUpdateRequestWithBody generates requests for TenantEntitlementsUpdate with any type of body
+func NewTenantEntitlementsUpdateRequestWithBody(server string, tenant openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/%s/entitlements", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -11751,6 +13838,40 @@ func NewTenantResourcePolicyGetRequest(server string, tenant openapi_types.UUID)
 	}
 
 	operationPath := fmt.Sprintf("/api/v1/tenants/%s/resource-policy", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewTenantRoleListRequest generates requests for TenantRoleList
+func NewTenantRoleListRequest(server string, tenant openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "tenant", runtime.ParamLocationPath, tenant)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/tenants/%s/roles", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -15155,16 +17276,33 @@ type ClientWithResponsesInterface interface {
 	// V1DagListTasksWithResponse request
 	V1DagListTasksWithResponse(ctx context.Context, params *V1DagListTasksParams, reqEditors ...RequestEditorFn) (*V1DagListTasksResponse, error)
 
-	// V1HttpOperatorDeleteWithResponse request
-	V1HttpOperatorDeleteWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1HttpOperatorDeleteResponse, error)
+	// V1SandboxProviderDeleteWithResponse request
+	V1SandboxProviderDeleteWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderDeleteResponse, error)
 
-	// V1HttpOperatorGetWithResponse request
-	V1HttpOperatorGetWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1HttpOperatorGetResponse, error)
+	// V1SandboxProviderGetWithResponse request
+	V1SandboxProviderGetWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderGetResponse, error)
 
-	// V1HttpOperatorUpdateWithBodyWithResponse request with any body
-	V1HttpOperatorUpdateWithBodyWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1HttpOperatorUpdateResponse, error)
+	// V1SandboxProviderUpdateWithBodyWithResponse request with any body
+	V1SandboxProviderUpdateWithBodyWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error)
 
-	V1HttpOperatorUpdateWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, body V1HttpOperatorUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1HttpOperatorUpdateResponse, error)
+	V1SandboxProviderUpdateWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error)
+
+	// V1SandboxProviderEventsListWithResponse request
+	V1SandboxProviderEventsListWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderEventsListResponse, error)
+
+	// V1ServerlessEndpointDeleteWithResponse request
+	V1ServerlessEndpointDeleteWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointDeleteResponse, error)
+
+	// V1ServerlessEndpointGetWithResponse request
+	V1ServerlessEndpointGetWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointGetResponse, error)
+
+	// V1ServerlessEndpointUpdateWithBodyWithResponse request with any body
+	V1ServerlessEndpointUpdateWithBodyWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointUpdateResponse, error)
+
+	V1ServerlessEndpointUpdateWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, body V1ServerlessEndpointUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointUpdateResponse, error)
+
+	// V1ServerlessEndpointEventListWithResponse request
+	V1ServerlessEndpointEventListWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, params *V1ServerlessEndpointEventListParams, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointEventListResponse, error)
 
 	// V1TaskGetWithResponse request
 	V1TaskGetWithResponse(ctx context.Context, task openapi_types.UUID, params *V1TaskGetParams, reqEditors ...RequestEditorFn) (*V1TaskGetResponse, error)
@@ -15183,6 +17321,15 @@ type ClientWithResponsesInterface interface {
 
 	V1CelDebugWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1CelDebugJSONRequestBody, reqEditors ...RequestEditorFn) (*V1CelDebugResponse, error)
 
+	// V1ConcurrencyStrategyListWithResponse request
+	V1ConcurrencyStrategyListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ConcurrencyStrategyListResponse, error)
+
+	// V1ConcurrencyKeyListWithResponse request
+	V1ConcurrencyKeyListWithResponse(ctx context.Context, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams, reqEditors ...RequestEditorFn) (*V1ConcurrencyKeyListResponse, error)
+
+	// V1ConcurrencyTotalsGetWithResponse request
+	V1ConcurrencyTotalsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ConcurrencyTotalsGetResponse, error)
+
 	// V1DurableTaskBranchWithBodyWithResponse request with any body
 	V1DurableTaskBranchWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DurableTaskBranchResponse, error)
 
@@ -15190,6 +17337,14 @@ type ClientWithResponsesInterface interface {
 
 	// V1DurableTaskEventLogListWithResponse request
 	V1DurableTaskEventLogListWithResponse(ctx context.Context, tenant openapi_types.UUID, durableTask openapi_types.UUID, params *V1DurableTaskEventLogListParams, reqEditors ...RequestEditorFn) (*V1DurableTaskEventLogListResponse, error)
+
+	// V1DynamicDagCreateWithBodyWithResponse request with any body
+	V1DynamicDagCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error)
+
+	V1DynamicDagCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error)
+
+	// V1DynamicDagGetWithResponse request
+	V1DynamicDagGetWithResponse(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1DynamicDagGetResponse, error)
 
 	// V1EventListWithResponse request
 	V1EventListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1EventListParams, reqEditors ...RequestEditorFn) (*V1EventListResponse, error)
@@ -15225,13 +17380,30 @@ type ClientWithResponsesInterface interface {
 	// V1TenantLogLineListWithResponse request
 	V1TenantLogLineListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1TenantLogLineListParams, reqEditors ...RequestEditorFn) (*V1TenantLogLineListResponse, error)
 
-	// V1HttpOperatorListWithResponse request
-	V1HttpOperatorListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1HttpOperatorListParams, reqEditors ...RequestEditorFn) (*V1HttpOperatorListResponse, error)
+	// V1SandboxProviderListWithResponse request
+	V1SandboxProviderListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderListResponse, error)
 
-	// V1HttpOperatorCreateWithBodyWithResponse request with any body
-	V1HttpOperatorCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1HttpOperatorCreateResponse, error)
+	// V1SandboxProviderCreateWithBodyWithResponse request with any body
+	V1SandboxProviderCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error)
 
-	V1HttpOperatorCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1HttpOperatorCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1HttpOperatorCreateResponse, error)
+	V1SandboxProviderCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error)
+
+	// V1ServerlessEndpointListWithResponse request
+	V1ServerlessEndpointListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1ServerlessEndpointListParams, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointListResponse, error)
+
+	// V1ServerlessEndpointCreateWithBodyWithResponse request with any body
+	V1ServerlessEndpointCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointCreateResponse, error)
+
+	V1ServerlessEndpointCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1ServerlessEndpointCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointCreateResponse, error)
+
+	// V1StreamPayloadGetWithResponse request
+	V1StreamPayloadGetWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1StreamPayloadGetParams, reqEditors ...RequestEditorFn) (*V1StreamPayloadGetResponse, error)
+
+	// V1StreamPayloadUploadWithBodyWithResponse request with any body
+	V1StreamPayloadUploadWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1StreamPayloadUploadResponse, error)
+
+	// V1StreamTopicListWithResponse request
+	V1StreamTopicListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1StreamTopicListParams, reqEditors ...RequestEditorFn) (*V1StreamTopicListResponse, error)
 
 	// V1TaskListStatusMetricsWithResponse request
 	V1TaskListStatusMetricsWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1TaskListStatusMetricsParams, reqEditors ...RequestEditorFn) (*V1TaskListStatusMetricsResponse, error)
@@ -15276,6 +17448,9 @@ type ClientWithResponsesInterface interface {
 
 	// V1WorkflowRunListWithResponse request
 	V1WorkflowRunListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunListParams, reqEditors ...RequestEditorFn) (*V1WorkflowRunListResponse, error)
+
+	// V1WorkflowRunCountGetWithResponse request
+	V1WorkflowRunCountGetWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunCountGetParams, reqEditors ...RequestEditorFn) (*V1WorkflowRunCountGetResponse, error)
 
 	// V1WorkflowRunDisplayNamesListWithResponse request
 	V1WorkflowRunDisplayNamesListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunDisplayNamesListParams, reqEditors ...RequestEditorFn) (*V1WorkflowRunDisplayNamesListResponse, error)
@@ -15337,6 +17512,17 @@ type ClientWithResponsesInterface interface {
 	ApiTokenCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApiTokenCreateResponse, error)
 
 	ApiTokenCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body ApiTokenCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*ApiTokenCreateResponse, error)
+
+	// ApiTokenCapabilityListWithResponse request
+	ApiTokenCapabilityListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApiTokenCapabilityListResponse, error)
+
+	// TenantEntitlementsGetWithResponse request
+	TenantEntitlementsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantEntitlementsGetResponse, error)
+
+	// TenantEntitlementsUpdateWithBodyWithResponse request with any body
+	TenantEntitlementsUpdateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TenantEntitlementsUpdateResponse, error)
+
+	TenantEntitlementsUpdateWithResponse(ctx context.Context, tenant openapi_types.UUID, body TenantEntitlementsUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*TenantEntitlementsUpdateResponse, error)
 
 	// EventListWithResponse request
 	EventListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *EventListParams, reqEditors ...RequestEditorFn) (*EventListResponse, error)
@@ -15411,6 +17597,9 @@ type ClientWithResponsesInterface interface {
 
 	// TenantResourcePolicyGetWithResponse request
 	TenantResourcePolicyGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantResourcePolicyGetResponse, error)
+
+	// TenantRoleListWithResponse request
+	TenantRoleListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantRoleListResponse, error)
 
 	// SlackWebhookListWithResponse request
 	SlackWebhookListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*SlackWebhookListResponse, error)
@@ -15686,6 +17875,7 @@ type AlertEmailGroupDeleteResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15710,6 +17900,7 @@ type AlertEmailGroupUpdateResponse struct {
 	JSON200      *TenantAlertEmailGroup
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15733,6 +17924,7 @@ type ApiTokenUpdateRevokeResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15780,6 +17972,7 @@ type EventGetResponse struct {
 	JSON200      *Event
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15804,6 +17997,7 @@ type EventDataGetResponse struct {
 	JSON200      *EventData
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15850,6 +18044,7 @@ type MetadataListIntegrationsResponse struct {
 	HTTPResponse *http.Response
 	JSON200      *ListAPIMetaIntegration
 	JSON400      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15872,6 +18067,7 @@ type MonitoringPostRunProbeResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15896,6 +18092,7 @@ type SlackWebhookDeleteResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15920,6 +18117,7 @@ type SnsDeleteResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -15968,6 +18166,7 @@ type V1DagListTasksResponse struct {
 	JSON200      *[]V1DagChildren
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -15987,17 +18186,18 @@ func (r V1DagListTasksResponse) StatusCode() int {
 	return 0
 }
 
-type V1HttpOperatorDeleteResponse struct {
+type V1SandboxProviderDeleteResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *V1HTTPOperator
+	JSON200      *V1SandboxProvider
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
-func (r V1HttpOperatorDeleteResponse) Status() string {
+func (r V1SandboxProviderDeleteResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -16005,24 +18205,25 @@ func (r V1HttpOperatorDeleteResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r V1HttpOperatorDeleteResponse) StatusCode() int {
+func (r V1SandboxProviderDeleteResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type V1HttpOperatorGetResponse struct {
+type V1SandboxProviderGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *V1HTTPOperator
+	JSON200      *V1SandboxProvider
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
-func (r V1HttpOperatorGetResponse) Status() string {
+func (r V1SandboxProviderGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -16030,24 +18231,25 @@ func (r V1HttpOperatorGetResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r V1HttpOperatorGetResponse) StatusCode() int {
+func (r V1SandboxProviderGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type V1HttpOperatorUpdateResponse struct {
+type V1SandboxProviderUpdateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *V1HTTPOperator
+	JSON200      *V1SandboxProvider
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
-func (r V1HttpOperatorUpdateResponse) Status() string {
+func (r V1SandboxProviderUpdateResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -16055,7 +18257,136 @@ func (r V1HttpOperatorUpdateResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r V1HttpOperatorUpdateResponse) StatusCode() int {
+func (r V1SandboxProviderUpdateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1SandboxProviderEventsListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1SandboxProviderEventList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1SandboxProviderEventsListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1SandboxProviderEventsListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ServerlessEndpointDeleteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ServerlessEndpoint
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ServerlessEndpointDeleteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ServerlessEndpointDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ServerlessEndpointGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ServerlessEndpoint
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ServerlessEndpointGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ServerlessEndpointGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ServerlessEndpointUpdateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ServerlessEndpoint
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ServerlessEndpointUpdateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ServerlessEndpointUpdateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ServerlessEndpointEventListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ServerlessEndpointEventList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ServerlessEndpointEventListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ServerlessEndpointEventListResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -16069,6 +18400,7 @@ type V1TaskGetResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16094,6 +18426,7 @@ type V1LogLineListResponse struct {
 	JSON200      *V1LogLineList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16119,6 +18452,7 @@ type V1TaskRestoreResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16144,6 +18478,7 @@ type V1TaskEventListResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16169,6 +18504,7 @@ type V1CelDebugResponse struct {
 	JSON200      *V1CELDebugResponse
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16187,12 +18523,86 @@ func (r V1CelDebugResponse) StatusCode() int {
 	return 0
 }
 
+type V1ConcurrencyStrategyListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ConcurrencyStrategyList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ConcurrencyStrategyListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ConcurrencyStrategyListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ConcurrencyKeyListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ConcurrencyKeyList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ConcurrencyKeyListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ConcurrencyKeyListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ConcurrencyTotalsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ConcurrencyTotals
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ConcurrencyTotalsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ConcurrencyTotalsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type V1DurableTaskBranchResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *V1BranchDurableTaskResponse
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16218,6 +18628,7 @@ type V1DurableTaskEventLogListResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16236,12 +18647,62 @@ func (r V1DurableTaskEventLogListResponse) StatusCode() int {
 	return 0
 }
 
+type V1DynamicDagCreateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1DynamicDag
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1DynamicDagCreateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1DynamicDagCreateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1DynamicDagGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1DynamicDag
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1DynamicDagGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1DynamicDagGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type V1EventListResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *V1EventList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16266,6 +18727,7 @@ type V1EventKeyListResponse struct {
 	JSON200      *EventKeyList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16290,6 +18752,7 @@ type V1EventGetResponse struct {
 	JSON200      *V1Event
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16314,6 +18777,7 @@ type V1FilterListResponse struct {
 	JSON200      *V1FilterList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16339,6 +18803,7 @@ type V1FilterCreateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16364,6 +18829,7 @@ type V1FilterDeleteResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16388,6 +18854,7 @@ type V1FilterGetResponse struct {
 	JSON200      *V1Filter
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16413,6 +18880,7 @@ type V1FilterUpdateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16437,6 +18905,7 @@ type V1TenantLogLineGetPointMetricsResponse struct {
 	JSON200      *V1LogsPointMetrics
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16462,6 +18931,7 @@ type V1TenantLogLineListResponse struct {
 	JSON200      *V1LogLineList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16480,16 +18950,17 @@ func (r V1TenantLogLineListResponse) StatusCode() int {
 	return 0
 }
 
-type V1HttpOperatorListResponse struct {
+type V1SandboxProviderListResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *V1HTTPOperatorList
+	JSON200      *V1SandboxProviderList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
-func (r V1HttpOperatorListResponse) Status() string {
+func (r V1SandboxProviderListResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -16497,24 +18968,24 @@ func (r V1HttpOperatorListResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r V1HttpOperatorListResponse) StatusCode() int {
+func (r V1SandboxProviderListResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
 	return 0
 }
 
-type V1HttpOperatorCreateResponse struct {
+type V1SandboxProviderCreateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *V1HTTPOperator
+	JSON200      *V1SandboxProvider
 	JSON400      *APIErrors
 	JSON403      *APIErrors
-	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
-func (r V1HttpOperatorCreateResponse) Status() string {
+func (r V1SandboxProviderCreateResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -16522,7 +18993,133 @@ func (r V1HttpOperatorCreateResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r V1HttpOperatorCreateResponse) StatusCode() int {
+func (r V1SandboxProviderCreateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ServerlessEndpointListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ServerlessEndpointList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ServerlessEndpointListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ServerlessEndpointListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1ServerlessEndpointCreateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1ServerlessEndpoint
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1ServerlessEndpointCreateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1ServerlessEndpointCreateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1StreamPayloadGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON404      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1StreamPayloadGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1StreamPayloadGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1StreamPayloadUploadResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1StreamPayloadRef
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON413      *APIErrors
+	JSON429      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1StreamPayloadUploadResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1StreamPayloadUploadResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type V1StreamTopicListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1StreamTopicList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+}
+
+// Status returns HTTPResponse.Status
+func (r V1StreamTopicListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1StreamTopicListResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -16535,6 +19132,7 @@ type V1TaskListStatusMetricsResponse struct {
 	JSON200      *V1TaskRunMetrics
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16560,6 +19158,7 @@ type V1TaskGetPointMetricsResponse struct {
 	JSON200      *V1TaskPointMetrics
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16586,6 +19185,7 @@ type V1TaskCancelResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16612,6 +19212,7 @@ type V1TaskReplayResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16638,6 +19239,7 @@ type V1ObservabilityGetTraceResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16662,6 +19264,7 @@ type V1WebhookListResponse struct {
 	JSON200      *V1WebhookList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16687,6 +19290,7 @@ type V1WebhookCreateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16712,6 +19316,7 @@ type V1WebhookDeleteResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16736,6 +19341,7 @@ type V1WebhookGetResponse struct {
 	JSON200      *V1Webhook
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16761,6 +19367,7 @@ type V1WebhookUpdateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16810,6 +19417,7 @@ type V1WorkflowRunListResponse struct {
 	JSON200      *V1TaskSummaryList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16829,12 +19437,38 @@ func (r V1WorkflowRunListResponse) StatusCode() int {
 	return 0
 }
 
+type V1WorkflowRunCountGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *V1WorkflowRunCount
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r V1WorkflowRunCountGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r V1WorkflowRunCountGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type V1WorkflowRunDisplayNamesListResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *V1WorkflowRunDisplayNameList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16860,6 +19494,7 @@ type V1WorkflowRunExternalIdsListResponse struct {
 	JSON200      *V1WorkflowRunExternalIdList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16885,6 +19520,7 @@ type V1WorkflowRunCreateResponse struct {
 	JSON200      *V1WorkflowRunDetails
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -16909,6 +19545,7 @@ type V1WorkflowRunGetResponse struct {
 	JSON200      *V1WorkflowRunDetails
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16935,6 +19572,7 @@ type V1WorkflowRunGetStatusResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16960,6 +19598,7 @@ type V1WorkflowRunTaskEventsListResponse struct {
 	JSON200      *V1TaskEventList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -16985,6 +19624,7 @@ type V1WorkflowRunGetTimingsResponse struct {
 	JSON200      *V1TaskTimingList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 	JSON501      *APIErrors
 }
 
@@ -17011,6 +19651,7 @@ type StepRunListArchivesResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17036,6 +19677,7 @@ type StepRunListEventsResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17060,6 +19702,7 @@ type TenantCreateResponse struct {
 	JSON200      *Tenant
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17085,6 +19728,7 @@ type TenantGetResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIError
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17109,6 +19753,7 @@ type TenantUpdateResponse struct {
 	JSON200      *Tenant
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17133,6 +19778,7 @@ type AlertEmailGroupListResponse struct {
 	JSON200      *TenantAlertEmailGroupList
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17157,6 +19803,7 @@ type AlertEmailGroupCreateResponse struct {
 	JSON201      *TenantAlertEmailGroup
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17181,6 +19828,7 @@ type TenantAlertingSettingsGetResponse struct {
 	JSON200      *TenantAlertingSettings
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17205,6 +19853,7 @@ type ApiTokenListResponse struct {
 	JSON200      *ListAPITokensResponse
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17229,6 +19878,7 @@ type ApiTokenCreateResponse struct {
 	JSON200      *CreateAPITokenResponse
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17247,12 +19897,87 @@ func (r ApiTokenCreateResponse) StatusCode() int {
 	return 0
 }
 
+type ApiTokenCapabilityListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TokenCapabilityList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r ApiTokenCapabilityListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ApiTokenCapabilityListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type TenantEntitlementsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TenantEntitlements
+	JSON400      *APIErrors
+	JSON403      *APIError
+}
+
+// Status returns HTTPResponse.Status
+func (r TenantEntitlementsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TenantEntitlementsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type TenantEntitlementsUpdateResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TenantEntitlements
+	JSON400      *APIErrors
+	JSON403      *APIError
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r TenantEntitlementsUpdateResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TenantEntitlementsUpdateResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type EventListResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *EventList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17277,7 +20002,7 @@ type EventCreateResponse struct {
 	JSON200      *Event
 	JSON400      *APIErrors
 	JSON403      *APIErrors
-	JSON429      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17302,7 +20027,7 @@ type EventCreateBulkResponse struct {
 	JSON200      *Events
 	JSON400      *APIErrors
 	JSON403      *APIErrors
-	JSON429      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17329,7 +20054,7 @@ type EventUpdateCancelResponse struct {
 	}
 	JSON400 *APIErrors
 	JSON403 *APIErrors
-	JSON429 *APIErrors
+	JSON429 *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17354,6 +20079,7 @@ type EventKeyListResponse struct {
 	JSON200      *EventKeyList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17378,7 +20104,7 @@ type EventUpdateReplayResponse struct {
 	JSON200      *EventList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
-	JSON429      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17403,6 +20129,7 @@ type EventDataGetWithTenantResponse struct {
 	JSON200      *EventData
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17428,6 +20155,7 @@ type TenantFeatureFlagEvaluateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17452,6 +20180,7 @@ type TenantInviteListResponse struct {
 	JSON200      *TenantInviteList
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17477,6 +20206,7 @@ type TenantInviteCreateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIError
 	JSON422      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17500,6 +20230,7 @@ type TenantInviteDeleteResponse struct {
 	HTTPResponse *http.Response
 	JSON200      *TenantInvite
 	JSON400      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17523,6 +20254,7 @@ type TenantInviteUpdateResponse struct {
 	HTTPResponse *http.Response
 	JSON200      *TenantInvite
 	JSON400      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17547,6 +20279,7 @@ type TenantMemberListResponse struct {
 	JSON200      *TenantMemberList
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17572,6 +20305,7 @@ type TenantMemberDeleteResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17597,6 +20331,7 @@ type TenantMemberUpdateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17621,6 +20356,7 @@ type TenantGetPrometheusMetricsResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17646,6 +20382,7 @@ type TenantGetQueueMetricsResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17669,6 +20406,7 @@ type RateLimitDeleteResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17693,6 +20431,7 @@ type RateLimitListResponse struct {
 	JSON200      *RateLimitList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17717,6 +20456,7 @@ type TenantResourcePolicyGetResponse struct {
 	JSON200      *TenantResourcePolicy
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17735,6 +20475,31 @@ func (r TenantResourcePolicyGetResponse) StatusCode() int {
 	return 0
 }
 
+type TenantRoleListResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TenantRoleList
+	JSON400      *APIErrors
+	JSON403      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r TenantRoleListResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r TenantRoleListResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type SlackWebhookListResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -17742,6 +20507,7 @@ type SlackWebhookListResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17763,6 +20529,7 @@ func (r SlackWebhookListResponse) StatusCode() int {
 type UserUpdateSlackOauthStartResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17788,6 +20555,7 @@ type SnsListResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17813,6 +20581,7 @@ type SnsCreateResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17838,6 +20607,7 @@ type TenantGetStepRunQueueMetricsResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17863,6 +20633,7 @@ type StepRunGetResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17887,6 +20658,7 @@ type StepRunUpdateCancelResponse struct {
 	JSON200      *StepRun
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17911,6 +20683,7 @@ type StepRunUpdateRerunResponse struct {
 	JSON200      *StepRun
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17936,6 +20709,7 @@ type StepRunGetSchemaResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17961,6 +20735,7 @@ type TenantGetTaskStatsResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -17986,6 +20761,7 @@ type WebhookListResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18011,6 +20787,7 @@ type WebhookCreateResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18035,6 +20812,7 @@ type WorkerListResponse struct {
 	JSON200      *WorkerList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18059,7 +20837,7 @@ type WorkflowRunUpdateReplayResponse struct {
 	JSON200      *ReplayWorkflowRunsResponse
 	JSON400      *APIErrors
 	JSON403      *APIErrors
-	JSON429      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18084,6 +20862,7 @@ type WorkflowRunGetResponse struct {
 	JSON200      *WorkflowRun
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18109,6 +20888,7 @@ type WorkflowRunGetInputResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18133,6 +20913,7 @@ type WorkflowRunGetShapeResponse struct {
 	JSON200      *WorkflowRunShape
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18158,6 +20939,7 @@ type WorkflowRunListStepRunEventsResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18182,6 +20964,7 @@ type WorkflowListResponse struct {
 	JSON200      *WorkflowList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18208,6 +20991,7 @@ type WorkflowRunCancelResponse struct {
 	}
 	JSON400 *APIErrors
 	JSON403 *APIErrors
+	JSON429 *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18232,6 +21016,7 @@ type CronWorkflowListResponse struct {
 	JSON200      *CronWorkflowsList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18255,6 +21040,7 @@ type WorkflowCronDeleteResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18280,6 +21066,7 @@ type WorkflowCronGetResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18303,6 +21090,7 @@ type WorkflowCronUpdateResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18328,6 +21116,7 @@ type WorkflowCronTriggerResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIError
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 	JSON500      *APIErrors
 }
 
@@ -18353,6 +21142,7 @@ type WorkflowRunListResponse struct {
 	JSON200      *WorkflowRunList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18377,6 +21167,7 @@ type WorkflowRunGetMetricsResponse struct {
 	JSON200      *WorkflowRunsMetrics
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18401,6 +21192,7 @@ type WorkflowScheduledListResponse struct {
 	JSON200      *ScheduledWorkflowsList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18425,6 +21217,7 @@ type WorkflowScheduledBulkDeleteResponse struct {
 	JSON200      *ScheduledWorkflowsBulkDeleteResponse
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18449,6 +21242,7 @@ type WorkflowScheduledBulkUpdateResponse struct {
 	JSON200      *ScheduledWorkflowsBulkUpdateResponse
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18472,6 +21266,7 @@ type WorkflowScheduledDeleteResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18497,6 +21292,7 @@ type WorkflowScheduledGetResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18522,6 +21318,7 @@ type WorkflowScheduledUpdateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18547,6 +21344,7 @@ type WorkflowScheduledTriggerResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 	JSON500      *APIErrors
 }
 
@@ -18573,7 +21371,7 @@ type CronWorkflowTriggerCreateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
-	JSON429      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18599,7 +21397,7 @@ type ScheduledWorkflowRunCreateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
-	JSON429      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18624,6 +21422,7 @@ type WorkflowGetWorkersCountResponse struct {
 	JSON200      *WorkflowWorkersCount
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18649,6 +21448,7 @@ type UserGetCurrentResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18757,6 +21557,7 @@ type UserListTenantInvitesResponse struct {
 	JSON200      *TenantInviteList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18780,6 +21581,7 @@ type TenantInviteAcceptResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18803,6 +21605,7 @@ type TenantInviteRejectResponse struct {
 	HTTPResponse *http.Response
 	JSON400      *APIErrors
 	JSON403      *APIError
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18854,6 +21657,7 @@ type UserUpdateLogoutResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18878,6 +21682,7 @@ type TenantMembershipsListResponse struct {
 	JSON200      *UserTenantMembershipsList
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18904,6 +21709,7 @@ type UserUpdatePasswordResponse struct {
 	JSON401      *APIErrors
 	JSON405      *APIErrors
 	JSON422      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18951,6 +21757,7 @@ func (r UserCreateResponse) StatusCode() int {
 type UserUpdateSlackOauthCallbackResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -18999,6 +21806,7 @@ type WebhookDeleteResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19024,6 +21832,7 @@ type WebhookRequestsListResponse struct {
 	JSON400      *APIErrors
 	JSON401      *APIErrors
 	JSON405      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19048,6 +21857,7 @@ type WorkerGetResponse struct {
 	JSON200      *Worker
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19072,6 +21882,7 @@ type WorkerUpdateResponse struct {
 	JSON200      *Worker
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19096,6 +21907,7 @@ type WorkflowDeleteResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19121,6 +21933,7 @@ type WorkflowGetResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19145,6 +21958,7 @@ type WorkflowUpdateResponse struct {
 	JSON200      *Workflow
 	JSON400      *APIErrors
 	JSON403      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19170,6 +21984,7 @@ type WorkflowGetMetricsResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19195,7 +22010,7 @@ type WorkflowRunCreateResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
-	JSON429      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19221,6 +22036,7 @@ type WorkflowVersionGetResponse struct {
 	JSON400      *APIErrors
 	JSON403      *APIErrors
 	JSON404      *APIErrors
+	JSON429      *TooManyRequests
 }
 
 // Status returns HTTPResponse.Status
@@ -19382,39 +22198,92 @@ func (c *ClientWithResponses) V1DagListTasksWithResponse(ctx context.Context, pa
 	return ParseV1DagListTasksResponse(rsp)
 }
 
-// V1HttpOperatorDeleteWithResponse request returning *V1HttpOperatorDeleteResponse
-func (c *ClientWithResponses) V1HttpOperatorDeleteWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1HttpOperatorDeleteResponse, error) {
-	rsp, err := c.V1HttpOperatorDelete(ctx, v1HttpOperator, reqEditors...)
+// V1SandboxProviderDeleteWithResponse request returning *V1SandboxProviderDeleteResponse
+func (c *ClientWithResponses) V1SandboxProviderDeleteWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderDeleteResponse, error) {
+	rsp, err := c.V1SandboxProviderDelete(ctx, v1SandboxProvider, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseV1HttpOperatorDeleteResponse(rsp)
+	return ParseV1SandboxProviderDeleteResponse(rsp)
 }
 
-// V1HttpOperatorGetWithResponse request returning *V1HttpOperatorGetResponse
-func (c *ClientWithResponses) V1HttpOperatorGetWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1HttpOperatorGetResponse, error) {
-	rsp, err := c.V1HttpOperatorGet(ctx, v1HttpOperator, reqEditors...)
+// V1SandboxProviderGetWithResponse request returning *V1SandboxProviderGetResponse
+func (c *ClientWithResponses) V1SandboxProviderGetWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1SandboxProviderGetResponse, error) {
+	rsp, err := c.V1SandboxProviderGet(ctx, v1SandboxProvider, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseV1HttpOperatorGetResponse(rsp)
+	return ParseV1SandboxProviderGetResponse(rsp)
 }
 
-// V1HttpOperatorUpdateWithBodyWithResponse request with arbitrary body returning *V1HttpOperatorUpdateResponse
-func (c *ClientWithResponses) V1HttpOperatorUpdateWithBodyWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1HttpOperatorUpdateResponse, error) {
-	rsp, err := c.V1HttpOperatorUpdateWithBody(ctx, v1HttpOperator, contentType, body, reqEditors...)
+// V1SandboxProviderUpdateWithBodyWithResponse request with arbitrary body returning *V1SandboxProviderUpdateResponse
+func (c *ClientWithResponses) V1SandboxProviderUpdateWithBodyWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error) {
+	rsp, err := c.V1SandboxProviderUpdateWithBody(ctx, v1SandboxProvider, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseV1HttpOperatorUpdateResponse(rsp)
+	return ParseV1SandboxProviderUpdateResponse(rsp)
 }
 
-func (c *ClientWithResponses) V1HttpOperatorUpdateWithResponse(ctx context.Context, v1HttpOperator openapi_types.UUID, body V1HttpOperatorUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1HttpOperatorUpdateResponse, error) {
-	rsp, err := c.V1HttpOperatorUpdate(ctx, v1HttpOperator, body, reqEditors...)
+func (c *ClientWithResponses) V1SandboxProviderUpdateWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, body V1SandboxProviderUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderUpdateResponse, error) {
+	rsp, err := c.V1SandboxProviderUpdate(ctx, v1SandboxProvider, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseV1HttpOperatorUpdateResponse(rsp)
+	return ParseV1SandboxProviderUpdateResponse(rsp)
+}
+
+// V1SandboxProviderEventsListWithResponse request returning *V1SandboxProviderEventsListResponse
+func (c *ClientWithResponses) V1SandboxProviderEventsListWithResponse(ctx context.Context, v1SandboxProvider openapi_types.UUID, params *V1SandboxProviderEventsListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderEventsListResponse, error) {
+	rsp, err := c.V1SandboxProviderEventsList(ctx, v1SandboxProvider, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1SandboxProviderEventsListResponse(rsp)
+}
+
+// V1ServerlessEndpointDeleteWithResponse request returning *V1ServerlessEndpointDeleteResponse
+func (c *ClientWithResponses) V1ServerlessEndpointDeleteWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointDeleteResponse, error) {
+	rsp, err := c.V1ServerlessEndpointDelete(ctx, v1ServerlessEndpoint, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointDeleteResponse(rsp)
+}
+
+// V1ServerlessEndpointGetWithResponse request returning *V1ServerlessEndpointGetResponse
+func (c *ClientWithResponses) V1ServerlessEndpointGetWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointGetResponse, error) {
+	rsp, err := c.V1ServerlessEndpointGet(ctx, v1ServerlessEndpoint, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointGetResponse(rsp)
+}
+
+// V1ServerlessEndpointUpdateWithBodyWithResponse request with arbitrary body returning *V1ServerlessEndpointUpdateResponse
+func (c *ClientWithResponses) V1ServerlessEndpointUpdateWithBodyWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointUpdateResponse, error) {
+	rsp, err := c.V1ServerlessEndpointUpdateWithBody(ctx, v1ServerlessEndpoint, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointUpdateResponse(rsp)
+}
+
+func (c *ClientWithResponses) V1ServerlessEndpointUpdateWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, body V1ServerlessEndpointUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointUpdateResponse, error) {
+	rsp, err := c.V1ServerlessEndpointUpdate(ctx, v1ServerlessEndpoint, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointUpdateResponse(rsp)
+}
+
+// V1ServerlessEndpointEventListWithResponse request returning *V1ServerlessEndpointEventListResponse
+func (c *ClientWithResponses) V1ServerlessEndpointEventListWithResponse(ctx context.Context, v1ServerlessEndpoint openapi_types.UUID, params *V1ServerlessEndpointEventListParams, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointEventListResponse, error) {
+	rsp, err := c.V1ServerlessEndpointEventList(ctx, v1ServerlessEndpoint, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointEventListResponse(rsp)
 }
 
 // V1TaskGetWithResponse request returning *V1TaskGetResponse
@@ -19470,6 +22339,33 @@ func (c *ClientWithResponses) V1CelDebugWithResponse(ctx context.Context, tenant
 	return ParseV1CelDebugResponse(rsp)
 }
 
+// V1ConcurrencyStrategyListWithResponse request returning *V1ConcurrencyStrategyListResponse
+func (c *ClientWithResponses) V1ConcurrencyStrategyListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ConcurrencyStrategyListResponse, error) {
+	rsp, err := c.V1ConcurrencyStrategyList(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ConcurrencyStrategyListResponse(rsp)
+}
+
+// V1ConcurrencyKeyListWithResponse request returning *V1ConcurrencyKeyListResponse
+func (c *ClientWithResponses) V1ConcurrencyKeyListWithResponse(ctx context.Context, tenant openapi_types.UUID, scope V1ConcurrencyScope, strategy int64, params *V1ConcurrencyKeyListParams, reqEditors ...RequestEditorFn) (*V1ConcurrencyKeyListResponse, error) {
+	rsp, err := c.V1ConcurrencyKeyList(ctx, tenant, scope, strategy, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ConcurrencyKeyListResponse(rsp)
+}
+
+// V1ConcurrencyTotalsGetWithResponse request returning *V1ConcurrencyTotalsGetResponse
+func (c *ClientWithResponses) V1ConcurrencyTotalsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1ConcurrencyTotalsGetResponse, error) {
+	rsp, err := c.V1ConcurrencyTotalsGet(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ConcurrencyTotalsGetResponse(rsp)
+}
+
 // V1DurableTaskBranchWithBodyWithResponse request with arbitrary body returning *V1DurableTaskBranchResponse
 func (c *ClientWithResponses) V1DurableTaskBranchWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DurableTaskBranchResponse, error) {
 	rsp, err := c.V1DurableTaskBranchWithBody(ctx, tenant, contentType, body, reqEditors...)
@@ -19494,6 +22390,32 @@ func (c *ClientWithResponses) V1DurableTaskEventLogListWithResponse(ctx context.
 		return nil, err
 	}
 	return ParseV1DurableTaskEventLogListResponse(rsp)
+}
+
+// V1DynamicDagCreateWithBodyWithResponse request with arbitrary body returning *V1DynamicDagCreateResponse
+func (c *ClientWithResponses) V1DynamicDagCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error) {
+	rsp, err := c.V1DynamicDagCreateWithBody(ctx, tenant, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1DynamicDagCreateResponse(rsp)
+}
+
+func (c *ClientWithResponses) V1DynamicDagCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1DynamicDagCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1DynamicDagCreateResponse, error) {
+	rsp, err := c.V1DynamicDagCreate(ctx, tenant, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1DynamicDagCreateResponse(rsp)
+}
+
+// V1DynamicDagGetWithResponse request returning *V1DynamicDagGetResponse
+func (c *ClientWithResponses) V1DynamicDagGetWithResponse(ctx context.Context, tenant openapi_types.UUID, dynamicDag openapi_types.UUID, reqEditors ...RequestEditorFn) (*V1DynamicDagGetResponse, error) {
+	rsp, err := c.V1DynamicDagGet(ctx, tenant, dynamicDag, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1DynamicDagGetResponse(rsp)
 }
 
 // V1EventListWithResponse request returning *V1EventListResponse
@@ -19602,30 +22524,83 @@ func (c *ClientWithResponses) V1TenantLogLineListWithResponse(ctx context.Contex
 	return ParseV1TenantLogLineListResponse(rsp)
 }
 
-// V1HttpOperatorListWithResponse request returning *V1HttpOperatorListResponse
-func (c *ClientWithResponses) V1HttpOperatorListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1HttpOperatorListParams, reqEditors ...RequestEditorFn) (*V1HttpOperatorListResponse, error) {
-	rsp, err := c.V1HttpOperatorList(ctx, tenant, params, reqEditors...)
+// V1SandboxProviderListWithResponse request returning *V1SandboxProviderListResponse
+func (c *ClientWithResponses) V1SandboxProviderListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1SandboxProviderListParams, reqEditors ...RequestEditorFn) (*V1SandboxProviderListResponse, error) {
+	rsp, err := c.V1SandboxProviderList(ctx, tenant, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseV1HttpOperatorListResponse(rsp)
+	return ParseV1SandboxProviderListResponse(rsp)
 }
 
-// V1HttpOperatorCreateWithBodyWithResponse request with arbitrary body returning *V1HttpOperatorCreateResponse
-func (c *ClientWithResponses) V1HttpOperatorCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1HttpOperatorCreateResponse, error) {
-	rsp, err := c.V1HttpOperatorCreateWithBody(ctx, tenant, contentType, body, reqEditors...)
+// V1SandboxProviderCreateWithBodyWithResponse request with arbitrary body returning *V1SandboxProviderCreateResponse
+func (c *ClientWithResponses) V1SandboxProviderCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error) {
+	rsp, err := c.V1SandboxProviderCreateWithBody(ctx, tenant, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseV1HttpOperatorCreateResponse(rsp)
+	return ParseV1SandboxProviderCreateResponse(rsp)
 }
 
-func (c *ClientWithResponses) V1HttpOperatorCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1HttpOperatorCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1HttpOperatorCreateResponse, error) {
-	rsp, err := c.V1HttpOperatorCreate(ctx, tenant, body, reqEditors...)
+func (c *ClientWithResponses) V1SandboxProviderCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1SandboxProviderCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1SandboxProviderCreateResponse, error) {
+	rsp, err := c.V1SandboxProviderCreate(ctx, tenant, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseV1HttpOperatorCreateResponse(rsp)
+	return ParseV1SandboxProviderCreateResponse(rsp)
+}
+
+// V1ServerlessEndpointListWithResponse request returning *V1ServerlessEndpointListResponse
+func (c *ClientWithResponses) V1ServerlessEndpointListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1ServerlessEndpointListParams, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointListResponse, error) {
+	rsp, err := c.V1ServerlessEndpointList(ctx, tenant, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointListResponse(rsp)
+}
+
+// V1ServerlessEndpointCreateWithBodyWithResponse request with arbitrary body returning *V1ServerlessEndpointCreateResponse
+func (c *ClientWithResponses) V1ServerlessEndpointCreateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointCreateResponse, error) {
+	rsp, err := c.V1ServerlessEndpointCreateWithBody(ctx, tenant, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointCreateResponse(rsp)
+}
+
+func (c *ClientWithResponses) V1ServerlessEndpointCreateWithResponse(ctx context.Context, tenant openapi_types.UUID, body V1ServerlessEndpointCreateJSONRequestBody, reqEditors ...RequestEditorFn) (*V1ServerlessEndpointCreateResponse, error) {
+	rsp, err := c.V1ServerlessEndpointCreate(ctx, tenant, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1ServerlessEndpointCreateResponse(rsp)
+}
+
+// V1StreamPayloadGetWithResponse request returning *V1StreamPayloadGetResponse
+func (c *ClientWithResponses) V1StreamPayloadGetWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1StreamPayloadGetParams, reqEditors ...RequestEditorFn) (*V1StreamPayloadGetResponse, error) {
+	rsp, err := c.V1StreamPayloadGet(ctx, tenant, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1StreamPayloadGetResponse(rsp)
+}
+
+// V1StreamPayloadUploadWithBodyWithResponse request with arbitrary body returning *V1StreamPayloadUploadResponse
+func (c *ClientWithResponses) V1StreamPayloadUploadWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*V1StreamPayloadUploadResponse, error) {
+	rsp, err := c.V1StreamPayloadUploadWithBody(ctx, tenant, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1StreamPayloadUploadResponse(rsp)
+}
+
+// V1StreamTopicListWithResponse request returning *V1StreamTopicListResponse
+func (c *ClientWithResponses) V1StreamTopicListWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1StreamTopicListParams, reqEditors ...RequestEditorFn) (*V1StreamTopicListResponse, error) {
+	rsp, err := c.V1StreamTopicList(ctx, tenant, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1StreamTopicListResponse(rsp)
 }
 
 // V1TaskListStatusMetricsWithResponse request returning *V1TaskListStatusMetricsResponse
@@ -19766,6 +22741,15 @@ func (c *ClientWithResponses) V1WorkflowRunListWithResponse(ctx context.Context,
 		return nil, err
 	}
 	return ParseV1WorkflowRunListResponse(rsp)
+}
+
+// V1WorkflowRunCountGetWithResponse request returning *V1WorkflowRunCountGetResponse
+func (c *ClientWithResponses) V1WorkflowRunCountGetWithResponse(ctx context.Context, tenant openapi_types.UUID, params *V1WorkflowRunCountGetParams, reqEditors ...RequestEditorFn) (*V1WorkflowRunCountGetResponse, error) {
+	rsp, err := c.V1WorkflowRunCountGet(ctx, tenant, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseV1WorkflowRunCountGetResponse(rsp)
 }
 
 // V1WorkflowRunDisplayNamesListWithResponse request returning *V1WorkflowRunDisplayNamesListResponse
@@ -19959,6 +22943,41 @@ func (c *ClientWithResponses) ApiTokenCreateWithResponse(ctx context.Context, te
 		return nil, err
 	}
 	return ParseApiTokenCreateResponse(rsp)
+}
+
+// ApiTokenCapabilityListWithResponse request returning *ApiTokenCapabilityListResponse
+func (c *ClientWithResponses) ApiTokenCapabilityListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApiTokenCapabilityListResponse, error) {
+	rsp, err := c.ApiTokenCapabilityList(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseApiTokenCapabilityListResponse(rsp)
+}
+
+// TenantEntitlementsGetWithResponse request returning *TenantEntitlementsGetResponse
+func (c *ClientWithResponses) TenantEntitlementsGetWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantEntitlementsGetResponse, error) {
+	rsp, err := c.TenantEntitlementsGet(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTenantEntitlementsGetResponse(rsp)
+}
+
+// TenantEntitlementsUpdateWithBodyWithResponse request with arbitrary body returning *TenantEntitlementsUpdateResponse
+func (c *ClientWithResponses) TenantEntitlementsUpdateWithBodyWithResponse(ctx context.Context, tenant openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*TenantEntitlementsUpdateResponse, error) {
+	rsp, err := c.TenantEntitlementsUpdateWithBody(ctx, tenant, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTenantEntitlementsUpdateResponse(rsp)
+}
+
+func (c *ClientWithResponses) TenantEntitlementsUpdateWithResponse(ctx context.Context, tenant openapi_types.UUID, body TenantEntitlementsUpdateJSONRequestBody, reqEditors ...RequestEditorFn) (*TenantEntitlementsUpdateResponse, error) {
+	rsp, err := c.TenantEntitlementsUpdate(ctx, tenant, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTenantEntitlementsUpdateResponse(rsp)
 }
 
 // EventListWithResponse request returning *EventListResponse
@@ -20195,6 +23214,15 @@ func (c *ClientWithResponses) TenantResourcePolicyGetWithResponse(ctx context.Co
 		return nil, err
 	}
 	return ParseTenantResourcePolicyGetResponse(rsp)
+}
+
+// TenantRoleListWithResponse request returning *TenantRoleListResponse
+func (c *ClientWithResponses) TenantRoleListWithResponse(ctx context.Context, tenant openapi_types.UUID, reqEditors ...RequestEditorFn) (*TenantRoleListResponse, error) {
+	rsp, err := c.TenantRoleList(ctx, tenant, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseTenantRoleListResponse(rsp)
 }
 
 // SlackWebhookListWithResponse request returning *SlackWebhookListResponse
@@ -20987,6 +24015,13 @@ func ParseAlertEmailGroupDeleteResponse(rsp *http.Response) (*AlertEmailGroupDel
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21027,6 +24062,13 @@ func ParseAlertEmailGroupUpdateResponse(rsp *http.Response) (*AlertEmailGroupUpd
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21059,6 +24101,13 @@ func ParseApiTokenUpdateRevokeResponse(rsp *http.Response) (*ApiTokenUpdateRevok
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -21133,6 +24182,13 @@ func ParseEventGetResponse(rsp *http.Response) (*EventGetResponse, error) {
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21172,6 +24228,13 @@ func ParseEventDataGetResponse(rsp *http.Response) (*EventDataGetResponse, error
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -21239,6 +24302,13 @@ func ParseMetadataListIntegrationsResponse(rsp *http.Response) (*MetadataListInt
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21264,6 +24334,13 @@ func ParseMonitoringPostRunProbeResponse(rsp *http.Response) (*MonitoringPostRun
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -21305,6 +24382,13 @@ func ParseSlackWebhookDeleteResponse(rsp *http.Response) (*SlackWebhookDeleteRes
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21344,6 +24428,13 @@ func ParseSnsDeleteResponse(rsp *http.Response) (*SnsDeleteResponse, error) {
 			return nil, err
 		}
 		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -21425,6 +24516,13 @@ func ParseV1DagListTasksResponse(rsp *http.Response) (*V1DagListTasksResponse, e
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -21437,22 +24535,22 @@ func ParseV1DagListTasksResponse(rsp *http.Response) (*V1DagListTasksResponse, e
 	return response, nil
 }
 
-// ParseV1HttpOperatorDeleteResponse parses an HTTP response from a V1HttpOperatorDeleteWithResponse call
-func ParseV1HttpOperatorDeleteResponse(rsp *http.Response) (*V1HttpOperatorDeleteResponse, error) {
+// ParseV1SandboxProviderDeleteResponse parses an HTTP response from a V1SandboxProviderDeleteWithResponse call
+func ParseV1SandboxProviderDeleteResponse(rsp *http.Response) (*V1SandboxProviderDeleteResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &V1HttpOperatorDeleteResponse{
+	response := &V1SandboxProviderDeleteResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest V1HTTPOperator
+		var dest V1SandboxProvider
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -21478,28 +24576,35 @@ func ParseV1HttpOperatorDeleteResponse(rsp *http.Response) (*V1HttpOperatorDelet
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
 	return response, nil
 }
 
-// ParseV1HttpOperatorGetResponse parses an HTTP response from a V1HttpOperatorGetWithResponse call
-func ParseV1HttpOperatorGetResponse(rsp *http.Response) (*V1HttpOperatorGetResponse, error) {
+// ParseV1SandboxProviderGetResponse parses an HTTP response from a V1SandboxProviderGetWithResponse call
+func ParseV1SandboxProviderGetResponse(rsp *http.Response) (*V1SandboxProviderGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &V1HttpOperatorGetResponse{
+	response := &V1SandboxProviderGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest V1HTTPOperator
+		var dest V1SandboxProvider
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -21525,28 +24630,35 @@ func ParseV1HttpOperatorGetResponse(rsp *http.Response) (*V1HttpOperatorGetRespo
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
 	return response, nil
 }
 
-// ParseV1HttpOperatorUpdateResponse parses an HTTP response from a V1HttpOperatorUpdateWithResponse call
-func ParseV1HttpOperatorUpdateResponse(rsp *http.Response) (*V1HttpOperatorUpdateResponse, error) {
+// ParseV1SandboxProviderUpdateResponse parses an HTTP response from a V1SandboxProviderUpdateWithResponse call
+func ParseV1SandboxProviderUpdateResponse(rsp *http.Response) (*V1SandboxProviderUpdateResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &V1HttpOperatorUpdateResponse{
+	response := &V1SandboxProviderUpdateResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest V1HTTPOperator
+		var dest V1SandboxProvider
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -21572,6 +24684,276 @@ func ParseV1HttpOperatorUpdateResponse(rsp *http.Response) (*V1HttpOperatorUpdat
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1SandboxProviderEventsListResponse parses an HTTP response from a V1SandboxProviderEventsListWithResponse call
+func ParseV1SandboxProviderEventsListResponse(rsp *http.Response) (*V1SandboxProviderEventsListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1SandboxProviderEventsListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1SandboxProviderEventList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ServerlessEndpointDeleteResponse parses an HTTP response from a V1ServerlessEndpointDeleteWithResponse call
+func ParseV1ServerlessEndpointDeleteResponse(rsp *http.Response) (*V1ServerlessEndpointDeleteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ServerlessEndpointDeleteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ServerlessEndpoint
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ServerlessEndpointGetResponse parses an HTTP response from a V1ServerlessEndpointGetWithResponse call
+func ParseV1ServerlessEndpointGetResponse(rsp *http.Response) (*V1ServerlessEndpointGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ServerlessEndpointGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ServerlessEndpoint
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ServerlessEndpointUpdateResponse parses an HTTP response from a V1ServerlessEndpointUpdateWithResponse call
+func ParseV1ServerlessEndpointUpdateResponse(rsp *http.Response) (*V1ServerlessEndpointUpdateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ServerlessEndpointUpdateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ServerlessEndpoint
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ServerlessEndpointEventListResponse parses an HTTP response from a V1ServerlessEndpointEventListWithResponse call
+func ParseV1ServerlessEndpointEventListResponse(rsp *http.Response) (*V1ServerlessEndpointEventListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ServerlessEndpointEventListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ServerlessEndpointEventList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -21620,6 +25002,13 @@ func ParseV1TaskGetResponse(rsp *http.Response) (*V1TaskGetResponse, error) {
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -21666,6 +25055,13 @@ func ParseV1LogLineListResponse(rsp *http.Response) (*V1LogLineListResponse, err
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -21714,6 +25110,13 @@ func ParseV1TaskRestoreResponse(rsp *http.Response) (*V1TaskRestoreResponse, err
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21761,6 +25164,13 @@ func ParseV1TaskEventListResponse(rsp *http.Response) (*V1TaskEventListResponse,
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -21789,6 +25199,140 @@ func ParseV1CelDebugResponse(rsp *http.Response) (*V1CelDebugResponse, error) {
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest V1CELDebugResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ConcurrencyStrategyListResponse parses an HTTP response from a V1ConcurrencyStrategyListWithResponse call
+func ParseV1ConcurrencyStrategyListResponse(rsp *http.Response) (*V1ConcurrencyStrategyListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ConcurrencyStrategyListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ConcurrencyStrategyList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ConcurrencyKeyListResponse parses an HTTP response from a V1ConcurrencyKeyListWithResponse call
+func ParseV1ConcurrencyKeyListResponse(rsp *http.Response) (*V1ConcurrencyKeyListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ConcurrencyKeyListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ConcurrencyKeyList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ConcurrencyTotalsGetResponse parses an HTTP response from a V1ConcurrencyTotalsGetWithResponse call
+func ParseV1ConcurrencyTotalsGetResponse(rsp *http.Response) (*V1ConcurrencyTotalsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ConcurrencyTotalsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ConcurrencyTotals
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -21848,6 +25392,13 @@ func ParseV1DurableTaskBranchResponse(rsp *http.Response) (*V1DurableTaskBranchR
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21869,6 +25420,100 @@ func ParseV1DurableTaskEventLogListResponse(rsp *http.Response) (*V1DurableTaskE
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest V1DurableEventLogList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1DynamicDagCreateResponse parses an HTTP response from a V1DynamicDagCreateWithResponse call
+func ParseV1DynamicDagCreateResponse(rsp *http.Response) (*V1DynamicDagCreateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1DynamicDagCreateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1DynamicDag
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1DynamicDagGetResponse parses an HTTP response from a V1DynamicDagGetWithResponse call
+func ParseV1DynamicDagGetResponse(rsp *http.Response) (*V1DynamicDagGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1DynamicDagGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1DynamicDag
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -21935,6 +25580,13 @@ func ParseV1EventListResponse(rsp *http.Response) (*V1EventListResponse, error) 
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -21974,6 +25626,13 @@ func ParseV1EventKeyListResponse(rsp *http.Response) (*V1EventKeyListResponse, e
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -22015,6 +25674,13 @@ func ParseV1EventGetResponse(rsp *http.Response) (*V1EventGetResponse, error) {
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -22054,6 +25720,13 @@ func ParseV1FilterListResponse(rsp *http.Response) (*V1FilterListResponse, error
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -22102,6 +25775,13 @@ func ParseV1FilterCreateResponse(rsp *http.Response) (*V1FilterCreateResponse, e
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -22149,6 +25829,13 @@ func ParseV1FilterDeleteResponse(rsp *http.Response) (*V1FilterDeleteResponse, e
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -22188,6 +25875,13 @@ func ParseV1FilterGetResponse(rsp *http.Response) (*V1FilterGetResponse, error) 
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -22236,6 +25930,13 @@ func ParseV1FilterUpdateResponse(rsp *http.Response) (*V1FilterUpdateResponse, e
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -22275,6 +25976,13 @@ func ParseV1TenantLogLineGetPointMetricsResponse(rsp *http.Response) (*V1TenantL
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
@@ -22323,27 +26031,34 @@ func ParseV1TenantLogLineListResponse(rsp *http.Response) (*V1TenantLogLineListR
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
 }
 
-// ParseV1HttpOperatorListResponse parses an HTTP response from a V1HttpOperatorListWithResponse call
-func ParseV1HttpOperatorListResponse(rsp *http.Response) (*V1HttpOperatorListResponse, error) {
+// ParseV1SandboxProviderListResponse parses an HTTP response from a V1SandboxProviderListWithResponse call
+func ParseV1SandboxProviderListResponse(rsp *http.Response) (*V1SandboxProviderListResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &V1HttpOperatorListResponse{
+	response := &V1SandboxProviderListResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest V1HTTPOperatorList
+		var dest V1SandboxProviderList
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -22363,27 +26078,128 @@ func ParseV1HttpOperatorListResponse(rsp *http.Response) (*V1HttpOperatorListRes
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
 }
 
-// ParseV1HttpOperatorCreateResponse parses an HTTP response from a V1HttpOperatorCreateWithResponse call
-func ParseV1HttpOperatorCreateResponse(rsp *http.Response) (*V1HttpOperatorCreateResponse, error) {
+// ParseV1SandboxProviderCreateResponse parses an HTTP response from a V1SandboxProviderCreateWithResponse call
+func ParseV1SandboxProviderCreateResponse(rsp *http.Response) (*V1SandboxProviderCreateResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &V1HttpOperatorCreateResponse{
+	response := &V1SandboxProviderCreateResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest V1HTTPOperator
+		var dest V1SandboxProvider
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ServerlessEndpointListResponse parses an HTTP response from a V1ServerlessEndpointListWithResponse call
+func ParseV1ServerlessEndpointListResponse(rsp *http.Response) (*V1ServerlessEndpointListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ServerlessEndpointListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ServerlessEndpointList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1ServerlessEndpointCreateResponse parses an HTTP response from a V1ServerlessEndpointCreateWithResponse call
+func ParseV1ServerlessEndpointCreateResponse(rsp *http.Response) (*V1ServerlessEndpointCreateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1ServerlessEndpointCreateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1ServerlessEndpoint
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -22409,6 +26225,154 @@ func ParseV1HttpOperatorCreateResponse(rsp *http.Response) (*V1HttpOperatorCreat
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1StreamPayloadGetResponse parses an HTTP response from a V1StreamPayloadGetWithResponse call
+func ParseV1StreamPayloadGetResponse(rsp *http.Response) (*V1StreamPayloadGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1StreamPayloadGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1StreamPayloadUploadResponse parses an HTTP response from a V1StreamPayloadUploadWithResponse call
+func ParseV1StreamPayloadUploadResponse(rsp *http.Response) (*V1StreamPayloadUploadResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1StreamPayloadUploadResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1StreamPayloadRef
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1StreamTopicListResponse parses an HTTP response from a V1StreamTopicListWithResponse call
+func ParseV1StreamTopicListResponse(rsp *http.Response) (*V1StreamTopicListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1StreamTopicListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1StreamTopicList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	}
 
@@ -22449,6 +26413,13 @@ func ParseV1TaskListStatusMetricsResponse(rsp *http.Response) (*V1TaskListStatus
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
@@ -22496,6 +26467,13 @@ func ParseV1TaskGetPointMetricsResponse(rsp *http.Response) (*V1TaskGetPointMetr
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
@@ -22551,6 +26529,13 @@ func ParseV1TaskCancelResponse(rsp *http.Response) (*V1TaskCancelResponse, error
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -22604,6 +26589,13 @@ func ParseV1TaskReplayResponse(rsp *http.Response) (*V1TaskReplayResponse, error
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
@@ -22659,6 +26651,13 @@ func ParseV1ObservabilityGetTraceResponse(rsp *http.Response) (*V1ObservabilityG
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -22698,6 +26697,13 @@ func ParseV1WebhookListResponse(rsp *http.Response) (*V1WebhookListResponse, err
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -22746,6 +26752,13 @@ func ParseV1WebhookCreateResponse(rsp *http.Response) (*V1WebhookCreateResponse,
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -22793,6 +26806,13 @@ func ParseV1WebhookDeleteResponse(rsp *http.Response) (*V1WebhookDeleteResponse,
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -22832,6 +26852,13 @@ func ParseV1WebhookGetResponse(rsp *http.Response) (*V1WebhookGetResponse, error
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -22879,6 +26906,13 @@ func ParseV1WebhookUpdateResponse(rsp *http.Response) (*V1WebhookUpdateResponse,
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -22967,12 +27001,66 @@ func ParseV1WorkflowRunListResponse(rsp *http.Response) (*V1WorkflowRunListRespo
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON501 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseV1WorkflowRunCountGetResponse parses an HTTP response from a V1WorkflowRunCountGetWithResponse call
+func ParseV1WorkflowRunCountGetResponse(rsp *http.Response) (*V1WorkflowRunCountGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &V1WorkflowRunCountGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1WorkflowRunCount
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -23013,6 +27101,13 @@ func ParseV1WorkflowRunDisplayNamesListResponse(rsp *http.Response) (*V1Workflow
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
@@ -23061,6 +27156,13 @@ func ParseV1WorkflowRunExternalIdsListResponse(rsp *http.Response) (*V1WorkflowR
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -23108,6 +27210,13 @@ func ParseV1WorkflowRunCreateResponse(rsp *http.Response) (*V1WorkflowRunCreateR
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23147,6 +27256,13 @@ func ParseV1WorkflowRunGetResponse(rsp *http.Response) (*V1WorkflowRunGetRespons
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
@@ -23202,6 +27318,13 @@ func ParseV1WorkflowRunGetStatusResponse(rsp *http.Response) (*V1WorkflowRunGetS
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -23249,6 +27372,13 @@ func ParseV1WorkflowRunTaskEventsListResponse(rsp *http.Response) (*V1WorkflowRu
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -23295,6 +27425,13 @@ func ParseV1WorkflowRunGetTimingsResponse(rsp *http.Response) (*V1WorkflowRunGet
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
 		var dest APIErrors
@@ -23350,6 +27487,13 @@ func ParseStepRunListArchivesResponse(rsp *http.Response) (*StepRunListArchivesR
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23397,6 +27541,13 @@ func ParseStepRunListEventsResponse(rsp *http.Response) (*StepRunListEventsRespo
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23436,6 +27587,13 @@ func ParseTenantCreateResponse(rsp *http.Response) (*TenantCreateResponse, error
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -23484,6 +27642,13 @@ func ParseTenantGetResponse(rsp *http.Response) (*TenantGetResponse, error) {
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23523,6 +27688,13 @@ func ParseTenantUpdateResponse(rsp *http.Response) (*TenantUpdateResponse, error
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -23564,6 +27736,13 @@ func ParseAlertEmailGroupListResponse(rsp *http.Response) (*AlertEmailGroupListR
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23603,6 +27782,13 @@ func ParseAlertEmailGroupCreateResponse(rsp *http.Response) (*AlertEmailGroupCre
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -23644,6 +27830,13 @@ func ParseTenantAlertingSettingsGetResponse(rsp *http.Response) (*TenantAlerting
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23683,6 +27876,13 @@ func ParseApiTokenListResponse(rsp *http.Response) (*ApiTokenListResponse, error
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -23724,6 +27924,147 @@ func ParseApiTokenCreateResponse(rsp *http.Response) (*ApiTokenCreateResponse, e
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseApiTokenCapabilityListResponse parses an HTTP response from a ApiTokenCapabilityListWithResponse call
+func ParseApiTokenCapabilityListResponse(rsp *http.Response) (*ApiTokenCapabilityListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ApiTokenCapabilityListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TokenCapabilityList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTenantEntitlementsGetResponse parses an HTTP response from a TenantEntitlementsGetWithResponse call
+func ParseTenantEntitlementsGetResponse(rsp *http.Response) (*TenantEntitlementsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TenantEntitlementsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TenantEntitlements
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTenantEntitlementsUpdateResponse parses an HTTP response from a TenantEntitlementsUpdateWithResponse call
+func ParseTenantEntitlementsUpdateResponse(rsp *http.Response) (*TenantEntitlementsUpdateResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TenantEntitlementsUpdateResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TenantEntitlements
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23763,6 +28104,13 @@ func ParseEventListResponse(rsp *http.Response) (*EventListResponse, error) {
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -23805,7 +28153,7 @@ func ParseEventCreateResponse(rsp *http.Response) (*EventCreateResponse, error) 
 		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -23852,7 +28200,7 @@ func ParseEventCreateBulkResponse(rsp *http.Response) (*EventCreateBulkResponse,
 		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -23901,7 +28249,7 @@ func ParseEventUpdateCancelResponse(rsp *http.Response) (*EventUpdateCancelRespo
 		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -23947,6 +28295,13 @@ func ParseEventKeyListResponse(rsp *http.Response) (*EventKeyListResponse, error
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -23988,7 +28343,7 @@ func ParseEventUpdateReplayResponse(rsp *http.Response) (*EventUpdateReplayRespo
 		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -24033,6 +28388,13 @@ func ParseEventDataGetWithTenantResponse(rsp *http.Response) (*EventDataGetWithT
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24081,6 +28443,13 @@ func ParseTenantFeatureFlagEvaluateResponse(rsp *http.Response) (*TenantFeatureF
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24120,6 +28489,13 @@ func ParseTenantInviteListResponse(rsp *http.Response) (*TenantInviteListRespons
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24168,6 +28544,13 @@ func ParseTenantInviteCreateResponse(rsp *http.Response) (*TenantInviteCreateRes
 		}
 		response.JSON422 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24201,6 +28584,13 @@ func ParseTenantInviteDeleteResponse(rsp *http.Response) (*TenantInviteDeleteRes
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24233,6 +28623,13 @@ func ParseTenantInviteUpdateResponse(rsp *http.Response) (*TenantInviteUpdateRes
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24273,6 +28670,13 @@ func ParseTenantMemberListResponse(rsp *http.Response) (*TenantMemberListRespons
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24321,6 +28725,13 @@ func ParseTenantMemberDeleteResponse(rsp *http.Response) (*TenantMemberDeleteRes
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24368,6 +28779,13 @@ func ParseTenantMemberUpdateResponse(rsp *http.Response) (*TenantMemberUpdateRes
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24407,6 +28825,13 @@ func ParseTenantGetPrometheusMetricsResponse(rsp *http.Response) (*TenantGetProm
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24455,6 +28880,13 @@ func ParseTenantGetQueueMetricsResponse(rsp *http.Response) (*TenantGetQueueMetr
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24487,6 +28919,13 @@ func ParseRateLimitDeleteResponse(rsp *http.Response) (*RateLimitDeleteResponse,
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24528,6 +28967,13 @@ func ParseRateLimitListResponse(rsp *http.Response) (*RateLimitListResponse, err
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24567,6 +29013,60 @@ func ParseTenantResourcePolicyGetResponse(rsp *http.Response) (*TenantResourcePo
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseTenantRoleListResponse parses an HTTP response from a TenantRoleListWithResponse call
+func ParseTenantRoleListResponse(rsp *http.Response) (*TenantRoleListResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &TenantRoleListResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TenantRoleList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24615,6 +29115,13 @@ func ParseSlackWebhookListResponse(rsp *http.Response) (*SlackWebhookListRespons
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24631,6 +29138,16 @@ func ParseUserUpdateSlackOauthStartResponse(rsp *http.Response) (*UserUpdateSlac
 	response := &UserUpdateSlackOauthStartResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24677,6 +29194,13 @@ func ParseSnsListResponse(rsp *http.Response) (*SnsListResponse, error) {
 			return nil, err
 		}
 		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24725,6 +29249,13 @@ func ParseSnsCreateResponse(rsp *http.Response) (*SnsCreateResponse, error) {
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24771,6 +29302,13 @@ func ParseTenantGetStepRunQueueMetricsResponse(rsp *http.Response) (*TenantGetSt
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24819,6 +29357,13 @@ func ParseStepRunGetResponse(rsp *http.Response) (*StepRunGetResponse, error) {
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24859,6 +29404,13 @@ func ParseStepRunUpdateCancelResponse(rsp *http.Response) (*StepRunUpdateCancelR
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24898,6 +29450,13 @@ func ParseStepRunUpdateRerunResponse(rsp *http.Response) (*StepRunUpdateRerunRes
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -24946,6 +29505,13 @@ func ParseStepRunGetSchemaResponse(rsp *http.Response) (*StepRunGetSchemaRespons
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -24992,6 +29558,13 @@ func ParseTenantGetTaskStatsResponse(rsp *http.Response) (*TenantGetTaskStatsRes
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25040,6 +29613,13 @@ func ParseWebhookListResponse(rsp *http.Response) (*WebhookListResponse, error) 
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25087,6 +29667,13 @@ func ParseWebhookCreateResponse(rsp *http.Response) (*WebhookCreateResponse, err
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25126,6 +29713,13 @@ func ParseWorkerListResponse(rsp *http.Response) (*WorkerListResponse, error) {
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25168,7 +29762,7 @@ func ParseWorkflowRunUpdateReplayResponse(rsp *http.Response) (*WorkflowRunUpdat
 		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -25213,6 +29807,13 @@ func ParseWorkflowRunGetResponse(rsp *http.Response) (*WorkflowRunGetResponse, e
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25261,6 +29862,13 @@ func ParseWorkflowRunGetInputResponse(rsp *http.Response) (*WorkflowRunGetInputR
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25300,6 +29908,13 @@ func ParseWorkflowRunGetShapeResponse(rsp *http.Response) (*WorkflowRunGetShapeR
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25348,6 +29963,13 @@ func ParseWorkflowRunListStepRunEventsResponse(rsp *http.Response) (*WorkflowRun
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25387,6 +30009,13 @@ func ParseWorkflowListResponse(rsp *http.Response) (*WorkflowListResponse, error
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25430,6 +30059,13 @@ func ParseWorkflowRunCancelResponse(rsp *http.Response) (*WorkflowRunCancelRespo
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25470,6 +30106,13 @@ func ParseCronWorkflowListResponse(rsp *http.Response) (*CronWorkflowListRespons
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25502,6 +30145,13 @@ func ParseWorkflowCronDeleteResponse(rsp *http.Response) (*WorkflowCronDeleteRes
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25550,6 +30200,13 @@ func ParseWorkflowCronGetResponse(rsp *http.Response) (*WorkflowCronGetResponse,
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25582,6 +30239,13 @@ func ParseWorkflowCronUpdateResponse(rsp *http.Response) (*WorkflowCronUpdateRes
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25630,6 +30294,13 @@ func ParseWorkflowCronTriggerResponse(rsp *http.Response) (*WorkflowCronTriggerR
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest APIErrors
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -25677,6 +30348,13 @@ func ParseWorkflowRunListResponse(rsp *http.Response) (*WorkflowRunListResponse,
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25716,6 +30394,13 @@ func ParseWorkflowRunGetMetricsResponse(rsp *http.Response) (*WorkflowRunGetMetr
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25757,6 +30442,13 @@ func ParseWorkflowScheduledListResponse(rsp *http.Response) (*WorkflowScheduledL
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25796,6 +30488,13 @@ func ParseWorkflowScheduledBulkDeleteResponse(rsp *http.Response) (*WorkflowSche
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25837,6 +30536,13 @@ func ParseWorkflowScheduledBulkUpdateResponse(rsp *http.Response) (*WorkflowSche
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25869,6 +30575,13 @@ func ParseWorkflowScheduledDeleteResponse(rsp *http.Response) (*WorkflowSchedule
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -25917,6 +30630,13 @@ func ParseWorkflowScheduledGetResponse(rsp *http.Response) (*WorkflowScheduledGe
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -25964,6 +30684,13 @@ func ParseWorkflowScheduledUpdateResponse(rsp *http.Response) (*WorkflowSchedule
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26010,6 +30737,13 @@ func ParseWorkflowScheduledTriggerResponse(rsp *http.Response) (*WorkflowSchedul
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest APIErrors
@@ -26066,7 +30800,7 @@ func ParseCronWorkflowTriggerCreateResponse(rsp *http.Response) (*CronWorkflowTr
 		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -26120,7 +30854,7 @@ func ParseScheduledWorkflowRunCreateResponse(rsp *http.Response) (*ScheduledWork
 		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -26165,6 +30899,13 @@ func ParseWorkflowGetWorkersCountResponse(rsp *http.Response) (*WorkflowGetWorke
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -26212,6 +30953,13 @@ func ParseUserGetCurrentResponse(rsp *http.Response) (*UserGetCurrentResponse, e
 			return nil, err
 		}
 		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -26317,6 +31065,13 @@ func ParseUserListTenantInvitesResponse(rsp *http.Response) (*UserListTenantInvi
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26350,6 +31105,13 @@ func ParseTenantInviteAcceptResponse(rsp *http.Response) (*TenantInviteAcceptRes
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26382,6 +31144,13 @@ func ParseTenantInviteRejectResponse(rsp *http.Response) (*TenantInviteRejectRes
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -26484,6 +31253,13 @@ func ParseUserUpdateLogoutResponse(rsp *http.Response) (*UserUpdateLogoutRespons
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26523,6 +31299,13 @@ func ParseTenantMembershipsListResponse(rsp *http.Response) (*TenantMembershipsL
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -26577,6 +31360,13 @@ func ParseUserUpdatePasswordResponse(rsp *http.Response) (*UserUpdatePasswordRes
 			return nil, err
 		}
 		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -26650,6 +31440,16 @@ func ParseUserUpdateSlackOauthCallbackResponse(rsp *http.Response) (*UserUpdateS
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -26716,6 +31516,13 @@ func ParseWebhookDeleteResponse(rsp *http.Response) (*WebhookDeleteResponse, err
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26763,6 +31570,13 @@ func ParseWebhookRequestsListResponse(rsp *http.Response) (*WebhookRequestsListR
 		}
 		response.JSON405 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26802,6 +31616,13 @@ func ParseWorkerGetResponse(rsp *http.Response) (*WorkerGetResponse, error) {
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -26843,6 +31664,13 @@ func ParseWorkerUpdateResponse(rsp *http.Response) (*WorkerUpdateResponse, error
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26882,6 +31710,13 @@ func ParseWorkflowDeleteResponse(rsp *http.Response) (*WorkflowDeleteResponse, e
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -26930,6 +31765,13 @@ func ParseWorkflowGetResponse(rsp *http.Response) (*WorkflowGetResponse, error) 
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
 	}
 
 	return response, nil
@@ -26969,6 +31811,13 @@ func ParseWorkflowUpdateResponse(rsp *http.Response) (*WorkflowUpdateResponse, e
 			return nil, err
 		}
 		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -27016,6 +31865,13 @@ func ParseWorkflowGetMetricsResponse(rsp *http.Response) (*WorkflowGetMetricsRes
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 
@@ -27065,7 +31921,7 @@ func ParseWorkflowRunCreateResponse(rsp *http.Response) (*WorkflowRunCreateRespo
 		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
-		var dest APIErrors
+		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -27117,6 +31973,13 @@ func ParseWorkflowVersionGetResponse(rsp *http.Response) (*WorkflowVersionGetRes
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	}
 

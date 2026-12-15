@@ -1,4 +1,10 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 
 type DisplayableTheme = 'dark' | 'light';
 type SelectableTheme = DisplayableTheme | 'system';
@@ -25,14 +31,16 @@ const initialState: ThemeProviderState = {
 
 const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
 
-const getThemeToDisplay = (theme: SelectableTheme): DisplayableTheme => {
-  if (theme === 'system') {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'dark'
-      : 'light';
-  }
-  return theme;
+const darkSchemeQuery = '(prefers-color-scheme: dark)';
+
+const subscribeToSystemTheme = (onChange: () => void) => {
+  const mediaQuery = window.matchMedia(darkSchemeQuery);
+  mediaQuery.addEventListener('change', onChange);
+  return () => mediaQuery.removeEventListener('change', onChange);
 };
+
+const getSystemTheme = (): DisplayableTheme =>
+  window.matchMedia(darkSchemeQuery).matches ? 'dark' : 'light';
 
 export function ThemeProvider({
   children,
@@ -44,37 +52,17 @@ export function ThemeProvider({
     () => (localStorage.getItem(storageKey) as SelectableTheme) || defaultTheme,
   );
 
-  const [currentlyVisibleTheme, setCurrentlyVisibleTheme] =
-    useState<DisplayableTheme>(() => getThemeToDisplay(theme));
+  const systemTheme = useSyncExternalStore(
+    subscribeToSystemTheme,
+    getSystemTheme,
+  );
+  const currentlyVisibleTheme = theme === 'system' ? systemTheme : theme;
 
   useEffect(() => {
     const root = window.document.documentElement;
-
     root.classList.remove('light', 'dark');
-
-    const themeToDisplay = getThemeToDisplay(theme);
-    setCurrentlyVisibleTheme(themeToDisplay);
-    root.classList.add(themeToDisplay);
-  }, [theme]);
-
-  useEffect(() => {
-    if (theme !== 'system') {
-      return;
-    }
-
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = () => {
-      const themeToDisplay = getThemeToDisplay('system');
-      setCurrentlyVisibleTheme(themeToDisplay);
-
-      const root = window.document.documentElement;
-      root.classList.remove('light', 'dark');
-      root.classList.add(themeToDisplay);
-    };
-
-    mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
-  }, [theme]);
+    root.classList.add(currentlyVisibleTheme);
+  }, [currentlyVisibleTheme]);
 
   const setThemeAndLocal = (theme: SelectableTheme) => {
     localStorage.setItem(storageKey, theme);

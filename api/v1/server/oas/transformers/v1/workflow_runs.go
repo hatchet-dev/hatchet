@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -81,7 +82,12 @@ func WorkflowRunDataToV1TaskSummary(task *v1.WorkflowRunData, workflowIdsToNames
 		parentTaskExternalId = &parentTaskExternalIdValue
 	}
 
-	status, isEvicted := mapOlapStatus(string(task.ReadableStatus))
+	status, isEvicted := mapOlapStatus(task.ReadableStatus)
+
+	runType := enums.V1RunKindDAG
+	if task.Kind == enums.V1RunKindTASK {
+		runType = enums.V1RunKindTASK
+	}
 
 	summary := gen.V1TaskSummary{
 		Metadata: gen.APIResourceMeta{
@@ -105,7 +111,7 @@ func WorkflowRunDataToV1TaskSummary(task *v1.WorkflowRunData, workflowIdsToNames
 		TaskExternalId:        task.ExternalID,
 		TaskId:                taskId,
 		TaskInsertedAt:        task.InsertedAt.Time,
-		Type:                  gen.V1WorkflowTypeDAG,
+		Type:                  runType,
 		WorkflowName:          workflowName,
 		StepId:                &stepId,
 		ActionId:              &actionId,
@@ -210,7 +216,7 @@ func PopulateTaskRunDataRowToV1TaskSummary(task *v1.TaskWithPayloads, workflowNa
 	retryCount := int(task.RetryCount)
 	attempt := retryCount + 1
 
-	taskStatus, isEvicted := mapOlapStatus(string(task.Status))
+	taskStatus, isEvicted := mapOlapStatus(task.Status)
 
 	var idempotencyKey *string
 
@@ -241,7 +247,7 @@ func PopulateTaskRunDataRowToV1TaskSummary(task *v1.TaskWithPayloads, workflowNa
 		TaskExternalId:        task.ExternalID,
 		TaskId:                int(task.ID),
 		TaskInsertedAt:        task.InsertedAt.Time,
-		Type:                  gen.V1WorkflowTypeTASK,
+		Type:                  enums.V1RunKindTASK,
 		WorkflowName:          workflowName,
 		StepId:                &stepId,
 		ActionId:              &task.ActionID,

@@ -1,5 +1,6 @@
 import type { VisibleRange } from './trace-timeline-utils';
-import { useState, useCallback, useRef, type RefObject } from 'react';
+import { useState, useCallback, useLayoutEffect, useRef } from 'react';
+import type { RefObject } from 'react';
 
 export type BrushRange = { lo: number; hi: number };
 
@@ -18,7 +19,9 @@ export function useBrushZoom(
   const [brushRange, setBrushRange] = useState<BrushRange | null>(null);
 
   const valuesRef = useRef(timelineValues);
-  valuesRef.current = timelineValues;
+  useLayoutEffect(() => {
+    valuesRef.current = timelineValues;
+  }, [timelineValues]);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {

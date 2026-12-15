@@ -1,15 +1,15 @@
 import asyncio
 import json
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Annotated, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, Self, assert_never
 
 import grpc.aio
 from pydantic import BaseModel, Field
-from typing_extensions import Never, Self
 
 from hatchet_sdk.clients.admin import (
     AdminClient,
@@ -24,6 +24,7 @@ from hatchet_sdk.contracts.v1.dispatcher_pb2 import (
     DurableTaskEventLogEntryCompletedResponse,
     DurableTaskEvictInvocationRequest,
     DurableTaskMemoRequest,
+    DurableTaskReceivedSatisfiedOrder,
     DurableTaskRequest,
     DurableTaskRequestRegisterWorker,
     DurableTaskResponse,
@@ -40,7 +41,14 @@ from hatchet_sdk.utils.api_auth import create_authorization_header
 from hatchet_sdk.utils.cache import DurableInvocationCallbackCache, TTLCache
 from hatchet_sdk.utils.typing import JSONSerializableMapping
 
+if TYPE_CHECKING:
+    from hatchet_sdk.contracts.v1.dispatcher_pb2_grpc import V1DispatcherAsyncStub
+
 DEFAULT_RECONNECT_INTERVAL = 3  # seconds
+
+WORKER_STATUS_RESEND_INTERVAL_SECONDS = 5.0
+WORKER_STATUS_RESEND_MIN_PENDING_SECONDS = 2.0
+WORKER_STATUS_MAX_ENTRIES_PER_REQUEST = 10_000
 
 
 @dataclass(frozen=True)
@@ -85,7 +93,9 @@ class DurableTaskEventRunAck(BaseModel):
     ack_type: Literal["run"] = "run"
     invocation_count: int
     durable_task_external_id: str
-    run_entries: list[DurableTaskRunAckEntry] = Field(default_factory=list)
+    run_entries: list[DurableTaskRunAckEntry] = Field(
+        default_factory=list[DurableTaskRunAckEntry]
+    )
 
 
 class DurableTaskEventMemoAck(BaseModel):
@@ -148,7 +158,7 @@ InvocationCount = int
 PendingCallback = tuple[TaskExternalId, InvocationCount, BranchId, NodeId]
 PendingEventAck = tuple[TaskExternalId, InvocationCount]
 PendingEvictionAck = tuple[TaskExternalId, InvocationCount]
-CompletionOrderKey = tuple[TaskExternalId, InvocationCount]
+InvocationKey = tuple[TaskExternalId, InvocationCount]
 
 
 def _swallow_future_result(
@@ -159,11 +169,24 @@ def _swallow_future_result(
 
 
 @dataclass
-class OrderedCompletionQueue:
+class OrderedSatisfiedEntryQueue:
     pending: deque[tuple[PendingCallback, "DurableTaskEventLogEntryResult"]] = field(
-        default_factory=deque
+        default_factory=deque[tuple[PendingCallback, DurableTaskEventLogEntryResult]]
     )
-    delivered: set[PendingCallback] = field(default_factory=set)
+    delivered: set[PendingCallback] = field(default_factory=set[PendingCallback])
+    pending_keys: set[PendingCallback] = field(default_factory=set[PendingCallback])
+
+    def enqueue(
+        self, key: PendingCallback, result: "DurableTaskEventLogEntryResult"
+    ) -> None:
+        self.delivered.add(key)
+        self.pending_keys.add(key)
+        self.pending.append((key, result))
+
+    def dequeue_head(self) -> tuple[PendingCallback, "DurableTaskEventLogEntryResult"]:
+        head = self.pending.popleft()
+        self.pending_keys.discard(head[0])
+        return head
 
 
 class DurableEventListener:
@@ -172,7 +195,7 @@ class DurableEventListener:
         config: ClientConfig,
         admin_client: AdminClient,
         on_server_evict: Callable[[str, int], None] | None = None,
-    ):
+    ) -> None:
         self.config = config
         self.token = config.token
         self.admin_client = admin_client
@@ -180,7 +203,7 @@ class DurableEventListener:
         self._worker_id: str | None = None
 
         self._conn: grpc.aio.Channel | None = None
-        self._stub: V1DispatcherStub | None = None
+        self._stub: V1DispatcherAsyncStub | None = None
         self._stream: (
             grpc.aio.StreamStreamCall[DurableTaskRequest, DurableTaskResponse] | None
         ) = None
@@ -194,18 +217,25 @@ class DurableEventListener:
             asyncio.Future[DurableTaskEventLogEntryResult]
         ](on_evict=self._cancel_superseded_callback)
 
-        # Completions held in server delivery order until their waiters can
-        # consume them without overtaking an earlier-delivered completion.
+        # Satisfied entries held in server delivery order until their waiters can
+        # consume them without overtaking an earlier-delivered entry.
         # The TTL only garbage-collects queues for invocations that died
         # without consuming everything; the server stall-evicts long before.
-        self._ordered_completions: TTLCache[
-            CompletionOrderKey, OrderedCompletionQueue
+        self._ordered_satisfied_entries: TTLCache[
+            InvocationKey, OrderedSatisfiedEntryQueue
         ] = TTLCache(ttl=timedelta(minutes=5))
+
+        # Reported in worker status requests so that after a reconnect the server resumes
+        # ordered delivery where this worker left off instead of waiting for orders it already sent.
+        self._highest_received_satisfied_orders: dict[InvocationKey, int] = {}
 
         self._receive_task: asyncio.Task[None] | None = None
         self._send_task: asyncio.Task[None] | None = None
         self._running = False
         self._start_lock = asyncio.Lock()
+        self._worker_status_send_scheduled = False
+        self._newly_waiting_keys: set[PendingCallback] = set()
+        self._waiting_since: dict[PendingCallback, float] = {}
 
         self._on_server_evict = on_server_evict
 
@@ -239,16 +269,13 @@ class DurableEventListener:
         self._stub = V1DispatcherStub(self._conn)
         self._request_queue = asyncio.Queue()
 
-        self._stream = cast(
-            grpc.aio.StreamStreamCall[DurableTaskRequest, DurableTaskResponse],
-            self._stub.DurableTask(
-                self._request_iterator(),  # type: ignore[arg-type]
-                metadata=create_authorization_header(self.token),
-            ),
+        self._stream = self._stub.DurableTask(
+            self._request_iterator(),
+            metadata=create_authorization_header(self.token),
         )
 
         await self._register_worker()
-        await self._poll_worker_status()
+        self._enqueue_worker_status()
 
         if old_queue is not None:
             carried_over = 0
@@ -256,7 +283,7 @@ class DurableEventListener:
                 try:
                     self._request_queue.put_nowait(old_queue.get_nowait())
                     carried_over += 1
-                except asyncio.QueueEmpty:  # noqa: PERF203
+                except asyncio.QueueEmpty:
                     break
             if carried_over:
                 logger.info(
@@ -284,7 +311,7 @@ class DurableEventListener:
 
     async def stop(self) -> None:
         self._running = False
-        self._ordered_completions.stop_eviction_job()
+        self._ordered_satisfied_entries.stop_eviction_job()
 
         self._fail_all_pending(Exception("DurableListener stopped"))
 
@@ -312,33 +339,77 @@ class DurableEventListener:
 
     async def _send_loop(self) -> None:
         while self._running:
-            await asyncio.sleep(1)
-            await self._poll_worker_status()
+            await asyncio.sleep(WORKER_STATUS_RESEND_INTERVAL_SECONDS)
+            self._enqueue_worker_status_for_long_pending_waiters()
 
-    async def _poll_worker_status(self) -> None:
-        if self._request_queue is None or self._worker_id is None:
+    def _register_waiting_key(self, key: PendingCallback) -> None:
+        self._waiting_since[key] = time.monotonic()
+        self._newly_waiting_keys.add(key)
+
+    def _schedule_worker_status_send(self) -> None:
+        if self._worker_status_send_scheduled:
             return
 
-        if not self._pending_callbacks:
-            return
+        self._worker_status_send_scheduled = True
+        asyncio.get_running_loop().call_soon(self._send_newly_waiting_worker_status)
 
-        waiting = [
-            DurableTaskAwaitedCompletedEntry(
-                durable_task_external_id=task_ext_id,
-                invocation_count=inv_count,
-                node_id=node_id,
-                branch_id=branch_id,
-            )
-            for (task_ext_id, inv_count, branch_id, node_id) in self._pending_callbacks
-        ]
+    def _send_newly_waiting_worker_status(self) -> None:
+        self._worker_status_send_scheduled = False
+        keys = [k for k in self._newly_waiting_keys if k in self._pending_callbacks]
+        self._newly_waiting_keys.clear()
+        self._enqueue_worker_status_for(keys)
 
-        request = DurableTaskRequest(
-            worker_status=DurableTaskWorkerStatusRequest(
-                worker_id=self._worker_id,
-                waiting_entries=waiting,
-            )
+    def _enqueue_worker_status_for_long_pending_waiters(self) -> None:
+        cutoff = time.monotonic() - WORKER_STATUS_RESEND_MIN_PENDING_SECONDS
+        self._waiting_since = {
+            k: since
+            for k, since in self._waiting_since.items()
+            if k in self._pending_callbacks
+        }
+        self._enqueue_worker_status_for(
+            [k for k, since in self._waiting_since.items() if since <= cutoff]
         )
-        await self._request_queue.put(request)
+
+    def _enqueue_worker_status(self) -> None:
+        self._newly_waiting_keys.clear()
+        self._enqueue_worker_status_for(list(self._pending_callbacks))
+
+    def _enqueue_worker_status_for(self, keys: list[PendingCallback]) -> None:
+        if self._request_queue is None or self._worker_id is None or not keys:
+            return
+
+        for start in range(0, len(keys), WORKER_STATUS_MAX_ENTRIES_PER_REQUEST):
+            chunk = keys[start : start + WORKER_STATUS_MAX_ENTRIES_PER_REQUEST]
+            invocations_in_chunk = {
+                (task_ext_id, inv_count) for (task_ext_id, inv_count, _, _) in chunk
+            }
+            request = DurableTaskRequest(
+                worker_status=DurableTaskWorkerStatusRequest(
+                    worker_id=self._worker_id,
+                    waiting_entries=[
+                        DurableTaskAwaitedCompletedEntry(
+                            durable_task_external_id=task_ext_id,
+                            invocation_count=inv_count,
+                            node_id=node_id,
+                            branch_id=branch_id,
+                        )
+                        for (task_ext_id, inv_count, branch_id, node_id) in chunk
+                    ],
+                    received_satisfied_orders=[
+                        DurableTaskReceivedSatisfiedOrder(
+                            durable_task_external_id=task_ext_id,
+                            invocation_count=inv_count,
+                            highest_received_satisfied_order=self._highest_received_satisfied_orders[
+                                (task_ext_id, inv_count)
+                            ],
+                        )
+                        for (task_ext_id, inv_count) in invocations_in_chunk
+                        if (task_ext_id, inv_count)
+                        in self._highest_received_satisfied_orders
+                    ],
+                )
+            )
+            self._request_queue.put_nowait(request)
 
     def _fail_pending_acks(self, exc: Exception) -> None:
         for future in self._pending_event_acks.values():
@@ -358,7 +429,8 @@ class DurableEventListener:
             if not future.done():
                 future.set_exception(exc)
         self._pending_callbacks.clear()
-        self._ordered_completions.clear()
+        self._ordered_satisfied_entries.clear()
+        self._highest_received_satisfied_orders.clear()
 
     async def _receive_loop(self) -> None:
         while self._running:
@@ -479,20 +551,24 @@ class DurableEventListener:
                 completed.ref.node_id,
             )
             result = DurableTaskEventLogEntryResult.from_proto(completed)
-            order_key: CompletionOrderKey = (
+            order_key: InvocationKey = (
                 completed.ref.durable_task_external_id,
                 completed.ref.invocation_count,
             )
             queue = (
-                self._ordered_completions[order_key]
-                if order_key in self._ordered_completions
-                else OrderedCompletionQueue()
+                self._ordered_satisfied_entries[order_key]
+                if order_key in self._ordered_satisfied_entries
+                else OrderedSatisfiedEntryQueue()
             )
+            if completed.HasField("satisfied_order"):
+                self._highest_received_satisfied_orders[order_key] = max(
+                    self._highest_received_satisfied_orders.get(order_key, 0),
+                    completed.satisfied_order,
+                )
             if completed_key not in queue.delivered:
-                queue.delivered.add(completed_key)
-                queue.pending.append((completed_key, result))
-            elif all(k != completed_key for k, _ in queue.pending):
-                # Re-delivery of a completion that already drained (reconnect,
+                queue.enqueue(completed_key, result)
+            elif completed_key not in queue.pending_keys:
+                # Re-delivery of a satisfied entry that was already delivered (reconnect,
                 # worker-status re-send, or a repeated wait on a node deduped by
                 # child key). Its satisfied_order was released before anything
                 # still queued, so handing it straight to a waiter keeps order.
@@ -501,8 +577,8 @@ class DurableEventListener:
                     del self._pending_callbacks[completed_key]
                     if not redelivered_future.done():
                         redelivered_future.set_result(result)
-            self._ordered_completions[order_key] = queue
-            self._drain_ordered_completions(order_key)
+            self._ordered_satisfied_entries[order_key] = queue
+            self._deliver_ordered_satisfied_entries(order_key)
         elif response.HasField("eviction_ack"):
             eviction_ack = response.eviction_ack
             eviction_key = (
@@ -596,7 +672,7 @@ class DurableEventListener:
     ) -> DurableTaskEventAck:
         try:
             return await asyncio.wait_for(future, timeout=self._EVENT_ACK_TIMEOUT_S)
-        except (TimeoutError, asyncio.TimeoutError) as err:
+        except TimeoutError as err:
             if self._pending_event_acks.get(key) is future:
                 self._pending_event_acks.pop(key, None)
             raise TimeoutError(
@@ -626,7 +702,7 @@ class DurableEventListener:
         all_run_entries: list[DurableTaskRunAckEntry] = []
         key = (durable_task_external_id, invocation_count)
 
-        for chunk in self.admin_client.chunk_workflow_runs(trigger_opts_list):
+        for chunk in self.admin_client.chunk_workflow_runs(trigger_opts_list, 100):
             future: asyncio.Future[DurableTaskEventAck] = asyncio.Future()
             self._pending_event_acks[key] = future
 
@@ -671,46 +747,45 @@ class DurableEventListener:
 
         request: DurableTaskRequest
 
-        if isinstance(event, WaitForEvent):
-            wait_req = DurableTaskWaitForRequest(
-                durable_task_external_id=durable_task_external_id,
-                invocation_count=invocation_count,
-                wait_for_conditions=event.wait_for_conditions,
-                label=event.label,
-            )
+        match event:
+            case WaitForEvent():
+                wait_req = DurableTaskWaitForRequest(
+                    durable_task_external_id=durable_task_external_id,
+                    invocation_count=invocation_count,
+                    wait_for_conditions=event.wait_for_conditions,
+                    label=event.label,
+                )
 
-            request = DurableTaskRequest(wait_for=wait_req)
-        elif isinstance(event, MemoEvent):
-            memo_req = DurableTaskMemoRequest(
-                durable_task_external_id=durable_task_external_id,
-                invocation_count=invocation_count,
-                key=event.memo_key,
-            )
+                request = DurableTaskRequest(wait_for=wait_req)
+            case MemoEvent():
+                memo_req = DurableTaskMemoRequest(
+                    durable_task_external_id=durable_task_external_id,
+                    invocation_count=invocation_count,
+                    key=event.memo_key,
+                )
 
-            if event.result is not None:
-                memo_req.payload = event.result.encode("utf-8")
+                if event.result is not None:
+                    memo_req.payload = event.result.encode("utf-8")
 
-            request = DurableTaskRequest(memo=memo_req)
-
-        else:
-            e: Never = event
-            raise ValueError(f"Unknown durable task send event: {e}")
+                request = DurableTaskRequest(memo=memo_req)
+            case _ as unreachable:
+                assert_never(unreachable)
 
         await self._request_queue.put(request)
 
         return await self._await_event_ack(key, future)
 
-    def _drain_ordered_completions(self, order_key: CompletionOrderKey) -> None:
-        """Hand queued completions to their waiters strictly in delivery order.
+    def _deliver_ordered_satisfied_entries(self, order_key: InvocationKey) -> None:
+        """Hand queued satisfied entries to their waiters strictly in delivery order.
 
-        Stops at the first completion whose waiter has not registered yet:
-        releasing a later completion first would resume its coroutine ahead of
+        Stops at the first entry whose waiter has not registered yet:
+        releasing a later entry first would resume its coroutine ahead of
         the recorded order and diverge the re-emitted event sequence.
         """
-        if order_key not in self._ordered_completions:
+        if order_key not in self._ordered_satisfied_entries:
             return
 
-        queue = self._ordered_completions[order_key]
+        queue = self._ordered_satisfied_entries[order_key]
 
         while queue.pending:
             head_key, result = queue.pending[0]
@@ -718,12 +793,12 @@ class DurableEventListener:
             if future is None:
                 break
 
-            queue.pending.popleft()
+            queue.dequeue_head()
             del self._pending_callbacks[head_key]
             if not future.done():
                 future.set_result(result)
 
-    ## we need this so that a memo wait + completion before a wait doesn't cause a hang / deadlock
+    ## we need this so that a memo wait + satisfied entry before a wait doesn't cause a hang / deadlock
     def consume_callback_without_blocking(
         self,
         durable_task_external_id: str,
@@ -738,7 +813,10 @@ class DurableEventListener:
         future: asyncio.Future[DurableTaskEventLogEntryResult] = asyncio.Future()
         future.add_done_callback(_swallow_future_result)
         self._pending_callbacks[key] = future
-        self._drain_ordered_completions((durable_task_external_id, invocation_count))
+        self._register_waiting_key(key)
+        self._deliver_ordered_satisfied_entries(
+            (durable_task_external_id, invocation_count)
+        )
 
     async def wait_for_callback(
         self,
@@ -754,15 +832,18 @@ class DurableEventListener:
 
         future: asyncio.Future[DurableTaskEventLogEntryResult] = asyncio.Future()
         self._pending_callbacks[key] = future
-        self._drain_ordered_completions((durable_task_external_id, invocation_count))
+        self._register_waiting_key(key)
+        self._deliver_ordered_satisfied_entries(
+            (durable_task_external_id, invocation_count)
+        )
         if not future.done():
-            await self._poll_worker_status()
+            self._schedule_worker_status_send()
         return await future
 
     def cleanup_task_state(
         self, durable_task_external_id: str, invocation_count: int
     ) -> None:
-        """Remove pending callbacks, acks, and buffered completions for old invocations of a task."""
+        """Remove pending callbacks, acks, and buffered satisfied entries for old invocations of a task."""
         stale_cb_keys = [
             k
             for k in self._pending_callbacks
@@ -785,11 +866,19 @@ class DurableEventListener:
 
         stale_order_keys = [
             ok
-            for ok in self._ordered_completions
+            for ok in self._ordered_satisfied_entries
             if ok[0] == durable_task_external_id and ok[1] <= invocation_count
         ]
         for ok in stale_order_keys:
-            del self._ordered_completions[ok]
+            del self._ordered_satisfied_entries[ok]
+
+        stale_received_order_keys = [
+            ok
+            for ok in self._highest_received_satisfied_orders
+            if ok[0] == durable_task_external_id and ok[1] <= invocation_count
+        ]
+        for ok in stale_received_order_keys:
+            del self._highest_received_satisfied_orders[ok]
 
     _EVICTION_ACK_TIMEOUT_S = 30.0
 
@@ -822,7 +911,7 @@ class DurableEventListener:
 
         try:
             await asyncio.wait_for(ack_future, timeout=self._EVICTION_ACK_TIMEOUT_S)
-        except asyncio.TimeoutError as err:
+        except TimeoutError as err:
             self._pending_eviction_acks.pop(eviction_key, None)
             raise TimeoutError(
                 f"Eviction ack timed out after {self._EVICTION_ACK_TIMEOUT_S:.0f}s "

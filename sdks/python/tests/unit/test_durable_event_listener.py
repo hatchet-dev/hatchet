@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
-from typing import Any
+import contextlib
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
@@ -10,7 +10,6 @@ import grpc.aio
 import pytest
 
 from hatchet_sdk.clients.listeners.durable_event_listener import (
-    DEFAULT_RECONNECT_INTERVAL,
     DurableEventListener,
     DurableTaskEventWaitForAck,
     WaitForEvent,
@@ -22,6 +21,9 @@ from hatchet_sdk.contracts.v1.dispatcher_pb2 import (
     DurableTaskResponse,
 )
 from hatchet_sdk.contracts.v1.shared.condition_pb2 import DurableEventListenerConditions
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 _MODULE = "hatchet_sdk.clients.listeners.durable_event_listener"
 
@@ -47,7 +49,8 @@ class ControllableStream:
         if kind == "end":
             raise StopAsyncIteration
         if kind == "error":
-            raise value  # type: ignore[misc]
+            assert isinstance(value, BaseException)
+            raise value
         return value
 
 
@@ -109,15 +112,11 @@ class _Harness:
         await self.listener.start(worker_id)
 
     async def teardown(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             await self.listener.stop()
-        except Exception:
-            pass
         for s in self.streams:
-            try:
+            with contextlib.suppress(Exception):
                 s.end()
-            except Exception:
-                pass
         for p in self._patches:
             p.stop()
 
@@ -209,8 +208,8 @@ async def test_fail_pending_acks_clears_event_acks(harness: _Harness) -> None:
     harness.add_hanging_stream()
     await harness.start()
 
-    future: asyncio.Future[object] = asyncio.get_event_loop().create_future()
-    harness.listener._pending_event_acks[("task1", 1)] = future  # type: ignore[assignment]
+    future = asyncio.get_event_loop().create_future()
+    harness.listener._pending_event_acks[("task1", 1)] = future
 
     harness.listener._fail_pending_acks(ConnectionResetError("disconnected"))
 
@@ -225,11 +224,11 @@ async def test_pending_callbacks_survive_disconnect(harness: _Harness) -> None:
 
     await harness.start()
 
-    future: asyncio.Future[object] = asyncio.get_event_loop().create_future()
+    future = asyncio.get_event_loop().create_future()
     future.add_done_callback(
         lambda f: f.exception() if f.done() and not f.cancelled() else None
     )
-    harness.listener._pending_callbacks[("task1", 1, 0, 1)] = future  # type: ignore[assignment]
+    harness.listener._pending_callbacks[("task1", 1, 0, 1)] = future
 
     await asyncio.sleep(0.15)
 
@@ -245,7 +244,7 @@ async def test_fail_pending_acks_clears_eviction_acks_on_disconnect(
 
     await harness.start()
 
-    future: asyncio.Future[None] = asyncio.get_event_loop().create_future()
+    future: asyncio.Future[None] = asyncio.Future()
     harness.listener._pending_eviction_acks[("task1", 1)] = future
 
     await asyncio.sleep(0.15)
@@ -261,8 +260,8 @@ async def test_event_acks_rejected_when_stream_ends(harness: _Harness) -> None:
     await harness.start()
     await asyncio.sleep(0.05)
 
-    future: asyncio.Future[object] = asyncio.get_event_loop().create_future()
-    harness.listener._pending_event_acks[("task1", 1)] = future  # type: ignore[assignment]
+    future = asyncio.get_event_loop().create_future()
+    harness.listener._pending_event_acks[("task1", 1)] = future
 
     stream1.end()
     await asyncio.sleep(0.15)
@@ -280,8 +279,8 @@ async def test_event_acks_rejected_when_stream_errors(harness: _Harness) -> None
     await harness.start()
     await asyncio.sleep(0.05)
 
-    future: asyncio.Future[object] = asyncio.get_event_loop().create_future()
-    harness.listener._pending_event_acks[("task1", 1)] = future  # type: ignore[assignment]
+    future = asyncio.get_event_loop().create_future()
+    harness.listener._pending_event_acks[("task1", 1)] = future
 
     stream1.fail(_make_grpc_error(grpc.StatusCode.UNAVAILABLE, "gone"))
     await asyncio.sleep(0.15)
@@ -310,15 +309,12 @@ async def test_survives_connect_failure_and_keeps_running(harness: _Harness) -> 
     await harness.start()
     await asyncio.sleep(0.05)
 
-    import hatchet_sdk.clients.listeners.durable_event_listener as mod
-
-    original_new_conn = getattr(mod, "new_conn")
-    setattr(mod, "new_conn", MagicMock(side_effect=ConnectionError("network down")))
-
-    stream1.end()
-    await asyncio.sleep(0.3)
-
-    setattr(mod, "new_conn", original_new_conn)
+    with patch(
+        "hatchet_sdk.clients.listeners.durable_event_listener.new_conn",
+        side_effect=ConnectionError("network down"),
+    ):
+        stream1.end()
+        await asyncio.sleep(0.3)
 
     assert harness.listener._running is True
 
@@ -355,7 +351,7 @@ def _wait_for_event() -> WaitForEvent:
 
 
 def _drain_queue(queue: asyncio.Queue[DurableTaskRequest]) -> list[DurableTaskRequest]:
-    items = []
+    items: list[DurableTaskRequest] = []
     while not queue.empty():
         items.append(queue.get_nowait())
     return items
@@ -442,3 +438,120 @@ async def test_send_event_eviction_cancel_propagates_not_timeout(
 
     with pytest.raises(asyncio.CancelledError):
         await send_task
+
+
+async def test_concurrent_waiters_send_single_worker_status(
+    harness: _Harness,
+) -> None:
+    harness.add_hanging_stream()
+    await harness.start()
+
+    assert harness.listener._request_queue is not None
+    _drain_queue(harness.listener._request_queue)
+
+    waiter_count = 500
+    waiters = [
+        asyncio.create_task(harness.listener.wait_for_callback("task-1", 1, 0, node))
+        for node in range(waiter_count)
+    ]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    status_requests = [
+        r
+        for r in _drain_queue(harness.listener._request_queue)
+        if r.HasField("worker_status")
+    ]
+
+    assert len(status_requests) == 1
+    assert len(status_requests[0].worker_status.waiting_entries) == waiter_count
+
+    for w in waiters:
+        w.cancel()
+
+
+async def _register_waiters(
+    listener: DurableEventListener, task_id: str, nodes: range
+) -> list[asyncio.Task[Any]]:
+    waiters = [
+        asyncio.create_task(listener.wait_for_callback(task_id, 1, 0, node))
+        for node in nodes
+    ]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    return waiters
+
+
+def _status_requests(
+    queue: asyncio.Queue[DurableTaskRequest],
+) -> list[DurableTaskRequest]:
+    return [r for r in _drain_queue(queue) if r.HasField("worker_status")]
+
+
+async def test_later_registrations_send_only_new_waiters(harness: _Harness) -> None:
+    harness.add_hanging_stream()
+    await harness.start()
+    assert harness.listener._request_queue is not None
+    _drain_queue(harness.listener._request_queue)
+
+    first = await _register_waiters(harness.listener, "task-1", range(300))
+    _status_requests(harness.listener._request_queue)
+
+    second = await _register_waiters(harness.listener, "task-2", range(50))
+    requests = _status_requests(harness.listener._request_queue)
+
+    assert len(requests) == 1
+    entries = requests[0].worker_status.waiting_entries
+    assert len(entries) == 50
+    assert {e.durable_task_external_id for e in entries} == {"task-2"}
+
+    for w in first + second:
+        w.cancel()
+
+
+async def test_periodic_status_resend_skips_recently_registered_waiters(
+    harness: _Harness,
+) -> None:
+    harness.add_hanging_stream()
+    await harness.start()
+    assert harness.listener._request_queue is not None
+    _drain_queue(harness.listener._request_queue)
+
+    waiters = await _register_waiters(harness.listener, "task-1", range(10))
+    _status_requests(harness.listener._request_queue)
+
+    harness.listener._enqueue_worker_status_for_long_pending_waiters()
+    assert _status_requests(harness.listener._request_queue) == []
+
+    old_key = ("task-1", 1, 0, 3)
+    harness.listener._waiting_since[old_key] -= 60
+    harness.listener._enqueue_worker_status_for_long_pending_waiters()
+    requests = _status_requests(harness.listener._request_queue)
+
+    assert len(requests) == 1
+    assert [e.node_id for e in requests[0].worker_status.waiting_entries] == [3]
+
+    for w in waiters:
+        w.cancel()
+
+
+async def test_full_status_is_chunked(harness: _Harness) -> None:
+    harness.add_hanging_stream()
+    await harness.start()
+    assert harness.listener._request_queue is not None
+    _drain_queue(harness.listener._request_queue)
+
+    waiters = await _register_waiters(harness.listener, "task-1", range(25))
+    _status_requests(harness.listener._request_queue)
+
+    with patch(f"{_MODULE}.WORKER_STATUS_MAX_ENTRIES_PER_REQUEST", 10):
+        harness.listener._enqueue_worker_status()
+
+    sizes = [
+        len(r.worker_status.waiting_entries)
+        for r in _status_requests(harness.listener._request_queue)
+    ]
+    assert sizes == [10, 10, 5]
+
+    for w in waiters:
+        w.cancel()

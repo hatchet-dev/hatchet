@@ -1,9 +1,9 @@
-import { Notification, NotificationColor } from './types';
-import { queries, TenantResource, TenantResourceLimit } from '@/lib/api';
-import {
-  getResourceLimitStatus,
-  ResourceLimitStatus,
-} from '@/lib/resource-limit-status';
+import { tenantResourceDismissKey } from './dismissed';
+import type { Notification, NotificationColor } from './types';
+import type { TenantResourceLimit } from '@/lib/api';
+import { queries, TenantResource } from '@/lib/api';
+import type { ResourceLimitStatus } from '@/lib/resource-limit-status';
+import { getResourceLimitStatus } from '@/lib/resource-limit-status';
 import { useAppContext } from '@/providers/app-context';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
@@ -19,6 +19,9 @@ const resourceLabels = {
   [TenantResource.CRON]: 'Cron Triggers',
   [TenantResource.SCHEDULE]: 'Schedule Triggers',
   [TenantResource.INCOMING_WEBHOOK]: 'Incoming Webhooks',
+  [TenantResource.STREAM_TOPIC]: 'Stream Topics',
+  [TenantResource.STREAM_MESSAGE]: 'Stream Messages',
+  [TenantResource.STREAM_RETENTION]: 'Stream Retention',
 } as const satisfies Record<TenantResource, string>;
 
 const statusToColor: Record<
@@ -51,6 +54,7 @@ const limitToNotification = (
         : `Approaching ${label} limit`,
     message: `${tenantName}: ${limit.value} / ${limit.limitValue} used`,
     timestamp: limit.metadata.createdAt,
+    dismissKey: tenantResourceDismissKey(tenantId, limit.resource, status),
     url: appRoutes.tenantSettingsBillingRoute.to.replace('$tenant', tenantId),
   };
 };

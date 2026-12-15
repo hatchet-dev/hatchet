@@ -8,7 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import { Separator } from '@/components/v1/ui/separator';
-import {
+import type {
   OrganizationMember,
   UserGroup,
 } from '@/lib/api/generated/control-plane/data-contracts';
@@ -27,7 +27,7 @@ import {
   TrashIcon,
 } from '@heroicons/react/24/outline';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useCallback, useState } from 'react';
 
 interface UserGroupsTabProps {

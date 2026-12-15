@@ -229,10 +229,50 @@ func New(fs ...MessageQueueImplOpt) (func() error, *MessageQueueImpl, error) {
 		return nil, nil, fmt.Errorf("failed to initialize queue: %w", err)
 	}
 
+	for _, q := range msgqueue.RetiredQueues {
+		// a queue that cannot be deleted yet is left for a later start
+		if err := deleteRetiredQueue(opts.url, q); err != nil {
+			t.l.Info().Err(err).Str("queue_name", q.Name()).Msg("not deleting retired queue")
+		}
+	}
+
 	return func() error {
 		cancel()
 		return nil
 	}, t, nil
+}
+
+// deleteRetiredQueue deletes a queue and then its dead letter queues, stopping
+// at the first one the broker refuses. A queue with consumers is refused: an
+// older version may still read it during a rolling upgrade.
+//
+// It uses its own connection because a refusal closes the channel, and for a
+// quorum queue the whole connection. Quorum queues are always refused, since
+// they cannot be deleted only if unused.
+func deleteRetiredQueue(url string, q msgqueue.Queue) error {
+	conn, err := amqp.Dial(url)
+
+	if err != nil {
+		return err
+	}
+
+	defer conn.Close() // nolint: errcheck
+
+	ch, err := conn.Channel()
+
+	if err != nil {
+		return err
+	}
+
+	dlq := q.DLQ().Name()
+
+	for _, name := range []string{q.Name(), getTmpDLQName(dlq), getProcDLQName(dlq)} {
+		if _, err := ch.QueueDelete(name, true, false, false); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (t *MessageQueueImpl) Clone() (func() error, msgqueue.MessageQueue, error) {
@@ -244,8 +284,8 @@ func (t *MessageQueueImpl) SetQOS(prefetchCount int) {
 }
 
 const (
-	mb                       = 1024 * 1024 // 1 MB in bytes
-	maxSizeErrorLogThreshold = 10 * mb
+	mb                      = 1024 * 1024 // 1 MB in bytes
+	maxSizeWarnLogThreshold = 10 * mb
 )
 
 func (t *MessageQueueImpl) SendMessage(ctx context.Context, q msgqueue.Queue, msg *msgqueue.Message) error {
@@ -393,8 +433,8 @@ func (t *MessageQueueImpl) pubMessage(ctx context.Context, q msgqueue.Queue, msg
 		return nil
 	}
 
-	if bodySize > maxSizeErrorLogThreshold {
-		t.l.Error().
+	if bodySize > maxSizeWarnLogThreshold {
+		t.l.Warn().
 			Int("message_size_bytes", bodySize).
 			Int("num_messages", len(msg.Payloads)).
 			Str("tenant_id", msg.TenantID.String()).

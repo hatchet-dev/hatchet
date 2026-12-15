@@ -32,6 +32,9 @@ import {
   CreateTenantInviteRequest,
   CreateUserGroupRequest,
   ListAPIMetaIntegration,
+  MagicLinkAccepted,
+  MagicLinkConfirmRequest,
+  MagicLinkRequest,
   ManagementTokenList,
   Organization,
   OrganizationAvailableShardList,
@@ -40,10 +43,13 @@ import {
   OrganizationEntitlements,
   OrganizationForUserList,
   OrganizationInviteList,
+  OrganizationInvoices,
   OrganizationMember,
   OrganizationPaymentMethodList,
   OrganizationTenant,
   OrganizationTenantResourceLimitsList,
+  OrganizationUsage,
+  OrganizationUsageTimeseries,
   RejectOrganizationInviteRequest,
   RejectTenantInviteRequest,
   RemoveOrganizationMembersRequest,
@@ -57,6 +63,7 @@ import {
   TenantInviteList,
   TenantMember,
   TenantMemberList,
+  TenantName,
   TenantTransferMemberPreviewList,
   TransferTenantRequest,
   UpdateOrganizationMemberRequest,
@@ -65,6 +72,7 @@ import {
   UpdateOrganizationSubscriptionResponse,
   UpdateTenantInviteRequest,
   UpdateTenantMemberRequest,
+  UpdateTenantNameRequest,
   UpdateUserGroupRequest,
   User,
   UserChangePasswordRequest,
@@ -151,6 +159,46 @@ export class Api<
   cloudUserUpdateLogin = (data: UserLoginRequest, params: RequestParams = {}) =>
     this.request<User, APIErrors>({
       path: `/api/v1/control-plane/users/login`,
+      method: "POST",
+      body: data,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Sends a one-time login link when the address is allowed to use one. The response is the same when the address is unknown, already registered, required to use SSO, cooling down, or when delivery fails.
+   *
+   * @tags User
+   * @name CloudUserCreateMagicLink
+   * @summary Request magic login link
+   * @request POST:/api/v1/control-plane/users/magic-link
+   */
+  cloudUserCreateMagicLink = (
+    data: MagicLinkRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<MagicLinkAccepted, APIErrors>({
+      path: `/api/v1/control-plane/users/magic-link`,
+      method: "POST",
+      body: data,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Confirms a one-time login link and creates a browser session. The link is consumed only by this request.
+   *
+   * @tags User
+   * @name CloudUserUpdateMagicLink
+   * @summary Confirm magic login link
+   * @request POST:/api/v1/control-plane/users/magic-link/confirm
+   */
+  cloudUserUpdateMagicLink = (
+    data: MagicLinkConfirmRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<User, APIErrors>({
+      path: `/api/v1/control-plane/users/magic-link/confirm`,
       method: "POST",
       body: data,
       type: ContentType.Json,
@@ -411,6 +459,23 @@ export class Api<
       body: data,
       secure: true,
       type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Archive an organization
+   *
+   * @tags Management
+   * @name OrganizationArchive
+   * @summary Archive Organization
+   * @request DELETE:/api/v1/control-plane/organizations/{organization}
+   * @secure
+   */
+  organizationArchive = (organization: string, params: RequestParams = {}) =>
+    this.request<Organization, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}`,
+      method: "DELETE",
+      secure: true,
       format: "json",
       ...params,
     });
@@ -1421,6 +1486,29 @@ export class Api<
       ...params,
     });
   /**
+   * @description Rename a tenant. The control plane stores the name and syncs it to the shard that hosts the tenant. The slug is unchanged.
+   *
+   * @tags Tenant
+   * @name TenantUpdate
+   * @summary Rename Tenant
+   * @request PATCH:/api/v1/control-plane/tenants/{tenant}
+   * @secure
+   */
+  tenantUpdate = (
+    tenant: string,
+    data: UpdateTenantNameRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<TenantName, APIError>({
+      path: `/api/v1/control-plane/tenants/${tenant}`,
+      method: "PATCH",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
+      ...params,
+    });
+  /**
    * @description Generate a signed exchange token for the tenant, embedding the tenant's API URL in the claims
    *
    * @tags Tenant
@@ -1719,6 +1807,81 @@ export class Api<
     this.request<OrganizationCreditBalance, APIErrors>({
       path: `/api/v1/control-plane/billing/organizations/${organization}/credit-balance`,
       method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Get upcoming invoice previews and previous invoices for an organization
+   *
+   * @tags Billing
+   * @name OrganizationInvoicesGet
+   * @summary Get invoices for an organization
+   * @request GET:/api/v1/control-plane/billing/organizations/{organization}/invoices
+   * @secure
+   */
+  organizationInvoicesGet = (
+    organization: string,
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationInvoices, APIErrors>({
+      path: `/api/v1/control-plane/billing/organizations/${organization}/invoices`,
+      method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Get current-period usage versus included balances for an organization
+   *
+   * @tags Billing
+   * @name OrganizationUsageGet
+   * @summary Get usage for an organization
+   * @request GET:/api/v1/control-plane/billing/organizations/{organization}/usage
+   * @secure
+   */
+  organizationUsageGet = (organization: string, params: RequestParams = {}) =>
+    this.request<OrganizationUsage, APIErrors>({
+      path: `/api/v1/control-plane/billing/organizations/${organization}/usage`,
+      method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description Get daily task-run and event usage for an organization, aggregated from shard Timescale via fanout
+   *
+   * @tags Billing
+   * @name OrganizationUsageTimeseriesGet
+   * @summary Get usage timeseries for an organization
+   * @request GET:/api/v1/control-plane/billing/organizations/{organization}/usage/timeseries
+   * @secure
+   */
+  organizationUsageTimeseriesGet = (
+    organization: string,
+    query?: {
+      /**
+       * Inclusive start of the usage window. Defaults to 30 days before end.
+       * @format date-time
+       */
+      start?: string;
+      /**
+       * Exclusive end of the usage window. Defaults to now.
+       * @format date-time
+       */
+      end?: string;
+      /**
+       * When set, restrict the series and tenant breakdown to this tenant.
+       * @format uuid
+       */
+      tenantId?: string;
+    },
+    params: RequestParams = {},
+  ) =>
+    this.request<OrganizationUsageTimeseries, APIErrors>({
+      path: `/api/v1/control-plane/billing/organizations/${organization}/usage/timeseries`,
+      method: "GET",
+      query: query,
       secure: true,
       format: "json",
       ...params,

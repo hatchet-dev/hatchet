@@ -44,7 +44,10 @@ CREATE TYPE "LimitResource" AS ENUM (
     'WORKER_SLOT',
     'CRON',
     'SCHEDULE',
-    'INCOMING_WEBHOOK'
+    'INCOMING_WEBHOOK',
+    'STREAM_TOPIC',
+    'STREAM_MESSAGE',
+    'STREAM_RETENTION'
 );
 
 -- CreateEnum
@@ -152,6 +155,12 @@ CREATE TABLE "APIToken" (
     "tenantId" UUID,
     "nextAlertAt" TIMESTAMP(3),
     "internal" BOOLEAN NOT NULL DEFAULT false,
+    "readOnly" BOOLEAN NOT NULL DEFAULT false,
+    "capabilities" TEXT[],
+    "revokedAt" TIMESTAMPTZ(3),
+    "runContext" JSONB,
+    "spawnCount" INTEGER NOT NULL DEFAULT 0,
+    "ephemeral" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "APIToken_pkey" PRIMARY KEY ("id")
 );
@@ -185,6 +194,7 @@ CREATE TABLE "Dispatcher" (
     "deletedAt" TIMESTAMP(3),
     "lastHeartbeatAt" TIMESTAMP(3),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "heartbeatingSince" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "Dispatcher_pkey" PRIMARY KEY ("id")
 );
@@ -456,6 +466,7 @@ CREATE TABLE "Step" (
     "scheduleTimeout" TEXT NOT NULL DEFAULT '5m',
     "isDurable" BOOLEAN NOT NULL DEFAULT false,
     "isDagOrchestrator" BOOLEAN NOT NULL DEFAULT false,
+    "maxReassignmentsAllowed" INTEGER,
 
     CONSTRAINT "Step_pkey" PRIMARY KEY ("id")
 );
@@ -860,6 +871,10 @@ CREATE TABLE "Worker" (
     "maxRuns" INTEGER NOT NULL DEFAULT 100,
     "isActive" BOOLEAN NOT NULL DEFAULT false,
     "lastListenerEstablished" TIMESTAMP(3),
+    -- Identifies the listener session that last activated the worker. A session may only
+    -- deactivate the worker while its id is still stored here; a session whose id has been
+    -- replaced was superseded by a newer listener and must not mark the worker inactive.
+    "lastListenerSessionId" UUID,
     "isPaused" BOOLEAN NOT NULL DEFAULT false,
     "type" "WorkerType" NOT NULL DEFAULT 'SELFHOSTED',
     "webhookId" UUID,
@@ -870,7 +885,15 @@ CREATE TABLE "Worker" (
     "runtimeExtra" TEXT,
     "sdkVersion" TEXT,
     "durableTaskDispatcherId" UUID,
+    -- The canonical digest of the worker's linked action set (ComputeWorkerActionHash). NULL
+    -- for workers registered before the column existed, and for operator workers between a
+    -- delta that changed their links and the refresh at the end of the delta sequence; the
+    -- scheduler reads such workers' actions through the join instead of the hash cache.
     "actionHash" BYTEA,
+    -- Count of the worker's "_ActionToWorker" rows, read only for operator workers.
+    "operatorActionCount" INTEGER NOT NULL DEFAULT 0,
+    -- Set at creation by the host: in-process operator workers are exempt, wire-registered ones are metered.
+    "isExemptFromLimits" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "Worker_pkey" PRIMARY KEY ("id")
 );
@@ -908,7 +931,7 @@ CREATE TABLE "Workflow" (
     "tenantId" UUID NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
-    "isPaused" BOOLEAN DEFAULT false,
+    "isPaused" BOOLEAN NOT NULL DEFAULT false,
     "pausedWorkflowCronRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowScheduledRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowQueueTTL" INTERVAL,
@@ -1049,6 +1072,8 @@ CREATE TABLE "WorkflowTriggerCronRef" (
     CONSTRAINT "WorkflowTriggerCronRef_pkey" PRIMARY KEY ("id")
 );
 
+CREATE INDEX "WorkflowTriggerCronRef_parentId_name_idx" ON "WorkflowTriggerCronRef" ("parentId", "name");
+
 -- CreateTable
 CREATE TABLE "WorkflowTriggerEventRef" (
     "parentId" UUID NOT NULL,
@@ -1118,6 +1143,8 @@ CREATE TABLE
         "idempotencyMethod" idempotency_method,
         "isUsingDagOperator" BOOLEAN NOT NULL DEFAULT false,
         "dagShape" JSONB,
+        "requiresAuth" BOOLEAN NOT NULL DEFAULT false,
+        "isDynamicDag" BOOLEAN NOT NULL DEFAULT false,
         CONSTRAINT "WorkflowVersion_pkey" PRIMARY KEY ("id")
     );
 
@@ -1175,6 +1202,10 @@ CREATE INDEX "MessageQueueItem_queueId_expiresAt_readAfter_status_id_idx" ON "Me
 
 -- CreateIndex
 CREATE UNIQUE INDEX "APIToken_id_key" ON "APIToken" ("id" ASC);
+
+CREATE INDEX "APIToken_tenantId_user_idx" ON "APIToken" ("tenantId") WHERE "internal" = false;
+
+CREATE INDEX "APIToken_runToken_createdAt_idx" ON "APIToken" ("createdAt") WHERE "runContext" IS NOT NULL;
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Action_id_key" ON "Action" ("id" ASC);
@@ -1449,6 +1480,7 @@ CREATE UNIQUE INDEX "UserPassword_userId_key" ON "UserPassword" ("userId" ASC);
 -- CreateIndex
 CREATE UNIQUE INDEX "UserSession_id_key" ON "UserSession" ("id" ASC);
 CREATE INDEX ix_user_session_cre_at_exp_at ON "UserSession" ("createdAt") INCLUDE ("expiresAt");
+CREATE INDEX ix_user_session_user_id ON "UserSession" ("userId") WHERE "userId" IS NOT NULL;
 
 -- CreateIndex
 CREATE UNIQUE INDEX "WebhookWorker_id_key" ON "WebhookWorker" ("id" ASC);
@@ -1477,6 +1509,12 @@ CREATE INDEX "Worker_tenantId_lastHeartbeatAt_idx" ON "Worker" ("tenantId", "las
 
 -- CreateIndex
 CREATE INDEX "Worker_tenantId_actionHash_idx" ON "Worker" ("tenantId", "actionHash");
+
+-- CreateIndex
+CREATE INDEX "Worker_tenantId_operatorId_idx" ON "Worker" ("tenantId", "operatorId");
+
+-- CreateIndex
+CREATE INDEX "Worker_tenantId_operatorId_active_idx" ON "Worker" ("tenantId", "operatorId") WHERE "isActive" AND "operatorId" IS NOT NULL;
 
 -- CreateIndex
 CREATE INDEX "WorkerAssignEvent_workerId_id_idx" ON "WorkerAssignEvent" ("workerId" ASC, "id" ASC);

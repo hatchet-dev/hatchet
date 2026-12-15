@@ -16,7 +16,7 @@ func ToV1Webhook(webhook *sqlcv1.V1IncomingWebhook) gen.V1Webhook {
 	var id uuid.UUID
 
 	result := gen.V1Webhook{
-		AuthType: gen.V1WebhookAuthType(webhook.AuthMethod),
+		AuthType: webhook.AuthMethod,
 		Metadata: gen.APIResourceMeta{
 			CreatedAt: webhook.InsertedAt.Time,
 			UpdatedAt: webhook.UpdatedAt.Time,
@@ -25,7 +25,7 @@ func ToV1Webhook(webhook *sqlcv1.V1IncomingWebhook) gen.V1Webhook {
 		TenantId:                     webhook.TenantID.String(),
 		EventKeyExpression:           webhook.EventKeyExpression,
 		Name:                         webhook.Name,
-		SourceName:                   gen.V1WebhookSourceName(webhook.SourceName),
+		SourceName:                   webhook.SourceName,
 		ReturnEventAsResponsePayload: &webhook.ReturnEventAsResponsePayload,
 	}
 
@@ -56,7 +56,9 @@ func ToV1WebhookList(webhooks []*sqlcv1.V1IncomingWebhook) gen.V1WebhookList {
 	}
 }
 
-func ToV1WebhookResponse(message, challenge *string, event *sqlcv1.Event) (*gen.V1WebhookResponse, error) {
+func ToV1WebhookResponse(message, challenge *string, event *sqlcv1.Event, opts ...PayloadOption) (*gen.V1WebhookResponse, error) {
+	o := applyPayloadOptions(opts)
+
 	res := &gen.V1WebhookResponse{
 		Message:   message,
 		Challenge: challenge,
@@ -84,7 +86,7 @@ func ToV1WebhookResponse(message, challenge *string, event *sqlcv1.Event) (*gen.
 			v1Event.AdditionalMetadata = &additionalMetadata
 		}
 
-		if len(event.Data) > 0 {
+		if o.includePayloads && len(event.Data) > 0 {
 			var data map[string]interface{}
 
 			err := json.Unmarshal(event.Data, &data)

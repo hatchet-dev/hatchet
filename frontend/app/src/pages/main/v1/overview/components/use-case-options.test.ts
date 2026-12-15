@@ -50,11 +50,11 @@ test('triggerCommand uses the trigger name registered by each template', () => {
 test('worker and trigger commands quote and escape the profile name', () => {
   assert.equal(
     workerDevCommand('Acme "prod" $team'),
-    'hatchet worker dev --profile "Acme \\"prod\\" \\$team"',
+    String.raw`hatchet worker dev --profile "Acme \"prod\" \$team"`,
   );
   assert.equal(
     triggerCommand('simple', 'Acme "prod" $team'),
-    'hatchet trigger simple --profile "Acme \\"prod\\" \\$team"',
+    String.raw`hatchet trigger simple --profile "Acme \"prod\" \$team"`,
   );
 });
 

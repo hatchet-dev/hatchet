@@ -4,17 +4,18 @@ import (
 	"crypto/tls"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/labstack/echo/v4"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 	"golang.org/x/oauth2"
-	"google.golang.org/grpc"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/middleware"
 	"github.com/hatchet-dev/hatchet/internal/integrations/alerting"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/ingestor"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	"github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/auth/cookie"
 	"github.com/hatchet-dev/hatchet/pkg/auth/exchangetoken"
 	"github.com/hatchet-dev/hatchet/pkg/auth/token"
@@ -27,6 +28,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/integrations/email"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/scheduling"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
@@ -126,6 +128,14 @@ type TaskOperationLimitsConfigFile struct {
 	// ReassignLimit is the limit for how many tasks to process in a single reassignment operation
 	ReassignLimit int `mapstructure:"reassignLimit" json:"reassignLimit,omitempty" default:"1000"`
 
+	// ReassignUnackedTasks records when each task is assigned and reassigns tasks whose worker never acknowledged
+	// them within a minute. Only enable it once every engine instance sends acks: during a rolling deploy from an
+	// engine version that doesn't, running tasks look unacked and get reassigned while they're still running.
+	ReassignUnackedTasks bool `mapstructure:"reassignUnackedTasks" json:"reassignUnackedTasks,omitempty" default:"false"`
+
+	// ChildRunDirectSpawn determines whether child runs should use the matching logic or be spawned directly without it
+	ChildRunDirectSpawn bool `mapstructure:"childRunDirectSpawn" json:"childRunDirectSpawn,omitempty" default:"false"`
+
 	// RetryQueueLimit is the limit for how many retry queue items to process in a single operation
 	RetryQueueLimit int `mapstructure:"retryQueueLimit" json:"retryQueueLimit,omitempty" default:"1000"`
 
@@ -166,6 +176,17 @@ type OLAPStatusUpdateConfigFile struct {
 	TaskBatchSizeLimit int `mapstructure:"taskBatchSizeLimit" json:"taskBatchSizeLimit,omitempty" default:"1000"`
 }
 
+// DefaultTenantEntitlementsConfigFile defines the feature entitlements granted to new tenants.
+type DefaultTenantEntitlementsConfigFile struct {
+	AuditLogs                       bool `mapstructure:"auditLogs" json:"auditLogs,omitempty" default:"false"`
+	PrometheusMetrics               bool `mapstructure:"prometheusMetrics" json:"prometheusMetrics,omitempty" default:"false"`
+	StrictAdditionalMetadataFilters bool `mapstructure:"strictAdditionalMetadataFilters" json:"strictAdditionalMetadataFilters,omitempty" default:"false"`
+	DurableStreams                  bool `mapstructure:"durableStreams" json:"durableStreams,omitempty" default:"false"`
+	ServerlessOperator              bool `mapstructure:"serverlessOperator" json:"serverlessOperator,omitempty" default:"false"`
+	SandboxOperator                 bool `mapstructure:"sandboxOperator" json:"sandboxOperator,omitempty" default:"false"`
+	OperatorStepDirectCompletion    bool `mapstructure:"operatorStepDirectCompletion" json:"operatorStepDirectCompletion,omitempty" default:"false"`
+}
+
 // General server runtime options
 type ConfigFileRuntime struct {
 	// Port is the port that the core server listens on
@@ -199,9 +220,10 @@ type ConfigFileRuntime struct {
 	// GRPCMaxMsgSize is the maximum message size that the grpc server will accept
 	GRPCMaxMsgSize int `mapstructure:"grpcMaxMsgSize" json:"grpcMaxMsgSize,omitempty" default:"4194304"`
 
-	// GRPCWorkerMaxLockAcquisitionTime is the maximum amount of time the dispatcher will wait while attempting
-	// to send a messages to a worker. If it waits longer, the request will be rejected. Default is 250ms
-	GRPCMaxWorkerLockAcquisitionTime time.Duration `mapstructure:"grpcWorkerMaxLockAcquisitionTime" json:"grpcWorkerMaxLockAcquisitionTime,omitempty" default:"250ms"`
+	// GRPCMaxWorkerLockAcquisitionTime bounds how long an unsent action waits behind a worker's
+	// active send. The one-second default tolerates short transport stalls without holding a
+	// stalled worker's entire bulk until the dispatch deadline. It does not time out active sends.
+	GRPCMaxWorkerLockAcquisitionTime time.Duration `mapstructure:"grpcWorkerMaxLockAcquisitionTime" json:"grpcWorkerMaxLockAcquisitionTime,omitempty" default:"1s"`
 
 	// GRPCStaticStreamWindowSize sets the static stream window size for the grpc server. This can help with performance
 	// with overloaded workers and large messages. Default is 10MB.
@@ -213,11 +235,17 @@ type ConfigFileRuntime struct {
 	// GRPCShutdownTimeout is the maximum time to wait for the grpc server to drain in-flight requests and streams on graceful shutdown before forcing a hard stop
 	GRPCShutdownTimeout time.Duration `mapstructure:"grpcShutdownTimeout" json:"grpcShutdownTimeout,omitempty" default:"10s"`
 
+	// GRPCMaxConnectionAge retires each grpc connection once it is older than this, plus up to 20% jitter, so that long-lived clients reconnect and spread across engines. A connection is retired on its next unary call, never by a stream. 0 disables it.
+	GRPCMaxConnectionAge time.Duration `mapstructure:"grpcMaxConnectionAge" json:"grpcMaxConnectionAge,omitempty" default:"0s"`
+
 	// EnforceLimits controls whether the server enforces tenant limits
 	EnforceLimits bool `mapstructure:"enforceLimits" json:"enforceLimits,omitempty" default:"false"`
 
 	// Default limit values
 	Limits limits.LimitConfigFile `mapstructure:"limits" json:"limits,omitempty"`
+
+	// DefaultTenantEntitlements are the entitlements granted to every tenant created by this server
+	DefaultTenantEntitlements DefaultTenantEntitlementsConfigFile `mapstructure:"defaultTenantEntitlements" json:"defaultTenantEntitlements,omitempty"`
 
 	// QueueLimit is the limit of items to return from a single queue at a time
 	SingleQueueLimit int `mapstructure:"singleQueueLimit" json:"singleQueueLimit,omitempty" default:"100"`
@@ -268,6 +296,12 @@ type ConfigFileRuntime struct {
 	// WebhookRateLimitBurst is the burst size for webhook rate limiting
 	WebhookRateLimitBurst int `mapstructure:"webhookRateLimitBurst" json:"webhookRateLimitBurst,omitempty" default:"100"`
 
+	// TaskStatsRateLimit is the sustained rate limit for the task-stats endpoint per second, per tenant. 0 disables it
+	TaskStatsRateLimit float64 `mapstructure:"taskStatsRateLimit" json:"taskStatsRateLimit,omitempty" default:"10"`
+
+	// TaskStatsRateLimitBurst is the burst size for task-stats rate limiting, at least 1
+	TaskStatsRateLimitBurst int `mapstructure:"taskStatsRateLimitBurst" json:"taskStatsRateLimitBurst,omitempty" default:"100"`
+
 	// DisableTenantPubs controls whether tenant pubsub is disabled
 	DisableTenantPubs bool `mapstructure:"disableTenantPubs" json:"disableTenantPubs,omitempty"`
 
@@ -293,10 +327,12 @@ type ConfigFileRuntime struct {
 	// The loader splits this into AllowedOrigins at startup.
 	AllowedOriginsString string `mapstructure:"allowedOriginsString" json:"allowedOriginsString,omitempty"`
 
-	// OperatorInfraBlockedCIDRs are additional CIDR ranges the HTTP operator blocks when
-	// delivering outbound requests (our own infrastructure: VPC, metadata, internal LBs),
-	// on top of the built-in reserved/private denylist. Populated from
-	// OperatorInfraBlockedCIDRsString at startup; do not set directly via env.
+	// OperatorInfraBlockedCIDRs are additional CIDR ranges that consumers of
+	// pkg/operator/safeclient block when delivering outbound requests (our own
+	// infrastructure: VPC, metadata, internal LBs), on top of the built-in
+	// reserved/private denylist. The engine does not read it today; it is kept so the
+	// serverless operator can consume it. Populated from OperatorInfraBlockedCIDRsString
+	// at startup; do not set directly via env.
 	OperatorInfraBlockedCIDRs []string `mapstructure:"operatorInfraBlockedCIDRs" json:"operatorInfraBlockedCIDRs,omitempty"`
 
 	// OperatorInfraBlockedCIDRsString is the raw space-separated value used for env binding
@@ -304,9 +340,38 @@ type ConfigFileRuntime struct {
 	// The loader splits this into OperatorInfraBlockedCIDRs at startup.
 	OperatorInfraBlockedCIDRsString string `mapstructure:"operatorInfraBlockedCIDRsString" json:"operatorInfraBlockedCIDRsString,omitempty"`
 
-	// DagOperatorDefaultSlots is the worker slot count for the dag operator (i.e. how many DAG runs a single DAG operator worker
-	// orchestrates concurrently)
-	DagOperatorDefaultSlots int `mapstructure:"dagOperatorDefaultSlots" json:"dagOperatorDefaultSlots,omitempty" default:"10000"`
+	// DagOperatorDefaultSlots is how many DAG runs one DAG operator worker orchestrates at once.
+	// Every engine pod runs a DAG worker for each tenant, so a tenant gets this many per pod, and
+	// the scheduler rebuilds one entry per free slot about every second, even for idle tenants.
+	DagOperatorDefaultSlots int `mapstructure:"dagOperatorDefaultSlots" json:"dagOperatorDefaultSlots,omitempty" default:"5000"`
+
+	// GRPCOperatorsEnabled registers the v1.OperatorService gRPC API for operators running outside the engine
+	// process. Off by default; when disabled the service is not registered and callers receive Unimplemented.
+	GRPCOperatorsEnabled bool `mapstructure:"grpcOperatorsEnabled" json:"grpcOperatorsEnabled,omitempty" default:"false"`
+
+	// GRPCOperatorMaxListenStreamsPerOperator caps the Listen streams one operator holds open on this replica
+	// (SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR). Each stream is a live worker, metered like an SDK
+	// worker; the cap bounds what one operator can hold on a replica on top of the tenant's worker limit. A
+	// stream over the cap is refused with ResourceExhausted before its worker is activated. Zero disables the cap.
+	GRPCOperatorMaxListenStreamsPerOperator int `mapstructure:"grpcOperatorMaxListenStreamsPerOperator" json:"grpcOperatorMaxListenStreamsPerOperator,omitempty" default:"100"`
+
+	// GRPCOperatorMaxActionsPerOperator caps the action links held across all workers of one operator
+	// (SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR). A delta that would newly link actions over the cap is
+	// refused with ResourceExhausted and links nothing. Zero disables the cap.
+	GRPCOperatorMaxActionsPerOperator int64 `mapstructure:"grpcOperatorMaxActionsPerOperator" json:"grpcOperatorMaxActionsPerOperator,omitempty" default:"1000000"`
+
+	// ServerlessOperatorEnabled runs the serverless operator core inside the engine's dispatcher process
+	// (SERVER_SERVERLESS_OPERATOR_ENABLED). Registrations then go straight to the local dispatcher instead
+	// of over the OperatorService API. Off by default. Deliveries go through pkg/operator/safeclient, so
+	// OperatorInfraBlockedCIDRs must be set (or ServerlessOperator.AllowEmptyInfraCIDRs) for it to start.
+	ServerlessOperatorEnabled bool `mapstructure:"serverlessOperatorEnabled" json:"serverlessOperatorEnabled,omitempty" default:"false"`
+
+	// ServerlessOperator holds the knobs of the in-engine serverless operator (SERVER_SERVERLESS_OPERATOR_*).
+	ServerlessOperator ServerlessOperatorConfigFile `mapstructure:"serverlessOperator" json:"serverlessOperator,omitempty"`
+
+	SandboxOperatorEnabled bool `mapstructure:"sandboxOperatorEnabled" json:"sandboxOperatorEnabled,omitempty" default:"false"`
+
+	SandboxOperator SandboxOperatorConfigFile `mapstructure:"sandboxOperator" json:"sandboxOperator,omitempty"`
 
 	// SchedulerConcurrencyRateLimit is the rate limit for scheduler concurrency strategy execution (per second)
 	SchedulerConcurrencyRateLimit int `mapstructure:"schedulerConcurrencyRateLimit" json:"schedulerConcurrencyRateLimit,omitempty" default:"20"`
@@ -341,8 +406,9 @@ type ConfigFileRuntime struct {
 	// WorkflowRunBufferSize is the buffer size for workflow run event batching in the dispatcher
 	WorkflowRunBufferSize int `mapstructure:"workflowRunBufferSize" json:"workflowRunBufferSize,omitempty" default:"1000"`
 
-	// DurableEventBufferFlushInterval is how long a durable task event waits in the
-	// ingestion buffer to accumulate a batch before the batch is flushed to the database.
+	// DurableEventBufferFlushInterval is the minimum amount of time between batches of durable event log entries that we
+	// flush to the database. If an event comes in and we haven't flushed for longer than this interval, we'll flush it right away.
+	// Otherwise, it waits for the next flush, which can take up to twice this interval, or less if the buffer fills up first.
 	DurableEventBufferFlushInterval time.Duration `mapstructure:"durableEventBufferFlushInterval" json:"durableEventBufferFlushInterval,omitempty" default:"5ms"`
 
 	// DurableEventBufferMaxSize caps how many durable task events a single flush
@@ -511,6 +577,13 @@ type ConfigFileAuthControlPlaneExchangeToken struct {
 	Enabled bool `mapstructure:"enabled" json:"enabled,omitempty" default:"false"`
 }
 
+// DirectUserLoginDisabled reports whether password, OAuth, and session-cookie
+// login must be refused. Shards that accept control-plane exchange tokens are
+// reached through the control plane, so a direct user session is not a login.
+func (a ConfigFileAuth) DirectUserLoginDisabled() bool {
+	return a.ControlPlaneExchangeTokenConfig.Enabled
+}
+
 type ConfigFileTenantAlerting struct {
 	Slack ConfigFileSlack `mapstructure:"slack" json:"slack,omitempty"`
 }
@@ -636,6 +709,124 @@ type ConfigFileEmail struct {
 	SMTP SMTPEmailConfig `mapstructure:"smtp" json:"smtp,omitempty"`
 }
 
+// ServerlessOperatorConfigFile is the in-engine serverless operator's configuration. The values mirror the
+// hatchet-serverless-operator binary's SERVERLESS_OPERATOR_* environment; the database, encryption, blocked
+// CIDRs and metrics come from the engine config.
+type ServerlessOperatorConfigFile struct {
+	// OperatorName is the v1_operator row name every registration's worker is attached to; the out-of-process
+	// binary uses the same name so both modes share one operator row per tenant.
+	OperatorName string `mapstructure:"operatorName" json:"operatorName,omitempty" default:"serverless"`
+
+	// DefaultSlots and DurableSlots are the slot config of every registration's worker (per tenant
+	// partition).
+	DefaultSlots int32 `mapstructure:"defaultSlots" json:"defaultSlots,omitempty" default:"10000"`
+	DurableSlots int32 `mapstructure:"durableSlots" json:"durableSlots,omitempty" default:"10000"`
+
+	// EndpointPartitionCount (SERVER_SERVERLESS_OPERATOR_ENDPOINT_PARTITION_COUNT, 1 to 64) is the
+	// endpoint_partition_count a tenant's serverless row is created with by the API server, alongside
+	// the tenant's first endpoint. A count above 1 lets several operator processes serve one tenant.
+	// A later change applies only to tenants first seen after it; existing tenants and endpoints
+	// keep their partitions.
+	EndpointPartitionCount int32 `mapstructure:"endpointPartitionCount" json:"endpointPartitionCount,omitempty" default:"1"`
+
+	// LeaseTTL is how long the process row stays live after a heartbeat; HeartbeatInterval refreshes it and
+	// RebalanceInterval is the claim/shed tick.
+	LeaseTTL          time.Duration `mapstructure:"leaseTtl" json:"leaseTtl,omitempty" default:"15s"`
+	HeartbeatInterval time.Duration `mapstructure:"heartbeatInterval" json:"heartbeatInterval,omitempty" default:"5s"`
+	RebalanceInterval time.Duration `mapstructure:"rebalanceInterval" json:"rebalanceInterval,omitempty" default:"5s"`
+
+	// ShedHysteresis is the fraction above fair share a process tolerates before shedding units.
+	ShedHysteresis float64 `mapstructure:"shedHysteresis" json:"shedHysteresis,omitempty" default:"0.2"`
+
+	// DrainTimeout bounds how long in-flight deliveries are awaited when a unit is lost or the engine stops.
+	DrainTimeout time.Duration `mapstructure:"drainTimeout" json:"drainTimeout,omitempty" default:"60s"`
+
+	// RoutingRefreshInterval is the incremental routing cache refresh cadence.
+	RoutingRefreshInterval time.Duration `mapstructure:"routingRefreshInterval" json:"routingRefreshInterval,omitempty" default:"10s"`
+
+	// HealthcheckTimeout bounds one endpoint healthcheck; HealthcheckConcurrency caps them process-wide and
+	// HealthcheckTenantConcurrency per tenant within that limit.
+	HealthcheckTimeout           time.Duration `mapstructure:"healthcheckTimeout" json:"healthcheckTimeout,omitempty" default:"10s"`
+	HealthcheckConcurrency       int           `mapstructure:"healthcheckConcurrency" json:"healthcheckConcurrency,omitempty" default:"256"`
+	HealthcheckTenantConcurrency int           `mapstructure:"healthcheckTenantConcurrency" json:"healthcheckTenantConcurrency,omitempty" default:"32"`
+
+	// HealthcheckApplyTimeout bounds the registration of one changed endpoint catalog.
+	HealthcheckApplyTimeout time.Duration `mapstructure:"healthcheckApplyTimeout" json:"healthcheckApplyTimeout,omitempty" default:"60s"`
+
+	// MaxWorkflowsPerEndpoint and MaxActionsPerEndpoint cap what one healthcheck may advertise.
+	MaxWorkflowsPerEndpoint int `mapstructure:"maxWorkflowsPerEndpoint" json:"maxWorkflowsPerEndpoint,omitempty" default:"200"`
+	MaxActionsPerEndpoint   int `mapstructure:"maxActionsPerEndpoint" json:"maxActionsPerEndpoint,omitempty" default:"500"`
+
+	// MaintenanceConcurrency is how many tenants a maintenance pass refreshes at once.
+	MaintenanceConcurrency int `mapstructure:"maintenanceConcurrency" json:"maintenanceConcurrency,omitempty" default:"8"`
+
+	// LeaseMaxClaimPerTick caps how many lease units one rebalance tick claims.
+	LeaseMaxClaimPerTick int32 `mapstructure:"leaseMaxClaimPerTick" json:"leaseMaxClaimPerTick,omitempty" default:"1024"`
+
+	// WSMaxFrameBytes and WSPingInterval configure the durable websocket relay.
+	WSMaxFrameBytes int64         `mapstructure:"wsMaxFrameBytes" json:"wsMaxFrameBytes,omitempty" default:"4194304"`
+	WSPingInterval  time.Duration `mapstructure:"wsPingInterval" json:"wsPingInterval,omitempty" default:"15s"`
+
+	// AllowEmptyInfraCIDRs lets the operator start without OperatorInfraBlockedCIDRs; only the built-in
+	// reserved/private denylist then applies to deliveries.
+	AllowEmptyInfraCIDRs bool `mapstructure:"allowEmptyInfraCidrs" json:"allowEmptyInfraCidrs,omitempty" default:"false"`
+
+	// InsecureDestinations disables the delivery SSRF policy (plain http, any port, private ranges) for local
+	// development and e2e runs only.
+	InsecureDestinations bool `mapstructure:"insecureDestinations" json:"insecureDestinations,omitempty" default:"false"`
+
+	// Relay resource limits (SERVER_SERVERLESS_OPERATOR_WS_*).
+
+	// WSMaxUpgradeHeaderBytes bounds an endpoint's websocket upgrade response head, which is parsed before
+	// WSMaxFrameBytes applies.
+	WSMaxUpgradeHeaderBytes int64 `mapstructure:"wsMaxUpgradeHeaderBytes" json:"wsMaxUpgradeHeaderBytes,omitempty" default:"65536"`
+
+	// WSMaxQueuedBytes bounds the encoded frames one durable relay retains for a slow endpoint.
+	WSMaxQueuedBytes int64 `mapstructure:"wsMaxQueuedBytes" json:"wsMaxQueuedBytes,omitempty" default:"16777216"`
+
+	// WSMaxStreams caps the engine streams one invocation socket may hold open at once.
+	WSMaxStreams int `mapstructure:"wsMaxStreams" json:"wsMaxStreams,omitempty" default:"16"`
+
+	// WSMaxRunsPerStream caps the workflow runs one SubscribeToWorkflowRuns stream opened over an invocation
+	// socket may await at once.
+	WSMaxRunsPerStream int `mapstructure:"wsMaxRunsPerStream" json:"wsMaxRunsPerStream,omitempty" default:"1024"`
+
+	// HTTPMaxIdleConns, HTTPMaxIdleConnsPerHost and HTTPIdleConnTimeout bound the delivery client's idle
+	// connection pool (SERVER_SERVERLESS_OPERATOR_HTTP_*).
+	HTTPMaxIdleConns        int           `mapstructure:"httpMaxIdleConns" json:"httpMaxIdleConns,omitempty" default:"256"`
+	HTTPMaxIdleConnsPerHost int           `mapstructure:"httpMaxIdleConnsPerHost" json:"httpMaxIdleConnsPerHost,omitempty" default:"4"`
+	HTTPIdleConnTimeout     time.Duration `mapstructure:"httpIdleConnTimeout" json:"httpIdleConnTimeout,omitempty" default:"90s"`
+}
+
+type SandboxOperatorConfigFile struct {
+	OperatorName string `mapstructure:"operatorName" json:"operatorName,omitempty" default:"sandbox"`
+	DefaultSlots int32  `mapstructure:"defaultSlots" json:"defaultSlots,omitempty" default:"1000"`
+
+	LeaseTTL             time.Duration `mapstructure:"leaseTtl" json:"leaseTtl,omitempty" default:"15s"`
+	HeartbeatInterval    time.Duration `mapstructure:"heartbeatInterval" json:"heartbeatInterval,omitempty" default:"5s"`
+	RebalanceInterval    time.Duration `mapstructure:"rebalanceInterval" json:"rebalanceInterval,omitempty" default:"5s"`
+	ShedHysteresis       float64       `mapstructure:"shedHysteresis" json:"shedHysteresis,omitempty" default:"0.2"`
+	LeaseMaxClaimPerTick int32         `mapstructure:"leaseMaxClaimPerTick" json:"leaseMaxClaimPerTick,omitempty" default:"1024"`
+	DrainTimeout         time.Duration `mapstructure:"drainTimeout" json:"drainTimeout,omitempty" default:"60s"`
+
+	ProviderRefreshInterval   time.Duration `mapstructure:"providerRefreshInterval" json:"providerRefreshInterval,omitempty" default:"30s"`
+	MaxFileBytes              int64         `mapstructure:"maxFileBytes" json:"maxFileBytes,omitempty" default:"2097152"`
+	MaxLiveSandboxesPerTenant int64         `mapstructure:"maxLiveSandboxesPerTenant" json:"maxLiveSandboxesPerTenant,omitempty" default:"1000"`
+
+	AllowEmptyInfraCIDRs bool `mapstructure:"allowEmptyInfraCidrs" json:"allowEmptyInfraCidrs,omitempty" default:"false"`
+	InsecureDestinations bool `mapstructure:"insecureDestinations" json:"insecureDestinations,omitempty" default:"false"`
+
+	// BlocklistExceptions are CIDR ranges the sandbox operator may reach even though the
+	// built-in denylist or OperatorInfraBlockedCIDRs covers them, for private sandbox
+	// providers such as a self-hosted E2B. Populated from BlocklistExceptionsString at
+	// startup; do not set directly via env.
+	BlocklistExceptions []string `mapstructure:"blocklistExceptions" json:"blocklistExceptions,omitempty"`
+
+	// BlocklistExceptionsString is the raw space-separated value used for env binding
+	// (SERVER_SANDBOX_OPERATOR_BLOCKLIST_EXCEPTIONS). Example: "10.20.0.5/32".
+	BlocklistExceptionsString string `mapstructure:"blocklistExceptionsString" json:"blocklistExceptionsString,omitempty"`
+}
+
 type ConfigFileMonitoring struct {
 	// Enabled controls whether the monitoring service is enabled for this Hatchet instance.
 	Enabled bool `mapstructure:"enabled" json:"enabled,omitempty" default:"true"`
@@ -699,17 +890,16 @@ type AuthConfig struct {
 
 	CustomAuthenticator CustomAuthenticator
 
-	// Operations listed here bypass the tenant RBAC check for every role. Use this for read-only
-	// extension operations (e.g. cloud) that aren't known to the base OpenAPI spec / rbac.yaml and
-	// so would otherwise be denied to every role, including OWNER. OSS operations in rbac.yaml are
-	// still fully checked.
+	// Policies are extra deny-only REST checks, run after the built-in ones; api/v1/server/authz.EchoRequestFrom
+	// gives them the echo request, and returning an *echo.HTTPError sets the response.
+	Policies []authz.Policy
+
+	// Read-only extension operations (e.g. cloud) that aren't in the base OpenAPI spec, granted to the
+	// role and token capability tagged `extension: read` in users.yaml and tokens.yaml.
 	AllowedOperations []string
 
-	// AllowedWriteOperations behaves like AllowedOperations (bypasses the tenant RBAC check for
-	// operations unknown to rbac.yaml) except for the VIEWER role, which is denied - VIEWER must
-	// stay read-only even for extension operations the base RBAC system has no knowledge of. Use
-	// this for mutating extension operations (create/update/delete); use AllowedOperations for
-	// read-only ones.
+	// Mutating extension operations that aren't in the base OpenAPI spec, granted to the role and token
+	// capability tagged `extension: write` in users.yaml and tokens.yaml.
 	AllowedWriteOperations []string
 }
 
@@ -744,6 +934,8 @@ type ServerConfig struct {
 	Encryption encryption.EncryptionService
 
 	Runtime ConfigFileRuntime
+
+	PayloadStore PayloadStoreConfig
 
 	Services []string
 
@@ -789,11 +981,13 @@ type ServerConfig struct {
 
 	SchedulingPoolV1 scheduling.Pool
 
+	AuditLogOutbox *v1.AuditLogOutbox
+
 	Sampling ConfigFileSampling
 
 	Operations ConfigFileOperations
 
-	GRPCInterceptors []grpc.UnaryServerInterceptor
+	GRPCInterceptors []connect.UnaryInterceptorFunc
 
 	Version string
 
@@ -810,6 +1004,19 @@ type PayloadStoreConfig struct {
 	ExternalCutoverNumConcurrentOffloads int32         `mapstructure:"externalCutoverNumConcurrentOffloads" json:"externalCutoverNumConcurrentOffloads,omitempty" default:"10"`
 	InlineStoreTTLDays                   int32         `mapstructure:"inlineStoreTTLDays" json:"inlineStoreTTLDays,omitempty" default:"2"`
 	EnableWindowSizeOptimization         bool          `mapstructure:"enableWindowSizeOptimization" json:"enableWindowSizeOptimization,omitempty" default:"true"`
+	// Writes the task input to the payload store wrapped in the full step run data, which engines before the
+	// `triggers`, `dag_parent_task_run_ids` and `child_task_desired_worker_labels` columns on v1_task can read.
+	// Every engine from this version on reads both shapes. Turn off only once every engine is on this version
+	// or later, because an older engine cannot read a bare input and turning it back on does not repair rows
+	// already written bare.
+	WrapTaskInputInStepRunData bool `mapstructure:"wrapTaskInputInStepRunData" json:"wrapTaskInputInStepRunData,omitempty" default:"true"`
+	// Lets the tasks and DAGs an event triggers read the event's input payload row, lets a DAG share one row with
+	// its tasks, and stops storing OLAP's own copies of run inputs, event payloads and task outputs. Task inputs
+	// are written unwrapped while it is on, whatever WrapTaskInputInStepRunData says. Turn on only
+	// once every engine is on this version or later: an older engine cannot find the input of a run that
+	// references another row, and an older OLAP controller stores an empty input for a run whose message carries
+	// no bytes.
+	EnablePayloadConsolidation bool `mapstructure:"enablePayloadConsolidation" json:"enablePayloadConsolidation,omitempty" default:"false"`
 }
 
 func (c *ServerConfig) HasService(name string) bool {
@@ -822,7 +1029,7 @@ func (c *ServerConfig) HasService(name string) bool {
 	return false
 }
 
-func (c *ServerConfig) AddGRPCUnaryInterceptor(interceptor grpc.UnaryServerInterceptor) {
+func (c *ServerConfig) AddGRPCUnaryInterceptor(interceptor connect.UnaryInterceptorFunc) {
 	c.GRPCInterceptors = append(c.GRPCInterceptors, interceptor)
 }
 
@@ -843,7 +1050,10 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.grpcRateLimit", "SERVER_GRPC_RATE_LIMIT")
 	_ = v.BindEnv("runtime.webhookRateLimit", "SERVER_INCOMING_WEBHOOK_RATE_LIMIT")
 	_ = v.BindEnv("runtime.webhookRateLimitBurst", "SERVER_INCOMING_WEBHOOK_RATE_LIMIT_BURST")
+	_ = v.BindEnv("runtime.taskStatsRateLimit", "SERVER_TASK_STATS_RATE_LIMIT")
+	_ = v.BindEnv("runtime.taskStatsRateLimitBurst", "SERVER_TASK_STATS_RATE_LIMIT_BURST")
 	_ = v.BindEnv("runtime.grpcShutdownTimeout", "SERVER_GRPC_SHUTDOWN_TIMEOUT")
+	_ = v.BindEnv("runtime.grpcMaxConnectionAge", "SERVER_GRPC_MAX_CONNECTION_AGE")
 	_ = v.BindEnv("runtime.schedulerConcurrencyRateLimit", "SCHEDULER_CONCURRENCY_RATE_LIMIT")
 	_ = v.BindEnv("runtime.schedulerConcurrencyPollingMinInterval", "SCHEDULER_CONCURRENCY_POLLING_MIN_INTERVAL")
 	_ = v.BindEnv("runtime.schedulerConcurrencyPollingMaxInterval", "SCHEDULER_CONCURRENCY_POLLING_MAX_INTERVAL")
@@ -872,10 +1082,69 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.allowedOriginsString", "SERVER_ALLOWED_ORIGINS")
 	_ = v.BindEnv("runtime.operatorInfraBlockedCIDRsString", "SERVER_OPERATOR_INFRA_BLOCKED_CIDRS")
 	_ = v.BindEnv("runtime.dagOperatorDefaultSlots", "SERVER_DAG_OPERATOR_DEFAULT_SLOTS")
+	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
+	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
+	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")
+	_ = v.BindEnv("runtime.sandboxOperatorEnabled", "SERVER_SANDBOX_OPERATOR_ENABLED")
+	_ = v.BindEnv("runtime.sandboxOperator.operatorName", "SERVER_SANDBOX_OPERATOR_OPERATOR_NAME")
+	_ = v.BindEnv("runtime.sandboxOperator.defaultSlots", "SERVER_SANDBOX_OPERATOR_DEFAULT_SLOTS")
+	_ = v.BindEnv("runtime.sandboxOperator.leaseTtl", "SERVER_SANDBOX_OPERATOR_LEASE_TTL")
+	_ = v.BindEnv("runtime.sandboxOperator.heartbeatInterval", "SERVER_SANDBOX_OPERATOR_HEARTBEAT_INTERVAL")
+	_ = v.BindEnv("runtime.sandboxOperator.rebalanceInterval", "SERVER_SANDBOX_OPERATOR_REBALANCE_INTERVAL")
+	_ = v.BindEnv("runtime.sandboxOperator.shedHysteresis", "SERVER_SANDBOX_OPERATOR_SHED_HYSTERESIS")
+	_ = v.BindEnv("runtime.sandboxOperator.leaseMaxClaimPerTick", "SERVER_SANDBOX_OPERATOR_LEASE_MAX_CLAIM_PER_TICK")
+	_ = v.BindEnv("runtime.sandboxOperator.drainTimeout", "SERVER_SANDBOX_OPERATOR_DRAIN_TIMEOUT")
+	_ = v.BindEnv("runtime.sandboxOperator.providerRefreshInterval", "SERVER_SANDBOX_OPERATOR_PROVIDER_REFRESH_INTERVAL")
+	_ = v.BindEnv("runtime.sandboxOperator.maxFileBytes", "SERVER_SANDBOX_OPERATOR_MAX_FILE_BYTES")
+	_ = v.BindEnv("runtime.sandboxOperator.maxLiveSandboxesPerTenant", "SERVER_SANDBOX_OPERATOR_MAX_LIVE_SANDBOXES_PER_TENANT")
+	_ = v.BindEnv("runtime.sandboxOperator.allowEmptyInfraCidrs", "SERVER_SANDBOX_OPERATOR_ALLOW_EMPTY_INFRA_CIDRS")
+	_ = v.BindEnv("runtime.sandboxOperator.insecureDestinations", "SERVER_SANDBOX_OPERATOR_INSECURE_DESTINATIONS")
+	_ = v.BindEnv("runtime.sandboxOperator.blocklistExceptionsString", "SERVER_SANDBOX_OPERATOR_BLOCKLIST_EXCEPTIONS")
+	_ = v.BindEnv("runtime.serverlessOperatorEnabled", "SERVER_SERVERLESS_OPERATOR_ENABLED")
+	_ = v.BindEnv("runtime.serverlessOperator.operatorName", "SERVER_SERVERLESS_OPERATOR_OPERATOR_NAME")
+	_ = v.BindEnv("runtime.serverlessOperator.defaultSlots", "SERVER_SERVERLESS_OPERATOR_DEFAULT_SLOTS")
+	_ = v.BindEnv("runtime.serverlessOperator.durableSlots", "SERVER_SERVERLESS_OPERATOR_DURABLE_SLOTS")
+	_ = v.BindEnv("runtime.serverlessOperator.endpointPartitionCount", "SERVER_SERVERLESS_OPERATOR_ENDPOINT_PARTITION_COUNT")
+	_ = v.BindEnv("runtime.serverlessOperator.leaseTtl", "SERVER_SERVERLESS_OPERATOR_LEASE_TTL")
+	_ = v.BindEnv("runtime.serverlessOperator.heartbeatInterval", "SERVER_SERVERLESS_OPERATOR_HEARTBEAT_INTERVAL")
+	_ = v.BindEnv("runtime.serverlessOperator.rebalanceInterval", "SERVER_SERVERLESS_OPERATOR_REBALANCE_INTERVAL")
+	_ = v.BindEnv("runtime.serverlessOperator.shedHysteresis", "SERVER_SERVERLESS_OPERATOR_SHED_HYSTERESIS")
+	_ = v.BindEnv("runtime.serverlessOperator.drainTimeout", "SERVER_SERVERLESS_OPERATOR_DRAIN_TIMEOUT")
+	_ = v.BindEnv("runtime.serverlessOperator.routingRefreshInterval", "SERVER_SERVERLESS_OPERATOR_ROUTING_REFRESH_INTERVAL")
+	_ = v.BindEnv("runtime.serverlessOperator.healthcheckTimeout", "SERVER_SERVERLESS_OPERATOR_HEALTHCHECK_TIMEOUT")
+	_ = v.BindEnv("runtime.serverlessOperator.healthcheckConcurrency", "SERVER_SERVERLESS_OPERATOR_HEALTHCHECK_CONCURRENCY")
+	_ = v.BindEnv("runtime.serverlessOperator.healthcheckTenantConcurrency", "SERVER_SERVERLESS_OPERATOR_HEALTHCHECK_TENANT_CONCURRENCY")
+	_ = v.BindEnv("runtime.serverlessOperator.healthcheckApplyTimeout", "SERVER_SERVERLESS_OPERATOR_HEALTHCHECK_APPLY_TIMEOUT")
+	_ = v.BindEnv("runtime.serverlessOperator.maxWorkflowsPerEndpoint", "SERVER_SERVERLESS_OPERATOR_MAX_WORKFLOWS_PER_ENDPOINT")
+	_ = v.BindEnv("runtime.serverlessOperator.maxActionsPerEndpoint", "SERVER_SERVERLESS_OPERATOR_MAX_ACTIONS_PER_ENDPOINT")
+	_ = v.BindEnv("runtime.serverlessOperator.maintenanceConcurrency", "SERVER_SERVERLESS_OPERATOR_MAINTENANCE_CONCURRENCY")
+	_ = v.BindEnv("runtime.serverlessOperator.leaseMaxClaimPerTick", "SERVER_SERVERLESS_OPERATOR_LEASE_MAX_CLAIM_PER_TICK")
+	_ = v.BindEnv("runtime.serverlessOperator.wsMaxFrameBytes", "SERVER_SERVERLESS_OPERATOR_WS_MAX_FRAME_BYTES")
+	_ = v.BindEnv("runtime.serverlessOperator.wsPingInterval", "SERVER_SERVERLESS_OPERATOR_WS_PING_INTERVAL")
+	_ = v.BindEnv("runtime.serverlessOperator.allowEmptyInfraCidrs", "SERVER_SERVERLESS_OPERATOR_ALLOW_EMPTY_INFRA_CIDRS")
+	_ = v.BindEnv("runtime.serverlessOperator.insecureDestinations", "SERVER_SERVERLESS_OPERATOR_INSECURE_DESTINATIONS")
+
+	// serverless operator relay resource limits
+	_ = v.BindEnv("runtime.serverlessOperator.wsMaxUpgradeHeaderBytes", "SERVER_SERVERLESS_OPERATOR_WS_MAX_UPGRADE_HEADER_BYTES")
+	_ = v.BindEnv("runtime.serverlessOperator.wsMaxQueuedBytes", "SERVER_SERVERLESS_OPERATOR_WS_MAX_QUEUED_BYTES")
+	_ = v.BindEnv("runtime.serverlessOperator.wsMaxStreams", "SERVER_SERVERLESS_OPERATOR_WS_MAX_STREAMS")
+	_ = v.BindEnv("runtime.serverlessOperator.wsMaxRunsPerStream", "SERVER_SERVERLESS_OPERATOR_WS_MAX_RUNS_PER_STREAM")
+	_ = v.BindEnv("runtime.serverlessOperator.httpMaxIdleConns", "SERVER_SERVERLESS_OPERATOR_HTTP_MAX_IDLE_CONNS")
+	_ = v.BindEnv("runtime.serverlessOperator.httpMaxIdleConnsPerHost", "SERVER_SERVERLESS_OPERATOR_HTTP_MAX_IDLE_CONNS_PER_HOST")
+	_ = v.BindEnv("runtime.serverlessOperator.httpIdleConnTimeout", "SERVER_SERVERLESS_OPERATOR_HTTP_IDLE_CONN_TIMEOUT")
 
 	// security check options
 	_ = v.BindEnv("securityCheck.enabled", "SERVER_SECURITY_CHECK_ENABLED")
 	_ = v.BindEnv("securityCheck.endpoint", "SERVER_SECURITY_CHECK_ENDPOINT")
+
+	// default tenant entitlements
+	_ = v.BindEnv("runtime.defaultTenantEntitlements.auditLogs", "SERVER_DEFAULT_TENANT_ENTITLEMENT_AUDIT_LOGS")
+	_ = v.BindEnv("runtime.defaultTenantEntitlements.prometheusMetrics", "SERVER_DEFAULT_TENANT_ENTITLEMENT_PROMETHEUS_METRICS")
+	_ = v.BindEnv("runtime.defaultTenantEntitlements.strictAdditionalMetadataFilters", "SERVER_DEFAULT_TENANT_ENTITLEMENT_STRICT_ADDITIONAL_METADATA_FILTERS")
+	_ = v.BindEnv("runtime.defaultTenantEntitlements.durableStreams", "SERVER_DEFAULT_TENANT_ENTITLEMENT_DURABLE_STREAMS")
+	_ = v.BindEnv("runtime.defaultTenantEntitlements.serverlessOperator", "SERVER_DEFAULT_TENANT_ENTITLEMENT_SERVERLESS_OPERATOR")
+	_ = v.BindEnv("runtime.defaultTenantEntitlements.sandboxOperator", "SERVER_DEFAULT_TENANT_ENTITLEMENT_SANDBOX_OPERATOR")
+	_ = v.BindEnv("runtime.defaultTenantEntitlements.operatorStepDirectCompletion", "SERVER_DEFAULT_TENANT_ENTITLEMENT_OPERATOR_STEP_DIRECT_COMPLETION")
 
 	// limit options
 	_ = v.BindEnv("runtime.limits.defaultTenantRetentionPeriod", "SERVER_LIMITS_DEFAULT_TENANT_RETENTION_PERIOD")
@@ -897,6 +1166,13 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.limits.defaultEventWindow", "SERVER_LIMITS_DEFAULT_EVENT_WINDOW")
 
 	_ = v.BindEnv("runtime.limits.defaultIncomingWebhookLimit", "SERVER_LIMITS_DEFAULT_INCOMING_WEBHOOK_LIMIT")
+
+	_ = v.BindEnv("runtime.limits.defaultStreamTopicLimit", "SERVER_LIMITS_DEFAULT_STREAM_TOPIC_LIMIT")
+	_ = v.BindEnv("runtime.limits.defaultStreamTopicAlarmLimit", "SERVER_LIMITS_DEFAULT_STREAM_TOPIC_ALARM_LIMIT")
+
+	_ = v.BindEnv("runtime.limits.defaultStreamMessageLimit", "SERVER_LIMITS_DEFAULT_STREAM_MESSAGE_LIMIT")
+	_ = v.BindEnv("runtime.limits.defaultStreamMessageAlarmLimit", "SERVER_LIMITS_DEFAULT_STREAM_MESSAGE_ALARM_LIMIT")
+	_ = v.BindEnv("runtime.limits.defaultStreamMessageWindow", "SERVER_LIMITS_DEFAULT_STREAM_MESSAGE_WINDOW")
 
 	// log ingestion
 	_ = v.BindEnv("runtime.logIngestionEnabled", "SERVER_LOG_INGESTION_ENABLED")
@@ -1087,6 +1363,8 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.durableEventBufferMaxSize", "SERVER_DURABLE_EVENT_BUFFER_MAX_SIZE")
 	_ = v.BindEnv("runtime.durableEventBufferMaxConcurrentFlushes", "SERVER_DURABLE_EVENT_BUFFER_MAX_CONCURRENT_FLUSHES")
 	_ = v.BindEnv("runtime.streamEventBufferTimeout", "SERVER_STREAM_EVENT_BUFFER_TIMEOUT")
+	_ = v.BindEnv("runtime.taskOperationLimits.reassignUnackedTasks", "SERVER_REASSIGN_UNACKED_TASKS")
+	_ = v.BindEnv("runtime.taskOperationLimits.childRunDirectSpawn", "SERVER_CHILD_RUN_DIRECT_SPAWN")
 
 	// payload store options
 	_ = v.BindEnv("payloadStore.externalCutoverProcessInterval", "SERVER_PAYLOAD_STORE_EXTERNAL_CUTOVER_PROCESS_INTERVAL")
@@ -1094,6 +1372,8 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("payloadStore.externalCutoverNumConcurrentOffloads", "SERVER_PAYLOAD_STORE_EXTERNAL_CUTOVER_NUM_CONCURRENT_OFFLOADS")
 	_ = v.BindEnv("payloadStore.inlineStoreTTLDays", "SERVER_PAYLOAD_STORE_INLINE_STORE_TTL_DAYS")
 	_ = v.BindEnv("payloadStore.enableWindowSizeOptimization", "SERVER_PAYLOAD_STORE_ENABLE_WINDOW_SIZE_OPTIMIZATION")
+	_ = v.BindEnv("payloadStore.wrapTaskInputInStepRunData", "SERVER_PAYLOAD_STORE_WRAP_TASK_INPUT_IN_STEP_RUN_DATA")
+	_ = v.BindEnv("payloadStore.enablePayloadConsolidation", "SERVER_PAYLOAD_STORE_ENABLE_PAYLOAD_CONSOLIDATION")
 
 	// cron operations options
 	_ = v.BindEnv("cronOperations.taskAnalyzeCronInterval", "SERVER_CRON_OPERATIONS_TASK_ANALYZE_CRON_INTERVAL")
@@ -1103,7 +1383,6 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("statusUpdates.dagBatchSizeLimit", "SERVER_OLAP_STATUS_UPDATE_DAG_BATCH_SIZE_LIMIT")
 	_ = v.BindEnv("statusUpdates.taskBatchSizeLimit", "SERVER_OLAP_STATUS_UPDATE_TASK_BATCH_SIZE_LIMIT")
 	_ = v.BindEnv("olap.olapMqQos", "SERVER_OLAP_MQ_QOS")
-
 	// exchange token options
 	_ = v.BindEnv("auth.controlPlaneExchangeToken.enabled", "SERVER_AUTH_CONTROL_PLANE_EXCHANGE_TOKEN_ENABLED")
 	_ = v.BindEnv("auth.controlPlaneExchangeToken.jwtPublicKeyset", "SERVER_AUTH_CONTROL_PLANE_EXCHANGE_TOKEN_JWT_PUBLIC_KEYSET")

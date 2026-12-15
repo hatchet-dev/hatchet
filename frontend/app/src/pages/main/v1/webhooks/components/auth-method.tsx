@@ -29,8 +29,9 @@ export const AuthMethod = ({
         </span>
       );
 
-    default:
+    default: {
       const exhaustiveCheck: never = authMethod;
       throw new Error(`Unhandled auth method: ${exhaustiveCheck}`);
+    }
   }
 };

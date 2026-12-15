@@ -1,3 +1,242 @@
+## [0.123.4] - 2026-12-07
+
+Hatchet v0.123.4 brings sandboxes to self-hosted instances, API token capabilities, and per-task reassignment limits.
+
+### Highlights
+
+- **Sandboxes**: the sandbox operator now runs inside the open source engine, so a self-hosted instance can run untrusted code on a connected sandbox provider with every command recorded as a Hatchet task. Set `SERVER_SANDBOX_OPERATOR_ENABLED=true` and `SERVER_OPERATOR_INFRA_BLOCKED_CIDRS` on the engine. Sandboxes are a Labs feature. See [Sandboxes](https://docs.hatchet.run/v1/sandboxes?utm_source=changelog&utm_campaign=v0.123.4) ([#5702](https://github.com/hatchet-dev/hatchet/pull/5702)).
+- **Sandbox providers and egress**: Modal and Vercel join the supported sandbox providers, and `egress` on `create` sets a sandbox's outbound network policy. See [Sandbox Providers](https://docs.hatchet.run/v1/sandboxes/providers?utm_source=changelog&utm_campaign=v0.123.4) ([#5531](https://github.com/hatchet-dev/hatchet/pull/5531), [#5653](https://github.com/hatchet-dev/hatchet/pull/5653)).
+- **API token capabilities**: a token holds a set of capabilities such as `worker`, `read-only`, or `runs:read`, and every REST operation and gRPC call it makes must be granted by one of them. Existing tokens keep the access they were created with. REST and gRPC authorization now share one module. See [API Tokens](https://docs.hatchet.run/v1/api-tokens?utm_source=changelog&utm_campaign=v0.123.4) ([#5599](https://github.com/hatchet-dev/hatchet/pull/5599)).
+- **Reassignment limits**: `max_reassignments_allowed` on a task caps how many times it is reassigned to a new worker after its worker stops heartbeating or never acknowledges it. Once reached, the task fails, and `0` turns reassignment off for that task ([#5429](https://github.com/hatchet-dev/hatchet/pull/5429)).
+- Go SDK: a task can tell cancellation from durable eviction through the context cause, `hatchet.ErrTaskCancelled` or `hatchet.ErrTaskEvicted`, and `hatchet.WithTriggerContext` keeps a durable child trigger waiting for its run ID after the parent is cancelled. See [Cancellation](https://docs.hatchet.run/v1/cancellation?utm_source=changelog&utm_campaign=v0.123.4) ([#5604](https://github.com/hatchet-dev/hatchet/pull/5604), [#5607](https://github.com/hatchet-dev/hatchet/pull/5607)).
+- Engine: a durable task nondeterminism error caused by a changed child input shows the first byte where the inputs differ ([#5622](https://github.com/hatchet-dev/hatchet/pull/5622)).
+- Engine: fewer database round trips on the trigger and assignment paths, from pipelined queries, reusable plans for array inputs, and dropped lookups and indexes ([#5615](https://github.com/hatchet-dev/hatchet/pull/5615), [#5611](https://github.com/hatchet-dev/hatchet/pull/5611), [#5612](https://github.com/hatchet-dev/hatchet/pull/5612), [#5614](https://github.com/hatchet-dev/hatchet/pull/5614), [#5647](https://github.com/hatchet-dev/hatchet/pull/5647), [#5706](https://github.com/hatchet-dev/hatchet/pull/5706)).
+- Dashboard: data tables have a Relative / Absolute timestamp toggle in the Columns menu ([#5725](https://github.com/hatchet-dev/hatchet/pull/5725)).
+
+### Changed
+
+- API: `TenantUpdate` needs ADMIN or OWNER instead of MEMBER. That covers the tenant name, analytics opt-out, and alerting settings, and the dashboard shows them read-only to members ([#5691](https://github.com/hatchet-dev/hatchet/pull/5691)).
+- API: saving an event filter whose expression does not compile returns 400, and registering a workflow with an invalid default filter fails with `InvalidArgument`. Such filters were accepted and then silently dropped every matching event ([#5675](https://github.com/hatchet-dev/hatchet/pull/5675)).
+- Engine: a run whose filter or idempotency key expression fails at trigger time is created as FAILED with the evaluation error as its reason, instead of being dropped with only an engine log ([#5676](https://github.com/hatchet-dev/hatchet/pull/5676)).
+- Engine: with `SERVER_OBSERVABILITY_ENABLED` off, the engine no longer writes run spans. Set the flag to the same value on the API and the engine ([#5721](https://github.com/hatchet-dev/hatchet/pull/5721)).
+- Engine: connection cap rejections say "too many requests in flight" and name the tenant only when the tenant's own cap was hit. Status codes and retry hints are unchanged ([#5643](https://github.com/hatchet-dev/hatchet/pull/5643)).
+- Engine: RabbitMQ messages over 10 MB are logged as warnings instead of errors. The 16 MB message size limit is unchanged, and a message over it is still rejected with an error ([#5678](https://github.com/hatchet-dev/hatchet/pull/5678)).
+
+### Fixed
+
+- Engine: after an outage in which the engine could not record heartbeats, such as a Postgres failover, reassignment pauses until heartbeats have been recorded for one minute. Healthy workers previously had in-flight tasks reassigned and run twice. `hatchet_reassignments_paused_total` counts the skipped polls ([#5632](https://github.com/hatchet-dev/hatchet/pull/5632), [#5637](https://github.com/hatchet-dev/hatchet/pull/5637)).
+- Engine: a durable child whose parent was cancelled before the trigger was processed is no longer created as an orphan ([#5605](https://github.com/hatchet-dev/hatchet/pull/5605)).
+- Engine: with Postgres as the message queue, new DAGs no longer take up to 45s to start ([#5616](https://github.com/hatchet-dev/hatchet/pull/5616)).
+- Engine: `sleep for` works in a single-task workflow ([#5652](https://github.com/hatchet-dev/hatchet/pull/5652)).
+- Engine: evicting a task that retention already dropped no longer fails in a loop ([#5728](https://github.com/hatchet-dev/hatchet/pull/5728)).
+- Scheduler: queue items that left the queue without being assigned, such as cancelled tasks, are dropped from the in-memory retry list. They used to pile up until new items waited up to a second to be seen ([#5715](https://github.com/hatchet-dev/hatchet/pull/5715)).
+- Scheduler: slot pools are rebuilt when any slot type is half used, so a worker with a small pool next to a large one no longer sits at zero free slots ([#5705](https://github.com/hatchet-dev/hatchet/pull/5705)).
+- Scheduler: a worker that is saturated before its first utilization snapshot is included in the tenant slot gauges ([#5719](https://github.com/hatchet-dev/hatchet/pull/5719)).
+- Engine: the task events aggregate buckets each event by the minute it happened instead of the task's creation minute. Existing rows are not backfilled ([#5630](https://github.com/hatchet-dev/hatchet/pull/5630), [#5636](https://github.com/hatchet-dev/hatchet/pull/5636)).
+- Engine: the DAG operator no longer appears as a worker in Prometheus metrics ([#5645](https://github.com/hatchet-dev/hatchet/pull/5645)).
+- Engine: a pgoutbox consumer session's expiry no longer moves backwards ([#5655](https://github.com/hatchet-dev/hatchet/pull/5655)).
+- Dashboard: the Concurrency page shows "Slots in use" per strategy and server-computed totals that count each run once ([#5597](https://github.com/hatchet-dev/hatchet/pull/5597)).
+- Dashboard: a DAG stays queued until its first task starts, and its runtime spans the first task's start to the last task's end ([#5624](https://github.com/hatchet-dev/hatchet/pull/5624)).
+- Dashboard: empty states name the selected time window, the webhook URL shows the port, the API URL in tenant settings is no longer truncated, and a new API token wraps inside its dialog ([#5609](https://github.com/hatchet-dev/hatchet/pull/5609), [#5468](https://github.com/hatchet-dev/hatchet/pull/5468), [#5628](https://github.com/hatchet-dev/hatchet/pull/5628), [#5684](https://github.com/hatchet-dev/hatchet/pull/5684)).
+- Dashboard: stacked bar charts draw nothing for a zero count, and the worker detail and run children tables fill their panels ([#5633](https://github.com/hatchet-dev/hatchet/pull/5633), [#5642](https://github.com/hatchet-dev/hatchet/pull/5642)).
+
+## [0.120.24] - 2026-11-23
+
+Hatchet v0.120.24 brings new streaming primitives, read-only API tokens, and signed container images. It also includes per-tenant database connection caps, bounded pool waits, and a large batch of engine, auth, and dashboard fixes.
+
+### Highlights
+
+- **Durable streams**: publish and subscribe to durable stream topics from the Go, Python, Ruby, and TypeScript SDKs, reset a subscription to any cursor, and inspect topics in the dashboard Streams page. See [Durable Streams](https://docs.hatchet.run/v1/durable-streams?utm_source=changelog&utm_campaign=v0.120.24) ([#5348](https://github.com/hatchet-dev/hatchet/pull/5348), [#5335](https://github.com/hatchet-dev/hatchet/pull/5335), [#5285](https://github.com/hatchet-dev/hatchet/pull/5285), [#5410](https://github.com/hatchet-dev/hatchet/pull/5410), [#5248](https://github.com/hatchet-dev/hatchet/pull/5248)).
+- **Read-only API tokens**: a token can be created read-only. It is rejected on every gRPC call and authorized as VIEWER on REST. See [API Tokens](https://docs.hatchet.run/v1/api-tokens?utm_source=changelog&utm_campaign=v0.120.24) ([#5152](https://github.com/hatchet-dev/hatchet/pull/5152)).
+- **Signed images**: every GHCR image is signed with cosign keyless signing and carries an SPDX SBOM attestation. See [Verifying images](https://docs.hatchet.run/self-hosting/docker-compose?utm_source=changelog&utm_campaign=v0.120.24#verifying-images) ([#5382](https://github.com/hatchet-dev/hatchet/pull/5382)).
+- **Per-tenant connection caps**: `DATABASE_FAIRPOOL_TENANT_MAX_PERCENT` caps how many pool connections any one tenant can hold, and `DATABASE_FAIRPOOL_SHARED_MAX_PERCENT` separately caps work not tied to a tenant, such as the message queue, heartbeats, and maintenance. Each is a percent of the pool, and 100 installs no cap. A rejected request gets gRPC `ResourceExhausted` or HTTP 429 with `Retry-After`, and `hatchet_fairpool_*` metrics report usage. Caps are off by default ([#5166](https://github.com/hatchet-dev/hatchet/pull/5166), [#5027](https://github.com/hatchet-dev/hatchet/pull/5027), [#5165](https://github.com/hatchet-dev/hatchet/pull/5165), [#5168](https://github.com/hatchet-dev/hatchet/pull/5168)).
+- **Worker acks**: with `SERVER_REASSIGN_UNACKED_TASKS` set, a task whose worker never acknowledged it within a minute is reassigned instead of hanging until its timeout ([#5277](https://github.com/hatchet-dev/hatchet/pull/5277), [#5336](https://github.com/hatchet-dev/hatchet/pull/5336)).
+- **Run count aggregates**: dashboard run counts read from new aggregate tables maintained by triggers, so the counts no longer scan the runs table ([#5351](https://github.com/hatchet-dev/hatchet/pull/5351), [#5363](https://github.com/hatchet-dev/hatchet/pull/5363)).
+- **CLI**: `hatchet upgrade` updates the CLI, the CLI is published on npm as `@hatchet-dev/cli`, and API tokens are stored in the system keyring ([#5352](https://github.com/hatchet-dev/hatchet/pull/5352), [#5422](https://github.com/hatchet-dev/hatchet/pull/5422), [#5414](https://github.com/hatchet-dev/hatchet/pull/5414)).
+- Dashboard: a Concurrency page shows every strategy and its keys, the tenant switcher is searchable with recents and keyboard navigation, and JSON errors render with readable stack traces ([#5278](https://github.com/hatchet-dev/hatchet/pull/5278), [#5380](https://github.com/hatchet-dev/hatchet/pull/5380), [#5463](https://github.com/hatchet-dev/hatchet/pull/5463)).
+- Self-hosting: the API process serves Prometheus metrics when `SERVER_PROMETHEUS_ENABLED` is set. Set distinct addresses when the API and engine run on one host. See [Prometheus Metrics](https://docs.hatchet.run/self-hosting/prometheus-metrics?utm_source=changelog&utm_campaign=v0.120.24) ([#5433](https://github.com/hatchet-dev/hatchet/pull/5433)).
+- Engine: cron changes are delivered over pub/sub instead of a RabbitMQ queue, and the retired `ticker_update_queue_v2` queue is deleted at startup ([#5411](https://github.com/hatchet-dev/hatchet/pull/5411)).
+- **Bounded pool waits**: a checkout waits at most `DATABASE_ACQUIRE_TIMEOUT` (default 30s - change it to 0 to turn off) for a pool connection, so a fully held pool fails and recovers instead of wedging the engine until a restart. New connections are bounded by `DATABASE_DIAL_TIMEOUT` (3s) and `DATABASE_CONNECT_TIMEOUT` (15s), so a Postgres failover no longer holds pool slots for two minutes ([#5545](https://github.com/hatchet-dev/hatchet/pull/5545), [#5578](https://github.com/hatchet-dev/hatchet/pull/5578), [#5547](https://github.com/hatchet-dev/hatchet/pull/5547)).
+- **Throttling**: `tenant:get:task-stats` has its own per-tenant limiter, `SERVER_TASK_STATS_RATE_LIMIT` (10/s, burst 100), and every SDK waits the delay the server sends with `RESOURCE_EXHAUSTED` before retrying, with jitter and at most 5 attempts ([#5542](https://github.com/hatchet-dev/hatchet/pull/5542), [#5524](https://github.com/hatchet-dev/hatchet/pull/5524)).
+- Telemetry: `OTEL_RESOURCE_ATTRIBUTES` is read into the trace and metric resource ([#5574](https://github.com/hatchet-dev/hatchet/pull/5574)).
+- Dashboard: 15m and 4h presets in every time picker, a stacked runs histogram, and the tenant 403 page shows pending invites ([#5489](https://github.com/hatchet-dev/hatchet/pull/5489), [#5533](https://github.com/hatchet-dev/hatchet/pull/5533)).
+- Go SDK: the two removed concurrency strategies are gone from the types, so using one is a compile error instead of a no-op ([#4685](https://github.com/hatchet-dev/hatchet/pull/4685)).
+
+### Security
+
+- Auth: a crafted URL-encoded path could let a VIEWER read ADMIN-only lists. Authorization now uses the route echo matched, and linking a Slack webhook requires MEMBER ([#5372](https://github.com/hatchet-dev/hatchet/pull/5372)).
+- Auth: the session ID is rotated on login and password change, a password change revokes the user's other sessions, and a deleted session is never re-created under its old ID ([#5406](https://github.com/hatchet-dev/hatchet/pull/5406)).
+- Auth: Google logins with an unverified email are rejected before any write ([#5398](https://github.com/hatchet-dev/hatchet/pull/5398)).
+- Auth: instances that accept control-plane exchange tokens refuse password, OAuth, and session-cookie login ([#5455](https://github.com/hatchet-dev/hatchet/pull/5455)).
+- Engine: in-flight [durable task](https://docs.hatchet.run/v1/durable-tasks?utm_source=changelog&utm_campaign=v0.120.24) requests are bounded per stream and per tenant, so a client that stops reading can no longer grow engine memory without limit ([#5379](https://github.com/hatchet-dev/hatchet/pull/5379)).
+- Engine: stream message persistence failures no longer leak the internal error to the caller ([#5365](https://github.com/hatchet-dev/hatchet/pull/5365)).
+- CLI: `hatchet profile add` and `update` no longer switch a profile to plaintext gRPC when the TLS probe gets a non-TLS answer, which would have sent the API token in the clear. The prompt defaults to TLS, and `--tls-strategy` sets it explicitly ([GHSA-2m5w-442c-7fg3](https://github.com/hatchet-dev/hatchet/security/advisories/GHSA-2m5w-442c-7fg3)).
+- API: database, transport, and decrypt failures are no longer copied into worker and API responses. Clients get a fixed sentence and the original error stays in the logs ([#5488](https://github.com/hatchet-dev/hatchet/pull/5488)).
+- API: `SERVER_API_RATE_LIMIT` is enforced per `SERVER_API_RATE_LIMIT_WINDOW` as documented. It was applied per second, so login and other sensitive operations allowed about 30 times more requests. Self-hosters behind a load balancer that is not a trusted proxy share one IP for this limit ([#5316](https://github.com/hatchet-dev/hatchet/pull/5316)).
+- Dashboard: the static file server sends browser security headers, including a Content Security Policy, on every response. See [Dashboard security headers](https://docs.hatchet.run/self-hosting/networking?utm_source=changelog&utm_campaign=v0.120.24#dashboard-security-headers) ([#5570](https://github.com/hatchet-dev/hatchet/pull/5570)).
+- hatchet-lite: the built-in proxy forwards the client address to the API and drops client-supplied `X-Forwarded-For` and `X-Real-IP`, so the per-IP rate limiter no longer treats every user as one ([#5317](https://github.com/hatchet-dev/hatchet/pull/5317)).
+
+### Fixed
+
+- Engine: a durable task no longer hangs until eviction when its stream disconnects ([#5307](https://github.com/hatchet-dev/hatchet/pull/5307)).
+- Engine: a DAG child receives its parent's output after the parent is replayed, DAG replays no longer take a tenant-wide advisory lock, and noisy DAG operator errors are gone ([#5338](https://github.com/hatchet-dev/hatchet/pull/5338), [#5283](https://github.com/hatchet-dev/hatchet/pull/5283), [#5353](https://github.com/hatchet-dev/hatchet/pull/5353)).
+- Engine: a dispatcher releases its operators on shutdown and stops claiming new ones, so DAGs no longer fail with 20 retries into a worker that is gone ([#5366](https://github.com/hatchet-dev/hatchet/pull/5366)).
+- Engine: a claimed operator releases its superseded worker's action links. Each restart previously leaked a copy of the action catalog until the budget ran out and every run of the tenant stayed queued ([#5438](https://github.com/hatchet-dev/hatchet/pull/5438)).
+- Engine: an event that arrives just before a worker registers a workflow on its key no longer silently creates no runs for 5s. Creating a workflow version drops the cached event-key lists on every engine ([#5480](https://github.com/hatchet-dev/hatchet/pull/5480)).
+- Engine: a scheduler releases its concurrency topic leases when it hands a tenant off, so the next scheduler no longer waits out the full lease ([#5485](https://github.com/hatchet-dev/hatchet/pull/5485)).
+- Engine: short worker stream stalls no longer trigger bulk assignment retries. The send-lock wait is 1s and slow sends are reported as events ([#5457](https://github.com/hatchet-dev/hatchet/pull/5457)).
+- Engine: the dispatcher reads tasks, inputs, and runtimes in one statement, caches worker lookups on the scheduler, and no longer publishes empty bulk assignment messages ([#5290](https://github.com/hatchet-dev/hatchet/pull/5290)).
+- Engine: stream subscribers poll only when the topic has new messages, and one slow subscriber no longer blocks the others on the same topic ([#5412](https://github.com/hatchet-dev/hatchet/pull/5412)).
+- Engine: deadlocks on DAG creation, task acks, and the aggregate migration are fixed ([#5345](https://github.com/hatchet-dev/hatchet/pull/5345), [#5337](https://github.com/hatchet-dev/hatchet/pull/5337), [#5357](https://github.com/hatchet-dev/hatchet/pull/5357)).
+- Engine: partition drops use the partition's real upper bound instead of its name suffix, writes into dropped partitions are no longer retried forever, and the task status update query prunes partitions ([#5388](https://github.com/hatchet-dev/hatchet/pull/5388), [#5344](https://github.com/hatchet-dev/hatchet/pull/5344), [#5343](https://github.com/hatchet-dev/hatchet/pull/5343)).
+- Engine: a partial index on unfilled concurrency slots stops a paused workflow from capping trigger throughput, new aggregate tables are analyzed, and unused indexes and the `v1_statuses_olap` triggers are dropped ([#5418](https://github.com/hatchet-dev/hatchet/pull/5418), [#5373](https://github.com/hatchet-dev/hatchet/pull/5373), [#5428](https://github.com/hatchet-dev/hatchet/pull/5428), [#5371](https://github.com/hatchet-dev/hatchet/pull/5371)).
+- Engine: `additional_metadata` is read and written only on the OLAP runs table ([#5391](https://github.com/hatchet-dev/hatchet/pull/5391), [#5392](https://github.com/hatchet-dev/hatchet/pull/5392)).
+- Engine: a `ResourceExhausted` reply is no longer retried in a loop ([#5369](https://github.com/hatchet-dev/hatchet/pull/5369)).
+- Engine: bulk gRPC handlers report each item's own correlation ID to callbacks ([#5450](https://github.com/hatchet-dev/hatchet/pull/5450)).
+- Alerts: failure alerts select runs by finish time, so a run that was queued before one alert and failed after it is no longer missed ([#5405](https://github.com/hatchet-dev/hatchet/pull/5405)).
+- API: creating a cron trigger with an invalid expression returns 400 instead of storing a cron that the ticker later deleted ([#5471](https://github.com/hatchet-dev/hatchet/pull/5471)).
+- API: tenant members can list API tokens read-only, and the dashboard disables create and revoke for roles below ADMIN ([#5413](https://github.com/hatchet-dev/hatchet/pull/5413)).
+- Dashboard: the concurrency strategies table scrolls inside its panel, and the tenant switcher collapses organizations when there are more than 5 ([#5375](https://github.com/hatchet-dev/hatchet/pull/5375), [#5439](https://github.com/hatchet-dev/hatchet/pull/5439)).
+- Engine: the DAG operator replays a run's durable log in the order it was written, cancels every overlapping invocation of a run, fails once instead of retrying 10,000 times when a step lands on another step's log entry, no longer strands match rows, and propagates priority and the event key ([#5477](https://github.com/hatchet-dev/hatchet/pull/5477), [#5507](https://github.com/hatchet-dev/hatchet/pull/5507), [#5510](https://github.com/hatchet-dev/hatchet/pull/5510), [#5504](https://github.com/hatchet-dev/hatchet/pull/5504), [#5558](https://github.com/hatchet-dev/hatchet/pull/5558)).
+- Engine: a durable request that fails before its ack gets an error response instead of leaving the worker waiting forever, and a worker-status poll during a restore no longer loses the active invocation ([#5508](https://github.com/hatchet-dev/hatchet/pull/5508), [#5515](https://github.com/hatchet-dev/hatchet/pull/5515)).
+- Engine: a task output with an unpaired UTF-16 surrogate escape fails with a clear error instead of being accepted and leaving a durable parent waiting forever ([#5498](https://github.com/hatchet-dev/hatchet/pull/5498)).
+- Engine: the step completion entitlement is read on the caller's transaction instead of a second pool connection, and statement timeouts are set with `LOCAL` so they no longer leak across queries on a connection ([#5528](https://github.com/hatchet-dev/hatchet/pull/5528), [#5582](https://github.com/hatchet-dev/hatchet/pull/5582)).
+- Engine: a retry leaving the backoff queue wakes the scheduler, cutting the wait from seconds to about 20ms. Batch deadlines count from the first item and batch queues wake on insert ([#5496](https://github.com/hatchet-dev/hatchet/pull/5496), [#5538](https://github.com/hatchet-dev/hatchet/pull/5538)).
+- Engine: a scheduler keeps receiving wake-ups after a database outage longer than 20s recreates its partition row ([#5581](https://github.com/hatchet-dev/hatchet/pull/5581)).
+- Engine: idle queue wakes are spread when a worker joins, empty queue polls back off, tenant lease refreshes are staggered, and periodic jobs start at a random phase, so a tenant with thousands of queues no longer exhausts the pool in bursts ([#5546](https://github.com/hatchet-dev/hatchet/pull/5546), [#5567](https://github.com/hatchet-dev/hatchet/pull/5567), [#5588](https://github.com/hatchet-dev/hatchet/pull/5588), [#5575](https://github.com/hatchet-dev/hatchet/pull/5575)).
+- Engine: external id lookups prune partitions before locking, more queries prune partitions, the task activity gauge is an index probe shared across pools, and allocated resource counts come from a per-tenant table instead of a full scan ([#5503](https://github.com/hatchet-dev/hatchet/pull/5503), [#5573](https://github.com/hatchet-dev/hatchet/pull/5573), [#5556](https://github.com/hatchet-dev/hatchet/pull/5556), [#5417](https://github.com/hatchet-dev/hatchet/pull/5417)).
+- Engine: the durable event buffer flushes immediately when idle instead of waiting for the next tick ([#5566](https://github.com/hatchet-dev/hatchet/pull/5566)).
+- hatchet-lite: terminates gracefully, so a restart no longer leaves stale leases and slow queuing. Partition heartbeats run every 5s and rebalancing every 10s, and two rebalance races are fixed ([#5555](https://github.com/hatchet-dev/hatchet/pull/5555)).
+- API: cancelling tasks treats `EVICTED` separately in status filters ([#5421](https://github.com/hatchet-dev/hatchet/pull/5421)).
+- Dashboard: red text is readable in dark mode, the run graph toggle icons show the view you switch to, small run counts stay visible in stacked bar charts, and the exchange token tenant comes from the request path ([#5502](https://github.com/hatchet-dev/hatchet/pull/5502), [#5544](https://github.com/hatchet-dev/hatchet/pull/5544), [#5596](https://github.com/hatchet-dev/hatchet/pull/5596), [#5586](https://github.com/hatchet-dev/hatchet/pull/5586)).
+
+## [0.114.2] - 2026-10-26
+
+Hatchet v0.114.2 adds rate limit pausing, `RetryAfter` errors, and FIPS images. It also includes a set of security fixes and a large batch of DAG, scheduler, and database fixes.
+
+### Highlights
+
+- **Rate limit pause**: a rate limit key can be paused. Tasks that use the key wait, and do not consume the limit, until the pause ends ([#5209](https://github.com/hatchet-dev/hatchet/pull/5209)).
+- **`RetryAfter` errors**: a task can return a `RetryAfterError` to choose when its next retry runs. See [Retry Policies](https://docs.hatchet.run/v1/retry-policies?utm_source=changelog&utm_campaign=v0.114.2) ([#5162](https://github.com/hatchet-dev/hatchet/pull/5162)).
+- **FIPS images**: every server image is also published with a `-fips` suffix, built against the validated Go Cryptographic Module. See [FIPS 140-3 Images](https://docs.hatchet.run/self-hosting/fips?utm_source=changelog&utm_campaign=v0.114.2) ([#4997](https://github.com/hatchet-dev/hatchet/pull/4997)).
+- **Workflow pause in the Go SDK**: workflows can now be paused and unpaused from the Go SDK ([#5025](https://github.com/hatchet-dev/hatchet/pull/5025)).
+- Dashboard: the trigger dialog has a Form tab built from the workflow's input schema, the runs table has a "Replay as new" action that re-triggers a run with its original input, and the workflows page shows triggers, description, and last deploy ([#5183](https://github.com/hatchet-dev/hatchet/pull/5183), [#5140](https://github.com/hatchet-dev/hatchet/pull/5140), [#5242](https://github.com/hatchet-dev/hatchet/pull/5242)).
+- Engine: the lookup, DAG data, and DAG-to-task tables in the core and OLAP databases are now partitioned by time, like the task tables already were ([#5038](https://github.com/hatchet-dev/hatchet/pull/5038), [#5050](https://github.com/hatchet-dev/hatchet/pull/5050)).
+- Engine: payloads are stored once and shared between events, DAGs, and tasks instead of being written several times ([#5196](https://github.com/hatchet-dev/hatchet/pull/5196), [#5198](https://github.com/hatchet-dev/hatchet/pull/5198), [#5224](https://github.com/hatchet-dev/hatchet/pull/5224)).
+- Self-hosting: default entitlements for new tenants can be set with env vars ([#5266](https://github.com/hatchet-dev/hatchet/pull/5266)).
+
+### Security
+
+- Build: Go 1.26.10, newer base images, and fixed Node releases block the compromised eMudhra CAs (CVE-2026-111943) ([#5256](https://github.com/hatchet-dev/hatchet/pull/5256), [#5258](https://github.com/hatchet-dev/hatchet/pull/5258), [#5275](https://github.com/hatchet-dev/hatchet/pull/5275)).
+- Auth: an API token's JWT subject must match the tenant stored for that token ([#5215](https://github.com/hatchet-dev/hatchet/pull/5215)).
+- Engine: SNS message verification is stricter. Signed fields other than `Message` may not contain newlines, the signing certificate URL must be a regional SNS host with a `.pem` path, outbound requests have a timeout and a 1 MiB response cap, and messages signed more than an hour ago are rejected ([#4926](https://github.com/hatchet-dev/hatchet/pull/4926), [#5279](https://github.com/hatchet-dev/hatchet/pull/5279)).
+- Engine: worker slot units must be zero or more and are summed without overflow, so a worker cannot skip the tenant slot limit ([#5274](https://github.com/hatchet-dev/hatchet/pull/5274)).
+- API: listing workflow runs with payloads checks payload permissions before querying ([#5205](https://github.com/hatchet-dev/hatchet/pull/5205)).
+
+### Fixed
+
+- Engine: DAG replays no longer hang or retry forever when a running task is replayed, a child is spawned twice, or tasks finish out of order ([#5186](https://github.com/hatchet-dev/hatchet/pull/5186), [#5189](https://github.com/hatchet-dev/hatchet/pull/5189), [#5207](https://github.com/hatchet-dev/hatchet/pull/5207), [#5265](https://github.com/hatchet-dev/hatchet/pull/5265)).
+- Engine: the DAG operator no longer claims idempotency keys that its children need, no longer reports a cycle when a task shares its workflow's name, and no longer checks idempotency keys for DAG steps ([#5136](https://github.com/hatchet-dev/hatchet/pull/5136), [#5137](https://github.com/hatchet-dev/hatchet/pull/5137), [#5211](https://github.com/hatchet-dev/hatchet/pull/5211)).
+- Engine: task errors are passed to the on-failure task, returned verbatim without a `dag failed:` prefix, and internal errors no longer leak into task run errors ([#5178](https://github.com/hatchet-dev/hatchet/pull/5178), [#5302](https://github.com/hatchet-dev/hatchet/pull/5302), [#5212](https://github.com/hatchet-dev/hatchet/pull/5212)).
+- Engine: `skip_if` and `cancel_if` conditions are evaluated when a parent returns empty output, empty parent outputs still appear in the `parents` map, and an invalid CEL condition is ignored instead of failing the DAG ([#5295](https://github.com/hatchet-dev/hatchet/pull/5295), [#5296](https://github.com/hatchet-dev/hatchet/pull/5296)).
+- Engine: a failing CEL expression no longer causes a flood of retries ([#5151](https://github.com/hatchet-dev/hatchet/pull/5151)).
+- Engine: the DAG operator is registered for workflows put by very old SDKs, skips deleted tenants, and is metered once per run instead of once per step ([#5203](https://github.com/hatchet-dev/hatchet/pull/5203), [#5177](https://github.com/hatchet-dev/hatchet/pull/5177), [#5158](https://github.com/hatchet-dev/hatchet/pull/5158)).
+- Engine: `CANCEL_*` concurrency strategies no longer cancel a task's own retry ([#5229](https://github.com/hatchet-dev/hatchet/pull/5229)).
+- Engine: when a later concurrency batch fails, results from batches that already committed are still published, so cancelled tasks get their cancellation and filled tasks are not delayed ([#5155](https://github.com/hatchet-dev/hatchet/pull/5155)).
+- Engine: the in-memory concurrency index uses much less memory per key, and its build timeout is 30s ([#5156](https://github.com/hatchet-dev/hatchet/pull/5156), [#5214](https://github.com/hatchet-dev/hatchet/pull/5214), [#5228](https://github.com/hatchet-dev/hatchet/pull/5228)).
+- Engine: idle queues go inactive again instead of being polled forever, the rate limit requeue runs without a transaction and only when there is work, and `REQUEUED_RATE_LIMIT` events are reported at most once a minute per task ([#5144](https://github.com/hatchet-dev/hatchet/pull/5144), [#5138](https://github.com/hatchet-dev/hatchet/pull/5138), [#5245](https://github.com/hatchet-dev/hatchet/pull/5245), [#5170](https://github.com/hatchet-dev/hatchet/pull/5170)).
+- Engine: retry decisions for a batch of failed tasks match each task to its own row. Large batches previously got wrong results or timed out and never retried ([#5243](https://github.com/hatchet-dev/hatchet/pull/5243)).
+- Engine: the trigger path caches event-to-workflow lookups, workflow versions, step expressions, and match conditions, and runs its preflight checks before opening a transaction ([#5251](https://github.com/hatchet-dev/hatchet/pull/5251), [#5259](https://github.com/hatchet-dev/hatchet/pull/5259), [#5165](https://github.com/hatchet-dev/hatchet/pull/5165)).
+- Engine: cron and scheduled pollers no longer rewrite rows they already own on every poll ([#5301](https://github.com/hatchet-dev/hatchet/pull/5301)).
+- Engine: new indexes for DAG orchestration action lookups, stuck evicted durable orchestrators, and cron name search, and a redundant OLAP runs index is dropped ([#5288](https://github.com/hatchet-dev/hatchet/pull/5288), [#5160](https://github.com/hatchet-dev/hatchet/pull/5160), [#5267](https://github.com/hatchet-dev/hatchet/pull/5267), [#5090](https://github.com/hatchet-dev/hatchet/pull/5090)).
+- Engine: the durable task connection runs one worker-status handler per worker, fixing an out-of-memory crash when a worker stops reading, and a `wait_for` condition without a base returns an error instead of crashing the handler ([#5201](https://github.com/hatchet-dev/hatchet/pull/5201), [#5260](https://github.com/hatchet-dev/hatchet/pull/5260)).
+- Engine: statement timeouts now apply behind a transaction-mode PgBouncer, with a startup warning when they are missing. See [Using PgBouncer](https://docs.hatchet.run/self-hosting/using-pgbouncer?utm_source=changelog&utm_campaign=v0.114.2) ([#5065](https://github.com/hatchet-dev/hatchet/pull/5065), [#5218](https://github.com/hatchet-dev/hatchet/pull/5218)).
+- Engine: the Go memory limit is set to 90% of the container limit to reduce OOM kills ([#5180](https://github.com/hatchet-dev/hatchet/pull/5180)).
+- Engine: orchestrator terminal events are written to OLAP once, retried tasks are counted by their final status in the workflow duration metric, and `is_dag_orchestrator` is recorded on task events ([#5161](https://github.com/hatchet-dev/hatchet/pull/5161), [#5176](https://github.com/hatchet-dev/hatchet/pull/5176), [#5199](https://github.com/hatchet-dev/hatchet/pull/5199)).
+- Engine: task durations were sometimes matched to the wrong task ([#5227](https://github.com/hatchet-dev/hatchet/pull/5227)).
+- Engine: empty and `null` payloads are no longer written to the payloads table ([#5252](https://github.com/hatchet-dev/hatchet/pull/5252), [#5253](https://github.com/hatchet-dev/hatchet/pull/5253)).
+- Engine: authentication returns a 5xx error instead of "invalid token" when the database is unreachable ([#5173](https://github.com/hatchet-dev/hatchet/pull/5173)).
+- Engine: analytics events from in-process callers carry the tenant id ([#5120](https://github.com/hatchet-dev/hatchet/pull/5120)).
+- API: listing workflow runs with payloads returns 400 above 1,000 runs or 1,000 DAG child tasks, and DAG outputs are no longer duplicated per child task ([#5205](https://github.com/hatchet-dev/hatchet/pull/5205)).
+- Dashboard: run counts load separately from the runs list, which makes the runs page much faster for tenants with many runs ([#5164](https://github.com/hatchet-dev/hatchet/pull/5164)).
+- Dashboard: workflow search UX fixes, the Manage Billing button is hidden on legacy plans, and the support chat widget follows the app theme ([#5036](https://github.com/hatchet-dev/hatchet/pull/5036), [#5150](https://github.com/hatchet-dev/hatchet/pull/5150), [#5219](https://github.com/hatchet-dev/hatchet/pull/5219)).
+- Go SDK: waiting for a workflow result ends when the caller's context ends, and `WithToken` overrides the API token for the OTel collector ([#5234](https://github.com/hatchet-dev/hatchet/pull/5234), [#5217](https://github.com/hatchet-dev/hatchet/pull/5217)).
+- Go SDK: durable status polling fixes, and shutdown and evict acks are serialized ([#5128](https://github.com/hatchet-dev/hatchet/pull/5128)).
+
+## [0.110.5] - 2026-10-05
+
+Hatchet v0.110.5 ships a new dashboard overview page and onboarding flow. It also includes a set of security hardening fixes and a large batch of scheduler and engine performance work.
+
+### Highlights
+
+- **New overview page and onboarding flow**: the dashboard opens on a redesigned overview page, with a new onboarding flow that walks through running your first task ([#4986](https://github.com/hatchet-dev/hatchet/pull/4986), [#4990](https://github.com/hatchet-dev/hatchet/pull/4990)).
+- **`hatchet profile env`**: prints a shell export block of a profile's `HATCHET_CLIENT_` variables, so credentials can be loaded into a shell without reading or pasting the token ([#4972](https://github.com/hatchet-dev/hatchet/pull/4972)).
+- The embedded dashboard now signs in automatically instead of presenting a login screen ([#4953](https://github.com/hatchet-dev/hatchet/pull/4953)).
+
+### Security
+
+- API: payload visibility restrictions are now enforced on every endpoint that returns payload data, including events, logs, filters, and scheduled and cron runs ([GHSA-hf2m-86fv-rjw5](https://github.com/hatchet-dev/hatchet/security/advisories/GHSA-hf2m-86fv-rjw5)).
+- API: workflow version lookups are scoped to the tenant, and versions that do not belong to the workflow in the path are rejected ([#5098](https://github.com/hatchet-dev/hatchet/pull/5098)).
+- Auth: changing a password now revokes the user's other sessions ([#5093](https://github.com/hatchet-dev/hatchet/pull/5093)).
+- Auth: the password and existing sessions are cleared when an OAuth login first verifies the account's email ([#5094](https://github.com/hatchet-dev/hatchet/pull/5094)).
+- Engine: tenant-supplied CEL expressions run under a cost limit and a deadline, so expensive expressions fail fast instead of consuming unbounded CPU and memory ([#5092](https://github.com/hatchet-dev/hatchet/pull/5092)).
+
+### Fixed
+
+- Engine: rate-limited tasks no longer get stuck holding filled concurrency slots, and a rate limit deadlock and an old-window charging bug are fixed ([#4804](https://github.com/hatchet-dev/hatchet/pull/4804), [#5080](https://github.com/hatchet-dev/hatchet/pull/5080)).
+- Engine: the scheduler replays capacity wakes lost while a missed item is in flight and replenishes starved actions on assignment misses ([#5062](https://github.com/hatchet-dev/hatchet/pull/5062), [#5063](https://github.com/hatchet-dev/hatchet/pull/5063)).
+- Engine: durable DAGs no longer get stuck without recovering, and cancelling a DAG now cancels its children ([#4944](https://github.com/hatchet-dev/hatchet/pull/4944), [#5001](https://github.com/hatchet-dev/hatchet/pull/5001)).
+- Engine: workflow-level concurrency and on-failure tasks are handled correctly for DAG runs ([#5073](https://github.com/hatchet-dev/hatchet/pull/5073), [#5123](https://github.com/hatchet-dev/hatchet/pull/5123)).
+- Engine: large durable fan-outs are faster, with smaller child write batches, cheaper hot-path queries, and primary-key lookups for satisfied durable entries ([#5026](https://github.com/hatchet-dev/hatchet/pull/5026), [#5031](https://github.com/hatchet-dev/hatchet/pull/5031)).
+- Engine: replaying a task upserts its input instead of silently skipping the write when the payload row is missing ([#5096](https://github.com/hatchet-dev/hatchet/pull/5096)).
+- Engine: idempotent runs wait for trigger slots ([#4755](https://github.com/hatchet-dev/hatchet/pull/4755)).
+- Engine: liveness probes no longer check the database and message queue, so a dependency blip does not restart healthy pods ([#5028](https://github.com/hatchet-dev/hatchet/pull/5028)).
+- Engine: partition creation reattaches invalid parent indexes and treats deadlocks during reattach as lock conflicts ([#5021](https://github.com/hatchet-dev/hatchet/pull/5021), [#5081](https://github.com/hatchet-dev/hatchet/pull/5081)).
+- Engine: payload partitions get unique constraints, only non-empty payloads are written, and the payload partition job runs in date order with correct bounds ([#4988](https://github.com/hatchet-dev/hatchet/pull/4988), [#5002](https://github.com/hatchet-dev/hatchet/pull/5002), [#5004](https://github.com/hatchet-dev/hatchet/pull/5004), [#5041](https://github.com/hatchet-dev/hatchet/pull/5041)).
+- Engine: the trigger path skips statements that carry no data, the assignment flush is a single statement, and workflow-filtered run lists are indexed ([#5045](https://github.com/hatchet-dev/hatchet/pull/5045), [#5061](https://github.com/hatchet-dev/hatchet/pull/5061), [#5064](https://github.com/hatchet-dev/hatchet/pull/5064)).
+- Engine: bumped to Go 1.26.7 to fix an h2c connection bug ([#5033](https://github.com/hatchet-dev/hatchet/pull/5033)).
+- API: the per-request gRPC client in the API proxy is closed after use ([#5078](https://github.com/hatchet-dev/hatchet/pull/5078)).
+- Go SDK: a failed stream reconnects from the generation that failed, and never twice for one failure ([#5057](https://github.com/hatchet-dev/hatchet/pull/5057)).
+- Dashboard: improved polling behavior and loading states, and portaled menus stay above dialogs ([#5020](https://github.com/hatchet-dev/hatchet/pull/5020), [#5054](https://github.com/hatchet-dev/hatchet/pull/5054)).
+
+## [0.107.0] - 2026-09-15
+
+Hatchet v0.107.0 adds a local MCP server to the CLI. It also introduces some performance and query optimizations.
+
+### Highlights
+
+- **`hatchet mcp`**: the CLI now ships a local MCP server so AI coding agents can trigger runs, inspect run status and events, list workers, replay runs, and check engine status against a Hatchet deployment. `hatchet mcp install` writes the server into Claude Code, Cursor, VS Code, or Codex configs, and `hatchet mcp auth` controls which CLI profiles it may use. See [MCP Server](https://docs.hatchet.run/reference/cli/mcp?utm_source=changelog&utm_campaign=v0.107.0) ([#4911](https://github.com/hatchet-dev/hatchet/pull/4911)).
+
+### Fixed
+
+- Engine: duplicate `v1_match` rows written on repeated child spawns were never cleaned up, growing the table indefinitely and leaking database CPU ([#4923](https://github.com/hatchet-dev/hatchet/pull/4923), [#4927](https://github.com/hatchet-dev/hatchet/pull/4927)).
+- Engine: `GetTenantTaskStats` no longer sequentially scans `v1_task`, fixing task-stats latency once a paused workflow accumulates queued runs ([#4934](https://github.com/hatchet-dev/hatchet/pull/4934)).
+- Engine: autovacuum overrides now apply to high-churn unpartitioned tables such as `v1_match`, `v1_concurrency_slot`, and `v1_retry_queue_item` ([#4951](https://github.com/hatchet-dev/hatchet/pull/4951)).
+- Go SDK: workers now inherit the client's configured logger by default, with `WithLogger` still available to override ([#4941](https://github.com/hatchet-dev/hatchet/pull/4941)).
+- Dashboard: standalone tasks open in the side panel again, JSON errors render nicely, `cancelled due to concurrency` is shown as an info-level log, and feature flag rendering no longer flashes ([#4938](https://github.com/hatchet-dev/hatchet/pull/4938)).
+
+## [0.106.5] - 2026-09-08
+
+Hatchet v0.106.5 is a concurrency-focused release, adding support for dynamic concurrency limits, shared concurrency across workflows, and two new queue-depth concurrency strategies.
+
+### Highlights
+
+- **Dynamic concurrency limits**: set concurrency limits on a per-key basis using a CEL expression. For example, let premium-tier users run 10 workflows simultaneously while other users run one: `input.tier == 'premium' ? 10 : 1` ([#4863](https://github.com/hatchet-dev/hatchet/pull/4863), [#4873](https://github.com/hatchet-dev/hatchet/pull/4873)).
+- **Shared concurrency across workflows**: create concurrency rules that many tasks and workflows consume simultaneously, e.g. limiting `workflow_a` and `workflow_b` to 10 concurrent runs per user total. Previously this pattern required a parent router task; shared concurrency replaces it ([#4845](https://github.com/hatchet-dev/hatchet/pull/4845), [#4873](https://github.com/hatchet-dev/hatchet/pull/4873)).
+- **Two new concurrency strategies**, `CANCEL_QUEUED_EXCEPT_NEWEST` and `CANCEL_QUEUED_EXCEPT_OLDEST`: configure the queue depth for each concurrency key, keeping only the most or least recent queued item until in-progress runs complete — conceptually similar to debouncing ([#4793](https://github.com/hatchet-dev/hatchet/pull/4793)).
+
+### Security
+
+- Engine: satisfied durable event lookups are now filtered by tenant, enforcing tenant isolation on the durable event log ([GHSA-992g-9cr3-vm5x](https://github.com/hatchet-dev/hatchet/security/advisories/GHSA-992g-9cr3-vm5x)).
+
+### Fixed
+
+- Engine: partitions are pruned in `UpdateDurableEventLogEntriesSatisfied` ([#4891](https://github.com/hatchet-dev/hatchet/pull/4891)).
+- Engine: CEL evaluation inconsistencies ([#4864](https://github.com/hatchet-dev/hatchet/pull/4864)).
+- Engine: duplicate rows no longer cause an on-conflict error during task assignment ([#4829](https://github.com/hatchet-dev/hatchet/pull/4829)).
+- Engine: allocated crons are counted against the latest workflow version only ([#4859](https://github.com/hatchet-dev/hatchet/pull/4859)).
+- Go SDK: all required symbols are exported and deprecated constructs are no longer depended on ([#4875](https://github.com/hatchet-dev/hatchet/pull/4875)).
+
 ## [0.105.16] - 2026-08-31
 
 Hatchet v0.105.16 adds two new concurrency strategies and a batch of engine fixes around pausing, durable DAGs, and task eviction.
@@ -82,7 +321,7 @@ Hatchet v0.94.10 headlines two DevEx improvements: development images that run w
 - The Go SDK's streaming listeners now reconnect automatically with jittered backoff: `Workflow.Result()` no longer hangs if its listener dies, and transient network failures no longer kill workers.
 - The Hatchet documentation website now supports RSS feeds for new cookbooks and releases. These can be accessed at [`https://docs.hatchet.run/cookbooks/feed.xml`](https://docs.hatchet.run/cookbooks/feed.xml) and `/reference/changelog/<component>/feed.xml` (e.g. [platform](https://docs.hatchet.run/reference/changelog/platform/feed.xml)), or via autodiscovery by adding a page URL directly to your RSS reader.
 - Fixed timeouts in the `UserSession` cleanup job (introduced in v0.90.13) by indexing the relevant columns; the migration is applied automatically on upgrade.
-- `hatchet quickstart` supports use-case templates via a new `--use-case` flag, starting with `scheduled`: a Go template whose workflow runs on a cron schedule and can also be run on demand. See the [quickstart CLI docs](https://docs.hatchet.run/cli/quickstarts).
+- `hatchet quickstart` supports use-case templates via a new `--use-case` flag, starting with `scheduled`: a Go template whose workflow runs on a cron schedule and can also be run on demand. See the [quickstart CLI docs](https://docs.hatchet.run/reference/cli/quickstarts).
 
 ### Upgrade Notes
 
@@ -106,7 +345,7 @@ Hatchet v0.90.13 is a stability-focused release. It keeps long-running deploymen
 - Fixed a dashboard race that could return a 500 when triggering a run, alongside several quality-of-life improvements: a system theme option in account settings, a scrollable workflow settings page, persisted sidebar scroll position across navigation, a tooltip for long tenant names, and CodeEditor theming and border fixes in light mode.
 - The Go SDK now retries bodyless `GET` and `HEAD` reads with backoff on transient failures, which can be disabled via the `HATCHET_CLIENT_NO_RETRY` environment variable.
 - Durable execution is sturdier: dead-lettered callback messages are now handled gracefully instead of erroring, and a failing child task correctly raises an error in its durable parent, matching the behavior of regular tasks.
-- Hatchet Cloud now has self-serve support for tenant-scoped Prometheus metrics and an audit logs API available on the Scale plan.
+- Hatchet Cloud now has self-serve support for tenant-scoped Prometheus metrics and an audit logs API available on Custom plans.
 
 ### Upgrade Notes
 

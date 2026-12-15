@@ -1,13 +1,10 @@
 import { useIsTaskRunSkipped } from '../../hooks/use-is-task-run-skipped';
 import { useWorkflowDetails } from '../../hooks/use-workflow-details';
-import { TabOption } from './step-run-detail/step-run-detail';
+import type { TabOption } from './step-run-detail/step-run-detail';
 import StepRunNode from './step-run-node';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
-import {
-  queries,
-  V1TaskEventType,
-  WorkflowRunShapeItemForWorkflowRunDetails,
-} from '@/lib/api';
+import type { WorkflowRunShapeItemForWorkflowRunDetails } from '@/lib/api';
+import { queries, V1TaskEventType } from '@/lib/api';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
@@ -84,7 +81,7 @@ export const JobMiniMap = ({ onClick }: JobMiniMapProps) => {
       }
 
       const relationship = taskRunRelationships.find(
-        (r) => r.node == shapeItem.stepId,
+        (r) => r.node === shapeItem.stepId,
       );
 
       if (!relationship || relationship.parents.length === 0) {

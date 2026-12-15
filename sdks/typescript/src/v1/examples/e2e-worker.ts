@@ -21,6 +21,7 @@ import {
 } from './concurrency_shared/workflow';
 import { concurrencyWorkflowLevelWorkflow } from './concurrency_workflow_level/workflow';
 import { dag } from './dag/workflow';
+import { dynamicDagGreet, dynamicDagShout, dynamicDagSkipped } from './dynamic_dag/workflow';
 import {
   durableWorkflow,
   waitForSleepTwice,
@@ -57,8 +58,10 @@ import {
   callbackOrderingRoot,
 } from './durable_callback_ordering/workflow';
 import { durableSleep } from './durable_sleep/workflow';
+import { progressTask, retryingProgressTask } from './durable-streams/workflow';
 import { createLoggingWorkflow } from './logger/workflow';
 import { nonRetryableWorkflow } from './non_retryable/workflow';
+import { retryAfterExponentialBackoff, retryAfterUpstreamDelay } from './retry_after/workflow';
 import { failureWorkflow } from './on_failure/workflow';
 import { idempotentTask, idempotentTaskShortWindow } from './idempotency/workflow';
 import { lower } from './on_event/workflow';
@@ -87,6 +90,7 @@ import { webhookWorkflow } from './webhooks/workflow';
 import {
   childIndexChild,
   childIndexParent,
+  childIndexBulkParent,
   scenarioTask,
   orchestratorTask,
 } from './child_index/workflow';
@@ -117,6 +121,9 @@ const workflows = [
   concurrencySharedMixedWorkflow,
   concurrencyWorkflowLevelWorkflow,
   dag,
+  dynamicDagGreet,
+  dynamicDagShout,
+  dynamicDagSkipped,
   durableWorkflow,
   waitForSleepTwice,
   spawnChildTask,
@@ -139,6 +146,8 @@ const workflows = [
   callbackOrderingMid,
   callbackOrderingRoot,
   durableSleep,
+  progressTask,
+  retryingProgressTask,
   evictableSleep,
   evictableWaitForEvent,
   evictableMemoThenWaitForEvent,
@@ -150,6 +159,8 @@ const workflows = [
   evictableChildBulkSpawn,
   createLoggingWorkflow(hatchet),
   nonRetryableWorkflow,
+  retryAfterUpstreamDelay,
+  retryAfterExponentialBackoff,
   failureWorkflow,
   idempotentTask,
   idempotentTaskShortWindow,
@@ -166,6 +177,7 @@ const workflows = [
   webhookWorkflow,
   childIndexChild,
   childIndexParent,
+  childIndexBulkParent,
   scenarioTask,
   orchestratorTask,
   supportAgent,

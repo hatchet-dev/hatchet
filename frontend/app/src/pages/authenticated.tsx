@@ -1,23 +1,15 @@
 import { NewTenantSaverForm } from '@/components/forms/new-tenant-saver-form';
 import { AppLayout } from '@/components/layout/app-layout';
 import { AuthDisabledBanner } from '@/components/layout/auth-disabled-banner';
+import { setupCardDialogClassName } from '@/components/layout/setup-card';
 import { CreateTenantInviteModal } from '@/components/modals/create-tenant-invite-modal';
 import { InviteModal } from '@/components/modals/invite-modal';
 import { OrganizationInviteMemberModal } from '@/components/modals/organization-invite-member-modal';
 import { WelcomeModal } from '@/components/modals/welcome-modal';
-import {
-  readWelcomeTrigger,
-  WELCOME_KEY,
-  WELCOME_TRIGGER,
-} from '@/components/modals/welcome-modal-state';
+import { freePlanLimitNoticeKey } from '@/components/modals/welcome-modal-state';
 import SupportChat from '@/components/support-chat';
 import TopNav from '@/components/v1/nav/top-nav.tsx';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/v1/ui/dialog';
+import { Dialog, DialogContent, DialogTitle } from '@/components/v1/ui/dialog';
 import { Loading } from '@/components/v1/ui/loading.tsx';
 import { useAnalytics } from '@/hooks/use-analytics';
 import useControlPlane from '@/hooks/use-control-plane';
@@ -27,7 +19,8 @@ import {
   usePendingInvites,
 } from '@/hooks/use-pending-invites.ts';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import api, { User, queries } from '@/lib/api';
+import type { User } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import {
   CONTROL_PLANE_TENANT_STORAGE_KEY,
   fetchControlPlaneStatus,
@@ -38,23 +31,31 @@ import { useUserApi } from '@/lib/api/user-wrapper';
 import { lastTenantAtom } from '@/lib/atoms';
 import { globalEmitter } from '@/lib/global-emitter';
 import { useContextFromParent } from '@/lib/outlet';
-import { REDIRECT_TARGET_KEY } from '@/lib/redirect';
+import { REDIRECT_TARGET_KEY, reloadToLogin } from '@/lib/redirect';
+import { getResourceLimitStatus } from '@/lib/resource-limit-status';
 import { OutletWithContext } from '@/lib/router-helpers';
+import { cn } from '@/lib/utils';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import { useInactivityDetection } from '@/pages/auth/hooks/use-inactivity-detection';
+import { OnboardingModal } from '@/pages/main/v1/overview/components/onboarding-modal';
+import type {
+  SetupPath,
+  StepKey,
+} from '@/pages/main/v1/overview/components/onboarding-steps';
 import { useUserUniverse } from '@/providers/user-universe';
 import queryClient from '@/query-client';
-import { appRoutes } from '@/router';
+import { appRoutes, tenantOnboardingRoute } from '@/router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   useLoaderData,
   useLocation,
+  useMatch,
   useMatchRoute,
   useNavigate,
 } from '@tanstack/react-router';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useAtom } from 'jotai';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
 const DevtoolsFooter = import.meta.env.DEV
   ? lazy(() => import('../devtools.tsx'))
@@ -87,6 +88,7 @@ function AuthenticatedInner() {
     }
   });
   const [newTenantModalOpen, setNewTenantModalOpen] = useState(false);
+  const [newTenantUpgradeOpen, setNewTenantUpgradeOpen] = useState(false);
   const [defaultOrganizationId, setDefaultOrganizationId] = useState<
     string | undefined
   >();
@@ -104,6 +106,37 @@ function AuthenticatedInner() {
   const loaderData = useLoaderData({ from: '/' });
 
   const navigate = useNavigate();
+
+  // The onboarding overlay is open exactly when the tenant onboarding route
+  // matches. Keeping that in the URL (rather than component state) makes it
+  // survive a refresh, scopes it to the tenant in the path, and gives it
+  // working back/forward. The route's search params carry the path and step.
+  const onboardingMatch = useMatch({
+    from: tenantOnboardingRoute.id,
+    shouldThrow: false,
+  });
+  const onboardingTenant = onboardingMatch?.params.tenant;
+  const onboardingOpen = !!onboardingMatch;
+  const navigateOnboarding = useCallback(
+    ({ path, step }: { path: SetupPath | null; step: StepKey }) => {
+      if (onboardingTenant) {
+        navigate({
+          to: appRoutes.tenantOnboardingRoute.to,
+          params: { tenant: onboardingTenant },
+          search: { ...(path ? { path } : {}), step },
+        });
+      }
+    },
+    [navigate, onboardingTenant],
+  );
+  const closeOnboarding = useCallback(() => {
+    if (onboardingTenant) {
+      navigate({
+        to: appRoutes.tenantOverviewRoute.to,
+        params: { tenant: onboardingTenant },
+      });
+    }
+  }, [navigate, onboardingTenant]);
   const location = useLocation();
   const pathname = location.pathname;
   const matchRoute = useMatchRoute();
@@ -143,9 +176,7 @@ function AuthenticatedInner() {
   const logoutMutation = useMutation({
     ...userUpdateLogoutMutation(),
     onSettled: () => {
-      // always clear on logout attempt, even if the request fails
-      queryClient.clear();
-      navigate({ to: appRoutes.authLoginRoute.to });
+      reloadToLogin();
     },
   });
 
@@ -164,7 +195,7 @@ function AuthenticatedInner() {
     o.tenants?.some((t) => t.id === tenant?.metadata?.id),
   )?.metadata?.id;
   const orgQuery = useQuery({
-    ...orgApi.organizationGetQuery(orgIdForTenant!),
+    ...orgApi.organizationGetQuery(orgIdForTenant ?? ''),
     enabled: !!orgIdForTenant && isControlPlaneEnabled,
   });
   const inactivityTimeoutMs = isControlPlaneEnabled
@@ -197,7 +228,8 @@ function AuthenticatedInner() {
         !pathname.startsWith('/onboarding/') &&
         !pathname.startsWith('/auth/')
       ) {
-        sessionStorage.setItem(REDIRECT_TARGET_KEY, pathname);
+        // href keeps the search params, which pages such as the CLI login approval carry their request in
+        sessionStorage.setItem(REDIRECT_TARGET_KEY, location.href);
       }
     };
 
@@ -294,7 +326,7 @@ function AuthenticatedInner() {
       const savedRedirect = sessionStorage.getItem(REDIRECT_TARGET_KEY);
       if (savedRedirect) {
         sessionStorage.removeItem(REDIRECT_TARGET_KEY);
-        navigate({ to: savedRedirect, replace: true } as never);
+        navigate({ href: savedRedirect, replace: true });
         return;
       }
 
@@ -361,6 +393,7 @@ function AuthenticatedInner() {
     navigate,
     lastTenant,
     pathname,
+    location.href,
     isOrganizationsPage,
     isTenantsPage,
     isOnboardingVerifyEmailPage,
@@ -417,42 +450,21 @@ function AuthenticatedInner() {
     [],
   );
 
+  // The free-plan notice is shown once per organization, the first time a
+  // free-plan tenant reaches the alarm threshold (or the cap) on any resource
+  // limit, rather than right after signup when it is just noise. The query
+  // shares its key with the resource-limit notifications, so it adds no request.
+  const resourcePolicyQuery = useQuery({
+    ...queries.tenantResourcePolicy.get(tenant?.metadata.id ?? ''),
+    refetchInterval: 2 * 60_000,
+    enabled: isControlPlaneEnabled && canBill && !!tenant?.metadata.id,
+  });
+  const approachingLimit = (resourcePolicyQuery.data?.limits ?? []).some(
+    (limit) => getResourceLimitStatus(limit) !== 'ok',
+  );
+
   useEffect(() => {
-    const welcomeTrigger = readWelcomeTrigger(
-      localStorage.getItem(WELCOME_KEY),
-    );
-    if (!welcomeTrigger) {
-      return;
-    }
-
-    if (!tenant?.metadata.id) {
-      return;
-    }
-
-    if (!isUserUniverseLoaded) {
-      return;
-    }
-
-    if (!isControlPlaneEnabled) {
-      localStorage.removeItem(WELCOME_KEY);
-      return;
-    }
-
-    if (!organizationId) {
-      return;
-    }
-
-    if (!canBill) {
-      return;
-    }
-
-    if (welcomeTrigger === WELCOME_TRIGGER.OrganizationCreated) {
-      localStorage.removeItem(WELCOME_KEY);
-      setShowWelcome(true);
-      capture('welcome_modal_shown', {
-        tenant_id: tenant?.metadata.id,
-        source: welcomeTrigger,
-      });
+    if (!approachingLimit || !organizationId || onboardingOpen) {
       return;
     }
 
@@ -477,24 +489,24 @@ function AuthenticatedInner() {
       !currentSubscription ||
       currentSubscription.plan === SubscriptionPlanCode.Free;
 
-    if (!canShowWelcomeForSubscription) {
-      localStorage.removeItem(WELCOME_KEY);
+    const noticeKey = freePlanLimitNoticeKey(organizationId);
+    if (!canShowWelcomeForSubscription || localStorage.getItem(noticeKey)) {
       return;
     }
 
-    localStorage.removeItem(WELCOME_KEY);
+    localStorage.setItem(noticeKey, new Date().toISOString());
+    // oxlint-disable-next-line react/set-state-in-effect -- shown once, alongside the localStorage flag and capture event
     setShowWelcome(true);
     capture('welcome_modal_shown', {
       tenant_id: tenant?.metadata.id,
-      source: welcomeTrigger,
+      source: 'approaching_limit',
     });
   }, [
     tenant?.metadata.id,
     organizationId,
     capture,
-    isControlPlaneEnabled,
-    isUserUniverseLoaded,
-    canBill,
+    approachingLimit,
+    onboardingOpen,
     welcomeBillingState.data?.currentSubscription,
     welcomeBillingState.error,
     welcomeBillingState.isError,
@@ -506,23 +518,20 @@ function AuthenticatedInner() {
   // Requires settled data (!isFetching): while a post-accept refetch is in
   // flight the cached inviteCount is stale, and opening on it would resurface
   // an already-processed invite.
-  useEffect(() => {
-    if (
-      !isOnboardingInvitesPage &&
-      pendingInvitesQuery.isSuccess &&
-      !pendingInvitesQuery.isFetching &&
-      (pendingInvitesQuery.data?.inviteCount ?? 0) > 0 &&
-      (tenantMemberships?.length ?? 0) > 0
-    ) {
+  const shouldAutoOpenInvites =
+    !isOnboardingInvitesPage &&
+    pendingInvitesQuery.isSuccess &&
+    !pendingInvitesQuery.isFetching &&
+    (pendingInvitesQuery.data?.inviteCount ?? 0) > 0 &&
+    (tenantMemberships?.length ?? 0) > 0;
+  const [prevShouldAutoOpenInvites, setPrevShouldAutoOpenInvites] =
+    useState(false);
+  if (shouldAutoOpenInvites !== prevShouldAutoOpenInvites) {
+    setPrevShouldAutoOpenInvites(shouldAutoOpenInvites);
+    if (shouldAutoOpenInvites) {
       setInviteModalOpen(true);
     }
-  }, [
-    pendingInvitesQuery.isSuccess,
-    pendingInvitesQuery.isFetching,
-    pendingInvitesQuery.data?.inviteCount,
-    isOnboardingInvitesPage,
-    tenantMemberships?.length,
-  ]);
+  }
 
   if (!currentUser) {
     return <Loading />;
@@ -555,7 +564,21 @@ function AuthenticatedInner() {
           <TopNav
             user={currentUser}
             tenantMemberships={tenantMemberships || []}
+            onboardingActive={onboardingOpen}
           />
+        }
+        overlay={
+          // Mounted only while open, and keyed by tenant: its polling stops on
+          // close and no state leaks across a tenant switch.
+          onboardingMatch ? (
+            <OnboardingModal
+              key={onboardingTenant}
+              path={onboardingMatch.search.path ?? null}
+              step={onboardingMatch.search.step}
+              onNavigate={navigateOnboarding}
+              onClose={closeOnboarding}
+            />
+          ) : undefined
         }
         footer={
           isTenantPage && DevtoolsFooter ? (
@@ -570,37 +593,59 @@ function AuthenticatedInner() {
         <OutletWithContext context={ctx} />
       </AppLayout>
 
-      <Dialog open={newTenantModalOpen} onOpenChange={setNewTenantModalOpen}>
-        <DialogContent className="w-fit min-w-[500px] max-w-[80%]">
-          <DialogHeader>
-            <DialogTitle>Create New Tenant</DialogTitle>
-          </DialogHeader>
-          <div className="flex justify-center">
-            <NewTenantSaverForm
-              defaultOrganizationId={defaultOrganizationId}
-              allTenantTags={newTenantAllTags}
-              afterSave={(result) => {
-                setDefaultOrganizationId(undefined);
-                setNewTenantAllTags([]);
-                setNewTenantModalOpen(false);
-                const tenantId =
-                  result.type === 'cloud'
-                    ? result.tenant.id
-                    : result.tenant.metadata.id;
+      <Dialog
+        open={newTenantModalOpen}
+        onOpenChange={(open) => {
+          setNewTenantModalOpen(open);
+          if (!open) {
+            setNewTenantUpgradeOpen(false);
+          }
+        }}
+      >
+        <DialogContent
+          className={cn(
+            setupCardDialogClassName,
+            'max-h-[85vh] overflow-y-auto',
+            newTenantUpgradeOpen ? 'max-w-2xl' : 'max-w-xl',
+          )}
+        >
+          <DialogTitle className="sr-only">
+            {newTenantUpgradeOpen
+              ? 'Upgrade to Pay as you Go'
+              : 'Create a new tenant'}
+          </DialogTitle>
+          <NewTenantSaverForm
+            framed
+            defaultOrganizationId={defaultOrganizationId}
+            allTenantTags={newTenantAllTags}
+            onGateChange={setNewTenantUpgradeOpen}
+            onUpgradeNavigate={() => {
+              setDefaultOrganizationId(undefined);
+              setNewTenantAllTags([]);
+              setNewTenantUpgradeOpen(false);
+              setNewTenantModalOpen(false);
+            }}
+            afterSave={(result) => {
+              setDefaultOrganizationId(undefined);
+              setNewTenantAllTags([]);
+              setNewTenantModalOpen(false);
+              const tenantId =
+                result.type === 'cloud'
+                  ? result.tenant.id
+                  : result.tenant.metadata.id;
 
-                if (result.type === 'cloud') {
-                  void queryClient.prefetchQuery(
-                    queries.controlPlane.subscriptionPlans(),
-                  );
-                }
+              if (result.type === 'cloud') {
+                void queryClient.prefetchQuery(
+                  queries.controlPlane.subscriptionPlans(),
+                );
+              }
 
-                navigate({
-                  to: appRoutes.tenantOverviewRoute.to,
-                  params: { tenant: tenantId },
-                });
-              }}
-            />
-          </div>
+              navigate({
+                to: appRoutes.tenantOverviewRoute.to,
+                params: { tenant: tenantId },
+              });
+            }}
+          />
         </DialogContent>
       </Dialog>
       {inviteModalOptions && (

@@ -7,13 +7,16 @@ This is the Python SDK reference, documenting methods available for interacting 
 ::: hatchet.Hatchet
     options:
       members:
-        - cron
-        - event
+        - crons
+        - dynamic_dags
+        - events
         - logs
         - metrics
         - rate_limits
         - runs
         - scheduled
+        - tenant
+        - streams
         - workers
         - workflows
         - tenant_id
@@ -22,6 +25,7 @@ This is the Python SDK reference, documenting methods available for interacting 
         - workflow
         - task
         - durable_task
+        - dynamic_dag
         - from_embedded
         - stop_embedded
         - aio_stop_embedded

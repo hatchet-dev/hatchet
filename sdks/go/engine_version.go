@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // MinEngineVersion defines minimum engine versions for feature support.
@@ -12,10 +15,14 @@ var MinEngineVersion = struct {
 	SlotConfig      string
 	DurableEviction string
 	Observability   string
+	RetryAfter      string
+	DynamicDag      string
 }{
 	SlotConfig:      "v0.78.23",
 	DurableEviction: "v0.80.0",
 	Observability:   "v0.82.0",
+	RetryAfter:      "v0.111.0",
+	DynamicDag:      "v0.125.0",
 }
 
 // GetEngineVersion retrieves the engine version from the server.
@@ -30,6 +37,53 @@ func (c *Client) GetEngineVersion(ctx context.Context) (string, error) {
 // SupportsDurableEviction checks whether the engine version supports durable eviction.
 func SupportsDurableEviction(engineVersion string) (bool, error) {
 	return !semverLessThan(engineVersion, MinEngineVersion.DurableEviction), nil
+}
+
+// SupportsRetryAfter checks whether the engine version honors RetryAfterError delays.
+func SupportsRetryAfter(engineVersion string) bool {
+	return engineVersion != "" && !semverLessThan(engineVersion, MinEngineVersion.RetryAfter)
+}
+
+// SupportsDynamicDags checks whether the engine version supports dynamic DAGs.
+func SupportsDynamicDags(engineVersion string) bool {
+	return engineVersion != "" && !semverLessThan(engineVersion, MinEngineVersion.DynamicDag)
+}
+
+func (c *Client) getCachedEngineVersion(ctx context.Context) (string, error) {
+	c.engineVersionMu.Lock()
+	defer c.engineVersionMu.Unlock()
+
+	if c.engineVersion != "" {
+		return c.engineVersion, nil
+	}
+
+	version, err := c.GetEngineVersion(ctx)
+	if status.Code(err) == codes.Unimplemented {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	c.engineVersion = version
+	return version, nil
+}
+
+func (c *Client) checkEngineSupportsDynamicDags(ctx context.Context) error {
+	engineVersion, err := c.getCachedEngineVersion(ctx)
+	if err != nil {
+		return err
+	}
+
+	if !SupportsDynamicDags(engineVersion) {
+		connected := engineVersion
+		if connected == "" {
+			connected = "unknown"
+		}
+		return fmt.Errorf("dynamic dags require engine >= %s (connected: %s); please upgrade your Hatchet engine", MinEngineVersion.DynamicDag, connected)
+	}
+
+	return nil
 }
 
 // parseSemver parses a semver string like "v0.80.0" into (major, minor, patch).

@@ -8,6 +8,10 @@ module Hatchet
 
         def put_workflow: (untyped workflow_proto) -> untyped
 
+        def create_dynamic_dag: (untyped workflow_proto) -> untyped
+
+        def get_dynamic_dag: (String workflow_id) -> untyped
+
         def trigger_workflow: (
           String workflow_name,
           ?input: Hash[String, untyped],
@@ -28,6 +32,7 @@ module Hatchet
 
         def get_run_details: (external_id: String) -> untyped
         def put_rate_limit: (key: String, limit: Integer, duration: Symbol) -> untyped
+        def pause_rate_limit: (key: String, until_time: Time) -> Time
         def close: () -> void
       end
     end

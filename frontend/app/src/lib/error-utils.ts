@@ -1,10 +1,12 @@
 import { isAxiosError } from 'axios';
 
+// oxlint-disable-next-line quality/no-unknown-returns -- callers narrow the result with typeof
 function getUnknownProp(value: unknown, key: string): unknown {
   if (!value || typeof value !== 'object') {
     return undefined;
   }
 
+  // oxlint-disable-next-line quality/no-reflect-get -- thrown values have no type to index with
   return Reflect.get(value, key);
 }
 

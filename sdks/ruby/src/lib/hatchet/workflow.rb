@@ -109,6 +109,7 @@ module Hatchet
     # @option opts [Integer, nil] :retries (nil) The number of times to retry the task before failing
     # @option opts [Float, nil] :backoff_factor (nil) The backoff factor for controlling exponential backoff in retries
     # @option opts [Integer, nil] :backoff_max_seconds (nil) The maximum number of seconds to allow retries with exponential backoff to continue
+    # @option opts [Integer, nil] :max_reassignments_allowed (nil) The maximum number of times the task can be reassigned to a new worker (when its worker stops heartbeating or never acknowledges the assignment) before failing. +0+ means the task is never reassigned. Defaults to the server's limit, which also caps this value
     # @option opts [Array<RateLimit>] :rate_limits ([]) A list of rate limit configurations for the task
     # @option opts [ConcurrencyExpression, Array<ConcurrencyExpression>, nil] :concurrency (nil) A concurrency expression (or list of them) controlling the concurrency settings for this task
     # @option opts [Hash, nil] :desired_worker_labels (nil) A hash of desired worker labels that determine to which worker the task should be assigned
@@ -346,6 +347,29 @@ module Hatchet
         expression: expression,
         input: input,
       )
+    end
+
+    # Pause this workflow. While paused, new runs of the workflow are queued but not started.
+    #
+    # @param queue_ttl [Integer, String] How long runs stay queued while the workflow is paused before they are dropped, in seconds or as a duration string (e.g. "1h30m")
+    # @param paused_workflow_cron_run_queue_behavior [String] The behavior of cron runs triggered while the workflow is paused ("QUEUE" or "DROP")
+    # @param paused_workflow_scheduled_run_queue_behavior [String] The behavior of scheduled runs triggered while the workflow is paused ("QUEUE" or "DROP")
+    # @return [HatchetSdkRest::Workflow] The updated workflow
+    # @raise [Hatchet::Error] If no client is associated with the workflow
+    def pause(queue_ttl:, **opts)
+      raise Error, "No client associated with workflow #{@name}" unless @client
+
+      @client.workflows.pause(id, queue_ttl: queue_ttl, **opts)
+    end
+
+    # Unpause this workflow.
+    #
+    # @return [HatchetSdkRest::Workflow] The updated workflow
+    # @raise [Hatchet::Error] If no client is associated with the workflow
+    def unpause
+      raise Error, "No client associated with workflow #{@name}" unless @client
+
+      @client.workflows.unpause(id)
     end
 
     private

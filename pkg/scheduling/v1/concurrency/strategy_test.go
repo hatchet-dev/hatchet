@@ -11,12 +11,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
 // mockConcurrencyRepo is an in-memory ConcurrencyRepository: ReadConcurrencySlotsForIndexing
-// replays a fixed set of rows and UpdateConcurrencySlots captures its inputs for assertions.
+// replays a fixed set of rows and UpdateConcurrencySlots captures its inputs for assertions and
+// reports the filled slots as queued.
 // The pgx.Tx handed to UpdateConcurrencySlots is opaque here, so tests pass a nil tx.
 type mockConcurrencyRepo struct {
 	indexRows []*sqlcv1.ListConcurrencySlotsForIndexingRow
@@ -54,7 +56,11 @@ func (m *mockConcurrencyRepo) UpdateConcurrencySlotsTx(ctx context.Context, tx p
 	if m.updateResult != nil {
 		return m.updateResult, nil
 	}
-	return &repository.RunConcurrencyResult{}, nil
+	res := &repository.RunConcurrencyResult{}
+	for i := range filledSlots {
+		res.Queued = append(res.Queued, repository.TaskWithQueue{TaskIdInsertedAtRetryCount: &filledSlots[i]})
+	}
+	return res, nil
 }
 
 func (m *mockConcurrencyRepo) UpdateConcurrencySlots(ctx context.Context, tenantId uuid.UUID, strategyId int64, filledSlots []repository.TaskIdInsertedAtRetryCount, cancelledSlots []repository.CancelledSlotInput) (*repository.RunConcurrencyResult, error) {
@@ -79,10 +85,10 @@ func (m *mockConcurrencyRepo) ListTenantsWithManyStepConcurrencies(ctx context.C
 }
 
 func newTestStrategy(repo repository.ConcurrencyRepository, maxConcurrency int32) *ConcurrencyStrategy {
-	return newTestStrategyKind(repo, maxConcurrency, sqlcv1.V1ConcurrencyStrategyGROUPROUNDROBIN)
+	return newTestStrategyKind(repo, maxConcurrency, enums.V1ConcurrencyStrategyGROUPROUNDROBIN)
 }
 
-func newTestStrategyKind(repo repository.ConcurrencyRepository, maxConcurrency int32, kind sqlcv1.V1ConcurrencyStrategy) *ConcurrencyStrategy {
+func newTestStrategyKind(repo repository.ConcurrencyRepository, maxConcurrency int32, kind enums.V1ConcurrencyStrategy) *ConcurrencyStrategy {
 	l := zerolog.Nop()
 	return &ConcurrencyStrategy{
 		subQueues: make(map[string]*subQueue),

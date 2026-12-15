@@ -108,6 +108,7 @@ func TestDurableSleepCancelReplay(t *testing.T) {
 		}
 		return *status == rest.V1TaskStatusCANCELLED, nil
 	})
+	requireInterruptCause(t, ctx, ref.RunId, hatchet.ErrTaskCancelled)
 
 	replayStart := time.Now()
 	_, err = sharedClient.Runs().Replay(ctx, rest.V1ReplayTaskRequest{
@@ -125,8 +126,16 @@ func TestDurableSleepCancelReplay(t *testing.T) {
 	err = result.TaskOutput("wait-for-sleep-twice").Into(&output)
 	require.NoError(t, err)
 
-	assert.Less(t, output["runtime"], float64(sleepTime)+timingTolerance)
-	assert.LessOrEqual(t, replayElapsed, float64(sleepTime)+timingTolerance)
+	// The replayed invocation has to wait out the interrupted durable sleep once, so
+	// its runtime and the wall-clock replay time both sit near sleepTime plus
+	// scheduling, sleep-poller (1s interval plus jitter) and result-propagation
+	// overhead. The regression this guards against is waiting the sleep out twice,
+	// which cannot finish in under 2*sleepTime, so bound against that rather than
+	// against a fixed tolerance the overhead alone can exceed.
+	doubleSleep := float64(2 * sleepTime)
+	assert.Greater(t, output["runtime"], 0.0, "durable SleepFor returned an error on replay")
+	assert.Less(t, output["runtime"], doubleSleep, "replayed durable sleep ran for %.2fs, expected a single %ds sleep", output["runtime"], sleepTime)
+	assert.Less(t, replayElapsed, doubleSleep, "replay took %.2fs, expected a single %ds sleep plus overhead", replayElapsed, sleepTime)
 }
 
 func TestDurableChildSpawn(t *testing.T) {
@@ -346,15 +355,28 @@ func TestDurableNonDeterminism(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	replayResult, err := ref.Result()
-	if err != nil {
-		assert.Contains(t, err.Error(), "non-determinism error")
-		return
-	}
-
+	// Result subscribes to the run and resolves at once when the run is
+	// already terminal, and the replay only flips the run back to running
+	// shortly after the request returns, so a single Result can still hand
+	// back the first attempt. Keep asking until the second attempt is what
+	// comes back, or the replay fails with the non-determinism error.
 	var replayOutput NonDeterminismOutput
-	err = replayResult.TaskOutput("durable-non-determinism").Into(&replayOutput)
-	require.NoError(t, err)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		replayResult, err := ref.Result()
+		if err != nil {
+			assert.Contains(t, err.Error(), "non-determinism error")
+			return
+		}
+
+		require.NoError(t, replayResult.TaskOutput("durable-non-determinism").Into(&replayOutput))
+		if replayOutput.AttemptNumber >= 2 {
+			break
+		}
+
+		require.Less(t, time.Now(), deadline, "the replayed attempt never produced a result; last attempt seen: %d", replayOutput.AttemptNumber)
+		time.Sleep(500 * time.Millisecond)
+	}
 
 	assert.True(t, replayOutput.NonDeterminismDetected)
 	assert.NotNil(t, replayOutput.NodeID)
@@ -629,4 +651,86 @@ func TestTwoEventWaitsSecondPushedFirst(t *testing.T) {
 	assert.Equal(t, "first", output["order1"])
 	assert.Equal(t, "second", output["order2"],
 		"the second wait should find the event pushed before the task started via lookback")
+}
+
+func runCancelledTriggerContextMode(t *testing.T, ctx context.Context, mode string) triggerContextE2EResult {
+	t.Helper()
+
+	ref, err := testDurableTriggerCtxAfterCancel.RunNoWait(ctx, triggerContextE2EInput{Mode: mode})
+	require.NoError(t, err)
+
+	pollUntilRunStatus(t, ctx, sharedClient, ref.RunId, string(rest.V1TaskStatusRUNNING))
+
+	_, err = sharedClient.Runs().Cancel(ctx, rest.V1CancelTaskRequest{
+		ExternalIds: toUUIDs(ref.RunId),
+	})
+	require.NoError(t, err)
+
+	pollUntil(t, ctx, func() (bool, error) {
+		status, err := sharedClient.Runs().GetStatus(ctx, ref.RunId)
+		if err != nil {
+			return false, err
+		}
+		return *status == rest.V1TaskStatusCANCELLED, nil
+	})
+
+	taskID := getFirstTaskExternalID(t, ctx, ref.RunId)
+	var raw any
+	pollUntil(t, ctx, func() (bool, error) {
+		var ok bool
+		raw, ok = triggerContextE2EResults.Load(taskID)
+		return ok, nil
+	})
+
+	got := raw.(triggerContextE2EResult)
+	if len(got.runIDs) > 0 {
+		_, _ = sharedClient.Runs().Cancel(ctx, rest.V1CancelTaskRequest{
+			ExternalIds: toUUIDs(got.runIDs...),
+		})
+	}
+	return got
+}
+
+func TestDurableWithTriggerContextAfterCancel(t *testing.T) {
+	requireDurableEviction(t)
+	ctx := newTestContext(t)
+
+	t.Run("default_fails_on_cancelled_parent", func(t *testing.T) {
+		got := runCancelledTriggerContextMode(t, ctx, "default")
+		require.ErrorIs(t, got.spawnErr, context.Canceled)
+		assert.Empty(t, got.runIDs)
+	})
+
+	t.Run("detached_returns_run_id_while_result_cancels", func(t *testing.T) {
+		got := runCancelledTriggerContextMode(t, ctx, "detached")
+		require.NoError(t, got.spawnErr)
+		require.Len(t, got.runIDs, 1)
+		_, parseErr := uuid.Parse(got.runIDs[0])
+		require.NoError(t, parseErr)
+		require.ErrorIs(t, got.resultErr, context.Canceled)
+	})
+
+	t.Run("run_many_uses_first_non_nil_trigger_context", func(t *testing.T) {
+		got := runCancelledTriggerContextMode(t, ctx, "run_many")
+		require.NoError(t, got.spawnErr)
+		require.Len(t, got.runIDs, 2)
+		for _, id := range got.runIDs {
+			_, parseErr := uuid.Parse(id)
+			require.NoError(t, parseErr)
+		}
+		require.ErrorIs(t, got.resultErr, context.Canceled)
+	})
+
+	t.Run("canceled_trigger_context_fails_while_parent_active", func(t *testing.T) {
+		ref, err := testDurableTriggerCtxAfterCancel.RunNoWait(ctx, triggerContextE2EInput{Mode: "canceled_trigger_ctx"})
+		require.NoError(t, err)
+		_ = workflowResultWithin(t, ref, 30*time.Second)
+
+		taskID := getFirstTaskExternalID(t, ctx, ref.RunId)
+		raw, ok := triggerContextE2EResults.Load(taskID)
+		require.True(t, ok)
+		got := raw.(triggerContextE2EResult)
+		require.ErrorIs(t, got.spawnErr, context.Canceled)
+		require.NoError(t, got.parentErr)
+	})
 }

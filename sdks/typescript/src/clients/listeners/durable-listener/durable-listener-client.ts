@@ -15,6 +15,7 @@ import {
   DurableTaskRequestRegisterWorker,
   DurableTaskWorkerStatusRequest,
   DurableTaskAwaitedCompletedEntry,
+  DurableTaskReceivedSatisfiedOrder,
   DurableTaskEvictInvocationRequest,
   DurableTaskCompleteMemoRequest,
   DurableEvent,
@@ -25,17 +26,37 @@ import {
   DurableTaskWaitForRequest,
   DurableEventLogEntryRef,
 } from '@hatchet/protoc/v1/dispatcher';
-import {
-  DurableEventListenerConditions,
-  SleepMatchCondition,
-  UserEventMatchCondition,
-} from '@hatchet/protoc/v1/shared/condition';
-import { TriggerWorkflowRequest } from '@hatchet/protoc/v1/shared/trigger';
+import { SleepMatchCondition, UserEventMatchCondition } from '@hatchet/protoc/v1/shared/condition';
 import { NonDeterminismError } from '@hatchet/util/errors/non-determinism-error';
 import { TaskRunTerminatedError } from '@hatchet/util/errors/task-run-terminated-error';
-import { createAbortError, bindAbortSignalHandler } from '@hatchet/util/abort-error';
+import { createAbortError } from '@hatchet/util/abort-error';
+import { bindAbortSignalHandler } from '@hatchet/util/abort-signal';
 import sleep from '@hatchet/util/sleep';
 import { classifyListenerFailure } from '@clients/dispatcher/listener-severity';
+import {
+  DurableTaskEventAck,
+  DurableTaskEventLogEntryResult,
+  DurableTaskEventMemoAck,
+  DurableTaskEventRunAck,
+  DurableTaskEventWaitForAck,
+  DurableTaskSendEvent,
+  MemoEvent,
+  RunChildrenEvent,
+  WaitForEvent,
+} from './durable-events';
+
+export type {
+  DurableTaskEventAck,
+  DurableTaskEventLogEntryResult,
+  DurableTaskEventMemoAck,
+  DurableTaskEventRunAck,
+  DurableTaskEventWaitForAck,
+  DurableTaskRunAckEntryResult,
+  DurableTaskSendEvent,
+  MemoEvent,
+  RunChildrenEvent,
+  WaitForEvent,
+} from './durable-events';
 
 class TTLMap<K, V> {
   private cache = new Map<K, { value: V; expiresAt: number }>();
@@ -99,49 +120,10 @@ class TTLMap<K, V> {
 
 const DEFAULT_RECONNECT_INTERVAL = 3000;
 const EVICTION_ACK_TIMEOUT_MS = 30_000;
-const WORKER_STATUS_POLL_INTERVAL_MS = 1000;
-
-export interface DurableTaskRunAckEntryResult {
-  nodeId: number;
-  branchId: number;
-  workflowRunExternalId: string;
-}
-
-export interface DurableTaskEventRunAck {
-  ackType: 'run';
-  invocationCount: number;
-  durableTaskExternalId: string;
-  runEntries: DurableTaskRunAckEntryResult[];
-}
-
-export interface DurableTaskEventMemoAck {
-  ackType: 'memo';
-  invocationCount: number;
-  durableTaskExternalId: string;
-  branchId: number;
-  nodeId: number;
-  memoAlreadyExisted: boolean;
-  memoResultPayload?: Uint8Array;
-}
-
-export interface DurableTaskEventWaitForAck {
-  ackType: 'waitFor';
-  invocationCount: number;
-  durableTaskExternalId: string;
-  branchId: number;
-  nodeId: number;
-}
-
-export type DurableTaskEventAck =
-  DurableTaskEventRunAck | DurableTaskEventMemoAck | DurableTaskEventWaitForAck;
-
-export interface DurableTaskEventLogEntryResult {
-  durableTaskExternalId: string;
-  nodeId: number;
-  payload: Record<string, unknown> | undefined;
-  isFailure: boolean;
-  errorMessage: string | undefined;
-}
+const WORKER_STATUS_RESEND_INTERVAL_MS = 5000;
+const WORKER_STATUS_RESEND_MIN_PENDING_MS = 2000;
+const WORKER_STATUS_MAX_ENTRIES_PER_REQUEST = 10_000;
+const RUN_CHILDREN_MAX_CHILDREN_PER_REQUEST = 100;
 
 function eventLogEntryResultFromProto(
   proto: DurableTaskEventLogEntryCompletedResponse
@@ -159,25 +141,6 @@ function eventLogEntryResultFromProto(
   };
 }
 
-export interface WaitForEvent {
-  kind: 'waitFor';
-  waitForConditions: DurableEventListenerConditions;
-  label?: string;
-}
-
-export interface RunChildrenEvent {
-  kind: 'runChildren';
-  triggerOpts: TriggerWorkflowRequest[];
-}
-
-export interface MemoEvent {
-  kind: 'memo';
-  memoKey: Uint8Array;
-  payload?: Uint8Array;
-}
-
-export type DurableTaskSendEvent = WaitForEvent | RunChildrenEvent | MemoEvent;
-
 type TaskExternalId = string;
 type InvocationCount = number;
 type BranchId = number;
@@ -186,17 +149,30 @@ type NodeId = number;
 type PendingEventAckKey = `${TaskExternalId}:${InvocationCount}`;
 type PendingCallbackKey = `${TaskExternalId}:${InvocationCount}:${BranchId}:${NodeId}`;
 type PendingEvictionAckKey = `${TaskExternalId}:${InvocationCount}`;
-type CompletionOrderKey = `${TaskExternalId}:${InvocationCount}`;
+type InvocationKey = `${TaskExternalId}:${InvocationCount}`;
 
-interface OrderedCompletionQueue {
+interface OrderedSatisfiedEntryQueue {
   pending: Array<{ key: PendingCallbackKey; result: DurableTaskEventLogEntryResult }>;
+  pendingKeys: Set<PendingCallbackKey>;
   delivered: Set<PendingCallbackKey>;
+}
+
+function awaitedCompletedEntryFromCallbackKey(
+  key: PendingCallbackKey
+): DurableTaskAwaitedCompletedEntry {
+  const [durableTaskExternalId, invocationCount, branchId, nodeId] = key.split(':');
+  return {
+    durableTaskExternalId,
+    invocationCount: parseInt(invocationCount, 10),
+    branchId: parseInt(branchId, 10),
+    nodeId: parseInt(nodeId, 10),
+  };
 }
 
 function ackKey(taskExtId: string, invocationCount: number): PendingEventAckKey {
   return `${taskExtId}:${invocationCount}`;
 }
-function completionOrderKey(taskExtId: string, invocationCount: number): CompletionOrderKey {
+function invocationKey(taskExtId: string, invocationCount: number): InvocationKey {
   return `${taskExtId}:${invocationCount}`;
 }
 function callbackKey(
@@ -242,12 +218,18 @@ export class DurableListenerClient {
     PendingCallbackKey,
     Deferred<DurableTaskEventLogEntryResult>
   >();
-  // Completions held in server delivery order until their waiters can
-  // consume them without overtaking an earlier-delivered completion.
+  // Satisfied entries held in server delivery order until their waiters can
+  // consume them without overtaking an earlier-delivered entry.
   // The TTL only garbage-collects queues for invocations that died
   // without consuming everything; the server stall-evicts long before.
-  private _orderedCompletions = new TTLMap<CompletionOrderKey, OrderedCompletionQueue>(300_000);
+  private _orderedSatisfiedEntries = new TTLMap<InvocationKey, OrderedSatisfiedEntryQueue>(300_000);
+  // Reported in worker status requests so that after a reconnect the server resumes ordered
+  // delivery where this worker left off instead of waiting for orders it already sent.
+  private _highestReceivedSatisfiedOrders = new Map<InvocationKey, number>();
   private _pendingEvictionAcks = new Map<PendingEvictionAckKey, Deferred<void>>();
+  private _newlyWaitingKeys = new Set<PendingCallbackKey>();
+  private _waitingSince = new Map<PendingCallbackKey, number>();
+  private _workerStatusSendScheduled = false;
 
   private _receiveAbort: AbortController | undefined;
   private _statusInterval: ReturnType<typeof setInterval> | undefined;
@@ -301,7 +283,7 @@ export class DurableListenerClient {
       this._receiveAbort.abort();
     }
     this._failPendingAcks(new Error('DurableListener stopped'));
-    this._orderedCompletions.destroy();
+    this._orderedSatisfiedEntries.destroy();
   }
 
   private async _connect(): Promise<void> {
@@ -316,7 +298,7 @@ export class DurableListenerClient {
       registerWorker: { workerId: this._workerId! } as DurableTaskRequestRegisterWorker,
     });
 
-    this._pollWorkerStatus();
+    this._enqueueFullWorkerStatus();
 
     void this._streamLoop();
 
@@ -405,30 +387,89 @@ export class DurableListenerClient {
       clearInterval(this._statusInterval);
     }
     this._statusInterval = setInterval(() => {
-      this._pollWorkerStatus();
-    }, WORKER_STATUS_POLL_INTERVAL_MS);
+      this._enqueueWorkerStatusForLongPendingWaiters();
+    }, WORKER_STATUS_RESEND_INTERVAL_MS);
   }
 
-  private _pollWorkerStatus(): void {
-    if (!this._workerId || this._pendingCallbacks.size === 0) return;
+  private _registerWaitingKey(key: PendingCallbackKey): void {
+    this._waitingSince.set(key, Date.now());
+    this._newlyWaitingKeys.add(key);
+  }
 
-    const waitingEntries: DurableTaskAwaitedCompletedEntry[] = [];
-    for (const key of this._pendingCallbacks.keys()) {
-      const parts = key.split(':');
-      waitingEntries.push({
-        durableTaskExternalId: parts[0],
-        invocationCount: parseInt(parts[1], 10),
-        branchId: parseInt(parts[2], 10),
-        nodeId: parseInt(parts[3], 10),
-      });
+  // Waiters registered in the same turn of the event loop share one request,
+  // instead of each sending its own.
+  private _scheduleWorkerStatusSend(): void {
+    if (this._workerStatusSendScheduled) return;
+
+    this._workerStatusSendScheduled = true;
+    setImmediate(() => this._enqueueWorkerStatusForNewlyWaitingKeys());
+  }
+
+  private _enqueueWorkerStatusForNewlyWaitingKeys(): void {
+    this._workerStatusSendScheduled = false;
+    const keys = [...this._newlyWaitingKeys].filter((key) => this._pendingCallbacks.has(key));
+    this._newlyWaitingKeys.clear();
+    this._enqueueWorkerStatusFor(keys);
+  }
+
+  private _enqueueWorkerStatusForLongPendingWaiters(): void {
+    const registeredBefore = Date.now() - WORKER_STATUS_RESEND_MIN_PENDING_MS;
+    const keys: PendingCallbackKey[] = [];
+
+    for (const [key, waitingSince] of this._waitingSince) {
+      if (!this._pendingCallbacks.has(key)) {
+        this._waitingSince.delete(key);
+      } else if (waitingSince <= registeredBefore) {
+        keys.push(key);
+      }
     }
 
-    this._enqueueRequest({
-      workerStatus: {
-        workerId: this._workerId,
-        waitingEntries,
-      } as DurableTaskWorkerStatusRequest,
-    });
+    this._enqueueWorkerStatusFor(keys);
+  }
+
+  private _enqueueFullWorkerStatus(): void {
+    this._newlyWaitingKeys.clear();
+    this._enqueueWorkerStatusFor([...this._pendingCallbacks.keys()]);
+  }
+
+  private _enqueueWorkerStatusFor(
+    keys: PendingCallbackKey[],
+    maxEntriesPerRequest = WORKER_STATUS_MAX_ENTRIES_PER_REQUEST
+  ): void {
+    if (!this._workerId) return;
+
+    for (let start = 0; start < keys.length; start += maxEntriesPerRequest) {
+      const waitingEntries = keys
+        .slice(start, start + maxEntriesPerRequest)
+        .map(awaitedCompletedEntryFromCallbackKey);
+      this._enqueueRequest({
+        workerStatus: {
+          workerId: this._workerId,
+          waitingEntries,
+          receivedSatisfiedOrders: this._receivedSatisfiedOrdersFor(waitingEntries),
+        } as DurableTaskWorkerStatusRequest,
+      });
+    }
+  }
+
+  private _receivedSatisfiedOrdersFor(
+    waitingEntries: DurableTaskAwaitedCompletedEntry[]
+  ): DurableTaskReceivedSatisfiedOrder[] {
+    const receivedByInvocation = new Map<InvocationKey, DurableTaskReceivedSatisfiedOrder>();
+
+    for (const entry of waitingEntries) {
+      const orderKey = invocationKey(entry.durableTaskExternalId, entry.invocationCount);
+      const highestReceived = this._highestReceivedSatisfiedOrders.get(orderKey);
+      if (highestReceived !== undefined) {
+        receivedByInvocation.set(orderKey, {
+          durableTaskExternalId: entry.durableTaskExternalId,
+          invocationCount: entry.invocationCount,
+          highestReceivedSatisfiedOrder: highestReceived,
+        });
+      }
+    }
+
+    return [...receivedByInvocation.values()];
   }
 
   private _failPendingAcks(exc: Error): void {
@@ -450,7 +491,8 @@ export class DurableListenerClient {
       d.reject(exc);
     }
     this._pendingCallbacks.clear();
-    this._orderedCompletions.clear();
+    this._orderedSatisfiedEntries.clear();
+    this._highestReceivedSatisfiedOrders.clear();
   }
 
   private _handleResponse(response: DurableTaskResponse): void {
@@ -515,19 +557,27 @@ export class DurableListenerClient {
         ref?.nodeId ?? 0
       );
       const result = eventLogEntryResultFromProto(completed);
-      const orderKey = completionOrderKey(
-        ref?.durableTaskExternalId ?? '',
-        ref?.invocationCount ?? 0
-      );
-      const queue: OrderedCompletionQueue = this._orderedCompletions.get(orderKey) ?? {
+      const orderKey = invocationKey(ref?.durableTaskExternalId ?? '', ref?.invocationCount ?? 0);
+      if (completed.satisfiedOrder !== undefined) {
+        this._highestReceivedSatisfiedOrders.set(
+          orderKey,
+          Math.max(
+            this._highestReceivedSatisfiedOrders.get(orderKey) ?? 0,
+            completed.satisfiedOrder
+          )
+        );
+      }
+      const queue: OrderedSatisfiedEntryQueue = this._orderedSatisfiedEntries.get(orderKey) ?? {
         pending: [],
+        pendingKeys: new Set(),
         delivered: new Set(),
       };
       if (!queue.delivered.has(key)) {
         queue.delivered.add(key);
+        queue.pendingKeys.add(key);
         queue.pending.push({ key, result });
-      } else if (queue.pending.every((entry) => entry.key !== key)) {
-        // Re-delivery of a completion that already drained (reconnect,
+      } else if (!queue.pendingKeys.has(key)) {
+        // Re-delivery of a satisfied entry that was already delivered (reconnect,
         // worker-status re-send, or a repeated wait on a node deduped by
         // child key). Its satisfied order was released before anything
         // still queued, so handing it straight to a waiter keeps order.
@@ -537,8 +587,8 @@ export class DurableListenerClient {
           redelivered.resolve(result);
         }
       }
-      this._orderedCompletions.set(orderKey, queue);
-      this._drainOrderedCompletions(orderKey);
+      this._orderedSatisfiedEntries.set(orderKey, queue);
+      this._deliverOrderedSatisfiedEntries(orderKey);
     } else if (response.evictionAck) {
       const ack = response.evictionAck;
       const key = evictionKey(ack.durableTaskExternalId, ack.invocationCount);
@@ -625,22 +675,11 @@ export class DurableListenerClient {
     invocationCount: number,
     event: DurableTaskSendEvent
   ): Promise<DurableTaskEventAck> {
-    const key = ackKey(durableTaskExternalId, invocationCount);
-    const d = deferred<DurableTaskEventAck>();
-    this._pendingEventAcks.set(key, d);
-
     let request: DurableTaskRequest;
 
     switch (event.kind) {
-      case 'runChildren': {
-        const triggerRunsReq: DurableTaskTriggerRunsRequest = {
-          invocationCount,
-          durableTaskExternalId,
-          triggerOpts: event.triggerOpts,
-        };
-        request = { triggerRuns: triggerRunsReq };
-        break;
-      }
+      case 'runChildren':
+        return this._sendRunChildrenEvent(durableTaskExternalId, invocationCount, event);
 
       case 'waitFor': {
         const waitForReq: DurableTaskWaitForRequest = {
@@ -670,38 +709,77 @@ export class DurableListenerClient {
       }
     }
 
+    return this._sendRequestAndAwaitAck(durableTaskExternalId, invocationCount, request);
+  }
+
+  private _sendRequestAndAwaitAck(
+    durableTaskExternalId: string,
+    invocationCount: number,
+    request: DurableTaskRequest
+  ): Promise<DurableTaskEventAck> {
+    const d = deferred<DurableTaskEventAck>();
+    this._pendingEventAcks.set(ackKey(durableTaskExternalId, invocationCount), d);
     this._enqueueRequest(request);
     return d.promise;
   }
 
-  private _drainsInProgress = new Set<CompletionOrderKey>();
-  private _drainRerunRequests = new Set<CompletionOrderKey>();
+  private async _sendRunChildrenEvent(
+    durableTaskExternalId: string,
+    invocationCount: number,
+    event: RunChildrenEvent
+  ): Promise<DurableTaskEventRunAck> {
+    const runEntries: DurableTaskEventRunAck['runEntries'] = [];
 
-  // Hands queued completions to their waiters strictly in delivery order.
-  // Stops at the first completion whose waiter has not registered yet:
-  // releasing a later completion first would resume its coroutine ahead of
+    for (
+      let start = 0;
+      start < event.triggerOpts.length;
+      start += RUN_CHILDREN_MAX_CHILDREN_PER_REQUEST
+    ) {
+      const triggerRunsReq: DurableTaskTriggerRunsRequest = {
+        invocationCount,
+        durableTaskExternalId,
+        triggerOpts: event.triggerOpts.slice(start, start + RUN_CHILDREN_MAX_CHILDREN_PER_REQUEST),
+      };
+      const ack = await this._sendRequestAndAwaitAck(durableTaskExternalId, invocationCount, {
+        triggerRuns: triggerRunsReq,
+      });
+      if (ack.ackType !== 'run') {
+        throw new Error(`Expected a run ack for a trigger runs request, got ${ack.ackType}`);
+      }
+      runEntries.push(...ack.runEntries);
+    }
+
+    return { ackType: 'run', invocationCount, durableTaskExternalId, runEntries };
+  }
+
+  private _deliveriesInProgress = new Set<InvocationKey>();
+  private _deliveryRerunRequests = new Set<InvocationKey>();
+
+  // Hands queued satisfied entries to their waiters strictly in delivery order.
+  // Stops at the first entry whose waiter has not registered yet:
+  // releasing a later entry first would resume its coroutine ahead of
   // the recorded order and diverge the re-emitted event sequence.
-  private _drainOrderedCompletions(orderKey: CompletionOrderKey): void {
-    if (this._drainsInProgress.has(orderKey)) {
-      this._drainRerunRequests.add(orderKey);
+  private _deliverOrderedSatisfiedEntries(orderKey: InvocationKey): void {
+    if (this._deliveriesInProgress.has(orderKey)) {
+      this._deliveryRerunRequests.add(orderKey);
       return;
     }
-    this._drainsInProgress.add(orderKey);
-    void this._drainLoop(orderKey).finally(() => {
-      this._drainsInProgress.delete(orderKey);
-      if (this._drainRerunRequests.delete(orderKey)) {
-        this._drainOrderedCompletions(orderKey);
+    this._deliveriesInProgress.add(orderKey);
+    void this._deliverOrderedSatisfiedEntriesLoop(orderKey).finally(() => {
+      this._deliveriesInProgress.delete(orderKey);
+      if (this._deliveryRerunRequests.delete(orderKey)) {
+        this._deliverOrderedSatisfiedEntries(orderKey);
       }
     });
   }
 
-  private async _drainLoop(orderKey: CompletionOrderKey): Promise<void> {
+  private async _deliverOrderedSatisfiedEntriesLoop(orderKey: InvocationKey): Promise<void> {
     let released = false;
     while (true) {
       if (released) {
         // A macrotask boundary between releases lets the just-resumed waiter
         // run to its next suspension point (emitting its next durable event)
-        // before the following completion is released. Resolving several
+        // before the following satisfied entry is released. Resolving several
         // deferreds back-to-back would instead resume them in the order their
         // continuations happened to be attached, not in release order.
         await new Promise<void>((resolve) => {
@@ -709,7 +787,7 @@ export class DurableListenerClient {
         });
       }
 
-      const queue = this._orderedCompletions.get(orderKey);
+      const queue = this._orderedSatisfiedEntries.get(orderKey);
       if (!queue || queue.pending.length === 0) return;
 
       const [head] = queue.pending;
@@ -717,16 +795,17 @@ export class DurableListenerClient {
       if (!waiter) return;
 
       queue.pending.shift();
+      queue.pendingKeys.delete(head.key);
       this._pendingCallbacks.delete(head.key);
       waiter.resolve(head.result);
       released = true;
     }
   }
 
-  // A memo's value arrives in its ack and its completion is never awaited,
-  // but the server still delivers that completion on replay, in recorded
-  // order. Register a waiter that nothing blocks on so the drain can hand the
-  // completion through instead of stalling the queue at it forever.
+  // A memo's value arrives in its ack and its satisfied entry is never awaited,
+  // but the server still delivers that entry on replay, in recorded
+  // order. Register a waiter that nothing blocks on so delivery can hand the
+  // entry through instead of stalling the queue at it forever.
   consumeCallbackWithoutBlocking(
     durableTaskExternalId: string,
     invocationCount: number,
@@ -739,7 +818,8 @@ export class DurableListenerClient {
     const d = deferred<DurableTaskEventLogEntryResult>();
     d.promise.catch(() => {});
     this._pendingCallbacks.set(key, d);
-    this._drainOrderedCompletions(completionOrderKey(durableTaskExternalId, invocationCount));
+    this._registerWaitingKey(key);
+    this._deliverOrderedSatisfiedEntries(invocationKey(durableTaskExternalId, invocationCount));
   }
 
   async waitForCallback(
@@ -764,9 +844,10 @@ export class DurableListenerClient {
       // not crash the process as an unhandled rejection.
       d.promise.catch(() => {});
       this._pendingCallbacks.set(key, d);
-      this._drainOrderedCompletions(completionOrderKey(durableTaskExternalId, invocationCount));
+      this._registerWaitingKey(key);
+      this._deliverOrderedSatisfiedEntries(invocationKey(durableTaskExternalId, invocationCount));
       if (this._pendingCallbacks.has(key)) {
-        this._pollWorkerStatus();
+        this._scheduleWorkerStatusSend();
       }
     }
 
@@ -824,10 +905,17 @@ export class DurableListenerClient {
       }
     }
 
-    for (const k of this._orderedCompletions.keys()) {
+    for (const k of this._orderedSatisfiedEntries.keys()) {
       const parts = k.split(':');
       if (parts[0] === durableTaskExternalId && parseInt(parts[1], 10) <= invocationCount) {
-        this._orderedCompletions.delete(k);
+        this._orderedSatisfiedEntries.delete(k);
+      }
+    }
+
+    for (const k of this._highestReceivedSatisfiedOrders.keys()) {
+      const parts = k.split(':');
+      if (parts[0] === durableTaskExternalId && parseInt(parts[1], 10) <= invocationCount) {
+        this._highestReceivedSatisfiedOrders.delete(k);
       }
     }
   }
@@ -838,6 +926,11 @@ export class DurableListenerClient {
     reason?: string
   ): Promise<void> {
     const key = evictionKey(durableTaskExternalId, invocationCount);
+    const pending = this._pendingEvictionAcks.get(key);
+    if (pending) {
+      return pending.promise;
+    }
+
     const d = deferred<void>();
     this._pendingEvictionAcks.set(key, d);
 
@@ -849,17 +942,21 @@ export class DurableListenerClient {
 
     this._enqueueRequest({ evictInvocation: req });
 
-    const timeout = sleep(EVICTION_ACK_TIMEOUT_MS).then(() => {
-      throw new Error(
-        `Eviction ack timed out after ${EVICTION_ACK_TIMEOUT_MS}ms for task ${durableTaskExternalId} invocation ${invocationCount}`
+    const timeout = setTimeout(() => {
+      d.reject(
+        new Error(
+          `Eviction ack timed out after ${EVICTION_ACK_TIMEOUT_MS}ms for task ${durableTaskExternalId} invocation ${invocationCount}`
+        )
       );
-    });
+    }, EVICTION_ACK_TIMEOUT_MS);
 
     try {
-      await Promise.race([d.promise, timeout]);
-    } catch (err) {
-      this._pendingEvictionAcks.delete(key);
-      throw err;
+      await d.promise;
+    } finally {
+      clearTimeout(timeout);
+      if (this._pendingEvictionAcks.get(key) === d) {
+        this._pendingEvictionAcks.delete(key);
+      }
     }
   }
 

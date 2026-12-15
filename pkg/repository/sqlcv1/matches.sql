@@ -136,7 +136,9 @@ WITH match_counts AS (
         (v1_match_id, id) IN (SELECT v1_match_id, id FROM locked_conditions)
     RETURNING
         v1_match_id AS id
-), matches_with_data AS (
+), matches_with_data AS MATERIALIZED (
+    -- Materialized so the correlated aggregate below runs once per result match. Inlined, the
+    -- planner re-evaluates it for every row of the final join, which is quadratic in the batch.
     SELECT
         m.id,
         m.action,
@@ -292,3 +294,32 @@ DELETE FROM
     v1_match_condition
 WHERE
     v1_match_id IN (SELECT id FROM deleted_match_ids);
+
+-- name: DeleteCompletionMatchesHeldOnChildTasks :exec
+WITH input AS (
+    SELECT
+        UNNEST(@durableTaskIds::BIGINT[]) AS durable_task_id,
+        UNNEST(@durableTaskInsertedAts::TIMESTAMPTZ[]) AS durable_task_inserted_at,
+        UNNEST(@childTaskExternalIds::UUID[]) AS child_task_external_id
+), deleted_matches AS (
+    DELETE FROM
+        v1_match m
+    USING
+        input i
+    JOIN
+        v1_match_condition mc ON mc.tenant_id = @tenantId::UUID
+        AND mc.event_type = 'INTERNAL'
+        AND mc.event_key = 'COMPLETED'
+        AND mc.is_satisfied = FALSE
+        AND mc.event_resource_hint = i.child_task_external_id::TEXT
+    WHERE
+        m.id = mc.v1_match_id
+        AND m.signal_task_id = i.durable_task_id
+        AND m.signal_task_inserted_at = i.durable_task_inserted_at
+    RETURNING
+        m.id
+)
+DELETE FROM
+    v1_match_condition
+WHERE
+    v1_match_id IN (SELECT id FROM deleted_matches);

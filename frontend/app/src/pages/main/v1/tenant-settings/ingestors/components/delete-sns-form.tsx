@@ -5,7 +5,7 @@ import {
   DialogTitle,
 } from '@/components/v1/ui/dialog';
 import { Spinner } from '@/components/v1/ui/loading.tsx';
-import { SNSIntegration } from '@/lib/api';
+import type { SNSIntegration } from '@/lib/api';
 
 interface DeleteSNSFormProps {
   className?: string;

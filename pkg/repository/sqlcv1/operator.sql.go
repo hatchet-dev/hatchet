@@ -13,55 +13,170 @@ import (
 )
 
 const claimOperators = `-- name: ClaimOperators :many
-WITH operators_on_inactive_dispatchers AS (
-    SELECT v1_operator.id
-    FROM v1_operator
-    JOIN "Worker" w ON w."id" = v1_operator.worker_id
+WITH live_dispatchers AS (
+    -- self counts as live despite a late heartbeat, so it keeps its rows until another
+    -- dispatcher's registration releases its worker of one (ReleaseDeadOperatorWorkers)
+    SELECT "id"
+    FROM "Dispatcher"
     WHERE
-        w."dispatcherId" IS NULL OR
-        w."dispatcherId" IN (
-            SELECT "id"
-            FROM "Dispatcher"
-            WHERE
-                "lastHeartbeatAt" < NOW () - INTERVAL '15 seconds'
+        "isActive" = TRUE
+        AND ("lastHeartbeatAt" > NOW() - INTERVAL '15 seconds' OR "id" = $1::UUID)
+), candidates AS (
+    SELECT
+        v1_operator.id,
+        v1_operator.tenant_id,
+        CASE WHEN v1_operator.kind = 'DAG' THEN (SELECT COUNT(*) FROM live_dispatchers) ELSE 1 END AS replicas
+    FROM v1_operator
+    JOIN "Tenant" t ON t."id" = v1_operator.tenant_id AND t."deletedAt" IS NULL
+    WHERE
+        -- Only DISPATCHER rows are claimed, whatever their kind. A SELF row keeps itself alive
+        -- (a Listen stream out of process, its own leaser in process) and registers its own
+        -- workers, so the claimer never claims or reconciles it.
+        v1_operator.leasing_manager = 'DISPATCHER'
+        -- A row no dispatcher builds is never registered, so it would stay free and use up
+        -- every dispatcher's share.
+        AND (
+            (v1_operator.kind <> 'GRPC' AND v1_operator.kind::TEXT = ANY($2::TEXT[]))
+            OR (v1_operator.kind = 'GRPC' AND v1_operator.name = ANY($3::TEXT[]))
         )
-), unassigned_operators AS (
+), hosts AS (
+    -- DISTINCT ON: a dispatcher can briefly have two active workers of a row, one still tearing
+    -- down while it registers the next, and it hosts the row once
+    SELECT
+        c.id,
+        h.dispatcher_id,
+        c.replicas,
+        ROW_NUMBER() OVER (PARTITION BY c.id ORDER BY h.created_at, h.worker_id) AS rank
+    FROM candidates c
+    JOIN LATERAL (
+        SELECT DISTINCT ON (w."dispatcherId")
+            w."dispatcherId" AS dispatcher_id,
+            w."createdAt" AS created_at,
+            w."id" AS worker_id
+        FROM "Worker" w
+        JOIN live_dispatchers ld ON ld."id" = w."dispatcherId"
+        WHERE
+            w."tenantId" = c.tenant_id
+            AND w."operatorId" = c.id
+            AND w."isActive" = TRUE
+        ORDER BY w."dispatcherId", w."createdAt", w."id"
+    ) h ON TRUE
+), held AS (
+    SELECT id
+    FROM hosts
+    WHERE dispatcher_id = $1::UUID AND rank <= replicas
+), share AS (
+    SELECT CEIL(
+        (SELECT COALESCE(SUM(replicas), 0) FROM candidates)::NUMERIC
+        / GREATEST((SELECT COUNT(*) FROM live_dispatchers), 1)
+    )::BIGINT AS size
+), under_share AS (
+    SELECT ld."id" AS dispatcher_id
+    FROM live_dispatchers ld
+    LEFT JOIN hosts h ON h.dispatcher_id = ld."id" AND h.rank <= h.replicas
+    GROUP BY ld."id"
+    HAVING COUNT(h.id) < (SELECT size FROM share)
+), under_share_hosts AS (
+    -- a join rather than a NOT EXISTS per row: a joining dispatcher sees every DAG row open, and
+    -- scanning hosts once per open row grows with the square of the DAG rows
+    SELECT h.id, COUNT(*) AS n
+    FROM hosts h
+    JOIN under_share u ON u.dispatcher_id = h.dispatcher_id
+    GROUP BY h.id
+), open_rows AS (
+    -- stranded: every dispatcher under its share already hosts the row, so only a dispatcher at
+    -- its share can add a replica
+    SELECT
+        c.id,
+        COUNT(h.id) AS host_count,
+        COALESCE(MAX(ush.n), 0) = (SELECT COUNT(*) FROM under_share) AS stranded
+    FROM candidates c
+    LEFT JOIN hosts h ON h.id = c.id
+    LEFT JOIN under_share_hosts ush ON ush.id = c.id
+    GROUP BY c.id, c.replicas
+    HAVING
+        COUNT(h.id) < c.replicas
+        AND COUNT(*) FILTER (WHERE h.dispatcher_id = $1::UUID) = 0
+), room AS (
+    SELECT (SELECT size FROM share) - (SELECT COUNT(*) FROM held) AS size
+), taken AS (
+    -- Fewest hosts first, so every row gets a first replica before any gets a second, and random
+    -- among equals, so a row that fails to open on every poll does not take the last free slot
+    -- every time. Locked so that claims running at the same instant take disjoint rows.
     SELECT v1_operator.id
     FROM v1_operator
-    WHERE v1_operator.worker_id IS NULL
-), operators_already_assigned_to_dispatcher AS (
-    SELECT v1_operator.id
-    FROM v1_operator
-    JOIN "Worker" w ON w."id" = v1_operator.worker_id
-    WHERE w."dispatcherId" = $1::UUID
+    JOIN open_rows o ON o.id = v1_operator.id
+    WHERE (SELECT size FROM room) > 0 OR o.stranded
+    ORDER BY o.host_count, random()
+    LIMIT GREATEST((SELECT size FROM room), 1)
+    FOR UPDATE OF v1_operator SKIP LOCKED
 )
-SELECT id, tenant_id, name, kind, config, worker_id, created_at, updated_at
+SELECT
+    v1_operator.id, v1_operator.tenant_id, v1_operator.name, v1_operator.kind, v1_operator.leasing_manager, v1_operator.config, v1_operator.worker_id, v1_operator.created_at, v1_operator.updated_at,
+    (v1_operator.id IN (SELECT id FROM held))::BOOLEAN AS held
 FROM v1_operator
-WHERE v1_operator.id IN (SELECT id FROM operators_on_inactive_dispatchers) OR
-v1_operator.id IN (SELECT id FROM unassigned_operators) OR
-v1_operator.id IN (SELECT id FROM operators_already_assigned_to_dispatcher)
+WHERE
+    -- A dispatcher that has started shutting down marks itself inactive and claims nothing
+    -- more, so an operator released by another dispatcher never lands on one that is leaving.
+    EXISTS (
+        SELECT 1
+        FROM "Dispatcher" d
+        WHERE d."id" = $1::UUID AND d."isActive" = TRUE
+    )
+    AND (
+        v1_operator.id IN (SELECT id FROM held)
+        OR v1_operator.id IN (SELECT id FROM taken)
+    )
 ORDER BY v1_operator.id
-FOR UPDATE SKIP LOCKED
 `
 
-func (q *Queries) ClaimOperators(ctx context.Context, db DBTX, dispatcherid uuid.UUID) ([]*V1Operator, error) {
-	rows, err := db.Query(ctx, claimOperators, dispatcherid)
+type ClaimOperatorsParams struct {
+	Dispatcherid uuid.UUID `json:"dispatcherid"`
+	Kinds        []string  `json:"kinds"`
+	Grpcnames    []string  `json:"grpcnames"`
+}
+
+type ClaimOperatorsRow struct {
+	V1Operator V1Operator `json:"v1_operator"`
+	Held       bool       `json:"held"`
+}
+
+// The DISPATCHER rows this dispatcher should run, among the ones it can build. A DAG row runs on
+// every live dispatcher and any other row on one, each host with a worker of its own. A
+// dispatcher hosts a row while it is live and has an active worker of it.
+//
+// Two dispatchers can both take the last free replica of a row, but only one keeps it: the hosts
+// with the oldest workers, up to the row's replica count, hold the row, and any other host finds
+// it missing from its next result and tears its operator down.
+//
+// The result is every row this dispatcher holds, marked held, plus rows with a free replica it
+// does not host, up to its fair share of all replicas, ceil(replicas / live dispatchers), less
+// what it holds. Held rows are returned unlocked and whatever the share: the claimer tears down
+// every running operator the result does not mark held, and SKIP LOCKED would leave out a held
+// row whenever an action delta holds its lock (LockOperator). The share only limits new claims,
+// so no running operator is interrupted to even out the load. The exception is a stranded row,
+// short of replicas and already hosted by every dispatcher under its share: nobody else can take
+// it, so a dispatcher at its share takes one per poll.
+func (q *Queries) ClaimOperators(ctx context.Context, db DBTX, arg ClaimOperatorsParams) ([]*ClaimOperatorsRow, error) {
+	rows, err := db.Query(ctx, claimOperators, arg.Dispatcherid, arg.Kinds, arg.Grpcnames)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*V1Operator
+	var items []*ClaimOperatorsRow
 	for rows.Next() {
-		var i V1Operator
+		var i ClaimOperatorsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.TenantID,
-			&i.Name,
-			&i.Kind,
-			&i.Config,
-			&i.WorkerID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
+			&i.V1Operator.ID,
+			&i.V1Operator.TenantID,
+			&i.V1Operator.Name,
+			&i.V1Operator.Kind,
+			&i.V1Operator.LeasingManager,
+			&i.V1Operator.Config,
+			&i.V1Operator.WorkerID,
+			&i.V1Operator.CreatedAt,
+			&i.V1Operator.UpdatedAt,
+			&i.Held,
 		); err != nil {
 			return nil, err
 		}
@@ -119,21 +234,25 @@ INSERT INTO v1_operator (
     tenant_id,
     name,
     kind,
+    leasing_manager,
     config
 ) VALUES (
     $1::UUID,
     $2::TEXT,
     $3::v1_operator_kind,
-    $4::JSONB
+    $4::v1_operator_leasing_manager,
+    $5::JSONB
 )
-RETURNING id, tenant_id, name, kind, config, worker_id, created_at, updated_at
+ON CONFLICT (tenant_id, name, kind) DO NOTHING
+RETURNING id, tenant_id, name, kind, leasing_manager, config, worker_id, created_at, updated_at
 `
 
 type CreateOperatorParams struct {
-	Tenantid uuid.UUID      `json:"tenantid"`
-	Name     string         `json:"name"`
-	Kind     V1OperatorKind `json:"kind"`
-	Config   []byte         `json:"config"`
+	Tenantid       uuid.UUID                `json:"tenantid"`
+	Name           string                   `json:"name"`
+	Kind           V1OperatorKind           `json:"kind"`
+	LeasingManager V1OperatorLeasingManager `json:"leasing_manager"`
+	Config         []byte                   `json:"config"`
 }
 
 func (q *Queries) CreateOperator(ctx context.Context, db DBTX, arg CreateOperatorParams) (*V1Operator, error) {
@@ -141,6 +260,7 @@ func (q *Queries) CreateOperator(ctx context.Context, db DBTX, arg CreateOperato
 		arg.Tenantid,
 		arg.Name,
 		arg.Kind,
+		arg.LeasingManager,
 		arg.Config,
 	)
 	var i V1Operator
@@ -149,84 +269,11 @@ func (q *Queries) CreateOperator(ctx context.Context, db DBTX, arg CreateOperato
 		&i.TenantID,
 		&i.Name,
 		&i.Kind,
+		&i.LeasingManager,
 		&i.Config,
 		&i.WorkerID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-	)
-	return &i, err
-}
-
-const createOperatorWorker = `-- name: CreateOperatorWorker :one
-INSERT INTO "Worker" (
-    "id",
-    "createdAt",
-    "updatedAt",
-    "tenantId",
-    "name",
-    "dispatcherId",
-    "type",
-    "actionHash",
-    "operatorId",
-    "isActive"
-) VALUES (
-    gen_random_uuid(),
-    CURRENT_TIMESTAMP,
-    CURRENT_TIMESTAMP,
-    $1::uuid,
-    $2::text,
-    $3::uuid,
-    'SELFHOSTED',
-    $4::bytea,
-    $5::uuid,
-    -- operator workers have no gRPC listener to activate them, so they are born active.
-    true
-) RETURNING id, "createdAt", "updatedAt", "deletedAt", "tenantId", "lastHeartbeatAt", name, "dispatcherId", "maxRuns", "isActive", "lastListenerEstablished", "isPaused", type, "webhookId", "operatorId", language, "languageVersion", os, "runtimeExtra", "sdkVersion", "durableTaskDispatcherId", "actionHash"
-`
-
-type CreateOperatorWorkerParams struct {
-	Tenantid     uuid.UUID `json:"tenantid"`
-	Name         string    `json:"name"`
-	Dispatcherid uuid.UUID `json:"dispatcherid"`
-	Actionhash   []byte    `json:"actionhash"`
-	Operatorid   uuid.UUID `json:"operatorid"`
-}
-
-// Creates a fresh worker for a single operator instance, linked back to the operator via
-// "operatorId". Each time an operator is instantiated on a dispatcher it gets its own
-// worker; older workers age out via the normal worker-inactivity path.
-func (q *Queries) CreateOperatorWorker(ctx context.Context, db DBTX, arg CreateOperatorWorkerParams) (*Worker, error) {
-	row := db.QueryRow(ctx, createOperatorWorker,
-		arg.Tenantid,
-		arg.Name,
-		arg.Dispatcherid,
-		arg.Actionhash,
-		arg.Operatorid,
-	)
-	var i Worker
-	err := row.Scan(
-		&i.ID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.DeletedAt,
-		&i.TenantId,
-		&i.LastHeartbeatAt,
-		&i.Name,
-		&i.DispatcherId,
-		&i.MaxRuns,
-		&i.IsActive,
-		&i.LastListenerEstablished,
-		&i.IsPaused,
-		&i.Type,
-		&i.WebhookId,
-		&i.OperatorId,
-		&i.Language,
-		&i.LanguageVersion,
-		&i.Os,
-		&i.RuntimeExtra,
-		&i.SdkVersion,
-		&i.DurableTaskDispatcherId,
-		&i.ActionHash,
 	)
 	return &i, err
 }
@@ -236,7 +283,7 @@ DELETE FROM v1_operator
 WHERE
     tenant_id = $1::UUID
     AND id = $2::UUID
-RETURNING id, tenant_id, name, kind, config, worker_id, created_at, updated_at
+RETURNING id, tenant_id, name, kind, leasing_manager, config, worker_id, created_at, updated_at
 `
 
 type DeleteOperatorParams struct {
@@ -252,6 +299,7 @@ func (q *Queries) DeleteOperator(ctx context.Context, db DBTX, arg DeleteOperato
 		&i.TenantID,
 		&i.Name,
 		&i.Kind,
+		&i.LeasingManager,
 		&i.Config,
 		&i.WorkerID,
 		&i.CreatedAt,
@@ -261,7 +309,7 @@ func (q *Queries) DeleteOperator(ctx context.Context, db DBTX, arg DeleteOperato
 }
 
 const getOperator = `-- name: GetOperator :one
-SELECT id, tenant_id, name, kind, config, worker_id, created_at, updated_at
+SELECT id, tenant_id, name, kind, leasing_manager, config, worker_id, created_at, updated_at
 FROM v1_operator
 WHERE
     id = $1::UUID
@@ -275,6 +323,7 @@ func (q *Queries) GetOperator(ctx context.Context, db DBTX, id uuid.UUID) (*V1Op
 		&i.TenantID,
 		&i.Name,
 		&i.Kind,
+		&i.LeasingManager,
 		&i.Config,
 		&i.WorkerID,
 		&i.CreatedAt,
@@ -317,7 +366,7 @@ func (q *Queries) ListDAGOrchestrationActionsForTenant(ctx context.Context, db D
 }
 
 const listOperators = `-- name: ListOperators :many
-SELECT id, tenant_id, name, kind, config, worker_id, created_at, updated_at
+SELECT id, tenant_id, name, kind, leasing_manager, config, worker_id, created_at, updated_at
 FROM v1_operator
 WHERE
     tenant_id = $1::UUID
@@ -356,6 +405,7 @@ func (q *Queries) ListOperators(ctx context.Context, db DBTX, arg ListOperatorsP
 			&i.TenantID,
 			&i.Name,
 			&i.Kind,
+			&i.LeasingManager,
 			&i.Config,
 			&i.WorkerID,
 			&i.CreatedAt,
@@ -371,21 +421,28 @@ func (q *Queries) ListOperators(ctx context.Context, db DBTX, arg ListOperatorsP
 	return items, nil
 }
 
-const tenantHasDAGOperator = `-- name: TenantHasDAGOperator :one
-SELECT EXISTS(
-    SELECT 1
-    FROM v1_operator
-    WHERE
-        tenant_id = $1::UUID
-        AND kind = 'DAG'
-) AS has_operator
+const lockOperator = `-- name: LockOperator :one
+SELECT id
+FROM v1_operator
+WHERE
+    tenant_id = $1::UUID
+    AND id = $2::UUID
+FOR UPDATE
 `
 
-func (q *Queries) TenantHasDAGOperator(ctx context.Context, db DBTX, tenantid uuid.UUID) (bool, error) {
-	row := db.QueryRow(ctx, tenantHasDAGOperator, tenantid)
-	var has_operator bool
-	err := row.Scan(&has_operator)
-	return has_operator, err
+type LockOperatorParams struct {
+	Tenantid uuid.UUID `json:"tenantid"`
+	ID       uuid.UUID `json:"id"`
+}
+
+// Takes the operator's row lock for the rest of the transaction. A delta on one of the
+// operator's workers takes it after the worker's own row lock, always in that order, so the
+// per-operator action budget is checked against a sum no concurrent delta is changing.
+func (q *Queries) LockOperator(ctx context.Context, db DBTX, arg LockOperatorParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, lockOperator, arg.Tenantid, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const updateOperator = `-- name: UpdateOperator :one
@@ -393,18 +450,16 @@ UPDATE v1_operator
 SET
     name = COALESCE($1::TEXT, name),
     config = COALESCE($2::JSONB, config),
-    updated_at = NOW(),
-    worker_id = COALESCE($3::UUID, worker_id)
+    updated_at = NOW()
 WHERE
-    tenant_id = $4::UUID
-    AND id = $5::UUID
-RETURNING id, tenant_id, name, kind, config, worker_id, created_at, updated_at
+    tenant_id = $3::UUID
+    AND id = $4::UUID
+RETURNING id, tenant_id, name, kind, leasing_manager, config, worker_id, created_at, updated_at
 `
 
 type UpdateOperatorParams struct {
 	Name     pgtype.Text `json:"name"`
 	Config   []byte      `json:"config"`
-	WorkerId *uuid.UUID  `json:"workerId"`
 	Tenantid uuid.UUID   `json:"tenantid"`
 	ID       uuid.UUID   `json:"id"`
 }
@@ -413,7 +468,6 @@ func (q *Queries) UpdateOperator(ctx context.Context, db DBTX, arg UpdateOperato
 	row := db.QueryRow(ctx, updateOperator,
 		arg.Name,
 		arg.Config,
-		arg.WorkerId,
 		arg.Tenantid,
 		arg.ID,
 	)
@@ -423,6 +477,7 @@ func (q *Queries) UpdateOperator(ctx context.Context, db DBTX, arg UpdateOperato
 		&i.TenantID,
 		&i.Name,
 		&i.Kind,
+		&i.LeasingManager,
 		&i.Config,
 		&i.WorkerID,
 		&i.CreatedAt,
@@ -431,21 +486,57 @@ func (q *Queries) UpdateOperator(ctx context.Context, db DBTX, arg UpdateOperato
 	return &i, err
 }
 
-const updateWorkerActionsHash = `-- name: UpdateWorkerActionsHash :exec
-UPDATE
-    "Worker" w
+const upsertOperator = `-- name: UpsertOperator :one
+INSERT INTO v1_operator (
+    tenant_id,
+    name,
+    kind,
+    leasing_manager,
+    config
+) VALUES (
+    $1::UUID,
+    $2::TEXT,
+    $3::v1_operator_kind,
+    $4::v1_operator_leasing_manager,
+    '{}'::JSONB
+)
+ON CONFLICT (tenant_id, name, kind) DO UPDATE
 SET
-    "actionHash" = $1::bytea
-WHERE
-    w."id" = $2::uuid
+    leasing_manager = EXCLUDED.leasing_manager,
+    updated_at = NOW()
+RETURNING id, tenant_id, name, kind, leasing_manager, config, worker_id, created_at, updated_at
 `
 
-type UpdateWorkerActionsHashParams struct {
-	Actionhash []byte    `json:"actionhash"`
-	Workerid   uuid.UUID `json:"workerid"`
+type UpsertOperatorParams struct {
+	Tenantid       uuid.UUID                `json:"tenantid"`
+	Name           string                   `json:"name"`
+	Kind           V1OperatorKind           `json:"kind"`
+	LeasingManager V1OperatorLeasingManager `json:"leasing_manager"`
 }
 
-func (q *Queries) UpdateWorkerActionsHash(ctx context.Context, db DBTX, arg UpdateWorkerActionsHashParams) error {
-	_, err := db.Exec(ctx, updateWorkerActionsHash, arg.Actionhash, arg.Workerid)
-	return err
+// Registers an operator by (tenant, name, kind), the row a session registers under by name. The
+// row carries no config. A repeat registration takes the leasing manager it names: a row a
+// dispatcher was claiming that registers as SELF leaves the claim set on the claimer's next poll,
+// and the other way round. Each registration creates its own worker, linked back via
+// "Worker"."operatorId".
+func (q *Queries) UpsertOperator(ctx context.Context, db DBTX, arg UpsertOperatorParams) (*V1Operator, error) {
+	row := db.QueryRow(ctx, upsertOperator,
+		arg.Tenantid,
+		arg.Name,
+		arg.Kind,
+		arg.LeasingManager,
+	)
+	var i V1Operator
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.Name,
+		&i.Kind,
+		&i.LeasingManager,
+		&i.Config,
+		&i.WorkerID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return &i, err
 }

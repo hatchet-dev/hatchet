@@ -3,6 +3,7 @@ type TenantedPath =
   | '/tenants/:tenant/filters'
   | '/tenants/:tenant/webhooks'
   | '/tenants/:tenant/rate-limits'
+  | '/tenants/:tenant/concurrency'
   | '/tenants/:tenant/scheduled'
   | '/tenants/:tenant/cron-jobs'
   | '/tenants/:tenant/tasks'
@@ -13,10 +14,6 @@ type TenantedPath =
   | '/tenants/:tenant/workers'
   | '/tenants/:tenant/workers/all'
   | '/tenants/:tenant/workers/:worker'
-  | '/tenants/:tenant/managed-workers'
-  | '/tenants/:tenant/managed-workers/create'
-  | '/tenants/:tenant/managed-workers/demo-template'
-  | '/tenants/:tenant/managed-workers/:managed-worker'
   | '/tenants/:tenant/settings/overview'
   | '/tenants/:tenant/settings/resource-limits'
   | '/tenants/:tenant/settings/api-tokens'
@@ -27,6 +24,7 @@ type TenantedPath =
   | '/tenants/:tenant/settings/ingestors'
   | '/tenants/:tenant/settings/integrations'
   | '/tenants/:tenant/settings/organization'
+  | '/tenants/:tenant/settings/labs'
   | '/tenants/:tenant/workflow-runs'
   | '/tenants/:tenant/workflow-runs/:run'
   | '/tenants/:tenant/'
@@ -42,6 +40,7 @@ type OrganizationPath =
   | '/organizations/:organization/settings/regions'
   | '/organizations/:organization/settings/sso'
   | '/organizations/:organization/settings/audit-log'
+  | '/organizations/:organization/settings/compliance'
   | '/organizations/:organization/settings/billing';
 
 export interface BreadcrumbItem {
@@ -63,6 +62,8 @@ const createRouteLabel = (
       return 'Webhooks';
     case '/tenants/:tenant/rate-limits':
       return 'Rate Limits';
+    case '/tenants/:tenant/concurrency':
+      return 'Concurrency';
     case '/tenants/:tenant/scheduled':
       return 'Scheduled Runs';
     case '/tenants/:tenant/cron-jobs':
@@ -83,14 +84,6 @@ const createRouteLabel = (
       return 'All Workers';
     case '/tenants/:tenant/workers/:worker':
       return 'Worker Detail';
-    case '/tenants/:tenant/managed-workers':
-      return 'Managed Workers';
-    case '/tenants/:tenant/managed-workers/create':
-      return 'Create';
-    case '/tenants/:tenant/managed-workers/demo-template':
-      return 'Demo Template';
-    case '/tenants/:tenant/managed-workers/:managed-worker':
-      return 'Managed Worker Detail';
     case '/tenants/:tenant/settings/overview':
       return 'General';
     case '/tenants/:tenant/settings/resource-limits':
@@ -111,6 +104,8 @@ const createRouteLabel = (
       return 'Integrations';
     case '/tenants/:tenant/settings/organization':
       return isControlPlaneEnabled ? 'Organization' : 'Tenants';
+    case '/tenants/:tenant/settings/labs':
+      return 'Labs Preview';
     case '/tenants/:tenant/workflow-runs':
     case '/tenants/:tenant/workflow-runs/:run':
     case '/tenants/:tenant/':
@@ -118,10 +113,10 @@ const createRouteLabel = (
     case '/tenants/:tenant/workflows/:workflow':
     case '/tenants/:tenant/settings':
       return '';
-    default:
-      // eslint-disable-next-line no-case-declarations
+    default: {
       const exhaustiveCheck: never = path;
       throw new Error(`Unhandled tenanted path: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -142,13 +137,14 @@ const createOrganizationRouteLabel = (path: OrganizationPath): string => {
     case '/organizations/:organization/settings/sso':
       return 'SSO';
     case '/organizations/:organization/settings/audit-log':
-      return 'Audit Log';
+    case '/organizations/:organization/settings/compliance':
+      return 'Compliance';
     case '/organizations/:organization/settings/billing':
       return 'Billing & Usage';
-    default:
-      // eslint-disable-next-line no-case-declarations
+    default: {
       const exhaustiveCheck: never = path;
       throw new Error(`Unhandled organization path: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -273,10 +269,10 @@ export function generateBreadcrumbs(
     } else if (params?.worker && currentSegment === params.worker) {
       dynamicLabel = params.worker;
     } else if (
-      params?.['managed-worker'] &&
-      currentSegment === params['managed-worker']
+      params?.sandboxProvider &&
+      currentSegment === params.sandboxProvider
     ) {
-      dynamicLabel = params['managed-worker'];
+      dynamicLabel = params.sandboxProvider;
     }
 
     if (dynamicLabel) {

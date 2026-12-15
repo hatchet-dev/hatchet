@@ -110,13 +110,21 @@ $$
 BEGIN
     RETURN QUERY
     SELECT
-        inhrelid::regclass::text AS partition_name
-    FROM
-        pg_inherits
+        partition_bounds.child_name
+    FROM (
+        SELECT
+            i.inhrelid::regclass::text AS child_name,
+            (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \(''([^'']+)''\)'))[1] AS upper_bound
+        FROM
+            pg_inherits i
+        JOIN
+            pg_class c ON c.oid = i.inhrelid
+        WHERE
+            i.inhparent = targetTableName::regclass
+            AND substring(i.inhrelid::regclass::text, format('%s_(\d{8})', targetTableName)) ~ '^\d{8}'
+    ) partition_bounds
     WHERE
-        inhparent = targetTableName::regclass
-        AND substring(inhrelid::regclass::text, format('%s_(\d{8})', targetTableName)) ~ '^\d{8}'
-        AND (substring(inhrelid::regclass::text, format('%s_(\d{8})', targetTableName))::date) < targetDate;
+        partition_bounds.upper_bound::timestamptz <= targetDate::timestamptz;
 END;
 $$;
 
@@ -212,7 +220,7 @@ CREATE TABLE v1_tasks_olap (
     desired_worker_id UUID,
     display_name TEXT NOT NULL,
     input JSONB NOT NULL,
-    additional_metadata JSONB,
+    additional_metadata JSONB, -- deprecated - access this through `v1_runs_olap.additional_metadata` instead
     readable_status v1_readable_status_olap NOT NULL DEFAULT 'QUEUED',
     latest_retry_count INT NOT NULL DEFAULT 0,
     latest_worker_id UUID,
@@ -221,6 +229,7 @@ CREATE TABLE v1_tasks_olap (
     parent_task_external_id UUID,
     is_durable BOOLEAN NOT NULL DEFAULT FALSE,
     idempotency_key TEXT,
+    payload_reference_id UUID,
 
     PRIMARY KEY (inserted_at, id)
 ) PARTITION BY RANGE(inserted_at);
@@ -228,10 +237,6 @@ CREATE TABLE v1_tasks_olap (
 CREATE INDEX v1_tasks_olap_workflow_id_idx ON v1_tasks_olap (tenant_id, workflow_id);
 CREATE INDEX v1_tasks_olap_worker_id_idx ON v1_tasks_olap (tenant_id, latest_worker_id) WHERE latest_worker_id IS NOT NULL;
 CREATE INDEX ix_v1_tasks_olap_idempotency_key ON v1_tasks_olap (idempotency_key, inserted_at) WHERE idempotency_key IS NOT NULL;
-
--- Backs additional_metadata containment filters (@> / @> ANY). jsonb_path_ops only
--- supports containment, which is all the list/count queries use.
-CREATE INDEX ix_v1_tasks_olap_additional_metadata_gin ON v1_tasks_olap USING gin (additional_metadata jsonb_path_ops);
 
 -- DAG DEFINITIONS --
 CREATE TABLE v1_dags_olap (
@@ -244,11 +249,13 @@ CREATE TABLE v1_dags_olap (
     workflow_version_id UUID NOT NULL,
     readable_status v1_readable_status_olap NOT NULL DEFAULT 'QUEUED',
     input JSONB NOT NULL,
-    additional_metadata JSONB,
+    additional_metadata JSONB, -- deprecated - access this through `v1_runs_olap.additional_metadata` instead
     parent_task_external_id UUID,
     total_tasks INT NOT NULL DEFAULT 1,
     idempotency_key TEXT,
     latest_retry_count INT NOT NULL DEFAULT 0,
+    is_dag_operator BOOLEAN NOT NULL DEFAULT FALSE,
+    payload_reference_id UUID,
     PRIMARY KEY (inserted_at, id)
 ) PARTITION BY RANGE(inserted_at);
 
@@ -270,28 +277,31 @@ CREATE TABLE v1_runs_olap (
     additional_metadata JSONB,
     parent_task_external_id UUID,
     idempotency_key TEXT,
+    finished_at TIMESTAMPTZ,
 
     PRIMARY KEY (inserted_at, id)
 ) PARTITION BY RANGE(inserted_at);
 
 CREATE INDEX ix_v1_runs_olap_parent_task_external_id ON v1_runs_olap (parent_task_external_id) WHERE parent_task_external_id IS NOT NULL;
-CREATE INDEX ix_v1_runs_olap_tenant_ins_at_status ON v1_runs_olap (tenant_id, inserted_at DESC, readable_status);
+CREATE INDEX ix_v1_runs_olap_tenant_ins_at_status_wf ON v1_runs_olap (tenant_id, inserted_at DESC, readable_status, workflow_id);
 CREATE INDEX ix_v1_runs_olap_idempotency_key ON v1_runs_olap (idempotency_key, inserted_at) WHERE idempotency_key IS NOT NULL;
 
 -- Backs additional_metadata containment filters (@> / @> ANY). jsonb_path_ops only
 -- supports containment, which is all the list/count queries use.
 CREATE INDEX ix_v1_runs_olap_additional_metadata_gin ON v1_runs_olap USING gin (additional_metadata jsonb_path_ops);
 
+CREATE INDEX ix_v1_runs_olap_tenant_failed_finished_at ON v1_runs_olap (tenant_id, finished_at) WHERE readable_status = 'FAILED';
+
 -- LOOKUP TABLES --
 CREATE TABLE v1_lookup_table_olap (
     tenant_id UUID NOT NULL,
-    external_id UUID NOT NULL,
+    external_id UUID NOT NULL, -- IMPORTANT: Each _partition_ of this table has a `UNIQUE` constraint on this column, but the parent does not
     task_id BIGINT,
     dag_id BIGINT,
     inserted_at TIMESTAMPTZ NOT NULL,
 
-    PRIMARY KEY (external_id)
-);
+    PRIMARY KEY (external_id, inserted_at)
+) PARTITION BY RANGE (inserted_at);
 
 CREATE TABLE v1_dag_to_task_olap (
     dag_id BIGINT NOT NULL,
@@ -299,7 +309,7 @@ CREATE TABLE v1_dag_to_task_olap (
     task_id BIGINT NOT NULL,
     task_inserted_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (dag_id, dag_inserted_at, task_id, task_inserted_at)
-);
+) PARTITION BY RANGE (dag_inserted_at);
 
 -- STATUS DEFINITION --
 CREATE TYPE v1_status_kind AS ENUM ('TASK', 'DAG');
@@ -313,7 +323,7 @@ CREATE TABLE v1_statuses_olap (
     readable_status v1_readable_status_olap NOT NULL DEFAULT 'QUEUED',
 
     PRIMARY KEY (external_id, inserted_at)
-);
+) PARTITION BY RANGE (inserted_at);
 
 
 -- EVENT DEFINITIONS --
@@ -405,11 +415,11 @@ CREATE TABLE v1_task_events_olap (
     additional__event_data TEXT,
     additional__event_message TEXT,
     durable_invocation_count INT NOT NULL DEFAULT 0,
+    is_dag_orchestrator BOOLEAN NOT NULL DEFAULT FALSE,
+    payload_reference_id UUID,
 
     PRIMARY KEY (task_id, task_inserted_at, id)
-);
-
-CREATE INDEX v1_task_events_olap_task_id_idx ON v1_task_events_olap (task_id);
+) PARTITION BY RANGE (task_inserted_at);
 
 CREATE TABLE v1_incoming_webhook_validation_failures_olap (
     id BIGINT NOT NULL GENERATED ALWAYS AS IDENTITY,
@@ -434,7 +444,7 @@ CREATE TYPE v1_payload_location_olap AS ENUM ('INLINE', 'EXTERNAL');
 
 CREATE TABLE v1_payloads_olap (
     tenant_id UUID NOT NULL,
-    external_id UUID NOT NULL,
+    external_id UUID NOT NULL, -- IMPORTANT: Each _partition_ of this table has a `UNIQUE` constraint on this column, but the parent does not
 
     location v1_payload_location_olap NOT NULL,
     external_location_key TEXT,
@@ -450,8 +460,6 @@ CREATE TABLE v1_payloads_olap (
         (location = 'EXTERNAL' AND inline_content IS NULL AND external_location_key IS NOT NULL)
     )
 ) PARTITION BY RANGE(inserted_at);
-
-CREATE INDEX v1_payloads_olap_external_id_idx ON v1_payloads_olap (external_id ASC);
 
 CREATE TABLE v1_payloads_olap_offloaded_block_index (
     payload_inserted_at_date DATE NOT NULL,
@@ -565,6 +573,7 @@ CREATE TABLE v1_events_olap (
     additional_metadata JSONB,
     scope TEXT,
     triggering_webhook_name TEXT,
+    payload_reference_id UUID,
 
     PRIMARY KEY (tenant_id, seen_at, id)
 ) PARTITION BY RANGE(seen_at);
@@ -608,40 +617,43 @@ CREATE TABLE v1_cel_evaluation_failures_olap (
     PRIMARY KEY (inserted_at, id)
 ) PARTITION BY RANGE(inserted_at);
 
+CREATE TYPE v1_audit_log_actor_type AS ENUM ('user', 'api_key');
+
+CREATE TABLE v1_audit_log (
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
+    inserted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    tenant_id UUID NOT NULL,
+    actor_type v1_audit_log_actor_type NOT NULL,
+    actor_id UUID NOT NULL,
+    action TEXT NOT NULL,
+    correlation_id TEXT,
+    resource_id TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    ip_address TEXT,
+    user_agent TEXT,
+
+    PRIMARY KEY (tenant_id, inserted_at, id)
+) PARTITION BY RANGE(inserted_at);
+
+CREATE INDEX v1_audit_log_tenant_id_correlation_id_idx ON v1_audit_log (tenant_id, correlation_id DESC);
+
+CREATE TABLE v1_audit_log_archive_cursor (
+    partition_date DATE PRIMARY KEY,
+    is_completed BOOLEAN NOT NULL DEFAULT FALSE,
+    lease_process_id UUID NOT NULL,
+    lease_expires_at TIMESTAMPTZ NOT NULL,
+
+    next_file_index INTEGER NOT NULL,
+    last_tenant_id UUID NOT NULL,
+    last_inserted_at TIMESTAMPTZ NOT NULL,
+    last_id UUID NOT NULL
+);
+
 -- TRIGGERS TO LINK TASKS, DAGS AND EVENTS --
 CREATE OR REPLACE FUNCTION v1_tasks_olap_insert_function()
 RETURNS TRIGGER AS
 $$
 BEGIN
-    INSERT INTO v1_runs_olap (
-        tenant_id,
-        id,
-        inserted_at,
-        external_id,
-        readable_status,
-        kind,
-        workflow_id,
-        workflow_version_id,
-        additional_metadata,
-        parent_task_external_id,
-        idempotency_key
-    )
-    SELECT
-        tenant_id,
-        id,
-        inserted_at,
-        external_id,
-        readable_status,
-        'TASK',
-        workflow_id,
-        workflow_version_id,
-        additional_metadata,
-        parent_task_external_id,
-        idempotency_key
-    FROM new_rows
-    WHERE dag_id IS NULL
-    ON CONFLICT (inserted_at, id) DO NOTHING;
-
     INSERT INTO v1_lookup_table_olap (
         tenant_id,
         external_id,
@@ -654,7 +666,7 @@ BEGIN
         id,
         inserted_at
     FROM new_rows
-    ON CONFLICT (external_id) DO NOTHING;
+    ON CONFLICT (external_id, inserted_at) DO NOTHING;
 
     -- If the task has a dag_id and dag_inserted_at, insert into the lookup table
     INSERT INTO v1_dag_to_task_olap (
@@ -714,8 +726,15 @@ BEGIN
     UPDATE
         v1_runs_olap r
     SET
-        readable_status = n.readable_status
+        readable_status = n.readable_status,
+        -- same status and attempt keeps finished_at, so unrelated updates never mark old rows newly finished
+        finished_at = CASE
+            WHEN n.readable_status = r.readable_status AND n.latest_retry_count = o.latest_retry_count THEN r.finished_at
+            WHEN n.readable_status IN ('COMPLETED', 'FAILED', 'CANCELLED') THEN clock_timestamp()
+            ELSE NULL
+        END
     FROM new_rows n
+    JOIN old_rows o ON o.id = n.id AND o.inserted_at = n.inserted_at
     WHERE
         r.id = n.id
         AND r.inserted_at = n.inserted_at
@@ -728,7 +747,7 @@ LANGUAGE plpgsql;
 
 CREATE TRIGGER v1_tasks_olap_status_update_trigger
 AFTER UPDATE ON v1_tasks_olap
-REFERENCING NEW TABLE AS new_rows
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
 FOR EACH STATEMENT
 EXECUTE FUNCTION v1_tasks_olap_status_update_function();
 
@@ -736,34 +755,6 @@ CREATE OR REPLACE FUNCTION v1_dags_olap_insert_function()
 RETURNS TRIGGER AS
 $$
 BEGIN
-    INSERT INTO v1_runs_olap (
-        tenant_id,
-        id,
-        inserted_at,
-        external_id,
-        readable_status,
-        kind,
-        workflow_id,
-        workflow_version_id,
-        additional_metadata,
-        parent_task_external_id,
-        idempotency_key
-    )
-    SELECT
-        tenant_id,
-        id,
-        inserted_at,
-        external_id,
-        readable_status,
-        'DAG',
-        workflow_id,
-        workflow_version_id,
-        additional_metadata,
-        parent_task_external_id,
-        idempotency_key
-    FROM new_rows
-    ON CONFLICT (inserted_at, id) DO NOTHING;
-
     INSERT INTO v1_lookup_table_olap (
         tenant_id,
         external_id,
@@ -776,7 +767,7 @@ BEGIN
         id,
         inserted_at
     FROM new_rows
-    ON CONFLICT (external_id) DO NOTHING;
+    ON CONFLICT (external_id, inserted_at) DO NOTHING;
 
     RETURN NULL;
 END;
@@ -819,8 +810,17 @@ BEGIN
     UPDATE
         v1_runs_olap r
     SET
-        readable_status = n.readable_status
+        readable_status = n.readable_status,
+        parent_task_external_id = n.parent_task_external_id,
+        idempotency_key = n.idempotency_key,
+        -- same status and attempt keeps finished_at, so unrelated updates never mark old rows newly finished
+        finished_at = CASE
+            WHEN n.readable_status = r.readable_status AND n.latest_retry_count = o.latest_retry_count THEN r.finished_at
+            WHEN n.readable_status IN ('COMPLETED', 'FAILED', 'CANCELLED') THEN clock_timestamp()
+            ELSE NULL
+        END
     FROM new_rows n
+    JOIN old_rows o ON o.id = n.id AND o.inserted_at = n.inserted_at
     WHERE
         r.id = n.id
         AND r.inserted_at = n.inserted_at
@@ -833,85 +833,9 @@ LANGUAGE plpgsql;
 
 CREATE TRIGGER v1_dags_olap_status_update_trigger
 AFTER UPDATE ON v1_dags_olap
-REFERENCING NEW TABLE AS new_rows
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
 FOR EACH STATEMENT
 EXECUTE FUNCTION v1_dags_olap_status_update_function();
-
-CREATE OR REPLACE FUNCTION v1_runs_olap_insert_function()
-RETURNS TRIGGER AS
-$$
-BEGIN
-    INSERT INTO v1_statuses_olap (
-        external_id,
-        inserted_at,
-        tenant_id,
-        workflow_id,
-        kind,
-        readable_status
-    )
-    SELECT
-        external_id,
-        inserted_at,
-        tenant_id,
-        workflow_id,
-        kind,
-        readable_status
-    FROM new_rows
-    ON CONFLICT (external_id, inserted_at) DO NOTHING;
-
-    RETURN NULL;
-END;
-$$
-LANGUAGE plpgsql;
-
-CREATE TRIGGER v1_runs_olap_status_insert_trigger
-AFTER INSERT ON v1_runs_olap
-REFERENCING NEW TABLE AS new_rows
-FOR EACH STATEMENT
-EXECUTE FUNCTION v1_runs_olap_insert_function();
-
--- We use INSERT INTO rather than UPDATE for ensuring this query is fast on TimescaleDB,
--- which does not have effective runtime partition pruning on UPDATE and would involve scanning
--- every partition in v1_statuses_olap.
-CREATE OR REPLACE FUNCTION v1_runs_olap_status_update_function()
-RETURNS TRIGGER AS
-$$
-BEGIN
-    INSERT INTO v1_statuses_olap (
-        external_id,
-        inserted_at,
-        tenant_id,
-        workflow_id,
-        kind,
-        readable_status
-    )
-    -- DISTINCT ON: nothing constraint-enforces (external_id, inserted_at)
-    -- uniqueness across new_rows, and ON CONFLICT DO UPDATE errors if a single
-    -- statement affects the same row twice. On duplicates, keep the
-    -- highest-priority status.
-    SELECT DISTINCT ON (external_id, inserted_at)
-        external_id,
-        inserted_at,
-        tenant_id,
-        workflow_id,
-        kind,
-        readable_status
-    FROM new_rows
-    ORDER BY external_id, inserted_at, v1_status_to_priority(readable_status) DESC
-    ON CONFLICT (external_id, inserted_at) DO UPDATE
-    SET readable_status = EXCLUDED.readable_status
-    WHERE v1_statuses_olap.readable_status IS DISTINCT FROM EXCLUDED.readable_status;
-
-    RETURN NULL;
-END;
-$$
-LANGUAGE plpgsql;
-
-CREATE TRIGGER v1_runs_olap_status_update_trigger
-AFTER UPDATE ON v1_runs_olap
-REFERENCING NEW TABLE AS new_rows
-FOR EACH STATEMENT
-EXECUTE FUNCTION v1_runs_olap_status_update_function();
 
 CREATE OR REPLACE FUNCTION v1_events_lookup_table_olap_insert_function()
 RETURNS TRIGGER AS
@@ -941,432 +865,6 @@ AFTER INSERT ON v1_events_olap
 REFERENCING NEW TABLE AS new_rows
 FOR EACH STATEMENT
 EXECUTE FUNCTION v1_events_lookup_table_olap_insert_function();
-
-CREATE TABLE v1_payloads_olap_cutover_job_offset (
-    key DATE PRIMARY KEY,
-    is_completed BOOLEAN NOT NULL DEFAULT FALSE,
-    lease_process_id UUID NOT NULL DEFAULT gen_random_uuid(),
-    lease_expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-    last_external_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'::UUID
-);
-
-CREATE OR REPLACE FUNCTION copy_v1_payloads_olap_partition_structure(
-    partition_date date
-) RETURNS text
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    partition_date_str varchar;
-    source_partition_name varchar;
-    target_table_name varchar;
-    trigger_function_name varchar;
-    trigger_name varchar;
-    partition_start date;
-    partition_end date;
-BEGIN
-    SELECT to_char(partition_date, 'YYYYMMDD') INTO partition_date_str;
-    SELECT format('v1_payloads_olap_%s', partition_date_str) INTO source_partition_name;
-    SELECT format('v1_payloads_olap_offload_tmp_%s', partition_date_str) INTO target_table_name;
-    SELECT format('sync_to_%s', target_table_name) INTO trigger_function_name;
-    SELECT format('trigger_sync_to_%s', target_table_name) INTO trigger_name;
-    partition_start := partition_date;
-    partition_end := partition_date + INTERVAL '1 day';
-
-    IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = source_partition_name) THEN
-        RAISE EXCEPTION 'Source partition % does not exist', source_partition_name;
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM pg_tables WHERE tablename = target_table_name) THEN
-        RAISE NOTICE 'Target table % already exists, skipping creation', target_table_name;
-        RETURN target_table_name;
-    END IF;
-
-    EXECUTE format(
-        'CREATE TABLE %I (LIKE %I INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)',
-        target_table_name,
-        source_partition_name
-    );
-
-    EXECUTE format('
-        ALTER TABLE %I
-        ADD CONSTRAINT %I
-        CHECK (
-            inserted_at IS NOT NULL
-            AND inserted_at >= %L::TIMESTAMPTZ
-            AND inserted_at < %L::TIMESTAMPTZ
-        )
-        ',
-        target_table_name,
-        target_table_name || '_iat_chk_bounds',
-        partition_start,
-        partition_end
-    );
-
-    EXECUTE format('
-        CREATE OR REPLACE FUNCTION %I() RETURNS trigger
-            LANGUAGE plpgsql AS $func$
-        BEGIN
-            IF TG_OP = ''INSERT'' THEN
-                INSERT INTO %I (tenant_id, external_id, location, external_location_key, inline_content, inserted_at, updated_at)
-                VALUES (NEW.tenant_id, NEW.external_id, NEW.location, NEW.external_location_key, NEW.inline_content, NEW.inserted_at, NEW.updated_at)
-                ON CONFLICT (tenant_id, external_id, inserted_at) DO UPDATE
-                SET
-                    location = EXCLUDED.location,
-                    external_location_key = EXCLUDED.external_location_key,
-                    inline_content = EXCLUDED.inline_content,
-                    updated_at = EXCLUDED.updated_at;
-                RETURN NEW;
-            ELSIF TG_OP = ''UPDATE'' THEN
-                UPDATE %I
-                SET
-                    location = NEW.location,
-                    external_location_key = NEW.external_location_key,
-                    inline_content = NEW.inline_content,
-                    updated_at = NEW.updated_at
-                WHERE
-                    tenant_id = NEW.tenant_id
-                    AND external_id = NEW.external_id
-                    AND inserted_at = NEW.inserted_at
-                    ;
-                RETURN NEW;
-            ELSIF TG_OP = ''DELETE'' THEN
-                DELETE FROM %I
-                WHERE
-                    tenant_id = OLD.tenant_id
-                    AND external_id = OLD.external_id
-                    AND inserted_at = OLD.inserted_at
-                    ;
-                RETURN OLD;
-            END IF;
-            RETURN NULL;
-        END;
-        $func$;
-    ', trigger_function_name, target_table_name, target_table_name, target_table_name);
-
-    EXECUTE format('DROP TRIGGER IF EXISTS %I ON %I', trigger_name, source_partition_name);
-
-    EXECUTE format('
-        CREATE TRIGGER %I
-        AFTER INSERT OR UPDATE OR DELETE ON %I
-        FOR EACH ROW
-        EXECUTE FUNCTION %I();
-    ', trigger_name, source_partition_name, trigger_function_name);
-
-    RAISE NOTICE 'Created table % as a copy of partition % with sync trigger', target_table_name, source_partition_name;
-
-    RETURN target_table_name;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION list_paginated_olap_payloads_for_offload(
-    partition_date date,
-    last_external_id uuid,
-    next_external_id uuid,
-    batch_size integer
-) RETURNS TABLE (
-    tenant_id UUID,
-    external_id UUID,
-    location v1_payload_location_olap,
-    external_location_key TEXT,
-    inline_content JSONB,
-    inserted_at TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ
-)
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    partition_date_str varchar;
-    source_partition_name varchar;
-    query text;
-BEGIN
-    IF partition_date IS NULL THEN
-        RAISE EXCEPTION 'partition_date parameter cannot be NULL';
-    END IF;
-
-    SELECT to_char(partition_date, 'YYYYMMDD') INTO partition_date_str;
-    SELECT format('v1_payloads_olap_%s', partition_date_str) INTO source_partition_name;
-
-    IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = source_partition_name) THEN
-        RAISE EXCEPTION 'Partition % does not exist', source_partition_name;
-    END IF;
-
-    query := format('
-        WITH candidates AS MATERIALIZED (
-            SELECT tenant_id, external_id, location, external_location_key, inline_content, inserted_at, updated_at
-            FROM %I
-            WHERE external_id >= $1::UUID
-            ORDER BY external_id
-
-            -- Multiplying by two here to handle an edge case. There is a small chance we miss a row
-            -- when a different row is inserted before it, in between us creating the chunks and selecting
-            -- them. By multiplying by two to create a "candidate" set, we significantly reduce the chance of us missing
-            -- rows in this way, since if a row is inserted before one of our last rows, we will still have
-            -- the next row after it in the candidate set.
-            LIMIT $3 * 2
-        )
-
-        SELECT tenant_id, external_id, location, external_location_key, inline_content, inserted_at, updated_at
-        FROM candidates
-        WHERE
-            external_id >= $1
-            AND external_id <= $2
-        ORDER BY external_id
-    ', source_partition_name);
-
-    RETURN QUERY EXECUTE query USING last_external_id, next_external_id, batch_size;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION create_olap_payload_offload_range_chunks(
-    partition_date date,
-    window_size int,
-    chunk_size int,
-    last_external_id uuid
-) RETURNS TABLE (
-    lower_external_id UUID,
-    upper_external_id UUID
-)
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    partition_date_str varchar;
-    source_partition_name varchar;
-    query text;
-BEGIN
-    IF partition_date IS NULL THEN
-        RAISE EXCEPTION 'partition_date parameter cannot be NULL';
-    END IF;
-
-    SELECT to_char(partition_date, 'YYYYMMDD') INTO partition_date_str;
-    SELECT format('v1_payloads_olap_%s', partition_date_str) INTO source_partition_name;
-
-    IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = source_partition_name) THEN
-        RAISE EXCEPTION 'Partition % does not exist', source_partition_name;
-    END IF;
-
-    query := format('
-        WITH paginated AS (
-            SELECT external_id, ROW_NUMBER() OVER (ORDER BY external_id) AS rn
-            FROM %I
-            WHERE external_id > $1::UUID
-            ORDER BY external_id
-            LIMIT $2::INTEGER
-        ), lower_bounds AS (
-            SELECT rn::INTEGER / $3::INTEGER AS batch_ix, external_id::UUID
-            FROM paginated
-            WHERE MOD(rn, $3::INTEGER) = 1
-        ), upper_bounds AS (
-            SELECT
-                -- Using `CEIL` and subtracting 1 here to make the `batch_ix` zero indexed like the `lower_bounds` one is.
-                -- We need the `CEIL` to handle the case where the number of rows in the window is not evenly divisible by the batch size,
-                -- because without CEIL if e.g. there were 5 rows in the window and a batch size of two and we did integer division, we would end
-                -- up with batches of index 0, 1, and 1 after dividing and subtracting. With float division and `CEIL`, we get 0, 1, and 2 as expected.
-                -- Then we need to subtract one because we compute the batch index by using integer division on the lower bounds, which are all zero indexed.
-                CEIL(rn::FLOAT / $3::FLOAT) - 1 AS batch_ix,
-                external_id::UUID
-            FROM paginated
-            -- We want to include either the last row of each batch, or the last row of the entire paginated set, which may not line up with a batch end.
-            WHERE MOD(rn, $3::INTEGER) = 0 OR rn = (SELECT MAX(rn) FROM paginated)
-        )
-
-        SELECT
-            lb.external_id AS lower_external_id,
-            ub.external_id AS upper_external_id
-        FROM lower_bounds lb
-        JOIN upper_bounds ub ON lb.batch_ix = ub.batch_ix
-        ORDER BY lb.external_id
-    ', source_partition_name);
-
-    RETURN QUERY EXECUTE query USING last_external_id, window_size, chunk_size;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION diff_olap_payload_source_and_target_partitions(
-    partition_date date
-) RETURNS TABLE (
-    tenant_id UUID,
-    external_id UUID,
-    inserted_at TIMESTAMPTZ,
-    location v1_payload_location_olap,
-    external_location_key TEXT,
-    inline_content JSONB,
-    updated_at TIMESTAMPTZ
-)
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    partition_date_str varchar;
-    source_partition_name varchar;
-    temp_partition_name varchar;
-    query text;
-BEGIN
-    IF partition_date IS NULL THEN
-        RAISE EXCEPTION 'partition_date parameter cannot be NULL';
-    END IF;
-
-    SELECT to_char(partition_date, 'YYYYMMDD') INTO partition_date_str;
-    SELECT format('v1_payloads_olap_%s', partition_date_str) INTO source_partition_name;
-    SELECT format('v1_payloads_olap_offload_tmp_%s', partition_date_str) INTO temp_partition_name;
-
-    IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = source_partition_name) THEN
-        RAISE EXCEPTION 'Partition % does not exist', source_partition_name;
-    END IF;
-
-    query := format('
-        SELECT tenant_id, external_id, inserted_at, location, external_location_key, inline_content, updated_at
-        FROM %I source
-        WHERE NOT EXISTS (
-            SELECT 1
-            FROM %I AS target
-            WHERE
-                source.tenant_id = target.tenant_id
-                AND source.external_id = target.external_id
-                AND source.inserted_at = target.inserted_at
-        )
-    ', source_partition_name, temp_partition_name);
-
-    RETURN QUERY EXECUTE query;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION compute_olap_payload_batch_size(
-    partition_date DATE,
-    last_external_id UUID,
-    batch_size INTEGER
-) RETURNS BIGINT
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    partition_date_str TEXT;
-    source_partition_name TEXT;
-    query TEXT;
-    result_size BIGINT;
-BEGIN
-    IF partition_date IS NULL THEN
-        RAISE EXCEPTION 'partition_date parameter cannot be NULL';
-    END IF;
-
-    SELECT to_char(partition_date, 'YYYYMMDD') INTO partition_date_str;
-    SELECT format('v1_payloads_olap_%s', partition_date_str) INTO source_partition_name;
-
-    IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = source_partition_name) THEN
-        RAISE EXCEPTION 'Partition % does not exist', source_partition_name;
-    END IF;
-
-    query := format('
-        WITH candidates AS (
-            SELECT *
-            FROM %I
-            WHERE external_id >= $1::UUID
-            ORDER BY external_id
-            LIMIT $2::INTEGER
-        )
-
-        SELECT COALESCE(SUM(pg_column_size(inline_content)), 0) AS total_size_bytes
-        FROM candidates
-    ', source_partition_name);
-
-    EXECUTE query INTO result_size USING last_external_id, batch_size;
-
-    RETURN result_size;
-END;
-$$;
-
-CREATE OR REPLACE FUNCTION swap_v1_payloads_olap_partition_with_temp(
-    partition_date date
-) RETURNS text
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    partition_date_str varchar;
-    source_partition_name varchar;
-    temp_table_name varchar;
-    old_pk_name varchar;
-    new_pk_name varchar;
-    old_ext_id_idx_name varchar;
-    new_ext_id_idx_name varchar;
-    partition_start date;
-    partition_end date;
-    trigger_function_name varchar;
-    trigger_name varchar;
-BEGIN
-    IF partition_date IS NULL THEN
-        RAISE EXCEPTION 'partition_date parameter cannot be NULL';
-    END IF;
-
-    SELECT to_char(partition_date, 'YYYYMMDD') INTO partition_date_str;
-    SELECT format('v1_payloads_olap_%s', partition_date_str) INTO source_partition_name;
-    SELECT format('v1_payloads_olap_offload_tmp_%s', partition_date_str) INTO temp_table_name;
-    SELECT format('v1_payloads_olap_offload_tmp_%s_pkey', partition_date_str) INTO old_pk_name;
-    SELECT format('v1_payloads_olap_%s_pkey', partition_date_str) INTO new_pk_name;
-    SELECT format('v1_payloads_olap_offload_tmp_%s_external_id_idx', partition_date_str) INTO old_ext_id_idx_name;
-    SELECT format('v1_payloads_olap_%s_external_id_idx', partition_date_str) INTO new_ext_id_idx_name;
-    SELECT format('sync_to_%s', temp_table_name) INTO trigger_function_name;
-    SELECT format('trigger_sync_to_%s', temp_table_name) INTO trigger_name;
-
-    IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = temp_table_name) THEN
-        RAISE EXCEPTION 'Temp table % does not exist', temp_table_name;
-    END IF;
-
-    partition_start := partition_date;
-    partition_end := partition_date + INTERVAL '1 day';
-
-    EXECUTE format(
-        'ALTER TABLE %I SET (
-            autovacuum_vacuum_scale_factor = ''0.1'',
-            autovacuum_analyze_scale_factor = ''0.05'',
-            autovacuum_vacuum_threshold = ''25'',
-            autovacuum_analyze_threshold = ''25'',
-            autovacuum_vacuum_cost_delay = ''10'',
-            autovacuum_vacuum_cost_limit = ''1000''
-        )',
-        temp_table_name
-    );
-    RAISE NOTICE 'Set autovacuum settings on partition %', temp_table_name;
-
-    LOCK TABLE v1_payloads_olap IN ACCESS EXCLUSIVE MODE;
-
-    RAISE NOTICE 'Dropping trigger from partition %', source_partition_name;
-    EXECUTE format('DROP TRIGGER IF EXISTS %I ON %I', trigger_name, source_partition_name);
-
-    RAISE NOTICE 'Dropping trigger function %', trigger_function_name;
-    EXECUTE format('DROP FUNCTION IF EXISTS %I()', trigger_function_name);
-
-    IF EXISTS (SELECT 1 FROM pg_tables WHERE tablename = source_partition_name) THEN
-        RAISE NOTICE 'Dropping old partition %', source_partition_name;
-        EXECUTE format('ALTER TABLE v1_payloads_olap DETACH PARTITION %I', source_partition_name);
-        EXECUTE format('DROP TABLE %I CASCADE', source_partition_name);
-    END IF;
-
-    RAISE NOTICE 'Renaming primary key % to %', old_pk_name, new_pk_name;
-    EXECUTE format('ALTER INDEX %I RENAME TO %I', old_pk_name, new_pk_name);
-
-    RAISE NOTICE 'Renaming external_id index % to %', old_ext_id_idx_name, new_ext_id_idx_name;
-    EXECUTE format('ALTER INDEX %I RENAME TO %I', old_ext_id_idx_name, new_ext_id_idx_name);
-
-    RAISE NOTICE 'Renaming temp table % to %', temp_table_name, source_partition_name;
-    EXECUTE format('ALTER TABLE %I RENAME TO %I', temp_table_name, source_partition_name);
-
-    RAISE NOTICE 'Attaching new partition % to v1_payloads_olap', source_partition_name;
-    EXECUTE format(
-        'ALTER TABLE v1_payloads_olap ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)',
-        source_partition_name,
-        partition_start,
-        partition_end
-    );
-
-    RAISE NOTICE 'Dropping hack check constraint';
-    EXECUTE format(
-        'ALTER TABLE %I DROP CONSTRAINT %I',
-        source_partition_name,
-        temp_table_name || '_iat_chk_bounds'
-    );
-
-    RAISE NOTICE 'Successfully swapped partition %', source_partition_name;
-    RETURN source_partition_name;
-END;
-$$;
 
 CREATE TYPE v1_otel_span_kind AS ENUM ('UNSPECIFIED', 'INTERNAL', 'SERVER', 'CLIENT', 'PRODUCER', 'CONSUMER');
 
@@ -1410,3 +908,315 @@ CREATE TABLE v1_otel_trace_lookup_olap (
     start_time      TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (tenant_id, external_id, retry_count, start_time)
 ) PARTITION BY RANGE (start_time);
+
+-- OLAP aggregates: per-minute counts of task statuses, task events and events.
+--
+-- Statement-level triggers on the source tables group each statement's rows by aggregate key
+-- and append the counts to the aggregate's delta table, in the writing transaction. The OLAP
+-- controller folds delta rows into the aggregate table in the transaction that deletes them.
+-- An aggregate's value is therefore its row plus the delta rows for the same key, and a query
+-- that reads both in one statement sees exactly the source writes committed in its snapshot.
+--
+-- Task statuses are counted from v1_runs_olap: one row per task or DAG run, whose status the
+-- task and DAG triggers keep current. A status change moves the run between counts, and a
+-- deleted run leaves them.
+--
+-- Writers never update aggregate rows, so hot keys (one tenant's current minute) are not a
+-- point of contention on the write path.
+--
+-- Aggregate tables are partitioned daily like the other OLAP tables, and the OLAP repository
+-- creates and drops their partitions with the same retention. Rows written before these triggers
+-- existed are not counted.
+
+CREATE TABLE v1_agg_task_statuses_minute_olap (
+    tenant_id UUID NOT NULL,
+    bucket TIMESTAMPTZ NOT NULL,
+    workflow_id UUID NOT NULL,
+    queued_count BIGINT NOT NULL DEFAULT 0,
+    running_count BIGINT NOT NULL DEFAULT 0,
+    completed_count BIGINT NOT NULL DEFAULT 0,
+    cancelled_count BIGINT NOT NULL DEFAULT 0,
+    failed_count BIGINT NOT NULL DEFAULT 0,
+    evicted_count BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, bucket, workflow_id)
+) PARTITION BY RANGE (bucket);
+
+CREATE TABLE v1_agg_task_events_minute_olap (
+    tenant_id UUID NOT NULL,
+    bucket TIMESTAMPTZ NOT NULL,
+    workflow_id UUID NOT NULL,
+    queued_count BIGINT NOT NULL DEFAULT 0,
+    running_count BIGINT NOT NULL DEFAULT 0,
+    completed_count BIGINT NOT NULL DEFAULT 0,
+    cancelled_count BIGINT NOT NULL DEFAULT 0,
+    failed_count BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, bucket, workflow_id)
+) PARTITION BY RANGE (bucket);
+
+CREATE TABLE v1_agg_events_minute_olap (
+    tenant_id UUID NOT NULL,
+    bucket TIMESTAMPTZ NOT NULL,
+    event_count BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, bucket)
+) PARTITION BY RANGE (bucket);
+
+-- Durable stream payload bytes, written by the usage flush rather than by triggers, so it has no
+-- delta table: each process upserts its totals once per flush interval.
+CREATE TABLE v1_agg_stream_bytes_minute_olap (
+    tenant_id UUID NOT NULL,
+    bucket TIMESTAMPTZ NOT NULL,
+    published_bytes BIGINT NOT NULL DEFAULT 0,
+    delivered_bytes BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, bucket)
+) PARTITION BY RANGE (bucket);
+
+-- Delta tables: the counts of each source statement, not yet folded into the aggregate. The
+-- columns match the aggregate's so the two can be read with UNION ALL. A key can have many
+-- delta rows.
+--
+-- Delta tables are hash partitioned by tenant. Each partition has its own compactor and is
+-- vacuumed on its own, and a read for one tenant only touches that tenant's partition.
+-- Compactors claim rows in id order, so the oldest deltas of a partition are folded first
+-- whichever tenant wrote them. The (tenant_id, bucket) index serves reads, and keeps them cheap
+-- if compaction falls far behind. The OLAP repository creates the partitions, with the same
+-- autovacuum settings as the other hash partitioned OLAP tables.
+CREATE TABLE v1_agg_task_statuses_minute_delta_olap (
+    id BIGINT GENERATED ALWAYS AS IDENTITY,
+    tenant_id UUID NOT NULL,
+    bucket TIMESTAMPTZ NOT NULL,
+    workflow_id UUID NOT NULL,
+    queued_count INTEGER NOT NULL,
+    running_count INTEGER NOT NULL,
+    completed_count INTEGER NOT NULL,
+    cancelled_count INTEGER NOT NULL,
+    failed_count INTEGER NOT NULL,
+    evicted_count INTEGER NOT NULL,
+    PRIMARY KEY (id, tenant_id)
+) PARTITION BY HASH (tenant_id);
+
+CREATE TABLE v1_agg_task_events_minute_delta_olap (
+    id BIGINT GENERATED ALWAYS AS IDENTITY,
+    tenant_id UUID NOT NULL,
+    bucket TIMESTAMPTZ NOT NULL,
+    workflow_id UUID NOT NULL,
+    queued_count INTEGER NOT NULL,
+    running_count INTEGER NOT NULL,
+    completed_count INTEGER NOT NULL,
+    cancelled_count INTEGER NOT NULL,
+    failed_count INTEGER NOT NULL,
+    PRIMARY KEY (id, tenant_id)
+) PARTITION BY HASH (tenant_id);
+
+CREATE TABLE v1_agg_events_minute_delta_olap (
+    id BIGINT GENERATED ALWAYS AS IDENTITY,
+    tenant_id UUID NOT NULL,
+    bucket TIMESTAMPTZ NOT NULL,
+    event_count INTEGER NOT NULL,
+    PRIMARY KEY (id, tenant_id)
+) PARTITION BY HASH (tenant_id);
+
+CREATE INDEX v1_agg_task_statuses_minute_delta_olap_idx ON v1_agg_task_statuses_minute_delta_olap (tenant_id, bucket);
+CREATE INDEX v1_agg_task_events_minute_delta_olap_idx ON v1_agg_task_events_minute_delta_olap (tenant_id, bucket);
+CREATE INDEX v1_agg_events_minute_delta_olap_idx ON v1_agg_events_minute_delta_olap (tenant_id, bucket);
+
+-- claim_agg_deltas deletes the oldest batch_size rows of one partition of a delta table, skipping
+-- rows another compactor has claimed, and returns them for the caller to fold into the aggregate.
+-- The delta table is given by the type of delta_table_row, e.g. NULL::v1_agg_events_minute_delta_olap,
+-- which is also the row type it returns.
+-- DELETE has no LIMIT, so the rows are claimed in a subquery and deleted by ctid, which looks
+-- each one up directly. Delta rows are never updated, so a claimed row keeps its ctid.
+CREATE OR REPLACE FUNCTION claim_agg_deltas(
+    delta_table_row anyelement,
+    partition_number INT,
+    batch_size INT
+) RETURNS SETOF anyelement
+LANGUAGE plpgsql AS
+$$
+DECLARE
+    partition_table text;
+BEGIN
+    partition_table := pg_typeof(delta_table_row)::text || '_' || partition_number::text;
+    RETURN QUERY EXECUTE format(
+        'DELETE FROM %I
+         WHERE ctid IN (
+             SELECT ctid
+             FROM %I
+             ORDER BY id
+             LIMIT $1
+             FOR UPDATE SKIP LOCKED
+         )
+         RETURNING *',
+         partition_table, partition_table)
+    USING batch_size;
+END;
+$$;
+
+-- Each trigger writes one delta row per key the statement touched. A statement that changes
+-- nothing returns before planning the insert.
+CREATE OR REPLACE FUNCTION v1_agg_task_statuses_insert_fn() RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM new_rows LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO v1_agg_task_statuses_minute_delta_olap (tenant_id, bucket, workflow_id, queued_count, running_count, completed_count, cancelled_count, failed_count, evicted_count)
+    SELECT
+        tenant_id,
+        date_bin('1 minute', inserted_at, TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        workflow_id,
+        COUNT(*) FILTER (WHERE readable_status = 'QUEUED'),
+        COUNT(*) FILTER (WHERE readable_status = 'RUNNING'),
+        COUNT(*) FILTER (WHERE readable_status = 'COMPLETED'),
+        COUNT(*) FILTER (WHERE readable_status = 'CANCELLED'),
+        COUNT(*) FILTER (WHERE readable_status = 'FAILED'),
+        COUNT(*) FILTER (WHERE readable_status = 'EVICTED')
+    FROM new_rows
+    GROUP BY 1, 2, 3;
+
+    RETURN NULL;
+END;
+$$;
+
+-- A status change moves the run from the old status's count to the new one's. Updates that
+-- leave every key's counts unchanged write nothing.
+CREATE OR REPLACE FUNCTION v1_agg_task_statuses_update_fn() RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM new_rows LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO v1_agg_task_statuses_minute_delta_olap (tenant_id, bucket, workflow_id, queued_count, running_count, completed_count, cancelled_count, failed_count, evicted_count)
+    SELECT *
+    FROM (
+        SELECT
+            tenant_id,
+            date_bin('1 minute', inserted_at, TIMESTAMPTZ '1970-01-01 00:00:00+00') AS bucket,
+            workflow_id,
+            COALESCE(SUM(sign) FILTER (WHERE readable_status = 'QUEUED'), 0) AS queued,
+            COALESCE(SUM(sign) FILTER (WHERE readable_status = 'RUNNING'), 0) AS running,
+            COALESCE(SUM(sign) FILTER (WHERE readable_status = 'COMPLETED'), 0) AS completed,
+            COALESCE(SUM(sign) FILTER (WHERE readable_status = 'CANCELLED'), 0) AS cancelled,
+            COALESCE(SUM(sign) FILTER (WHERE readable_status = 'FAILED'), 0) AS failed,
+            COALESCE(SUM(sign) FILTER (WHERE readable_status = 'EVICTED'), 0) AS evicted
+        FROM (
+            SELECT tenant_id, workflow_id, inserted_at, readable_status, 1 AS sign FROM new_rows
+            UNION ALL
+            SELECT tenant_id, workflow_id, inserted_at, readable_status, -1 AS sign FROM old_rows
+        ) c
+        GROUP BY 1, 2, 3
+    ) g
+    WHERE queued <> 0 OR running <> 0 OR completed <> 0 OR cancelled <> 0 OR failed <> 0 OR evicted <> 0;
+
+    RETURN NULL;
+END;
+$$;
+
+-- Deleting a run removes it from its status's count.
+CREATE OR REPLACE FUNCTION v1_agg_task_statuses_delete_fn() RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM old_rows LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO v1_agg_task_statuses_minute_delta_olap (tenant_id, bucket, workflow_id, queued_count, running_count, completed_count, cancelled_count, failed_count, evicted_count)
+    SELECT
+        tenant_id,
+        date_bin('1 minute', inserted_at, TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        workflow_id,
+        -COUNT(*) FILTER (WHERE readable_status = 'QUEUED'),
+        -COUNT(*) FILTER (WHERE readable_status = 'RUNNING'),
+        -COUNT(*) FILTER (WHERE readable_status = 'COMPLETED'),
+        -COUNT(*) FILTER (WHERE readable_status = 'CANCELLED'),
+        -COUNT(*) FILTER (WHERE readable_status = 'FAILED'),
+        -COUNT(*) FILTER (WHERE readable_status = 'EVICTED')
+    FROM old_rows
+    GROUP BY 1, 2, 3;
+
+    RETURN NULL;
+END;
+$$;
+
+-- A task event is counted in the minute it happened. Event timestamps can come from worker
+-- clocks, so they are capped at the inserting transaction's time: a delta never lands in a
+-- future minute, which may not have an aggregate partition yet.
+CREATE OR REPLACE FUNCTION v1_agg_task_events_insert_fn() RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM new_rows LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO v1_agg_task_events_minute_delta_olap (tenant_id, bucket, workflow_id, queued_count, running_count, completed_count, cancelled_count, failed_count)
+    SELECT
+        tenant_id,
+        date_bin('1 minute', LEAST(event_timestamp, now()), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        workflow_id,
+        COUNT(*) FILTER (WHERE readable_status = 'QUEUED'),
+        COUNT(*) FILTER (WHERE readable_status = 'RUNNING'),
+        COUNT(*) FILTER (WHERE readable_status = 'COMPLETED'),
+        COUNT(*) FILTER (WHERE readable_status = 'CANCELLED'),
+        COUNT(*) FILTER (WHERE readable_status = 'FAILED')
+    FROM new_rows
+    WHERE NOT is_dag_orchestrator
+    GROUP BY 1, 2, 3;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION v1_agg_events_insert_fn() RETURNS TRIGGER
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM new_rows LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO v1_agg_events_minute_delta_olap (tenant_id, bucket, event_count)
+    SELECT
+        tenant_id,
+        date_bin('1 minute', seen_at, TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        COUNT(*)
+    FROM new_rows
+    GROUP BY 1, 2;
+
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER v1_agg_task_statuses_insert_trigger
+AFTER INSERT ON v1_runs_olap
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION v1_agg_task_statuses_insert_fn();
+
+CREATE TRIGGER v1_agg_task_statuses_update_trigger
+AFTER UPDATE ON v1_runs_olap
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION v1_agg_task_statuses_update_fn();
+
+CREATE TRIGGER v1_agg_task_statuses_delete_trigger
+AFTER DELETE ON v1_runs_olap
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION v1_agg_task_statuses_delete_fn();
+
+CREATE TRIGGER v1_agg_task_events_insert_trigger
+AFTER INSERT ON v1_task_events_olap
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION v1_agg_task_events_insert_fn();
+
+CREATE TRIGGER v1_agg_events_insert_trigger
+AFTER INSERT ON v1_events_olap
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT
+EXECUTE FUNCTION v1_agg_events_insert_fn();

@@ -1,0 +1,293 @@
+V1SandboxProviderListCreate:
+  get:
+    x-resources: ["tenant"]
+    description: List the sandbox providers of the tenant
+    operationId: v1-sandbox-provider:list
+    x-payloads: false
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+      - description: The number to skip
+        in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - description: The number to limit by
+        in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int64
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1SandboxProviderList"
+        description: Successfully listed the sandbox providers
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: List Sandbox Providers
+    tags:
+      - Sandbox Provider
+  post:
+    x-resources: ["tenant"]
+    description: Create a sandbox provider for the tenant. Requires the sandbox operator entitlement.
+    operationId: v1-sandbox-provider:create
+    x-payloads: false
+    parameters:
+      - description: The tenant id
+        in: path
+        name: tenant
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    requestBody:
+      content:
+        application/json:
+          schema:
+            $ref: "../../../components/schemas/_index.yaml#/V1CreateSandboxProviderRequest"
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1SandboxProvider"
+        description: Successfully created the sandbox provider
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: Create Sandbox Provider
+    tags:
+      - Sandbox Provider
+V1SandboxProviderGetUpdateDelete:
+  get:
+    x-resources: ["tenant", "v1-sandbox-provider"]
+    description: Get a sandbox provider
+    operationId: v1-sandbox-provider:get
+    x-payloads: false
+    parameters:
+      - description: The sandbox provider id
+        in: path
+        name: v1-sandbox-provider
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1SandboxProvider"
+        description: Successfully retrieved the sandbox provider
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "404":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Not found
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: Get Sandbox Provider
+    tags:
+      - Sandbox Provider
+  patch:
+    x-resources: ["tenant", "v1-sandbox-provider"]
+    description: Update a sandbox provider
+    operationId: v1-sandbox-provider:update
+    x-payloads: false
+    parameters:
+      - description: The sandbox provider id
+        in: path
+        name: v1-sandbox-provider
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    requestBody:
+      content:
+        application/json:
+          schema:
+            $ref: "../../../components/schemas/_index.yaml#/V1UpdateSandboxProviderRequest"
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1SandboxProvider"
+        description: Successfully updated the sandbox provider
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "404":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Not found
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: Update Sandbox Provider
+    tags:
+      - Sandbox Provider
+  delete:
+    x-resources: ["tenant", "v1-sandbox-provider"]
+    description: Delete a sandbox provider and every sandbox and snapshot on it. Machines at the sandbox provider are not touched.
+    operationId: v1-sandbox-provider:delete
+    x-payloads: false
+    parameters:
+      - description: The sandbox provider id
+        in: path
+        name: v1-sandbox-provider
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1SandboxProvider"
+        description: Successfully deleted the sandbox provider
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "404":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Not found
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: Delete Sandbox Provider
+    tags:
+      - Sandbox Provider
+V1SandboxProviderEventList:
+  get:
+    x-resources: ["tenant", "v1-sandbox-provider"]
+    description: List what the sandbox operator observed about the provider, newest first, within the tenant's retention window.
+    operationId: v1-sandbox-provider:events:list
+    x-payloads: false
+    parameters:
+      - description: The sandbox provider id
+        in: path
+        name: v1-sandbox-provider
+        required: true
+        schema:
+          type: string
+          format: uuid
+          minLength: 36
+          maxLength: 36
+      - description: The number of events to return, at most 500. Defaults to 100.
+        in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          format: int64
+      - description: Only return events created after this time
+        in: query
+        name: since
+        required: false
+        schema:
+          type: string
+          format: date-time
+    responses:
+      "200":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/V1SandboxProviderEventList"
+        description: Successfully listed the events
+      "400":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: A malformed or bad request
+      "403":
+        content:
+          application/json:
+            schema:
+              $ref: "../../../components/schemas/_index.yaml#/APIErrors"
+        description: Forbidden
+      "429":
+        $ref: "../../../components/responses/_index.yaml#/TooManyRequests"
+    summary: List Sandbox Provider Events
+    tags:
+      - Sandbox Provider

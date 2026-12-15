@@ -2,13 +2,13 @@ package workflows
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/hatchet-dev/hatchet/api/v1/server/authz"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers"
@@ -65,7 +65,7 @@ func (t *WorkflowService) CronWorkflowList(ctx echo.Context, request gen.CronWor
 		additionalMetadata := make(map[string]interface{}, len(*request.Params.AdditionalMetadata))
 
 		for _, v := range *request.Params.AdditionalMetadata {
-			splitValue := strings.Split(fmt.Sprintf("%v", v), ":")
+			splitValue := strings.SplitN(v, ":", 2)
 
 			if len(splitValue) == 2 {
 				additionalMetadata[splitValue[0]] = splitValue[1]
@@ -89,9 +89,11 @@ func (t *WorkflowService) CronWorkflowList(ctx echo.Context, request gen.CronWor
 
 	rows := make([]gen.CronWorkflows, len(crons))
 
+	canViewPayloads := transformers.WithPayloads(authz.CanViewPayloads(ctx))
+
 	for i, workflow := range crons {
 		workflowCp := workflow
-		rows[i] = *transformers.ToCronWorkflowsFromSQLC(workflowCp)
+		rows[i] = *transformers.ToCronWorkflowsFromSQLC(workflowCp, canViewPayloads)
 	}
 
 	// use the total rows and limit to calculate the total pages

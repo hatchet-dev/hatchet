@@ -12,7 +12,8 @@ import {
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
 import useControlPlane from '@/hooks/use-control-plane';
-import { TenantMember, TenantMemberRole } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import { TenantMemberRole } from '@/lib/api';
 import { useTenantApi } from '@/lib/api/tenant-wrapper';
 import { useApiError } from '@/lib/hooks';
 import {
@@ -21,7 +22,7 @@ import {
   RoleBadge,
 } from '@/pages/main/v1/tenant-settings/components/member-primitives';
 import { useMutation } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { useMemo, useState } from 'react';
 
 function MemberSourceBadge({ member }: { member: TenantMember }) {

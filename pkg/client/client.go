@@ -16,12 +16,12 @@ import (
 	_ "google.golang.org/grpc/encoding/gzip" // Register gzip compression codec
 	"google.golang.org/grpc/keepalive"
 
+	sharedcontracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/pkg/client/loader"
 	"github.com/hatchet-dev/hatchet/pkg/client/rest"
 	"github.com/hatchet-dev/hatchet/pkg/client/retry"
 
-	cloudrest "github.com/hatchet-dev/hatchet/pkg/client/cloud/rest"
-
+	"github.com/hatchet-dev/hatchet/pkg/client/operatorclient"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/config/client"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
@@ -35,15 +35,18 @@ type Client interface {
 	Cron() CronClient
 	Schedule() ScheduleClient
 	Dispatcher() DispatcherClient
+	Operator() operatorclient.Client
 	Event() EventClient
+	Streams() sharedcontracts.V1StreamsClient
 	Subscribe() SubscribeClient
 	API() *rest.ClientWithResponses
-	CloudAPI() *cloudrest.ClientWithResponses
 	Logger() *zerolog.Logger
 	TenantId() string
 	Namespace() string
-	CloudRegisterID() *string
-	RunnableActions() []string
+
+	// Close closes the client's gRPC connection. Streams and calls in flight on it fail, so
+	// call it once the workers and listeners built on the client are stopped.
+	Close() error
 }
 
 type clientImpl struct {
@@ -53,18 +56,16 @@ type clientImpl struct {
 	cron       CronClient
 	schedule   ScheduleClient
 	dispatcher DispatcherClient
+	operator   operatorclient.Client
 	event      EventClient
+	streams    sharedcontracts.V1StreamsClient
 	subscribe  SubscribeClient
 	rest       *rest.ClientWithResponses
-	cloudrest  *cloudrest.ClientWithResponses
 
 	// the tenant id
 	tenantId string
 
 	namespace string
-
-	cloudRegisterID *string
-	runnableActions []string
 
 	l *zerolog.Logger
 
@@ -90,9 +91,6 @@ type ClientOpts struct {
 	noGrpcRetry bool
 	noRetry     bool
 	sharedMeta  map[string]string
-
-	cloudRegisterID *string
-	runnableActions []string
 
 	filesLoader        filesLoaderFunc
 	initWorkflows      bool
@@ -144,8 +142,6 @@ func defaultClientOpts(token *string, cf *client.ClientConfigFile) *ClientOpts {
 		serverURL:              clientConfig.ServerURL,
 		filesLoader:            types.DefaultLoader,
 		namespace:              clientConfig.Namespace,
-		cloudRegisterID:        clientConfig.CloudRegisterID,
-		runnableActions:        clientConfig.RunnableActions,
 		noGrpcRetry:            clientConfig.NoGrpcRetry,
 		noRetry:                clientConfig.NoRetry,
 		sharedMeta:             make(map[string]string),
@@ -287,6 +283,39 @@ func NewFromConfigFile(cf *client.ClientConfigFile, fs ...ClientOpt) (Client, er
 	return newFromOpts(opts)
 }
 
+// NewFromConfig creates a client from a fully resolved client configuration.
+// Unlike New and NewFromConfigFile, it performs no environment or file
+// loading: the supplied configuration is authoritative for the token, tenant,
+// endpoints, and TLS settings. Callers that resolve their configuration from a
+// trusted source (e.g. the CLI's profile store) use this so ambient
+// HATCHET_CLIENT_* variables cannot override it.
+func NewFromConfig(cfg *client.ClientConfig, fs ...ClientOpt) (Client, error) {
+	l := logger.NewStdErr(&cfg.Logger, "client")
+
+	opts := &ClientOpts{
+		tenantId:               cfg.TenantId,
+		token:                  cfg.Token,
+		l:                      &l,
+		v:                      validator.NewDefaultValidator(),
+		tls:                    cfg.TLSConfig,
+		hostPort:               cfg.GRPCBroadcastAddress,
+		serverURL:              cfg.ServerURL,
+		filesLoader:            types.DefaultLoader,
+		namespace:              cfg.Namespace,
+		noGrpcRetry:            cfg.NoGrpcRetry,
+		noRetry:                cfg.NoRetry,
+		sharedMeta:             make(map[string]string),
+		presetWorkerLabels:     cfg.PresetWorkerLabels,
+		disableGzipCompression: cfg.DisableGzipCompression,
+	}
+
+	for _, f := range fs {
+		f(opts)
+	}
+
+	return newFromOpts(opts)
+}
+
 func newFromOpts(opts *ClientOpts) (Client, error) {
 	if opts.token == "" {
 		return nil, fmt.Errorf("token is required")
@@ -347,7 +376,19 @@ func newFromOpts(opts *ClientOpts) (Client, error) {
 	subscribe := newSubscribe(conn, shared)
 	admin := newAdmin(conn, shared, subscribe)
 	dispatcher := newDispatcher(conn, shared, opts.presetWorkerLabels)
+	operator, err := operatorclient.New(conn,
+		operatorclient.WithToken(opts.token),
+		operatorclient.WithHeaders(opts.grpcHeaders),
+		operatorclient.WithLogger(opts.l),
+		operatorclient.WithValidator(opts.v),
+		operatorclient.WithPresetWorkerLabels(opts.presetWorkerLabels),
+	)
+
+	if err != nil {
+		return nil, err
+	}
 	event := newEvent(conn, shared)
+	streams := newStreams(conn, shared)
 
 	authEditor := func(ctx context.Context, req *http.Request) error {
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", opts.token))
@@ -355,26 +396,18 @@ func newFromOpts(opts *ClientOpts) (Client, error) {
 	}
 
 	restOpts := []rest.ClientOption{rest.WithRequestEditorFn(authEditor)}
-	cloudRestOpts := []cloudrest.ClientOption{cloudrest.WithRequestEditorFn(authEditor)}
 	if restRetryEnabled {
 		restDoer, retryErr := retry.NewRestDoer(&http.Client{})
 		if retryErr != nil {
 			return nil, fmt.Errorf("could not create rest retry doer: %w", retryErr)
 		}
 		restOpts = append(restOpts, rest.WithHTTPClient(restDoer))
-		cloudRestOpts = append(cloudRestOpts, cloudrest.WithHTTPClient(restDoer))
 	}
 
 	rest, err := rest.NewClientWithResponses(opts.serverURL, restOpts...)
 
 	if err != nil {
 		return nil, fmt.Errorf("could not create rest client: %w", err)
-	}
-
-	cloudrest, err := cloudrest.NewClientWithResponses(opts.serverURL, cloudRestOpts...)
-
-	if err != nil {
-		return nil, fmt.Errorf("could not create cloud REST client: %w", err)
 	}
 
 	cronClient, err := NewCronClient(rest, opts.l, opts.v, opts.tenantId, opts.namespace)
@@ -397,21 +430,20 @@ func newFromOpts(opts *ClientOpts) (Client, error) {
 	}
 
 	return &clientImpl{
-		conn:            conn,
-		tenantId:        opts.tenantId,
-		l:               opts.l,
-		admin:           admin,
-		cron:            cronClient,
-		schedule:        scheduleClient,
-		dispatcher:      dispatcher,
-		subscribe:       subscribe,
-		event:           event,
-		v:               opts.v,
-		rest:            rest,
-		cloudrest:       cloudrest,
-		namespace:       opts.namespace,
-		cloudRegisterID: opts.cloudRegisterID,
-		runnableActions: opts.runnableActions,
+		conn:       conn,
+		tenantId:   opts.tenantId,
+		l:          opts.l,
+		admin:      admin,
+		cron:       cronClient,
+		schedule:   scheduleClient,
+		dispatcher: dispatcher,
+		operator:   operator,
+		subscribe:  subscribe,
+		event:      event,
+		streams:    streams,
+		v:          opts.v,
+		rest:       rest,
+		namespace:  opts.namespace,
 	}, nil
 }
 
@@ -431,8 +463,16 @@ func (c *clientImpl) Dispatcher() DispatcherClient {
 	return c.dispatcher
 }
 
+func (c *clientImpl) Operator() operatorclient.Client {
+	return c.operator
+}
+
 func (c *clientImpl) Event() EventClient {
 	return c.event
+}
+
+func (c *clientImpl) Streams() sharedcontracts.V1StreamsClient {
+	return c.streams
 }
 
 func (c *clientImpl) Subscribe() SubscribeClient {
@@ -447,10 +487,6 @@ func (c *clientImpl) API() *rest.ClientWithResponses {
 	return c.rest
 }
 
-func (c *clientImpl) CloudAPI() *cloudrest.ClientWithResponses {
-	return c.cloudrest
-}
-
 func (c *clientImpl) TenantId() string {
 	return c.tenantId
 }
@@ -459,12 +495,13 @@ func (c *clientImpl) Namespace() string {
 	return c.namespace
 }
 
-func (c *clientImpl) CloudRegisterID() *string {
-	return c.cloudRegisterID
-}
+// Close implements Client.
+func (c *clientImpl) Close() error {
+	if c.conn == nil {
+		return nil
+	}
 
-func (c *clientImpl) RunnableActions() []string {
-	return c.runnableActions
+	return c.conn.Close()
 }
 
 func initWorkflows(fl filesLoaderFunc, adminClient AdminClient) error {

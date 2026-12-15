@@ -12,6 +12,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/shared/timeout_lock"
 
+	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/randomticker"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -121,6 +122,17 @@ func newConcurrencyManager(conf *sharedConfig, tenantId uuid.UUID, strategy *sql
 
 func (c *ConcurrencyManager) Cleanup() {
 	c.cleanup()
+}
+
+// leasedOutboxTopic returns the outbox topic whose exclusive lease this manager leaves behind
+// when it is cleaned up, and false if it leaves none. Only a manager running the in-memory
+// index does: on the SQL path the topic subscription releases its own lease as it exits.
+func (c *ConcurrencyManager) leasedOutboxTopic() (string, bool) {
+	if c.concurrencyStrategy == nil {
+		return "", false
+	}
+
+	return c.concurrencyStrategy.Topic(), true
 }
 
 // currentDef is the definition this manager is currently running: the last in-place
@@ -260,18 +272,18 @@ func (c *ConcurrencyManager) loopConcurrency(ctx context.Context) {
 		}
 		c.releaseStrategyLocks()
 		if err != nil {
-			span.End()
-			c.l.Error().Ctx(ctx).Err(err).Msg("error running concurrency strategy")
-			continue
-		}
-
-		if time.Since(start) > 100*time.Millisecond {
+			logger.ShutdownAware(ctx, c.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error running concurrency strategy")
+		} else if time.Since(start) > 100*time.Millisecond {
 			c.l.Warn().Ctx(ctx).
 				Msgf("concurrency strategy %d took longer than 100ms (%s) to process %d items", c.strategy.ID, time.Since(start), len(results.Queued))
 		}
-		c.resultsCh <- &ConcurrencyResults{
-			RunConcurrencyResult: results,
-			TenantId:             c.tenantId,
+
+		// a failed run can still return results for the batches it committed before the error
+		if results != nil {
+			c.resultsCh <- &ConcurrencyResults{
+				RunConcurrencyResult: results,
+				TenantId:             c.tenantId,
+			}
 		}
 
 		span.End()

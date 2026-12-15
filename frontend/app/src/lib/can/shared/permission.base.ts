@@ -1,5 +1,5 @@
-import { Tenant } from '@/lib/api/generated/data-contracts';
-import { BillingContext } from '@/lib/atoms';
+import type { Tenant } from '@/lib/api/generated/data-contracts';
+import type { BillingContext } from '@/lib/atoms';
 
 type EvaluateContext = {
   tenant?: Tenant;

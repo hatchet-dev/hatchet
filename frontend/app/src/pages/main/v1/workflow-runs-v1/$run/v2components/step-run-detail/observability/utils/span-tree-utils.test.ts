@@ -5,7 +5,7 @@ import {
   isSpanError,
 } from './span-tree-utils';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
-import * as assert from 'node:assert';
+import assert from 'node:assert';
 import { describe, test } from 'node:test';
 
 function node(

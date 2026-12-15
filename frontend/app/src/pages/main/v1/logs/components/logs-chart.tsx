@@ -1,10 +1,10 @@
+import type { ChartConfig } from '@/components/v1/ui/chart';
 import {
-  ChartConfig,
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
 } from '@/components/v1/ui/chart';
-import { V1LogsPointMetric } from '@/lib/api';
+import type { V1LogsPointMetric } from '@/lib/api';
 import { useState } from 'react';
 import {
   BarChart,
@@ -78,6 +78,7 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
   const [isSelecting, setIsSelecting] = useState(false);
 
   const minDate = new Date(since);
+  // oxlint-disable-next-line react/purity -- the axis label format follows the window up to now, which moves on each re-render
   const maxDate = new Date(until ?? new Date().toISOString());
 
   const handleMouseDown = (e: any) => {

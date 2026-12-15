@@ -2,6 +2,10 @@ import { V1RunIndicator } from '../../../components/run-statuses';
 import { RunsTable } from '../../../components/runs-table';
 import { RunsProvider } from '../../../hooks/runs-provider';
 import { useIsTaskRunSkipped } from '../../../hooks/use-is-task-run-skipped';
+import {
+  replayAsNewDisabledReason,
+  useReplayAsNew,
+} from '../../../hooks/use-replay-as-new';
 import { useRunDetailSearch } from '../../../hooks/use-run-detail-search';
 import { isTerminalState } from '../../../hooks/use-workflow-details';
 import { TaskRunMiniMap } from '../mini-map';
@@ -22,9 +26,11 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/v1/ui/tabs';
-import { V1TaskStatus, V1TaskSummary, queries } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
+import { V1TaskStatus, queries } from '@/lib/api';
 import { emptyGolangUUID, formatDuration } from '@/lib/utils';
 import { TaskRunActionButton } from '@/pages/main/v1/task-runs-v1/actions';
+import { ReplaySplitButton } from '@/pages/main/v1/task-runs-v1/replay-split-button';
 import { WorkflowDefinitionLink } from '@/pages/main/workflow-runs/$run/v2components/workflow-definition';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
@@ -67,7 +73,7 @@ const TaskRunPermalinkOrBacklink = ({
     return (
       <Link
         to={appRoutes.tenantRunRoute.to}
-        params={{ tenant: tenant, run: taskRun.metadata.id }}
+        params={{ tenant, run: taskRun.metadata.id }}
       >
         <Button
           size={'sm'}
@@ -86,7 +92,7 @@ const TaskRunPermalinkOrBacklink = ({
     return (
       <Link
         to={appRoutes.tenantRunRoute.to}
-        params={{ tenant: tenant, run: taskRun.workflowRunExternalId }}
+        params={{ tenant, run: taskRun.workflowRunExternalId }}
       >
         <Button
           size={'sm'}
@@ -129,6 +135,7 @@ export const TaskRunDetail = ({
   });
 
   const { isSkipped } = useIsTaskRunSkipped({ taskRunId });
+  const { canReplayAsNew, replayAsNew, dialog } = useReplayAsNew();
   const taskRun = taskRunQuery.data;
 
   if (taskRunQuery.isLoading) {
@@ -141,6 +148,7 @@ export const TaskRunDetail = ({
 
   return (
     <div className="flex w-full flex-col gap-4 h-full">
+      {dialog}
       <div className="flex flex-row items-center justify-between">
         <div className="flex w-full flex-row items-center justify-between">
           <div className="flex flex-row items-center gap-4">
@@ -164,12 +172,15 @@ export const TaskRunDetail = ({
         <div className="side-responsive-inner flex w-full flex-col items-start gap-2">
           <div className="flex flex-row items-center gap-2">
             <RunsProvider tableKey="task-run-detail">
-              <TaskRunActionButton
-                actionType="replay"
-                paramOverrides={{ externalIds: [taskRunId] }}
-                disabled={!TASK_RUN_TERMINAL_STATUSES.includes(taskRun.status)}
-                showModal={false}
-                showLabel
+              <ReplaySplitButton
+                externalId={taskRunId}
+                replayDisabled={
+                  !TASK_RUN_TERMINAL_STATUSES.includes(taskRun.status)
+                }
+                onReplayAsNew={
+                  canReplayAsNew ? () => replayAsNew(taskRun) : undefined
+                }
+                replayAsNewDisabledReason={replayAsNewDisabledReason(taskRun)}
               />
               <TaskRunActionButton
                 actionType="cancel"
@@ -277,8 +288,11 @@ export const TaskRunDetail = ({
                 isDurable={taskRun.isDurable}
               />
             </TabsContent>
-            <TabsContent value={TabOption.ChildWorkflowRuns} className="mt-4">
-              <div className="flex flex-col h-96">
+            <TabsContent
+              value={TabOption.ChildWorkflowRuns}
+              className="mt-4 flex min-h-96 flex-1 flex-col"
+            >
+              <div className="flex min-h-0 flex-1 flex-col">
                 <RunsProvider
                   tableKey={`child-runs-${taskRunId}`}
                   display={{
@@ -449,7 +463,7 @@ function TriggeringParentWorkflowRunSection({
       <Link
         to={appRoutes.tenantRunRoute.to}
         params={{
-          tenant: tenant,
+          tenant,
           run: parentWorkflowRun.workflowRunExternalId,
         }}
         className="font-semibold text-indigo-500 hover:underline dark:text-indigo-200"

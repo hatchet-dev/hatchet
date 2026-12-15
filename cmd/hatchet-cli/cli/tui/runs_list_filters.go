@@ -12,6 +12,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/cmd/hatchet-cli/cli/internal/styles"
 	"github.com/hatchet-dev/hatchet/pkg/client/rest"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 )
 
 // RunsListFilters holds the current filter state
@@ -28,11 +29,11 @@ func NewDefaultRunsListFilters() *RunsListFilters {
 	return &RunsListFilters{
 		WorkflowIDs: []string{}, // Empty means all workflows
 		Statuses: map[rest.V1TaskStatus]bool{
-			rest.V1TaskStatusCOMPLETED: true,
-			rest.V1TaskStatusFAILED:    true,
-			rest.V1TaskStatusCANCELLED: true,
-			rest.V1TaskStatusRUNNING:   true,
-			rest.V1TaskStatusQUEUED:    true,
+			enums.V1TaskStatusCOMPLETED: true,
+			enums.V1TaskStatusFAILED:    true,
+			enums.V1TaskStatusCANCELLED: true,
+			enums.V1TaskStatusRUNNING:   true,
+			enums.V1TaskStatusQUEUED:    true,
 		},
 		TimeWindow: "1d", // 24 hours default
 		Since:      time.Now().Add(-24 * time.Hour),
@@ -127,11 +128,11 @@ func BuildRunsListFiltersForm(filters *RunsListFilters, workflows []WorkflowOpti
 				Title("Statuses").
 				Description("x/space to toggle | Enter to confirm").
 				Options(
-					huh.NewOption("Completed", rest.V1TaskStatusCOMPLETED),
-					huh.NewOption("Failed", rest.V1TaskStatusFAILED),
-					huh.NewOption("Cancelled", rest.V1TaskStatusCANCELLED),
-					huh.NewOption("Running", rest.V1TaskStatusRUNNING),
-					huh.NewOption("Queued", rest.V1TaskStatusQUEUED),
+					huh.NewOption("Completed", enums.V1TaskStatusCOMPLETED),
+					huh.NewOption("Failed", enums.V1TaskStatusFAILED),
+					huh.NewOption("Cancelled", enums.V1TaskStatusCANCELLED),
+					huh.NewOption("Running", enums.V1TaskStatusRUNNING),
+					huh.NewOption("Queued", enums.V1TaskStatusQUEUED),
 				).
 				Value(statusSlice).
 				Filterable(false),
@@ -245,11 +246,11 @@ func (m *filterFormModel) Init() tea.Cmd {
 				Title("Statuses").
 				Description("x/space to toggle | Enter to confirm").
 				Options(
-					huh.NewOption("Completed", rest.V1TaskStatusCOMPLETED),
-					huh.NewOption("Failed", rest.V1TaskStatusFAILED),
-					huh.NewOption("Cancelled", rest.V1TaskStatusCANCELLED),
-					huh.NewOption("Running", rest.V1TaskStatusRUNNING),
-					huh.NewOption("Queued", rest.V1TaskStatusQUEUED),
+					huh.NewOption("Completed", enums.V1TaskStatusCOMPLETED),
+					huh.NewOption("Failed", enums.V1TaskStatusFAILED),
+					huh.NewOption("Cancelled", enums.V1TaskStatusCANCELLED),
+					huh.NewOption("Running", enums.V1TaskStatusRUNNING),
+					huh.NewOption("Queued", enums.V1TaskStatusQUEUED),
 				).
 				Value(currentFiltersToSlice(m.currentFilters)).
 				Filterable(false),
@@ -357,11 +358,11 @@ func ShowFiltersForm(currentFilters *RunsListFilters, workflows []WorkflowOption
 			huh.NewMultiSelect[rest.V1TaskStatus]().
 				Title("Statuses").
 				Options(
-					huh.NewOption("Completed", rest.V1TaskStatusCOMPLETED),
-					huh.NewOption("Failed", rest.V1TaskStatusFAILED),
-					huh.NewOption("Cancelled", rest.V1TaskStatusCANCELLED),
-					huh.NewOption("Running", rest.V1TaskStatusRUNNING),
-					huh.NewOption("Queued", rest.V1TaskStatusQUEUED),
+					huh.NewOption("Completed", enums.V1TaskStatusCOMPLETED),
+					huh.NewOption("Failed", enums.V1TaskStatusFAILED),
+					huh.NewOption("Cancelled", enums.V1TaskStatusCANCELLED),
+					huh.NewOption("Running", enums.V1TaskStatusRUNNING),
+					huh.NewOption("Queued", enums.V1TaskStatusQUEUED),
 				).
 				Value(currentFiltersToSlice(currentFilters)).
 				Filterable(false),
@@ -402,6 +403,37 @@ type WorkflowOption struct {
 	DisplayName string
 }
 
+// ListAllWorkflows pages through the workflow list endpoint, which returns 50 rows by default.
+func ListAllWorkflows(ctx context.Context, client rest.ClientWithResponsesInterface, tenantUUID uuid.UUID, name *string) ([]rest.Workflow, error) {
+	limit := 200
+	var all []rest.Workflow
+
+	for offset := 0; ; offset += limit {
+		resp, err := client.WorkflowListWithResponse(ctx, tenantUUID, &rest.WorkflowListParams{
+			Limit:  &limit,
+			Offset: &offset,
+			Name:   name,
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.JSON200 == nil {
+			return nil, fmt.Errorf("unexpected response from API (status %d)", resp.StatusCode())
+		}
+
+		if resp.JSON200.Rows == nil {
+			return all, nil
+		}
+
+		all = append(all, *resp.JSON200.Rows...)
+
+		if len(*resp.JSON200.Rows) < limit {
+			return all, nil
+		}
+	}
+}
+
 // FetchWorkflows fetches available workflows for filtering
 func FetchWorkflows(ctx context.Context, client rest.ClientWithResponsesInterface, tenantID string) ([]WorkflowOption, error) {
 	// Parse tenant ID as UUID
@@ -410,17 +442,11 @@ func FetchWorkflows(ctx context.Context, client rest.ClientWithResponsesInterfac
 		return nil, fmt.Errorf("invalid tenant ID: %w", err)
 	}
 
-	// Fetch workflows list
-	resp, err := client.WorkflowListWithResponse(ctx, tenantUUID, &rest.WorkflowListParams{})
+	rows, err := ListAllWorkflows(ctx, client, tenantUUID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch workflows: %w", err)
 	}
 
-	if resp.JSON200 == nil {
-		return nil, fmt.Errorf("unexpected response from API")
-	}
-
-	rows := *resp.JSON200.Rows
 	workflows := make([]WorkflowOption, 0, len(rows))
 	for _, wf := range rows {
 		workflows = append(workflows, WorkflowOption{

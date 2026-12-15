@@ -1,6 +1,6 @@
 import { TimePickerInput } from './time-picker-input';
 import { Label } from '@/components/v1/ui/label';
-import * as React from 'react';
+import { useRef } from 'react';
 
 interface TimePickerProps {
   date: Date | undefined;
@@ -8,9 +8,9 @@ interface TimePickerProps {
 }
 
 export function TimePicker({ date, setDate }: TimePickerProps) {
-  const minuteRef = React.useRef<HTMLInputElement>(null);
-  const hourRef = React.useRef<HTMLInputElement>(null);
-  const secondRef = React.useRef<HTMLInputElement>(null);
+  const minuteRef = useRef<HTMLInputElement>(null);
+  const hourRef = useRef<HTMLInputElement>(null);
+  const secondRef = useRef<HTMLInputElement>(null);
 
   return (
     <div className="flex items-end gap-2">

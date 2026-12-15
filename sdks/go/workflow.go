@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -81,8 +80,6 @@ const (
 	CancelInProgress         = types.CancelInProgress
 	CancelNewest             = types.CancelNewest
 	GroupRoundRobin          = types.GroupRoundRobin
-	DropNewest               = types.DropNewest
-	QueueNewest              = types.QueueNewest
 	CancelQueuedExceptNewest = types.CancelQueuedExceptNewest
 	CancelQueuedExceptOldest = types.CancelQueuedExceptOldest
 )
@@ -128,6 +125,7 @@ type runOpts struct {
 	Sticky              *bool
 	Key                 *string
 	DesiredWorkerLabels map[string]*DesiredWorkerLabel
+	TriggerContext      context.Context
 }
 
 type RunOptFunc func(*runOpts)
@@ -164,6 +162,25 @@ func WithRunKey(key string) RunOptFunc {
 func WithDesiredWorkerLabels(labels map[string]*DesiredWorkerLabel) RunOptFunc {
 	return func(opts *runOpts) {
 		opts.DesiredWorkerLabels = labels
+	}
+}
+
+// WithTriggerContext sets the context used to send a durable child trigger and
+// wait for the engine's acknowledgement carrying the child's RunId. By default
+// the parent task's context is used, so cancelling the parent mid-ACK returns
+// context.Canceled with no reference; passing a detached bounded context such
+// as context.WithTimeout(context.WithoutCancel(ctx.GetContext()), 10*time.Second)
+// lets RunNoWait or RunMany still return the RunId. Typically paired with
+// ErrTaskCancelled cleanup (skip cleanup on ErrTaskEvicted, since the task
+// resumes and replays the spawn).
+//
+// Waiting for the child's result (WorkflowRunRef.Result and Run) still follows
+// the parent task's context. A nil ctx defaults to the parent context, and the
+// option is ignored outside durable tasks. In RunMany, the first non-nil
+// trigger context set on any item governs the batch.
+func WithTriggerContext(ctx context.Context) RunOptFunc {
+	return func(opts *runOpts) {
+		opts.TriggerContext = ctx
 	}
 }
 
@@ -410,22 +427,23 @@ func newWorkflow(name string, v0Client v0Client.Client, options ...WorkflowOptio
 type TaskOption func(*taskConfig)
 
 type taskConfig struct {
-	retries                int32
-	retryBackoffFactor     float32
-	retryMaxBackoffSeconds int32
-	executionTimeout       time.Duration
-	scheduleTimeout        time.Duration
-	onCron                 []string
-	onEvents               []string
-	concurrency            []*types.Concurrency
-	rateLimits             []*types.RateLimit
-	isDurable              bool
-	parents                []create.NamedTask
-	waitFor                condition.Condition
-	skipIf                 condition.Condition
-	description            string
-	evictionPolicy         *EvictionPolicy
-	slotCost               *int32
+	retries                 int32
+	retryBackoffFactor      float32
+	retryMaxBackoffSeconds  int32
+	executionTimeout        time.Duration
+	scheduleTimeout         time.Duration
+	onCron                  []string
+	onEvents                []string
+	concurrency             []*types.Concurrency
+	rateLimits              []*types.RateLimit
+	isDurable               bool
+	parents                 []create.NamedTask
+	waitFor                 condition.Condition
+	skipIf                  condition.Condition
+	description             string
+	evictionPolicy          *EvictionPolicy
+	slotCost                *int32
+	maxReassignmentsAllowed *int32
 }
 
 // WithRetries sets the number of retry attempts for failed tasks.
@@ -456,6 +474,24 @@ func WithSlotCost(cost int) TaskOption {
 
 	return func(config *taskConfig) {
 		config.slotCost = &c
+	}
+}
+
+// WithMaxReassignmentsAllowed sets how many times Hatchet may reassign this task to a new worker
+// when its worker stops heartbeating or never acknowledges the assignment. Once the task has been
+// reassigned that many times, it fails instead of being reassigned again. Set it to zero to never
+// reassign, for example when re-running the task is unsafe or the task tends to crash its worker.
+// When unset, the server's default limit applies, and the server's limit also caps this value.
+// Batch tasks ignore it. Panics if count is negative.
+func WithMaxReassignmentsAllowed(count int) TaskOption {
+	if count < 0 || count > math.MaxInt32 {
+		panic("max reassignments allowed must be a non-negative integer")
+	}
+
+	maxReassignmentsAllowed := int32(count)
+
+	return func(config *taskConfig) {
+		config.maxReassignmentsAllowed = &maxReassignmentsAllowed
 	}
 }
 
@@ -669,6 +705,7 @@ func (w *Workflow) NewTask(name string, fn any, options ...TaskOption) *Task {
 			return wrapper(ctx, input)
 		}
 		durableDecl := w.declaration.DurableTask(taskOpts, durableWrapper)
+		durableDecl.MaxReassignmentsAllowed = config.maxReassignmentsAllowed
 		if config.evictionPolicy != nil {
 			durableDecl.EvictionPolicy = &internal.EvictionPolicyOpts{
 				TTL:                   config.evictionPolicy.TTL,
@@ -677,7 +714,8 @@ func (w *Workflow) NewTask(name string, fn any, options ...TaskOption) *Task {
 			}
 		}
 	} else {
-		w.declaration.Task(taskOpts, wrapper)
+		taskDecl := w.declaration.Task(taskOpts, wrapper)
+		taskDecl.MaxReassignmentsAllowed = config.maxReassignmentsAllowed
 	}
 
 	return &Task{name: name}
@@ -930,14 +968,15 @@ func (w *Workflow) OnFailure(fn any) {
 // Workflow execution methods
 
 // Run executes the workflow with the provided input and waits for completion.
+// If ctx ends before the run reaches a terminal state, the wait stops and the
+// returned error wraps ctx.Err(); the run itself keeps executing on the engine.
 func (w *Workflow) Run(ctx context.Context, input any, opts ...RunOptFunc) (*WorkflowResult, error) {
 	tracer := otel.Tracer("github.com/hatchet-dev/hatchet/sdks/go")
 	otelCtx := ctx
-	var resultWaitContext context.Context
 	if hCtx, ok := ctx.(Context); ok {
 		otelCtx = hCtx.GetContext()
-		resultWaitContext = otelCtx
 	}
+	resultWaitContext := otelCtx
 	otelCtx, span := tracer.Start(otelCtx, hatchetotel.SpanRunWorkflow,
 		trace.WithSpanKind(trace.SpanKindProducer),
 		trace.WithAttributes(
@@ -1060,7 +1099,7 @@ func (w *Workflow) runWorkflowInternal(ctx context.Context, otelCtx context.Cont
 	return &WorkflowRunRef{RunId: v0Workflow.RunId(), v0Workflow: v0Workflow}, nil
 }
 
-// RunMany executes multiple workflow instances with different inputs.
+// RunMany executes multiple workflow instances with different inputs. The returned results are in the same order as the inputs.
 func (w *Workflow) RunMany(ctx context.Context, inputs []RunManyOpt) ([]WorkflowRunRef, error) {
 	tracer := otel.Tracer("github.com/hatchet-dev/hatchet/sdks/go")
 	originalCtx := ctx
@@ -1088,56 +1127,99 @@ func (w *Workflow) RunMany(ctx context.Context, inputs []RunManyOpt) ([]Workflow
 		return durableRefs, nil
 	}
 
-	var workflowRefs []WorkflowRunRef
-
-	var wg sync.WaitGroup
-	var otherErrs []error
-	var collisions []*IdempotencyCollisionError
-	var errsMutex sync.Mutex
-	var workflowRefsMutex sync.Mutex
-	wg.Add(len(inputs))
-
-	for _, input := range inputs {
-		go func() {
-			defer wg.Done()
-
-			workflowRef, err := w.RunNoWait(originalCtx, input.Input, input.Opts...)
-			if err != nil {
-				errsMutex.Lock()
-				if collision, ok := IsIdempotencyCollisionError(err); ok {
-					collisions = append(collisions, collision)
-				} else {
-					otherErrs = append(otherErrs, err)
-				}
-				errsMutex.Unlock()
-				return
-			}
-			workflowRefsMutex.Lock()
-			workflowRefs = append(workflowRefs, *workflowRef)
-			workflowRefsMutex.Unlock()
-		}()
-	}
-
-	wg.Wait()
-
-	if err := errors.Join(otherErrs...); err != nil {
+	workflowRefs, err := runManyBulk(originalCtx, otelCtx, w.v0Client, w.declaration.Name(), inputs)
+	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		return workflowRefs, err
 	}
 
-	if len(collisions) > 0 {
-		successfulIds := make([]string, 0, len(workflowRefs))
-		for _, ref := range workflowRefs {
+	span.SetStatus(codes.Ok, "")
+	return workflowRefs, nil
+}
+
+func runManyBulk(ctx context.Context, otelCtx context.Context, v0 v0Client.Client, workflowName string, inputs []RunManyOpt) ([]WorkflowRunRef, error) {
+	runs, err := triggerRunMany(ctx, otelCtx, v0, workflowName, inputs)
+
+	refs := make([]WorkflowRunRef, len(runs))
+	for i, run := range runs {
+		refs[i] = WorkflowRunRef{RunId: run.RunId(), v0Workflow: run}
+	}
+
+	if err != nil {
+		var bulkErr *v0Client.BulkIdempotencyViolationErr
+		if !errors.As(err, &bulkErr) {
+			return refs, err
+		}
+
+		successfulIds := make([]string, 0, len(refs)+len(bulkErr.SuccessfulRunExternalIds))
+		for _, ref := range refs {
 			successfulIds = append(successfulIds, ref.RunId)
 		}
-		bulkErr := &BulkTriggerIdempotencyCollisionError{
+		successfulIds = append(successfulIds, bulkErr.SuccessfulRunExternalIds...)
+
+		collisions := make([]*IdempotencyCollisionError, len(bulkErr.Collisions))
+		for i, c := range bulkErr.Collisions {
+			collisions[i] = &IdempotencyCollisionError{ExistingRunExternalId: c.ExistingRunExternalId}
+		}
+
+		return refs, &BulkTriggerIdempotencyCollisionError{
 			SuccessfulRunExternalIds: successfulIds,
 			Collisions:               collisions,
 		}
-		span.SetStatus(codes.Error, bulkErr.Error())
-		return workflowRefs, bulkErr
 	}
 
-	span.SetStatus(codes.Ok, "")
-	return workflowRefs, nil
+	return refs, nil
+}
+
+func triggerRunMany(ctx context.Context, otelCtx context.Context, v0 v0Client.Client, workflowName string, inputs []RunManyOpt) ([]*v0Client.Workflow, error) {
+	hCtx, inTask := ctx.(Context)
+
+	spawnOpts := make([]*worker.SpawnWorkflowsOpts, len(inputs))
+	bulkRuns := make([]*v0Client.WorkflowRun, len(inputs))
+
+	for i, input := range inputs {
+		runOpts := &runOpts{}
+		for _, opt := range input.Opts {
+			opt(runOpts)
+		}
+
+		var priority *int32
+		if runOpts.Priority != nil {
+			priority = &[]int32{int32(*runOpts.Priority)}[0]
+		}
+
+		runOpts.AdditionalMetadata = injectTraceparentToMap(otelCtx, runOpts.AdditionalMetadata)
+
+		if inTask {
+			spawnOpts[i] = &worker.SpawnWorkflowsOpts{
+				WorkflowName:        workflowName,
+				Input:               input.Input,
+				Key:                 runOpts.Key,
+				Sticky:              runOpts.Sticky,
+				Priority:            priority,
+				AdditionalMetadata:  runOpts.AdditionalMetadata,
+				DesiredWorkerLabels: runOpts.DesiredWorkerLabels,
+			}
+			continue
+		}
+
+		var v0Opts []v0Client.RunOptFunc
+		if runOpts.AdditionalMetadata != nil {
+			v0Opts = append(v0Opts, v0Client.WithRunMetadata(*runOpts.AdditionalMetadata))
+		}
+		if priority != nil {
+			v0Opts = append(v0Opts, v0Client.WithPriority(*priority))
+		}
+		if runOpts.DesiredWorkerLabels != nil {
+			v0Opts = append(v0Opts, v0Client.WithDesiredWorkerLabels(runOpts.DesiredWorkerLabels))
+		}
+
+		bulkRuns[i] = &v0Client.WorkflowRun{Name: workflowName, Input: input.Input, Options: v0Opts}
+	}
+
+	if inTask {
+		return hCtx.SpawnWorkflows(spawnOpts)
+	}
+
+	return v0.Admin().BulkRunWorkflows(bulkRuns)
 }

@@ -1,17 +1,17 @@
-import {
+import type {
   ActionType,
   BaseTaskRunActionParams,
 } from '../../task-runs-v1/actions';
-import { TaskRunColumnKeys } from '../components/v1/task-runs-columns';
+import type { TaskRunColumnKeys } from '../components/v1/task-runs-columns';
 import { useMetrics } from './use-metrics';
 import { useRuns } from './use-runs';
 import { useRunsTableFilters } from './use-runs-table-filters';
 import { useToolbarFilters } from './use-toolbar-filters';
 import useCanWrite from '@/hooks/use-can-write';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
-import { V1TaskRunMetrics, V1TaskSummary } from '@/lib/api';
-import { RowSelectionState, VisibilityState } from '@tanstack/react-table';
-import { PaginationState, Updater } from '@tanstack/react-table';
+import type { V1TaskRunMetrics, V1TaskSummary } from '@/lib/api';
+import type { RowSelectionState, VisibilityState } from '@tanstack/react-table';
+import type { PaginationState, Updater } from '@tanstack/react-table';
 import {
   createContext,
   useCallback,
@@ -91,6 +91,7 @@ type RunsContextType = {
   isActionModalOpen: boolean;
   selectedActionType: ActionType | null;
   actionModalParams: BaseTaskRunActionParams;
+  canActOnFilter: boolean;
   display: DisplayProps;
   pagination: PaginationState;
   columnVisibility: VisibilityState;
@@ -198,6 +199,17 @@ export const RunsProvider = ({
     filterActions: filters,
   });
 
+  const [mountedAt] = useState(Date.now);
+  // Child-run tables cover the last 31 days whatever the time range, and the
+  // counts must use the same window as the list.
+  const since = useMemo(
+    () =>
+      parentTaskExternalId
+        ? new Date(mountedAt - 31 * 24 * 60 * 60 * 1000).toISOString()
+        : filters.apiFilters.since,
+    [filters.apiFilters.since, mountedAt, parentTaskExternalId],
+  );
+
   const workflow = workflowId || (filters.apiFilters.workflowIds ?? [])[0];
   const flattenDAGs = filters.apiFilters.flattenDAGs;
 
@@ -217,7 +229,7 @@ export const RunsProvider = ({
   } = useRuns({
     key: tableKey,
     rowSelection,
-    createdAfter: filters.apiFilters.since,
+    createdAfter: since,
     finishedBefore: filters.apiFilters.until,
     statuses: filters.apiFilters.statuses,
     runningFilter: filters.apiFilters.runningFilter,
@@ -231,6 +243,12 @@ export const RunsProvider = ({
     triggeringEventExternalId,
     onlyTasks: !!workerId || flattenDAGs,
   });
+
+  // The cancel and replay filter has no parent, worker or event field, so in
+  // tables scoped by one of them an empty selection would act on the whole
+  // tenant.
+  const canActOnFilter =
+    !parentTaskExternalId && !workerId && !triggeringEventExternalId;
 
   const actionModalParams = useMemo(
     () =>
@@ -257,7 +275,7 @@ export const RunsProvider = ({
     workflowIds:
       filters.apiFilters.workflowIds || (workflow ? [workflow] : undefined),
     parentTaskExternalId,
-    createdAfter: filters.apiFilters.since,
+    createdAfter: since,
     createdBefore: filters.apiFilters.until,
     additionalMetadata: filters.apiFilters.additionalMetadata,
     showQueueMetrics,
@@ -282,6 +300,7 @@ export const RunsProvider = ({
       queueMetrics,
       isActionModalOpen,
       actionModalParams,
+      canActOnFilter,
       selectedActionType,
       pagination,
       columnVisibility,
@@ -300,8 +319,8 @@ export const RunsProvider = ({
       actions: {
         setIsActionModalOpen,
         setSelectedActionType,
-        refetchRuns,
-        refetchMetrics,
+        refetchRuns: () => void refetchRuns(),
+        refetchMetrics: () => void refetchMetrics(),
         getRowId,
         setPagination,
         setPageSize,
@@ -332,6 +351,7 @@ export const RunsProvider = ({
       effectiveHideTriggerRunButton,
       hiddenFilters,
       actionModalParams,
+      canActOnFilter,
       selectedActionType,
       setIsActionModalOpen,
       setSelectedActionType,

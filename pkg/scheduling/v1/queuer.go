@@ -3,15 +3,19 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
+	"github.com/hatchet-dev/hatchet/pkg/logger"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -44,13 +48,24 @@ type Queuer struct {
 
 	lastReplenished *time.Time
 
+	// nextRateLimitRequeueAt (unix nanos) is the earliest tick that runs the rate-limited
+	// requeue: the next parked refill time when it is within queuePollInterval, otherwise
+	// one queuePollInterval, so the requeue does not run on every notify
+	nextRateLimitRequeueAt atomic.Int64
+
 	limit int
 
 	resultsCh chan<- *QueueResults
 
-	notifyQueueCh chan map[string]string
+	// onBatched receives queue items once they are committed to the batched queue, so the
+	// tenant manager can start a batch scheduler for their step. May be nil.
+	onBatched func([]*sqlcv1.V1QueueItem)
 
-	queueMu mutex
+	// notifyQueueCh carries wake-ups to loopQueue. Its buffer of one is the coalescing
+	// state: queue drops a wake-up only while one is already buffered, and the tick that
+	// consumes the buffered one refills after the drop, so it sees everything the dropped
+	// wake-up was about.
+	notifyQueueCh chan map[string]string
 
 	cleanup func()
 
@@ -62,11 +77,18 @@ type Queuer struct {
 	unassigned   map[int64]*sqlcv1.V1QueueItem
 	unassignedMu mutex
 
-	hasRateLimits bool
+	// unassignedCount mirrors len(unassigned) so it can be read without unassignedMu,
+	// which a refill holds across its database read.
+	unassignedCount atomic.Int64
 
-	// consecutiveEmptyPolls counts loop iterations whose refill returned no items. It is only
-	// accessed from the loopQueue goroutine.
-	consecutiveEmptyPolls int
+	// delayedWakePending is set for the whole wait of a queueAfter wake, so a second
+	// request during that wait does not start another one.
+	delayedWakePending atomic.Bool
+
+	// only accessed from the loopQueue goroutine
+	consecutiveEmptyPolls               int
+	earliestRateLimitRefillAt           time.Time
+	earliestUnassignedScheduleTimeoutAt time.Time
 }
 
 // nextPollInterval returns the duration until the next poll of the queue. The interval doubles
@@ -92,10 +114,18 @@ func (q *Queuer) nextPollInterval() time.Duration {
 		}
 	}
 
-	return interval + rand.N(interval/2) //nolint:gosec
+	jitteredInterval := interval + rand.N(interval/2) //nolint:gosec
+
+	for _, deadline := range []time.Time{q.earliestRateLimitRefillAt, q.earliestUnassignedScheduleTimeoutAt} {
+		if !deadline.IsZero() {
+			jitteredInterval = min(jitteredInterval, max(time.Until(deadline), queuePollInterval))
+		}
+	}
+
+	return jitteredInterval
 }
 
-func newQueuer(conf *sharedConfig, tenantId uuid.UUID, queueName string, s *Scheduler, resultsCh chan<- *QueueResults) *Queuer {
+func newQueuer(conf *sharedConfig, tenantId uuid.UUID, queueName string, s *Scheduler, resultsCh chan<- *QueueResults, onBatched func([]*sqlcv1.V1QueueItem)) *Queuer {
 	defaultLimit := 100
 
 	if conf.singleQueueLimit > 0 {
@@ -121,8 +151,8 @@ func newQueuer(conf *sharedConfig, tenantId uuid.UUID, queueName string, s *Sche
 		s:             s,
 		limit:         defaultLimit,
 		resultsCh:     resultsCh,
+		onBatched:     onBatched,
 		notifyQueueCh: notifyQueueCh,
-		queueMu:       newMu(&queueLogger),
 		unackedMu:     newRWMu(&queueLogger),
 		unacked:       make(map[int64]struct{}),
 		unassigned:    make(map[int64]*sqlcv1.V1QueueItem),
@@ -154,24 +184,39 @@ func (q *Queuer) Cleanup() {
 	q.cleanup()
 }
 
+// queue wakes loopQueue. It never blocks: when a wake-up is already buffered the new one
+// is dropped, which is safe because the buffered one has not been consumed yet, so the tick
+// it starts refills after this call returns.
 func (q *Queuer) queue(ctx context.Context) {
-	if ok := q.queueMu.TryLock(); !ok {
+	telemetryCtx, span := telemetry.NewSpan(ctx, "notify-queue")
+	defer span.End()
+
+	telemetry.WithAttributes(span,
+		telemetry.AttributeKV{Key: "tenant.id", Value: q.tenantId.String()},
+		telemetry.AttributeKV{Key: "queue.name", Value: q.queueName},
+	)
+
+	select {
+	case q.notifyQueueCh <- telemetry.GetCarrier(telemetryCtx):
+	default:
+	}
+}
+
+// queueAfter wakes loopQueue after delay. A queuer with a delayed wake already pending
+// keeps that one, so overlapping callers cost a single poll.
+func (q *Queuer) queueAfter(ctx context.Context, delay time.Duration) {
+	if !q.delayedWakePending.CompareAndSwap(false, true) {
 		return
 	}
 
-	go func() {
-		defer q.queueMu.Unlock()
+	time.AfterFunc(delay, func() {
+		q.delayedWakePending.Store(false)
+		q.queue(ctx)
+	})
+}
 
-		telemetryCtx, span := telemetry.NewSpan(ctx, "notify-queue")
-		defer span.End()
-
-		telemetry.WithAttributes(span,
-			telemetry.AttributeKV{Key: "tenant.id", Value: q.tenantId.String()},
-			telemetry.AttributeKV{Key: "queue.name", Value: q.queueName},
-		)
-
-		q.notifyQueueCh <- telemetry.GetCarrier(telemetryCtx)
-	}()
+func (q *Queuer) hasUnassigned() bool {
+	return q.unassignedCount.Load() > 0
 }
 
 func (q *Queuer) loopQueue(ctx context.Context) {
@@ -201,8 +246,12 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 		case carrier = <-q.notifyQueueCh:
 		}
 
-		// re-arm immediately so early `continue` paths below can't stall the loop; re-armed
-		// again after the refill once the empty-poll streak is known
+		// anything that changes worker capacity from here on may happen while this
+		// tick's misses are unacked, so we track this and requeue if the epoch changes
+		prevEpoch := q.s.capacityEpochNow()
+
+		// reset the timer immediately so early `continue` paths below can't stall the loop; it is
+		// reset again after assignment once the empty-poll streak is known
 		resetTimer()
 
 		q.l.Debug().Ctx(ctx).Msg("queue loop tick")
@@ -221,36 +270,22 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 
 		start := time.Now()
 		checkpoint := start
-		var err error
 
-		if q.hasRateLimits {
-			_, err := q.repo.RequeueRateLimitedItems(ctx, q.tenantId, q.queueName)
-
-			if err != nil {
-				q.l.Error().Ctx(ctx).Err(err).Msg("error requeuing rate limited items")
-			}
-		}
+		q.requeueRateLimitedItems(ctx)
 
 		qis, err := q.refillQueue(ctx)
 
 		if err != nil {
 			span.RecordError(err)
 			span.End()
-			q.l.Error().Ctx(ctx).Err(err).Msg("error refilling queue")
+
+			logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error refilling queue")
+
 			continue
 		}
 
 		q.l.Debug().Ctx(ctx).Int("refilled_items", len(qis)).Msg("refilled queue")
 		telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "queue.item_count", Value: len(qis)})
-
-		if len(qis) == 0 {
-			q.consecutiveEmptyPolls++
-		} else {
-			q.consecutiveEmptyPolls = 0
-		}
-
-		// re-arm with the interval reflecting the latest empty-poll streak
-		resetTimer()
 
 		// NOTE: we don't terminate early out of this loop because calling `tryAssign` is necessary
 		// for calling the scheduling extensions.
@@ -258,21 +293,19 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 		refillTime := time.Since(checkpoint)
 		checkpoint = time.Now()
 
-		rls, err := q.repo.GetTaskRateLimits(ctx, nil, qis)
+		rls, rlDefinitions, err := q.repo.GetTaskRateLimits(ctx, nil, qis)
 
 		if err != nil {
 			span.RecordError(err)
 			span.End()
 
-			q.l.Error().Ctx(ctx).Err(err).Msg("error getting rate limits")
+			logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error getting rate limits")
 
 			q.unackedToUnassigned(qis)
 			continue
 		}
 
-		if len(rls) > 0 {
-			q.hasRateLimits = true
-		}
+		q.s.rl.addDefinitions(rlDefinitions)
 
 		rateLimitTime := time.Since(checkpoint)
 		checkpoint = time.Now()
@@ -301,7 +334,8 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 		if err != nil {
 			span.RecordError(err)
 			span.End()
-			q.l.Error().Ctx(ctx).Err(err).Msg("error getting desired labels")
+
+			logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error getting desired labels")
 
 			q.unackedToUnassigned(qis)
 			continue
@@ -315,7 +349,8 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 		if err != nil {
 			span.RecordError(err)
 			span.End()
-			q.l.Error().Err(err).Msg("error getting batch configs")
+
+			logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Err(err).Msg("error getting batch configs")
 
 			q.unackedToUnassigned(qis)
 			continue
@@ -329,7 +364,8 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 		if err != nil {
 			span.RecordError(err)
 			span.End()
-			q.l.Error().Ctx(ctx).Err(err).Msg("error getting step slot requests")
+
+			logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error getting step slot requests")
 
 			q.unackedToUnassigned(qis)
 			continue
@@ -346,8 +382,22 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 
 		startingQiLength := len(qis)
 		processedQiLength := 0
+		unassignedReturned := 0
+
+		isEmptyPoll := true
+		q.earliestUnassignedScheduleTimeoutAt = time.Time{}
 
 		for r := range assignCh {
+			isEmptyPoll = isEmptyPoll && r.canWaitForRestoredCapacity()
+
+			for _, qi := range r.unassigned {
+				scheduleTimeoutAt := qi.ScheduleTimeoutAt.Time
+
+				if !scheduleTimeoutAt.IsZero() && (q.earliestUnassignedScheduleTimeoutAt.IsZero() || scheduleTimeoutAt.Before(q.earliestUnassignedScheduleTimeoutAt)) {
+					q.earliestUnassignedScheduleTimeoutAt = scheduleTimeoutAt
+				}
+			}
+
 			wg.Add(1)
 
 			// asynchronously flush to database
@@ -360,6 +410,7 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 
 				countMu.Lock()
 				count += numFlushed
+				unassignedReturned += len(ar.unassigned)
 				processedQiLength += len(ar.assigned) + len(ar.buffered) + len(ar.batched) + len(ar.unassigned) + len(ar.schedulingTimedOut) + len(ar.rateLimited) + len(ar.rateLimitedToMove)
 				countMu.Unlock()
 
@@ -479,6 +530,14 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 			).Dur("elapsed", elapsed).Int("item_count", len(qis)).Msg("queue processing took longer than 100ms")
 		}
 
+		if isEmptyPoll {
+			q.consecutiveEmptyPolls++
+		} else {
+			q.consecutiveEmptyPolls = 0
+		}
+
+		resetTimer()
+
 		// if we processed all queue items, queue again
 		prevQis := qis
 
@@ -489,6 +548,10 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 			countMu.Lock()
 			if len(prevQis) > 0 && count == len(prevQis) {
 				q.queue(context.Background())
+			} else if unassignedReturned > 0 && q.s.isWorkerCapacityUpdated(prevEpoch) {
+				// we might have missed a capacity update while trying to assign slots, so we requeue
+				// again
+				q.queue(ctx)
 			}
 
 			if startingQiLength != processedQiLength {
@@ -506,6 +569,35 @@ func (q *Queuer) loopQueue(ctx context.Context) {
 	}
 }
 
+// requeueRateLimitedItems moves due rate-limited items back into the queue once
+// nextRateLimitRequeueAt has passed, then schedules the next run: the earliest parked refill
+// time if it falls within queuePollInterval, otherwise one queuePollInterval from now.
+func (q *Queuer) requeueRateLimitedItems(ctx context.Context) {
+	now := time.Now()
+
+	if now.UnixNano() < q.nextRateLimitRequeueAt.Load() {
+		return
+	}
+
+	next := now.Add(queuePollInterval)
+
+	nextRequeueAfter, err := q.repo.RequeueRateLimitedItems(ctx, q.tenantId, q.queueName)
+
+	if err != nil {
+		logger.ShutdownAware(ctx, q.l, err, zerolog.ErrorLevel).Ctx(ctx).Err(err).Msg("error requeuing rate limited items")
+	} else if nextRequeueAfter == nil {
+		q.earliestRateLimitRefillAt = time.Time{}
+	} else {
+		q.earliestRateLimitRefillAt = *nextRequeueAfter
+
+		if nextRequeueAfter.Before(next) {
+			next = *nextRequeueAfter
+		}
+	}
+
+	q.nextRateLimitRequeueAt.Store(next.UnixNano())
+}
+
 func (q *Queuer) refillQueue(ctx context.Context) ([]*sqlcv1.V1QueueItem, error) {
 	q.unackedMu.Lock()
 	defer q.unackedMu.Unlock()
@@ -521,7 +613,7 @@ func (q *Queuer) refillQueue(ctx context.Context) ([]*sqlcv1.V1QueueItem, error)
 
 	// determine whether we need to replenish with the following cases:
 	// - we last replenished more than 1 second ago
-	// - if we are at less than 50% of the limit, we always attempt to replenish
+	// - if we hold fewer unassigned items than the limit, we always attempt to replenish
 	replenish := false
 
 	if len(curr) < q.limit {
@@ -543,15 +635,27 @@ func (q *Queuer) refillQueue(ctx context.Context) ([]*sqlcv1.V1QueueItem, error)
 		if err != nil {
 			return nil, err
 		}
-	}
 
-	newCurr := make([]*sqlcv1.V1QueueItem, 0, len(curr))
+		// Drop unassigned items this read didn't return. Either their rows left the table outside
+		// this queuer (for example, the task was cancelled), or they rank below the read and come
+		// back once a read includes them.
+		inRead := make(map[int64]struct{}, len(curr))
 
-	for _, qi := range curr {
-		if _, ok := q.unacked[qi.ID]; !ok {
-			newCurr = append(newCurr, qi)
+		for _, qi := range curr {
+			inRead[qi.ID] = struct{}{}
 		}
+
+		maps.DeleteFunc(q.unassigned, func(id int64, _ *sqlcv1.V1QueueItem) bool {
+			_, ok := inRead[id]
+			return !ok
+		})
+
+		q.unassignedCount.Store(int64(len(q.unassigned)))
 	}
+
+	newCurr := enumerables.Filter(curr, func(qi *sqlcv1.V1QueueItem) bool {
+		return !enumerables.HasKey(q.unacked, qi.ID)
+	})
 
 	// add all newCurr to unacked so we don't assign them again
 	for _, qi := range newCurr {
@@ -617,6 +721,8 @@ func (q *Queuer) ack(r *assignResults) {
 		delete(q.unacked, rateLimitedItem.qi.ID)
 		q.unassigned[rateLimitedItem.qi.ID] = rateLimitedItem.qi
 	}
+
+	q.unassignedCount.Store(int64(len(q.unassigned)))
 }
 
 func (q *Queuer) unackedToUnassigned(items []*sqlcv1.V1QueueItem) {
@@ -630,6 +736,8 @@ func (q *Queuer) unackedToUnassigned(items []*sqlcv1.V1QueueItem) {
 		delete(q.unacked, item.ID)
 		q.unassigned[item.ID] = item
 	}
+
+	q.unassignedCount.Store(int64(len(q.unassigned)))
 }
 
 func (q *Queuer) flushToDatabase(ctx context.Context, r *assignResults) int {
@@ -715,6 +823,7 @@ func (q *Queuer) flushToDatabase(ctx context.Context, r *assignResults) int {
 			ExceededUnits:  rateLimitedItem.exceededUnits,
 			ExceededVal:    rateLimitedItem.exceededVal,
 			NextRefillAt:   rateLimitedItem.nextRefillAt,
+			PausedUntil:    rateLimitedItem.pausedUntil,
 			TaskId:         rateLimitedItem.qi.TaskID,
 			TaskInsertedAt: rateLimitedItem.qi.TaskInsertedAt,
 			RetryCount:     rateLimitedItem.qi.RetryCount,
@@ -728,6 +837,7 @@ func (q *Queuer) flushToDatabase(ctx context.Context, r *assignResults) int {
 			ExceededUnits:  rateLimitedItemToMove.exceededUnits,
 			ExceededVal:    rateLimitedItemToMove.exceededVal,
 			NextRefillAt:   rateLimitedItemToMove.nextRefillAt,
+			PausedUntil:    rateLimitedItemToMove.pausedUntil,
 			TaskId:         rateLimitedItemToMove.qi.TaskID,
 			TaskInsertedAt: rateLimitedItemToMove.qi.TaskInsertedAt,
 			RetryCount:     rateLimitedItemToMove.qi.RetryCount,
@@ -766,6 +876,10 @@ func (q *Queuer) flushToDatabase(ctx context.Context, r *assignResults) int {
 		if batchedItem != nil && batchedItem.rateLimitAck != nil {
 			batchedItem.rateLimitAck()
 		}
+	}
+
+	if q.onBatched != nil && len(opts.Batched) > 0 {
+		q.onBatched(opts.Batched)
 	}
 
 	writeDuration := time.Since(begin)
@@ -852,12 +966,15 @@ func (q *Queuer) runOptimisticQueue(
 	tx *v1.OptimisticTx,
 	qis []*sqlcv1.V1QueueItem,
 	localWorkerIds map[uuid.UUID]struct{},
-) ([]*v1.AssignedItem, []*QueueResults, error) {
-	rls, err := q.repo.GetTaskRateLimits(ctx, tx, qis)
+) ([]*v1.AssignedItem, []*QueueResults, []*sqlcv1.V1QueueItem, error) {
+	rls, rlDefinitions, err := q.repo.GetTaskRateLimits(ctx, tx, qis)
 
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+
+	// not deferred to post-commit: a new key's row must exist before use() below, and a rolled-back trigger only leaves an unused row
+	q.s.rl.addDefinitions(rlDefinitions)
 
 	stepIds := make([]uuid.UUID, 0, len(qis))
 	taskIdToDesiredLabelsFromTrigger := make(map[int64][]*sqlcv1.GetDesiredLabelsRow)
@@ -880,38 +997,46 @@ func (q *Queuer) runOptimisticQueue(
 	}
 	batchConfigs, err := q.repo.GetStepBatchConfigs(ctx, tx, stepIds)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	labels, err := q.repo.GetDesiredLabels(ctx, tx, stepIds)
 
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	stepRequests, err := q.repo.GetStepSlotRequests(ctx, tx, stepIds)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	assignCh := q.s.tryAssign(ctx, qis, labels, stepRequests, rls, taskIdToDesiredLabelsFromTrigger, batchConfigs)
 
 	var allLocalAssigned []*v1.AssignedItem
 	var allQueueResults []*QueueResults
+	var allBatched []*sqlcv1.V1QueueItem
 
 	for r := range assignCh {
 		// no parallelization since we're in a transaction
 		assigned, queueResults, err := q.flushToDatabaseOptimistic(ctx, r, tx, localWorkerIds)
 
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
 		allLocalAssigned = append(allLocalAssigned, assigned...)
 		allQueueResults = append(allQueueResults, queueResults)
+
+		for _, batchedItem := range r.batched {
+			if batchedItem != nil && batchedItem.qi != nil {
+				allBatched = append(allBatched, batchedItem.qi)
+			}
+		}
 	}
 
-	return allLocalAssigned, allQueueResults, nil
+	// batched items aren't committed until the caller commits tx, so the caller notifies for them
+	return allLocalAssigned, allQueueResults, allBatched, nil
 }
 
 func (q *Queuer) flushToDatabaseOptimistic(
@@ -971,6 +1096,7 @@ func (q *Queuer) flushToDatabaseOptimistic(
 			ExceededUnits:  rateLimitedItem.exceededUnits,
 			ExceededVal:    rateLimitedItem.exceededVal,
 			NextRefillAt:   rateLimitedItem.nextRefillAt,
+			PausedUntil:    rateLimitedItem.pausedUntil,
 			TaskId:         rateLimitedItem.qi.TaskID,
 			TaskInsertedAt: rateLimitedItem.qi.TaskInsertedAt,
 			RetryCount:     rateLimitedItem.qi.RetryCount,
@@ -984,6 +1110,7 @@ func (q *Queuer) flushToDatabaseOptimistic(
 			ExceededUnits:  rateLimitedItemToMove.exceededUnits,
 			ExceededVal:    rateLimitedItemToMove.exceededVal,
 			NextRefillAt:   rateLimitedItemToMove.nextRefillAt,
+			PausedUntil:    rateLimitedItemToMove.pausedUntil,
 			TaskId:         rateLimitedItemToMove.qi.TaskID,
 			TaskInsertedAt: rateLimitedItemToMove.qi.TaskInsertedAt,
 			RetryCount:     rateLimitedItemToMove.qi.RetryCount,

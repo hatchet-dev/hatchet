@@ -1,45 +1,37 @@
 import asyncio
 import ctypes
-import functools
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import is_dataclass
-from enum import Enum
-from multiprocessing import Queue
 from textwrap import dedent
 from threading import Thread, current_thread
-from typing import Any, Literal, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 from pydantic import BaseModel, TypeAdapter
 
-from hatchet_sdk.client import Client
 from hatchet_sdk.clients.admin import AdminClient
 from hatchet_sdk.clients.dispatcher.dispatcher import DispatcherClient
-from hatchet_sdk.clients.events import EventClient
 from hatchet_sdk.clients.listeners.durable_event_listener import (
     DurableEventListener,
-)
-from hatchet_sdk.clients.listeners.legacy.pre_eviction_durable_event_listener import (
-    PreEvictionDurableEventListener,
 )
 from hatchet_sdk.clients.listeners.run_event_listener import RunEventListenerClient
 from hatchet_sdk.clients.listeners.workflow_listener import PooledWorkflowRunListener
 from hatchet_sdk.config import ClientConfig
 from hatchet_sdk.context.context import Context, DurableContext
-from hatchet_sdk.context.worker_context import WorkerContext
 from hatchet_sdk.contracts.dispatcher_pb2 import (
     STEP_EVENT_TYPE_COMPLETED,
     STEP_EVENT_TYPE_FAILED,
     STEP_EVENT_TYPE_STARTED,
 )
-from hatchet_sdk.deprecated.deprecation import semver_less_than
-from hatchet_sdk.engine_version import MinEngineVersion
+from hatchet_sdk.engine_version import MinEngineVersion, semver_less_than
 from hatchet_sdk.exceptions import (
     IllegalTaskOutputError,
-    NonRetryableException,
+    NonRetryableError,
+    RetryAfterError,
     TaskRunError,
 )
+from hatchet_sdk.features.events import EventClient
 from hatchet_sdk.features.runs import RunsClient
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import (
@@ -54,8 +46,8 @@ from hatchet_sdk.runnables.contextvars import (
     ctx_durable_context,
     ctx_hatchet_context,
     ctx_hatchet_span_attributes,
-    ctx_step_run_id,
     ctx_task_retry_count,
+    ctx_task_run_external_id,
     ctx_worker_id,
     ctx_workflow_run_id,
     spawn_index_lock,
@@ -73,7 +65,7 @@ from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
 from hatchet_sdk.types.labels import WorkerLabel
 from hatchet_sdk.utils.cache import BoundedDict
 from hatchet_sdk.utils.serde import remove_null_unicode_character
-from hatchet_sdk.utils.typing import STOP_LOOP_TYPE
+from hatchet_sdk.utils.typing import STOP_LOOP_TYPE, JSONSerializableMapping
 from hatchet_sdk.worker.action_listener_process import (
     ActionEvent,
     QueuedBatchActionEvent,
@@ -89,22 +81,26 @@ from hatchet_sdk.worker.runner.utils.capture_logs import (
     ContextVarToCopyOtelContext,
     ContextVarToCopySpanAttributes,
     ContextVarToCopyStr,
-    copy_context_vars,
+    set_context_vars,
 )
+from hatchet_sdk.worker.slot_usage import (
+    SharedSlotUsageByPool,
+    add_slot_requests,
+    publish_slot_usage,
+    subtract_slot_requests,
+)
+
+if TYPE_CHECKING:
+    from multiprocessing import Queue
+
+    from hatchet_sdk.utils.typing import STOP_LOOP_TYPE
 
 try:
     from opentelemetry import context as otel_context
 
-    _HAS_OTEL = True
+    _opentelemetry_is_installed = True
 except ImportError:
-    _HAS_OTEL = False
-
-
-class WorkerStatus(Enum):
-    INITIALIZED = 1
-    STARTING = 2
-    HEALTHY = 3
-    UNHEALTHY = 4
+    _opentelemetry_is_installed = False
 
 
 class Runner:
@@ -114,15 +110,18 @@ class Runner:
         config: ClientConfig,
         slots: int,
         durable_slots: int,
-        handle_kill: bool,
         action_registry: dict[str, Task[TWorkflowInput, R]],
         labels: list[WorkerLabel],
-        lifespan_context: Any | None,
+        lifespan_context: Any | None,  # noqa: ANN401
         log_sender: AsyncLogSender,
         engine_version: str | None = None,
-    ):
+        shared_slot_usage_by_pool: SharedSlotUsageByPool | None = None,
+    ) -> None:
         self.config = config
         self.engine_version = engine_version
+        self.shared_slot_usage_by_pool = shared_slot_usage_by_pool or {}
+        self.slot_requests_by_running_task: dict[ActionKey, dict[str, int]] = {}
+        self.used_slots_by_pool: dict[str, int] = {}
 
         self.slots = slots
         self.durable_slots = durable_slots
@@ -139,7 +138,6 @@ class Runner:
         self.running_tasks = set[asyncio.Task[Exception | None]]()
 
         self.killing = False
-        self.handle_kill = handle_kill
 
         self.dispatcher_client = DispatcherClient(self.config)
         self.workflow_run_event_listener = RunEventListenerClient(self.config)
@@ -159,38 +157,33 @@ class Runner:
         self.event_client = EventClient(self.config)
 
         has_durable_tasks = any(
-            task.is_durable for task in self.action_registry.values()
+            task._is_durable for task in self.action_registry.values()
         )
-        self._supports_durable_eviction = bool(
+        self._supports_retry_after = bool(
             engine_version
-            and not semver_less_than(engine_version, MinEngineVersion.DURABLE_EVICTION)
+            and not semver_less_than(engine_version, MinEngineVersion.RETRY_AFTER)
         )
 
-        self.durable_event_listener: (
-            DurableEventListener | PreEvictionDurableEventListener | None
-        )
-        if has_durable_tasks and self._supports_durable_eviction:
-            self.durable_event_listener = DurableEventListener(
+        self.durable_event_listener: DurableEventListener | None = (
+            DurableEventListener(
                 self.config,
                 admin_client=self.admin_client,
                 on_server_evict=self._server_evict_callback,
             )
-        elif has_durable_tasks:
-            self.durable_event_listener = PreEvictionDurableEventListener(self.config)
-        else:
-            self.durable_event_listener = None
+            if has_durable_tasks
+            else None
+        )
 
+        self.durable_event_listener_task: asyncio.Task[None] | None = None
         self.durable_eviction_manager: DurableEvictionManager | None = None
 
-        self.worker_context = WorkerContext(
-            labels=labels, client=Client(config=config).dispatcher
-        )
         self.worker_labels = labels
 
         self.lifespan_context = lifespan_context
         self.log_sender = log_sender
         self.worker_id: str | None = None
 
+        self.monitoring_task: asyncio.Task[None] | None = None
         if self.config.enable_thread_pool_monitoring:
             self.start_background_monitoring()
 
@@ -212,14 +205,15 @@ class Runner:
                 )
                 self.durable_eviction_manager.start()
 
-        t: asyncio.Task[Exception | None] | None = None
         match action.action_type:
             case ActionType.START_STEP_RUN:
-                log = f"run: start step: {action.action_id}/{action.step_run_id}"
+                log = (
+                    f"run: start task: {action.action_id}/{action.task_run_external_id}"
+                )
                 logger.info(log)
-                t = asyncio.create_task(self.handle_start_step_run(action))
+                t = asyncio.create_task(self.handle_start_task_run(action))
             case ActionType.CANCEL_STEP_RUN:
-                log = f"cancel: step run:  {action.action_id}/{action.step_run_id}/{action.retry_count}"
+                log = f"cancel: task run:  {action.action_id}/{action.task_run_external_id}/{action.retry_count}"
                 logger.info(log)
                 t = asyncio.create_task(self.handle_cancel_action(action))
             case ActionType.START_BATCH:
@@ -229,10 +223,10 @@ class Runner:
             case _:
                 log = f"unknown action type: {action.action_type}"
                 logger.error(log)
+                return
 
-        if t is not None:
-            self.running_tasks.add(t)
-            t.add_done_callback(lambda task: self.running_tasks.discard(task))
+        self.running_tasks.add(t)
+        t.add_done_callback(lambda task: self.running_tasks.discard(task))
 
     def _eviction_cancel_callback(self, key: ActionKey) -> None:
         """Called from DurableEvictionManager when it evicts a run."""
@@ -243,7 +237,7 @@ class Runner:
                 self.durable_event_listener, DurableEventListener
             ) and isinstance(ctx, DurableContext):
                 self.durable_event_listener.cleanup_task_state(
-                    ctx.step_run_id, ctx.invocation_count
+                    ctx._task_run_external_id, ctx.invocation_count
                 )
             self.cancellations[key] = True
         if key in self.tasks:
@@ -268,12 +262,27 @@ class Runner:
             if isinstance(ctx, DurableContext):
                 invocation_count = ctx.invocation_count
         await self.durable_event_listener.send_evict_invocation(
-            durable_task_external_id=rec.step_run_id,
+            durable_task_external_id=rec.task_run_external_id,
             invocation_count=invocation_count,
             reason=rec.eviction_reason,
         )
 
-    def step_run_callback(
+    def _retry_after_ms(
+        self, e: BaseException, action_id: str, retries: int
+    ) -> int | None:
+        if not isinstance(e, RetryAfterError):
+            return None
+
+        if not self._supports_retry_after:
+            logger.warning(
+                f"RetryAfterError requires engine >= {MinEngineVersion.RETRY_AFTER.value} "
+                f"(connected: {self.engine_version or 'unknown'}). Task {action_id} raised it, so the engine "
+                f"will handle the failure with the task's retry policy (retries={retries}) instead of the requested delay."
+            )
+
+        return e.after_ms
+
+    def task_run_callback(
         self, action: Action, t: Task[TWorkflowInput, R]
     ) -> Callable[[asyncio.Task[Any]], None]:
         def inner_callback(task: asyncio.Task[Any]) -> None:
@@ -286,34 +295,36 @@ class Runner:
             try:
                 output = task.result()
             except Exception as e:
-                should_not_retry = isinstance(e, NonRetryableException)
+                should_not_retry = isinstance(e, NonRetryableError)
+                retry_after_ms = self._retry_after_ms(e, action.action_id, t._retries)
 
-                exc = TaskRunError.from_exception(e, action.step_run_id)
+                exc = TaskRunError._from_exception(e, action.task_run_external_id)
 
                 # This except is coming from the application itself, so we want to send that to the Hatchet instance
                 self.event_queue.put(
                     ActionEvent(
                         action=action,
                         type=STEP_EVENT_TYPE_FAILED,
-                        payload=exc.serialize(include_metadata=True),
+                        payload=exc._serialize(include_metadata=True),
                         should_not_retry=should_not_retry,
+                        retry_after_ms=retry_after_ms,
                     )
                 )
 
                 # log as info if we're going to retry or we explicitly should _not_ retry
                 # so that e.g. Sentry does not get reported multiple exceptions from multiple retries of a single task
-                log_as_info = should_not_retry or action.retry_count < t.retries
+                log_as_info = should_not_retry or action.retry_count < t._retries
 
                 log_with_level = logger.info if log_as_info else logger.exception
 
                 log_with_level(
-                    f"failed step run: {action.action_id}/{action.step_run_id}\n{exc.serialize(include_metadata=False)}"
+                    f"failed task run: {action.action_id}/{action.task_run_external_id}\n{exc._serialize(include_metadata=False)}"
                 )
 
                 return
 
             try:
-                output = self.serialize_output(t._validators.step_output, output)
+                output = self.serialize_output(t._validators.task_output, output)
 
                 self.event_queue.put(
                     ActionEvent(
@@ -324,23 +335,25 @@ class Runner:
                     )
                 )
             except IllegalTaskOutputError as e:
-                exc = TaskRunError.from_exception(e, action.step_run_id)
+                exc = TaskRunError._from_exception(e, action.task_run_external_id)
                 self.event_queue.put(
                     ActionEvent(
                         action=action,
                         type=STEP_EVENT_TYPE_FAILED,
-                        payload=exc.serialize(include_metadata=True),
+                        payload=exc._serialize(include_metadata=True),
                         should_not_retry=False,
                     )
                 )
 
                 logger.exception(
-                    f"failed step run: {action.action_id}/{action.step_run_id}\n{exc.serialize(include_metadata=False)}"
+                    f"failed task run: {action.action_id}/{action.task_run_external_id}\n{exc._serialize(include_metadata=False)}"
                 )
 
                 return
 
-            logger.info(f"finished step run: {action.action_id}/{action.step_run_id}")
+            logger.info(
+                f"finished task run: {action.action_id}/{action.task_run_external_id}"
+            )
 
         return inner_callback
 
@@ -351,10 +364,10 @@ class Runner:
         action: Action,
         dependencies: dict[str, Any],
     ) -> R:
-        if action.step_run_id:
+        if action.task_run_external_id:
             self.threads[action.key] = current_thread()
 
-        return task.call(ctx, dependencies)
+        return task._call(ctx, dependencies)
 
     # We wrap all actions in an async func
     async def async_wrapped_action_func(
@@ -363,97 +376,101 @@ class Runner:
         task: Task[TWorkflowInput, R],
         action: Action,
     ) -> R:
-        ctx_step_run_id.set(action.step_run_id)
+        ctx_task_run_external_id.set(action.task_run_external_id)
         ctx_workflow_run_id.set(action.workflow_run_id)
         ctx_worker_id.set(action.worker_id)
         ctx_action_key.set(action.key)
         ctx_additional_metadata.set(action.additional_metadata)
         ctx_task_retry_count.set(action.retry_count)
         ctx_durable_context.set(
-            ctx if isinstance(ctx, DurableContext) and task.is_durable else None
+            ctx if isinstance(ctx, DurableContext) and task._is_durable else None
         )
 
         async with task._unpack_dependencies_with_cleanup(ctx) as dependencies:
             try:
                 if task._is_async_function:
-                    return await task.aio_call(ctx, dependencies)
+                    return await task._aio_call(ctx, dependencies)
 
-                pfunc = functools.partial(
+                context_vars_to_copy = [
+                    ContextVarToCopy(
+                        var=ContextVarToCopyStr(
+                            name="ctx_task_run_external_id",
+                            value=action.task_run_external_id,
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopyStr(
+                            name="ctx_workflow_run_id",
+                            value=action.workflow_run_id,
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopyStr(
+                            name="ctx_worker_id",
+                            value=action.worker_id,
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopyStr(
+                            name="ctx_action_key",
+                            value=action.key,
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopyDict(
+                            name="ctx_additional_metadata",
+                            value=action.additional_metadata,
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopyInt(
+                            name="ctx_task_retry_count",
+                            value=action.retry_count,
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopyHatchetContext(
+                            name="ctx_hatchet_context",
+                            value=ctx,
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopySpanAttributes(
+                            name="ctx_hatchet_span_attributes",
+                            value=ctx_hatchet_span_attributes.get(),
+                        )
+                    ),
+                    ContextVarToCopy(
+                        var=ContextVarToCopyOtelContext(
+                            name="ctx_otel_context",
+                            value=(
+                                otel_context.get_current()  # pyright: ignore[reportPossiblyUnboundVariable]
+                                if _opentelemetry_is_installed
+                                else None
+                            ),
+                        )
+                    ),
+                ]
+
+                def run_action_in_thread() -> R:
                     # we must copy the context vars to the new thread, as only asyncio natively supports
                     # contextvars
-                    copy_context_vars,
-                    [
-                        ContextVarToCopy(
-                            var=ContextVarToCopyStr(
-                                name="ctx_step_run_id",
-                                value=action.step_run_id,
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopyStr(
-                                name="ctx_workflow_run_id",
-                                value=action.workflow_run_id,
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopyStr(
-                                name="ctx_worker_id",
-                                value=action.worker_id,
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopyStr(
-                                name="ctx_action_key",
-                                value=action.key,
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopyDict(
-                                name="ctx_additional_metadata",
-                                value=action.additional_metadata,
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopyInt(
-                                name="ctx_task_retry_count",
-                                value=action.retry_count,
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopyHatchetContext(
-                                name="ctx_hatchet_context",
-                                value=ctx,
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopySpanAttributes(
-                                name="ctx_hatchet_span_attributes",
-                                value=ctx_hatchet_span_attributes.get(),
-                            )
-                        ),
-                        ContextVarToCopy(
-                            var=ContextVarToCopyOtelContext(
-                                name="ctx_otel_context",
-                                value=otel_context.get_current() if _HAS_OTEL else None,
-                            )
-                        ),
-                    ],
-                    self.thread_action_func,
-                    ctx,
-                    task,
-                    action,
-                    dependencies,
-                )
+                    set_context_vars(context_vars_to_copy)
+                    return self.thread_action_func(ctx, task, action, dependencies)
 
                 loop = asyncio.get_event_loop()
                 return await loop.run_in_executor(
-                    self.thread_pool,
-                    pfunc,
+                    self.thread_pool, run_action_in_thread
                 )
             finally:
                 self.cleanup_run_id(action.key)
 
-    def _cast_input(self, task: Task[TWorkflowInput, R], input: Any) -> TWorkflowInput:
+    def _cast_input(
+        self, task: Task[TWorkflowInput, R], input: JSONSerializableMapping
+    ) -> TWorkflowInput:
+        if not task._workflow.input_validator:
+            return cast("TWorkflowInput", None)
+
         return task._workflow.input_validator.validate_python(
             input, context=HATCHET_PYDANTIC_SENTINEL
         )
@@ -495,32 +512,35 @@ class Runner:
         task_inputs = self._create_batch_input(task, action)
         context = self.create_context(action=action, task=task, is_durable=False)
 
+        self._start_counting_slots(action.key, {"default": 1})
+
         try:
             if task._is_async_function:
-                outputs = await cast(Any, task._fn)(task_inputs, context)
+                outputs = await cast("Any", task._fn)(task_inputs, context)
             else:
                 loop = asyncio.get_running_loop()
                 outputs = await loop.run_in_executor(
                     self.thread_pool,
-                    lambda: cast(Any, task._fn)(task_inputs, context),
+                    lambda: cast("Any", task._fn)(task_inputs, context),
                 )
 
             if context.is_cancelled:
                 return
 
-            broadcast = task.batch is not None and task.batch.broadcast_output
+            broadcast = task._batch is not None and task._batch.broadcast_output
 
             if broadcast:
                 try:
                     serialized = self.serialize_output(
-                        task._validators.step_output, outputs
+                        task._validators.task_output, outputs
                     )
                     if not serialized:
                         raise ValueError(
                             f"Batch task {action_id} returned empty broadcast output"
                         )
                 except Exception as e:
-                    should_not_retry = isinstance(e, NonRetryableException)
+                    should_not_retry = isinstance(e, NonRetryableError)
+                    retry_after_ms = self._retry_after_ms(e, action_id, task._retries)
                     self.event_queue.put(
                         QueuedBatchActionEvent(
                             action=action,
@@ -528,10 +548,11 @@ class Runner:
                             items=[
                                 BatchEventItem(
                                     task_run_external_id=ext_id,
-                                    payload=TaskRunError.from_exception(
+                                    payload=TaskRunError._from_exception(
                                         e, ext_id
-                                    ).serialize(include_metadata=True),
+                                    )._serialize(include_metadata=True),
                                     should_not_retry=should_not_retry,
+                                    retry_after_ms=retry_after_ms,
                                 )
                                 for ext_id in action.batch_items
                             ],
@@ -556,36 +577,38 @@ class Runner:
                         f"Batch task '{action_id}' must return a dict of outputs"
                     )
 
-                if len(outputs) != len(action.batch_items):
+                outputs_by_task_run_id = cast("dict[BatchMemberId, object]", outputs)
+
+                if len(outputs_by_task_run_id) != len(action.batch_items):
                     raise ValueError(
-                        f"Batch task '{action_id}' returned {len(outputs)} outputs for {len(action.batch_items)} inputs"
+                        f"Batch task '{action_id}' returned {len(outputs_by_task_run_id)} outputs for {len(action.batch_items)} inputs"
                     )
 
-                output_ids = set(outputs)
+                output_ids = set(outputs_by_task_run_id)
                 input_ids = set(action.batch_items)
                 if diff := output_ids.difference(input_ids):
                     raise ValueError(
-                        f"Batch task '{action_id}' returned outputs for unknown step run ids: {diff}"
+                        f"Batch task '{action_id}' returned outputs for unknown task run ids: {diff}"
                     )
 
                 completed_items: list[BatchEventItem] = []
                 failed_items: list[BatchEventItem] = []
 
-                for step_run_id, output in outputs.items():
+                for task_run_external_id, output in outputs_by_task_run_id.items():
                     try:
                         serialized = self.serialize_output(
-                            task._validators.step_output, output
+                            task._validators.task_output, output
                         )
                         if not serialized:
                             raise ValueError(
-                                f"Batch task {action_id} has step run id {step_run_id} with empty output"
+                                f"Batch task {action_id} has task run id {task_run_external_id} with empty output"
                             )
                     except Exception as e:
-                        exc = TaskRunError.from_exception(e, step_run_id)
+                        exc = TaskRunError._from_exception(e, task_run_external_id)
                         failed_items.append(
                             BatchEventItem(
-                                task_run_external_id=step_run_id,
-                                payload=exc.serialize(include_metadata=True),
+                                task_run_external_id=task_run_external_id,
+                                payload=exc._serialize(include_metadata=True),
                                 should_not_retry=False,
                             )
                         )
@@ -593,7 +616,7 @@ class Runner:
 
                     completed_items.append(
                         BatchEventItem(
-                            task_run_external_id=step_run_id,
+                            task_run_external_id=task_run_external_id,
                             payload=serialized,
                         )
                     )
@@ -620,7 +643,8 @@ class Runner:
             logger.exception(
                 f"Batch task '{action_id}' failed for batch {action.batch_id}"
             )
-            should_not_retry = isinstance(e, NonRetryableException)
+            should_not_retry = isinstance(e, NonRetryableError)
+            retry_after_ms = self._retry_after_ms(e, action_id, task._retries)
             self.event_queue.put(
                 QueuedBatchActionEvent(
                     action=action,
@@ -628,15 +652,18 @@ class Runner:
                     items=[
                         BatchEventItem(
                             task_run_external_id=ext_id,
-                            payload=TaskRunError.from_exception(e, ext_id).serialize(
+                            payload=TaskRunError._from_exception(e, ext_id)._serialize(
                                 include_metadata=True
                             ),
                             should_not_retry=should_not_retry,
+                            retry_after_ms=retry_after_ms,
                         )
                         for ext_id in action.batch_items
                     ],
                 )
             )
+        finally:
+            self._stop_counting_slots(action.key)
 
     async def log_thread_pool_status(self) -> None:
         thread_pool_details = {
@@ -679,22 +706,48 @@ class Runner:
         self.monitoring_task = loop.create_task(self._start_monitoring())
         logger.debug("started thread pool monitoring background task")
 
+    def _start_counting_slots(
+        self, key: ActionKey, slot_requests: dict[str, int]
+    ) -> None:
+        if not self.shared_slot_usage_by_pool:
+            return
+
+        self._stop_counting_slots(key)
+        self.slot_requests_by_running_task[key] = slot_requests
+        self.used_slots_by_pool = add_slot_requests(
+            self.used_slots_by_pool, slot_requests
+        )
+        publish_slot_usage(self.shared_slot_usage_by_pool, self.used_slots_by_pool)
+
+    def _stop_counting_slots(self, key: ActionKey) -> None:
+        slot_requests = self.slot_requests_by_running_task.pop(key, None)
+
+        if slot_requests is None:
+            return
+
+        self.used_slots_by_pool = subtract_slot_requests(
+            self.used_slots_by_pool, slot_requests
+        )
+        publish_slot_usage(self.shared_slot_usage_by_pool, self.used_slots_by_pool)
+
     def cleanup_run_id(self, key: ActionKey) -> None:
         if key in self.tasks:
             del self.tasks[key]
+
+        self._stop_counting_slots(key)
 
         if key in self.threads:
             del self.threads[key]
 
         if key in self.contexts:
             ctx = self.contexts[key]
-            if ctx.exit_flag:
+            if ctx._exit_flag:
                 self.cancellations[key] = True
             if isinstance(
                 self.durable_event_listener, DurableEventListener
             ) and isinstance(ctx, DurableContext):
                 self.durable_event_listener.cleanup_task_state(
-                    ctx.step_run_id, ctx.invocation_count
+                    ctx._task_run_external_id, ctx.invocation_count
                 )
             del self.contexts[key]
 
@@ -725,15 +778,13 @@ class Runner:
                 admin_client=self.admin_client,
                 event_client=self.event_client,
                 durable_event_listener=self.durable_event_listener,
-                worker=self.worker_context,
                 runs_client=self.runs_client,
                 lifespan_context=self.lifespan_context,
                 log_sender=self.log_sender,
-                max_attempts=task.retries + 1,
+                max_attempts=task._retries + 1,
                 task_name=task.name,
-                workflow_name=task.workflow.name,
+                workflow_name=task._workflow.name,
                 durable_eviction_manager=self.durable_eviction_manager,
-                engine_version=self.engine_version,
                 worker_labels=self.worker_labels,
             )
             if is_durable
@@ -743,22 +794,26 @@ class Runner:
                 admin_client=self.admin_client,
                 event_client=self.event_client,
                 durable_event_listener=self.durable_event_listener,
-                worker=self.worker_context,
                 runs_client=self.runs_client,
                 lifespan_context=self.lifespan_context,
                 log_sender=self.log_sender,
-                max_attempts=task.retries + 1,
+                max_attempts=task._retries + 1,
                 task_name=task.name,
-                workflow_name=task.workflow.name,
+                workflow_name=task._workflow.name,
                 worker_labels=self.worker_labels,
             )
+        )
+
+        loop = asyncio.get_running_loop()
+        ctx._on_slot_released = lambda: loop.call_soon_threadsafe(
+            self._stop_counting_slots, action.key
         )
 
         ctx_hatchet_context.set(ctx)
 
         return ctx
 
-    async def handle_start_step_run(self, action: Action) -> Exception | None:
+    async def handle_start_task_run(self, action: Action) -> Exception | None:
         action_name = action.action_id
 
         # Find the corresponding action function from the registry
@@ -781,13 +836,13 @@ class Runner:
                 )
             )
 
-            if action_func.is_durable and self.durable_eviction_manager is not None:
+            if action_func._is_durable and self.durable_eviction_manager is not None:
                 self.durable_eviction_manager.register_run(
                     action.key,
-                    step_run_id=action.step_run_id,
+                    task_run_external_id=action.task_run_external_id,
                     # FIXME: why is the engine returning nil for this?
                     invocation_count=action.durable_task_invocation_count or 1,
-                    eviction_policy=action_func.eviction_policy,
+                    eviction_policy=action_func._eviction_policy,
                 )
 
             loop = asyncio.get_event_loop()
@@ -795,8 +850,9 @@ class Runner:
                 self.async_wrapped_action_func(context, action_func, action)
             )
 
-            task.add_done_callback(self.step_run_callback(action, action_func))
+            task.add_done_callback(self.task_run_callback(action, action_func))
             self.tasks[action.key] = task
+            self._start_counting_slots(action.key, action_func._slot_requests)
 
             task_count.increment()
 
@@ -808,7 +864,7 @@ class Runner:
                 ## Used for the OTel instrumentor to capture exceptions
                 return e
 
-        ## Once the step run completes, we need to remove the workflow spawn index
+        ## Once the task run completes, we need to remove the workflow spawn index
         ## so we don't leak memory
         if action.key in workflow_spawn_indices:
             async with spawn_index_lock:
@@ -822,7 +878,7 @@ class Runner:
             if not thread.is_alive():
                 return
 
-            ident = cast(int, thread.ident)
+            ident = cast("int", thread.ident)
 
             logger.info(f"forcefully terminating thread {ident}")
 
@@ -873,7 +929,9 @@ class Runner:
             self.cleanup_run_id(key)
 
     def serialize_output(
-        self, validator: TypeAdapter[TaskPayloadForInternalUse], output: Any
+        self,
+        validator: TypeAdapter[TaskPayloadForInternalUse],
+        output: Any,  # noqa: ANN401
     ) -> str | None:
         if not output:
             return None

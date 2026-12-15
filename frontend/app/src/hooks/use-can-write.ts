@@ -11,3 +11,12 @@ export default function useCanWrite(): boolean {
   const { membership } = useTenantDetails();
   return membership !== TenantMemberRole.VIEWER;
 }
+
+/** True when the current user is a tenant admin or owner. False while membership is still loading. */
+export function useIsTenantAdmin(): boolean {
+  const { membership } = useTenantDetails();
+  return (
+    membership === TenantMemberRole.ADMIN ||
+    membership === TenantMemberRole.OWNER
+  );
+}

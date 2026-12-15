@@ -66,8 +66,6 @@ const (
 	CancelInProgress         WorkflowConcurrencyLimitStrategy = "CANCEL_IN_PROGRESS"
 	CancelNewest             WorkflowConcurrencyLimitStrategy = "CANCEL_NEWEST"
 	GroupRoundRobin          WorkflowConcurrencyLimitStrategy = "GROUP_ROUND_ROBIN"
-	DropNewest               WorkflowConcurrencyLimitStrategy = "DROP_NEWEST"
-	QueueNewest              WorkflowConcurrencyLimitStrategy = "QUEUE_NEWEST"
 	CancelQueuedExceptNewest WorkflowConcurrencyLimitStrategy = "CANCEL_QUEUED_EXCEPT_NEWEST"
 	CancelQueuedExceptOldest WorkflowConcurrencyLimitStrategy = "CANCEL_QUEUED_EXCEPT_OLDEST"
 )
@@ -157,7 +155,7 @@ type WorkflowStep struct {
 }
 
 type DefaultFilter struct {
-	Expression string                 `json:"expression"`
+	Expression string                 `json:"expression" validate:"required,celeventexpr"`
 	Scope      string                 `json:"scope"`
 	Payload    map[string]interface{} `json:"payload,omitempty"`
 }

@@ -1,6 +1,8 @@
 package repository
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -272,4 +274,107 @@ func TestMergeWorkflowConcurrencyOntoSingleTask(t *testing.T) {
 			t.Errorf("merged workflow concurrency should checksum the same as task concurrency\n  workflow: %s\n  task:     %s", csWorkflow, csTask)
 		}
 	})
+}
+
+func TestMergeWorkflowConcurrencyOntoOrchestrator(t *testing.T) {
+	workflowScoped := CreateConcurrencyOpts{Expression: "input.doc_id"}
+	tenantScoped := CreateConcurrencyOpts{Name: "shared", IsTenantScoped: true, Expression: "input.user_id"}
+
+	opts := &CreateWorkflowVersionOpts{
+		Name:        "multi-task",
+		Concurrency: []CreateConcurrencyOpts{workflowScoped, tenantScoped},
+		Tasks: []CreateStepOpts{
+			{ReadableId: "step1", Action: "default:step1"},
+			{ReadableId: "step2", Action: "default:step2", Parents: []string{"step1"}},
+		},
+	}
+	orchestrator := CreateStepOpts{ReadableId: "multi-task", IsDagOrchestrator: true}
+
+	mergeWorkflowConcurrencyOntoOrchestrator(opts, &orchestrator)
+
+	if opts.Concurrency != nil {
+		t.Fatalf("expected workflow concurrency to be cleared, got %d entries", len(opts.Concurrency))
+	}
+	if len(orchestrator.Concurrency) != 2 {
+		t.Fatalf("expected 2 orchestrator concurrency entries, got %d", len(orchestrator.Concurrency))
+	}
+	if orchestrator.Concurrency[0].Expression != workflowScoped.Expression || orchestrator.Concurrency[1].Name != tenantScoped.Name {
+		t.Errorf("expected entries in declared order, got %+v", orchestrator.Concurrency)
+	}
+}
+
+func TestFieldsSetDifferentlyFromRegisteredTask(t *testing.T) {
+	timeout := "30s"
+	retries := 3
+	backoffFactor := 2.0
+	labelValue := "gpu"
+
+	registeredTask := func() CreateStepOpts {
+		return CreateStepOpts{
+			ReadableId:          "task",
+			Action:              "task:task",
+			Timeout:             &timeout,
+			Retries:             &retries,
+			RetryBackoffFactor:  &backoffFactor,
+			RateLimits:          []CreateWorkflowStepRateLimitOpts{{Key: "limit", Units: &retries}},
+			DesiredWorkerLabels: map[string]DesiredWorkerLabelOpts{"kind": {Key: "kind", StrValue: &labelValue}},
+			SlotRequests:        map[string]int32{SlotTypeDefault: 1},
+		}
+	}
+
+	opts := &CreateWorkflowVersionOpts{Name: "task", Tasks: []CreateStepOpts{registeredTask()}}
+
+	_, storedOpts, err := checksumV1(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	storedJson, err := json.Marshal(storedOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stored CreateWorkflowVersionOpts
+	if err := json.Unmarshal(storedJson, &stored); err != nil {
+		t.Fatal(err)
+	}
+
+	otherRetries := 5
+	otherLabelValue := "cpu"
+
+	tests := []struct {
+		name      string
+		requested CreateStepOpts
+		expected  []string
+	}{
+		{
+			name:      "same config as registration",
+			requested: registeredTask(),
+		},
+		{
+			name:      "no config set",
+			requested: CreateStepOpts{ReadableId: "task", Action: "task:task", Retries: new(int)},
+		},
+		{
+			name: "conflicting config",
+			requested: func() CreateStepOpts {
+				task := registeredTask()
+				task.Retries = &otherRetries
+				task.DesiredWorkerLabels = map[string]DesiredWorkerLabelOpts{"kind": {Key: "kind", StrValue: &otherLabelValue}}
+				task.IsDurable = true
+				return task
+			}(),
+			expected: []string{"retries", "is_durable", "worker_labels"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := fieldsSetDifferentlyFromRegisteredTask(tt.requested, stored.Tasks[0])
+
+			if !reflect.DeepEqual(fields, tt.expected) {
+				t.Fatalf("expected %v, got %v", tt.expected, fields)
+			}
+		})
+	}
 }

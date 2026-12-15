@@ -1,16 +1,13 @@
 import { scopeKey, workflowIdKey } from '../components/filter-columns';
-import { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import type { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, {
-  queries,
-  V1CreateFilterRequest,
-  V1UpdateFilterRequest,
-} from '@/lib/api';
+import type { V1CreateFilterRequest, V1UpdateFilterRequest } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { useSearchParams } from '@/lib/router-helpers';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ColumnFiltersState, Updater } from '@tanstack/react-table';
+import type { ColumnFiltersState, Updater } from '@tanstack/react-table';
 import { useCallback, useMemo } from 'react';
 
 type UseFiltersProps = {
@@ -139,38 +136,35 @@ export const useFilters = ({ key, scopeOverrides }: UseFiltersProps) => {
     [columnFilters, paramKey, setSearchParams],
   );
 
-  const { data, isLoading, isRefetching, refetch, error } = useQuery({
-    queryKey: [
-      'v1:filter:list',
-      tenantId,
-      key,
-      offset,
-      limit,
-      selectedWorkflowIds,
-      selectedScopes,
-    ],
-    queryFn: async () => {
-      const response = await api.v1FilterList(tenantId, {
+  const { data, isLoading, isRefetching, isPlaceholderData, refetch, error } =
+    useQuery({
+      queryKey: [
+        'v1:filter:list',
+        tenantId,
+        key,
         offset,
         limit,
-        workflowIds: selectedWorkflowIds,
-        scopes: selectedScopes,
-      });
+        selectedWorkflowIds,
+        selectedScopes,
+      ],
+      queryFn: async () => {
+        const response = await api.v1FilterList(tenantId, {
+          offset,
+          limit,
+          workflowIds: selectedWorkflowIds,
+          scopes: selectedScopes,
+        });
 
-      return response.data;
-    },
-    refetchInterval,
-    placeholderData: (prev) => prev,
-  });
+        return response.data;
+      },
+      refetchInterval,
+      placeholderData: (prev) => prev,
+    });
 
   const filters = data?.rows ?? [];
   const numFilters = data?.pagination?.num_pages ?? 1;
 
-  const {
-    data: workflowKeys,
-    isLoading: workflowKeysIsLoading,
-    error: workflowKeysError,
-  } = useQuery({
+  const { data: workflowKeys, error: workflowKeysError } = useQuery({
     ...queries.workflows.list(tenantId, { limit: 200 }),
   });
 
@@ -267,9 +261,10 @@ export const useFilters = ({ key, scopeOverrides }: UseFiltersProps) => {
   return {
     filters,
     numFilters,
-    isLoading: isLoading || workflowKeysIsLoading,
+    isLoading,
     refetch,
     isRefetching,
+    isPlaceholderData,
     error: error || workflowKeysError,
     pagination,
     setPagination,

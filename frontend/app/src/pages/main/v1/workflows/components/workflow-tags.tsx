@@ -1,4 +1,4 @@
-import { WorkflowTag } from '@/lib/api';
+import type { WorkflowTag } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 export function WorkflowTags({ tags }: { tags: WorkflowTag[] }) {

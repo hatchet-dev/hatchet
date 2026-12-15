@@ -1,7 +1,7 @@
 import { Button } from '@/components/v1/ui/button';
 import { useSsoIdpPicker } from '@/hooks/sso/SsoSetupHooks';
 import { PROVIDER_CONFIG } from '@/lib/sso/sso-constants';
-import { ProviderKey } from '@/lib/sso/sso-types';
+import type { ProviderKey } from '@/lib/sso/sso-types';
 
 export function SsoIdpPicker() {
   const { onProviderSelect } = useSsoIdpPicker();

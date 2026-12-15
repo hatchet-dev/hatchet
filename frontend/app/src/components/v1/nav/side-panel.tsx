@@ -83,7 +83,7 @@ export function SidePanel() {
   return (
     <div
       ref={panelRef}
-      data-cy="side-panel"
+      data-testid="side-panel"
       className={cn(
         'relative flex flex-shrink-0 flex-col overflow-hidden border-l border-border bg-background h-full',
         !isResizing && 'transition-all duration-300 ease-in-out',
@@ -104,26 +104,30 @@ export function SidePanel() {
 
           <div className="sticky top-0 z-20 flex w-full flex-row items-center justify-between bg-background px-4 pb-2 pt-4">
             <div className="flex flex-row items-center gap-x-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={goBack}
-                disabled={!canGoBack}
-                className="flex-shrink-0 rounded-sm border opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-              >
-                <ChevronLeftIcon className="size-4" />
-                <span className="sr-only">Go Back</span>
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={goForward}
-                disabled={!canGoForward}
-                className="flex-shrink-0 rounded-sm border opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
-              >
-                <ChevronRightIcon className="size-4" />
-                <span className="sr-only">Go Forward</span>
-              </Button>
+              {!maybeContent.hideHistory && (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={goBack}
+                    disabled={!canGoBack}
+                    className="flex-shrink-0 rounded-sm border opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                  >
+                    <ChevronLeftIcon className="size-4" />
+                    <span className="sr-only">Go Back</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={goForward}
+                    disabled={!canGoForward}
+                    className="flex-shrink-0 rounded-sm border opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                  >
+                    <ChevronRightIcon className="size-4" />
+                    <span className="sr-only">Go Forward</span>
+                  </Button>
+                </>
+              )}
             </div>
             <div>
               <Button
@@ -138,9 +142,9 @@ export function SidePanel() {
           </div>
 
           <div
-            data-cy="side-panel-content"
+            data-testid="side-panel-content"
             className={cn(
-              'side-panel-content flex-1 overflow-hidden flex flex-col p-4',
+              'side-panel-content flex-1 min-h-0 overflow-y-auto flex flex-col p-4',
               isResizing && 'pointer-events-none',
             )}
           >

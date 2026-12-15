@@ -1,9 +1,9 @@
 import { DataTablePagination } from './data-table-pagination';
-import {
-  DataTableToolbar,
+import type {
   ShowTableActionsProps,
   ToolbarFilters,
 } from './data-table-toolbar';
+import { DataTableToolbar } from './data-table-toolbar';
 import { Skeleton } from '@/components/v1/ui/skeleton';
 import {
   Table,
@@ -16,7 +16,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ConfirmActionModal } from '@/pages/main/v1/task-runs-v1/actions';
 import { flattenDAGsKey } from '@/pages/main/v1/workflow-runs-v1/components/v1/task-runs-columns';
-import {
+import type {
   ColumnDef,
   ColumnFiltersState,
   ExpandedState,
@@ -26,6 +26,8 @@ import {
   RowSelectionState,
   SortingState,
   VisibilityState,
+} from '@tanstack/react-table';
+import {
   flexRender,
   getCoreRowModel,
   getFacetedRowModel,
@@ -35,7 +37,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
-import * as React from 'react';
+import { Fragment, useMemo, useState } from 'react';
 
 export interface IDGetter<T> {
   metadata: {
@@ -54,6 +56,7 @@ interface DataTableProps<TData extends IDGetter<TData>, TValue> {
   filters?: ToolbarFilters;
   leftActions?: JSX.Element[];
   rightActions?: JSX.Element[];
+  endActions?: JSX.Element[];
   searchBar?: JSX.Element;
   sorting?: SortingState;
   setSorting?: OnChangeFn<SortingState>;
@@ -72,19 +75,18 @@ interface DataTableProps<TData extends IDGetter<TData>, TValue> {
   rowSelection?: RowSelectionState;
   setRowSelection?: OnChangeFn<RowSelectionState>;
   isLoading?: boolean;
+  isPlaceholderData?: boolean;
   enableRowSelection?: boolean;
   getRowId?:
-    | ((
-        originalRow: TData,
-        index: number,
-        parent?: Row<TData> | undefined,
-      ) => string)
+    | ((originalRow: TData, index: number, parent?: Row<TData>) => string)
     | undefined;
   manualSorting?: boolean;
   manualFiltering?: boolean;
   getSubRows?: (row: TData) => TData[];
   hiddenFilters?: string[];
   onResetFilters?: () => void;
+  filtersInSidebar?: boolean;
+  compact?: boolean;
 }
 
 type RefetchProps = {
@@ -106,6 +108,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   filters = [],
   leftActions = [],
   rightActions = [],
+  endActions,
   searchBar,
   sorting,
   setSorting,
@@ -122,6 +125,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   rowSelection,
   setRowSelection,
   isLoading,
+  isPlaceholderData = false,
   getRowId,
   emptyState,
   manualSorting = true,
@@ -132,17 +136,22 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
   columnKeyToName,
   refetchProps,
   tableActions,
+  filtersInSidebar,
+  compact = false,
 }: DataTableProps<TData, TValue> & ExtraDataTableProps) {
-  const [expanded, setExpanded] = React.useState<ExpandedState>({});
+  const [expanded, setExpanded] = useState<ExpandedState>({});
 
   const loadingNoData = isLoading && !data.length;
 
-  const tableData = React.useMemo(
-    () => (loadingNoData ? Array(10).fill({ metadata: {} }) : data),
+  const tableData = useMemo(
+    () =>
+      loadingNoData
+        ? Array.from({ length: 10 }, () => ({ metadata: {} }) as TData)
+        : data,
     [loadingNoData, data],
   );
 
-  const tableColumns = React.useMemo(
+  const tableColumns = useMemo(
     () =>
       loadingNoData
         ? columns.map((column) => ({
@@ -177,7 +186,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
     getSortedRowModel: getSortedRowModel(),
     getFacetedRowModel: getFacetedRowModel(),
     getFacetedUniqueValues: getFacetedUniqueValues(),
-    getSubRows: getSubRows,
+    getSubRows,
     onExpandedChange: setExpanded,
     // TODO: Figure this out
     getRowCanExpand: (row) => row.subRows.length > 0,
@@ -208,7 +217,10 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
           return (
             <TableCell
               key={cell.id}
-              className={shouldTruncate ? 'overflow-hidden' : undefined}
+              className={cn(
+                shouldTruncate && 'overflow-hidden',
+                compact && 'px-3 py-1',
+              )}
               style={
                 shouldTruncate ? { maxWidth: cell.column.getSize() } : undefined
               }
@@ -259,6 +271,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
               isLoading={isLoading}
               leftActions={leftActions}
               rightActions={rightActions}
+              endActions={endActions}
               searchBar={searchBar}
               showColumnToggle={showColumnToggle}
               hiddenFilters={hiddenFilters}
@@ -266,6 +279,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
               refetchProps={refetchProps}
               tableActions={tableActions}
               onResetFilters={onResetFilters}
+              filtersInSidebar={filtersInSidebar}
             />
           )}
         </div>
@@ -281,7 +295,10 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
                       <TableHead
                         key={header.id}
                         colSpan={header.colSpan}
-                        className="border-b bg-background"
+                        className={cn(
+                          'border-b bg-background',
+                          compact && 'h-8 px-3 text-xs font-medium',
+                        )}
                       >
                         {header.isPlaceholder
                           ? null
@@ -297,11 +314,11 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
             </TableHeader>
             <TableBody className="w-full">
               {table.getRowModel().rows.map((row) => (
-                <React.Fragment key={row.id}>
+                <Fragment key={row.id}>
                   {getTableRow(row)}
                   {row.getIsExpanded() &&
                     row.subRows.map((r) => getTableRow(r))}
-                </React.Fragment>
+                </Fragment>
               ))}
             </TableBody>
           </Table>
@@ -317,6 +334,7 @@ export function DataTable<TData extends IDGetter<TData>, TValue>({
             table={table}
             onSetPageSize={onSetPageSize}
             showSelectedRows={showSelectedRows}
+            isLoading={loadingNoData || isPlaceholderData}
           />
         </div>
       </div>

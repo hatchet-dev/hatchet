@@ -1,4 +1,4 @@
-import type { ParsedTraceQuery } from './types';
+import type { ParsedTraceQuery, SpanStatus } from './types';
 import type { OtelSpanTree } from '@/components/v1/agent-prism/span-tree-type';
 import { OtelStatusCode } from '@/lib/api/generated/data-contracts';
 
@@ -7,7 +7,7 @@ export type FilteredSpanTree = OtelSpanTree & {
   children: FilteredSpanTree[];
 };
 
-const STATUS_MAP: Record<string, OtelStatusCode> = {
+const STATUS_MAP: Record<SpanStatus, OtelStatusCode> = {
   ok: OtelStatusCode.OK,
   error: OtelStatusCode.ERROR,
   unset: OtelStatusCode.UNSET,

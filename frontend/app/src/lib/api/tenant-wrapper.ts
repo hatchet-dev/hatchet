@@ -97,6 +97,16 @@ export function useTenantApi() {
           ).data,
       }),
 
+      tenantUpdateMutation: (tenant: string) => ({
+        mutationKey: ['tenant:update', tenant] as const,
+        mutationFn: async (data: { name: string }) =>
+          (
+            await (isControlPlaneEnabled
+              ? controlPlaneApi.tenantUpdate(tenant, data)
+              : api.tenantUpdate(tenant, data))
+          ).data,
+      }),
+
       tenantInviteCreateMutation: (tenant: string) => ({
         mutationKey: ['tenant-invite:create', tenant] as const,
         mutationFn: async (data: TenantInviteCreateRequest) =>

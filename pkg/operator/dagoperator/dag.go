@@ -8,9 +8,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel/attribute"
 
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -48,7 +51,7 @@ func isDagChildFailedErr(err error) bool {
 }
 
 type dagEngineError struct {
-	errorType    string
+	errorType    v1contracts.DurableTaskErrorType
 	errorMessage string
 }
 
@@ -61,6 +64,41 @@ func isDagEngineErr(err error) bool {
 	return errors.As(err, &e)
 }
 
+func clientErrorMessageForDagErr(err error) (message string, ok bool) {
+	var childFailedErr *dagChildFailedError
+	var cancelledErr *dagCancelledError
+	var celFailureErr *operator.DAGStepCELFailureError
+	var nonDeterminismErr *repository.NonDeterminismError
+	var engineErr *dagEngineError
+
+	switch {
+	case errors.As(err, &childFailedErr):
+		return childFailedErr.errorMessage, true
+	case errors.As(err, &cancelledErr):
+		return repository.TaskCancelledErrorMessage, true
+	case errors.As(err, &celFailureErr):
+		return celFailureErr.Error(), true
+	case errors.As(err, &nonDeterminismErr):
+		return nonDeterminismErr.Error(), true
+	case errors.As(err, &engineErr) && engineErr.errorType == v1contracts.DurableTaskErrorType_DURABLE_TASK_ERROR_TYPE_NONDETERMINISM:
+		return engineErr.errorMessage, true
+	default:
+		return "", false
+	}
+}
+
+func isDagNonRetryablePgErr(err error) bool {
+	var pgErr *pgconn.PgError
+
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+
+	return pgerrcode.IsIntegrityConstraintViolation(pgErr.Code) ||
+		pgerrcode.IsDataException(pgErr.Code) ||
+		pgerrcode.IsProgramLimitExceeded(pgErr.Code)
+}
+
 type dagEvictedError struct {
 	reason string
 }
@@ -70,15 +108,31 @@ func (e *dagEvictedError) Error() string {
 }
 
 func isDagEvictedErr(err error) bool {
-	var e *dagEvictedError
-	return errors.As(err, &e)
+	var evicted *dagEvictedError
+	var staleInvocation *repository.StaleInvocationError
+	return errors.As(err, &evicted) || errors.As(err, &staleInvocation)
 }
 
+// stepTriggerRequest is one ready step of the batch the dag hands to triggerSteps.
+type stepTriggerRequest struct {
+	actionId         string
+	workflowName     string
+	childIndex       int32
+	parentTaskRunIds []uuid.UUID
+	isSkipped        bool
+	isCancelled      bool
+	parentReExecuted bool
+}
+
+// triggerStepsFn triggers a batch of ready steps together and returns one result per
+// request, in request order.
+type triggerStepsFn = func(ctx context.Context, reqs []stepTriggerRequest) ([]*operator.DAGStepTriggerResult, error)
+
 type dag struct {
-	requestCh    chan<- *v1contracts.DurableTaskRequest
-	responseCh   <-chan *v1contracts.DurableTaskResponse
+	// ch is the invocation's pipe to the engine, opened by the host with the handshake done.
+	ch           operator.DurableChannel
 	evalBoolExpr func(ctx context.Context, expr string, vars map[string]interface{}) (bool, error)
-	triggerStep  func(ctx context.Context, actionId, workflowName string, childIndex int32, parentTaskRunIds []uuid.UUID, isSkipped, isCancelled, parentReExecuted bool) (*operator.DAGStepTriggerResult, error)
+	triggerSteps triggerStepsFn
 
 	tasks []*task
 
@@ -95,13 +149,9 @@ type dag struct {
 
 	pendingWaitAcks []*pendingWaitAck
 
-	// pendingEntryCompletions buffers EntryCompleted refs that raced ahead of their WaitForAck
-	// (its condition is committed to the DB before the ack is sent); rechecked on each ack.
-	pendingEntryCompletions []pendingEntryCompletion
-
-	// responses received while blocked sending on requestCh (see dag.send); drained by the
-	// main loop before it blocks on responseCh
-	queuedResponses []*v1contracts.DurableTaskResponse
+	// pendingSatisfiedEntries holds satisfied entries in arrival order until they are applied, one at a
+	// time and only while no registration is in flight (see applyNextSatisfiedEntry).
+	pendingSatisfiedEntries []satisfiedEntry
 
 	// cache of the result of each parent override condition, evaluated once when the
 	// referenced parent completes instead of repeatedly on every readiness check
@@ -116,9 +166,8 @@ const (
 	conditionKindCancel
 )
 
-// pendingEntryCompletion is a buffered EntryCompleted that didn't match any known node/branch id
-// at the time it arrived.
-type pendingEntryCompletion struct {
+// satisfiedEntry is an EntryCompleted response, held until applyNextSatisfiedEntry applies it.
+type satisfiedEntry struct {
 	nodeId       int64
 	branchId     int64
 	isFailure    bool
@@ -132,7 +181,6 @@ type pendingWaitAck struct {
 }
 
 type task struct {
-	id           uuid.UUID
 	actionId     string
 	workflowName string
 	readableId   string
@@ -146,8 +194,8 @@ type task struct {
 	errorMessage string
 	output       map[string]interface{}
 
-	// reExecuted is true when the task actually ran this invocation rather than being satisfied
-	// from the log; children of a re-executed parent must re-run during a replay
+	// reExecuted is true when the task ran as part of the current replay rather than being a
+	// cached result from an earlier branch; children of a re-executed parent must re-run too
 	reExecuted bool
 
 	isWaiting       bool
@@ -180,10 +228,9 @@ func dagDurableTask(
 	workerId uuid.UUID,
 	invocationCount int32,
 	input string,
-	requestCh chan<- *v1contracts.DurableTaskRequest,
-	responseCh <-chan *v1contracts.DurableTaskResponse,
+	ch operator.DurableChannel,
 	evalBoolExpr func(ctx context.Context, expr string, vars map[string]interface{}) (bool, error),
-	triggerStep func(ctx context.Context, actionId, workflowName string, childIndex int32, parentTaskRunIds []uuid.UUID, isSkipped, isCancelled, parentReExecuted bool) (*operator.DAGStepTriggerResult, error),
+	triggerSteps triggerStepsFn,
 ) error {
 	ctx, span := telemetry.NewSpan(ctx, "dag.dagDurableTask")
 	defer span.End()
@@ -199,14 +246,13 @@ func dagDurableTask(
 		tasks:            tasks,
 		onFailureTask:    onFailureTask,
 		pendingTasks:     append([]*task{}, tasks...),
-		requestCh:        requestCh,
-		responseCh:       responseCh,
+		ch:               ch,
 		evalBoolExpr:     evalBoolExpr,
 		externalId:       externalId,
 		workerId:         workerId,
 		invocationCount:  invocationCount,
 		input:            input,
-		triggerStep:      triggerStep,
+		triggerSteps:     triggerSteps,
 		conditionMatches: make(map[*sqlcv1.V1StepMatchCondition]bool),
 	}
 
@@ -221,18 +267,15 @@ func dagDurableTask(
 			continue
 		}
 
-		if len(d.queuedResponses) > 0 {
-			resp := d.queuedResponses[0]
-			d.queuedResponses = d.queuedResponses[1:]
-			d.taskConsumer(ctx, resp)
-			continue
-		}
-
 		if d.isDone() {
 			break
 		}
 
-		resp, err := d.awaitResponse(ctx, responseCh)
+		if len(d.pendingWaitAcks) == 0 && d.applyNextSatisfiedEntry(ctx) {
+			continue
+		}
+
+		resp, err := d.awaitResponse(ctx)
 
 		if err != nil {
 			return err
@@ -262,8 +305,11 @@ func dagDurableTask(
 
 var blockedStatusReportInterval = 10 * time.Second
 
-// blocks until the child task returns - this is basically here to just reveal bottlenecks, especially on child spawning, in the traces
-func (d *dag) awaitResponse(ctx context.Context, responseCh <-chan *v1contracts.DurableTaskResponse) (*v1contracts.DurableTaskResponse, error) {
+// awaitResponse blocks until the engine sends the next response; while nothing arrives it
+// reports the entries the run is blocked on every blockedStatusReportInterval so the engine can
+// evict an idle invocation. The span is here to reveal bottlenecks, especially on child
+// spawning, in the traces.
+func (d *dag) awaitResponse(ctx context.Context) (*v1contracts.DurableTaskResponse, error) {
 	_, span := telemetry.NewSpan(ctx, "dag.awaitResponse")
 	defer span.End()
 
@@ -284,31 +330,25 @@ func (d *dag) awaitResponse(ctx context.Context, responseCh <-chan *v1contracts.
 		attribute.Int("dag.pending_task_count", len(d.pendingTasks)),
 	)
 
-	timer := time.NewTimer(blockedStatusReportInterval)
-	defer timer.Stop()
-
 	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case resp, ok := <-responseCh:
-			if !ok {
-				return nil, fmt.Errorf("durable task session closed")
-			}
+		recvCtx, cancel := context.WithTimeout(ctx, blockedStatusReportInterval)
+		resp, err := d.ch.Recv(recvCtx)
+		cancel()
 
+		if err == nil {
 			return resp, nil
-		case <-timer.C:
-			if err := d.reportBlockedOnDurableEvents(ctx); err != nil {
-				return nil, err
-			}
+		}
 
-			if len(d.queuedResponses) > 0 {
-				resp := d.queuedResponses[0]
-				d.queuedResponses = d.queuedResponses[1:]
-				return resp, nil
-			}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 
-			timer.Reset(blockedStatusReportInterval)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("durable task session closed: %w", err)
+		}
+
+		if err := d.reportBlockedOnDurableEvents(ctx); err != nil {
+			return nil, err
 		}
 	}
 }
@@ -316,7 +356,7 @@ func (d *dag) awaitResponse(ctx context.Context, responseCh <-chan *v1contracts.
 // tells the dispatcher which unsatisfied durable event log entries we've been blocked on so
 // it can evict the durable task to free its slot
 func (d *dag) reportBlockedOnDurableEvents(ctx context.Context) error {
-	if len(d.pendingWaitAcks) > 0 || len(d.pendingEntryCompletions) > 0 {
+	if len(d.pendingWaitAcks) > 0 || len(d.pendingSatisfiedEntries) > 0 {
 		return nil
 	}
 
@@ -410,6 +450,20 @@ func (d *dag) emitReadyTasks(ctx context.Context) (bool, error) {
 	}
 
 	stillPending := d.pendingTasks[:0]
+	readySteps := make([]readyStep, 0)
+
+	registerConditionAfterTriggeringReadySteps := func(t *task, kind conditionKind, satisfiedGroups ...map[uuid.UUID]bool) error {
+		if len(readySteps) > 0 {
+			if err := d.triggerReadySteps(ctx, readySteps); err != nil {
+				return err
+			}
+
+			readySteps = readySteps[:0]
+			progressed = true
+		}
+
+		return d.registerCondition(ctx, t, kind, satisfiedGroups...)
+	}
 
 	for _, t := range d.pendingTasks {
 		if t.isTriggered || t.isSkipped {
@@ -439,8 +493,17 @@ func (d *dag) emitReadyTasks(ctx context.Context) (bool, error) {
 			}
 
 			if !skip && !cancelled {
+				// One registration is in flight at a time: the channel admits one ack-bearing
+				// request until its ack arrives, and the ack is what gives the registration its
+				// node id (see taskConsumer). A task whose registration has to wait for a
+				// pending ack stays pending and is picked up again once the ack is consumed.
 				if d.hasEventOrSleepConditions(t, conditionKindSkip) && !t.skipWatchRegistered {
-					if err := d.registerCondition(ctx, t, conditionKindSkip); err != nil {
+					if len(d.pendingWaitAcks) > 0 {
+						stillPending = append(stillPending, t)
+						continue
+					}
+
+					if err := registerConditionAfterTriggeringReadySteps(t, conditionKindSkip); err != nil {
 						d.err = err
 						return progressed, d.err
 					}
@@ -448,7 +511,12 @@ func (d *dag) emitReadyTasks(ctx context.Context) (bool, error) {
 				}
 
 				if d.hasEventOrSleepConditions(t, conditionKindCancel) && !t.cancelWatchRegistered {
-					if err := d.registerCondition(ctx, t, conditionKindCancel); err != nil {
+					if len(d.pendingWaitAcks) > 0 {
+						stillPending = append(stillPending, t)
+						continue
+					}
+
+					if err := registerConditionAfterTriggeringReadySteps(t, conditionKindCancel); err != nil {
 						d.err = err
 						return progressed, d.err
 					}
@@ -468,7 +536,12 @@ func (d *dag) emitReadyTasks(ctx context.Context) (bool, error) {
 						if d.allWaitGroupsSatisfied(t, satisfiedGroups) {
 							t.isWaitSatisfied = true
 						} else {
-							if err := d.registerCondition(ctx, t, conditionKindWait, satisfiedGroups); err != nil {
+							if len(d.pendingWaitAcks) > 0 {
+								stillPending = append(stillPending, t)
+								continue
+							}
+
+							if err := registerConditionAfterTriggeringReadySteps(t, conditionKindWait, satisfiedGroups); err != nil {
 								d.err = err
 								return progressed, d.err
 							}
@@ -493,13 +566,6 @@ func (d *dag) emitReadyTasks(ctx context.Context) (bool, error) {
 			continue
 		}
 
-		var parentTaskRunIds []uuid.UUID
-		for _, p := range d.tasks {
-			if p.isCompleted && !p.isFailed && p.workflowRunExternalId != nil {
-				parentTaskRunIds = append(parentTaskRunIds, *p.workflowRunExternalId)
-			}
-		}
-
 		parentReExecuted := false
 		for _, p := range t.parents {
 			if p.reExecuted {
@@ -508,52 +574,122 @@ func (d *dag) emitReadyTasks(ctx context.Context) (bool, error) {
 			}
 		}
 
-		result, err := d.triggerStep(ctx, t.actionId, t.workflowName, t.index, parentTaskRunIds, skip, cancelled, parentReExecuted)
-		if err != nil {
-			d.err = fmt.Errorf("failed to trigger step %q: %w", t.actionId, err)
-			return progressed, d.err
-		}
-
-		t.reExecuted = result.ReExecuted
-
-		if cancelled {
-			t.isCancelled = true
-		} else if skip {
-			t.isSkipped = true
-			t.isCompleted = true
-			t.output = map[string]interface{}{"skipped": true}
-
-			if err := d.evaluateConditionsForParent(ctx, t); err != nil {
-				d.err = err
-				return progressed, d.err
-			}
-		}
-
-		t.nodeId = result.NodeId
-		t.branchId = result.BranchId
-		t.workflowRunExternalId = &result.WorkflowRunExternalId
-		t.isTriggered = true
-		progressed = true
-
-		if result.IsSatisfied {
-			errorMessage := ""
-			if result.ErrorMessage != nil {
-				errorMessage = *result.ErrorMessage
-			}
-			if err := d.applyCompletion(ctx, t, result.IsFailure, errorMessage, result.ResultPayload); err != nil {
-				d.err = err
-				return progressed, d.err
-			}
-		}
+		readySteps = append(readySteps, readyStep{task: t, isSkipped: skip, isCancelled: cancelled, parentReExecuted: parentReExecuted})
 	}
 
 	d.pendingTasks = stillPending
 
-	return progressed, nil
+	if len(readySteps) == 0 {
+		return progressed, nil
+	}
+
+	if err := d.triggerReadySteps(ctx, readySteps); err != nil {
+		d.err = err
+		return progressed, d.err
+	}
+
+	return true, nil
+}
+
+func (d *dag) triggerReadySteps(ctx context.Context, readySteps []readyStep) error {
+	// every ready step shares the parents that finished before it, so one trigger call
+	// appends and spawns all of them at once instead of a round trip per step
+	parentTaskRunIds := d.finishedTaskRunIds()
+	reqs := make([]stepTriggerRequest, len(readySteps))
+
+	for i, step := range readySteps {
+		reqs[i] = stepTriggerRequest{
+			actionId:         step.task.actionId,
+			workflowName:     step.task.workflowName,
+			childIndex:       step.task.index,
+			parentTaskRunIds: parentTaskRunIds,
+			isSkipped:        step.isSkipped,
+			isCancelled:      step.isCancelled,
+			parentReExecuted: step.parentReExecuted,
+		}
+	}
+
+	results, err := d.triggerSteps(ctx, reqs)
+	if err != nil {
+		recordChildrenCreatedBeforeTriggerFailure(readySteps, results)
+
+		return fmt.Errorf("failed to trigger %d ready steps: %w", len(readySteps), err)
+	}
+
+	if len(results) != len(readySteps) {
+		return fmt.Errorf("triggered %d steps but received %d results", len(readySteps), len(results))
+	}
+
+	for i, step := range readySteps {
+		if err := d.applyTriggerResult(ctx, step, results[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func recordChildrenCreatedBeforeTriggerFailure(readySteps []readyStep, results []*operator.DAGStepTriggerResult) {
+	if len(results) != len(readySteps) {
+		return
+	}
+
+	for i, step := range readySteps {
+		step.task.workflowRunExternalId = &results[i].WorkflowRunExternalId
+		step.task.isTriggered = true
+	}
+}
+
+// readyStep is a step whose parents all finished, together with the decision the dag took
+// for it from its parents' outcomes and its skip and cancel conditions.
+type readyStep struct {
+	task             *task
+	isSkipped        bool
+	isCancelled      bool
+	parentReExecuted bool
+}
+
+func (d *dag) applyTriggerResult(ctx context.Context, step readyStep, result *operator.DAGStepTriggerResult) error {
+	t := step.task
+	t.reExecuted = result.ReExecuted
+
+	if step.isCancelled {
+		t.isCancelled = true
+	} else if step.isSkipped {
+		t.isSkipped = true
+		t.isCompleted = true
+		t.output = map[string]interface{}{"skipped": true}
+
+		if err := d.evaluateConditionsForParent(ctx, t); err != nil {
+			return err
+		}
+	}
+
+	t.nodeId = result.NodeId
+	t.branchId = result.BranchId
+	t.workflowRunExternalId = &result.WorkflowRunExternalId
+	t.isTriggered = true
+
+	// An entry that is already satisfied (a replayed, skipped or cancelled step) is delivered on the
+	// channel like any other satisfied entry, so every triggered step is awaited there.
+	return d.expectChild(t)
+}
+
+// expectChild tells the channel a child's entry is awaited. The child was created by the
+// direct trigger callback, not by a trigger_runs request on the channel, so no ack names its
+// entry; the channel holds a satisfied entry until the ack naming it, and this registration
+// is what stands in for that ack. It runs as soon as the ref is known: the child may already
+// have finished, in which case the channel delivers the held entry at once.
+func (d *dag) expectChild(t *task) error {
+	if err := d.ch.ExpectEntry(t.branchId, t.nodeId); err != nil {
+		return fmt.Errorf("could not await the completion of step %q: %w", t.actionId, err)
+	}
+
+	return nil
 }
 
 func (d *dag) taskConsumer(ctx context.Context, resp *v1contracts.DurableTaskResponse) {
-	ctx, span := telemetry.NewSpan(ctx, "dag.taskConsumer")
+	_, span := telemetry.NewSpan(ctx, "dag.taskConsumer")
 	defer span.End()
 
 	if resp == nil || resp.Message == nil {
@@ -568,7 +704,7 @@ func (d *dag) taskConsumer(ctx context.Context, resp *v1contracts.DurableTaskRes
 		if ref == nil || len(d.pendingWaitAcks) == 0 {
 			return
 		}
-		// Correlate in FIFO order: the dispatcher processes requestCh sequentially,
+		// Correlate in FIFO order: the dispatcher processes requests sequentially,
 		// so acks arrive in the same order we sent the WAITFOR requests.
 		ack := d.pendingWaitAcks[0]
 		d.pendingWaitAcks = d.pendingWaitAcks[1:]
@@ -579,13 +715,10 @@ func (d *dag) taskConsumer(ctx context.Context, resp *v1contracts.DurableTaskRes
 		case conditionKindCancel:
 			ack.task.cancelWatchNodeId = ref.GetNodeId()
 			ack.task.cancelWatchBranchId = ref.GetBranchId()
-		default:
+		case conditionKindWait:
 			ack.task.waitNodeId = ref.GetNodeId()
 			ack.task.waitBranchId = ref.GetBranchId()
 		}
-
-		// Its completion may already be buffered as unmatched (see pendingEntryCompletions).
-		d.drainPendingEntryCompletions(ctx)
 
 	case *v1contracts.DurableTaskResponse_EntryCompleted:
 		ref := m.EntryCompleted.GetRef()
@@ -593,18 +726,13 @@ func (d *dag) taskConsumer(ctx context.Context, resp *v1contracts.DurableTaskRes
 			return
 		}
 
-		entry := pendingEntryCompletion{
+		d.pendingSatisfiedEntries = append(d.pendingSatisfiedEntries, satisfiedEntry{
 			nodeId:       ref.GetNodeId(),
 			branchId:     ref.GetBranchId(),
 			isFailure:    m.EntryCompleted.GetIsFailure(),
 			errorMessage: m.EntryCompleted.GetErrorMessage(),
 			payload:      m.EntryCompleted.GetPayload(),
-		}
-
-		if !d.tryApplyEntryCompletion(ctx, entry) {
-			// Raced ahead of its own WaitForAck; retry once that ack lands.
-			d.pendingEntryCompletions = append(d.pendingEntryCompletions, entry)
-		}
+		})
 
 	case *v1contracts.DurableTaskResponse_ServerEvict:
 		if m.ServerEvict.GetDurableTaskExternalId() != d.externalId.String() ||
@@ -619,16 +747,16 @@ func (d *dag) taskConsumer(ctx context.Context, resp *v1contracts.DurableTaskRes
 			return
 		}
 
-		// Dropping this would leave the run waiting forever for an ack or completion that
+		// Dropping this would leave the run waiting forever for an ack or satisfied entry that
 		// will never arrive (e.g. a nondeterminism error means the wait was never committed).
-		d.err = &dagEngineError{errorType: m.Error.GetErrorType().String(), errorMessage: m.Error.GetErrorMessage()}
+		d.err = &dagEngineError{errorType: m.Error.GetErrorType(), errorMessage: m.Error.GetErrorMessage()}
 	}
 }
 
-// tryApplyEntryCompletion attempts to match a completion against a registered skip/cancel/wait
+// tryApplySatisfiedEntry attempts to match a satisfied entry against a registered skip/cancel/wait
 // watch or a triggered task's node/branch id, applying it if found. Returns false if nothing
 // currently known matches.
-func (d *dag) tryApplyEntryCompletion(ctx context.Context, entry pendingEntryCompletion) bool {
+func (d *dag) tryApplySatisfiedEntry(ctx context.Context, entry satisfiedEntry) bool {
 	for _, t := range d.tasks {
 		if t.skipWatchRegistered && !t.skipWatchFired && t.skipWatchNodeId == entry.nodeId && t.skipWatchBranchId == entry.branchId {
 			t.skipWatchFired = true
@@ -649,7 +777,7 @@ func (d *dag) tryApplyEntryCompletion(ctx context.Context, entry pendingEntryCom
 			continue
 		}
 
-		if err := d.applyCompletion(ctx, t, entry.isFailure, entry.errorMessage, entry.payload); err != nil {
+		if err := d.applyStepResult(ctx, t, entry.isFailure, entry.errorMessage, entry.payload); err != nil {
 			d.err = err
 		}
 
@@ -659,25 +787,38 @@ func (d *dag) tryApplyEntryCompletion(ctx context.Context, entry pendingEntryCom
 	return false
 }
 
-// drainPendingEntryCompletions retries buffered completions that couldn't be matched when they
-// first arrived, keeping any that still don't match.
-func (d *dag) drainPendingEntryCompletions(ctx context.Context) {
-	if len(d.pendingEntryCompletions) == 0 {
-		return
-	}
-
-	remaining := d.pendingEntryCompletions[:0]
-
-	for _, entry := range d.pendingEntryCompletions {
-		if !d.tryApplyEntryCompletion(ctx, entry) {
-			remaining = append(remaining, entry)
+// applyNextSatisfiedEntry applies the oldest held entry that matches a known step or condition. It is
+// only called with no registration in flight and nothing left to emit, so the log's order depends
+// only on the order satisfied entries arrive in, and a replay that receives them early in that same
+// order writes the same log.
+func (d *dag) applyNextSatisfiedEntry(ctx context.Context) bool {
+	for i, entry := range d.pendingSatisfiedEntries {
+		if d.tryApplySatisfiedEntry(ctx, entry) {
+			d.pendingSatisfiedEntries = append(d.pendingSatisfiedEntries[:i], d.pendingSatisfiedEntries[i+1:]...)
+			return true
 		}
 	}
 
-	d.pendingEntryCompletions = remaining
+	return false
 }
 
-func (d *dag) applyCompletion(ctx context.Context, t *task, isFailure bool, errorMessage string, payload []byte) error {
+// finishedTaskRunIds lists every task that has reached a terminal state, including failed ones. The
+// dispatcher resolves each id to the task's latest COMPLETED or FAILED event at dispatch time, so a
+// step created cancelled because its parent failed still receives the parent's output once the parent
+// is replayed and succeeds, and a failed parent lands in step_run_errors rather than being omitted.
+func (d *dag) finishedTaskRunIds() []uuid.UUID {
+	var taskRunIds []uuid.UUID
+
+	for _, t := range d.tasks {
+		if t.isCompleted && t.workflowRunExternalId != nil {
+			taskRunIds = append(taskRunIds, *t.workflowRunExternalId)
+		}
+	}
+
+	return taskRunIds
+}
+
+func (d *dag) applyStepResult(ctx context.Context, t *task, isFailure bool, errorMessage string, payload []byte) error {
 	t.isCompleted = true
 
 	if isFailure && !t.isCancelled {
@@ -690,6 +831,9 @@ func (d *dag) applyCompletion(ctx context.Context, t *task, isFailure bool, erro
 	} else if len(payload) > 0 {
 		outputData := make(map[string]interface{})
 		if err := json.Unmarshal(payload, &outputData); err == nil {
+			if outputData == nil {
+				outputData = map[string]interface{}{}
+			}
 			t.output = outputData
 			if skipped, ok := outputData["skipped"].(bool); ok && skipped {
 				t.isSkipped = true
@@ -698,6 +842,8 @@ func (d *dag) applyCompletion(ctx context.Context, t *task, isFailure bool, erro
 				t.isCancelled = true
 			}
 		}
+	} else if !isFailure && !t.isCancelled {
+		t.output = map[string]interface{}{}
 	}
 
 	return d.evaluateConditionsForParent(ctx, t)
@@ -715,7 +861,7 @@ func (d *dag) evaluateConditionsForParent(ctx context.Context, parent *task) err
 
 	for _, t := range d.tasks {
 		for _, cond := range t.stepConditions {
-			if cond.Kind != sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+			if cond.Kind != enums.V1StepMatchConditionKindPARENTOVERRIDE {
 				continue
 			}
 			if cond.ParentReadableID.String != parent.readableId {
@@ -732,7 +878,10 @@ func (d *dag) evaluateConditionsForParent(ctx context.Context, parent *task) err
 
 			matched, err := d.evalBoolExpr(ctx, expr, map[string]interface{}{"output": parent.output})
 			if err != nil {
-				return fmt.Errorf("CEL eval error for task %q condition %q: %w", t.actionId, expr, err)
+				// A condition that cannot be evaluated (e.g. a key missing from the parent output)
+				// counts as not matched instead of failing the DAG.
+				span.RecordError(fmt.Errorf("condition %q on task %q could not be evaluated: %w", expr, t.actionId, err))
+				matched = false
 			}
 
 			d.conditionMatches[cond] = matched
@@ -815,18 +964,24 @@ func (d *dag) evaluateOnFailure(ctx context.Context) (bool, error) {
 		attribute.Bool("dag.on_failure_skipped", skip),
 	)
 
-	var parentTaskRunIds []uuid.UUID
-	for _, p := range d.tasks {
-		if p.isCompleted && !p.isFailed && p.workflowRunExternalId != nil {
-			parentTaskRunIds = append(parentTaskRunIds, *p.workflowRunExternalId)
-		}
-	}
-
-	result, err := d.triggerStep(ctx, d.onFailureTask.actionId, d.onFailureTask.workflowName, d.onFailureTask.index, parentTaskRunIds, skip, false, false)
+	results, err := d.triggerSteps(ctx, []stepTriggerRequest{{
+		actionId:         d.onFailureTask.actionId,
+		workflowName:     d.onFailureTask.workflowName,
+		childIndex:       d.onFailureTask.index,
+		parentTaskRunIds: d.finishedTaskRunIds(),
+		isSkipped:        skip,
+	}})
 	if err != nil {
 		d.err = fmt.Errorf("failed to trigger on-failure step %q: %w", d.onFailureTask.actionId, err)
 		return false, d.err
 	}
+
+	if len(results) != 1 {
+		d.err = fmt.Errorf("triggered the on-failure step but received %d results", len(results))
+		return false, d.err
+	}
+
+	result := results[0]
 
 	d.onFailureTask.reExecuted = result.ReExecuted
 	d.onFailureTask.nodeId = result.NodeId
@@ -842,15 +997,9 @@ func (d *dag) evaluateOnFailure(ctx context.Context) (bool, error) {
 
 	d.tasks = append(d.tasks, d.onFailureTask)
 
-	if result.IsSatisfied {
-		errorMessage := ""
-		if result.ErrorMessage != nil {
-			errorMessage = *result.ErrorMessage
-		}
-		if err := d.applyCompletion(ctx, d.onFailureTask, result.IsFailure, errorMessage, result.ResultPayload); err != nil {
-			d.err = err
-			return true, d.err
-		}
+	if err := d.expectChild(d.onFailureTask); err != nil {
+		d.err = err
+		return true, d.err
 	}
 
 	return true, nil
@@ -861,17 +1010,17 @@ func (d *dag) evaluateParentConditions(ctx context.Context, t *task) (skip bool,
 	defer span.End()
 
 	type groupKey struct {
-		action    sqlcv1.V1MatchConditionAction
+		action    enums.V1MatchConditionAction
 		orGroupId uuid.UUID
 	}
 	groupResults := make(map[groupKey]bool)
-	groupActions := make(map[groupKey]sqlcv1.V1MatchConditionAction)
+	groupActions := make(map[groupKey]enums.V1MatchConditionAction)
 
 	for _, cond := range t.stepConditions {
-		if cond.Kind != sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+		if cond.Kind != enums.V1StepMatchConditionKindPARENTOVERRIDE {
 			continue
 		}
-		if cond.Action != sqlcv1.V1MatchConditionActionSKIP && cond.Action != sqlcv1.V1MatchConditionActionCANCEL {
+		if cond.Action != enums.V1MatchConditionActionSKIP && cond.Action != enums.V1MatchConditionActionCANCEL {
 			continue
 		}
 
@@ -895,16 +1044,17 @@ func (d *dag) evaluateParentConditions(ctx context.Context, t *task) (skip bool,
 
 	for key, satisfied := range groupResults {
 		switch groupActions[key] {
-		case sqlcv1.V1MatchConditionActionSKIP:
+		case enums.V1MatchConditionActionSKIP:
 			skipTotal++
 			if satisfied {
 				skipGroups[key.orGroupId] = true
 			}
-		case sqlcv1.V1MatchConditionActionCANCEL:
+		case enums.V1MatchConditionActionCANCEL:
 			cancelTotal++
 			if satisfied {
 				cancelGroups[key.orGroupId] = true
 			}
+		case enums.V1MatchConditionActionCREATE, enums.V1MatchConditionActionQUEUE, enums.V1MatchConditionActionCREATEMATCH:
 		}
 	}
 
@@ -918,15 +1068,17 @@ func (d *dag) evaluateParentConditions(ctx context.Context, t *task) (skip bool,
 	return false, false
 }
 
-func getMatchConditionActionForWatchKind(kind conditionKind) sqlcv1.V1MatchConditionAction {
+func getMatchConditionActionForWatchKind(kind conditionKind) enums.V1MatchConditionAction {
 	switch kind {
 	case conditionKindSkip:
-		return sqlcv1.V1MatchConditionActionSKIP
+		return enums.V1MatchConditionActionSKIP
 	case conditionKindCancel:
-		return sqlcv1.V1MatchConditionActionCANCEL
-	default:
-		return sqlcv1.V1MatchConditionActionQUEUE
+		return enums.V1MatchConditionActionCANCEL
+	case conditionKindWait:
+		return enums.V1MatchConditionActionQUEUE
 	}
+
+	return enums.V1MatchConditionActionQUEUE
 }
 
 func (d *dag) hasEventOrSleepConditions(t *task, kind conditionKind) bool {
@@ -937,7 +1089,7 @@ func (d *dag) hasEventOrSleepConditions(t *task, kind conditionKind) bool {
 			continue
 		}
 
-		if c.Kind == sqlcv1.V1StepMatchConditionKindSLEEP || c.Kind == sqlcv1.V1StepMatchConditionKindUSEREVENT {
+		if c.Kind == enums.V1StepMatchConditionKindSLEEP || c.Kind == enums.V1StepMatchConditionKindUSEREVENT {
 			return true
 		}
 	}
@@ -952,10 +1104,10 @@ func (d *dag) evaluateWaitParentConditions(ctx context.Context, t *task) map[uui
 	satisfied := make(map[uuid.UUID]bool)
 
 	for _, c := range t.stepConditions {
-		if c.Action != sqlcv1.V1MatchConditionActionQUEUE {
+		if c.Action != enums.V1MatchConditionActionQUEUE {
 			continue
 		}
-		if c.Kind != sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+		if c.Kind != enums.V1StepMatchConditionKindPARENTOVERRIDE {
 			continue
 		}
 		if satisfied[c.OrGroupID] {
@@ -977,7 +1129,7 @@ func (d *dag) evaluateWaitParentConditions(ctx context.Context, t *task) map[uui
 
 func (d *dag) allWaitGroupsSatisfied(t *task, satisfiedGroups map[uuid.UUID]bool) bool {
 	for _, c := range t.stepConditions {
-		if c.Action != sqlcv1.V1MatchConditionActionQUEUE {
+		if c.Action != enums.V1MatchConditionActionQUEUE {
 			continue
 		}
 		if !satisfiedGroups[c.OrGroupID] {
@@ -987,24 +1139,11 @@ func (d *dag) allWaitGroupsSatisfied(t *task, satisfiedGroups map[uuid.UUID]bool
 	return true
 }
 
-// send writes req to the durable-task session without deadlocking: the dispatcher side is a
-// single goroutine that blocks delivering each response on responseCh before reading the next
-// request, so a plain channel send here while responses are undelivered would leave both sides
-// blocked sending to each other. Responses received while waiting are queued for the main loop.
+// send writes req to the invocation's channel. The channel reads the engine's responses on
+// its own, so a send while responses are undelivered cannot deadlock against the engine's
+// sequential delivery.
 func (d *dag) send(ctx context.Context, req *v1contracts.DurableTaskRequest) error {
-	for {
-		select {
-		case d.requestCh <- req:
-			return nil
-		case resp, ok := <-d.responseCh:
-			if !ok {
-				return fmt.Errorf("durable task session closed")
-			}
-			d.queuedResponses = append(d.queuedResponses, resp)
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+	return d.ch.Send(ctx, req)
 }
 
 func (d *dag) registerCondition(ctx context.Context, t *task, kind conditionKind, satisfiedGroups ...map[uuid.UUID]bool) error {
@@ -1032,7 +1171,7 @@ func (d *dag) registerCondition(ctx context.Context, t *task, kind conditionKind
 			continue
 		}
 		switch c.Kind {
-		case sqlcv1.V1StepMatchConditionKindSLEEP:
+		case enums.V1StepMatchConditionKindSLEEP:
 			conditions.SleepConditions = append(conditions.SleepConditions, &v1contracts.SleepMatchCondition{
 				Base: &v1contracts.BaseMatchCondition{
 					ReadableDataKey: c.ReadableDataKey,
@@ -1040,7 +1179,7 @@ func (d *dag) registerCondition(ctx context.Context, t *task, kind conditionKind
 				},
 				SleepFor: c.SleepDuration.String,
 			})
-		case sqlcv1.V1StepMatchConditionKindUSEREVENT:
+		case enums.V1StepMatchConditionKindUSEREVENT:
 			conditions.UserEventConditions = append(conditions.UserEventConditions, &v1contracts.UserEventMatchCondition{
 				Base: &v1contracts.BaseMatchCondition{
 					ReadableDataKey: c.ReadableDataKey,
@@ -1049,6 +1188,7 @@ func (d *dag) registerCondition(ctx context.Context, t *task, kind conditionKind
 				},
 				UserEventKey: c.EventKey.String,
 			})
+		case enums.V1StepMatchConditionKindPARENTOVERRIDE:
 		}
 	}
 

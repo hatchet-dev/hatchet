@@ -8,10 +8,8 @@ import { SettingRow } from '../components/settings-row';
 import { usePylon } from '@/components/support-chat';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { TenantRegionBadge } from '@/components/v1/molecules/nav-bar/tenant-region-badge';
-import {
-  SearchBarWithFilters,
-  type SearchSuggestion,
-} from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
+import { SearchBarWithFilters } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
+import type { SearchSuggestion } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
 import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table';
 import { Badge } from '@/components/v1/ui/badge';
 import { Button } from '@/components/v1/ui/button';
@@ -20,6 +18,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import { Input } from '@/components/v1/ui/input';
@@ -39,22 +38,22 @@ import {
   MAX_INACTIVITY_TIMEOUT_MS,
   useOrganizations,
 } from '@/hooks/use-organizations';
-import {
+import type {
   ManagementToken,
+  OrganizationAvailableShard,
   OrganizationInvite,
-  OrganizationInviteStatus,
+  OrganizationInviteTenant,
   OrganizationMember,
   OrganizationTenant,
-  TenantStatusType,
-} from '@/lib/api/generated/cloud/data-contracts';
+} from '@/lib/api/generated/control-plane/data-contracts';
 import {
-  OrganizationAvailableShard,
   OrganizationAvailableShardClass,
-  OrganizationInviteTenant,
-  OrganizationTenant as ControlPlaneOrganizationTenant,
+  OrganizationInviteStatus,
+  TenantStatusType,
 } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
-import { OFFICE_HOURS_URL } from '@/lib/external-links';
+import { OFFICE_HOURS_URL, TRUST_CENTER_URL } from '@/lib/external-links';
+import { docsPages } from '@/lib/generated/docs';
 import { globalEmitter } from '@/lib/global-emitter';
 import {
   formatShardDeploymentKey,
@@ -69,6 +68,7 @@ import {
   TagList,
 } from '@/pages/main/v1/tenant-settings/organization/components/tag-badge';
 import { UserGroupsTab } from '@/pages/main/v1/tenant-settings/organization/components/user-groups-tab';
+import { ArchiveOrganizationModal } from '@/pages/organizations/$organization/components/archive-organization-modal';
 import { CancelInviteModal } from '@/pages/organizations/$organization/components/cancel-invite-modal';
 import { CreateTokenModal } from '@/pages/organizations/$organization/components/create-token-modal';
 import { DeleteMemberModal } from '@/pages/organizations/$organization/components/delete-member-modal';
@@ -83,9 +83,11 @@ import {
   PlusIcon,
   ArrowRightIcon,
   ArrowsRightLeftIcon,
+  ArrowTopRightOnSquareIcon,
   CheckIcon,
   EllipsisVerticalIcon,
   ExclamationTriangleIcon,
+  KeyIcon,
   PencilSquareIcon,
   TrashIcon,
   XMarkIcon,
@@ -95,14 +97,6 @@ import { useNavigate } from '@tanstack/react-router';
 import { AxiosError } from 'axios';
 import { formatDistanceToNow } from 'date-fns';
 import { useMemo, useState } from 'react';
-
-// FIXME: remove this once we migrate everyone to the control plane
-// The cloud `OrganizationTenant` lacks `region`/`tags`; the control-plane one
-// has both. Graft them on so callers don't have to cast.
-export type OrganizationTenantWithRegion = OrganizationTenant & {
-  region?: ControlPlaneOrganizationTenant['region'];
-  tags?: ControlPlaneOrganizationTenant['tags'];
-};
 
 const TERRAFORM_PROVIDER_DOCS_URL =
   'https://registry.terraform.io/providers/hatchet-dev/hatchet/latest/docs';
@@ -115,7 +109,7 @@ function formatTimeoutMs(ms: number): string {
   if (ms <= 0) {
     return 'Disabled';
   }
-  const minutes = Math.floor(ms / 60000);
+  const minutes = Math.floor(ms / 60_000);
   if (minutes < 60) {
     return `${minutes} minute${minutes !== 1 ? 's' : ''}`;
   }
@@ -135,20 +129,8 @@ function formatTimeoutMs(ms: number): string {
   return `${days} day${days !== 1 ? 's' : ''} ${remHours} hour${remHours !== 1 ? 's' : ''}`;
 }
 
-// The cloud client's OrganizationInvite lacks the control-plane-only `tenants`
-// field. `tenants` is absent (not `[]`) when there are no grants or the server
-// is older — never assume it exists.
-type OrganizationInviteWithTenants = OrganizationInvite & {
-  tenants?: OrganizationInviteTenant[];
-};
-
-// The cloud client's ManagementToken lacks the control-plane-only `tags` field.
-type ManagementTokenWithTags = ManagementToken & {
-  tags?: string[];
-};
-
 export type OrganizationSettingsSection =
-  'general' | 'tenants' | 'team' | 'tokens' | 'regions' | 'sso' | 'audit-log';
+  'general' | 'tenants' | 'team' | 'tokens' | 'regions' | 'sso' | 'compliance';
 
 const SECTION_HEADERS: Record<
   OrganizationSettingsSection,
@@ -156,7 +138,7 @@ const SECTION_HEADERS: Record<
 > = {
   general: {
     title: 'General',
-    description: 'Update the organization name and inactivity timeout.',
+    description: 'Update the organization name.',
   },
   tenants: {
     title: 'Tenants',
@@ -178,14 +160,30 @@ const SECTION_HEADERS: Record<
       'Review the regions where new tenants can be deployed for this organization.',
   },
   sso: {
-    title: 'SSO',
-    description: 'Configure single sign-on for this organization.',
+    title: 'Single Sign-On',
+    description: 'Configure Single Sign-On for this organization.',
   },
-  'audit-log': {
-    title: 'Audit Log',
-    description: 'Review administrative actions taken in this organization.',
+  compliance: {
+    title: 'Compliance',
+    description:
+      'Compliance settings, certifications, reports, and audit logs for this organization.',
   },
 };
+
+const COMPLIANCE_DOCUMENTS = [
+  {
+    label: 'SOC 2 Type II',
+    href: `${TRUST_CENTER_URL}?tab=securityControls&frameworks=soc2_v1`,
+  },
+  {
+    label: 'HIPAA',
+    href: `${TRUST_CENTER_URL}?tab=securityControls&frameworks=hipaa_business_associate_v1`,
+  },
+  {
+    label: 'GDPR',
+    href: `${TRUST_CENTER_URL}?tab=securityControls&frameworks=gdpr_v1`,
+  },
+];
 
 function InviteTenantBadges({
   tenants,
@@ -273,9 +271,9 @@ export function CloudOrganizationSettings({
   const [memberToEditRole, setMemberToEditRole] =
     useState<OrganizationMember | null>(null);
   const [tenantToEditTags, setTenantToEditTags] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
   const [tenantToTransfer, setTenantToTransfer] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
   const [showCreateTokenModal, setShowCreateTokenModal] = useState(false);
   const [tokenToDelete, setTokenToDelete] = useState<ManagementToken | null>(
     null,
@@ -283,7 +281,7 @@ export function CloudOrganizationSettings({
   const [inviteToCancel, setInviteToCancel] =
     useState<OrganizationInvite | null>(null);
   const [tenantToArchive, setTenantToArchive] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
   const [editedName, setEditedName] = useState('');
   const [isEditingName, setIsEditingName] = useState(false);
   const [editedTimeout, setEditedTimeout] = useState('');
@@ -293,7 +291,7 @@ export function CloudOrganizationSettings({
   const [ssoIsConfigured, setSsoIsConfigured] = useState(false);
 
   const organizationEntitlementsQuery = useQuery({
-    ...orgApi.organizationEntitlementsGetQuery(orgId!),
+    ...orgApi.organizationEntitlementsGetQuery(orgId),
     enabled: !!orgId && canManageSso,
   });
   const canUseSso = organizationEntitlementsQuery.data?.canSSO === true;
@@ -308,6 +306,10 @@ export function CloudOrganizationSettings({
     enabled: !!orgId && canUseSso,
   });
 
+  const navigate = useNavigate();
+  const [showArchiveOrganizationModal, setShowArchiveOrganizationModal] =
+    useState(false);
+
   const ssoConfigUpdateMutation = useMutation({
     ...orgApi.organizationSsoConfigUpdateMutation(orgId),
     onSuccess: () => {
@@ -317,7 +319,7 @@ export function CloudOrganizationSettings({
     },
   });
 
-  const handleAddSsoDomain = async () => {
+  const handleAddSsoDomain = () => {
     if (!orgId || !newSsoDomain.trim()) {
       return;
     }
@@ -338,7 +340,7 @@ export function CloudOrganizationSettings({
     );
   };
 
-  const handleDeleteSsoDomain = async (domain: string) => {
+  const handleDeleteSsoDomain = (domain: string) => {
     if (!orgId) {
       return;
     }
@@ -350,22 +352,22 @@ export function CloudOrganizationSettings({
   };
 
   const organizationQuery = useQuery({
-    ...orgApi.organizationGetQuery(orgId!),
+    ...orgApi.organizationGetQuery(orgId),
     enabled: !!orgId,
   });
 
   const managementTokensQuery = useQuery({
-    ...orgApi.managementTokenListQuery(orgId!),
+    ...orgApi.managementTokenListQuery(orgId),
     enabled: !!orgId,
   });
 
   const organizationInvitesQuery = useQuery({
-    ...orgApi.organizationInviteListQuery(orgId!),
+    ...orgApi.organizationInviteListQuery(orgId),
     enabled: !!orgId,
   });
 
   const organizationAvailableShardsQuery = useQuery({
-    ...orgApi.organizationAvailableShardsQuery(orgId!),
+    ...orgApi.organizationAvailableShardsQuery(orgId),
     enabled: !!orgId && isControlPlaneEnabled && isOrganizationOwner,
   });
 
@@ -373,7 +375,7 @@ export function CloudOrganizationSettings({
   // exist on a user group without yet being applied to any tenant. Shares the
   // query cache with UserGroupsTab (same key), so this adds no extra request.
   const userGroupsQuery = useQuery({
-    ...orgApi.userGroupsListQuery(orgId!),
+    ...orgApi.userGroupsListQuery(orgId),
     enabled: !!orgId && isControlPlaneEnabled && isOrganizationOwner,
   });
 
@@ -381,7 +383,7 @@ export function CloudOrganizationSettings({
   const organizationName = organization?.name ?? org?.name ?? '';
   const currentOrganizationName = organization?.name ?? '';
 
-  const visibleTenants: OrganizationTenantWithRegion[] = useMemo(
+  const visibleTenants: OrganizationTenant[] = useMemo(
     () =>
       (organization?.tenants ?? org?.tenants)?.filter(
         (tenant) => tenant.status !== TenantStatusType.ARCHIVED,
@@ -492,15 +494,29 @@ export function CloudOrganizationSettings({
     ...(isOrganizationOwner
       ? [
           {
+            columnLabel: 'MFA',
+            cellRenderer: (row: OrganizationMember) =>
+              row.mfaEnabled === undefined ? null : row.mfaEnabled ? (
+                <CheckIcon
+                  className="size-4 text-green-600 dark:text-green-500"
+                  aria-label="MFA on"
+                />
+              ) : (
+                <XMarkIcon
+                  className="size-4 text-muted-foreground"
+                  aria-label="MFA off"
+                />
+              ),
+          },
+          {
             columnLabel: 'Actions',
+            align: 'right' as const,
             cellRenderer: (row: OrganizationMember) => (
               <MemberActions
                 row={row}
                 organizationId={orgId}
                 currentUserEmail={currentUser?.email}
                 onDelete={setMemberToDelete}
-                // Role changes are control-plane-only; the legacy cloud
-                // management API is deprecated and has no update endpoint.
                 onChangeRole={
                   isControlPlaneEnabled ? setMemberToEditRole : undefined
                 }
@@ -514,25 +530,23 @@ export function CloudOrganizationSettings({
   const inviteColumns = [
     {
       columnLabel: 'Email',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <MemberEmail email={row.inviteeEmail} />
       ),
     },
     {
       columnLabel: 'Role',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
-        <RoleBadge role={row.role} />
-      ),
+      cellRenderer: (row: OrganizationInvite) => <RoleBadge role={row.role} />,
     },
     {
       columnLabel: 'Tenant Access',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <InviteTenantBadges tenants={row.tenants} />
       ),
     },
     {
       columnLabel: 'Status',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <Badge
           variant={
             row.status === OrganizationInviteStatus.PENDING
@@ -546,7 +560,7 @@ export function CloudOrganizationSettings({
     },
     {
       columnLabel: 'Expiry',
-      cellRenderer: (row: OrganizationInviteWithTenants) => (
+      cellRenderer: (row: OrganizationInvite) => (
         <span>{formatExpiry(row.expires)}</span>
       ),
     },
@@ -557,7 +571,7 @@ export function CloudOrganizationSettings({
             // Both pending and expired invites are listed, and both can be
             // removed (the delete works regardless of status) — an expired
             // invite left in the list otherwise has no way to be cleared.
-            cellRenderer: (row: OrganizationInviteWithTenants) => (
+            cellRenderer: (row: OrganizationInvite) => (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
@@ -681,7 +695,7 @@ export function CloudOrganizationSettings({
     },
     {
       columnLabel: 'Tags',
-      cellRenderer: (row: ManagementTokenWithTags) => {
+      cellRenderer: (row: ManagementToken) => {
         const rowTags = row.tags;
         return rowTags && rowTags.length > 0 ? (
           <div className="flex flex-wrap gap-1">
@@ -840,101 +854,37 @@ export function CloudOrganizationSettings({
                 </div>
               )}
             </SettingRow>
-
-            {isControlPlaneEnabled && (
-              <SettingRow
-                label="Inactivity Timeout"
-                description="Automatically sign out members of this organization after this period of inactivity. Maximum 14 days."
-              >
-                {isEditingTimeout ? (
-                  <div className="flex flex-col items-end gap-1.5">
-                    <div className="flex items-center gap-2">
-                      <Input
-                        type="text"
-                        value={editedTimeout}
-                        onChange={(e) => setEditedTimeout(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            handleSaveTimeout();
-                          }
-                          if (e.key === 'Escape') {
-                            handleCancelEditingTimeout();
-                          }
-                        }}
-                        className="w-[220px]"
-                        placeholder="e.g. 30m, 1h, 1h30m, -1 to disable"
-                        disabled={updateOrganizationLoading}
-                        autoFocus
-                      />
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={handleCancelEditingTimeout}
-                        disabled={updateOrganizationLoading}
-                        hoverText="Cancel editing"
-                        aria-label="Cancel editing"
-                        className="shrink-0"
-                      >
-                        <XMarkIcon className="size-4" />
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="icon"
-                        onClick={handleSaveTimeout}
-                        disabled={
-                          updateOrganizationLoading ||
-                          parsedEditedTimeout === null ||
-                          editedTimeoutExceedsMax
-                        }
-                        hoverText="Save inactivity timeout"
-                        aria-label="Save inactivity timeout"
-                        className="shrink-0"
-                      >
-                        {updateOrganizationLoading ? (
-                          <Spinner />
-                        ) : (
-                          <CheckIcon className="size-4" />
-                        )}
-                      </Button>
-                    </div>
-                    {editedTimeout.trim() !== '' && (
-                      <p
-                        className={`text-xs ${
-                          parsedEditedTimeout === null ||
-                          editedTimeoutExceedsMax
-                            ? 'text-destructive'
-                            : 'text-muted-foreground'
-                        }`}
-                      >
-                        {parsedEditedTimeout === null
-                          ? 'Invalid format — try 30m, 1h, 1h30m, 100ms'
-                          : editedTimeoutExceedsMax
-                            ? 'Inactivity timeout cannot exceed 14 days'
-                            : `→ ${formatTimeoutMs(parsedEditedTimeout)}`}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <span className="max-w-[220px] truncate text-sm">
-                      {formatTimeoutMs(currentInactivityTimeoutMs)}
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={handleStartEditingTimeout}
-                      hoverText="Edit inactivity timeout"
-                      aria-label="Edit inactivity timeout"
-                      className="shrink-0"
-                    >
-                      <PencilSquareIcon className="size-4" />
-                    </Button>
-                  </div>
-                )}
-              </SettingRow>
-            )}
           </div>
         )}
+
+        {section === 'general' &&
+          isOrganizationOwner &&
+          isControlPlaneEnabled && (
+            <div className="mt-24 space-y-4">
+              <div>
+                <h3 className="text-base font-semibold text-destructive">
+                  Danger Zone
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Irreversible actions for this organization.
+                </p>
+              </div>
+              <Separator />
+              <SettingRow
+                label="Archive Organization"
+                description="Members lose access to this organization. Only organizations with no active subscription and no active tenants can be archived."
+              >
+                <Button
+                  variant="destructive"
+                  className="shrink-0"
+                  onClick={() => setShowArchiveOrganizationModal(true)}
+                  leftIcon={<TrashIcon className="size-4" />}
+                >
+                  Archive
+                </Button>
+              </SettingRow>
+            </div>
+          )}
 
         <div className="mt-2">
           {section === 'tenants' && (
@@ -1148,10 +1098,12 @@ export function CloudOrganizationSettings({
                 {isOrganizationOwner && (
                   <div className="flex items-center justify-between rounded-lg border border-border/50 bg-muted/10 p-4">
                     <div className="space-y-0.5">
-                      <p className="text-sm font-medium">Force SSO</p>
+                      <p className="text-sm font-medium">
+                        Force Single Sign-On
+                      </p>
                       <p className="text-sm text-muted-foreground">
-                        Require all organization members to sign in with SSO.
-                        All other login methods will be disabled.
+                        Require all organization members to sign in with Single
+                        Sign On. All other login methods will be disabled.
                       </p>
                     </div>
                     <Switch
@@ -1171,11 +1123,13 @@ export function CloudOrganizationSettings({
                 {/* SSO Domains */}
                 <div className="space-y-4">
                   <div>
-                    <h3 className="text-base font-semibold">SSO Domains</h3>
+                    <h3 className="text-base font-semibold">
+                      Single Sign-On Domains
+                    </h3>
                     <p className="mt-1 text-sm text-muted-foreground">
-                      Domains associated with your organization for SSO login.
-                      Members signing in with a verified domain will be
-                      automatically directed to your identity provider.
+                      Domains associated with your organization for Single Sign
+                      On login. Members signing in with a verified domain will
+                      be automatically directed to your identity provider.
                     </p>
                   </div>
                   {ssoIsConfigured &&
@@ -1186,12 +1140,14 @@ export function CloudOrganizationSettings({
                         <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0 text-yellow-500" />
                         <div>
                           <p className="font-medium text-yellow-600 dark:text-yellow-400">
-                            SSO is configured but no domains are set up.
+                            Single Sign-On is configured but no domains are set
+                            up.
                           </p>
                           <p className="mt-0.5 text-muted-foreground">
                             Without a verified domain, members will not be
                             automatically redirected to your identity provider.
-                            Add a domain below to complete your SSO setup.
+                            Add a domain below to complete your Single Sign-On
+                            setup.
                           </p>
                         </div>
                       </div>
@@ -1259,27 +1215,198 @@ export function CloudOrganizationSettings({
             ) : (
               <div className="py-12">
                 <EmptyState
-                  title="SSO is not enabled"
-                  description="Single sign-on is not enabled for this organization. Contact us to get access."
-                  links={[
+                  graphic={
+                    <div className="rounded-full bg-primary/10 p-3">
+                      <KeyIcon className="h-8 w-8 text-primary" />
+                    </div>
+                  }
+                  title="Unlock Single Sign-On"
+                  description="Let your team log in through your identity provider – Okta, Microsoft Entra, Google, OneLogin, JumpCloud or generic OIDC providers. Included on Hatchet Custom plans, alongside RBAC, audit logs, and HIPAA BAA."
+                  buttons={[
                     {
-                      href: OFFICE_HOURS_URL,
-                      label: 'Schedule office hours',
-                      external: true,
+                      label: 'Talk to us',
+                      variant: 'default',
+                      size: 'default',
+                      onClick: () =>
+                        window.open(OFFICE_HOURS_URL, '_blank', 'noreferrer'),
+                    },
+                    {
+                      label: 'Learn more',
+                      onClick: () =>
+                        window.open(
+                          docsPages.v1['single-sign-on'].href,
+                          '_blank',
+                          'noreferrer',
+                        ),
                     },
                   ]}
                 />
               </div>
             ))}
 
-          {section === 'audit-log' &&
+          {section === 'compliance' &&
             (isControlPlaneEnabled ? (
-              <AuditLogSettings orgId={orgId} />
+              <div className="divide-y divide-border">
+                {isOrganizationOwner && (
+                  <SettingRow
+                    label="Inactivity Timeout"
+                    description="Automatically sign out members of this organization after this period of inactivity (maximum 14 days)."
+                  >
+                    {isEditingTimeout ? (
+                      <div className="flex flex-col items-end gap-1.5">
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="text"
+                            value={editedTimeout}
+                            onChange={(e) => setEditedTimeout(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                handleSaveTimeout();
+                              }
+                              if (e.key === 'Escape') {
+                                handleCancelEditingTimeout();
+                              }
+                            }}
+                            className="w-[220px]"
+                            placeholder="e.g. 30m, 1h, 1h30m, -1 to disable"
+                            disabled={updateOrganizationLoading}
+                            autoFocus
+                          />
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={handleCancelEditingTimeout}
+                            disabled={updateOrganizationLoading}
+                            hoverText="Cancel editing"
+                            aria-label="Cancel editing"
+                            className="shrink-0"
+                          >
+                            <XMarkIcon className="size-4" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            onClick={handleSaveTimeout}
+                            disabled={
+                              updateOrganizationLoading ||
+                              parsedEditedTimeout === null ||
+                              editedTimeoutExceedsMax
+                            }
+                            hoverText="Save inactivity timeout"
+                            aria-label="Save inactivity timeout"
+                            className="shrink-0"
+                          >
+                            {updateOrganizationLoading ? (
+                              <Spinner />
+                            ) : (
+                              <CheckIcon className="size-4" />
+                            )}
+                          </Button>
+                        </div>
+                        {editedTimeout.trim() !== '' && (
+                          <p
+                            className={`text-xs ${
+                              parsedEditedTimeout === null ||
+                              editedTimeoutExceedsMax
+                                ? 'text-destructive'
+                                : 'text-muted-foreground'
+                            }`}
+                          >
+                            {parsedEditedTimeout === null
+                              ? 'Invalid format — try 30m, 1h, 1h30m, 100ms'
+                              : editedTimeoutExceedsMax
+                                ? 'Inactivity timeout cannot exceed 14 days'
+                                : `→ ${formatTimeoutMs(parsedEditedTimeout)}`}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="max-w-[220px] truncate text-sm">
+                          {formatTimeoutMs(currentInactivityTimeoutMs)}
+                        </span>
+                        <Button
+                          variant="outline"
+                          size="icon"
+                          onClick={handleStartEditingTimeout}
+                          hoverText="Edit inactivity timeout"
+                          aria-label="Edit inactivity timeout"
+                          className="shrink-0"
+                        >
+                          <PencilSquareIcon className="size-4" />
+                        </Button>
+                      </div>
+                    )}
+                  </SettingRow>
+                )}
+
+                <AuditLogSettings orgId={orgId} />
+
+                <SettingRow
+                  label="Compliance Documents"
+                  description="Our certification and reports, available through the Hatchet Trust Center."
+                >
+                  <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                    {COMPLIANCE_DOCUMENTS.map((doc) => (
+                      <Button key={doc.label} variant="outline" asChild>
+                        <a href={doc.href} target="_blank" rel="noreferrer">
+                          {doc.label}
+                          <ArrowTopRightOnSquareIcon className="ml-1.5 size-3.5" />
+                        </a>
+                      </Button>
+                    ))}
+                  </div>
+                </SettingRow>
+
+                <SettingRow
+                  label="Need a BAA or DPA?"
+                  description="We offer Business Associate Agreements and Data Process Agreements for teams with regulatory requirements."
+                >
+                  <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                    <Button
+                      onClick={() =>
+                        window.open(OFFICE_HOURS_URL, '_blank', 'noreferrer')
+                      }
+                    >
+                      Talk to us
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        window.open(TRUST_CENTER_URL, '_blank', 'noreferrer')
+                      }
+                    >
+                      Visit the Trust Center
+                    </Button>
+                  </div>
+                </SettingRow>
+              </div>
             ) : (
               <SectionUnavailable />
             ))}
         </div>
       </div>
+
+      {isOrganizationOwner && isControlPlaneEnabled && (
+        <ArchiveOrganizationModal
+          open={showArchiveOrganizationModal}
+          onOpenChange={setShowArchiveOrganizationModal}
+          organizationId={orgId}
+          organizationName={organizationName}
+          activeTenantCount={visibleTenants.length}
+          subscriptionPlan={organization?.subscription?.plan}
+          isEligibilityKnown={organizationQuery.isSuccess}
+          onSuccess={async () => {
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ['user-universe'] }),
+              queryClient.invalidateQueries({
+                queryKey: ['organization:list'],
+              }),
+            ]);
+            navigate({ to: appRoutes.authenticatedRoute.to });
+          }}
+        />
+      )}
 
       {isOrganizationOwner && memberToDelete && (
         <DeleteMemberModal
@@ -1403,12 +1530,12 @@ export function OssOrganizationSettings() {
   const queryClient = useQueryClient();
 
   const [tenantToArchive, setTenantToArchive] =
-    useState<OrganizationTenantWithRegion | null>(null);
+    useState<OrganizationTenant | null>(null);
 
   const visibleTenants = useMemo(
     () =>
       tenantMemberships
-        ?.map((m): OrganizationTenantWithRegion | null => {
+        ?.map((m): OrganizationTenant | null => {
           if (!m.tenant) {
             return null;
           }
@@ -1419,7 +1546,7 @@ export function OssOrganizationSettings() {
             slug: m.tenant.slug,
           };
         })
-        .filter((t): t is OrganizationTenantWithRegion => t !== null) || [],
+        .filter((t): t is OrganizationTenant => t !== null) || [],
     [tenantMemberships],
   );
 
@@ -1480,10 +1607,10 @@ function TenantsSection({
   defaultOrganizationId,
   canManageOrganization,
 }: {
-  tenants: OrganizationTenantWithRegion[];
-  onArchive: (tenant: OrganizationTenantWithRegion) => void;
-  onEditTags?: (tenant: OrganizationTenantWithRegion) => void;
-  onTransfer?: (tenant: OrganizationTenantWithRegion) => void;
+  tenants: OrganizationTenant[];
+  onArchive: (tenant: OrganizationTenant) => void;
+  onEditTags?: (tenant: OrganizationTenant) => void;
+  onTransfer?: (tenant: OrganizationTenant) => void;
   defaultOrganizationId?: string;
   canManageOrganization: boolean;
 }) {
@@ -1533,7 +1660,7 @@ function TenantsSection({
   const tenantColumns = [
     {
       columnLabel: 'Name',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <p className="min-w-0 truncate font-medium">
           {tenant.name ?? tenant.slug ?? tenant.id}
         </p>
@@ -1541,7 +1668,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'ID',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <div className="flex items-center gap-2">
           <span className="max-w-[10rem] truncate font-mono text-xs text-muted-foreground">
             {tenant.id}
@@ -1552,7 +1679,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'Tags',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => {
+      cellRenderer: (tenant: OrganizationTenant) => {
         const tags = tenant.tags ?? [];
         return tags.length > 0 ? (
           <TagList tags={tags} />
@@ -1563,13 +1690,13 @@ function TenantsSection({
     },
     {
       columnLabel: 'Status',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <Badge variant="outline">{tenant.status}</Badge>
       ),
     },
     {
       columnLabel: 'Region',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) =>
+      cellRenderer: (tenant: OrganizationTenant) =>
         tenant.region ? (
           <TenantRegionBadge region={tenant.region} />
         ) : (
@@ -1578,7 +1705,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'Members',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <Button
           variant="outline"
           size="sm"
@@ -1595,7 +1722,7 @@ function TenantsSection({
     },
     {
       columnLabel: 'Actions',
-      cellRenderer: (tenant: OrganizationTenantWithRegion) => (
+      cellRenderer: (tenant: OrganizationTenant) => (
         <TenantActions
           row={{ ...tenant, metadata: { id: tenant.id } }}
           onArchive={onArchive}
@@ -1699,10 +1826,10 @@ function TenantActions({
   onTransfer,
   canManageOrganization,
 }: {
-  row: OrganizationTenantWithRegion & { metadata: { id: string } };
-  onArchive: (tenant: OrganizationTenantWithRegion) => void;
-  onEditTags?: (tenant: OrganizationTenantWithRegion) => void;
-  onTransfer?: (tenant: OrganizationTenantWithRegion) => void;
+  row: OrganizationTenant & { metadata: { id: string } };
+  onArchive: (tenant: OrganizationTenant) => void;
+  onEditTags?: (tenant: OrganizationTenant) => void;
+  onTransfer?: (tenant: OrganizationTenant) => void;
   canManageOrganization: boolean;
 }) {
   const navigate = useNavigate();
@@ -1732,6 +1859,7 @@ function TenantActions({
             Edit Tags
           </DropdownMenuItem>
         )}
+        {canManageOrganization && <DropdownMenuSeparator />}
         {canManageOrganization && onTransfer && (
           <DropdownMenuItem onClick={() => onTransfer(row)}>
             <ArrowsRightLeftIcon className="mr-2 size-4" />

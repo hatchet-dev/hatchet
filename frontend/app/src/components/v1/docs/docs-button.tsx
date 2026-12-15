@@ -61,8 +61,9 @@ export const DocsButton = ({
           {label}
         </a>
       );
-    default:
+    default: {
       const exhaustiveCheck: never = variant;
       throw new Error(`Unhandled variant type: ${exhaustiveCheck}`);
+    }
   }
 };

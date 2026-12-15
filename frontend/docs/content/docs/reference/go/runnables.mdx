@@ -159,7 +159,7 @@ Parameters:
 
 #### `Run`
 
-Run executes the workflow with the provided input and waits for completion.
+Run executes the workflow with the provided input and waits for completion. If ctx ends before the run reaches a terminal state, the wait stops and the returned error wraps ctx.Err(); the run itself keeps executing on the engine.
 
 ```go
 func (w *Workflow) Run(ctx context.Context, input any, opts ...RunOptFunc) (*WorkflowResult, error)
@@ -182,7 +182,7 @@ Returns:
 
 #### `RunMany`
 
-RunMany executes multiple workflow instances with different inputs.
+RunMany executes multiple workflow instances with different inputs. The returned results are in the same order as the inputs.
 
 ```go
 func (w *Workflow) RunMany(ctx context.Context, inputs []RunManyOpt) ([]WorkflowRunRef, error)
@@ -231,13 +231,14 @@ StandaloneTask represents a single task that runs independently without a workfl
 
 Methods:
 
-| Name        | Description                                                                                    |
-| ----------- | ---------------------------------------------------------------------------------------------- |
-| `GetName`   | GetName returns the name of the standalone task.                                               |
-| `OnFailure` | OnFailure sets a failure handler for the standalone task.                                      |
-| `Run`       | Run executes the standalone task with the provided input and waits for completion.             |
-| `RunMany`   | RunMany executes multiple standalone task instances with different inputs.                     |
-| `RunNoWait` | RunNoWait executes the standalone task with the provided input without waiting for completion. |
+| Name          | Description                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------------- |
+| `GetName`     | GetName returns the name of the standalone task.                                                            |
+| `GetTaskName` | GetTaskName returns the name of the standalone task's single task, which is how a dynamic DAG refers to it. |
+| `OnFailure`   | OnFailure sets a failure handler for the standalone task.                                                   |
+| `Run`         | Run executes the standalone task with the provided input and waits for completion.                          |
+| `RunMany`     | RunMany executes multiple standalone task instances with different inputs.                                  |
+| `RunNoWait`   | RunNoWait executes the standalone task with the provided input without waiting for completion.              |
 
 ### Functions
 
@@ -247,6 +248,20 @@ GetName returns the name of the standalone task.
 
 ```go
 func (st *StandaloneTask) GetName() string
+```
+
+Returns:
+
+| Type     |
+| -------- |
+| `string` |
+
+#### `GetTaskName`
+
+GetTaskName returns the name of the standalone task's single task, which is how a dynamic DAG refers to it. It differs from GetName when the client has a namespace.
+
+```go
+func (st *StandaloneTask) GetTaskName() string
 ```
 
 Returns:
@@ -294,7 +309,7 @@ Returns:
 
 #### `RunMany`
 
-RunMany executes multiple standalone task instances with different inputs. Returns workflow run IDs that can be used to track the run statuses.
+RunMany executes multiple standalone task instances with different inputs. The returned results are in the same order as the inputs. Returns workflow run IDs that can be used to track the run statuses.
 
 ```go
 func (st *StandaloneTask) RunMany(ctx context.Context, inputs []RunManyOpt) ([]WorkflowRunRef, error)
@@ -367,15 +382,43 @@ Fields:
 | ------- | -------- | ----------- |
 | `RunId` | `string` |             |
 
+Methods:
+
+| Name                | Description                                                                       |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `Result`            | Result blocks until the workflow run completes and returns its result.            |
+| `ResultWithContext` | ResultWithContext blocks until the workflow run completes and returns its result. |
+
 ### Functions
 
 #### `Result`
 
-Result blocks until the workflow run completes and returns its result.
+Result blocks until the workflow run completes and returns its result. It waits indefinitely; use ResultWithContext to bound the wait.
 
 ```go
 func (wr *WorkflowRunRef) Result() (*WorkflowResult, error)
 ```
+
+Returns:
+
+| Type              |
+| ----------------- |
+| `*WorkflowResult` |
+| `error`           |
+
+#### `ResultWithContext`
+
+ResultWithContext blocks until the workflow run completes and returns its result. If ctx ends first, the wait stops and the returned error wraps ctx.Err(), so callers can check errors.Is(err, context.DeadlineExceeded) or context.Canceled. Ending the wait only drops the result subscription; the run itself keeps executing on the engine.
+
+```go
+func (wr *WorkflowRunRef) ResultWithContext(ctx context.Context) (*WorkflowResult, error)
+```
+
+Parameters:
+
+| Name  | Type              |
+| ----- | ----------------- |
+| `ctx` | `context.Context` |
 
 Returns:
 
@@ -517,34 +560,36 @@ Options for `Client.NewWorkflow` (and standalone task constructors):
 
 Options for `Workflow.NewTask` and the other task constructors:
 
-| Name                   | Signature                                                 | Description                                                                |
-| ---------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `WithConcurrency`      | `WithConcurrency(concurrency ...*Concurrency)`            | WithConcurrency sets concurrency limits for task execution.                |
-| `WithCron`             | `WithCron(cronExpressions ...string)`                     | WithCron configures standalone tasks to run on a cron schedule.            |
-| `WithDescription`      | `WithDescription(description string)`                     | WithDescription sets a human-readable description for the task.            |
-| `WithEvents`           | `WithEvents(events ...string)`                            | WithEvents configures standalone tasks to trigger on specific events.      |
-| `WithEvictionPolicy`   | `WithEvictionPolicy(policy *EvictionPolicy)`              | WithEvictionPolicy sets the eviction policy for a durable task.            |
-| `WithExecutionTimeout` | `WithExecutionTimeout(timeout time.Duration)`             | WithExecutionTimeout sets the maximum execution duration for a task.       |
-| `WithParents`          | `WithParents(parents ...*Task)`                           | WithParents sets parent task dependencies.                                 |
-| `WithRateLimits`       | `WithRateLimits(rateLimits ...*RateLimit)`                | WithRateLimits sets rate limiting for task execution.                      |
-| `WithRetries`          | `WithRetries(retries int)`                                | WithRetries sets the number of retry attempts for failed tasks.            |
-| `WithRetryBackoff`     | `WithRetryBackoff(factor float32, maxBackoffSeconds int)` | WithRetryBackoff configures exponential backoff for task retries.          |
-| `WithScheduleTimeout`  | `WithScheduleTimeout(timeout time.Duration)`              | WithScheduleTimeout sets the maximum time a task can wait to be scheduled. |
-| `WithSkipIf`           | `WithSkipIf(condition Condition)`                         | WithSkipIf sets a condition that will skip the task if met.                |
-| `WithSlotCost`         | `WithSlotCost(cost int)`                                  | WithSlotCost sets the number of default worker slots this task consumes.   |
-| `WithWaitFor`          | `WithWaitFor(condition Condition)`                        | WithWaitFor sets a condition that must be met before the task executes.    |
+| Name                          | Signature                                                 | Description                                                                                                                                                             |
+| ----------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WithConcurrency`             | `WithConcurrency(concurrency ...*Concurrency)`            | WithConcurrency sets concurrency limits for task execution.                                                                                                             |
+| `WithCron`                    | `WithCron(cronExpressions ...string)`                     | WithCron configures standalone tasks to run on a cron schedule.                                                                                                         |
+| `WithDescription`             | `WithDescription(description string)`                     | WithDescription sets a human-readable description for the task.                                                                                                         |
+| `WithEvents`                  | `WithEvents(events ...string)`                            | WithEvents configures standalone tasks to trigger on specific events.                                                                                                   |
+| `WithEvictionPolicy`          | `WithEvictionPolicy(policy *EvictionPolicy)`              | WithEvictionPolicy sets the eviction policy for a durable task.                                                                                                         |
+| `WithExecutionTimeout`        | `WithExecutionTimeout(timeout time.Duration)`             | WithExecutionTimeout sets the maximum execution duration for a task.                                                                                                    |
+| `WithMaxReassignmentsAllowed` | `WithMaxReassignmentsAllowed(count int)`                  | WithMaxReassignmentsAllowed sets how many times Hatchet may reassign this task to a new worker when its worker stops heartbeating or never acknowledges the assignment. |
+| `WithParents`                 | `WithParents(parents ...*Task)`                           | WithParents sets parent task dependencies.                                                                                                                              |
+| `WithRateLimits`              | `WithRateLimits(rateLimits ...*RateLimit)`                | WithRateLimits sets rate limiting for task execution.                                                                                                                   |
+| `WithRetries`                 | `WithRetries(retries int)`                                | WithRetries sets the number of retry attempts for failed tasks.                                                                                                         |
+| `WithRetryBackoff`            | `WithRetryBackoff(factor float32, maxBackoffSeconds int)` | WithRetryBackoff configures exponential backoff for task retries.                                                                                                       |
+| `WithScheduleTimeout`         | `WithScheduleTimeout(timeout time.Duration)`              | WithScheduleTimeout sets the maximum time a task can wait to be scheduled.                                                                                              |
+| `WithSkipIf`                  | `WithSkipIf(condition Condition)`                         | WithSkipIf sets a condition that will skip the task if met.                                                                                                             |
+| `WithSlotCost`                | `WithSlotCost(cost int)`                                  | WithSlotCost sets the number of default worker slots this task consumes.                                                                                                |
+| `WithWaitFor`                 | `WithWaitFor(condition Condition)`                        | WithWaitFor sets a condition that must be met before the task executes.                                                                                                 |
 
 ## Run options
 
 Options for the `Run`, `RunNoWait`, and `RunMany` methods:
 
-| Name                      | Signature                                                        | Description                                                                                          |
-| ------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `WithDesiredWorkerLabels` | `WithDesiredWorkerLabels(labels map[string]*DesiredWorkerLabel)` | WithDesiredWorkerLabels sets desired worker labels for routing the workflow run to specific workers. |
-| `WithRunKey`              | `WithRunKey(key string)`                                         | WithRunKey sets the key for the child workflow run.                                                  |
-| `WithRunMetadata`         | `WithRunMetadata(metadata map[string]string)`                    | WithRunMetadata sets the additional metadata for the workflow run.                                   |
-| `WithRunPriority`         | `WithRunPriority(priority RunPriority)`                          | WithRunPriority sets the priority for the workflow run.                                              |
-| `WithRunSticky`           | `WithRunSticky(sticky bool)`                                     | WithRunSticky enables stickiness for the child workflow run.                                         |
+| Name                      | Signature                                                        | Description                                                                                                                                    |
+| ------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WithDesiredWorkerLabels` | `WithDesiredWorkerLabels(labels map[string]*DesiredWorkerLabel)` | WithDesiredWorkerLabels sets desired worker labels for routing the workflow run to specific workers.                                           |
+| `WithRunKey`              | `WithRunKey(key string)`                                         | WithRunKey sets the key for the child workflow run.                                                                                            |
+| `WithRunMetadata`         | `WithRunMetadata(metadata map[string]string)`                    | WithRunMetadata sets the additional metadata for the workflow run.                                                                             |
+| `WithRunPriority`         | `WithRunPriority(priority RunPriority)`                          | WithRunPriority sets the priority for the workflow run.                                                                                        |
+| `WithRunSticky`           | `WithRunSticky(sticky bool)`                                     | WithRunSticky enables stickiness for the child workflow run.                                                                                   |
+| `WithTriggerContext`      | `WithTriggerContext(ctx context.Context)`                        | WithTriggerContext sets the context used to send a durable child trigger and wait for the engine's acknowledgement carrying the child's RunId. |
 
 ## Other types
 
@@ -849,18 +894,18 @@ Returns:
 
 ##### `ParentCondition`
 
-ParentCondition creates a condition based on a parent task's output.
+ParentCondition creates a condition based on a parent task's output. Pass a \*Task, or a \*StandaloneTask to refer to its task in a dynamic DAG.
 
 ```go
-func ParentCondition(task *Task, expression string) Condition
+func ParentCondition(task condition.NamedTask, expression string) Condition
 ```
 
 Parameters:
 
-| Name         | Type     |
-| ------------ | -------- |
-| `task`       | `*Task`  |
-| `expression` | `string` |
+| Name         | Type                  |
+| ------------ | --------------------- |
+| `task`       | `condition.NamedTask` |
+| `expression` | `string`              |
 
 Returns:
 
@@ -951,6 +996,251 @@ Fields:
 | `ErrorWindow` | `time.Duration` | ErrorWindow is how long after start the notice is an error log. After this window, calls have a 20% chance of returning an error. If zero (default), the error/raise phase is never reached and the notice stays at error-level logging indefinitely. |
 
 ### DesiredWorkerLabel
+
+### DynamicDag
+
+DynamicDag is a DAG of standalone tasks that workers have already registered, built at runtime. Create it once with Create, then either save GetWorkflowId and fetch it later with DynamicDagsClient.Get, or save ToJSON and rebuild it later without calling Hatchet with DynamicDagsClient.FromJSON. Either way it runs like any other workflow. Every run's input is passed to each task, so every task must accept the same input type.
+
+Methods:
+
+| Name            | Description                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------------------- |
+| `Create`        | Create registers this DAG with Hatchet so it can be run.                                                 |
+| `GetName`       | GetName returns the DAG's name, including the namespace if the client has one.                           |
+| `GetTaskOutput` | GetTaskOutput returns one task's output from the result of a run of this DAG.                            |
+| `GetWorkflowId` | GetWorkflowId returns the DAG's workflow id, which is empty until the DAG has been created.              |
+| `Run`           | Run executes the DAG with the provided input and waits for completion.                                   |
+| `RunMany`       | RunMany executes multiple runs of the DAG with different inputs.                                         |
+| `RunNoWait`     | RunNoWait executes the DAG with the provided input without waiting for completion.                       |
+| `ToJSON`        | ToJSON serializes this created DAG so it can be saved and rebuilt later with DynamicDagsClient.FromJSON. |
+
+#### Functions
+
+##### `Create`
+
+Create registers this DAG with Hatchet so it can be run. Every task must already be registered by a worker. Replaces the DAG if a dynamic DAG with this name already exists, and returns an error if the name belongs to any other workflow. Returns the DAG as Hatchet stored it, whose GetWorkflowId or ToJSON can be saved to rebuild it later.
+
+```go
+func (d *DynamicDag) Create(ctx context.Context) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name  | Type              |
+| ----- | ----------------- |
+| `ctx` | `context.Context` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
+
+##### `GetName`
+
+GetName returns the DAG's name, including the namespace if the client has one.
+
+```go
+func (d *DynamicDag) GetName() string
+```
+
+Returns:
+
+| Type     |
+| -------- |
+| `string` |
+
+##### `GetTaskOutput`
+
+GetTaskOutput returns one task's output from the result of a run of this DAG. Returns an error if the task is not in this DAG.
+
+```go
+func (d *DynamicDag) GetTaskOutput(result *WorkflowResult, standaloneTask *StandaloneTask) (*TaskResult, error)
+```
+
+Parameters:
+
+| Name             | Type              |
+| ---------------- | ----------------- |
+| `result`         | `*WorkflowResult` |
+| `standaloneTask` | `*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*TaskResult` |
+| `error`       |
+
+##### `GetWorkflowId`
+
+GetWorkflowId returns the DAG's workflow id, which is empty until the DAG has been created.
+
+```go
+func (d *DynamicDag) GetWorkflowId() string
+```
+
+Returns:
+
+| Type     |
+| -------- |
+| `string` |
+
+##### `Run`
+
+Run executes the DAG with the provided input and waits for completion.
+
+```go
+func (d *DynamicDag) Run(ctx context.Context, input any, opts ...RunOptFunc) (*WorkflowResult, error)
+```
+
+Parameters:
+
+| Name    | Type              |
+| ------- | ----------------- |
+| `ctx`   | `context.Context` |
+| `input` | `any`             |
+| `opts`  | `...RunOptFunc`   |
+
+Returns:
+
+| Type              |
+| ----------------- |
+| `*WorkflowResult` |
+| `error`           |
+
+##### `RunMany`
+
+RunMany executes multiple runs of the DAG with different inputs. The returned results are in the same order as the inputs.
+
+```go
+func (d *DynamicDag) RunMany(ctx context.Context, inputs []RunManyOpt) ([]WorkflowRunRef, error)
+```
+
+Parameters:
+
+| Name     | Type              |
+| -------- | ----------------- |
+| `ctx`    | `context.Context` |
+| `inputs` | `[]RunManyOpt`    |
+
+Returns:
+
+| Type               |
+| ------------------ |
+| `[]WorkflowRunRef` |
+| `error`            |
+
+##### `RunNoWait`
+
+RunNoWait executes the DAG with the provided input without waiting for completion.
+
+```go
+func (d *DynamicDag) RunNoWait(ctx context.Context, input any, opts ...RunOptFunc) (*WorkflowRunRef, error)
+```
+
+Parameters:
+
+| Name    | Type              |
+| ------- | ----------------- |
+| `ctx`   | `context.Context` |
+| `input` | `any`             |
+| `opts`  | `...RunOptFunc`   |
+
+Returns:
+
+| Type              |
+| ----------------- |
+| `*WorkflowRunRef` |
+| `error`           |
+
+##### `ToJSON`
+
+ToJSON serializes this created DAG so it can be saved and rebuilt later with DynamicDagsClient.FromJSON. Returns an error if the DAG has not been created.
+
+```go
+func (d *DynamicDag) ToJSON() ([]byte, error)
+```
+
+Returns:
+
+| Type     |
+| -------- |
+| `[]byte` |
+| `error`  |
+
+### DynamicDagTask
+
+DynamicDagTask is a standalone task in a dynamic DAG, with the standalone tasks it runs after and its conditions.
+
+Fields:
+
+| Name       | Type                | Description                                                                         |
+| ---------- | ------------------- | ----------------------------------------------------------------------------------- |
+| `Task`     | `*StandaloneTask`   | Task is the standalone task to run.                                                 |
+| `Parents`  | `[]*StandaloneTask` | Parents are the standalone tasks in the same DAG that must finish before Task runs. |
+| `WaitFor`  | `Condition`         | WaitFor is a condition that must be met before Task runs.                           |
+| `SkipIf`   | `Condition`         | SkipIf is a condition that skips Task.                                              |
+| `CancelIf` | `Condition`         | CancelIf is a condition that cancels Task.                                          |
+
+### DynamicDagsClient
+
+DynamicDagsClient fetches dynamic DAGs created with Client.NewDynamicDag, or rebuilds them from saved JSON.
+
+Methods:
+
+| Name       | Description                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------- |
+| `FromJSON` | FromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling Hatchet, to run it.     |
+| `Get`      | Get fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after Create, to run it. |
+
+#### Functions
+
+##### `FromJSON`
+
+FromJSON rebuilds a created DynamicDag from the output of its ToJSON, without calling Hatchet, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not in tasks.
+
+```go
+func (c *DynamicDagsClient) FromJSON(dagJSON []byte, tasks []*StandaloneTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name      | Type                |
+| --------- | ------------------- |
+| `dagJSON` | `[]byte`            |
+| `tasks`   | `[]*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
+
+##### `Get`
+
+Get fetches the dynamic DAG with the given workflow id, as returned by GetWorkflowId after Create, to run it. tasks are the standalone tasks the DAG runs; returns an error if the DAG runs a task that is not in tasks.
+
+```go
+func (c *DynamicDagsClient) Get(ctx context.Context, workflowId string, tasks []*StandaloneTask) (*DynamicDag, error)
+```
+
+Parameters:
+
+| Name         | Type                |
+| ------------ | ------------------- |
+| `ctx`        | `context.Context`   |
+| `workflowId` | `string`            |
+| `tasks`      | `[]*StandaloneTask` |
+
+Returns:
+
+| Type          |
+| ------------- |
+| `*DynamicDag` |
+| `error`       |
 
 ### EventClient
 
@@ -1339,6 +1629,33 @@ RateLimit declares a rate limit consumed by a task run, used with WithRateLimits
 
 RateLimitDuration is the window over which a rate limit applies.
 
+### RetryAfterError
+
+RetryAfterError marks a task failure as retryable after a delay of the task's choosing.
+
+#### Functions
+
+##### `AsRetryAfterError`
+
+AsRetryAfterError reports whether err is (or wraps) a RetryAfterError and returns it if so.
+
+```go
+func AsRetryAfterError(err error) (*RetryAfterError, bool)
+```
+
+Parameters:
+
+| Name  | Type    |
+| ----- | ------- |
+| `err` | `error` |
+
+Returns:
+
+| Type               |
+| ------------------ |
+| `*RetryAfterError` |
+| `bool`             |
+
 ### RunPriority
 
 ### SingleWaitResult
@@ -1597,6 +1914,27 @@ Returns:
 | ------- |
 | `error` |
 
+### `NewRetryAfterError`
+
+NewRetryAfterError wraps err so that the task's next retry runs after the given delay.
+
+```go
+func NewRetryAfterError(after time.Duration, err error) error
+```
+
+Parameters:
+
+| Name    | Type            |
+| ------- | --------------- |
+| `after` | `time.Duration` |
+| `err`   | `error`         |
+
+Returns:
+
+| Type    |
+| ------- |
+| `error` |
+
 ### `ParseSemver`
 
 ParseSemver extracts major, minor, patch from a version string like "v0.78.23". Returns (0,0,0) if parsing fails.
@@ -1660,3 +1998,43 @@ Returns:
 | ------- |
 | `bool`  |
 | `error` |
+
+### `SupportsDynamicDags`
+
+SupportsDynamicDags checks whether the engine version supports dynamic DAGs.
+
+```go
+func SupportsDynamicDags(engineVersion string) bool
+```
+
+Parameters:
+
+| Name            | Type     |
+| --------------- | -------- |
+| `engineVersion` | `string` |
+
+Returns:
+
+| Type   |
+| ------ |
+| `bool` |
+
+### `SupportsRetryAfter`
+
+SupportsRetryAfter checks whether the engine version honors RetryAfterError delays.
+
+```go
+func SupportsRetryAfter(engineVersion string) bool
+```
+
+Parameters:
+
+| Name            | Type     |
+| --------------- | -------- |
+| `engineVersion` | `string` |
+
+Returns:
+
+| Type   |
+| ------ |
+| `bool` |

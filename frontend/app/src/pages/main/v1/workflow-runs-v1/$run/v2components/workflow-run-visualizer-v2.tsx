@@ -1,16 +1,18 @@
 import { useWorkflowDetails } from '../../hooks/use-workflow-details';
-import stepRunNode, { NodeData } from './step-run-node';
+import type { NodeData } from './step-run-node';
+import stepRunNode from './step-run-node';
+import { useDagLayout } from './use-dag-layout';
 import { useTheme } from '@/components/hooks/use-theme';
+import { Skeleton } from '@/components/v1/ui/skeleton';
+import type {
+  V1TaskEvent,
+  V1TaskSummary,
+  WorkflowRunShapeForWorkflowRunDetails,
+} from '@/lib/api';
 import { V1TaskEventType, V1TaskStatus } from '@/lib/api';
-import dagre from 'dagre';
 import { useMemo } from 'react';
-import ReactFlow, {
-  Position,
-  MarkerType,
-  Node,
-  Edge,
-  BezierEdge,
-} from 'reactflow';
+import type { Node, Edge } from 'reactflow';
+import ReactFlow, { Position, MarkerType, BezierEdge } from 'reactflow';
 import 'reactflow/dist/style.css';
 
 const connectionLineStyleDark = { stroke: '#fff' };
@@ -24,14 +26,19 @@ const edgeTypes = {
   smoothstep: BezierEdge,
 };
 
-const WorkflowRunVisualizer = ({
+export const WorkflowRunDag = ({
+  shape,
+  taskRuns,
+  taskEvents,
   setSelectedTaskRunId,
 }: {
+  shape: WorkflowRunShapeForWorkflowRunDetails;
+  taskRuns: V1TaskSummary[];
+  taskEvents: V1TaskEvent[];
   setSelectedTaskRunId: (id: string) => void;
 }) => {
   const { theme } = useTheme();
-  const { shape, taskRuns, taskEvents, isLoading, isError } =
-    useWorkflowDetails();
+  const positions = useDagLayout(shape);
 
   const skippedTaskIds = useMemo(() => {
     const ids = new Set<string>();
@@ -43,15 +50,34 @@ const WorkflowRunVisualizer = ({
     return ids;
   }, [taskEvents]);
 
+  const taskRunByStepId = useMemo(() => {
+    const byStepId = new Map<string, V1TaskSummary>();
+    for (const taskRun of taskRuns) {
+      if (taskRun.stepId && !byStepId.has(taskRun.stepId)) {
+        byStepId.set(taskRun.stepId, taskRun);
+      }
+    }
+    return byStepId;
+  }, [taskRuns]);
+
+  const stepIds = useMemo(
+    () => new Set(shape.map((item) => item.stepId)),
+    [shape],
+  );
+
+  const stepIdsWithParent = useMemo(
+    () => new Set(shape.flatMap((item) => item.childrenStepIds)),
+    [shape],
+  );
+
   const edges: Edge[] = useMemo(
     () =>
       (
         shape.flatMap((shapeItem) =>
           shapeItem.childrenStepIds.map((childId) => {
-            const child = shape.find((t) => t.stepId === childId);
-            const childTaskRun = taskRuns.find((t) => t.stepId === childId);
+            const childTaskRun = taskRunByStepId.get(childId);
 
-            if (!child) {
+            if (!stepIds.has(childId)) {
               return null;
             }
 
@@ -71,102 +97,74 @@ const WorkflowRunVisualizer = ({
             };
           }),
         ) || []
-      ).filter((x) => Boolean(x)) as Edge[],
-    [shape, theme, taskRuns],
+      ).filter(Boolean) as Edge[],
+    [shape, theme, taskRunByStepId, stepIds],
   );
 
   const nodes: Node[] = useMemo(
     () =>
-      shape.map((shapeItem) => {
-        const hasParent = shape.some((s) =>
-          s.childrenStepIds.includes(shapeItem.stepId),
-        );
-        const hasChild = shape.some((s) => s.stepId === shapeItem.stepId);
+      positions
+        ? shape.map((shapeItem) => {
+            const hasParent = stepIdsWithParent.has(shapeItem.stepId);
+            const hasChild = stepIds.has(shapeItem.stepId);
 
-        const task = taskRuns.find((t) => t.stepId === shapeItem.stepId);
+            const task = taskRunByStepId.get(shapeItem.stepId);
 
-        const data: NodeData = {
-          taskRun: task,
-          graphVariant:
-            hasParent && hasChild
-              ? 'default'
-              : hasChild
-                ? 'output_only'
-                : 'input_only',
-          onClick: () => task && setSelectedTaskRunId(task.metadata.id),
-          childWorkflowsCount: task?.numSpawnedChildren || 0,
-          taskName: shapeItem.taskName,
-          isSkipped: task ? skippedTaskIds.has(task.metadata.id) : false,
-        };
+            const data: NodeData = {
+              taskRun: task,
+              graphVariant:
+                hasParent && hasChild
+                  ? 'default'
+                  : hasChild
+                    ? 'output_only'
+                    : 'input_only',
+              onClick: () => task && setSelectedTaskRunId(task.metadata.id),
+              childWorkflowsCount: task?.numSpawnedChildren || 0,
+              taskName: shapeItem.taskName,
+              isSkipped: task ? skippedTaskIds.has(task.metadata.id) : false,
+            };
 
-        return {
-          id: shapeItem.stepId,
-          type: 'stepNode',
-          position: { x: 0, y: 0 },
-          data,
-          selectable: true,
-        };
-      }) || [],
-    [shape, taskRuns, setSelectedTaskRunId, skippedTaskIds],
+            return {
+              id: shapeItem.stepId,
+              type: 'stepNode',
+              position: positions.get(shapeItem.stepId) ?? { x: 0, y: 0 },
+              targetPosition: Position.Left,
+              sourcePosition: Position.Right,
+              data,
+              selectable: true,
+            };
+          })
+        : [],
+    [
+      positions,
+      shape,
+      stepIds,
+      stepIdsWithParent,
+      taskRunByStepId,
+      setSelectedTaskRunId,
+      skippedTaskIds,
+    ],
   );
 
-  const nodeWidth = 230;
-  const nodeHeight = 70;
-
-  const getLayoutedElements = (
-    nodes: Node[],
-    edges: Edge[],
-    direction = 'LR',
-  ) => {
-    const dagreGraph = new dagre.graphlib.Graph();
-    dagreGraph.setDefaultEdgeLabel(() => ({}));
-
-    const isHorizontal = direction === 'LR';
-    dagreGraph.setGraph({ rankdir: direction });
-
-    nodes.forEach((node) => {
-      dagreGraph.setNode(node.id, { width: nodeWidth, height: nodeHeight });
-    });
-
-    edges.forEach((edge) => {
-      dagreGraph.setEdge(edge.source, edge.target);
-    });
-
-    dagre.layout(dagreGraph);
-
-    const layoutedNodes = nodes.map((node) => {
-      const nodeWithPosition = dagreGraph.node(node.id);
-      node.targetPosition = isHorizontal ? Position.Left : Position.Top;
-      node.sourcePosition = isHorizontal ? Position.Right : Position.Bottom;
-
-      node.position = {
-        x: nodeWithPosition.x - nodeWidth / 2,
-        y: nodeWithPosition.y - nodeHeight / 2,
-      };
-
-      return { ...node };
-    });
-
-    return { nodes: layoutedNodes, edges };
-  };
-
-  const { nodes: layoutedNodes, edges: layoutedEdges } = useMemo(
-    () => getLayoutedElements(nodes, edges),
-    [nodes, edges],
-  );
-
-  if (isLoading || isError) {
-    return null;
+  if (!positions) {
+    return (
+      <Skeleton
+        role="status"
+        aria-label="Laying out workflow graph"
+        className="h-[300px] w-full"
+      />
+    );
   }
 
   return (
     <div className="h-[300px] w-full">
       <ReactFlow
-        nodes={layoutedNodes}
-        edges={layoutedEdges}
+        nodes={nodes}
+        edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         fitView
+        onlyRenderVisibleElements
         proOptions={{
           hideAttribution: true,
         }}
@@ -184,6 +182,28 @@ const WorkflowRunVisualizer = ({
         snapToGrid={true}
       />
     </div>
+  );
+};
+
+const WorkflowRunVisualizer = ({
+  setSelectedTaskRunId,
+}: {
+  setSelectedTaskRunId: (id: string) => void;
+}) => {
+  const { shape, taskRuns, taskEvents, isLoading, isError } =
+    useWorkflowDetails();
+
+  if (isLoading || isError) {
+    return null;
+  }
+
+  return (
+    <WorkflowRunDag
+      shape={shape}
+      taskRuns={taskRuns}
+      taskEvents={taskEvents}
+      setSelectedTaskRunId={setSelectedTaskRunId}
+    />
   );
 };
 

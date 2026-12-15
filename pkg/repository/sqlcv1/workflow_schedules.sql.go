@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -103,57 +104,60 @@ func (q *Queries) BulkUpdateScheduledWorkflows(ctx context.Context, db DBTX, arg
 
 const countCronWorkflows = `-- name: CountCronWorkflows :one
 WITH latest_versions AS (
-    SELECT DISTINCT ON("workflowId")
-        workflowVersions."id" AS "workflowVersionId",
-        workflowVersions."workflowId"
+    SELECT
+        latestVersion."id" AS "workflowVersionId",
+        workflow."id" AS "workflowId",
+        workflow."name" AS "workflowName"
     FROM
-        "WorkflowVersion" as workflowVersions
-    JOIN
-        "Workflow" as workflow ON workflow."id" = workflowVersions."workflowId"
+        "Workflow" as workflow
+    JOIN LATERAL (
+        SELECT workflowVersions."id"
+        FROM "WorkflowVersion" as workflowVersions
+        WHERE
+            workflowVersions."workflowId" = workflow."id"
+            AND workflowVersions."deletedAt" IS NULL
+        ORDER BY workflowVersions."order" DESC
+        LIMIT 1
+    ) as latestVersion ON TRUE
     WHERE
-        workflow."tenantId" = $1::uuid
-        AND workflowVersions."deletedAt" IS NULL
-    ORDER BY "workflowId", "order" DESC
+        workflow."tenantId" = $6::uuid
 )
 SELECT
-    count(c.*)
+    count(*)
 FROM
     latest_versions
 JOIN
     "WorkflowTriggers" as t ON t."workflowVersionId" = latest_versions."workflowVersionId"
 JOIN
     "WorkflowTriggerCronRef" as c ON c."parentId" = t."id"
-JOIN
-    "Workflow" w on w."id" = latest_versions."workflowId"
 WHERE
     t."deletedAt" IS NULL
-    AND w."tenantId" = $1::uuid
-    AND ($2::uuid IS NULL OR c."id" = $2::uuid)
-    AND ($3::uuid IS NULL OR w."id" = $3::uuid)
-    AND ($4::jsonb IS NULL OR
-        c."additionalMetadata" @> $4::jsonb)
-    AND ($5::TEXT IS NULL OR c."name" = $5::TEXT)
-    AND ($6::TEXT IS NULL OR w."name" = $6::TEXT)
+    AND ($1::uuid IS NULL OR c."id" = $1::uuid)
+    AND ($2::uuid IS NULL OR latest_versions."workflowId" = $2::uuid)
+    AND ($3::jsonb IS NULL OR
+        c."additionalMetadata" @> $3::jsonb)
+    AND ($4::TEXT IS NULL OR c."name" = $4::TEXT)
+    AND ($5::TEXT IS NULL OR latest_versions."workflowName" = $5::TEXT)
 `
 
 type CountCronWorkflowsParams struct {
-	Tenantid           uuid.UUID   `json:"tenantid"`
 	CronTriggerId      *uuid.UUID  `json:"cronTriggerId"`
 	WorkflowId         *uuid.UUID  `json:"workflowId"`
 	AdditionalMetadata []byte      `json:"additionalMetadata"`
 	CronName           pgtype.Text `json:"cronName"`
 	WorkflowName       pgtype.Text `json:"workflowName"`
+	Tenantid           uuid.UUID   `json:"tenantid"`
 }
 
 // Get all of the latest workflow versions for the tenant
 func (q *Queries) CountCronWorkflows(ctx context.Context, db DBTX, arg CountCronWorkflowsParams) (int64, error) {
 	row := db.QueryRow(ctx, countCronWorkflows,
-		arg.Tenantid,
 		arg.CronTriggerId,
 		arg.WorkflowId,
 		arg.AdditionalMetadata,
 		arg.CronName,
 		arg.WorkflowName,
+		arg.Tenantid,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -171,7 +175,7 @@ WHERE v."deletedAt" IS NULL
 	AND w."tenantId" = $1::uuid
     AND ($2::uuid IS NULL OR t."id" = $2::uuid)
     AND ($3::uuid IS NULL OR w."id" = $3::uuid)
-    AND ($4::uuid IS NULL OR t."id" = $4::uuid)
+    AND ($4::uuid IS NULL OR t."parentWorkflowRunId" = $4::uuid)
     AND ($5::uuid IS NULL OR t."parentStepRunId" = $5::uuid)
     AND ($6::jsonb IS NULL OR
         t."additionalMetadata" @> $6::jsonb)
@@ -246,12 +250,12 @@ INSERT INTO "WorkflowTriggerScheduledRef" (
 `
 
 type CreateWorkflowTriggerScheduledRefForWorkflowParams struct {
-	Scheduledtrigger   pgtype.Timestamp                       `json:"scheduledtrigger"`
-	Input              []byte                                 `json:"input"`
-	Additionalmetadata []byte                                 `json:"additionalmetadata"`
-	Method             NullWorkflowTriggerScheduledRefMethods `json:"method"`
-	Priority           pgtype.Int4                            `json:"priority"`
-	Workflowid         uuid.UUID                              `json:"workflowid"`
+	Scheduledtrigger   pgtype.Timestamp                          `json:"scheduledtrigger"`
+	Input              []byte                                    `json:"input"`
+	Additionalmetadata []byte                                    `json:"additionalmetadata"`
+	Method             *enums.WorkflowTriggerScheduledRefMethods `json:"method"`
+	Priority           pgtype.Int4                               `json:"priority"`
+	Workflowid         uuid.UUID                                 `json:"workflowid"`
 }
 
 func (q *Queries) CreateWorkflowTriggerScheduledRefForWorkflow(ctx context.Context, db DBTX, arg CreateWorkflowTriggerScheduledRefForWorkflowParams) (*WorkflowTriggerScheduledRef, error) {
@@ -329,9 +333,9 @@ type GetScheduledWorkflowMetaByIdsParams struct {
 }
 
 type GetScheduledWorkflowMetaByIdsRow struct {
-	ID              uuid.UUID                          `json:"id"`
-	Method          WorkflowTriggerScheduledRefMethods `json:"method"`
-	HasTriggeredRun bool                               `json:"hasTriggeredRun"`
+	ID              uuid.UUID                                `json:"id"`
+	Method          enums.WorkflowTriggerScheduledRefMethods `json:"method"`
+	HasTriggeredRun bool                                     `json:"hasTriggeredRun"`
 }
 
 func (q *Queries) GetScheduledWorkflowMetaByIds(ctx context.Context, db DBTX, arg GetScheduledWorkflowMetaByIdsParams) ([]*GetScheduledWorkflowMetaByIdsRow, error) {
@@ -356,23 +360,30 @@ func (q *Queries) GetScheduledWorkflowMetaByIds(ctx context.Context, db DBTX, ar
 
 const listCronWorkflows = `-- name: ListCronWorkflows :many
 WITH latest_versions AS (
-    SELECT DISTINCT ON("workflowId")
-        workflowVersions."id" AS "workflowVersionId",
-        workflowVersions."workflowId"
+    SELECT
+        latestVersion."id" AS "workflowVersionId",
+        workflow."id" AS "workflowId",
+        workflow."name" AS "workflowName",
+        workflow."tenantId"
     FROM
-        "WorkflowVersion" as workflowVersions
-    JOIN
-        "Workflow" as workflow ON workflow."id" = workflowVersions."workflowId"
+        "Workflow" as workflow
+    JOIN LATERAL (
+        SELECT workflowVersions."id"
+        FROM "WorkflowVersion" as workflowVersions
+        WHERE
+            workflowVersions."workflowId" = workflow."id"
+            AND workflowVersions."deletedAt" IS NULL
+        ORDER BY workflowVersions."order" DESC
+        LIMIT 1
+    ) as latestVersion ON TRUE
     WHERE
-        workflow."tenantId" = $1::uuid
-        AND workflowVersions."deletedAt" IS NULL
-    ORDER BY "workflowId", "order" DESC
+        workflow."tenantId" = $9::uuid
 )
 SELECT
     latest_versions."workflowVersionId",
-    w."name" as "workflowName",
-    w."id" as "workflowId",
-    w."tenantId",
+    latest_versions."workflowName",
+    latest_versions."workflowId",
+    latest_versions."tenantId",
     t."id" as "triggerId",
     c."id" as "cronId",
     t.id, t."createdAt", t."updatedAt", t."deletedAt", t."workflowVersionId", t."tenantId",
@@ -383,31 +394,27 @@ JOIN
     "WorkflowTriggers" as t ON t."workflowVersionId" = latest_versions."workflowVersionId"
 JOIN
     "WorkflowTriggerCronRef" as c ON c."parentId" = t."id"
-JOIN
-    "Workflow" w on w."id" = latest_versions."workflowId"
 WHERE
     t."deletedAt" IS NULL
-    AND w."tenantId" = $1::uuid
-    AND ($2::uuid IS NULL OR c."id" = $2::uuid)
-    AND ($3::uuid IS NULL OR w."id" = $3::uuid)
-    AND ($4::jsonb IS NULL OR
-        c."additionalMetadata" @> $4::jsonb)
-    AND ($5::TEXT IS NULL OR c."name" = $5::TEXT)
-    AND ($6::TEXT IS NULL OR w."name" = $6::TEXT)
+    AND ($1::uuid IS NULL OR c."id" = $1::uuid)
+    AND ($2::uuid IS NULL OR latest_versions."workflowId" = $2::uuid)
+    AND ($3::jsonb IS NULL OR
+        c."additionalMetadata" @> $3::jsonb)
+    AND ($4::TEXT IS NULL OR c."name" = $4::TEXT)
+    AND ($5::TEXT IS NULL OR latest_versions."workflowName" = $5::TEXT)
 ORDER BY
-    case when $7 = 'name ASC' THEN w."name" END ASC,
-    case when $7 = 'name DESC' THEN w."name" END DESC,
-    case when $7 = 'createdAt ASC' THEN c."createdAt" END ASC ,
-    case when $7 = 'createdAt DESC' THEN c."createdAt" END DESC,
+    case when $6 = 'name ASC' THEN latest_versions."workflowName" END ASC,
+    case when $6 = 'name DESC' THEN latest_versions."workflowName" END DESC,
+    case when $6 = 'createdAt ASC' THEN c."createdAt" END ASC ,
+    case when $6 = 'createdAt DESC' THEN c."createdAt" END DESC,
     t."id" ASC
 OFFSET
-    COALESCE($8, 0)
+    COALESCE($7, 0)
 LIMIT
-    COALESCE($9, 50)
+    COALESCE($8, 50)
 `
 
 type ListCronWorkflowsParams struct {
-	Tenantid           uuid.UUID   `json:"tenantid"`
 	CronTriggerId      *uuid.UUID  `json:"cronTriggerId"`
 	WorkflowId         *uuid.UUID  `json:"workflowId"`
 	AdditionalMetadata []byte      `json:"additionalMetadata"`
@@ -416,40 +423,40 @@ type ListCronWorkflowsParams struct {
 	Orderby            interface{} `json:"orderby"`
 	Offset             interface{} `json:"offset"`
 	Limit              interface{} `json:"limit"`
+	Tenantid           uuid.UUID   `json:"tenantid"`
 }
 
 type ListCronWorkflowsRow struct {
-	WorkflowVersionId   uuid.UUID                     `json:"workflowVersionId"`
-	WorkflowName        string                        `json:"workflowName"`
-	WorkflowId          uuid.UUID                     `json:"workflowId"`
-	TenantId            uuid.UUID                     `json:"tenantId"`
-	TriggerId           uuid.UUID                     `json:"triggerId"`
-	CronId              uuid.UUID                     `json:"cronId"`
-	ID                  uuid.UUID                     `json:"id"`
-	CreatedAt           pgtype.Timestamp              `json:"createdAt"`
-	UpdatedAt           pgtype.Timestamp              `json:"updatedAt"`
-	DeletedAt           pgtype.Timestamp              `json:"deletedAt"`
-	WorkflowVersionId_2 uuid.UUID                     `json:"workflowVersionId_2"`
-	TenantId_2          uuid.UUID                     `json:"tenantId_2"`
-	ParentId            uuid.UUID                     `json:"parentId"`
-	Cron                string                        `json:"cron"`
-	TickerId            *uuid.UUID                    `json:"tickerId"`
-	Input               []byte                        `json:"input"`
-	Enabled             bool                          `json:"enabled"`
-	AdditionalMetadata  []byte                        `json:"additionalMetadata"`
-	CreatedAt_2         pgtype.Timestamp              `json:"createdAt_2"`
-	DeletedAt_2         pgtype.Timestamp              `json:"deletedAt_2"`
-	UpdatedAt_2         pgtype.Timestamp              `json:"updatedAt_2"`
-	Name                pgtype.Text                   `json:"name"`
-	ID_2                uuid.UUID                     `json:"id_2"`
-	Method              WorkflowTriggerCronRefMethods `json:"method"`
-	Priority            int32                         `json:"priority"`
+	WorkflowVersionId   uuid.UUID                           `json:"workflowVersionId"`
+	WorkflowName        string                              `json:"workflowName"`
+	WorkflowId          uuid.UUID                           `json:"workflowId"`
+	TenantId            uuid.UUID                           `json:"tenantId"`
+	TriggerId           uuid.UUID                           `json:"triggerId"`
+	CronId              uuid.UUID                           `json:"cronId"`
+	ID                  uuid.UUID                           `json:"id"`
+	CreatedAt           pgtype.Timestamp                    `json:"createdAt"`
+	UpdatedAt           pgtype.Timestamp                    `json:"updatedAt"`
+	DeletedAt           pgtype.Timestamp                    `json:"deletedAt"`
+	WorkflowVersionId_2 uuid.UUID                           `json:"workflowVersionId_2"`
+	TenantId_2          uuid.UUID                           `json:"tenantId_2"`
+	ParentId            uuid.UUID                           `json:"parentId"`
+	Cron                string                              `json:"cron"`
+	TickerId            *uuid.UUID                          `json:"tickerId"`
+	Input               []byte                              `json:"input"`
+	Enabled             bool                                `json:"enabled"`
+	AdditionalMetadata  []byte                              `json:"additionalMetadata"`
+	CreatedAt_2         pgtype.Timestamp                    `json:"createdAt_2"`
+	DeletedAt_2         pgtype.Timestamp                    `json:"deletedAt_2"`
+	UpdatedAt_2         pgtype.Timestamp                    `json:"updatedAt_2"`
+	Name                pgtype.Text                         `json:"name"`
+	ID_2                uuid.UUID                           `json:"id_2"`
+	Method              enums.WorkflowTriggerCronRefMethods `json:"method"`
+	Priority            int32                               `json:"priority"`
 }
 
 // Get all of the latest workflow versions for the tenant
 func (q *Queries) ListCronWorkflows(ctx context.Context, db DBTX, arg ListCronWorkflowsParams) ([]*ListCronWorkflowsRow, error) {
 	rows, err := db.Query(ctx, listCronWorkflows,
-		arg.Tenantid,
 		arg.CronTriggerId,
 		arg.WorkflowId,
 		arg.AdditionalMetadata,
@@ -458,6 +465,7 @@ func (q *Queries) ListCronWorkflows(ctx context.Context, db DBTX, arg ListCronWo
 		arg.Orderby,
 		arg.Offset,
 		arg.Limit,
+		arg.Tenantid,
 	)
 	if err != nil {
 		return nil, err
@@ -523,7 +531,7 @@ WHERE v."deletedAt" IS NULL
 	AND w."tenantId" = $1::uuid
     AND ($2::uuid IS NULL OR t."id" = $2::uuid)
     AND ($3::uuid IS NULL OR w."id" = $3::uuid)
-    AND ($4::uuid IS NULL OR t."id" = $4::uuid)
+    AND ($4::uuid IS NULL OR t."parentWorkflowRunId" = $4::uuid)
     AND ($5::uuid IS NULL OR t."parentStepRunId" = $5::uuid)
     AND ($6::jsonb IS NULL OR
         t."additionalMetadata" @> $6::jsonb)
@@ -562,29 +570,29 @@ type ListScheduledWorkflowsParams struct {
 }
 
 type ListScheduledWorkflowsRow struct {
-	Name                 string                             `json:"name"`
-	WorkflowId           uuid.UUID                          `json:"workflowId"`
-	WorkflowVersionId    uuid.UUID                          `json:"workflowVersionId"`
-	TenantId             uuid.UUID                          `json:"tenantId"`
-	ID                   uuid.UUID                          `json:"id"`
-	ParentId             uuid.UUID                          `json:"parentId"`
-	TriggerAt            pgtype.Timestamp                   `json:"triggerAt"`
-	TickerId             *uuid.UUID                         `json:"tickerId"`
-	Input                []byte                             `json:"input"`
-	ChildIndex           pgtype.Int4                        `json:"childIndex"`
-	ChildKey             pgtype.Text                        `json:"childKey"`
-	ParentStepRunId      *uuid.UUID                         `json:"parentStepRunId"`
-	ParentWorkflowRunId  *uuid.UUID                         `json:"parentWorkflowRunId"`
-	AdditionalMetadata   []byte                             `json:"additionalMetadata"`
-	CreatedAt            pgtype.Timestamp                   `json:"createdAt"`
-	DeletedAt            pgtype.Timestamp                   `json:"deletedAt"`
-	UpdatedAt            pgtype.Timestamp                   `json:"updatedAt"`
-	Method               WorkflowTriggerScheduledRefMethods `json:"method"`
-	Priority             int32                              `json:"priority"`
-	WorkflowRunCreatedAt pgtype.Timestamp                   `json:"workflowRunCreatedAt"`
-	WorkflowRunStatus    NullWorkflowRunStatus              `json:"workflowRunStatus"`
-	WorkflowRunId        *uuid.UUID                         `json:"workflowRunId"`
-	WorkflowRunName      pgtype.Text                        `json:"workflowRunName"`
+	Name                 string                                   `json:"name"`
+	WorkflowId           uuid.UUID                                `json:"workflowId"`
+	WorkflowVersionId    uuid.UUID                                `json:"workflowVersionId"`
+	TenantId             uuid.UUID                                `json:"tenantId"`
+	ID                   uuid.UUID                                `json:"id"`
+	ParentId             uuid.UUID                                `json:"parentId"`
+	TriggerAt            pgtype.Timestamp                         `json:"triggerAt"`
+	TickerId             *uuid.UUID                               `json:"tickerId"`
+	Input                []byte                                   `json:"input"`
+	ChildIndex           pgtype.Int4                              `json:"childIndex"`
+	ChildKey             pgtype.Text                              `json:"childKey"`
+	ParentStepRunId      *uuid.UUID                               `json:"parentStepRunId"`
+	ParentWorkflowRunId  *uuid.UUID                               `json:"parentWorkflowRunId"`
+	AdditionalMetadata   []byte                                   `json:"additionalMetadata"`
+	CreatedAt            pgtype.Timestamp                         `json:"createdAt"`
+	DeletedAt            pgtype.Timestamp                         `json:"deletedAt"`
+	UpdatedAt            pgtype.Timestamp                         `json:"updatedAt"`
+	Method               enums.WorkflowTriggerScheduledRefMethods `json:"method"`
+	Priority             int32                                    `json:"priority"`
+	WorkflowRunCreatedAt pgtype.Timestamp                         `json:"workflowRunCreatedAt"`
+	WorkflowRunStatus    NullWorkflowRunStatus                    `json:"workflowRunStatus"`
+	WorkflowRunId        *uuid.UUID                               `json:"workflowRunId"`
+	WorkflowRunName      pgtype.Text                              `json:"workflowRunName"`
 }
 
 func (q *Queries) ListScheduledWorkflows(ctx context.Context, db DBTX, arg ListScheduledWorkflowsParams) ([]*ListScheduledWorkflowsRow, error) {

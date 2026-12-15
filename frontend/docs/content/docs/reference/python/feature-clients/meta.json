@@ -1,14 +1,18 @@
 {
   "pages": [
     "cel",
-    "cron",
+    "crons",
+    "dynamic_dags",
+    "events",
     "filters",
     "logs",
     "metrics",
     "rate_limits",
     "runs",
     "scheduled",
+    "streams",
     "stubs",
+    "tenant",
     "webhooks",
     "workers",
     "workflows"

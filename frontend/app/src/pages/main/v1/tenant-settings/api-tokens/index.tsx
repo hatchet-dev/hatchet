@@ -1,42 +1,92 @@
 import { SettingsPageHeader } from '../components/settings-page-header';
-import { TokenActions } from './components/api-tokens-columns';
+import {
+  API_TOKEN_MANAGE_DISABLED_REASON,
+  TokenActions,
+} from './components/api-tokens-columns';
 import { CreateTokenDialog } from './components/create-token-dialog';
 import { RevokeTokenForm } from './components/revoke-token-form';
+import { TokenAccessDialog } from './components/token-access-dialog';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table';
 import { Button } from '@/components/v1/ui/button';
 import { CodeHighlighter } from '@/components/v1/ui/code-highlighter';
 import { Dialog } from '@/components/v1/ui/dialog';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/v1/ui/tooltip';
 import useAuthDisabled from '@/hooks/use-auth-disabled';
-import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, { APIToken, CreateAPITokenRequest, queries } from '@/lib/api';
+import { useTenantRoles } from '@/hooks/use-tenant-roles';
+import type { APIToken, CreateAPITokenRequest } from '@/lib/api';
+import api, { queries } from '@/lib/api';
+import {
+  buildCatalog,
+  describeTokenAccess,
+} from '@/lib/api-token-capabilities';
+import { getErrorStatus } from '@/lib/error-utils';
 import { useApiError } from '@/lib/hooks';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
+import { InfoCircledIcon } from '@radix-ui/react-icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, useMemo } from 'react';
 
 export default function APITokens() {
   const { tenantId } = useCurrentTenantId();
-  const canWrite = useCanWrite();
+  const { can } = useTenantRoles();
+  const canManageTokens = can('ApiTokenCreate');
   const authDisabled = useAuthDisabled();
   const { meta } = useApiMeta();
   const authDisabledToken =
     meta && 'authDisabledToken' in meta ? meta.authDisabledToken : undefined;
   const [showTokenDialog, setShowTokenDialog] = useState(false);
   const [revokeToken, setRevokeToken] = useState<APIToken | null>(null);
+  const [accessToken, setAccessToken] = useState<APIToken | null>(null);
+
+  const capabilitiesQuery = useQuery({
+    ...queries.tokens.capabilities(tenantId),
+    enabled: !authDisabled,
+  });
+  const capabilityRows = useMemo(
+    () => capabilitiesQuery.data?.rows ?? [],
+    [capabilitiesQuery.data],
+  );
+  const catalog = useMemo(() => buildCatalog(capabilityRows), [capabilityRows]);
 
   const listTokensQuery = useQuery({
     ...queries.tokens.list(tenantId),
     enabled: !authDisabled,
   });
+  const listForbidden = getErrorStatus(listTokensQuery.error) === 403;
 
   const tokenColumns = useMemo(
     () => [
       {
         columnLabel: 'Name',
         cellRenderer: (token: APIToken) => <div>{token.name}</div>,
+      },
+      {
+        columnLabel: 'Access',
+        cellRenderer: (token: APIToken) => (
+          <div className="flex items-center gap-1">
+            {describeTokenAccess(token, capabilityRows)}
+            {/* shards older than the capabilities endpoint have nothing to break down */}
+            {catalog.selectable.length > 0 && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                aria-label={`Show the capabilities ${token.name} holds`}
+                onClick={() => setAccessToken(token)}
+              >
+                <InfoCircledIcon className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+        ),
       },
       {
         columnLabel: 'Created',
@@ -62,7 +112,7 @@ export default function APITokens() {
         ),
       },
     ],
-    [],
+    [capabilityRows, catalog],
   );
 
   if (authDisabled) {
@@ -94,21 +144,41 @@ export default function APITokens() {
           description="Create and revoke API tokens used by workers and external systems to authenticate with this tenant."
         />
 
-        {canWrite && (
-          <div className="mb-4 flex flex-row items-baseline justify-end">
+        <div className="mb-4 flex flex-row items-baseline justify-end">
+          {canManageTokens ? (
             <Button
               key="create-api-token"
               onClick={() => setShowTokenDialog(true)}
             >
               Create API Token
             </Button>
-          </div>
-        )}
+          ) : (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}>
+                    <Button key="create-api-token" disabled>
+                      Create API Token
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {API_TOKEN_MANAGE_DISABLED_REASON}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+        </div>
         {(listTokensQuery.data?.rows || []).length > 0 ? (
           <SimpleTable
             columns={tokenColumns}
             data={listTokensQuery.data?.rows || []}
             rowKey={(row) => row.metadata.id}
+          />
+        ) : listForbidden ? (
+          <EmptyState
+            title="API tokens unavailable"
+            description="Your role in this tenant doesn't allow viewing API tokens. Ask a tenant owner or admin if you need access."
           />
         ) : (
           <EmptyState
@@ -122,9 +192,18 @@ export default function APITokens() {
             showTokenDialog={showTokenDialog}
             setShowTokenDialog={setShowTokenDialog}
             onSuccess={() => {
-              listTokensQuery.refetch();
+              void listTokensQuery.refetch();
             }}
           />
+        )}
+        {accessToken && (
+          <Dialog open onOpenChange={() => setAccessToken(null)}>
+            <TokenAccessDialog
+              token={accessToken}
+              access={describeTokenAccess(accessToken, capabilityRows)}
+              catalog={catalog}
+            />
+          </Dialog>
         )}
         {revokeToken && (
           <RevokeToken
@@ -132,7 +211,7 @@ export default function APITokens() {
             setShowTokenRevoke={() => setRevokeToken(null)}
             onSuccess={() => {
               setRevokeToken(null);
-              listTokensQuery.refetch();
+              void listTokensQuery.refetch();
             }}
           />
         )}
@@ -154,7 +233,7 @@ function CreateToken({
   const [generatedToken, setGeneratedToken] = useState<string | undefined>();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
+    setFieldErrors,
   });
 
   const createTokenMutation = useMutation({
@@ -199,7 +278,7 @@ function RevokeToken({
     mutationFn: async () => {
       await api.apiTokenUpdateRevoke(apiToken.metadata.id);
     },
-    onSuccess: onSuccess,
+    onSuccess,
     onError: handleApiError,
   });
 

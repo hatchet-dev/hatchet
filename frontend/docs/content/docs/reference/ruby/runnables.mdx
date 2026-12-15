@@ -39,6 +39,8 @@ wf.task(:step2, parents: [step1]) { |input, ctx|
 | `create_bulk_run_item` | Create a bulk run item for this workflow, intended to be used with the `run_many` methods. |
 | `schedule`             | Schedule this workflow to run at a specific time.                                          |
 | `create_cron`          | Create a cron trigger for this workflow.                                                   |
+| `pause`                | Pause this workflow.                                                                       |
+| `unpause`              | Unpause this workflow.                                                                     |
 
 ### Attributes
 
@@ -190,21 +192,22 @@ Define a task within this workflow. The block receives the workflow input and a 
 
 Parameters:
 
-| Name                    | Type                                                           | Description                                                                                        | Default    |
-| ----------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------- |
-| `name`                  | `Symbol \| String`                                             | The name of the task.                                                                              | _required_ |
-| `parents`               | `Array<Task, Symbol>`                                          | A list of tasks that are parents of the task. Note: parents must be defined before their children. | `[]`       |
-| `execution_timeout`     | `Integer \| String \| nil`                                     | The maximum time to wait for the task to complete, in seconds or as a duration string (e.g. "60s") | `nil`      |
-| `schedule_timeout`      | `Integer \| String \| nil`                                     | The maximum time to wait for the task to be scheduled.                                             | `nil`      |
-| `retries`               | `Integer \| nil`                                               | The number of times to retry the task before failing.                                              | `nil`      |
-| `backoff_factor`        | `Float \| nil`                                                 | The backoff factor for controlling exponential backoff in retries.                                 | `nil`      |
-| `backoff_max_seconds`   | `Integer \| nil`                                               | The maximum number of seconds to allow retries with exponential backoff to continue.               | `nil`      |
-| `rate_limits`           | `Array<RateLimit>`                                             | A list of rate limit configurations for the task.                                                  | `[]`       |
-| `concurrency`           | `ConcurrencyExpression \| Array<ConcurrencyExpression> \| nil` | A concurrency expression (or list of them) controlling the concurrency settings for this task.     | `nil`      |
-| `desired_worker_labels` | `Hash \| nil`                                                  | A hash of desired worker labels that determine to which worker the task should be assigned.        | `nil`      |
-| `wait_for`              | `Array`                                                        | A list of conditions that must be met before the task can run.                                     | `[]`       |
-| `skip_if`               | `Array`                                                        | A list of conditions that, if met, will cause the task to be skipped.                              | `[]`       |
-| `deps`                  | `Hash \| nil`                                                  | Dependency providers to inject into the task's context.                                            | `nil`      |
+| Name                        | Type                                                           | Description                                                                                                                                                                                                                                                          | Default    |
+| --------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `name`                      | `Symbol \| String`                                             | The name of the task.                                                                                                                                                                                                                                                | _required_ |
+| `parents`                   | `Array<Task, Symbol>`                                          | A list of tasks that are parents of the task. Note: parents must be defined before their children.                                                                                                                                                                   | `[]`       |
+| `execution_timeout`         | `Integer \| String \| nil`                                     | The maximum time to wait for the task to complete, in seconds or as a duration string (e.g. "60s")                                                                                                                                                                   | `nil`      |
+| `schedule_timeout`          | `Integer \| String \| nil`                                     | The maximum time to wait for the task to be scheduled.                                                                                                                                                                                                               | `nil`      |
+| `retries`                   | `Integer \| nil`                                               | The number of times to retry the task before failing.                                                                                                                                                                                                                | `nil`      |
+| `backoff_factor`            | `Float \| nil`                                                 | The backoff factor for controlling exponential backoff in retries.                                                                                                                                                                                                   | `nil`      |
+| `backoff_max_seconds`       | `Integer \| nil`                                               | The maximum number of seconds to allow retries with exponential backoff to continue.                                                                                                                                                                                 | `nil`      |
+| `max_reassignments_allowed` | `Integer \| nil`                                               | The maximum number of times the task can be reassigned to a new worker (when its worker stops heartbeating or never acknowledges the assignment) before failing. `0` means the task is never reassigned. Defaults to the server's limit, which also caps this value. | `nil`      |
+| `rate_limits`               | `Array<RateLimit>`                                             | A list of rate limit configurations for the task.                                                                                                                                                                                                                    | `[]`       |
+| `concurrency`               | `ConcurrencyExpression \| Array<ConcurrencyExpression> \| nil` | A concurrency expression (or list of them) controlling the concurrency settings for this task.                                                                                                                                                                       | `nil`      |
+| `desired_worker_labels`     | `Hash \| nil`                                                  | A hash of desired worker labels that determine to which worker the task should be assigned.                                                                                                                                                                          | `nil`      |
+| `wait_for`                  | `Array`                                                        | A list of conditions that must be met before the task can run.                                                                                                                                                                                                       | `[]`       |
+| `skip_if`                   | `Array`                                                        | A list of conditions that, if met, will cause the task to be skipped.                                                                                                                                                                                                | `[]`       |
+| `deps`                      | `Hash \| nil`                                                  | Dependency providers to inject into the task's context.                                                                                                                                                                                                              | `nil`      |
 
 Returns:
 
@@ -442,6 +445,45 @@ Raises:
 | ---------------- | --------------------------------------------- |
 | `Hatchet::Error` | If no client is associated with the workflow. |
 
+#### `pause`
+
+Pause this workflow. While paused, new runs of the workflow are queued but not started.
+
+Parameters:
+
+| Name        | Type                | Description                                                                                                                       | Default    |
+| ----------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `queue_ttl` | `Integer \| String` | How long runs stay queued while the workflow is paused before they are dropped, in seconds or as a duration string (e.g. "1h30m") | _required_ |
+| `**opts`    | `Hash`              |                                                                                                                                   | `{}`       |
+
+Returns:
+
+| Type                       | Description           |
+| -------------------------- | --------------------- |
+| `HatchetSdkRest::Workflow` | The updated workflow. |
+
+Raises:
+
+| Type             | Description                                   |
+| ---------------- | --------------------------------------------- |
+| `Hatchet::Error` | If no client is associated with the workflow. |
+
+#### `unpause`
+
+Unpause this workflow.
+
+Returns:
+
+| Type                       | Description           |
+| -------------------------- | --------------------- |
+| `HatchetSdkRest::Workflow` | The updated workflow. |
+
+Raises:
+
+| Type             | Description                                   |
+| ---------------- | --------------------------------------------- |
+| `Hatchet::Error` | If no client is associated with the workflow. |
+
 ## Task
 
 Represents a task within a workflow (or a standalone task).
@@ -569,6 +611,16 @@ Returns:
 | Type             | Description                   |
 | ---------------- | ----------------------------- |
 | `Integer \| nil` | Execution timeout in seconds. |
+
+#### `max_reassignments_allowed`
+
+Maximum number of times the task can be reassigned to a new worker before failing.
+
+Returns:
+
+| Type             | Description                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| `Integer \| nil` | Maximum number of times the task can be reassigned to a new worker before failing. |
 
 #### `name`
 

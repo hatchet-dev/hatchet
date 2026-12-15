@@ -1,5 +1,5 @@
-import { Tenant } from './api';
-import { OrganizationBillingState } from './api/generated/control-plane/data-contracts';
+import type { Tenant } from './api';
+import type { OrganizationBillingState } from './api/generated/control-plane/data-contracts';
 import { atom } from 'jotai';
 
 const getInitialValue = <T>(key: string, defaultValue?: T): T | undefined => {

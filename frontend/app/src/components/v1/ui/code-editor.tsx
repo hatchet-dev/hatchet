@@ -1,7 +1,8 @@
 import CopyToClipboard from './copy-to-clipboard';
 import { useTheme } from '@/components/hooks/use-theme';
 import { cn } from '@/lib/utils';
-import Editor, { Monaco, OnMount } from '@monaco-editor/react';
+import type { Monaco, OnMount } from '@monaco-editor/react';
+import Editor from '@monaco-editor/react';
 import { useCallback, useEffect, useId, useRef } from 'react';
 
 interface CodeEditorProps {
@@ -17,6 +18,11 @@ interface CodeEditorProps {
   jsonSchema?: object;
 }
 
+const handleBeforeMount = (monaco: Monaco) => {
+  monaco.editor.defineTheme('pastels-on-dark', getMonacoTheme());
+  monaco.editor.setTheme('pastels-on-dark');
+};
+
 export function CodeEditor({
   code = '',
   setCode,
@@ -31,7 +37,7 @@ export function CodeEditor({
 }: CodeEditorProps) {
   const { theme } = useTheme();
   const editorId = useId();
-  const modelPath = `file:///editor-${editorId.replace(/:/g, '-')}.json`;
+  const modelPath = `file:///editor-${editorId.replaceAll(':', '-')}.json`;
   const monacoRef = useRef<Monaco | null>(null);
 
   const hasJsonSchema =
@@ -72,11 +78,6 @@ export function CodeEditor({
     },
     [language, jsonSchema, hasJsonSchema, modelPath, editorId],
   );
-
-  const handleBeforeMount = (monaco: Monaco) => {
-    monaco.editor.defineTheme('pastels-on-dark', getMonacoTheme());
-    monaco.editor.setTheme('pastels-on-dark');
-  };
 
   const handleMount: OnMount = (_, monaco) => {
     monacoRef.current = monaco;
@@ -130,7 +131,7 @@ export function CodeEditor({
           autoDetectHighContrast: true,
           readOnly: !setCode,
           scrollbar: { vertical: 'hidden', horizontal: 'hidden' },
-          showFoldingControls: language == 'json' ? 'always' : 'never',
+          showFoldingControls: language === 'json' ? 'always' : 'never',
           lineDecorationsWidth: 0,
           overviewRulerBorder: false,
           colorDecorators: false,

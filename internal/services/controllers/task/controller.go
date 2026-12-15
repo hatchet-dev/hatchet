@@ -14,6 +14,9 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	"github.com/hatchet-dev/hatchet/internal/gocronutils"
+
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/datautils"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
@@ -24,9 +27,11 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/partition"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/recoveryutils"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
+	"github.com/hatchet-dev/hatchet/internal/syncx"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 	"github.com/hatchet-dev/hatchet/pkg/config/shared"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	hatcheterrors "github.com/hatchet-dev/hatchet/pkg/errors"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
@@ -63,8 +68,11 @@ type TasksControllerImpl struct {
 	evictExpiredIdempotencyKeysOperations    *operation.TenantOperationPool
 	deactivateStaleStepConcurrencyOperations *operation.TenantOperationPool
 	expirePausedWorkflowQueueItemsOperations *operation.TenantOperationPool
+	restoreEvictedOrchestratorsOperations    *operation.TenantOperationPool
+	evictedTaskRuntimeCursors                syncx.Map[uuid.UUID, v1.EvictedTaskRuntimeCursor]
 
 	replayEnabled       bool
+	maxRetryAfter       time.Duration
 	analyzeCronInterval time.Duration
 	signaler            *signal.OLAPSignaler
 	tw                  *trigger.TriggerWriter
@@ -86,6 +94,7 @@ type TasksControllerOpts struct {
 	opsPoolJitter       time.Duration
 	opsPoolPollInterval time.Duration
 	replayEnabled       bool
+	maxRetryAfter       time.Duration
 	analyzeCronInterval time.Duration
 	promGate            *prometheus.Gate
 }
@@ -106,6 +115,7 @@ func defaultTasksControllerOpts() *TasksControllerOpts {
 		opsPoolJitter:       1500 * time.Millisecond,
 		opsPoolPollInterval: 2 * time.Second,
 		replayEnabled:       true, // default to enabled for backward compatibility
+		maxRetryAfter:       30 * 24 * time.Hour,
 		analyzeCronInterval: 3 * time.Hour,
 	}
 }
@@ -179,6 +189,12 @@ func WithReplayEnabled(enabled bool) TasksControllerOpt {
 	}
 }
 
+func WithMaxRetryAfter(d time.Duration) TasksControllerOpt {
+	return func(opts *TasksControllerOpts) {
+		opts.maxRetryAfter = d
+	}
+}
+
 func WithAnalyzeCronInterval(interval time.Duration) TasksControllerOpt {
 	return func(opts *TasksControllerOpts) {
 		opts.analyzeCronInterval = interval
@@ -247,6 +263,7 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 		opsPoolJitter:       opts.opsPoolJitter,
 		opsPoolPollInterval: opts.opsPoolPollInterval,
 		replayEnabled:       opts.replayEnabled,
+		maxRetryAfter:       opts.maxRetryAfter,
 		analyzeCronInterval: opts.analyzeCronInterval,
 		signaler:            signaler,
 		tw:                  tw,
@@ -256,13 +273,17 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 	jitter := t.opsPoolJitter
 	timeout := time.Second * 30
 
+	// every pool below polls the same per-tenant activity gauge, so they share one result per tick
+	// instead of each querying for it
+	activityGauge := operation.NewSharedGauge(opts.repov1.Tasks().DefaultTaskActivityGauge)
+
 	t.timeoutTaskOperations = operation.NewTenantOperationPool(opts.p, opts.l, "timeout-step-runs", timeout, "timeout step runs", t.processTaskTimeouts, operation.WithPoolInterval(
 		opts.repov1.IntervalSettings(),
 		jitter,
 		1*time.Second,
 		30*time.Second,
 		3,
-		opts.repov1.Tasks().DefaultTaskActivityGauge,
+		activityGauge,
 	))
 
 	t.emitSleepOperations = operation.NewTenantOperationPool(opts.p, opts.l, "emit-sleep-step-runs", timeout, "emit sleep step runs", t.processSleeps, operation.WithPoolInterval(
@@ -271,7 +292,7 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 		1*time.Second,
 		30*time.Second,
 		3,
-		opts.repov1.Tasks().DefaultTaskActivityGauge,
+		activityGauge,
 	))
 
 	t.reassignTaskOperations = operation.NewTenantOperationPool(opts.p, opts.l, "reassign-step-runs", timeout, "reassign step runs", t.processTaskReassignments, operation.WithPoolInterval(
@@ -280,7 +301,7 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 		1*time.Second,
 		30*time.Second,
 		3,
-		opts.repov1.Tasks().DefaultTaskActivityGauge,
+		activityGauge,
 	))
 
 	t.retryTaskOperations = operation.NewTenantOperationPool(opts.p, opts.l, "retry-step-runs", timeout, "retry step runs", t.processTaskRetryQueueItems, operation.WithPoolInterval(
@@ -289,7 +310,7 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 		1*time.Second,
 		30*time.Second,
 		3,
-		opts.repov1.Tasks().DefaultTaskActivityGauge,
+		activityGauge,
 	))
 
 	t.evictExpiredIdempotencyKeysOperations = operation.NewTenantOperationPool(opts.p, opts.l, "evict-expired-idempotency-keys", timeout, "evict expired idempotency keys", t.evictExpiredIdempotencyKeys, operation.WithPoolInterval(
@@ -298,7 +319,7 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 		1*time.Second,
 		30*time.Second,
 		3,
-		opts.repov1.Tasks().DefaultTaskActivityGauge,
+		activityGauge,
 	))
 
 	t.deactivateStaleStepConcurrencyOperations = operation.NewTenantOperationPool(opts.p, opts.l, "deactivate-stale-step-concurrency", timeout, "deactivate stale step concurrency", t.deactivateStaleStepConcurrency, operation.WithPoolInterval(
@@ -307,7 +328,7 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 		15*time.Minute,
 		30*time.Minute,
 		3,
-		opts.repov1.Tasks().DefaultTaskActivityGauge,
+		activityGauge,
 	))
 
 	t.expirePausedWorkflowQueueItemsOperations = operation.NewTenantOperationPool(opts.p, opts.l, "expire-paused-workflow-queue-items", timeout, "expire paused workflow queue items", t.processPausedWorkflowQueueItemTTL, operation.WithPoolInterval(
@@ -316,7 +337,16 @@ func New(fs ...TasksControllerOpt) (*TasksControllerImpl, error) {
 		1*time.Second,
 		30*time.Second,
 		3,
-		opts.repov1.Tasks().DefaultTaskActivityGauge,
+		activityGauge,
+	))
+
+	t.restoreEvictedOrchestratorsOperations = operation.NewTenantOperationPool(opts.p, opts.l, "restore-evicted-orchestrators", timeout, "restore stuck evicted durable orchestrators", t.processStuckEvictedDurableOrchestrators, operation.WithPoolInterval(
+		opts.repov1.IntervalSettings(),
+		jitter,
+		30*time.Second,
+		2*time.Minute,
+		3,
+		activityGauge,
 	))
 
 	return t, nil
@@ -343,8 +373,9 @@ func (tc *TasksControllerImpl) Start() (func() error, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	_, err = tc.s.NewJob(
-		gocron.DurationJob(time.Minute*15),
+	_, err = gocronutils.NewJitteredDurationJob(
+		tc.s,
+		time.Minute*15,
 		gocron.NewTask(
 			tc.runTaskTablePartition(ctx),
 		),
@@ -356,8 +387,9 @@ func (tc *TasksControllerImpl) Start() (func() error, error) {
 		return nil, fmt.Errorf("could not schedule task partition method: %w", err)
 	}
 
-	_, err = tc.s.NewJob(
-		gocron.DurationJob(tc.repov1.Payloads().ExternalCutoverProcessInterval()),
+	_, err = gocronutils.NewJitteredDurationJob(
+		tc.s,
+		tc.repov1.Payloads().ExternalCutoverProcessInterval(),
 		gocron.NewTask(
 			tc.processPayloadExternalCutovers(ctx),
 		),
@@ -369,8 +401,9 @@ func (tc *TasksControllerImpl) Start() (func() error, error) {
 		return nil, fmt.Errorf("could not schedule process payload external cutovers: %w", err)
 	}
 
-	_, err = tc.s.NewJob(
-		gocron.DurationJob(tc.analyzeCronInterval),
+	_, err = gocronutils.NewJitteredDurationJob(
+		tc.s,
+		tc.analyzeCronInterval,
 		gocron.NewTask(
 			tc.runAnalyze(ctx),
 		),
@@ -382,8 +415,9 @@ func (tc *TasksControllerImpl) Start() (func() error, error) {
 		return nil, fmt.Errorf("could not run analyze: %w", err)
 	}
 
-	_, err = tc.s.NewJob(
-		gocron.DurationJob(1*time.Minute),
+	_, err = gocronutils.NewJitteredDurationJob(
+		tc.s,
+		1*time.Minute,
 		gocron.NewTask(
 			tc.runCleanup(ctx),
 		),
@@ -408,6 +442,7 @@ func (tc *TasksControllerImpl) Start() (func() error, error) {
 		tc.evictExpiredIdempotencyKeysOperations.Cleanup()
 		tc.deactivateStaleStepConcurrencyOperations.Cleanup()
 		tc.expirePausedWorkflowQueueItemsOperations.Cleanup()
+		tc.restoreEvictedOrchestratorsOperations.Cleanup()
 
 		tc.pubBuffer.Stop()
 
@@ -435,6 +470,8 @@ func (tc *TasksControllerImpl) handleBufferedMsgs(tenantId uuid.UUID, msgId stri
 	ctx := context.WithValue(context.Background(), analytics.TenantIDKey, tenantId)
 
 	switch msgId {
+	case msgqueue.MsgIDTaskAcked:
+		return tc.handleTaskAcked(ctx, tenantId, payloads)
 	case msgqueue.MsgIDTaskCompleted:
 		return tc.handleTaskCompleted(ctx, tenantId, payloads)
 	case msgqueue.MsgIDTaskFailed:
@@ -457,9 +494,192 @@ func (tc *TasksControllerImpl) handleBufferedMsgs(tenantId uuid.UUID, msgId stri
 		return tc.handleDurableRestoreTask(ctx, tenantId, payloads)
 	case msgqueue.MsgIDTogglePauseWorkflow:
 		return tc.handlePauseWorkflow(ctx, tenantId, payloads)
+	case msgqueue.MsgIDRateLimitPausesChanged:
+		return tc.handleRateLimitPausesChanged(ctx, tenantId, payloads)
 	}
 
 	return fmt.Errorf("unknown message id: %s", msgId)
+}
+
+// await the sendMessage to the OLAP_QUEUE so that errors delivering are able to be retried
+func (tc *TasksControllerImpl) emitOrchestratorTerminalEvent(
+	ctx context.Context,
+	tenantId uuid.UUID,
+	taskId int64,
+	retryCount int32,
+	eventType enums.V1EventTypeOlap,
+	detail string,
+) error {
+	payload := tasktypes.CreateMonitoringEventPayload{
+		TaskId:         taskId,
+		RetryCount:     retryCount,
+		EventType:      eventType,
+		EventTimestamp: time.Now().UTC(),
+		StatusOnly:     true,
+	}
+
+	// CANCELLED carries its human-readable reason in EventMessage; FINISHED/FAILED carry the
+	// output / error string in EventPayload (matches the dispatcher's mapping).
+	if eventType == enums.V1EventTypeOlapCANCELLED {
+		payload.EventMessage = detail
+	} else {
+		payload.EventPayload = detail
+	}
+
+	msg, err := tasktypes.MonitoringEventMessageFromInternal(tenantId, payload)
+
+	if err != nil {
+		return fmt.Errorf("could not build orchestrator monitoring event: %w", err)
+	}
+
+	const maxAttempts = 4
+
+	var lastErr error
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			// 200ms, 600ms, 1.8s
+			delay := time.Duration(200*math.Pow(3, float64(attempt-1))) * time.Millisecond
+
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+
+		if lastErr = tc.mq.SendMessage(ctx, msgqueue.OLAP_QUEUE, msg); lastErr == nil {
+			return nil
+		}
+
+		tc.l.Warn().Ctx(ctx).Err(lastErr).
+			Int64("task_id", taskId).
+			Int("attempt", attempt+1).
+			Msg("retrying orchestrator terminal monitoring event publish")
+	}
+
+	return fmt.Errorf("could not publish orchestrator monitoring event for task %d after %d attempts: %w", taskId, maxAttempts, lastErr)
+}
+
+// emitOrchestratorTerminalEvents fans emitOrchestratorTerminalEvent over the DAG-orchestrator
+// tasks among released. skipRetried is nil for COMPLETED/CANCELLED; for FAILED it holds task ids
+// that were retried (still running) and so must not be marked terminal. The events are status-only:
+// the regular reporting path already writes the orchestrator's OLAP task event, and a second one
+// would double-count it. Re-running this on a source-message redelivery is safe: releaseTasks is
+// row-count-stable and UpdateDAGStatusesFromOrchestratorEvents is a monotonic upsert.
+func (tc *TasksControllerImpl) emitOrchestratorTerminalEvents(
+	ctx context.Context,
+	tenantId uuid.UUID,
+	released []*sqlcv1.ReleaseTasksRow,
+	detailByTaskId map[int64]string,
+	skipRetried map[int64]struct{},
+	eventType enums.V1EventTypeOlap,
+) error {
+	var errs error
+
+	for _, rt := range released {
+		if rt == nil || !rt.IsDagOrchestrator || !rt.IsCurrentRetry {
+			continue
+		}
+
+		if _, retried := skipRetried[rt.ID]; retried {
+			continue
+		}
+
+		if err := tc.emitOrchestratorTerminalEvent(
+			ctx, tenantId, rt.ID, rt.RetryCount, eventType, detailByTaskId[rt.ID],
+		); err != nil {
+			errs = multierror.Append(errs, err)
+		}
+	}
+
+	// errs is nil unless a publish failed above
+	return errs
+}
+
+// orchestratorIdsWithoutWorker returns the orchestrators released with no worker (evicted), whose
+// children nothing else cancels. With a worker the operator does, and a second cancel duplicates
+// the children's CANCELLED events.
+func orchestratorIdsWithoutWorker(released []*sqlcv1.ReleaseTasksRow) []uuid.UUID {
+	var ids []uuid.UUID
+
+	for _, rt := range released {
+		if rt == nil || !rt.IsDagOrchestrator || !rt.IsCurrentRetry || rt.WorkerID != uuid.Nil {
+			continue
+		}
+
+		ids = append(ids, rt.ExternalID)
+	}
+
+	return ids
+}
+
+// cancelChildrenOfOrchestratorsWithoutWorker cancels those orchestrators' unfinished children.
+func (tc *TasksControllerImpl) cancelChildrenOfOrchestratorsWithoutWorker(
+	ctx context.Context,
+	tenantId uuid.UUID,
+	released []*sqlcv1.ReleaseTasksRow,
+) error {
+	orchestratorExternalIds := orchestratorIdsWithoutWorker(released)
+
+	if len(orchestratorExternalIds) == 0 {
+		return nil
+	}
+
+	children, err := tc.repov1.Tasks().ListUnfinishedDurableOrchestratorChildren(ctx, tenantId, orchestratorExternalIds)
+
+	if err != nil {
+		return fmt.Errorf("could not list unfinished orchestrator children: %w", err)
+	}
+
+	return tc.publishChildCancellations(ctx, tenantId, children)
+}
+
+// publishChildCancellations batches the children: a payload is published whole, so one holding them
+// all could exceed msgqueue.MaxMessageSize.
+func (tc *TasksControllerImpl) publishChildCancellations(
+	ctx context.Context,
+	tenantId uuid.UUID,
+	children []v1.TaskIdInsertedAtRetryCount,
+) error {
+	return queueutils.BatchLinear(BULK_MSG_BATCH_SIZE, children, func(batch []v1.TaskIdInsertedAtRetryCount) error {
+		msg, err := msgqueue.NewTenantMessage(
+			tenantId,
+			msgqueue.MsgIDCancelTasks,
+			false,
+			true,
+			tasktypes.CancelTasksPayload{Tasks: batch},
+		)
+
+		if err != nil {
+			return fmt.Errorf("could not create cancel message for orchestrator children: %w", err)
+		}
+
+		if err := tc.mq.SendMessage(ctx, msgqueue.TASK_PROCESSING_QUEUE, msg); err != nil {
+			return fmt.Errorf("could not publish cancel message for orchestrator children: %w", err)
+		}
+
+		return nil
+	})
+}
+
+func (tc *TasksControllerImpl) handleTaskAcked(ctx context.Context, tenantId uuid.UUID, payloads [][]byte) error {
+	ctx, span := telemetry.NewSpan(ctx, "TasksControllerImpl.handleTaskAcked")
+	defer span.End()
+
+	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
+
+	msgs := msgqueue.JSONConvert[v1.TaskIdInsertedAtRetryCount](payloads)
+	ackedTasks := enumerables.Map(msgs, func(msg *v1.TaskIdInsertedAtRetryCount) v1.TaskIdInsertedAtRetryCount { return *msg })
+
+	if err := tc.repov1.Tasks().MarkTaskRuntimesAcked(ctx, tenantId, ackedTasks); err != nil {
+		err = fmt.Errorf("could not mark tasks as acked: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not mark tasks as acked")
+		return err
+	}
+
+	return nil
 }
 
 func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId uuid.UUID, payloads [][]byte) error {
@@ -469,7 +689,6 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
 	opts := make([]v1.CompleteTaskOpts, 0)
-	idsToData := make(map[int64][]byte)
 
 	msgs := msgqueue.JSONConvert[tasktypes.CompletedTaskPayload](payloads)
 
@@ -480,10 +699,9 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 				InsertedAt: msg.InsertedAt,
 				RetryCount: msg.RetryCount,
 			},
-			Output: msg.Output,
+			Output:             msg.Output,
+			PayloadReferenceId: msg.PayloadReferenceId,
 		})
-
-		idsToData[msg.TaskId] = msg.Output
 	}
 
 	res, err := tc.repov1.Tasks().CompleteTasks(ctx, tenantId, opts)
@@ -507,7 +725,34 @@ func (tc *TasksControllerImpl) handleTaskCompleted(ctx context.Context, tenantId
 
 	tc.notifyQueuesOnCompletion(ctx, tenantId, res.ReleasedTasks)
 
-	return tc.signaler.SendInternalEvents(ctx, tenantId, res.InternalEvents)
+	if err := tc.emitOrchestratorTerminalEvents(
+		ctx, tenantId, res.ReleasedTasks, nil, nil, enums.V1EventTypeOlapFINISHED,
+	); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not publish orchestrator terminal event")
+		return err
+	}
+
+	if err := tc.signaler.SendInternalEvents(ctx, tenantId, res.InternalEvents); err != nil {
+		return err
+	}
+
+	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
+
+	return nil
+}
+
+// dispatchSatisfiedDurableEntries delivers entries that operator step children satisfied in their
+// finalize transaction. Delivery is best-effort here as it is for match-satisfied entries: an evicted
+// or disconnected orchestrator picks the entry up from the log when it is restored.
+func (tc *TasksControllerImpl) dispatchSatisfiedDurableEntries(ctx context.Context, tenantId uuid.UUID, entries []v1.SatisfiedEntry) {
+	if len(entries) == 0 {
+		return
+	}
+
+	if err := tc.processSatisfiedEventLogEntry(ctx, tenantId, entries); err != nil {
+		tc.l.Error().Ctx(ctx).Err(err).Msg("could not dispatch durable entries satisfied by operator step children")
+	}
 }
 
 func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uuid.UUID, payloads [][]byte) error {
@@ -531,21 +776,53 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 			IsAppError:     msg.IsAppError,
 			ErrorMessage:   msg.ErrorMsg,
 			IsNonRetryable: msg.IsNonRetryable,
+			RetryAfter:     tc.clampRetryAfter(msg.RetryAfterMs),
 		})
 
 		if msg.ErrorMsg != "" {
 			idsToErrorMsg[msg.TaskId] = msg.ErrorMsg
 		}
+	}
 
-		// send failed tasks to the olap repository
+	res, err := tc.repov1.Tasks().FailTasks(ctx, tenantId, opts)
+
+	if err != nil {
+		err = fmt.Errorf("could not fail tasks: %w", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not fail tasks")
+		return err
+	}
+
+	retried := enumerables.ToSet(res.RetriedTasks, func(r v1.RetriedTask) int64 {
+		return r.Id
+	})
+
+	type attempt struct {
+		id         int64
+		retryCount int32
+	}
+
+	// retried and stale reports are no longer the task's current retry, so only final failures land here
+	failed := make(map[attempt]struct{}, len(res.ReleasedTasks))
+	for _, rt := range res.ReleasedTasks {
+		if rt != nil && rt.IsCurrentRetry {
+			failed[attempt{id: rt.ID, retryCount: rt.RetryCount}] = struct{}{}
+		}
+	}
+
+	// published after FailTasks so the event can say whether it ended this attempt for good
+	for _, msg := range msgs {
+		willRetry := !enumerables.HasKey(failed, attempt{id: msg.TaskId, retryCount: msg.RetryCount})
+
 		olapMsg, err := tasktypes.MonitoringEventMessageFromInternal(
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         msg.TaskId,
 				RetryCount:     msg.RetryCount,
-				EventType:      sqlcv1.V1EventTypeOlapFAILED,
+				EventType:      enums.V1EventTypeOlapFAILED,
 				EventTimestamp: time.Now().UTC(),
 				EventPayload:   msg.ErrorMsg,
+				WillRetry:      willRetry,
 			},
 		)
 
@@ -568,21 +845,22 @@ func (tc *TasksControllerImpl) handleTaskFailed(ctx context.Context, tenantId uu
 		}
 	}
 
-	res, err := tc.repov1.Tasks().FailTasks(ctx, tenantId, opts)
-
-	if err != nil {
-		err = fmt.Errorf("could not fail tasks: %w", err)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "could not fail tasks")
-		return err
-	}
-
 	err = tc.processFailTasksResponse(ctx, tenantId, res)
 
 	if err != nil {
 		err = fmt.Errorf("could not process fail tasks response: %w", err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "could not process fail tasks response")
+		return err
+	}
+
+	// a retried task is still running, so only orchestrators that reached terminal FAILED get the
+	// reliable OLAP publish
+	if err := tc.emitOrchestratorTerminalEvents(
+		ctx, tenantId, res.ReleasedTasks, idsToErrorMsg, retried, enums.V1EventTypeOlapFAILED,
+	); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "could not publish orchestrator terminal event")
 		return err
 	}
 
@@ -595,15 +873,20 @@ func (tc *TasksControllerImpl) processFailTasksResponse(ctx context.Context, ten
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	retriedTaskIds := make(map[int64]struct{})
-
-	for _, task := range res.RetriedTasks {
-		retriedTaskIds[task.Id] = struct{}{}
-	}
+	retriedTaskIds := enumerables.ToSet(res.RetriedTasks, func(task v1.RetriedTask) int64 {
+		return task.Id
+	})
 
 	internalEventsWithoutRetries := make([]v1.InternalTaskEvent, 0)
 
 	tenantMetricsEnabled := tc.promGate.Enabled(ctx, tenantId)
+
+	recordFailedTask := func() {
+		prometheus.FailedTasks.Inc()
+		if tenantMetricsEnabled {
+			prometheus.TenantFailedTasks.WithLabelValues(tenantId.String()).Inc()
+		}
+	}
 
 	for _, e := range res.InternalEvents {
 		// if the task is retried, don't send a message to the trigger queue
@@ -616,10 +899,24 @@ func (tc *TasksControllerImpl) processFailTasksResponse(ctx context.Context, ten
 		}
 
 		internalEventsWithoutRetries = append(internalEventsWithoutRetries, e)
-		prometheus.FailedTasks.Inc()
-		if tenantMetricsEnabled {
-			prometheus.TenantFailedTasks.WithLabelValues(tenantId.String()).Inc()
+		recordFailedTask()
+	}
+
+	taskIdsWithInternalEvent := enumerables.ToSet(res.InternalEvents, func(event v1.InternalTaskEvent) int64 {
+		return event.TaskID
+	})
+
+	// operator step children have no internal event, they satisfy their orchestrator's entry directly
+	for _, task := range res.ReleasedTasks {
+		if _, isRetried := retriedTaskIds[task.ID]; isRetried || !task.IsCurrentRetry || !v1.IsOperatorStepChild(task) {
+			continue
 		}
+
+		if _, hasInternalEvent := taskIdsWithInternalEvent[task.ID]; hasInternalEvent {
+			continue
+		}
+
+		recordFailedTask()
 	}
 
 	tc.notifyQueuesOnCompletion(ctx, tenantId, res.ReleasedTasks)
@@ -633,6 +930,8 @@ func (tc *TasksControllerImpl) processFailTasksResponse(ctx context.Context, ten
 		span.SetStatus(codes.Error, "could not send internal events")
 		return err
 	}
+
+	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
 
 	var outerErr error
 
@@ -663,6 +962,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 
 	msgs := msgqueue.JSONConvert[tasktypes.CancelledTaskPayload](payloads)
 	shouldTasksNotify := make(map[int64]bool)
+	cancelMsgByTaskId := make(map[int64]string)
 
 	for _, msg := range msgs {
 		opts = append(opts, v1.TaskIdInsertedAtRetryCount{
@@ -672,6 +972,7 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		})
 
 		shouldTasksNotify[msg.TaskId] = msg.ShouldNotify
+		cancelMsgByTaskId[msg.TaskId] = msg.EventMessage
 	}
 
 	res, err := tc.repov1.Tasks().CancelTasks(ctx, tenantId, opts)
@@ -717,6 +1018,8 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		return err
 	}
 
+	tc.dispatchSatisfiedDurableEntries(ctx, tenantId, res.SatisfiedDurableEventLogEntries)
+
 	var outerErr error
 
 	for _, msg := range msgs {
@@ -758,6 +1061,20 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		}
 	}
 
+	if emitErr := tc.emitOrchestratorTerminalEvents(
+		ctx, tenantId, res.ReleasedTasks, cancelMsgByTaskId, nil, enums.V1EventTypeOlapCANCELLED,
+	); emitErr != nil {
+		span.RecordError(emitErr)
+		span.SetStatus(codes.Error, "could not publish orchestrator terminal event")
+		outerErr = multierror.Append(outerErr, emitErr)
+	}
+
+	if cancelErr := tc.cancelChildrenOfOrchestratorsWithoutWorker(ctx, tenantId, res.ReleasedTasks); cancelErr != nil {
+		span.RecordError(cancelErr)
+		span.SetStatus(codes.Error, "could not cancel orchestrator children")
+		outerErr = multierror.Append(outerErr, cancelErr)
+	}
+
 	// instrumentation
 	tenantMetricsEnabled := tc.promGate.Enabled(ctx, tenantId)
 
@@ -768,7 +1085,10 @@ func (tc *TasksControllerImpl) handleTaskCancelled(ctx context.Context, tenantId
 		}
 	}
 
-	return err
+	// outerErr accumulates every per-task publish failure above (including the orchestrator
+	// terminal events and the child cancellations); returning it lets the source message
+	// redeliver on any failure
+	return outerErr
 }
 
 func (tc *TasksControllerImpl) handleCancelTasks(ctx context.Context, tenantId uuid.UUID, payloads [][]byte) error {
@@ -783,7 +1103,7 @@ func (tc *TasksControllerImpl) handleCancelTasks(ctx context.Context, tenantId u
 				TaskId:       task.Id,
 				InsertedAt:   task.InsertedAt,
 				RetryCount:   task.RetryCount,
-				EventType:    sqlcv1.V1EventTypeOlapCANCELLED,
+				EventType:    enums.V1EventTypeOlapCANCELLED,
 				ShouldNotify: true,
 			})
 		}
@@ -1065,9 +1385,16 @@ func (tc *TasksControllerImpl) handleProcessUserEventTrigger(ctx context.Context
 			Priority:              msg.EventPriority,
 			Scope:                 msg.EventScope,
 			TriggeringWebhookName: msg.TriggeringWebhookName,
+			PayloadReferenceId:    msg.PayloadReferenceId,
 		}
 
 		eventIdToOpts[msg.EventExternalId] = opt
+	}
+
+	// every event in the batch was already triggered by the ingestor: TriggerFromEvents
+	// would open a transaction and run the whole trigger lookup for zero events
+	if len(eventIdToOpts) == 0 {
+		return nil
 	}
 
 	return tc.tw.TriggerFromEvents(ctx, tenantId, eventIdToOpts)
@@ -1127,6 +1454,12 @@ func (tc *TasksControllerImpl) handleProcessDurableRunTrigger(ctx context.Contex
 
 	createdTasks, createdDags, celFailures, err := tc.repov1.DurableEvents().TriggerPendingRunEntries(ctx, tenantId, tasks)
 
+	if errors.Is(err, v1.ErrResourceExhausted) {
+		tc.l.Warn().Ctx(ctx).Str("tenantId", tenantId.String()).Msg("resource exhausted while triggering pending durable run entries. Not retrying")
+
+		return nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("failed to trigger pending durable run entries: %w", err)
 	}
@@ -1173,6 +1506,27 @@ func (tc *TasksControllerImpl) handlePauseWorkflow(ctx context.Context, tenantId
 	if len(queueNames) > 0 || len(concurrencyStrategyIds) > 0 {
 		if err := tc.notifySchedulerOfRequeuedItems(ctx, tenantId, queueNames, concurrencyStrategyIds); err != nil {
 			tc.l.Error().Ctx(ctx).Err(err).Msg("failed to notify scheduler after unpausing workflows")
+		}
+	}
+
+	return nil
+}
+
+func (tc *TasksControllerImpl) handleRateLimitPausesChanged(ctx context.Context, tenantId uuid.UUID, payloads [][]byte) error {
+	msgs := msgqueue.JSONConvert[tasktypes.RateLimitPausesChangedPayload](payloads)
+	statuses := enumerables.Map[*tasktypes.RateLimitPausesChangedPayload, bool](msgs, func(x *tasktypes.RateLimitPausesChangedPayload) bool {
+		return x.Paused
+	})
+
+	if enumerables.Any(statuses, true) {
+		if err := tc.repov1.RateLimit().HoldRateLimitPausedQueuedTasks(ctx, tenantId); err != nil {
+			return fmt.Errorf("failed to hold tasks behind newly paused rate limits: %w", err)
+		}
+	}
+
+	if enumerables.Any(statuses, false) {
+		if err := tc.requeueItemsForExpiredRateLimitPauses(ctx, tenantId); err != nil {
+			return err
 		}
 	}
 
@@ -1296,12 +1650,32 @@ func (tc *TasksControllerImpl) processInternalEvents(ctx context.Context, tenant
 	return nil
 }
 
+func (tc *TasksControllerImpl) clampRetryAfter(retryAfterMs *int64) *time.Duration {
+	if retryAfterMs == nil {
+		return nil
+	}
+
+	// cap in milliseconds first, since large values overflow time.Duration
+	limitMs := math.MaxInt64 / int64(time.Millisecond)
+
+	if tc.maxRetryAfter > 0 {
+		limitMs = tc.maxRetryAfter.Milliseconds()
+	}
+
+	d := time.Duration(min(max(*retryAfterMs, 0), limitMs)) * time.Millisecond
+
+	return &d
+}
+
 func (tc *TasksControllerImpl) pubRetryEvent(ctx context.Context, tenantId uuid.UUID, task v1.RetriedTask) error {
 	taskId := task.Id
 
 	retryMsg := fmt.Sprintf("This is retry number %d.", task.AppRetryCount)
 
-	if task.RetryBackoffFactor.Valid && task.RetryMaxBackoff.Valid {
+	if task.RetryAfter != nil {
+		retryDur := time.Until(*task.RetryAfter).Round(time.Millisecond)
+		retryMsg = fmt.Sprintf("%s The task requested a retry in %s (%s).", retryMsg, retryDur.String(), task.RetryAfter.Format(time.RFC3339))
+	} else if task.RetryBackoffFactor.Valid && task.RetryMaxBackoff.Valid {
 		maxBackoffSeconds := int(task.RetryMaxBackoff.Int32)
 		backoffFactor := task.RetryBackoffFactor.Float64
 
@@ -1318,7 +1692,7 @@ func (tc *TasksControllerImpl) pubRetryEvent(ctx context.Context, tenantId uuid.
 		tasktypes.CreateMonitoringEventPayload{
 			TaskId:         taskId,
 			RetryCount:     task.RetryCount,
-			EventType:      sqlcv1.V1EventTypeOlapRETRYING,
+			EventType:      enums.V1EventTypeOlapRETRYING,
 			EventTimestamp: time.Now(),
 			EventMessage:   retryMsg,
 		},
@@ -1339,13 +1713,14 @@ func (tc *TasksControllerImpl) pubRetryEvent(ctx context.Context, tenantId uuid.
 		return fmt.Errorf("could not publish monitoring event message: %w", err)
 	}
 
-	if !task.RetryBackoffFactor.Valid {
+	// delayed retries are marked QUEUED when their retry queue item is processed
+	if !task.RetryBackoffFactor.Valid && task.RetryAfter == nil {
 		olapMsg, err = tasktypes.MonitoringEventMessageFromInternal(
 			tenantId,
 			tasktypes.CreateMonitoringEventPayload{
 				TaskId:         taskId,
 				RetryCount:     task.RetryCount,
-				EventType:      sqlcv1.V1EventTypeOlapQUEUED,
+				EventType:      enums.V1EventTypeOlapQUEUED,
 				EventTimestamp: time.Now(),
 			},
 		)

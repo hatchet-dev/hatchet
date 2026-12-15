@@ -16,15 +16,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import {
-  OrganizationMember,
-  OrganizationMemberRoleType,
-} from '@/lib/api/generated/cloud/data-contracts';
+import type { OrganizationMember } from '@/lib/api/generated/control-plane/data-contracts';
+import { OrganizationMemberRoleType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
-import { useEffect, useState } from 'react';
+import type { AxiosError } from 'axios';
+import { useState } from 'react';
 
 interface EditMemberRoleModalProps {
   open: boolean;
@@ -50,12 +48,16 @@ export function EditMemberRoleModal({
   const { handleApiError } = useApiError({ setErrors: setFormErrors });
   const orgApi = useOrganizationApi();
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [prevMember, setPrevMember] = useState(member);
+  if (open !== prevOpen || member !== prevMember) {
+    setPrevOpen(open);
+    setPrevMember(member);
     if (open) {
       setRole(member.role);
       setFormErrors([]);
     }
-  }, [open, member]);
+  }
 
   const memberUpdate = orgApi.organizationMemberUpdateMutation(
     member.metadata.id,

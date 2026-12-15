@@ -1,0 +1,104 @@
+import { useSandboxProviderMutations } from '../hooks/use-sandbox-providers';
+import { DeleteProviderDialog } from './delete-provider-dialog';
+import { DisableProviderDialog } from './disable-provider-dialog';
+import { EditProviderDialog } from './edit-provider-dialog';
+import { Button } from '@/components/v1/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/v1/ui/dropdown-menu';
+import useCanWrite from '@/hooks/use-can-write';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
+import { useApiError } from '@/lib/hooks';
+import { DotsVerticalIcon } from '@radix-ui/react-icons';
+import type { AxiosError } from 'axios';
+import { Edit, Pause, Play, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+
+export const ProviderActionsMenu = ({
+  provider,
+  onDeleted,
+}: {
+  provider: V1SandboxProvider;
+  onDeleted?: () => void;
+}) => {
+  const canWrite = useCanWrite();
+  const { update } = useSandboxProviderMutations();
+  const { handleApiError } = useApiError({});
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [isDisableOpen, setIsDisableOpen] = useState(false);
+
+  if (!canWrite) {
+    return null;
+  }
+
+  const toggleEnabled = () => {
+    if (provider.enabled) {
+      setIsDisableOpen(true);
+      return;
+    }
+    update.mutate(
+      { providerId: provider.metadata.id, data: { enabled: true } },
+      { onError: (error) => handleApiError(error as AxiosError) },
+    );
+  };
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="icon" size="sm" aria-label="Provider actions">
+            <DotsVerticalIcon className="size-4 cursor-pointer text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem
+            className="flex flex-row gap-x-2"
+            onClick={() => setIsEditOpen(true)}
+          >
+            <Edit className="size-4" />
+            Edit
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="flex flex-row gap-x-2"
+            disabled={update.isPending}
+            onClick={toggleEnabled}
+          >
+            {provider.enabled ? (
+              <Pause className="size-4" />
+            ) : (
+              <Play className="size-4" />
+            )}
+            {provider.enabled ? 'Disable' : 'Enable'}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="flex flex-row gap-x-2 text-red-600"
+            onClick={() => setIsDeleteOpen(true)}
+          >
+            <Trash2 className="size-4" />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <EditProviderDialog
+        provider={provider}
+        open={isEditOpen}
+        onOpenChange={setIsEditOpen}
+      />
+      <DisableProviderDialog
+        provider={provider}
+        open={isDisableOpen}
+        onOpenChange={setIsDisableOpen}
+      />
+      <DeleteProviderDialog
+        provider={provider}
+        open={isDeleteOpen}
+        onOpenChange={setIsDeleteOpen}
+        onDeleted={onDeleted}
+      />
+    </>
+  );
+};

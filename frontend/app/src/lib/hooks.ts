@@ -1,11 +1,12 @@
-import api, { APIError, APIErrors } from './api';
+import type { APIError, APIErrors } from './api';
+import api from './api';
 import { controlPlaneApi } from './api/api';
 import { getFieldErrors } from './utils';
 import { useToast } from '@/components/v1/hooks/use-toast';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useQuery } from '@tanstack/react-query';
-import { AxiosError } from 'axios';
-import { Dispatch, SetStateAction } from 'react';
+import type { AxiosError } from 'axios';
+import type { Dispatch, SetStateAction } from 'react';
 
 function isAPIErrors(data: unknown): data is APIErrors {
   return (
@@ -25,6 +26,10 @@ function isAPIError(data: unknown): data is APIError {
 
 const GENERIC_MESSAGE = 'An internal error occurred.';
 
+interface ApiErrorHandler {
+  handleApiError: (error: AxiosError) => void;
+}
+
 export function useApiError(
   props: {
     setFieldErrors?: Dispatch<SetStateAction<Record<string, string>>>;
@@ -32,9 +37,7 @@ export function useApiError(
     // it will use the global toast.
     setErrors?: (errors: string[]) => void;
   } = {},
-): {
-  handleApiError: (error: AxiosError) => void;
-} {
+): ApiErrorHandler {
   const { toast } = useToast();
 
   const handler = props.setErrors
@@ -50,7 +53,7 @@ export function useApiError(
       };
 
   const handleError = (error: AxiosError) => {
-    console.log(error);
+    console.error(error);
 
     const status = error.response?.status;
     const data: unknown = error.response?.data;
@@ -102,8 +105,8 @@ export function useApiMetaIntegrations() {
         return isControlPlaneEnabled
           ? await controlPlaneApi.metadataListIntegrations()
           : await api.metadataListIntegrations();
-      } catch (e) {
-        console.error('Failed to get API meta integrations', e);
+      } catch (error) {
+        console.error('Failed to get API meta integrations', error);
         return null;
       }
     },

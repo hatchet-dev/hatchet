@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -16,8 +17,9 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/datautils"
 	"github.com/hatchet-dev/hatchet/internal/digest"
-	"github.com/hatchet-dev/hatchet/internal/listutils"
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -54,6 +56,8 @@ type CreateWorkflowVersionOpts struct {
 	// (required) the tasks in the workflow
 	Tasks []CreateStepOpts `validate:"required,min=1,dive"`
 
+	IsDynamicDag bool `json:"isDynamicDag,omitempty"`
+
 	OnFailure *CreateStepOpts `json:"onFailureJob,omitempty" validate:"omitempty"`
 
 	// (optional) the workflow concurrency groups
@@ -64,6 +68,8 @@ type CreateWorkflowVersionOpts struct {
 
 	DefaultPriority *int32 `validate:"omitempty,min=1,max=3"`
 
+	RequiresAuth bool `json:"requiresAuth,omitempty"`
+
 	DefaultFilters []types.DefaultFilter `json:"defaultFilters,omitempty" validate:"omitempty,dive"`
 
 	InputJsonSchema []byte `json:"inputJsonSchema,omitempty"`
@@ -72,7 +78,7 @@ type CreateWorkflowVersionOpts struct {
 }
 
 type IdempotencyConfig struct {
-	Expression string                   `json:"expression" validate:"required,celworkflowrunstr"`
+	Expression string                   `json:"expression" validate:"required,celidempotencykeystr"`
 	TTLMs      int64                    `json:"ttlMs" validate:"required,min=1"`
 	Method     sqlcv1.IdempotencyMethod `json:"method" validate:"required,oneof=TTL STATUS"`
 }
@@ -157,6 +163,11 @@ type CreateStepOpts struct {
 
 	// (optional) batch execution configuration
 	BatchConfig *StepBatchConfig `json:"batchConfig,omitempty"`
+
+	// (optional) the maximum number of times the task can be reassigned, capped by the server's max internal retry count
+	MaxReassignmentsAllowed *int32 `json:"maxReassignmentsAllowed,omitempty" validate:"omitnil,min=0"`
+
+	CopyConfigFromStepId *uuid.UUID `json:"copyConfigFromStepId,omitempty"`
 }
 
 type StepBatchConfig struct {
@@ -241,7 +252,7 @@ type ListWorkflowsOpts struct {
 }
 
 type ListWorkflowsResult struct {
-	Rows  []*sqlcv1.Workflow
+	Rows  []*sqlcv1.ListWorkflowsRow
 	Count int
 }
 
@@ -285,19 +296,28 @@ type WorkflowRepository interface {
 
 	GetLatestWorkflowVersion(ctx context.Context, tenantId uuid.UUID, workflowId uuid.UUID) (*sqlcv1.GetWorkflowVersionForEngineRow, error)
 
-	PauseWorkflow(ctx context.Context, workflowId uuid.UUID, opts PauseWorkflowOpts) (*sqlcv1.Workflow, error)
+	PauseWorkflow(ctx context.Context, tenantId uuid.UUID, workflowId uuid.UUID, opts PauseWorkflowOpts) (*sqlcv1.Workflow, error)
 
-	UnpauseWorkflow(ctx context.Context, workflowId uuid.UUID) (*sqlcv1.Workflow, error)
+	UnpauseWorkflow(ctx context.Context, tenantId uuid.UUID, workflowId uuid.UUID) (*sqlcv1.Workflow, error)
 
 	MovePausedWorkflowQueueItems(ctx context.Context, tenantId uuid.UUID, workflowIds []uuid.UUID) error
 
 	RequeuePausedWorkflowQueueItems(ctx context.Context, tenantId uuid.UUID, workflowIds []uuid.UUID) (queueNames []string, concurrencyStrategyIds []int64, err error)
 
 	ListUnpausedWorkflowsWithPausedQueueItems(ctx context.Context, tenantId uuid.UUID) ([]uuid.UUID, error)
+
+	// RequeueRateLimitPausedQueueItems releases held items whose rate limit pauses have all ended
+	RequeueRateLimitPausedQueueItems(ctx context.Context, tenantId uuid.UUID) (queueNames []string, concurrencyStrategyIds []int64, err error)
+
+	// RegisterVersionCreatedCallback adds a callback that PutWorkflowVersion runs, before it
+	// returns, each time it commits a new workflow version.
+	RegisterVersionCreatedCallback(callback func(ctx context.Context, tenantId uuid.UUID))
 }
 
 type workflowRepository struct {
 	*sharedRepository
+
+	versionCreatedCallbacks []func(ctx context.Context, tenantId uuid.UUID)
 }
 
 func newWorkflowRepository(shared *sharedRepository) WorkflowRepository {
@@ -306,27 +326,35 @@ func newWorkflowRepository(shared *sharedRepository) WorkflowRepository {
 	}
 }
 
+func (r *workflowRepository) RegisterVersionCreatedCallback(callback func(ctx context.Context, tenantId uuid.UUID)) {
+	r.versionCreatedCallbacks = append(r.versionCreatedCallbacks, callback)
+}
+
 func (r *workflowRepository) ListWorkflowNamesByIds(ctx context.Context, tenantId uuid.UUID, workflowIds []uuid.UUID) (map[uuid.UUID]string, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	ctx, span := telemetry.NewSpan(ctx, "list-workflow-names-by-ids")
 	defer span.End()
 
-	workflowNames, err := r.queries.ListWorkflowNamesByIds(ctx, r.pool, workflowIds)
+	workflowNames, err := r.queries.ListWorkflowNamesByIds(ctx, db, workflowIds)
 
 	if err != nil {
 		return nil, err
 	}
 
-	workflowIdToNameMap := make(map[uuid.UUID]string)
-
-	for _, row := range workflowNames {
-		workflowIdToNameMap[row.ID] = row.Name
-	}
+	workflowIdToNameMap := enumerables.ToMap(
+		workflowNames,
+		func(row *sqlcv1.ListWorkflowNamesByIdsRow) uuid.UUID { return row.ID },
+		func(row *sqlcv1.ListWorkflowNamesByIdsRow) string { return row.Name },
+	)
 
 	return workflowIdToNameMap, nil
 }
 
 func (r *workflowRepository) ListStepsByWorkflowVersionId(ctx context.Context, tenantId uuid.UUID, workflowVersionId uuid.UUID) ([]*sqlcv1.ListStepsByWorkflowVersionIdsRow, error) {
-	steps, err := r.listStepsByWorkflowVersionIds(ctx, r.pool, tenantId, []uuid.UUID{workflowVersionId})
+	db := r.pool.ForTenant(tenantId)
+
+	steps, err := r.listStepsByWorkflowVersionIds(ctx, db, tenantId, []uuid.UUID{workflowVersionId})
 
 	if err != nil {
 		return nil, err
@@ -336,7 +364,9 @@ func (r *workflowRepository) ListStepsByWorkflowVersionId(ctx context.Context, t
 }
 
 func (r *workflowRepository) ListStepMatchConditions(ctx context.Context, tenantId uuid.UUID, stepIds []uuid.UUID) ([]*sqlcv1.V1StepMatchCondition, error) {
-	return r.listStepMatchConditions(ctx, r.pool, tenantId, stepIds)
+	db := r.pool.ForTenant(tenantId)
+
+	return r.listStepMatchConditions(ctx, db, tenantId, stepIds)
 }
 
 // upsertTenantConcurrencyStrategies upserts all of a workflow's tenant-scoped strategy
@@ -367,10 +397,10 @@ func (r *workflowRepository) upsertTenantConcurrencyStrategies(ctx context.Conte
 			maxRuns = *opts.MaxRuns
 		}
 
-		strategy := sqlcv1.V1ConcurrencyStrategyCANCELINPROGRESS
+		strategy := enums.V1ConcurrencyStrategyCANCELINPROGRESS
 
 		if opts.LimitStrategy != nil {
-			strategy = sqlcv1.V1ConcurrencyStrategy(*opts.LimitStrategy)
+			strategy = enums.V1ConcurrencyStrategy(*opts.LimitStrategy)
 		}
 
 		params.Names[i] = opts.Name
@@ -465,19 +495,13 @@ func (r *workflowRepository) getTenantStrategiesForEntries(ctx context.Context, 
 		return nil, err
 	}
 
-	strategiesByName := make(map[string]*sqlcv1.V1TenantConcurrency, len(strategies))
+	strategiesByName := enumerables.KeyBy(strategies, func(strategy *sqlcv1.V1TenantConcurrency) string {
+		return strategy.Name
+	})
 
-	for _, strategy := range strategies {
-		strategiesByName[strategy.Name] = strategy
-	}
-
-	missingNames := make([]string, 0)
-
-	for _, name := range names {
-		if _, ok := strategiesByName[name]; !ok {
-			missingNames = append(missingNames, name)
-		}
-	}
+	missingNames := enumerables.Filter(names, func(name string) bool {
+		return !enumerables.HasKey(strategiesByName, name)
+	})
 
 	if len(missingNames) > 0 {
 		return nil, newTenantConcurrencyError("unknown tenant-scoped concurrency strategies: %s (step %s)", strings.Join(missingNames, ", "), stepReadableId)
@@ -687,7 +711,148 @@ func (e *JobRunHasCycleError) Error() string {
 	return fmt.Sprintf("job %s has a cycle", e.JobName)
 }
 
+type DynamicDagError struct {
+	Err error
+}
+
+func (e *DynamicDagError) Error() string {
+	return e.Err.Error()
+}
+
+func (r *workflowRepository) setCopyConfigFromStepIdsByAction(ctx context.Context, db sqlcv1.DBTX, tenantId uuid.UUID, opts *CreateWorkflowVersionOpts) error {
+	tasks := make([]*CreateStepOpts, 0, len(opts.Tasks)+1)
+
+	for i := range opts.Tasks {
+		tasks = append(tasks, &opts.Tasks[i])
+	}
+
+	if opts.OnFailure != nil {
+		tasks = append(tasks, opts.OnFailure)
+	}
+
+	actionIds := make([]string, len(tasks))
+
+	for i, task := range tasks {
+		actionIds[i] = task.Action
+	}
+
+	steps, err := r.queries.ListLatestStepsByActionIds(ctx, db, sqlcv1.ListLatestStepsByActionIdsParams{
+		Tenantid:  tenantId,
+		Actionids: actionIds,
+	})
+
+	if err != nil {
+		return fmt.Errorf("failed to list steps by action ids: %w", err)
+	}
+
+	actionIdToSteps := make(map[string][]*sqlcv1.ListLatestStepsByActionIdsRow, len(steps))
+
+	for _, step := range steps {
+		actionIdToSteps[step.ActionId] = append(actionIdToSteps[step.ActionId], step)
+	}
+
+	for _, task := range tasks {
+		sourceSteps := actionIdToSteps[task.Action]
+
+		if len(sourceSteps) == 0 {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is not registered", task.ReadableId, task.Action)}
+		}
+
+		if len(sourceSteps) != 1 || sourceSteps[0].VersionStepCount != 1 {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is not a standalone task", task.ReadableId, task.Action)}
+		}
+
+		source := sourceSteps[0]
+
+		if len(task.Concurrency) > 0 || source.HasConcurrency {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) has concurrency, which is not supported in dynamic dags", task.ReadableId, task.Action)}
+		}
+
+		if task.BatchConfig != nil || source.HasBatchConfig {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) is a batch task, which is not supported in dynamic dags", task.ReadableId, task.Action)}
+		}
+
+		var registered CreateWorkflowVersionOpts
+
+		if len(source.RegisteredWorkflowVersionOpts) > 0 {
+			if err := json.Unmarshal(source.RegisteredWorkflowVersionOpts, &registered); err != nil {
+				return fmt.Errorf("failed to unmarshal registered workflow version opts: %w", err)
+			}
+		}
+
+		if len(registered.Tasks) != 1 {
+			if fields := fieldsSetDifferentlyFromRegisteredTask(*task, CreateStepOpts{}); len(fields) > 0 {
+				return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) was registered before task configuration was stored, so %s cannot be checked against it: leave them unset", task.ReadableId, task.Action, strings.Join(fields, ", "))}
+			}
+		} else if fields := fieldsSetDifferentlyFromRegisteredTask(*task, registered.Tasks[0]); len(fields) > 0 {
+			return &DynamicDagError{Err: fmt.Errorf("task %q (action %s) sets %s differently from the registered task", task.ReadableId, task.Action, strings.Join(fields, ", "))}
+		}
+
+		task.CopyConfigFromStepId = &source.ID
+	}
+
+	return nil
+}
+
+// fieldsSetDifferentlyFromRegisteredTask lists the config fields the request sets that
+// differ from the registered task. A field counts as unset when the request leaves it at
+// its zero value, so retries of 0 and is_durable of false never conflict: the proto
+// cannot tell those apart from omitted fields.
+func fieldsSetDifferentlyFromRegisteredTask(requested, registered CreateStepOpts) []string {
+	var fields []string
+
+	if requested.Timeout != nil && !reflect.DeepEqual(requested.Timeout, registered.Timeout) {
+		fields = append(fields, "timeout")
+	}
+
+	if requested.ScheduleTimeout != nil && !reflect.DeepEqual(requested.ScheduleTimeout, registered.ScheduleTimeout) {
+		fields = append(fields, "schedule_timeout")
+	}
+
+	if requested.Retries != nil && *requested.Retries != 0 && !reflect.DeepEqual(requested.Retries, registered.Retries) {
+		fields = append(fields, "retries")
+	}
+
+	if requested.RetryBackoffFactor != nil && !reflect.DeepEqual(requested.RetryBackoffFactor, registered.RetryBackoffFactor) {
+		fields = append(fields, "backoff_factor")
+	}
+
+	if requested.RetryBackoffMaxSeconds != nil && !reflect.DeepEqual(requested.RetryBackoffMaxSeconds, registered.RetryBackoffMaxSeconds) {
+		fields = append(fields, "backoff_max_seconds")
+	}
+
+	if requested.IsDurable && !registered.IsDurable {
+		fields = append(fields, "is_durable")
+	}
+
+	if len(requested.RateLimits) > 0 && !reflect.DeepEqual(requested.RateLimits, registered.RateLimits) {
+		fields = append(fields, "rate_limits")
+	}
+
+	if len(requested.DesiredWorkerLabels) > 0 && !reflect.DeepEqual(requested.DesiredWorkerLabels, registered.DesiredWorkerLabels) {
+		fields = append(fields, "worker_labels")
+	}
+
+	if len(requested.SlotRequests) > 0 && !reflect.DeepEqual(effectiveSlotRequests(requested), effectiveSlotRequests(registered)) {
+		fields = append(fields, "slot_requests")
+	}
+
+	if requested.MaxReassignmentsAllowed != nil && !reflect.DeepEqual(requested.MaxReassignmentsAllowed, registered.MaxReassignmentsAllowed) {
+		fields = append(fields, "max_reassignments_allowed")
+	}
+
+	return fields
+}
+
 func (r *workflowRepository) PutWorkflowVersion(ctx context.Context, tenantId uuid.UUID, opts *CreateWorkflowVersionOpts) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
+	db := r.pool.ForTenant(tenantId)
+
+	if opts.IsDynamicDag {
+		if err := r.setCopyConfigFromStepIdsByAction(ctx, db, tenantId, opts); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
@@ -705,7 +870,7 @@ func (r *workflowRepository) PutWorkflowVersion(ctx context.Context, tenantId uu
 		return nil, err
 	}
 
-	tx, commit, rollback, err := sqlchelpers.PrepareTxWithStatementTimeout(ctx, r.pool, r.l, 60000)
+	tx, commit, rollback, err := sqlchelpers.PrepareTxWithStatementTimeout(ctx, db, r.l, 60000)
 
 	if err != nil {
 		return nil, err
@@ -730,25 +895,37 @@ func (r *workflowRepository) PutWorkflowVersion(ctx context.Context, tenantId uu
 		Name:     opts.Name,
 	})
 
-	switch {
-	case err != nil && errors.Is(err, pgx.ErrNoRows):
-		// create the workflow
-		workflowId = uuid.New()
-
-		_, err = r.queries.CreateWorkflow(
+	if err != nil && errors.Is(err, pgx.ErrNoRows) {
+		// Concurrent registrations of the same name race to create the workflow: the insert
+		// yields to the one that wins, and the loser continues on the row it created.
+		created, createErr := r.queries.CreateWorkflow(
 			ctx,
 			tx,
 			sqlcv1.CreateWorkflowParams{
-				ID:          workflowId,
+				ID:          uuid.New(),
 				Tenantid:    tenantId,
 				Name:        opts.Name,
 				Description: *opts.Description,
 			},
 		)
 
-		if err != nil {
-			return nil, err
+		switch {
+		case createErr == nil:
+			existingWorkflow, err = nil, pgx.ErrNoRows
+			workflowId = created.ID
+		case errors.Is(createErr, pgx.ErrNoRows):
+			existingWorkflow, err = r.queries.GetWorkflowByName(ctx, tx, sqlcv1.GetWorkflowByNameParams{
+				Tenantid: tenantId,
+				Name:     opts.Name,
+			})
+		default:
+			return nil, createErr
 		}
+	}
+
+	switch {
+	case err != nil && errors.Is(err, pgx.ErrNoRows):
+		// the workflow was created above
 	case err != nil:
 		return nil, err
 	case existingWorkflow.ID == uuid.Nil:
@@ -811,10 +988,31 @@ func (r *workflowRepository) PutWorkflowVersion(ctx context.Context, tenantId uu
 		return nil, fmt.Errorf("expected 1 workflow version when creating new, got %d", len(workflowVersion))
 	}
 
+	if workflowVersion[0].WorkflowVersion.IsUsingDagOperator {
+		_, err := r.createOperatorTxs(ctx, tx, tenantId, CreateOperatorOpts{
+			Name:           "default",
+			Kind:           sqlcv1.V1OperatorKindDAG,
+			LeasingManager: sqlcv1.V1OperatorLeasingManagerDISPATCHER,
+			Config:         []byte("{}"),
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("could not create DAG operator: %w", err)
+		}
+	}
+
 	err = commit(ctx)
 
 	if err != nil {
 		return nil, err
+	}
+
+	if oldWorkflowVersion == nil || oldWorkflowVersion.WorkflowVersion.ID != *workflowVersionId {
+		r.InvalidateEventKeyWorkflows(tenantId)
+
+		for _, callback := range r.versionCreatedCallbacks {
+			callback(ctx, tenantId)
+		}
 	}
 
 	return workflowVersion[0], nil
@@ -830,7 +1028,7 @@ func mergeWorkflowConcurrencyOntoSingleTask(opts *CreateWorkflowVersionOpts) {
 		return
 	}
 
-	if len(opts.Tasks) != 1 || opts.OnFailure != nil {
+	if len(opts.Tasks) != 1 || opts.OnFailure != nil || opts.IsDynamicDag {
 		return
 	}
 
@@ -841,19 +1039,29 @@ func mergeWorkflowConcurrencyOntoSingleTask(opts *CreateWorkflowVersionOpts) {
 	opts.Concurrency = nil
 }
 
+// With the DAG operator, each workflow run is a single orchestrator task, so limiting
+// that task limits the whole run. Workflow-level settings would instead be stored as
+// parent strategies, which the in-memory concurrency index can't handle.
+func mergeWorkflowConcurrencyOntoOrchestrator(opts *CreateWorkflowVersionOpts, orchestrator *CreateStepOpts) {
+	orchestrator.Concurrency = append(orchestrator.Concurrency, opts.Concurrency...)
+	opts.Concurrency = nil
+}
+
 func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sqlcv1.DBTX, tenantId, workflowId uuid.UUID, opts *CreateWorkflowVersionOpts, oldWorkflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*uuid.UUID, error) {
+	if opts.IsDynamicDag && oldWorkflowVersion != nil && !oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, &DynamicDagError{Err: fmt.Errorf("a workflow named %q already exists and is not a dynamic dag", opts.Name)}
+	}
+
+	if !opts.IsDynamicDag && oldWorkflowVersion != nil && oldWorkflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, &DynamicDagError{Err: fmt.Errorf("a dynamic dag named %q already exists", opts.Name)}
+	}
+
 	workflowVersionId := uuid.New()
 
 	mergeWorkflowConcurrencyOntoSingleTask(opts)
 
-	dagOperatorEnabled, err := r.isDagOperatorEnabled(ctx, tx, tenantId)
-
-	if err != nil {
-		return nil, err
-	}
-
 	// todo: maybe don't need `len` check here?
-	isUsingDagOperator := dagOperatorEnabled && len(opts.Tasks) > 1
+	isUsingDagOperator := len(opts.Tasks) > 1 || opts.OnFailure != nil || opts.IsDynamicDag
 
 	if isUsingDagOperator {
 		var retentionPeriod *string
@@ -865,9 +1073,15 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 		// big number of retries to make it very unlikely we exhaust them
 		numRetries := 10_000
 
+		taskReadableIds := make([]string, len(opts.Tasks))
+
+		for i, task := range opts.Tasks {
+			taskReadableIds[i] = task.ReadableId
+		}
+
 		orchestrator := CreateStepOpts{
-			ReadableId:        opts.Name,
-			Action:            strings.ToLower(fmt.Sprintf("%s_orchestrator", opts.Name)),
+			ReadableId:        dagOrchestratorReadableId(opts.Name, taskReadableIds),
+			Action:            DAGOrchestratorActionId(opts.Name),
 			IsDurable:         true,
 			IsDagOrchestrator: true,
 			Timeout:           retentionPeriod,
@@ -875,20 +1089,7 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 			Retries:           &numRetries,
 		}
 
-		// Tenant-scoped workflow-level entries become concurrency on the orchestrator
-		// task (in array order); workflow-scoped entries keep the parent fan-out below,
-		// which always gates first.
-		remaining := make([]CreateConcurrencyOpts, 0, len(opts.Concurrency))
-
-		for _, entry := range opts.Concurrency {
-			if entry.IsTenantScoped {
-				orchestrator.Concurrency = append(orchestrator.Concurrency, entry)
-			} else {
-				remaining = append(remaining, entry)
-			}
-		}
-
-		opts.Concurrency = remaining
+		mergeWorkflowConcurrencyOntoOrchestrator(opts, &orchestrator)
 		opts.Tasks = append(opts.Tasks, orchestrator)
 	}
 
@@ -929,12 +1130,14 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 	}
 
 	createParams := sqlcv1.CreateWorkflowVersionParams{
+		Isdynamicdag:              opts.IsDynamicDag,
 		ID:                        workflowVersionId,
 		Checksum:                  cs,
 		Workflowid:                workflowId,
 		CreateWorkflowVersionOpts: optsJson,
 		InputJsonSchema:           opts.InputJsonSchema,
-		IsUsingDagOperator:        sqlchelpers.BoolFromBoolean(isUsingDagOperator),
+		IsUsingDagOperator:        &isUsingDagOperator,
+		Requiresauth:              opts.RequiresAuth,
 	}
 
 	if opts.Sticky != nil {
@@ -1047,12 +1250,12 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 			}
 		}
 
-		var ls sqlcv1.V1ConcurrencyStrategy
+		var ls enums.V1ConcurrencyStrategy
 
 		if wfConcurrency.LimitStrategy != nil && *wfConcurrency.LimitStrategy != "" {
-			ls = sqlcv1.V1ConcurrencyStrategy(*wfConcurrency.LimitStrategy)
+			ls = enums.V1ConcurrencyStrategy(*wfConcurrency.LimitStrategy)
 		} else {
-			ls = sqlcv1.V1ConcurrencyStrategyCANCELINPROGRESS
+			ls = enums.V1ConcurrencyStrategyCANCELINPROGRESS
 		}
 
 		params.Limitstrategy = ls
@@ -1112,6 +1315,16 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	var previousEnabledCrons int64
+
+	if oldWorkflowVersion != nil {
+		previousEnabledCrons, err = r.queries.CountEnabledCronsOnVersion(ctx, tx, oldWorkflowVersion.WorkflowVersion.ID)
+
+		if err != nil {
+			return nil, fmt.Errorf("could not count enabled crons on previous version: %w", err)
 		}
 	}
 
@@ -1178,6 +1391,18 @@ func (r *workflowRepository) createWorkflowVersionTxs(ctx context.Context, tx sq
 		if err != nil {
 			return nil, fmt.Errorf("could not move existing scheduled triggers to new workflow triggers: %w", err)
 		}
+	}
+
+	nextEnabledCrons, err := r.queries.CountEnabledCronsOnVersion(ctx, tx, sqlcWorkflowVersion.ID)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not count enabled crons on new version: %w", err)
+	}
+
+	if err := adjustAllocatedResourceCounts(ctx, r.queries, tx, tenantId, allocatedResourceCountDelta{
+		Cron: nextEnabledCrons - previousEnabledCrons,
+	}); err != nil {
+		return nil, fmt.Errorf("could not adjust allocated cron count: %w", err)
 	}
 
 	if len(opts.DefaultFilters) > 0 {
@@ -1263,203 +1488,22 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 
 	for _, stepOpts := range steps {
 		stepId := uuid.New()
+		var err error
 
-		var (
-			timeout        pgtype.Text
-			customUserData []byte
-			retries        pgtype.Int4
-		)
-
-		if stepOpts.Timeout != nil {
-			timeout = sqlchelpers.TextFromStr(*stepOpts.Timeout)
+		if stepOpts.CopyConfigFromStepId != nil {
+			err = r.queries.CopyStepConfig(ctx, tx, sqlcv1.CopyStepConfigParams{
+				Sourcestepid: *stepOpts.CopyConfigFromStepId,
+				Tenantid:     tenantId,
+				Stepid:       stepId,
+				Readableid:   stepOpts.ReadableId,
+				Jobid:        jobId,
+			})
+		} else {
+			err = r.createStepConfigTx(ctx, tx, tenantId, workflowId, workflowVersionId, jobId, stepId, stepOpts)
 		}
-
-		if stepOpts.Retries != nil {
-			retries = pgtype.Int4{
-				Valid: true,
-				Int32: int32(*stepOpts.Retries), // nolint: gosec
-			}
-		}
-
-		// upsert the action
-		_, err := r.queries.UpsertAction(
-			ctx,
-			tx,
-			sqlcv1.UpsertActionParams{
-				Action:   stepOpts.Action,
-				Tenantid: tenantId,
-			},
-		)
 
 		if err != nil {
 			return nil, err
-		}
-
-		createStepParams := sqlcv1.CreateStepParams{
-			ID:                stepId,
-			Tenantid:          tenantId,
-			Jobid:             jobId,
-			Actionid:          stepOpts.Action,
-			Timeout:           timeout,
-			Readableid:        stepOpts.ReadableId,
-			CustomUserData:    customUserData,
-			Retries:           retries,
-			IsDurable:         sqlchelpers.BoolFromBoolean(stepOpts.IsDurable),
-			IsDagOrchestrator: sqlchelpers.BoolFromBoolean(stepOpts.IsDagOrchestrator),
-		}
-
-		if stepOpts.ScheduleTimeout != nil {
-			createStepParams.ScheduleTimeout = sqlchelpers.TextFromStr(*stepOpts.ScheduleTimeout)
-		}
-
-		if stepOpts.RetryBackoffFactor != nil {
-			createStepParams.RetryBackoffFactor = pgtype.Float8{
-				Float64: *stepOpts.RetryBackoffFactor,
-				Valid:   true,
-			}
-		}
-
-		if stepOpts.RetryBackoffMaxSeconds != nil {
-			createStepParams.RetryMaxBackoff = pgtype.Int4{
-				Int32: int32(*stepOpts.RetryBackoffMaxSeconds), // nolint: gosec
-				Valid: true,
-			}
-		}
-
-		_, err = r.queries.CreateStep(
-			ctx,
-			tx,
-			createStepParams,
-		)
-
-		if err != nil {
-			return nil, err
-		}
-
-		if stepOpts.BatchConfig != nil {
-			batchCfgParams := sqlcv1.CreateStepBatchConfigParams{
-				Stepid:          stepId,
-				Batchmaxsize:    stepOpts.BatchConfig.BatchMaxSize,
-				Broadcastoutput: stepOpts.BatchConfig.BroadcastOutput,
-			}
-			if stepOpts.BatchConfig.BatchMaxInterval != nil {
-				batchCfgParams.BatchMaxInterval = pgtype.Int4{
-					Int32: *stepOpts.BatchConfig.BatchMaxInterval,
-					Valid: true,
-				}
-			}
-			if stepOpts.BatchConfig.BatchGroupKey != nil {
-				batchCfgParams.BatchGroupKey = pgtype.Text{
-					String: *stepOpts.BatchConfig.BatchGroupKey,
-					Valid:  true,
-				}
-			}
-			if stepOpts.BatchConfig.BatchGroupMaxRuns != nil {
-				batchCfgParams.BatchGroupMaxRuns = pgtype.Int4{
-					Int32: *stepOpts.BatchConfig.BatchGroupMaxRuns,
-					Valid: true,
-				}
-			}
-			if err = r.queries.CreateStepBatchConfig(ctx, tx, batchCfgParams); err != nil {
-				return nil, err
-			}
-		}
-
-		slotRequests := stepOpts.SlotRequests
-		if len(slotRequests) == 0 {
-			if stepOpts.IsDurable {
-				slotRequests = map[string]int32{SlotTypeDurable: 1}
-			} else {
-				slotRequests = map[string]int32{SlotTypeDefault: 1}
-			}
-		}
-
-		slotTypes := make([]string, 0, len(slotRequests))
-		units := make([]int32, 0, len(slotRequests))
-		for slotType, unit := range slotRequests {
-			if unit <= 0 {
-				continue
-			}
-			slotTypes = append(slotTypes, slotType)
-			units = append(units, unit)
-		}
-
-		if len(slotTypes) == 0 {
-			slotTypes = append(slotTypes, SlotTypeDefault)
-			units = append(units, 1)
-		}
-
-		err = r.queries.CreateStepSlotRequests(
-			ctx,
-			tx,
-			sqlcv1.CreateStepSlotRequestsParams{
-				Tenantid:  tenantId,
-				Stepid:    stepId,
-				Slottypes: slotTypes,
-				Units:     units,
-			},
-		)
-
-		if err != nil {
-			return nil, err
-		}
-
-		// upsert the queue based on the action
-		// note: we don't use the postCommit func, it just sets the queue in the cache which is not necessary for writing a
-		// workflow version, only when we're inserting a bunch of tasks for that queue
-		_, err = r.upsertQueues(ctx, tx, tenantId, []string{createStepParams.Actionid})
-
-		if err != nil {
-			return nil, err
-		}
-
-		if len(stepOpts.DesiredWorkerLabels) > 0 {
-			for i := range stepOpts.DesiredWorkerLabels {
-				key := (stepOpts.DesiredWorkerLabels)[i].Key
-				value := (stepOpts.DesiredWorkerLabels)[i]
-
-				if key == "" {
-					continue
-				}
-
-				opts := sqlcv1.UpsertDesiredWorkerLabelParams{
-					Stepid: stepId,
-					Key:    key,
-				}
-
-				if value.IntValue != nil {
-					opts.IntValue = sqlchelpers.ToInt(value.IntValue)
-				}
-
-				if value.StrValue != nil {
-					opts.StrValue = sqlchelpers.TextFromStr(*value.StrValue)
-				}
-
-				if value.Weight != nil {
-					opts.Weight = sqlchelpers.ToInt(value.Weight)
-				}
-
-				if value.Required != nil {
-					opts.Required = sqlchelpers.BoolFromBoolean(*value.Required)
-				}
-
-				if value.Comparator != nil {
-					opts.Comparator = sqlcv1.NullWorkerLabelComparator{
-						WorkerLabelComparator: sqlcv1.WorkerLabelComparator(*value.Comparator),
-						Valid:                 true,
-					}
-				}
-
-				_, err = r.queries.UpsertDesiredWorkerLabel(
-					ctx,
-					tx,
-					opts,
-				)
-
-				if err != nil {
-					return nil, err
-				}
-			}
 		}
 
 		if len(stepOpts.Parents) > 0 {
@@ -1475,160 +1519,6 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 
 			if err != nil {
 				return nil, err
-			}
-		}
-
-		if len(stepOpts.RateLimits) > 0 {
-			createStepExprParams := sqlcv1.CreateStepExpressionsParams{
-				Stepid: stepId,
-			}
-
-			for _, rateLimit := range stepOpts.RateLimits {
-				// if ANY of the step expressions are not nil, we create ALL options as expressions, but with static
-				// keys for any nil expressions.
-				if rateLimit.KeyExpr != nil || rateLimit.LimitExpr != nil || rateLimit.UnitsExpr != nil {
-					var keyExpr, limitExpr, unitsExpr string
-
-					windowExpr := cel.Str("MINUTE")
-
-					if rateLimit.Duration != nil {
-						if slices.Contains(allowedRateLimitDurations, strings.ToUpper(*rateLimit.Duration)) {
-							windowExpr = cel.Str(strings.ToUpper(*rateLimit.Duration))
-						} else {
-							windowExpr = *rateLimit.Duration
-						}
-					}
-
-					if rateLimit.KeyExpr != nil {
-						keyExpr = *rateLimit.KeyExpr
-					} else {
-						keyExpr = cel.Str(rateLimit.Key)
-					}
-
-					if rateLimit.UnitsExpr != nil {
-						unitsExpr = *rateLimit.UnitsExpr
-					} else if rateLimit.Units != nil {
-						unitsExpr = cel.Int(*rateLimit.Units)
-					}
-
-					// create the key expression
-					createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITKEY))
-					createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
-					createStepExprParams.Expressions = append(createStepExprParams.Expressions, keyExpr)
-
-					// create the limit value expression, if it's set
-					if rateLimit.LimitExpr != nil {
-						limitExpr = *rateLimit.LimitExpr
-
-						createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITVALUE))
-						createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
-						createStepExprParams.Expressions = append(createStepExprParams.Expressions, limitExpr)
-					}
-
-					// create the units value expression
-					createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITUNITS))
-					createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
-					createStepExprParams.Expressions = append(createStepExprParams.Expressions, unitsExpr)
-
-					// create the window expression
-					createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITWINDOW))
-					createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
-					createStepExprParams.Expressions = append(createStepExprParams.Expressions, windowExpr)
-				} else {
-					rlUnits := int32(1)
-
-					if rateLimit.Units != nil {
-						rlUnits = int32(*rateLimit.Units) // nolint: gosec
-					}
-
-					_, err := r.queries.CreateStepRateLimit(
-						ctx,
-						tx,
-						sqlcv1.CreateStepRateLimitParams{
-							Stepid:       stepId,
-							Ratelimitkey: rateLimit.Key,
-							Units:        rlUnits, // nolint: gosec
-							Tenantid:     tenantId,
-							Kind:         sqlcv1.StepRateLimitKindSTATIC,
-						},
-					)
-
-					if err != nil {
-						return nil, fmt.Errorf("could not create step rate limit: %w", err)
-					}
-				}
-			}
-
-			if len(createStepExprParams.Kinds) > 0 {
-				err := r.queries.CreateStepExpressions(
-					ctx,
-					tx,
-					createStepExprParams,
-				)
-
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-
-		if len(stepOpts.Concurrency) > 0 {
-			// Entries are created in array order; chain order at task-insert time follows
-			// creation order (ascending strategy row id), so a tenant-scoped entry may
-			// come before or after a workflow-scoped one.
-			tenantStrategies, err := r.getTenantStrategiesForEntries(ctx, tx, tenantId, stepOpts.ReadableId, stepOpts.Concurrency)
-
-			if err != nil {
-				return nil, err
-			}
-
-			for _, concurrency := range stepOpts.Concurrency {
-				var maxRuns int32 = 1
-
-				if concurrency.MaxRuns != nil {
-					maxRuns = *concurrency.MaxRuns
-				}
-
-				strategy := sqlcv1.ConcurrencyLimitStrategyCANCELINPROGRESS
-
-				if concurrency.LimitStrategy != nil {
-					strategy = sqlcv1.ConcurrencyLimitStrategy(*concurrency.LimitStrategy)
-				}
-
-				params := sqlcv1.CreateStepConcurrencyParams{
-					Workflowid:        workflowId,
-					Workflowversionid: workflowVersionId,
-					Stepid:            stepId,
-					Tenantid:          tenantId,
-					Expression:        concurrency.Expression,
-					Maxconcurrency:    maxRuns,
-					Strategy:          sqlcv1.V1ConcurrencyStrategy(strategy),
-				}
-
-				if concurrency.MaxRunsExpression != nil {
-					params.MaxRunsExpression = pgtype.Text{String: *concurrency.MaxRunsExpression, Valid: true}
-				}
-
-				if concurrency.IsTenantScoped {
-					// The referencing row carries a copy of the tenant strategy's current
-					// definition (kept in sync by the v1_tenant_concurrency update trigger).
-					tenantStrategy := tenantStrategies[concurrency.Name]
-					params.Expression = tenantStrategy.Expression
-					params.Maxconcurrency = tenantStrategy.MaxConcurrency
-					params.Strategy = tenantStrategy.Strategy
-					params.TenantStrategyId = pgtype.Int8{Int64: tenantStrategy.ID, Valid: true}
-					params.MaxRunsExpression = tenantStrategy.MaxRunsExpression
-				}
-
-				_, err := r.queries.CreateStepConcurrency(
-					ctx,
-					tx,
-					params,
-				)
-
-				if err != nil {
-					return nil, err
-				}
 			}
 		}
 
@@ -1659,10 +1549,10 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 						Tenantid:         tenantId,
 						Stepid:           stepId,
 						Readabledatakey:  condition.ReadableDataKey,
-						Action:           sqlcv1.V1MatchConditionAction(condition.Action),
+						Action:           enums.V1MatchConditionAction(condition.Action),
 						Orgroupid:        condition.OrGroupId,
 						Expression:       sqlchelpers.TextFromStr(condition.Expression),
-						Kind:             sqlcv1.V1StepMatchConditionKind(condition.MatchConditionKind),
+						Kind:             enums.V1StepMatchConditionKind(condition.MatchConditionKind),
 						ParentReadableId: parentReadableId,
 						EventKey:         eventKey,
 						SleepDuration:    sleepDuration,
@@ -1680,11 +1570,376 @@ func (r *workflowRepository) createJobTx(ctx context.Context, tx sqlcv1.DBTX, te
 	return &jobId, nil
 }
 
+func effectiveSlotRequests(stepOpts CreateStepOpts) map[string]int32 {
+	if len(stepOpts.SlotRequests) == 0 {
+		if stepOpts.IsDurable {
+			return map[string]int32{SlotTypeDurable: 1}
+		}
+
+		return map[string]int32{SlotTypeDefault: 1}
+	}
+
+	slotRequests := make(map[string]int32, len(stepOpts.SlotRequests))
+
+	for slotType, unit := range stepOpts.SlotRequests {
+		if unit > 0 {
+			slotRequests[slotType] = unit
+		}
+	}
+
+	if len(slotRequests) == 0 {
+		return map[string]int32{SlotTypeDefault: 1}
+	}
+
+	return slotRequests
+}
+
+func (r *workflowRepository) createStepConfigTx(ctx context.Context, tx sqlcv1.DBTX, tenantId, workflowId, workflowVersionId, jobId, stepId uuid.UUID, stepOpts CreateStepOpts) error {
+	var (
+		timeout        pgtype.Text
+		customUserData []byte
+		retries        pgtype.Int4
+	)
+
+	if stepOpts.Timeout != nil {
+		timeout = sqlchelpers.TextFromStr(*stepOpts.Timeout)
+	}
+
+	if stepOpts.Retries != nil {
+		retries = pgtype.Int4{
+			Valid: true,
+			Int32: int32(*stepOpts.Retries), // nolint: gosec
+		}
+	}
+
+	// upsert the action
+	_, err := r.queries.UpsertAction(
+		ctx,
+		tx,
+		sqlcv1.UpsertActionParams{
+			Action:   stepOpts.Action,
+			Tenantid: tenantId,
+		},
+	)
+
+	if err != nil {
+		return err
+	}
+
+	createStepParams := sqlcv1.CreateStepParams{
+		ID:                      stepId,
+		Tenantid:                tenantId,
+		Jobid:                   jobId,
+		Actionid:                stepOpts.Action,
+		Timeout:                 timeout,
+		Readableid:              stepOpts.ReadableId,
+		CustomUserData:          customUserData,
+		Retries:                 retries,
+		IsDurable:               &stepOpts.IsDurable,
+		IsDagOrchestrator:       &stepOpts.IsDagOrchestrator,
+		MaxReassignmentsAllowed: sqlchelpers.ToInt(stepOpts.MaxReassignmentsAllowed),
+	}
+
+	if stepOpts.ScheduleTimeout != nil {
+		createStepParams.ScheduleTimeout = sqlchelpers.TextFromStr(*stepOpts.ScheduleTimeout)
+	}
+
+	if stepOpts.RetryBackoffFactor != nil {
+		createStepParams.RetryBackoffFactor = pgtype.Float8{
+			Float64: *stepOpts.RetryBackoffFactor,
+			Valid:   true,
+		}
+	}
+
+	if stepOpts.RetryBackoffMaxSeconds != nil {
+		createStepParams.RetryMaxBackoff = pgtype.Int4{
+			Int32: int32(*stepOpts.RetryBackoffMaxSeconds), // nolint: gosec
+			Valid: true,
+		}
+	}
+
+	_, err = r.queries.CreateStep(
+		ctx,
+		tx,
+		createStepParams,
+	)
+
+	if err != nil {
+		return err
+	}
+
+	if stepOpts.BatchConfig != nil {
+		batchCfgParams := sqlcv1.CreateStepBatchConfigParams{
+			Stepid:          stepId,
+			Batchmaxsize:    stepOpts.BatchConfig.BatchMaxSize,
+			Broadcastoutput: stepOpts.BatchConfig.BroadcastOutput,
+		}
+		if stepOpts.BatchConfig.BatchMaxInterval != nil {
+			batchCfgParams.BatchMaxInterval = pgtype.Int4{
+				Int32: *stepOpts.BatchConfig.BatchMaxInterval,
+				Valid: true,
+			}
+		}
+		if stepOpts.BatchConfig.BatchGroupKey != nil {
+			batchCfgParams.BatchGroupKey = pgtype.Text{
+				String: *stepOpts.BatchConfig.BatchGroupKey,
+				Valid:  true,
+			}
+		}
+		if stepOpts.BatchConfig.BatchGroupMaxRuns != nil {
+			batchCfgParams.BatchGroupMaxRuns = pgtype.Int4{
+				Int32: *stepOpts.BatchConfig.BatchGroupMaxRuns,
+				Valid: true,
+			}
+		}
+		if err = r.queries.CreateStepBatchConfig(ctx, tx, batchCfgParams); err != nil {
+			return err
+		}
+	}
+
+	slotRequests := effectiveSlotRequests(stepOpts)
+	slotTypes := make([]string, 0, len(slotRequests))
+	units := make([]int32, 0, len(slotRequests))
+	for slotType, unit := range slotRequests {
+		slotTypes = append(slotTypes, slotType)
+		units = append(units, unit)
+	}
+
+	err = r.queries.CreateStepSlotRequests(
+		ctx,
+		tx,
+		sqlcv1.CreateStepSlotRequestsParams{
+			Tenantid:  tenantId,
+			Stepid:    stepId,
+			Slottypes: slotTypes,
+			Units:     units,
+		},
+	)
+
+	if err != nil {
+		return err
+	}
+
+	// upsert the queue based on the action
+	// note: we don't use the postCommit func, it just sets the queue in the cache which is not necessary for writing a
+	// workflow version, only when we're inserting a bunch of tasks for that queue
+	_, err = r.upsertQueues(ctx, tx, tenantId, []string{createStepParams.Actionid})
+
+	if err != nil {
+		return err
+	}
+
+	if len(stepOpts.DesiredWorkerLabels) > 0 {
+		for i := range stepOpts.DesiredWorkerLabels {
+			key := (stepOpts.DesiredWorkerLabels)[i].Key
+			value := (stepOpts.DesiredWorkerLabels)[i]
+
+			if key == "" {
+				continue
+			}
+
+			opts := sqlcv1.UpsertDesiredWorkerLabelParams{
+				Stepid: stepId,
+				Key:    key,
+			}
+
+			if value.IntValue != nil {
+				opts.IntValue = sqlchelpers.ToInt(value.IntValue)
+			}
+
+			if value.StrValue != nil {
+				opts.StrValue = sqlchelpers.TextFromStr(*value.StrValue)
+			}
+
+			if value.Weight != nil {
+				opts.Weight = sqlchelpers.ToInt(value.Weight)
+			}
+
+			opts.Required = value.Required
+
+			if value.Comparator != nil {
+				opts.Comparator = sqlcv1.NullWorkerLabelComparator{
+					WorkerLabelComparator: sqlcv1.WorkerLabelComparator(*value.Comparator),
+					Valid:                 true,
+				}
+			}
+
+			_, err = r.queries.UpsertDesiredWorkerLabel(
+				ctx,
+				tx,
+				opts,
+			)
+
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(stepOpts.RateLimits) > 0 {
+		createStepExprParams := sqlcv1.CreateStepExpressionsParams{
+			Stepid: stepId,
+		}
+
+		for _, rateLimit := range stepOpts.RateLimits {
+			// if ANY of the step expressions are not nil, we create ALL options as expressions, but with static
+			// keys for any nil expressions.
+			if rateLimit.KeyExpr != nil || rateLimit.LimitExpr != nil || rateLimit.UnitsExpr != nil {
+				var keyExpr, limitExpr, unitsExpr string
+
+				windowExpr := cel.Str("MINUTE")
+
+				if rateLimit.Duration != nil {
+					if slices.Contains(allowedRateLimitDurations, strings.ToUpper(*rateLimit.Duration)) {
+						windowExpr = cel.Str(strings.ToUpper(*rateLimit.Duration))
+					} else {
+						windowExpr = *rateLimit.Duration
+					}
+				}
+
+				if rateLimit.KeyExpr != nil {
+					keyExpr = *rateLimit.KeyExpr
+				} else {
+					keyExpr = cel.Str(rateLimit.Key)
+				}
+
+				if rateLimit.UnitsExpr != nil {
+					unitsExpr = *rateLimit.UnitsExpr
+				} else if rateLimit.Units != nil {
+					unitsExpr = cel.Int(*rateLimit.Units)
+				}
+
+				// create the key expression
+				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITKEY))
+				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
+				createStepExprParams.Expressions = append(createStepExprParams.Expressions, keyExpr)
+
+				// create the limit value expression, if it's set
+				if rateLimit.LimitExpr != nil {
+					limitExpr = *rateLimit.LimitExpr
+
+					createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITVALUE))
+					createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
+					createStepExprParams.Expressions = append(createStepExprParams.Expressions, limitExpr)
+				}
+
+				// create the units value expression
+				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITUNITS))
+				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
+				createStepExprParams.Expressions = append(createStepExprParams.Expressions, unitsExpr)
+
+				// create the window expression
+				createStepExprParams.Kinds = append(createStepExprParams.Kinds, string(sqlcv1.StepExpressionKindDYNAMICRATELIMITWINDOW))
+				createStepExprParams.Keys = append(createStepExprParams.Keys, rateLimit.Key)
+				createStepExprParams.Expressions = append(createStepExprParams.Expressions, windowExpr)
+			} else {
+				rlUnits := int32(1)
+
+				if rateLimit.Units != nil {
+					rlUnits = int32(*rateLimit.Units) // nolint: gosec
+				}
+
+				_, err := r.queries.CreateStepRateLimit(
+					ctx,
+					tx,
+					sqlcv1.CreateStepRateLimitParams{
+						Stepid:       stepId,
+						Ratelimitkey: rateLimit.Key,
+						Units:        rlUnits, // nolint: gosec
+						Tenantid:     tenantId,
+						Kind:         sqlcv1.StepRateLimitKindSTATIC,
+					},
+				)
+
+				if err != nil {
+					return fmt.Errorf("could not create step rate limit: %w", err)
+				}
+			}
+		}
+
+		if len(createStepExprParams.Kinds) > 0 {
+			err := r.queries.CreateStepExpressions(
+				ctx,
+				tx,
+				createStepExprParams,
+			)
+
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(stepOpts.Concurrency) > 0 {
+		// Entries are created in array order; chain order at task-insert time follows
+		// creation order (ascending strategy row id), so a tenant-scoped entry may
+		// come before or after a workflow-scoped one.
+		tenantStrategies, err := r.getTenantStrategiesForEntries(ctx, tx, tenantId, stepOpts.ReadableId, stepOpts.Concurrency)
+
+		if err != nil {
+			return err
+		}
+
+		for _, concurrency := range stepOpts.Concurrency {
+			var maxRuns int32 = 1
+
+			if concurrency.MaxRuns != nil {
+				maxRuns = *concurrency.MaxRuns
+			}
+
+			strategy := sqlcv1.ConcurrencyLimitStrategyCANCELINPROGRESS
+
+			if concurrency.LimitStrategy != nil {
+				strategy = sqlcv1.ConcurrencyLimitStrategy(*concurrency.LimitStrategy)
+			}
+
+			params := sqlcv1.CreateStepConcurrencyParams{
+				Workflowid:        workflowId,
+				Workflowversionid: workflowVersionId,
+				Stepid:            stepId,
+				Tenantid:          tenantId,
+				Expression:        concurrency.Expression,
+				Maxconcurrency:    maxRuns,
+				Strategy:          enums.V1ConcurrencyStrategy(strategy),
+			}
+
+			if concurrency.MaxRunsExpression != nil {
+				params.MaxRunsExpression = pgtype.Text{String: *concurrency.MaxRunsExpression, Valid: true}
+			}
+
+			if concurrency.IsTenantScoped {
+				// The referencing row carries a copy of the tenant strategy's current
+				// definition (kept in sync by the v1_tenant_concurrency update trigger).
+				tenantStrategy := tenantStrategies[concurrency.Name]
+				params.Expression = tenantStrategy.Expression
+				params.Maxconcurrency = tenantStrategy.MaxConcurrency
+				params.Strategy = tenantStrategy.Strategy
+				params.TenantStrategyId = pgtype.Int8{Int64: tenantStrategy.ID, Valid: true}
+				params.MaxRunsExpression = tenantStrategy.MaxRunsExpression
+			}
+
+			_, err := r.queries.CreateStepConcurrency(
+				ctx,
+				tx,
+				params,
+			)
+
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
 func (r *workflowRepository) GetWorkflowShape(ctx context.Context, workflowVersionId uuid.UUID) ([]*sqlcv1.GetWorkflowShapeRow, error) {
-	return r.queries.GetWorkflowShape(ctx, r.pool, workflowVersionId)
+	return r.queries.GetWorkflowShape(ctx, r.pool.ForShared(), workflowVersionId)
 }
 
 func (r *workflowRepository) ListWorkflows(tenantId uuid.UUID, opts *ListWorkflowsOpts) (*ListWorkflowsResult, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	if err := r.v.Validate(opts); err != nil {
 		return nil, err
 	}
@@ -1718,7 +1973,7 @@ func (r *workflowRepository) ListWorkflows(tenantId uuid.UUID, opts *ListWorkflo
 
 	queryParams.Orderby = orderByField + " " + orderByDirection
 
-	tx, err := r.pool.Begin(context.Background())
+	tx, err := db.Begin(context.Background())
 
 	if err != nil {
 		return nil, err
@@ -1745,20 +2000,13 @@ func (r *workflowRepository) ListWorkflows(tenantId uuid.UUID, opts *ListWorkflo
 	}
 
 	res.Count = int(count)
-
-	sqlcWorkflows := make([]*sqlcv1.Workflow, len(workflows))
-
-	for i := range workflows {
-		sqlcWorkflows[i] = &workflows[i].Workflow
-	}
-
-	res.Rows = sqlcWorkflows
+	res.Rows = workflows
 
 	return res, nil
 }
 
 func (r *workflowRepository) GetWorkflowById(ctx context.Context, workflowId uuid.UUID) (*sqlcv1.GetWorkflowByIdRow, error) {
-	return r.queries.GetWorkflowById(context.Background(), r.pool, workflowId)
+	return r.queries.GetWorkflowById(context.Background(), r.pool.ForShared(), workflowId)
 }
 
 func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context, tenantId uuid.UUID, workflowVersionId uuid.UUID) (
@@ -1770,11 +2018,12 @@ func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context,
 	[]*sqlcv1.ListWorkflowConcurrencyByVersionIdRow,
 	error,
 ) {
-	row, err := r.queries.GetWorkflowVersionById(
-		ctx,
-		r.pool,
-		workflowVersionId,
-	)
+	db := r.pool.ForTenant(tenantId)
+
+	row, err := r.queries.GetWorkflowVersionById(ctx, db, sqlcv1.GetWorkflowVersionByIdParams{
+		ID:       workflowVersionId,
+		Tenantid: tenantId,
+	})
 
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, fmt.Errorf("failed to fetch workflow version: %w", err)
@@ -1782,7 +2031,7 @@ func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context,
 
 	crons, err := r.queries.GetWorkflowVersionCronTriggerRefs(
 		ctx,
-		r.pool,
+		db,
 		workflowVersionId,
 	)
 
@@ -1792,7 +2041,7 @@ func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context,
 
 	events, err := r.queries.GetWorkflowVersionEventTriggerRefs(
 		ctx,
-		r.pool,
+		db,
 		workflowVersionId,
 	)
 
@@ -1802,7 +2051,7 @@ func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context,
 
 	scheduled, err := r.queries.GetWorkflowVersionScheduleTriggerRefs(
 		ctx,
-		r.pool,
+		db,
 		workflowVersionId,
 	)
 
@@ -1810,7 +2059,7 @@ func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context,
 		return nil, nil, nil, nil, nil, nil, fmt.Errorf("failed to fetch scheduled triggers: %w", err)
 	}
 
-	stepConcurrency, err := r.queries.ListConcurrencyStrategiesByWorkflowVersionId(ctx, r.pool, sqlcv1.ListConcurrencyStrategiesByWorkflowVersionIdParams{
+	stepConcurrency, err := r.queries.ListConcurrencyStrategiesByWorkflowVersionId(ctx, db, sqlcv1.ListConcurrencyStrategiesByWorkflowVersionIdParams{
 		Tenantid:          tenantId,
 		Workflowversionid: row.WorkflowVersion.ID,
 		Workflowid:        row.Workflow.ID,
@@ -1820,7 +2069,7 @@ func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context,
 		return nil, nil, nil, nil, nil, nil, fmt.Errorf("failed to fetch step concurrency strategies: %w", err)
 	}
 
-	workflowConcurrency, err := r.queries.ListWorkflowConcurrencyByVersionId(ctx, r.pool, sqlcv1.ListWorkflowConcurrencyByVersionIdParams{
+	workflowConcurrency, err := r.queries.ListWorkflowConcurrencyByVersionId(ctx, db, sqlcv1.ListWorkflowConcurrencyByVersionIdParams{
 		Workflowversionid: row.WorkflowVersion.ID,
 		Workflowid:        row.Workflow.ID,
 	})
@@ -1833,7 +2082,9 @@ func (r *workflowRepository) GetWorkflowVersionWithTriggers(ctx context.Context,
 }
 
 func (r *workflowRepository) GetWorkflowVersionById(ctx context.Context, tenantId, workflowId uuid.UUID) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
-	versions, err := r.queries.GetWorkflowVersionForEngine(ctx, r.pool, sqlcv1.GetWorkflowVersionForEngineParams{
+	db := r.pool.ForTenant(tenantId)
+
+	versions, err := r.queries.GetWorkflowVersionForEngine(ctx, db, sqlcv1.GetWorkflowVersionForEngineParams{
 		Tenantid: tenantId,
 		Ids:      []uuid.UUID{workflowId},
 	})
@@ -1850,30 +2101,86 @@ func (r *workflowRepository) GetWorkflowVersionById(ctx context.Context, tenantI
 }
 
 func (r *workflowRepository) DeleteWorkflow(ctx context.Context, tenantId uuid.UUID, workflowId uuid.UUID) (*sqlcv1.Workflow, error) {
-	return r.queries.SoftDeleteWorkflow(ctx, r.pool, workflowId)
+	db := r.pool.ForTenant(tenantId)
+
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
+	if err != nil {
+		return nil, err
+	}
+	defer rollback()
+
+	// Cron writes take this version lock and schedule creates take its share
+	// lock, so both wait for the delete. Schedule deletes wait on the schedule
+	// locks taken next.
+	versionId, err := lockLatestWorkflowVersion(ctx, r.queries, tx, workflowId)
+	if err != nil && !errors.Is(err, errNoLiveWorkflowVersion) {
+		return nil, err
+	}
+
+	var cronCount int64
+	if err == nil {
+		cronCount, err = r.queries.CountEnabledCronsOnVersion(ctx, tx, versionId)
+		if err != nil {
+			return nil, fmt.Errorf("counting enabled crons for workflow delete: %w", err)
+		}
+	}
+
+	schedules, err := r.queries.LockWorkflowSchedulesTowardAllocation(ctx, tx, sqlcv1.LockWorkflowSchedulesTowardAllocationParams{
+		Workflowid: workflowId,
+		Tenantid:   tenantId,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("locking schedules for workflow delete: %w", err)
+	}
+
+	deleted, err := r.queries.SoftDeleteWorkflow(ctx, tx, workflowId)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := adjustAllocatedResourceCounts(ctx, r.queries, tx, tenantId, allocatedResourceCountDelta{
+		Cron:         -cronCount,
+		ScheduledRun: -int64(len(schedules)),
+	}); err != nil {
+		return nil, err
+	}
+
+	if err := commit(ctx); err != nil {
+		return nil, err
+	}
+
+	return deleted, nil
 }
 
 func (r *workflowRepository) GetWorkflowByName(ctx context.Context, tenantId uuid.UUID, workflowName string) (*sqlcv1.Workflow, error) {
-	return r.queries.GetWorkflowByName(ctx, r.pool, sqlcv1.GetWorkflowByNameParams{
+	db := r.pool.ForTenant(tenantId)
+
+	return r.queries.GetWorkflowByName(ctx, db, sqlcv1.GetWorkflowByNameParams{
 		Tenantid: tenantId,
 		Name:     workflowName,
 	})
 }
 
 func (r *workflowRepository) GetLatestWorkflowVersion(ctx context.Context, tenantId uuid.UUID, workflowId uuid.UUID) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
-	versionId, err := r.queries.GetWorkflowLatestVersion(ctx, r.pool, workflowId)
+	db := r.pool.ForTenant(tenantId)
+
+	versionId, err := r.queries.GetWorkflowLatestVersion(ctx, db, workflowId)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch latest version: %w", err)
 	}
 
-	versions, err := r.queries.GetWorkflowVersionForEngine(ctx, r.pool, sqlcv1.GetWorkflowVersionForEngineParams{
+	versions, err := r.queries.GetWorkflowVersionForEngine(ctx, db, sqlcv1.GetWorkflowVersionForEngineParams{
 		Tenantid: tenantId,
 		Ids:      []uuid.UUID{versionId},
 	})
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch workflow version: %w", err)
+	}
+
+	if len(versions) == 0 {
+		return nil, pgx.ErrNoRows
 	}
 
 	if len(versions) != 1 {
@@ -1896,20 +2203,22 @@ type PauseWorkflowOpts struct {
 	QueueTTL                  string
 }
 
-func (r *workflowRepository) PauseWorkflow(ctx context.Context, workflowId uuid.UUID, opts PauseWorkflowOpts) (*sqlcv1.Workflow, error) {
-	return r.queries.PauseWorkflow(ctx, r.pool, sqlcv1.PauseWorkflowParams{
+func (r *workflowRepository) PauseWorkflow(ctx context.Context, tenantId uuid.UUID, workflowId uuid.UUID, opts PauseWorkflowOpts) (*sqlcv1.Workflow, error) {
+	return r.queries.PauseWorkflow(ctx, r.pool.ForTenant(tenantId), sqlcv1.PauseWorkflowParams{
 		ID:                        workflowId,
-		Cronrunqueuebehavior:      sqlcv1.WorkflowPauseQueueBehavior(opts.CronRunQueueBehavior),
-		Scheduledrunqueuebehavior: sqlcv1.WorkflowPauseQueueBehavior(opts.ScheduledRunQueueBehavior),
+		Cronrunqueuebehavior:      enums.WorkflowPauseQueueBehavior(opts.CronRunQueueBehavior),
+		Scheduledrunqueuebehavior: enums.WorkflowPauseQueueBehavior(opts.ScheduledRunQueueBehavior),
 		Queuettl:                  opts.QueueTTL,
 	})
 }
 
-func (r *workflowRepository) UnpauseWorkflow(ctx context.Context, workflowId uuid.UUID) (*sqlcv1.Workflow, error) {
-	return r.queries.UnpauseWorkflow(ctx, r.pool, workflowId)
+func (r *workflowRepository) UnpauseWorkflow(ctx context.Context, tenantId uuid.UUID, workflowId uuid.UUID) (*sqlcv1.Workflow, error) {
+	return r.queries.UnpauseWorkflow(ctx, r.pool.ForTenant(tenantId), workflowId)
 }
 
 func (r *workflowRepository) MovePausedWorkflowQueueItems(ctx context.Context, tenantId uuid.UUID, workflowIds []uuid.UUID) error {
+	db := r.pool.ForTenant(tenantId)
+
 	ctx, span := telemetry.NewSpan(ctx, "move-paused-workflow-queue-items")
 	defer span.End()
 
@@ -1917,39 +2226,31 @@ func (r *workflowRepository) MovePausedWorkflowQueueItems(ctx context.Context, t
 		return nil
 	}
 
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool, r.l)
+	rows, err := r.queries.ListQueuedTasksForWorkflows(ctx, db, sqlcv1.ListQueuedTasksForWorkflowsParams{
+		Tenantid:    tenantId,
+		Workflowids: workflowIds,
+	})
 
 	if err != nil {
-		return err
+		return fmt.Errorf("could not list queued tasks for paused workflows: %w", err)
 	}
 
-	defer rollback()
+	tasks := make([]TaskIdInsertedAtRetryCount, 0, len(rows))
 
-	if err := r.queries.MovePausedWorkflowQueueItems(ctx, tx, sqlcv1.MovePausedWorkflowQueueItemsParams{
-		Workflowids: workflowIds,
-		Tenantid:    tenantId,
-	}); err != nil {
-		return err
+	for _, row := range rows {
+		tasks = append(tasks, TaskIdInsertedAtRetryCount{
+			Id:         row.TaskID,
+			InsertedAt: row.TaskInsertedAt,
+			RetryCount: row.RetryCount,
+		})
 	}
 
-	if err := r.queries.MovePausedWorkflowConcurrencySlots(ctx, tx, sqlcv1.MovePausedWorkflowConcurrencySlotsParams{
-		Workflowids: workflowIds,
-		Tenantid:    tenantId,
-	}); err != nil {
-		return err
-	}
-
-	if err := r.queries.MovePausedWorkflowRateLimitedQueueItems(ctx, tx, sqlcv1.MovePausedWorkflowRateLimitedQueueItemsParams{
-		Workflowids: workflowIds,
-		Tenantid:    tenantId,
-	}); err != nil {
-		return err
-	}
-
-	return commit(ctx)
+	return r.holdPausedTasksInBatches(ctx, tenantId, tasks)
 }
 
 func (r *workflowRepository) RequeuePausedWorkflowQueueItems(ctx context.Context, tenantId uuid.UUID, workflowIds []uuid.UUID) ([]string, []int64, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	ctx, span := telemetry.NewSpan(ctx, "requeue-paused-workflow-queue-items")
 	defer span.End()
 
@@ -1957,7 +2258,7 @@ func (r *workflowRepository) RequeuePausedWorkflowQueueItems(ctx context.Context
 		return nil, nil, nil
 	}
 
-	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool, r.l)
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, db, r.l)
 
 	if err != nil {
 		return nil, nil, err
@@ -1965,19 +2266,26 @@ func (r *workflowRepository) RequeuePausedWorkflowQueueItems(ctx context.Context
 
 	defer rollback()
 
-	queueNames, err := r.queries.RequeuePausedWorkflowQueueItems(ctx, tx, sqlcv1.RequeuePausedWorkflowQueueItemsParams{
+	released, err := r.queries.ReleaseHeldQueueItemsForWorkflows(ctx, tx, sqlcv1.ReleaseHeldQueueItemsForWorkflowsParams{
 		Workflowids: workflowIds,
 		Tenantid:    tenantId,
 	})
 
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("could not release held queue items for workflows: %w", err)
 	}
 
-	concurrencyStrategyIds, err := r.queries.RequeuePausedWorkflowConcurrencySlots(ctx, tx, sqlcv1.RequeuePausedWorkflowConcurrencySlotsParams{
-		Workflowids: workflowIds,
-		Tenantid:    tenantId,
-	})
+	tasks := make([]TaskIdInsertedAtRetryCount, 0, len(released))
+
+	for _, row := range released {
+		tasks = append(tasks, TaskIdInsertedAtRetryCount{
+			Id:         row.TaskID,
+			InsertedAt: row.TaskInsertedAt,
+			RetryCount: row.RetryCount,
+		})
+	}
+
+	queueNames, concurrencyStrategyIds, err := r.requeueHeldTasks(ctx, tx, tenantId, tasks)
 
 	if err != nil {
 		return nil, nil, err
@@ -1987,14 +2295,136 @@ func (r *workflowRepository) RequeuePausedWorkflowQueueItems(ctx context.Context
 		return nil, nil, err
 	}
 
-	return listutils.Uniq(queueNames), listutils.Uniq(concurrencyStrategyIds), nil
+	return queueNames, concurrencyStrategyIds, nil
+}
+
+const releaseDueHeldQueueItemsBatchSize = 1000
+
+func (r *workflowRepository) RequeueRateLimitPausedQueueItems(ctx context.Context, tenantId uuid.UUID) ([]string, []int64, error) {
+	ctx, span := telemetry.NewSpan(ctx, "requeue-rate-limit-paused-queue-items")
+	defer span.End()
+
+	allQueueNames := make([]string, 0)
+	allStrategyIds := make([]int64, 0)
+
+	for {
+		released, err := r.releaseDueHeldQueueItemsBatch(ctx, tenantId)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		allQueueNames = append(allQueueNames, released.queueNames...)
+		allStrategyIds = append(allStrategyIds, released.concurrencyStrategyIds...)
+
+		if released.candidates < releaseDueHeldQueueItemsBatchSize {
+			break
+		}
+	}
+
+	return enumerables.Uniq(allQueueNames), enumerables.Uniq(allStrategyIds), nil
+}
+
+type releasedHeldQueueItems struct {
+	candidates             int
+	queueNames             []string
+	concurrencyStrategyIds []int64
+}
+
+func (r *workflowRepository) releaseDueHeldQueueItemsBatch(ctx context.Context, tenantId uuid.UUID) (*releasedHeldQueueItems, error) {
+	tx, commit, rollback, err := sqlchelpers.PrepareTx(ctx, r.pool.ForTenant(tenantId), r.l)
+
+	if err != nil {
+		return nil, err
+	}
+
+	defer rollback()
+
+	rows, err := r.queries.ReleaseDueHeldQueueItems(ctx, tx, sqlcv1.ReleaseDueHeldQueueItemsParams{
+		Tenantid:  tenantId,
+		Batchsize: releaseDueHeldQueueItemsBatchSize,
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not release due held queue items: %w", err)
+	}
+
+	tasks := make([]TaskIdInsertedAtRetryCount, 0, len(rows))
+
+	for _, row := range rows {
+		if !row.Released {
+			continue
+		}
+
+		tasks = append(tasks, TaskIdInsertedAtRetryCount{
+			Id:         row.TaskID,
+			InsertedAt: row.TaskInsertedAt,
+			RetryCount: row.RetryCount,
+		})
+	}
+
+	queueNames, concurrencyStrategyIds, err := r.requeueHeldTasks(ctx, tx, tenantId, tasks)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if err := commit(ctx); err != nil {
+		return nil, err
+	}
+
+	return &releasedHeldQueueItems{
+		candidates:             len(rows),
+		queueNames:             queueNames,
+		concurrencyStrategyIds: concurrencyStrategyIds,
+	}, nil
+}
+
+func (r *workflowRepository) requeueHeldTasks(ctx context.Context, tx sqlcv1.DBTX, tenantId uuid.UUID, tasks []TaskIdInsertedAtRetryCount) ([]string, []int64, error) {
+	if len(tasks) == 0 {
+		return nil, nil, nil
+	}
+
+	taskIds, taskInsertedAts, retryCounts := taskTupleArrays(tasks)
+
+	taskInsertedAtBounds := sqlchelpers.PartitionPruningTimeBounds(taskInsertedAts)
+
+	queueNames, err := r.queries.RequeueHeldQueueItems(ctx, tx, sqlcv1.RequeueHeldQueueItemsParams{
+		Taskids:           taskIds,
+		Taskinsertedats:   taskInsertedAts,
+		Mintaskinsertedat: taskInsertedAtBounds.Min,
+		Maxtaskinsertedat: taskInsertedAtBounds.Max,
+		Retrycounts:       retryCounts,
+		Tenantid:          tenantId,
+	})
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not requeue held queue items: %w", err)
+	}
+
+	concurrencyStrategyIds, err := r.queries.RequeueHeldConcurrencySlots(ctx, tx, sqlcv1.RequeueHeldConcurrencySlotsParams{
+		Taskids:           taskIds,
+		Taskinsertedats:   taskInsertedAts,
+		Mintaskinsertedat: taskInsertedAtBounds.Min,
+		Maxtaskinsertedat: taskInsertedAtBounds.Max,
+		Retrycounts:       retryCounts,
+		Tenantid:          tenantId,
+	})
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not requeue held concurrency slots: %w", err)
+	}
+
+	return enumerables.Uniq(queueNames), enumerables.Uniq(concurrencyStrategyIds), nil
 }
 
 func (r *workflowRepository) ListUnpausedWorkflowsWithPausedQueueItems(ctx context.Context, tenantId uuid.UUID) ([]uuid.UUID, error) {
+	db := r.pool.ForTenant(tenantId)
+
 	ctx, span := telemetry.NewSpan(ctx, "list-unpaused-workflows-with-paused-queue-items")
 	defer span.End()
 
-	return r.queries.ListUnpausedWorkflowsWithPausedQueueItems(ctx, r.pool, tenantId)
+	return r.queries.ListUnpausedWorkflowsWithPausedQueueItems(ctx, db, tenantId)
 }
 
 func checksumV1(opts *CreateWorkflowVersionOpts) (string, *CreateWorkflowVersionOpts, error) {
@@ -2098,10 +2528,11 @@ func stripTenantConcurrencyDefs(entries []CreateConcurrencyOpts) []CreateConcurr
 }
 
 func hasCycleV1(steps []CreateStepOpts) bool {
-	graph := make(map[string][]string)
-	for _, step := range steps {
-		graph[step.ReadableId] = step.Parents
-	}
+	graph := enumerables.ToMap(
+		steps,
+		func(step CreateStepOpts) string { return step.ReadableId },
+		func(step CreateStepOpts) []string { return step.Parents },
+	)
 
 	visited := make(map[string]bool)
 	var dfs func(string) bool
@@ -2135,6 +2566,10 @@ func orderWorkflowStepsV1(steps []CreateStepOpts) ([]CreateStepOpts, error) {
 	// Build a map of step id to step for quick lookup.
 	stepMap := make(map[string]CreateStepOpts)
 	for _, step := range steps {
+		if _, exists := stepMap[step.ReadableId]; exists {
+			return nil, fmt.Errorf("duplicate step name: %s", step.ReadableId)
+		}
+
 		stepMap[step.ReadableId] = step
 	}
 

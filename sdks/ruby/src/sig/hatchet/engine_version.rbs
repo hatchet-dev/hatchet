@@ -3,6 +3,7 @@ module Hatchet
     SLOT_CONFIG: String
     DURABLE_EVICTION: String
     OBSERVABILITY: String
+    DYNAMIC_DAG: String
   end
 
   module EngineVersion

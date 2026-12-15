@@ -3,6 +3,7 @@ package dagoperator
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	internalcel "github.com/hatchet-dev/hatchet/internal/cel"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
@@ -21,9 +23,27 @@ import (
 // signature dagDurableTask expects.
 type triggerStepFn = func(ctx context.Context, actionId, workflowName string, childIndex int32, parentTaskRunIds []uuid.UUID, isSkipped, isCancelled, parentReExecuted bool) (*operator.DAGStepTriggerResult, error)
 
+// oneStepAtATime adapts a per-step trigger to the batched signature the dag calls.
+func oneStepAtATime(triggerStep triggerStepFn) triggerStepsFn {
+	return func(ctx context.Context, reqs []stepTriggerRequest) ([]*operator.DAGStepTriggerResult, error) {
+		results := make([]*operator.DAGStepTriggerResult, 0, len(reqs))
+
+		for _, req := range reqs {
+			result, err := triggerStep(ctx, req.actionId, req.workflowName, req.childIndex, req.parentTaskRunIds, req.isSkipped, req.isCancelled, req.parentReExecuted)
+
+			if err != nil {
+				return nil, err
+			}
+
+			results = append(results, result)
+		}
+
+		return results, nil
+	}
+}
+
 func newTestTask(readableId, actionId string, index int32, parents ...*task) *task {
 	return &task{
-		id:           uuid.New(),
 		actionId:     actionId,
 		workflowName: "test-workflow",
 		readableId:   readableId,
@@ -52,7 +72,7 @@ func stubTriggerStep(t *testing.T, async map[string]bool) triggerStepFn {
 		case isSkipped:
 			// dag itself marks the task skipped/completed without needing IsSatisfied.
 		case async[actionId]:
-			// left unsatisfied; test drives completion via responseCh.
+			// left unsatisfied; the test sends the satisfied entry via responseCh.
 		default:
 			result.IsSatisfied = true
 			result.ResultPayload, _ = json.Marshal(map[string]any{"ok": true})
@@ -128,6 +148,74 @@ func newFakeDispatcher(requestCh chan *v1contracts.DurableTaskRequest, responseC
 	return fd
 }
 
+// testChannel is a DurableChannel over the test's raw channel pair, driven from the dag's
+// goroutine alone. Like the engine's channel it never lets a send deadlock against the fake
+// dispatcher's blocking delivery: responses that arrive while a send waits are queued for the
+// next Recv. Unlike the engine's channel it applies no ordering, so the dag's own handling of
+// an entry that races ahead of its ack is what these tests exercise, and it reads responses
+// only when the dag asks, so a test that observes the dag's state after the fake dispatcher
+// delivered a response sees the dag's writes.
+type testChannel struct {
+	requestCh  chan *v1contracts.DurableTaskRequest
+	responseCh chan *v1contracts.DurableTaskResponse
+	queued     []*v1contracts.DurableTaskResponse
+	closed     chan struct{}
+	closeOnce  sync.Once
+}
+
+func newTestChannel(requestCh chan *v1contracts.DurableTaskRequest, responseCh chan *v1contracts.DurableTaskResponse) *testChannel {
+	return &testChannel{requestCh: requestCh, responseCh: responseCh, closed: make(chan struct{})}
+}
+
+func (c *testChannel) Send(ctx context.Context, req *v1contracts.DurableTaskRequest) error {
+	for {
+		select {
+		case c.requestCh <- req:
+			return nil
+		case resp, ok := <-c.responseCh:
+			if !ok {
+				return operator.ErrSessionEnded
+			}
+
+			c.queued = append(c.queued, resp)
+		case <-c.closed:
+			return operator.ErrChannelClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (c *testChannel) Recv(ctx context.Context) (*v1contracts.DurableTaskResponse, error) {
+	if len(c.queued) > 0 {
+		resp := c.queued[0]
+		c.queued = c.queued[1:]
+
+		return resp, nil
+	}
+
+	select {
+	case resp, ok := <-c.responseCh:
+		if !ok {
+			return nil, operator.ErrSessionEnded
+		}
+
+		return resp, nil
+	case <-c.closed:
+		return nil, operator.ErrChannelClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// ExpectEntry is a no-op: the test channel applies no ordering, so nothing is ever held.
+func (c *testChannel) ExpectEntry(int64, int64) error { return nil }
+
+func (c *testChannel) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return nil
+}
+
 func sendEntryCompleted(t *testing.T, responseCh chan *v1contracts.DurableTaskResponse, ref *v1contracts.DurableEventLogEntryRef, payload []byte) {
 	t.Helper()
 
@@ -142,6 +230,67 @@ func sendEntryCompleted(t *testing.T, responseCh chan *v1contracts.DurableTaskRe
 	}:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out sending EntryCompleted response")
+	}
+}
+
+// like the dispatcher, delivers a satisfied trigger result as an EntryCompleted, in trigger order.
+// The per-step callback runs once per request of a batch, in request order.
+func deliverSatisfiedResults(triggerStep triggerStepFn, responseCh chan *v1contracts.DurableTaskResponse, stop <-chan struct{}) triggerStepsFn {
+	previousBatchDelivered := make(chan struct{})
+	close(previousBatchDelivered)
+
+	return func(ctx context.Context, reqs []stepTriggerRequest) ([]*operator.DAGStepTriggerResult, error) {
+		results := make([]*operator.DAGStepTriggerResult, 0, len(reqs))
+		satisfiedEntries := make([]*v1contracts.DurableTaskResponse, 0, len(reqs))
+
+		for _, req := range reqs {
+			result, err := triggerStep(ctx, req.actionId, req.workflowName, req.childIndex, req.parentTaskRunIds, req.isSkipped, req.isCancelled, req.parentReExecuted)
+
+			if err != nil {
+				return nil, err
+			}
+
+			results = append(results, result)
+
+			if !result.IsSatisfied {
+				continue
+			}
+
+			satisfiedEntries = append(satisfiedEntries, &v1contracts.DurableTaskResponse{
+				Message: &v1contracts.DurableTaskResponse_EntryCompleted{
+					EntryCompleted: &v1contracts.DurableTaskEventLogEntryCompletedResponse{
+						Ref:          &v1contracts.DurableEventLogEntryRef{NodeId: result.NodeId, BranchId: result.BranchId},
+						Payload:      result.ResultPayload,
+						IsFailure:    result.IsFailure,
+						ErrorMessage: result.ErrorMessage,
+					},
+				},
+			})
+		}
+
+		deliverAfter := previousBatchDelivered
+		delivered := make(chan struct{})
+		previousBatchDelivered = delivered
+
+		go func() {
+			defer close(delivered)
+
+			select {
+			case <-deliverAfter:
+			case <-stop:
+				return
+			}
+
+			for _, satisfiedEntry := range satisfiedEntries {
+				select {
+				case responseCh <- satisfiedEntry:
+				case <-stop:
+					return
+				}
+			}
+		}()
+
+		return results, nil
 	}
 }
 
@@ -171,6 +320,7 @@ func startDAGFull(t *testing.T, tasks []*task, onFailureTask *task, triggerStep 
 	stop := make(chan struct{})
 
 	fd := newFakeDispatcher(requestCh, responseCh, stop)
+	ch := newTestChannel(requestCh, responseCh)
 
 	errCh := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -178,7 +328,7 @@ func startDAGFull(t *testing.T, tasks []*task, onFailureTask *task, triggerStep 
 	externalId := uuid.New()
 
 	go func() {
-		errCh <- dagDurableTask(ctx, tasks, onFailureTask, externalId, uuid.New(), 1, "{}", requestCh, responseCh, evaluator.EvalBoolExpr, triggerStep)
+		errCh <- dagDurableTask(ctx, tasks, onFailureTask, externalId, uuid.New(), 1, "{}", ch, evaluator.EvalBoolExpr, deliverSatisfiedResults(triggerStep, responseCh, stop))
 	}()
 
 	return &dagHarness{
@@ -189,6 +339,7 @@ func startDAGFull(t *testing.T, tasks []*task, onFailureTask *task, triggerStep 
 		cleanup: func() {
 			close(stop)
 			cancel()
+			_ = ch.Close()
 		},
 	}
 }
@@ -399,8 +550,8 @@ func TestDag_SkipConditionOnParentOutput(t *testing.T) {
 
 		b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 			{
-				Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-				Action:           sqlcv1.V1MatchConditionActionSKIP,
+				Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+				Action:           enums.V1MatchConditionActionSKIP,
 				OrGroupID:        uuid.New(),
 				Expression:       sqlchelpers.TextFromStr("output.shouldSkip == true"),
 				ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -444,14 +595,83 @@ func TestDag_SkipConditionOnParentOutput(t *testing.T) {
 	})
 }
 
+func TestDag_EmptyParentOutputEvaluatesConditionsAgainstEmptyObject(t *testing.T) {
+	for name, payload := range map[string][]byte{"no payload": nil, "null payload": []byte("null")} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestTask("a", "action-a", 0)
+			b := newTestTask("b", "action-b", 1, a)
+
+			b.stepConditions = []*sqlcv1.V1StepMatchCondition{
+				{
+					Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+					Action:           enums.V1MatchConditionActionSKIP,
+					OrGroupID:        uuid.New(),
+					Expression:       sqlchelpers.TextFromStr("!has(output.flag)"),
+					ParentReadableID: sqlchelpers.TextFromStr("a"),
+				},
+			}
+
+			triggerStep := func(ctx context.Context, actionId, workflowName string, childIndex int32, parentTaskRunIds []uuid.UUID, isSkipped, isCancelled, parentReExecuted bool) (*operator.DAGStepTriggerResult, error) {
+				result := &operator.DAGStepTriggerResult{
+					NodeId: int64(childIndex) + 1, BranchId: 1, WorkflowRunExternalId: uuid.New(), IsSatisfied: true,
+				}
+				if actionId == "action-a" {
+					result.ResultPayload = payload
+				}
+
+				return result, nil
+			}
+
+			err, _, cleanup := runDAG(t, []*task{a, b}, triggerStep)
+			defer cleanup()
+
+			require.NoError(t, err)
+			require.True(t, b.isSkipped)
+			require.True(t, b.isCompleted)
+		})
+	}
+}
+
+func TestDag_ConditionEvalErrorCountsAsNotMatched(t *testing.T) {
+	a := newTestTask("a", "action-a", 0)
+	b := newTestTask("b", "action-b", 1, a)
+
+	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
+		{
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionCANCEL,
+			OrGroupID:        uuid.New(),
+			Expression:       sqlchelpers.TextFromStr("output.flag == true"),
+			ParentReadableID: sqlchelpers.TextFromStr("a"),
+		},
+	}
+
+	triggerStep := func(ctx context.Context, actionId, workflowName string, childIndex int32, parentTaskRunIds []uuid.UUID, isSkipped, isCancelled, parentReExecuted bool) (*operator.DAGStepTriggerResult, error) {
+		require.False(t, isCancelled, "a cancel condition that cannot be evaluated must not cancel the child")
+		payload, _ := json.Marshal(map[string]interface{}{"output": map[string]interface{}{"result": "ok"}})
+		return &operator.DAGStepTriggerResult{
+			NodeId: int64(childIndex) + 1, BranchId: 1, WorkflowRunExternalId: uuid.New(),
+			IsSatisfied: true, ResultPayload: payload,
+		}, nil
+	}
+
+	err, _, cleanup := runDAG(t, []*task{a, b}, triggerStep)
+	defer cleanup()
+
+	require.NoError(t, err, "a parent output missing a key referenced by a child's condition must not fail the DAG")
+	require.True(t, b.isCompleted)
+	require.False(t, b.isCancelled)
+	require.False(t, b.isSkipped)
+}
+
 func TestDag_CancelConditionOnParentOutput(t *testing.T) {
 	a := newTestTask("a", "action-a", 0)
 	b := newTestTask("b", "action-b", 1, a)
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionCANCEL,
 			OrGroupID:        uuid.New(),
 			Expression:       sqlchelpers.TextFromStr("output.shouldCancel == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -489,8 +709,8 @@ func TestDag_SleepWaitCondition(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "sleep-1",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -506,13 +726,15 @@ func TestDag_SleepWaitCondition(t *testing.T) {
 	defer close(stop)
 
 	fd := newFakeDispatcher(requestCh, responseCh, stop)
+	ch := newTestChannel(requestCh, responseCh)
+	defer ch.Close()
 
 	errCh := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	go func() {
-		errCh <- dagDurableTask(ctx, []*task{a, b}, nil, uuid.New(), uuid.New(), 1, "{}", requestCh, responseCh, evaluator.EvalBoolExpr, stubTriggerStep(t, nil))
+		errCh <- dagDurableTask(ctx, []*task{a, b}, nil, uuid.New(), uuid.New(), 1, "{}", ch, evaluator.EvalBoolExpr, deliverSatisfiedResults(stubTriggerStep(t, nil), responseCh, stop))
 	}()
 
 	var ref *v1contracts.DurableEventLogEntryRef
@@ -550,15 +772,15 @@ func TestDag_SkipOrGroupAcrossParents(t *testing.T) {
 	orGroup := uuid.New()
 	c.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionSKIP,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionSKIP,
 			OrGroupID:        orGroup,
 			Expression:       sqlchelpers.TextFromStr("output.shouldSkip == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
 		},
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionSKIP,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionSKIP,
 			OrGroupID:        orGroup,
 			Expression:       sqlchelpers.TextFromStr("output.shouldSkip == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("b"),
@@ -613,7 +835,7 @@ func TestDag_SkipOrGroupAcrossParents(t *testing.T) {
 	require.True(t, g.isCompleted)
 }
 
-func TestDag_AsyncCompletionViaEntryCompleted(t *testing.T) {
+func TestDag_AsyncSatisfiedEntryViaEntryCompleted(t *testing.T) {
 	a := newTestTask("a", "action-a", 0)
 	b := newTestTask("b", "action-b", 1, a)
 
@@ -625,7 +847,7 @@ func TestDag_AsyncCompletionViaEntryCompleted(t *testing.T) {
 	first := recvTriggered(t, triggered)
 	require.Equal(t, "action-a", first.actionId)
 
-	// b depends on a, so it must not be triggered until a's completion lands.
+	// b depends on a, so it must not be triggered until a's entry is satisfied.
 	select {
 	case unexpected := <-triggered:
 		t.Fatalf("%q triggered before its parent completed", unexpected.actionId)
@@ -643,6 +865,52 @@ func TestDag_AsyncCompletionViaEntryCompleted(t *testing.T) {
 	require.True(t, a.isCompleted && b.isCompleted)
 	require.False(t, a.isFailed || b.isFailed)
 	require.False(t, a.isCancelled || b.isCancelled)
+}
+
+func recordingTrigger(satisfied map[string]bool) (triggerStepFn, chan asyncTriggered) {
+	triggered := make(chan asyncTriggered, 16)
+	var nextId int64 = 1
+
+	fn := func(ctx context.Context, actionId, workflowName string, childIndex int32, parentTaskRunIds []uuid.UUID, isSkipped, isCancelled, parentReExecuted bool) (*operator.DAGStepTriggerResult, error) {
+		nodeId := nextId
+		nextId++
+
+		result := &operator.DAGStepTriggerResult{
+			NodeId:                nodeId,
+			BranchId:              nodeId,
+			WorkflowRunExternalId: uuid.New(),
+			IsSatisfied:           satisfied[actionId],
+			ResultPayload:         mapToJson(map[string]interface{}{"ok": true}),
+		}
+
+		triggered <- asyncTriggered{
+			actionId: actionId,
+			ref:      &v1contracts.DurableEventLogEntryRef{NodeId: nodeId, BranchId: nodeId},
+		}
+
+		return result, nil
+	}
+
+	return fn, triggered
+}
+
+func TestDag_ReplayEmitsStepsInOriginalOrder(t *testing.T) {
+	a := newTestTask("a", "action-a", 0)
+	b := newTestTask("b", "action-b", 1)
+	d := newTestTask("d", "action-d", 2, b)
+	c := newTestTask("c", "action-c", 3, a)
+
+	trigger, triggered := recordingTrigger(map[string]bool{"action-a": true, "action-b": true})
+
+	h := startDAG(t, []*task{a, b, d, c}, trigger)
+	defer h.cleanup()
+
+	var order []string
+	for range 4 {
+		order = append(order, recvTriggered(t, triggered).actionId)
+	}
+
+	require.Equal(t, []string{"action-a", "action-b", "action-c", "action-d"}, order)
 }
 
 func TestDag_AsyncFailureViaEntryCompleted(t *testing.T) {
@@ -689,7 +957,7 @@ func TestDag_AsyncCancelViaErrorMessage(t *testing.T) {
 }
 
 // Reproduces the restore race behind spurious nondeterminism errors: a wait registration is
-// still un-acked (i.e. possibly not yet ingested into the log) while a completion for an
+// still un-acked (i.e. possibly not yet ingested into the log) while the satisfied entry for an
 // earlier registration arrives. The resulting run trigger is ingested outside the session
 // channel, so emitting it before the ack would let it claim the registration's node id.
 func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
@@ -699,8 +967,8 @@ func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "event-1",
 			EventKey:        sqlchelpers.TextFromStr("some:event"),
@@ -708,8 +976,8 @@ func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
 	}
 	c.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "sleep-1",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -796,12 +1064,15 @@ func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
 		return base(ctx, actionId, workflowName, childIndex, parentTaskRunIds, isSkipped, isCancelled, parentReExecuted)
 	}
 
+	ch := newTestChannel(requestCh, responseCh)
+	defer ch.Close()
+
 	errCh := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	go func() {
-		errCh <- dagDurableTask(ctx, []*task{a, b, c}, nil, uuid.New(), uuid.New(), 1, "{}", requestCh, responseCh, evaluator.EvalBoolExpr, triggerStep)
+		errCh <- dagDurableTask(ctx, []*task{a, b, c}, nil, uuid.New(), uuid.New(), 1, "{}", ch, evaluator.EvalBoolExpr, deliverSatisfiedResults(triggerStep, responseCh, stop))
 	}()
 
 	requireTriggered := func(want string) {
@@ -857,21 +1128,136 @@ func TestDag_RunTriggerDeferredUntilWaitForAcksDrain(t *testing.T) {
 	require.True(t, c.isCompleted)
 }
 
+type waitRegistrationCountingChannel struct {
+	operator.DurableChannel
+	waitRegistrationsSent int
+}
+
+func (c *waitRegistrationCountingChannel) Send(ctx context.Context, req *v1contracts.DurableTaskRequest) error {
+	if req.GetWaitFor() != nil {
+		c.waitRegistrationsSent++
+	}
+
+	return c.DurableChannel.Send(ctx, req)
+}
+
+func TestDag_ReadyStepIsTriggeredBeforeLaterStepRegistersWaitCondition(t *testing.T) {
+	a := newTestTask("a", "action-a", 0)
+	b := newTestTask("b", "action-b", 1)
+
+	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
+		{
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
+			OrGroupID:       uuid.New(),
+			ReadableDataKey: "event-1",
+			EventKey:        sqlchelpers.TextFromStr("some:event"),
+		},
+	}
+
+	evaluator, err := internalcel.NewBoolExprEvaluator()
+	require.NoError(t, err)
+
+	requestCh := make(chan *v1contracts.DurableTaskRequest)
+	responseCh := make(chan *v1contracts.DurableTaskResponse)
+	stop := make(chan struct{})
+	defer close(stop)
+
+	waitRegistrationAcks := make(chan *v1contracts.DurableEventLogEntryRef, 1)
+
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case req := <-requestCh:
+				waitFor := req.GetWaitFor()
+				if waitFor == nil {
+					continue
+				}
+
+				ref := &v1contracts.DurableEventLogEntryRef{
+					DurableTaskExternalId: waitFor.DurableTaskExternalId,
+					InvocationCount:       waitFor.InvocationCount,
+					NodeId:                2000,
+					BranchId:              2000,
+				}
+
+				select {
+				case responseCh <- &v1contracts.DurableTaskResponse{
+					Message: &v1contracts.DurableTaskResponse_WaitForAck{
+						WaitForAck: &v1contracts.DurableTaskEventWaitForAckResponse{Ref: ref},
+					},
+				}:
+					waitRegistrationAcks <- ref
+				case <-stop:
+					return
+				}
+			}
+		}
+	}()
+
+	ch := &waitRegistrationCountingChannel{DurableChannel: newTestChannel(requestCh, responseCh)}
+	defer ch.Close()
+
+	waitRegistrationsSentWhenATriggered := make(chan int, 1)
+	base := stubTriggerStep(t, nil)
+	triggerStep := func(ctx context.Context, actionId, workflowName string, childIndex int32, parentTaskRunIds []uuid.UUID, isSkipped, isCancelled, parentReExecuted bool) (*operator.DAGStepTriggerResult, error) {
+		if actionId == "action-a" {
+			waitRegistrationsSentWhenATriggered <- ch.waitRegistrationsSent
+		}
+
+		return base(ctx, actionId, workflowName, childIndex, parentTaskRunIds, isSkipped, isCancelled, parentReExecuted)
+	}
+
+	errCh := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	go func() {
+		errCh <- dagDurableTask(ctx, []*task{a, b}, nil, uuid.New(), uuid.New(), 1, "{}", ch, evaluator.EvalBoolExpr, deliverSatisfiedResults(triggerStep, responseCh, stop))
+	}()
+
+	select {
+	case sent := <-waitRegistrationsSentWhenATriggered:
+		require.Zero(t, sent, "step a was triggered after step b's wait registration was sent, so the two race for the same node id")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for step a to be triggered")
+	}
+
+	select {
+	case bRef := <-waitRegistrationAcks:
+		sendEntryCompleted(t, responseCh, bRef, nil)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for step b's wait registration ack")
+	}
+
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for dag to finish")
+	}
+
+	require.True(t, a.isCompleted)
+	require.True(t, b.isCompleted)
+}
+
 func TestDag_SleepSkipWatch(t *testing.T) {
 	a := newTestTask("a", "action-a", 0)
 	b := newTestTask("b", "action-b", 1, a)
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			EventKey:        sqlchelpers.TextFromStr("go"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionSKIP,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionSKIP,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "skip-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -898,15 +1284,15 @@ func TestDag_UserEventCancelWatch(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionCANCEL,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "cancel-on",
 			EventKey:        sqlchelpers.TextFromStr("cancel"),
@@ -933,22 +1319,22 @@ func TestDag_CancelWatchWithSkipWatchRegistered(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			EventKey:        sqlchelpers.TextFromStr("go"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionSKIP,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionSKIP,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "skip-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionCANCEL,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "cancel-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -977,15 +1363,15 @@ func TestDag_CancelBeatsSkipParentOverride(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionSKIP,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionSKIP,
 			OrGroupID:        uuid.New(),
 			Expression:       sqlchelpers.TextFromStr("output.flag == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
 		},
 		{
-			Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-			Action:           sqlcv1.V1MatchConditionActionCANCEL,
+			Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+			Action:           enums.V1MatchConditionActionCANCEL,
 			OrGroupID:        uuid.New(),
 			Expression:       sqlchelpers.TextFromStr("output.flag == true"),
 			ParentReadableID: sqlchelpers.TextFromStr("a"),
@@ -1025,15 +1411,15 @@ func TestDag_MultipleSkipGroupsAllRequired(t *testing.T) {
 
 		c.stepConditions = []*sqlcv1.V1StepMatchCondition{
 			{
-				Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-				Action:           sqlcv1.V1MatchConditionActionSKIP,
+				Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+				Action:           enums.V1MatchConditionActionSKIP,
 				OrGroupID:        uuid.New(),
 				Expression:       sqlchelpers.TextFromStr("output.skip == true"),
 				ParentReadableID: sqlchelpers.TextFromStr("a"),
 			},
 			{
-				Kind:             sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE,
-				Action:           sqlcv1.V1MatchConditionActionSKIP,
+				Kind:             enums.V1StepMatchConditionKindPARENTOVERRIDE,
+				Action:           enums.V1MatchConditionActionSKIP,
 				OrGroupID:        uuid.New(),
 				Expression:       sqlchelpers.TextFromStr("output.skip == true"),
 				ParentReadableID: sqlchelpers.TextFromStr("b"),
@@ -1278,15 +1664,15 @@ func TestDag_EntryCompletedRacesAheadOfWaitForAck(t *testing.T) {
 
 	b.stepConditions = []*sqlcv1.V1StepMatchCondition{
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindUSEREVENT,
-			Action:          sqlcv1.V1MatchConditionActionQUEUE,
+			Kind:            enums.V1StepMatchConditionKindUSEREVENT,
+			Action:          enums.V1MatchConditionActionQUEUE,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "wait-1",
 			EventKey:        sqlchelpers.TextFromStr("go"),
 		},
 		{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
-			Action:          sqlcv1.V1MatchConditionActionSKIP,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
+			Action:          enums.V1MatchConditionActionSKIP,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: "skip-after",
 			SleepDuration:   sqlchelpers.TextFromStr("5s"),
@@ -1301,17 +1687,23 @@ func TestDag_EntryCompletedRacesAheadOfWaitForAck(t *testing.T) {
 	stop := make(chan struct{})
 	defer close(stop)
 
+	ch := newTestChannel(requestCh, responseCh)
+	defer ch.Close()
+
 	errCh := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	go func() {
-		errCh <- dagDurableTask(ctx, []*task{a, b}, nil, uuid.New(), uuid.New(), 1, "{}", requestCh, responseCh, evaluator.EvalBoolExpr, stubTriggerStep(t, nil))
+		errCh <- dagDurableTask(ctx, []*task{a, b}, nil, uuid.New(), uuid.New(), 1, "{}", ch, evaluator.EvalBoolExpr, deliverSatisfiedResults(stubTriggerStep(t, nil), responseCh, stop))
 	}()
 
 	// Drive the dispatcher side ourselves (instead of using newFakeDispatcher) so we can choose
 	// to deliver the skip watch's EntryCompleted before the WaitForAck that would normally
-	// precede it. b registers its skip watch first, then its wait watch (dag.go:300-314).
+	// precede it. b registers its skip watch first and holds its wait watch until that
+	// registration is acknowledged (one registration is in flight at a time). Satisfied entries are
+	// applied only once no registration is in flight and nothing more can be emitted, so b
+	// registers its wait watch before the held skip is applied.
 	recvWaitFor := func() *v1contracts.DurableTaskWaitForRequest {
 		t.Helper()
 		select {
@@ -1326,7 +1718,6 @@ func TestDag_EntryCompletedRacesAheadOfWaitForAck(t *testing.T) {
 	}
 
 	skipWaitFor := recvWaitFor()
-	waitWaitFor := recvWaitFor()
 
 	ref := &v1contracts.DurableEventLogEntryRef{
 		DurableTaskExternalId: skipWaitFor.DurableTaskExternalId,
@@ -1334,22 +1725,15 @@ func TestDag_EntryCompletedRacesAheadOfWaitForAck(t *testing.T) {
 		NodeId:                4242,
 		BranchId:              4242,
 	}
-	waitRef := &v1contracts.DurableEventLogEntryRef{
-		DurableTaskExternalId: waitWaitFor.DurableTaskExternalId,
-		InvocationCount:       waitWaitFor.InvocationCount,
-		NodeId:                4243,
-		BranchId:              4243,
-	}
 
 	sendEntryCompleted(t, responseCh, ref, nil)
 
-	// Acks are correlated FIFO, so the skip watch's ack goes first; the wait watch's ack has to
-	// follow because the dag holds run triggers until every registration is acked.
-	for _, ackRef := range []*v1contracts.DurableEventLogEntryRef{ref, waitRef} {
+	sendAck := func(ref *v1contracts.DurableEventLogEntryRef) {
+		t.Helper()
 		select {
 		case responseCh <- &v1contracts.DurableTaskResponse{
 			Message: &v1contracts.DurableTaskResponse_WaitForAck{
-				WaitForAck: &v1contracts.DurableTaskEventWaitForAckResponse{Ref: ackRef},
+				WaitForAck: &v1contracts.DurableTaskEventWaitForAckResponse{Ref: ref},
 			},
 		}:
 		case <-time.After(5 * time.Second):
@@ -1357,9 +1741,21 @@ func TestDag_EntryCompletedRacesAheadOfWaitForAck(t *testing.T) {
 		}
 	}
 
+	sendAck(ref)
+
+	waitWaitFor := recvWaitFor()
+	sendAck(&v1contracts.DurableEventLogEntryRef{
+		DurableTaskExternalId: waitWaitFor.DurableTaskExternalId,
+		InvocationCount:       waitWaitFor.InvocationCount,
+		NodeId:                4343,
+		BranchId:              4343,
+	})
+
 	select {
 	case err := <-errCh:
 		require.NoError(t, err)
+	case req := <-requestCh:
+		t.Fatalf("the dag registered another condition after its skip watch fired: %v", req)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for dag to finish; the raced EntryCompleted was likely dropped instead of buffered")
 	}

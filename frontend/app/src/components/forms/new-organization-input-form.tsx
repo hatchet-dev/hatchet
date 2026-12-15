@@ -3,7 +3,7 @@ import { Button } from '@/components/v1/ui/button';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Spinner } from '@/components/v1/ui/loading';
-import { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
 import { shardDeploymentKey } from '@/lib/shard-deployment-key';
 import { ArrowRightIcon } from '@radix-ui/react-icons';
 import { useCallback, useMemo, useState } from 'react';
@@ -131,23 +131,25 @@ export function NewOrganizationInputForm({
         />
       </div>
 
-      <Button
-        type="submit"
-        className="w-full"
-        disabled={isSaving || cannotSubmitRegion}
-      >
-        {isSaving ? (
-          <>
-            <Spinner />
-            Getting started...
-          </>
-        ) : (
-          <>
-            {submitLabel}
-            <ArrowRightIcon className="ml-2 size-4" />
-          </>
-        )}
-      </Button>
+      <div className="flex justify-end">
+        <Button
+          type="submit"
+          size="sm"
+          disabled={isSaving || cannotSubmitRegion}
+        >
+          {isSaving ? (
+            <>
+              <Spinner />
+              Getting started...
+            </>
+          ) : (
+            <>
+              {submitLabel}
+              <ArrowRightIcon className="ml-2 size-4" />
+            </>
+          )}
+        </Button>
+      </div>
     </form>
   );
 }

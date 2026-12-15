@@ -1,7 +1,7 @@
 import { useUserUniverse } from './user-universe';
 import useControlPlane from '@/hooks/use-control-plane';
-import { Tenant, User } from '@/lib/api';
-import type { OrganizationForUserList } from '@/lib/api/generated/cloud/data-contracts';
+import type { Tenant, User } from '@/lib/api';
+import type { OrganizationForUserList } from '@/lib/api/generated/control-plane/data-contracts';
 import type { TenantMember } from '@/lib/api/generated/data-contracts';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import { lastTenantAtom } from '@/lib/atoms';
@@ -12,10 +12,10 @@ import {
   createContext,
   useContext,
   useMemo,
-  type ReactNode,
   useEffect,
   useCallback,
 } from 'react';
+import type { ReactNode } from 'react';
 import invariant from 'tiny-invariant';
 
 /**
@@ -63,7 +63,7 @@ export type AppContextValue = {
   tenantId: string | undefined;
 } & UserUniverseData;
 
-const AppContext = createContext<AppContextValue | null>(null);
+export const AppContext = createContext<AppContextValue | null>(null);
 
 interface AppContextProviderProps {
   children: ReactNode;
@@ -88,10 +88,14 @@ export function AppContextProvider({ children }: AppContextProviderProps) {
   const tenantParamInPath = params.tenant;
   const organizationParamInPath = params.organization;
 
-  // Fetch current user
+  const { isControlPlaneEnabled, isControlPlaneLoading } = useControlPlane();
+  // Fetch current user only after we know which API owns the session. Calling
+  // the shard while that is unknown treats a control-plane cookie as a new
+  // session and replaces it, which drops a pending MFA login.
   const { userGetCurrentQuery } = useUserApi();
   const currentUserQuery = useQuery({
     ...userGetCurrentQuery(),
+    enabled: !isControlPlaneLoading,
     retry: false,
   });
 
@@ -102,8 +106,6 @@ export function AppContextProvider({ children }: AppContextProviderProps) {
       queryKey: userGetCurrentQuery().queryKey,
     });
   }, [queryClient, userGetCurrentQuery]);
-
-  const { isControlPlaneEnabled } = useControlPlane();
   const {
     isLoaded: isUserUniverseLoaded,
     organizations,
@@ -249,4 +251,8 @@ export function useAppContext() {
   }
 
   return context;
+}
+
+export function useOptionalAppContext() {
+  return useContext(AppContext);
 }

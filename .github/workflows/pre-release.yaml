@@ -3,10 +3,15 @@ on:
     tags:
       - "v*" # Push events to matching v*, i.e. v1.0, v20.15.10
 name: Create prerelease w/ binaries and static assets
+permissions:
+  contents: read
+  packages: write
+  id-token: write
 jobs:
   build-push-hatchet-api-amd:
     name: hatchet-api
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -20,7 +25,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-amd64 \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -28,10 +33,14 @@ jobs:
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-api-arm:
     name: hatchet-api
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -45,7 +54,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-arm64 \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -53,14 +62,19 @@ jobs:
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-api:
     name: Combine hatchet-api
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-api-amd
       - build-push-hatchet-api-arm
       - auth-enabled
+      - non-fips
     steps:
       - name: Get tag name
         id: tag_name
@@ -73,18 +87,23 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-api:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-api-dev-amd:
     name: hatchet-api-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -98,7 +117,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -106,10 +125,14 @@ jobs:
             --platform linux/amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-api-dev-arm:
     name: hatchet-api-dev
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -123,7 +146,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-arm64 \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -131,10 +154,14 @@ jobs:
             --platform linux/arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-api-dev:
     name: Combine hatchet-api-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-api-dev-amd
       - build-push-hatchet-api-dev-arm
@@ -144,20 +171,27 @@ jobs:
         run: echo "tag=${GITHUB_TAG/refs\/tags\//}" >> $GITHUB_OUTPUT
         env:
           GITHUB_TAG: ${{ github.ref }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Login to GHCR
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Combine dev image
         run: |
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-amd64
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-api-dev:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-admin-amd:
     name: hatchet-admin
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -171,17 +205,21 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64 \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-admin-arm:
     name: hatchet-admin
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -195,20 +233,25 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-arm64 \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-admin:
     name: Combine hatchet-admin
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-admin-amd
       - build-push-hatchet-admin-arm
+      - non-fips
     steps:
       - name: Get tag name
         id: tag_name
@@ -221,18 +264,23 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-admin-dev-amd:
     name: hatchet-admin-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -246,7 +294,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -254,10 +302,14 @@ jobs:
             --platform linux/amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-admin-dev-arm:
     name: hatchet-admin-dev
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -271,7 +323,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-arm64 \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -279,10 +331,14 @@ jobs:
             --platform linux/arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-admin-dev:
     name: Combine hatchet-admin-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-admin-dev-amd
       - build-push-hatchet-admin-dev-arm
@@ -292,20 +348,27 @@ jobs:
         run: echo "tag=${GITHUB_TAG/refs\/tags\//}" >> $GITHUB_OUTPUT
         env:
           GITHUB_TAG: ${{ github.ref }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Login to GHCR
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Combine dev image
         run: |
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-amd64
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-admin-dev:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-engine-amd:
     name: hatchet-engine
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -319,17 +382,21 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-amd64 \
             --build-arg SERVER_TARGET=engine \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-engine-arm:
     name: hatchet-engine
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -343,20 +410,25 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-arm64 \
             --build-arg SERVER_TARGET=engine \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-engine:
     name: Combine hatchet-engine
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-engine-amd
       - build-push-hatchet-engine-arm
+      - non-fips
     steps:
       - name: Get tag name
         id: tag_name
@@ -369,18 +441,23 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-engine:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-engine-dev-amd:
     name: hatchet-engine-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -394,7 +471,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             --build-arg SERVER_TARGET=engine \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -402,10 +479,14 @@ jobs:
             --platform linux/amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-engine-dev-arm:
     name: hatchet-engine-dev
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -419,7 +500,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-arm64 \
             --build-arg SERVER_TARGET=engine \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
@@ -427,10 +508,14 @@ jobs:
             --platform linux/arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-engine-dev:
     name: Combine hatchet-engine-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-engine-dev-amd
       - build-push-hatchet-engine-dev-arm
@@ -440,20 +525,27 @@ jobs:
         run: echo "tag=${GITHUB_TAG/refs\/tags\//}" >> $GITHUB_OUTPUT
         env:
           GITHUB_TAG: ${{ github.ref }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Login to GHCR
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Combine dev image
         run: |
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-amd64
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-engine-dev:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-migrate-amd:
     name: hatchet-migrate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -467,7 +559,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=migrate \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64 \
@@ -475,10 +567,14 @@ jobs:
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-migrate-arm:
     name: hatchet-migrate
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -492,7 +588,7 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=migrate \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-arm64 \
@@ -500,13 +596,18 @@ jobs:
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-migrate:
     name: Combine hatchet-migrate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-migrate-amd
       - build-push-hatchet-migrate-arm
+      - non-fips
     steps:
       - name: Get tag name
         id: tag_name
@@ -519,18 +620,23 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-frontend-amd:
     name: hatchet-frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -539,7 +645,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -550,16 +656,20 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/frontend.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/frontend.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-amd64 \
             --platform linux/amd64 \
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-frontend-arm:
     name: hatchet-frontend
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -568,7 +678,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -579,19 +689,24 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/frontend.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/frontend.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-arm64 \
             --platform linux/arm64 \
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-frontend:
     name: Combine hatchet-frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-frontend-amd
       - build-push-hatchet-frontend-arm
+      - non-fips
     steps:
       - name: Get tag name
         id: tag_name
@@ -604,18 +719,23 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-frontend:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-lite-amd:
     name: hatchet-lite-amd
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -624,7 +744,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -634,26 +754,26 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=lite \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/amd64 \
             -t hatchet-lite-tmp:amd64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/amd64 \
             -t hatchet-admin-tmp:amd64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=migrate \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/amd64 \
@@ -662,7 +782,7 @@ jobs:
 
           wait
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/lite.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/lite.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-amd64 \
             --platform linux/amd64 \
             --build-arg HATCHET_LITE_IMAGE=hatchet-lite-tmp:amd64 \
@@ -670,10 +790,14 @@ jobs:
             --build-arg HATCHET_MIGRATE_IMAGE=hatchet-migrate-tmp:amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-lite-arm:
     name: hatchet-lite-arm
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -682,7 +806,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -692,26 +816,26 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=lite \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/arm64 \
             -t hatchet-lite-tmp:arm64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/arm64 \
             -t hatchet-admin-tmp:arm64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=migrate \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/arm64 \
@@ -720,7 +844,7 @@ jobs:
 
           wait
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/lite.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/lite.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-arm64 \
             --platform linux/arm64 \
             --build-arg HATCHET_LITE_IMAGE=hatchet-lite-tmp:arm64 \
@@ -728,10 +852,14 @@ jobs:
             --build-arg HATCHET_MIGRATE_IMAGE=hatchet-migrate-tmp:arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-arm64
   auth-enabled:
     name: Verify auth enabled (non-dev)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-api-amd
       - build-push-hatchet-admin-amd
@@ -757,13 +885,59 @@ jobs:
           ADMIN_IMAGE: ghcr.io/hatchet-dev/hatchet/hatchet-admin:${{steps.tag_name.outputs.tag}}-amd64
           MIGRATE_IMAGE: ghcr.io/hatchet-dev/hatchet/hatchet-migrate:${{steps.tag_name.outputs.tag}}-amd64
         run: bash hack/ci/assert-auth-enabled.sh
+  non-fips:
+    name: Verify non-fips images do not link the FIPS module
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs:
+      - build-push-hatchet-api-amd
+      - build-push-hatchet-api-arm
+      - build-push-hatchet-engine-amd
+      - build-push-hatchet-engine-arm
+      - build-push-hatchet-admin-amd
+      - build-push-hatchet-admin-arm
+      - build-push-hatchet-migrate-amd
+      - build-push-hatchet-migrate-arm
+      - build-push-hatchet-lite-amd
+      - build-push-hatchet-lite-arm
+      - build-push-hatchet-dashboard-amd
+      - build-push-hatchet-dashboard-arm
+      - build-push-hatchet-frontend-amd
+      - build-push-hatchet-frontend-arm
+    steps:
+      - name: Get tag name
+        id: tag_name
+        run: echo "tag=${GITHUB_TAG/refs\/tags\//}" >> $GITHUB_OUTPUT
+        env:
+          GITHUB_TAG: ${{ github.ref }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Login to GHCR
+        id: login-ghcr
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+      - name: Assert no Go binary in a regular image, either architecture, links the FIPS module
+        run: |
+          r=ghcr.io/hatchet-dev/hatchet
+          for arch in amd64 arm64; do
+            t=${{steps.tag_name.outputs.tag}}-$arch
+            EXPECT_FIPS=false bash hack/ci/assert-fips.sh \
+              $r/hatchet-api:$t=/hatchet/hatchet-api \
+              $r/hatchet-engine:$t=/hatchet/hatchet-engine \
+              $r/hatchet-admin:$t=/hatchet/hatchet-admin \
+              $r/hatchet-migrate:$t=/hatchet/hatchet-migrate \
+              $r/hatchet-lite:$t=/hatchet-lite,/hatchet-admin,/hatchet-migrate \
+              $r/hatchet-dashboard:$t=/hatchet/hatchet-api,/hatchet/hatchet-staticfileserver \
+              $r/hatchet-frontend:$t=/app/hatchet-staticfileserver
+          done
   combine-hatchet-lite:
     name: Combine hatchet-lite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-lite-amd
       - build-push-hatchet-lite-arm
       - auth-enabled
+      - non-fips
     steps:
       - name: Get tag name
         id: tag_name
@@ -776,18 +950,23 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-lite:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-lite-dev-amd:
     name: hatchet-lite-dev-amd
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -796,7 +975,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -806,12 +985,12 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=lite \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --build-arg GO_BUILD_TAGS=authdisabled \
@@ -819,7 +998,7 @@ jobs:
             -t hatchet-lite-dev-tmp:amd64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --build-arg GO_BUILD_TAGS=authdisabled \
@@ -827,7 +1006,7 @@ jobs:
             -t hatchet-admin-dev-tmp:amd64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=migrate \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/amd64 \
@@ -836,7 +1015,7 @@ jobs:
 
           wait
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/lite.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/lite.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             --platform linux/amd64 \
             --build-arg HATCHET_LITE_IMAGE=hatchet-lite-dev-tmp:amd64 \
@@ -844,10 +1023,14 @@ jobs:
             --build-arg HATCHET_MIGRATE_IMAGE=hatchet-migrate-tmp:amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-lite-dev-arm:
     name: hatchet-lite-dev-arm
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -856,7 +1039,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -866,12 +1049,12 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=lite \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --build-arg GO_BUILD_TAGS=authdisabled \
@@ -879,7 +1062,7 @@ jobs:
             -t hatchet-lite-dev-tmp:arm64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=admin \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --build-arg GO_BUILD_TAGS=authdisabled \
@@ -887,7 +1070,7 @@ jobs:
             -t hatchet-admin-dev-tmp:arm64 \
             . &
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=migrate \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/arm64 \
@@ -896,7 +1079,7 @@ jobs:
 
           wait
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/lite.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/lite.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-arm64 \
             --platform linux/arm64 \
             --build-arg HATCHET_LITE_IMAGE=hatchet-lite-dev-tmp:arm64 \
@@ -904,10 +1087,14 @@ jobs:
             --build-arg HATCHET_MIGRATE_IMAGE=hatchet-migrate-tmp:arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-arm64
   combine-hatchet-lite-dev:
     name: Combine hatchet-lite-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-lite-dev-amd
       - build-push-hatchet-lite-dev-arm
@@ -917,20 +1104,27 @@ jobs:
         run: echo "tag=${GITHUB_TAG/refs\/tags\//}" >> $GITHUB_OUTPUT
         env:
           GITHUB_TAG: ${{ github.ref }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Login to GHCR
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Combine dev image
         run: |
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-amd64
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-lite-dev:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-dashboard-amd:
     name: hatchet-dashboard-amd
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -939,7 +1133,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -949,29 +1143,33 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/amd64 \
             -t hatchet-api-tmp:amd64 \
             .
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/dashboard.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/dashboard.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-amd64 \
             --platform linux/amd64 \
             --build-arg HATCHET_API_IMAGE=hatchet-api-tmp:amd64 \
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-dashboard-arm:
     name: hatchet-dashboard-arm
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -980,7 +1178,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -990,33 +1188,38 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --platform linux/arm64 \
             -t hatchet-api-tmp:arm64 \
             .
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/dashboard.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/dashboard.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-arm64 \
             --platform linux/arm64 \
             --build-arg HATCHET_API_IMAGE=hatchet-api-tmp:arm64 \
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-arm64
   combine-hatchet-dashboard:
     name: Combine hatchet-dashboard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-dashboard-amd
       - build-push-hatchet-dashboard-arm
       - auth-enabled
+      - non-fips
     steps:
       - name: Get tag name
         id: tag_name
@@ -1029,18 +1232,23 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-dashboard:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-dashboard-dev-amd:
     name: hatchet-dashboard-dev-amd
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -1049,7 +1257,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -1059,12 +1267,12 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --build-arg GO_BUILD_TAGS=authdisabled \
@@ -1072,16 +1280,20 @@ jobs:
             -t hatchet-api-dev-tmp:amd64 \
             .
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/dashboard.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/dashboard.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             --platform linux/amd64 \
             --build-arg HATCHET_API_IMAGE=hatchet-api-dev-tmp:amd64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-dashboard-dev-arm:
     name: hatchet-dashboard-dev-arm
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -1090,7 +1302,7 @@ jobs:
           GITHUB_TAG: ${{ github.ref }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - name: Generate docs snippets and examples
@@ -1100,12 +1312,12 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build dev image
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/servers.dockerfile \
             --build-arg SERVER_TARGET=api \
             --build-arg VERSION=${{steps.tag_name.outputs.tag}} \
             --build-arg GO_BUILD_TAGS=authdisabled \
@@ -1113,16 +1325,20 @@ jobs:
             -t hatchet-api-dev-tmp:arm64 \
             .
 
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/dashboard.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/dashboard.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-arm64 \
             --platform linux/arm64 \
             --build-arg HATCHET_API_IMAGE=hatchet-api-dev-tmp:arm64 \
             .
       - name: Push to GHCR
-        run: docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-arm64
   combine-hatchet-dashboard-dev:
     name: Combine hatchet-dashboard-dev
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-dashboard-dev-amd
       - build-push-hatchet-dashboard-dev-arm
@@ -1132,20 +1348,27 @@ jobs:
         run: echo "tag=${GITHUB_TAG/refs\/tags\//}" >> $GITHUB_OUTPUT
         env:
           GITHUB_TAG: ${{ github.ref }}
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Login to GHCR
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Combine dev image
         run: |
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-amd64
-          docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-dashboard-dev:${{steps.tag_name.outputs.tag}}
+          sbom: false
   build-push-hatchet-loadtest-amd:
     name: hatchet-loadtest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -1159,16 +1382,20 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/loadtest.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/loadtest.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-amd64 \
             --platform linux/amd64 \
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-amd64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-amd64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-amd64
   build-push-hatchet-loadtest-arm:
     name: hatchet-loadtest
     runs-on: hatchet-arm64-2
+    timeout-minutes: 20
     steps:
       - name: Get tag name
         id: tag_name
@@ -1182,16 +1409,20 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Build
         run: |
-          DOCKER_BUILDKIT=1 docker build -f ./build/package/loadtest.dockerfile \
+          DOCKER_BUILDKIT=1 .github/scripts/retry docker build -f ./build/package/loadtest.dockerfile \
             -t ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-arm64 \
             --platform linux/arm64 \
             .
       - name: Push to GHCR
         run: |
-          docker push ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-arm64
+          .github/scripts/retry docker push ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-arm64
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-arm64
   build-push-hatchet-loadtest:
     name: Combine hatchet-loadtest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs:
       - build-push-hatchet-loadtest-amd
       - build-push-hatchet-loadtest-arm
@@ -1207,12 +1438,16 @@ jobs:
         id: login-ghcr
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
       - name: Pull amd64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-amd64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-amd64
       - name: Pull arm64
-        run: docker pull ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-arm64
+        run: .github/scripts/retry docker pull ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-arm64
       - name: Combine
         run: |
           docker manifest create ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}} \
             ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-amd64 \
             ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}-arm64
           docker manifest push ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}
+      - uses: ./.github/actions/sign-image
+        with:
+          images: ghcr.io/hatchet-dev/hatchet/hatchet-loadtest:${{steps.tag_name.outputs.tag}}
+          sbom: false

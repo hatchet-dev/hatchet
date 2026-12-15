@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -22,12 +23,12 @@ func newOptimisticSchedulingRepository(shared *sharedRepository) *optimisticSche
 	}
 }
 
-func (r *optimisticSchedulingRepositoryImpl) StartTx(ctx context.Context) (*OptimisticTx, error) {
-	return r.PrepareOptimisticTx(ctx)
+func (r *optimisticSchedulingRepositoryImpl) StartTx(ctx context.Context, tenantId uuid.UUID) (*OptimisticTx, error) {
+	return r.PrepareOptimisticTx(ctx, tenantId)
 }
 
 func (r *optimisticSchedulingRepositoryImpl) TriggerFromEvents(ctx context.Context, tx *OptimisticTx, tenantId uuid.UUID, opts []EventTriggerOpts) ([]*sqlcv1.V1QueueItem, *TriggerFromEventsResult, error) {
-	pre, post := r.m.Meter(ctx, tx.tx, sqlcv1.LimitResourceEVENT, tenantId, int32(len(opts))) // nolint: gosec
+	pre, post := r.m.Meter(ctx, tx.tx, enums.LimitResourceEVENT, tenantId, int32(len(opts))) // nolint: gosec
 
 	if err := pre(); err != nil {
 		return nil, nil, err
@@ -115,5 +116,5 @@ func (r *optimisticSchedulingRepositoryImpl) TriggerFromNames(ctx context.Contex
 }
 
 func (r *optimisticSchedulingRepositoryImpl) MarkQueueItemsProcessed(ctx context.Context, tx *OptimisticTx, tenantId uuid.UUID, r2 *AssignResults) (succeeded []*AssignedItem, failed []*AssignedItem, err error) {
-	return r.markQueueItemsProcessed(ctx, tenantId, r2, tx.tx, true)
+	return r.markQueueItemsProcessed(ctx, tenantId, r2, tx.tx)
 }

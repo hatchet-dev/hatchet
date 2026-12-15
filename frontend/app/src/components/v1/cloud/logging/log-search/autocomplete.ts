@@ -1,13 +1,14 @@
 import { LOG_LEVELS, LOG_LEVEL_COLORS } from './types';
-import {
-  type FilterSuggestion,
-  type AutocompleteState,
-  applySuggestion as applyFilterSuggestion,
+import type { LogLevel } from './types';
+import { applySuggestion as applyFilterSuggestion } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
+import type {
+  FilterSuggestion,
+  AutocompleteState,
 } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
 
 export type { AutocompleteMode } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
 
-const LEVEL_DESCRIPTIONS: Record<string, string> = {
+const LEVEL_DESCRIPTIONS: Record<LogLevel, string> = {
   error: 'Error messages',
   warn: 'Warning messages',
   info: 'Informational messages',

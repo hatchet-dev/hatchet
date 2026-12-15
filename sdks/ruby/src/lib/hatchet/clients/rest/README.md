@@ -76,16 +76,13 @@ end
 
 api_instance = HatchetSdkRest::APITokenApi.new
 tenant = '38400000-8cf0-11bd-b23e-10b96e4ef00d' # String | The tenant id
-opts = {
-  create_api_token_request: HatchetSdkRest::CreateAPITokenRequest.new({name: 'name_example'}) # CreateAPITokenRequest |
-}
 
 begin
-  #Create API Token
-  result = api_instance.api_token_create(tenant, opts)
+  #List API token capabilities
+  result = api_instance.api_token_capability_list(tenant)
   p result
 rescue HatchetSdkRest::ApiError => e
-  puts "Exception when calling APITokenApi->api_token_create: #{e}"
+  puts "Exception when calling APITokenApi->api_token_capability_list: #{e}"
 end
 
 ```
@@ -96,10 +93,14 @@ All URIs are relative to *http://localhost*
 
 Class | Method | HTTP request | Description
 ------------ | ------------- | ------------- | -------------
+*HatchetSdkRest::APITokenApi* | [**api_token_capability_list**](docs/APITokenApi.md#api_token_capability_list) | **GET** /api/v1/tenants/{tenant}/api-tokens/capabilities | List API token capabilities
 *HatchetSdkRest::APITokenApi* | [**api_token_create**](docs/APITokenApi.md#api_token_create) | **POST** /api/v1/tenants/{tenant}/api-tokens | Create API Token
 *HatchetSdkRest::APITokenApi* | [**api_token_list**](docs/APITokenApi.md#api_token_list) | **GET** /api/v1/tenants/{tenant}/api-tokens | List API Tokens
 *HatchetSdkRest::APITokenApi* | [**api_token_update_revoke**](docs/APITokenApi.md#api_token_update_revoke) | **POST** /api/v1/api-tokens/{api-token} | Revoke API Token
 *HatchetSdkRest::CELApi* | [**v1_cel_debug**](docs/CELApi.md#v1_cel_debug) | **POST** /api/v1/stable/tenants/{tenant}/cel/debug | Debug a CEL expression
+*HatchetSdkRest::ConcurrencyApi* | [**v1_concurrency_key_list**](docs/ConcurrencyApi.md#v1_concurrency_key_list) | **GET** /api/v1/stable/tenants/{tenant}/concurrency/strategies/{scope}/{strategy}/keys | List concurrency keys
+*HatchetSdkRest::ConcurrencyApi* | [**v1_concurrency_strategy_list**](docs/ConcurrencyApi.md#v1_concurrency_strategy_list) | **GET** /api/v1/stable/tenants/{tenant}/concurrency/strategies | List concurrency strategies
+*HatchetSdkRest::ConcurrencyApi* | [**v1_concurrency_totals_get**](docs/ConcurrencyApi.md#v1_concurrency_totals_get) | **GET** /api/v1/stable/tenants/{tenant}/concurrency/totals | Get concurrency totals
 *HatchetSdkRest::DefaultApi* | [**info_get_version**](docs/DefaultApi.md#info_get_version) | **GET** /api/v1/version | We return the version for the currently running server
 *HatchetSdkRest::DefaultApi* | [**monitoring_post_run_probe**](docs/DefaultApi.md#monitoring_post_run_probe) | **POST** /api/v1/monitoring/{tenant}/probe | Detailed Health Probe For the Instance
 *HatchetSdkRest::DefaultApi* | [**tenant_invite_delete**](docs/DefaultApi.md#tenant_invite_delete) | **DELETE** /api/v1/tenants/{tenant}/invites/{tenant-invite} | Delete invite
@@ -137,16 +138,23 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::MetadataApi* | [**metadata_get**](docs/MetadataApi.md#metadata_get) | **GET** /api/v1/meta | Get metadata
 *HatchetSdkRest::MetadataApi* | [**metadata_list_integrations**](docs/MetadataApi.md#metadata_list_integrations) | **GET** /api/v1/meta/integrations | List integrations
 *HatchetSdkRest::ObservabilityApi* | [**v1_observability_get_trace**](docs/ObservabilityApi.md#v1_observability_get_trace) | **GET** /api/v1/stable/tenants/{tenant}/traces | Get OTel trace
-*HatchetSdkRest::OperatorApi* | [**v1_http_operator_create**](docs/OperatorApi.md#v1_http_operator_create) | **POST** /api/v1/stable/tenants/{tenant}/operators/http | Create an HTTP operator
-*HatchetSdkRest::OperatorApi* | [**v1_http_operator_delete**](docs/OperatorApi.md#v1_http_operator_delete) | **DELETE** /api/v1/stable/operators/http/{v1-http-operator} | Delete an HTTP operator
-*HatchetSdkRest::OperatorApi* | [**v1_http_operator_get**](docs/OperatorApi.md#v1_http_operator_get) | **GET** /api/v1/stable/operators/http/{v1-http-operator} | Get an HTTP operator
-*HatchetSdkRest::OperatorApi* | [**v1_http_operator_list**](docs/OperatorApi.md#v1_http_operator_list) | **GET** /api/v1/stable/tenants/{tenant}/operators/http | List HTTP operators
-*HatchetSdkRest::OperatorApi* | [**v1_http_operator_update**](docs/OperatorApi.md#v1_http_operator_update) | **PATCH** /api/v1/stable/operators/http/{v1-http-operator} | Update an HTTP operator
 *HatchetSdkRest::RateLimitsApi* | [**rate_limit_delete**](docs/RateLimitsApi.md#rate_limit_delete) | **DELETE** /api/v1/tenants/{tenant}/rate-limits | Delete rate limit
 *HatchetSdkRest::RateLimitsApi* | [**rate_limit_list**](docs/RateLimitsApi.md#rate_limit_list) | **GET** /api/v1/tenants/{tenant}/rate-limits | List rate limits
 *HatchetSdkRest::SNSApi* | [**sns_create**](docs/SNSApi.md#sns_create) | **POST** /api/v1/tenants/{tenant}/sns | Create SNS integration
 *HatchetSdkRest::SNSApi* | [**sns_delete**](docs/SNSApi.md#sns_delete) | **DELETE** /api/v1/sns/{sns} | Delete SNS integration
 *HatchetSdkRest::SNSApi* | [**sns_list**](docs/SNSApi.md#sns_list) | **GET** /api/v1/tenants/{tenant}/sns | List SNS integrations
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_create**](docs/SandboxProviderApi.md#v1_sandbox_provider_create) | **POST** /api/v1/stable/tenants/{tenant}/sandbox/providers | Create Sandbox Provider
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_delete**](docs/SandboxProviderApi.md#v1_sandbox_provider_delete) | **DELETE** /api/v1/stable/sandbox/providers/{v1-sandbox-provider} | Delete Sandbox Provider
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_events_list**](docs/SandboxProviderApi.md#v1_sandbox_provider_events_list) | **GET** /api/v1/stable/sandbox/providers/{v1-sandbox-provider}/events | List Sandbox Provider Events
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_get**](docs/SandboxProviderApi.md#v1_sandbox_provider_get) | **GET** /api/v1/stable/sandbox/providers/{v1-sandbox-provider} | Get Sandbox Provider
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_list**](docs/SandboxProviderApi.md#v1_sandbox_provider_list) | **GET** /api/v1/stable/tenants/{tenant}/sandbox/providers | List Sandbox Providers
+*HatchetSdkRest::SandboxProviderApi* | [**v1_sandbox_provider_update**](docs/SandboxProviderApi.md#v1_sandbox_provider_update) | **PATCH** /api/v1/stable/sandbox/providers/{v1-sandbox-provider} | Update Sandbox Provider
+*HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_create**](docs/ServerlessApi.md#v1_serverless_endpoint_create) | **POST** /api/v1/stable/tenants/{tenant}/serverless/endpoints | Create a serverless endpoint
+*HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_delete**](docs/ServerlessApi.md#v1_serverless_endpoint_delete) | **DELETE** /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint} | Delete a serverless endpoint
+*HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_event_list**](docs/ServerlessApi.md#v1_serverless_endpoint_event_list) | **GET** /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint}/events | List serverless endpoint events
+*HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_get**](docs/ServerlessApi.md#v1_serverless_endpoint_get) | **GET** /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint} | Get a serverless endpoint
+*HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_list**](docs/ServerlessApi.md#v1_serverless_endpoint_list) | **GET** /api/v1/stable/tenants/{tenant}/serverless/endpoints | List serverless endpoints
+*HatchetSdkRest::ServerlessApi* | [**v1_serverless_endpoint_update**](docs/ServerlessApi.md#v1_serverless_endpoint_update) | **PATCH** /api/v1/stable/serverless/endpoints/{v1-serverless-endpoint} | Update a serverless endpoint
 *HatchetSdkRest::SlackApi* | [**slack_webhook_delete**](docs/SlackApi.md#slack_webhook_delete) | **DELETE** /api/v1/slack/{slack} | Delete Slack webhook
 *HatchetSdkRest::SlackApi* | [**slack_webhook_list**](docs/SlackApi.md#slack_webhook_list) | **GET** /api/v1/tenants/{tenant}/slack | List Slack integrations
 *HatchetSdkRest::StepRunApi* | [**step_run_get**](docs/StepRunApi.md#step_run_get) | **GET** /api/v1/tenants/{tenant}/step-runs/{step-run} | Get step run
@@ -156,6 +164,9 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::StepRunApi* | [**step_run_update_cancel**](docs/StepRunApi.md#step_run_update_cancel) | **POST** /api/v1/tenants/{tenant}/step-runs/{step-run}/cancel | Attempts to cancel a step run
 *HatchetSdkRest::StepRunApi* | [**step_run_update_rerun**](docs/StepRunApi.md#step_run_update_rerun) | **POST** /api/v1/tenants/{tenant}/step-runs/{step-run}/rerun | Rerun step run
 *HatchetSdkRest::StepRunApi* | [**workflow_run_list_step_run_events**](docs/StepRunApi.md#workflow_run_list_step_run_events) | **GET** /api/v1/tenants/{tenant}/workflow-runs/{workflow-run}/step-run-events | List events for all step runs for a workflow run
+*HatchetSdkRest::StreamsApi* | [**v1_stream_payload_get**](docs/StreamsApi.md#v1_stream_payload_get) | **GET** /api/v1/stable/tenants/{tenant}/streams/payloads | Get stream payload
+*HatchetSdkRest::StreamsApi* | [**v1_stream_payload_upload**](docs/StreamsApi.md#v1_stream_payload_upload) | **POST** /api/v1/stable/tenants/{tenant}/streams/payloads | Upload stream payload
+*HatchetSdkRest::StreamsApi* | [**v1_stream_topic_list**](docs/StreamsApi.md#v1_stream_topic_list) | **GET** /api/v1/stable/tenants/{tenant}/streams/topics | List stream topics
 *HatchetSdkRest::TaskApi* | [**v1_dag_list_tasks**](docs/TaskApi.md#v1_dag_list_tasks) | **GET** /api/v1/stable/dags/tasks | List tasks
 *HatchetSdkRest::TaskApi* | [**v1_task_cancel**](docs/TaskApi.md#v1_task_cancel) | **POST** /api/v1/stable/tenants/{tenant}/tasks/cancel | Cancel tasks
 *HatchetSdkRest::TaskApi* | [**v1_task_event_list**](docs/TaskApi.md#v1_task_event_list) | **GET** /api/v1/stable/tasks/{task}/task-events | List events for a task
@@ -170,6 +181,8 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::TenantApi* | [**alert_email_group_update**](docs/TenantApi.md#alert_email_group_update) | **PATCH** /api/v1/alerting-email-groups/{alert-email-group} | Update tenant alert email group
 *HatchetSdkRest::TenantApi* | [**tenant_alerting_settings_get**](docs/TenantApi.md#tenant_alerting_settings_get) | **GET** /api/v1/tenants/{tenant}/alerting/settings | Get tenant alerting settings
 *HatchetSdkRest::TenantApi* | [**tenant_create**](docs/TenantApi.md#tenant_create) | **POST** /api/v1/tenants | Create tenant
+*HatchetSdkRest::TenantApi* | [**tenant_entitlements_get**](docs/TenantApi.md#tenant_entitlements_get) | **GET** /api/v1/tenants/{tenant}/entitlements | Get tenant entitlements
+*HatchetSdkRest::TenantApi* | [**tenant_entitlements_update**](docs/TenantApi.md#tenant_entitlements_update) | **PATCH** /api/v1/tenants/{tenant}/entitlements | Update tenant entitlements
 *HatchetSdkRest::TenantApi* | [**tenant_get**](docs/TenantApi.md#tenant_get) | **GET** /api/v1/tenants/{tenant} | Get tenant
 *HatchetSdkRest::TenantApi* | [**tenant_get_prometheus_metrics**](docs/TenantApi.md#tenant_get_prometheus_metrics) | **GET** /api/v1/tenants/{tenant}/prometheus-metrics | Get prometheus metrics
 *HatchetSdkRest::TenantApi* | [**tenant_get_step_run_queue_metrics**](docs/TenantApi.md#tenant_get_step_run_queue_metrics) | **GET** /api/v1/tenants/{tenant}/step-run-queue-metrics | Get step run metrics
@@ -182,6 +195,7 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::TenantApi* | [**tenant_member_list**](docs/TenantApi.md#tenant_member_list) | **GET** /api/v1/tenants/{tenant}/members | List tenant members
 *HatchetSdkRest::TenantApi* | [**tenant_member_update**](docs/TenantApi.md#tenant_member_update) | **PATCH** /api/v1/tenants/{tenant}/members/{member} | Update a tenant member
 *HatchetSdkRest::TenantApi* | [**tenant_resource_policy_get**](docs/TenantApi.md#tenant_resource_policy_get) | **GET** /api/v1/tenants/{tenant}/resource-policy | Create tenant alert email group
+*HatchetSdkRest::TenantApi* | [**tenant_role_list**](docs/TenantApi.md#tenant_role_list) | **GET** /api/v1/tenants/{tenant}/roles | List tenant roles
 *HatchetSdkRest::TenantApi* | [**tenant_update**](docs/TenantApi.md#tenant_update) | **PATCH** /api/v1/tenants/{tenant} | Update tenant
 *HatchetSdkRest::TenantApi* | [**user_list_tenant_invites**](docs/TenantApi.md#user_list_tenant_invites) | **GET** /api/v1/users/invites | List tenant invites
 *HatchetSdkRest::UserApi* | [**tenant_memberships_list**](docs/UserApi.md#tenant_memberships_list) | **GET** /api/v1/users/memberships | List tenant memberships
@@ -207,6 +221,8 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::WorkerApi* | [**worker_update**](docs/WorkerApi.md#worker_update) | **PATCH** /api/v1/workers/{worker} | Update worker
 *HatchetSdkRest::WorkflowApi* | [**cron_workflow_list**](docs/WorkflowApi.md#cron_workflow_list) | **GET** /api/v1/tenants/{tenant}/workflows/crons | Get cron job workflows
 *HatchetSdkRest::WorkflowApi* | [**tenant_get_queue_metrics**](docs/WorkflowApi.md#tenant_get_queue_metrics) | **GET** /api/v1/tenants/{tenant}/queue-metrics | Get workflow metrics
+*HatchetSdkRest::WorkflowApi* | [**v1_dynamic_dag_create**](docs/WorkflowApi.md#v1_dynamic_dag_create) | **POST** /api/v1/stable/tenants/{tenant}/dynamic-dags | Create dynamic DAG
+*HatchetSdkRest::WorkflowApi* | [**v1_dynamic_dag_get**](docs/WorkflowApi.md#v1_dynamic_dag_get) | **GET** /api/v1/stable/tenants/{tenant}/dynamic-dags/{dynamic-dag} | Get dynamic DAG
 *HatchetSdkRest::WorkflowApi* | [**workflow_cron_delete**](docs/WorkflowApi.md#workflow_cron_delete) | **DELETE** /api/v1/tenants/{tenant}/workflows/crons/{cron-workflow} | Delete cron job workflow run
 *HatchetSdkRest::WorkflowApi* | [**workflow_cron_get**](docs/WorkflowApi.md#workflow_cron_get) | **GET** /api/v1/tenants/{tenant}/workflows/crons/{cron-workflow} | Get cron job workflow run
 *HatchetSdkRest::WorkflowApi* | [**workflow_cron_trigger**](docs/WorkflowApi.md#workflow_cron_trigger) | **POST** /api/v1/tenants/{tenant}/workflows/crons/{cron-workflow} | Trigger cron job workflow run immediately
@@ -236,6 +252,7 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::WorkflowRunApi* | [**workflow_run_get_input**](docs/WorkflowRunApi.md#workflow_run_get_input) | **GET** /api/v1/tenants/{tenant}/workflow-runs/{workflow-run}/input | Get workflow run input
 *HatchetSdkRest::WorkflowRunApi* | [**workflow_run_update_replay**](docs/WorkflowRunApi.md#workflow_run_update_replay) | **POST** /api/v1/tenants/{tenant}/workflow-runs/replay | Replay workflow runs
 *HatchetSdkRest::WorkflowRunsApi* | [**v1_durable_task_branch**](docs/WorkflowRunsApi.md#v1_durable_task_branch) | **POST** /api/v1/stable/tenants/{tenant}/durable-tasks/branch | Branch durable task
+*HatchetSdkRest::WorkflowRunsApi* | [**v1_workflow_run_count_get**](docs/WorkflowRunsApi.md#v1_workflow_run_count_get) | **GET** /api/v1/stable/tenants/{tenant}/workflow-runs/count | Count workflow runs
 *HatchetSdkRest::WorkflowRunsApi* | [**v1_workflow_run_create**](docs/WorkflowRunsApi.md#v1_workflow_run_create) | **POST** /api/v1/stable/tenants/{tenant}/workflow-runs/trigger | Create workflow run
 *HatchetSdkRest::WorkflowRunsApi* | [**v1_workflow_run_display_names_list**](docs/WorkflowRunsApi.md#v1_workflow_run_display_names_list) | **GET** /api/v1/stable/tenants/{tenant}/workflow-runs/display-names | List workflow runs
 *HatchetSdkRest::WorkflowRunsApi* | [**v1_workflow_run_external_ids_list**](docs/WorkflowRunsApi.md#v1_workflow_run_external_ids_list) | **GET** /api/v1/stable/tenants/{tenant}/workflow-runs/external-ids | List workflow run external ids
@@ -355,6 +372,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::TenantAlertEmailGroup](docs/TenantAlertEmailGroup.md)
  - [HatchetSdkRest::TenantAlertEmailGroupList](docs/TenantAlertEmailGroupList.md)
  - [HatchetSdkRest::TenantAlertingSettings](docs/TenantAlertingSettings.md)
+ - [HatchetSdkRest::TenantEntitlements](docs/TenantEntitlements.md)
  - [HatchetSdkRest::TenantEnvironment](docs/TenantEnvironment.md)
  - [HatchetSdkRest::TenantInvite](docs/TenantInvite.md)
  - [HatchetSdkRest::TenantInviteList](docs/TenantInviteList.md)
@@ -366,13 +384,18 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::TenantResource](docs/TenantResource.md)
  - [HatchetSdkRest::TenantResourceLimit](docs/TenantResourceLimit.md)
  - [HatchetSdkRest::TenantResourcePolicy](docs/TenantResourcePolicy.md)
+ - [HatchetSdkRest::TenantRole](docs/TenantRole.md)
+ - [HatchetSdkRest::TenantRoleList](docs/TenantRoleList.md)
  - [HatchetSdkRest::TenantStepRunQueueMetrics](docs/TenantStepRunQueueMetrics.md)
  - [HatchetSdkRest::TenantVersion](docs/TenantVersion.md)
+ - [HatchetSdkRest::TokenCapability](docs/TokenCapability.md)
+ - [HatchetSdkRest::TokenCapabilityList](docs/TokenCapabilityList.md)
  - [HatchetSdkRest::TriggerRunResult](docs/TriggerRunResult.md)
  - [HatchetSdkRest::TriggerWorkflowRunRequest](docs/TriggerWorkflowRunRequest.md)
  - [HatchetSdkRest::UpdateCronWorkflowTriggerRequest](docs/UpdateCronWorkflowTriggerRequest.md)
  - [HatchetSdkRest::UpdateScheduledWorkflowRunRequest](docs/UpdateScheduledWorkflowRunRequest.md)
  - [HatchetSdkRest::UpdateTenantAlertEmailGroupRequest](docs/UpdateTenantAlertEmailGroupRequest.md)
+ - [HatchetSdkRest::UpdateTenantEntitlementsRequest](docs/UpdateTenantEntitlementsRequest.md)
  - [HatchetSdkRest::UpdateTenantInviteRequest](docs/UpdateTenantInviteRequest.md)
  - [HatchetSdkRest::UpdateTenantMemberRequest](docs/UpdateTenantMemberRequest.md)
  - [HatchetSdkRest::UpdateTenantRequest](docs/UpdateTenantRequest.md)
@@ -391,8 +414,18 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1CELDebugResponseStatus](docs/V1CELDebugResponseStatus.md)
  - [HatchetSdkRest::V1CancelTaskRequest](docs/V1CancelTaskRequest.md)
  - [HatchetSdkRest::V1CancelledTasks](docs/V1CancelledTasks.md)
+ - [HatchetSdkRest::V1ConcurrencyKey](docs/V1ConcurrencyKey.md)
+ - [HatchetSdkRest::V1ConcurrencyKeyList](docs/V1ConcurrencyKeyList.md)
+ - [HatchetSdkRest::V1ConcurrencyLimitStrategy](docs/V1ConcurrencyLimitStrategy.md)
+ - [HatchetSdkRest::V1ConcurrencyScope](docs/V1ConcurrencyScope.md)
+ - [HatchetSdkRest::V1ConcurrencyStrategy](docs/V1ConcurrencyStrategy.md)
+ - [HatchetSdkRest::V1ConcurrencyStrategyList](docs/V1ConcurrencyStrategyList.md)
+ - [HatchetSdkRest::V1ConcurrencyStrategyUsage](docs/V1ConcurrencyStrategyUsage.md)
+ - [HatchetSdkRest::V1ConcurrencyTotals](docs/V1ConcurrencyTotals.md)
+ - [HatchetSdkRest::V1CreateDynamicDagRequest](docs/V1CreateDynamicDagRequest.md)
  - [HatchetSdkRest::V1CreateFilterRequest](docs/V1CreateFilterRequest.md)
- - [HatchetSdkRest::V1CreateHTTPOperatorRequest](docs/V1CreateHTTPOperatorRequest.md)
+ - [HatchetSdkRest::V1CreateSandboxProviderRequest](docs/V1CreateSandboxProviderRequest.md)
+ - [HatchetSdkRest::V1CreateServerlessEndpointRequest](docs/V1CreateServerlessEndpointRequest.md)
  - [HatchetSdkRest::V1CreateWebhookRequest](docs/V1CreateWebhookRequest.md)
  - [HatchetSdkRest::V1CreateWebhookRequestAPIKey](docs/V1CreateWebhookRequestAPIKey.md)
  - [HatchetSdkRest::V1CreateWebhookRequestBase](docs/V1CreateWebhookRequestBase.md)
@@ -403,14 +436,19 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1DurableEventLogKind](docs/V1DurableEventLogKind.md)
  - [HatchetSdkRest::V1DurableWaitCondition](docs/V1DurableWaitCondition.md)
  - [HatchetSdkRest::V1DurableWaitConditionKind](docs/V1DurableWaitConditionKind.md)
+ - [HatchetSdkRest::V1DynamicDag](docs/V1DynamicDag.md)
+ - [HatchetSdkRest::V1DynamicDagConditionAction](docs/V1DynamicDagConditionAction.md)
+ - [HatchetSdkRest::V1DynamicDagParentOverrideCondition](docs/V1DynamicDagParentOverrideCondition.md)
+ - [HatchetSdkRest::V1DynamicDagSleepCondition](docs/V1DynamicDagSleepCondition.md)
+ - [HatchetSdkRest::V1DynamicDagTask](docs/V1DynamicDagTask.md)
+ - [HatchetSdkRest::V1DynamicDagTaskConditions](docs/V1DynamicDagTaskConditions.md)
+ - [HatchetSdkRest::V1DynamicDagUserEventCondition](docs/V1DynamicDagUserEventCondition.md)
  - [HatchetSdkRest::V1Event](docs/V1Event.md)
  - [HatchetSdkRest::V1EventList](docs/V1EventList.md)
  - [HatchetSdkRest::V1EventTriggeredRun](docs/V1EventTriggeredRun.md)
  - [HatchetSdkRest::V1EventWorkflowRunSummary](docs/V1EventWorkflowRunSummary.md)
  - [HatchetSdkRest::V1Filter](docs/V1Filter.md)
  - [HatchetSdkRest::V1FilterList](docs/V1FilterList.md)
- - [HatchetSdkRest::V1HTTPOperator](docs/V1HTTPOperator.md)
- - [HatchetSdkRest::V1HTTPOperatorList](docs/V1HTTPOperatorList.md)
  - [HatchetSdkRest::V1LogLine](docs/V1LogLine.md)
  - [HatchetSdkRest::V1LogLineLevel](docs/V1LogLineLevel.md)
  - [HatchetSdkRest::V1LogLineList](docs/V1LogLineList.md)
@@ -422,6 +460,25 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1RestoreTaskResponse](docs/V1RestoreTaskResponse.md)
  - [HatchetSdkRest::V1RunningDetailCount](docs/V1RunningDetailCount.md)
  - [HatchetSdkRest::V1RunningFilter](docs/V1RunningFilter.md)
+ - [HatchetSdkRest::V1SandboxProvider](docs/V1SandboxProvider.md)
+ - [HatchetSdkRest::V1SandboxProviderEvent](docs/V1SandboxProviderEvent.md)
+ - [HatchetSdkRest::V1SandboxProviderEventKind](docs/V1SandboxProviderEventKind.md)
+ - [HatchetSdkRest::V1SandboxProviderEventList](docs/V1SandboxProviderEventList.md)
+ - [HatchetSdkRest::V1SandboxProviderKind](docs/V1SandboxProviderKind.md)
+ - [HatchetSdkRest::V1SandboxProviderList](docs/V1SandboxProviderList.md)
+ - [HatchetSdkRest::V1SandboxProviderStatus](docs/V1SandboxProviderStatus.md)
+ - [HatchetSdkRest::V1ServerlessEndpoint](docs/V1ServerlessEndpoint.md)
+ - [HatchetSdkRest::V1ServerlessEndpointCheckStage](docs/V1ServerlessEndpointCheckStage.md)
+ - [HatchetSdkRest::V1ServerlessEndpointEvent](docs/V1ServerlessEndpointEvent.md)
+ - [HatchetSdkRest::V1ServerlessEndpointEventDetails](docs/V1ServerlessEndpointEventDetails.md)
+ - [HatchetSdkRest::V1ServerlessEndpointEventKind](docs/V1ServerlessEndpointEventKind.md)
+ - [HatchetSdkRest::V1ServerlessEndpointEventList](docs/V1ServerlessEndpointEventList.md)
+ - [HatchetSdkRest::V1ServerlessEndpointKind](docs/V1ServerlessEndpointKind.md)
+ - [HatchetSdkRest::V1ServerlessEndpointList](docs/V1ServerlessEndpointList.md)
+ - [HatchetSdkRest::V1ServerlessEndpointStatus](docs/V1ServerlessEndpointStatus.md)
+ - [HatchetSdkRest::V1StreamPayloadRef](docs/V1StreamPayloadRef.md)
+ - [HatchetSdkRest::V1StreamTopic](docs/V1StreamTopic.md)
+ - [HatchetSdkRest::V1StreamTopicList](docs/V1StreamTopicList.md)
  - [HatchetSdkRest::V1TaskEvent](docs/V1TaskEvent.md)
  - [HatchetSdkRest::V1TaskEventList](docs/V1TaskEventList.md)
  - [HatchetSdkRest::V1TaskEventType](docs/V1TaskEventType.md)
@@ -437,7 +494,8 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1TaskTimingList](docs/V1TaskTimingList.md)
  - [HatchetSdkRest::V1TriggerWorkflowRunRequest](docs/V1TriggerWorkflowRunRequest.md)
  - [HatchetSdkRest::V1UpdateFilterRequest](docs/V1UpdateFilterRequest.md)
- - [HatchetSdkRest::V1UpdateHTTPOperatorRequest](docs/V1UpdateHTTPOperatorRequest.md)
+ - [HatchetSdkRest::V1UpdateSandboxProviderRequest](docs/V1UpdateSandboxProviderRequest.md)
+ - [HatchetSdkRest::V1UpdateServerlessEndpointRequest](docs/V1UpdateServerlessEndpointRequest.md)
  - [HatchetSdkRest::V1UpdateWebhookRequest](docs/V1UpdateWebhookRequest.md)
  - [HatchetSdkRest::V1WaitItem](docs/V1WaitItem.md)
  - [HatchetSdkRest::V1Webhook](docs/V1Webhook.md)
@@ -451,6 +509,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1WebhookResponse](docs/V1WebhookResponse.md)
  - [HatchetSdkRest::V1WebhookSourceName](docs/V1WebhookSourceName.md)
  - [HatchetSdkRest::V1WorkflowRun](docs/V1WorkflowRun.md)
+ - [HatchetSdkRest::V1WorkflowRunCount](docs/V1WorkflowRunCount.md)
  - [HatchetSdkRest::V1WorkflowRunDetails](docs/V1WorkflowRunDetails.md)
  - [HatchetSdkRest::V1WorkflowRunDisplayName](docs/V1WorkflowRunDisplayName.md)
  - [HatchetSdkRest::V1WorkflowRunDisplayNameList](docs/V1WorkflowRunDisplayNameList.md)

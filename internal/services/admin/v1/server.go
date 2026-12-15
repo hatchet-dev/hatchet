@@ -8,18 +8,22 @@ import (
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
-	"github.com/hatchet-dev/hatchet/internal/listutils"
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/services/controllers/task/trigger"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	runtoken "github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/internal/statusutils"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
+	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 
@@ -36,24 +40,22 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 	for _, idStr := range req.ExternalIds {
 		id, err := uuid.Parse(idStr)
 		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, "invalid external id")
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
 		}
 		externalIds = append(externalIds, id)
 	}
 
 	if len(externalIds) != 0 && req.Filter != nil {
-		return nil, status.Error(codes.InvalidArgument, "cannot provide both external ids and filter")
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
 	}
 
 	if len(externalIds) == 0 && req.Filter != nil {
+		statuses, err := v1.ReadableStatusesForFilter(req.Filter.Statuses, v1.RunningStatusFilterAll)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+
 		var (
-			statuses = []sqlcv1.V1ReadableStatusOlap{
-				sqlcv1.V1ReadableStatusOlapQUEUED,
-				sqlcv1.V1ReadableStatusOlapRUNNING,
-				sqlcv1.V1ReadableStatusOlapFAILED,
-				sqlcv1.V1ReadableStatusOlapCOMPLETED,
-				sqlcv1.V1ReadableStatusOlapCANCELLED,
-			}
 			since       = req.Filter.Since.AsTime()
 			until       *time.Time
 			workflowIds       = []uuid.UUID{}
@@ -61,19 +63,11 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 			offset      int64
 		)
 
-		if len(req.Filter.Statuses) > 0 {
-			statuses = []sqlcv1.V1ReadableStatusOlap{}
-
-			for _, status := range req.Filter.Statuses {
-				statuses = append(statuses, sqlcv1.V1ReadableStatusOlap(status))
-			}
-		}
-
 		if len(req.Filter.WorkflowIds) > 0 {
 			for _, id := range req.Filter.WorkflowIds {
 				parsedId, err := uuid.Parse(id)
 				if err != nil {
-					return nil, status.Error(codes.InvalidArgument, "invalid workflow id")
+					return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
 				}
 
 				workflowIds = append(workflowIds, parsedId)
@@ -94,7 +88,7 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 				if len(kv_pairs) == 2 {
 					additionalMetadataFilters[kv_pairs[0]] = kv_pairs[1]
 				} else {
-					return nil, status.Errorf(codes.InvalidArgument, "invalid additional metadata filter: %s", v)
+					return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid additional metadata filter: %s", v))
 				}
 			}
 		}
@@ -183,25 +177,23 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	for _, idStr := range req.ExternalIds {
 		id, err := uuid.Parse(idStr)
 		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, "invalid external id")
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
 		}
 
 		externalIds = append(externalIds, id)
 	}
 
 	if len(externalIds) != 0 && req.Filter != nil {
-		return nil, status.Error(codes.InvalidArgument, "cannot provide both external ids and filter")
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("cannot provide both external ids and filter"))
 	}
 
 	if len(externalIds) == 0 && req.Filter != nil {
+		statuses, err := v1.ReadableStatusesForFilter(req.Filter.Statuses, v1.RunningStatusFilterAll)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		}
+
 		var (
-			statuses = []sqlcv1.V1ReadableStatusOlap{
-				sqlcv1.V1ReadableStatusOlapQUEUED,
-				sqlcv1.V1ReadableStatusOlapRUNNING,
-				sqlcv1.V1ReadableStatusOlapFAILED,
-				sqlcv1.V1ReadableStatusOlapCOMPLETED,
-				sqlcv1.V1ReadableStatusOlapCANCELLED,
-			}
 			since       = req.Filter.Since.AsTime()
 			until       *time.Time
 			workflowIds       = []uuid.UUID{}
@@ -209,19 +201,11 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 			offset      int64
 		)
 
-		if len(req.Filter.Statuses) > 0 {
-			statuses = []sqlcv1.V1ReadableStatusOlap{}
-
-			for _, status := range req.Filter.Statuses {
-				statuses = append(statuses, sqlcv1.V1ReadableStatusOlap(status))
-			}
-		}
-
 		if len(req.Filter.WorkflowIds) > 0 {
 			for _, id := range req.Filter.WorkflowIds {
 				parsedId, err := uuid.Parse(id)
 				if err != nil {
-					return nil, status.Error(codes.InvalidArgument, "invalid workflow id")
+					return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
 				}
 				workflowIds = append(workflowIds, parsedId)
 			}
@@ -241,7 +225,7 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 				if len(kv_pairs) == 2 {
 					additionalMetadataFilters[kv_pairs[0]] = kv_pairs[1]
 				} else {
-					return nil, status.Errorf(codes.InvalidArgument, "invalid additional metadata filter: %s", v)
+					return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid additional metadata filter: %s", v))
 				}
 			}
 		}
@@ -281,9 +265,11 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	}
 
 	wholeRunOrchestrators := make(map[uuid.UUID]bool)
+	replayableTasks := make([]*sqlcv1.FlattenExternalIdsRow, 0, len(tasks))
 
 	for _, task := range tasks {
 		if !task.IsDagOrchestrator {
+			replayableTasks = append(replayableTasks, task)
 			continue
 		}
 
@@ -293,15 +279,23 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 		childExternalIds, err := a.repo.Tasks().ListDurableOrchestratorChildExternalIds(ctx, tenant.ID, task.ExternalID)
 
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to list orchestrator children for replay: %v", err)
+			return nil, fmt.Errorf("failed to list orchestrator children for replay: %w", err)
 		}
 
-		if _, err := a.repo.DurableEvents().HandleBranchForDAGReplay(ctx, tenant.ID, task, childExternalIds); err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to branch durable task for replay: %v", err)
+		branch, err := a.repo.DurableEvents().HandleBranchForDAGReplay(ctx, tenant.ID, task, childExternalIds)
+
+		if err != nil {
+			return nil, fmt.Errorf("failed to branch durable task for replay: %w", err)
 		}
+
+		if branch != nil && branch.TaskCannotBeReplayed {
+			continue
+		}
+
+		replayableTasks = append(replayableTasks, task)
 	}
 
-	tasks, err = a.handleOperatorDAGStepReplays(ctx, tenant.ID, tasks, wholeRunOrchestrators)
+	tasks, err = a.handleOperatorDAGStepReplays(ctx, tenant.ID, replayableTasks, wholeRunOrchestrators)
 
 	if err != nil {
 		return nil, err
@@ -431,7 +425,7 @@ func (a *AdminServiceImpl) handleOperatorDAGStepReplays(
 	parents, err := a.repo.Tasks().FlattenExternalIds(ctx, tenantId, parentExternalIds)
 
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to look up parent tasks for replay: %v", err)
+		return nil, fmt.Errorf("failed to look up parent tasks for replay: %w", err)
 	}
 
 	orchestrators := make(map[uuid.UUID]*sqlcv1.FlattenExternalIdsRow)
@@ -488,7 +482,7 @@ func (a *AdminServiceImpl) handleOperatorDAGStepReplays(
 		branch, err := a.repo.DurableEvents().HandleBranchForDAGReplay(ctx, tenantId, orchestrator, childExternalIds)
 
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to branch durable task for step replay: %v", err)
+			return nil, fmt.Errorf("failed to branch durable task for step replay: %w", err)
 		}
 
 		if branch == nil {
@@ -497,6 +491,10 @@ func (a *AdminServiceImpl) handleOperatorDAGStepReplays(
 				result = append(result, childRows[childExternalId])
 			}
 
+			continue
+		}
+
+		if branch.TaskCannotBeReplayed {
 			continue
 		}
 
@@ -517,7 +515,7 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 
 	canCreateTR, trLimit, err := a.repo.TenantLimit().CanCreate(
 		ctx,
-		sqlcv1.LimitResourceTASKRUN,
+		enums.LimitResourceTASKRUN,
 		tenantId,
 		// NOTE: this isn't actually the number of tasks per workflow run, but we're just checking to see
 		// if we've exceeded the limit
@@ -529,20 +527,23 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 	}
 
 	if !canCreateTR {
-		return nil, status.Error(
-			codes.ResourceExhausted,
-			fmt.Sprintf("tenant has reached %d%% of its task runs limit", trLimit),
-		)
+		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("tenant has reached %d%% of its task runs limit", trLimit))
 	}
 
-	opt, err := a.newTriggerOpt(ctx, tenantId, req)
+	opt, err := a.newTriggerOpt(ctx, tenantId, req, nil)
 
 	if err != nil {
 		if re, ok := err.(*v1.TriggerOptInvalidArgumentError); ok {
-			return nil, status.Errorf(codes.InvalidArgument, "Invalid request: %s", re.Err)
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: %s", re.Err))
 		}
 
 		return nil, fmt.Errorf("could not create trigger opt: %w", err)
+	}
+
+	opt.AuthContext, err = runtoken.Authorize(ctx, a.repo, tenantId, req.WorkflowName, false)
+
+	if err != nil {
+		return nil, err
 	}
 
 	err = a.generateExternalIds(ctx, tenantId, []*v1.WorkflowNameTriggerOpts{opt})
@@ -563,17 +564,20 @@ func (a *AdminServiceImpl) TriggerWorkflowRun(ctx context.Context, req *contract
 
 	for _, collision := range idempotencyKeyCollisions {
 		if collision.RequestedExternalId == opt.ExternalId {
-			st, err := status.New(codes.AlreadyExists, "idempotency key collision").WithDetails(
+			detail, err := connect.NewErrorDetail(
 				&contracts.IdempotencyCollisionError{
 					ExistingRunExternalId: collision.ExistingExternalId.String(),
 				},
 			)
 
 			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to build idempotency collision error: %v", err)
+				return nil, fmt.Errorf("failed to build idempotency collision error: %w", err)
 			}
 
-			return nil, st.Err()
+			collisionErr := connect.NewError(connect.CodeAlreadyExists, errors.New("idempotency key collision"))
+			collisionErr.AddDetail(detail)
+
+			return nil, collisionErr
 		}
 	}
 
@@ -588,20 +592,20 @@ func (a *AdminServiceImpl) BranchDurableTask(ctx context.Context, req *contracts
 
 	taskExternalId, err := uuid.Parse(req.TaskExternalId)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, "invalid task_external_id")
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid task_external_id"))
 	}
 
 	a.analytics.Count(ctx, analytics.DurableTask, analytics.Branch)
 
 	task, err := a.repo.Tasks().GetTaskByExternalId(ctx, tenantId, taskExternalId, true)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "task not found: %v", err)
+		return nil, fmt.Errorf("failed to get task: %w", err)
 	}
 
 	result, err := a.repo.DurableEvents().HandleBranch(ctx, tenantId, req.NodeId, req.BranchId, task)
 
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to branch durable task: %v", err)
+		return nil, fmt.Errorf("failed to branch durable task: %w", err)
 	}
 
 	replayPayload := tasktypes.ReplayTasksPayload{
@@ -618,11 +622,11 @@ func (a *AdminServiceImpl) BranchDurableTask(ctx context.Context, req *contracts
 
 	msg, err := msgqueue.NewTenantMessage(tenantId, msgqueue.MsgIDReplayTasks, false, true, replayPayload)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to create replay message: %v", err)
+		return nil, fmt.Errorf("failed to create replay message: %w", err)
 	}
 
 	if err := a.mq.SendMessage(ctx, msgqueue.TASK_PROCESSING_QUEUE, msg); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to send replay message: %v", err)
+		return nil, fmt.Errorf("failed to send replay message: %w", err)
 	}
 
 	return &contracts.BranchDurableTaskResponse{
@@ -640,7 +644,7 @@ func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.Get
 	externalId, err := uuid.Parse(req.ExternalId)
 
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, "invalid external id")
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid external id"))
 	}
 
 	details, err := a.repo.Tasks().GetWorkflowRunResultDetails(ctx, tenantId, externalId)
@@ -650,7 +654,11 @@ func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.Get
 	}
 
 	if details == nil {
-		return nil, status.Error(codes.NotFound, "workflow run not found")
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("workflow run not found"))
+	}
+
+	if principal, ok := pkgauthz.PrincipalFrom(ctx).(pkgauthz.TokenPrincipal); ok && !principal.MayReadRun(details.AuthContext) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("this run token did not trigger that run"))
 	}
 
 	taskRunDetails := make(map[string]*contracts.TaskRunDetail)
@@ -689,9 +697,9 @@ func (a *AdminServiceImpl) GetRunDetails(ctx context.Context, req *contracts.Get
 		}
 	}
 
-	done := !listutils.Any(statuses, "QUEUED") && !listutils.Any(statuses, "RUNNING") && !listutils.Any(statuses, "EVICTED")
+	done := !enumerables.Any(statuses, "QUEUED") && !enumerables.Any(statuses, "RUNNING") && !enumerables.Any(statuses, "EVICTED")
 
-	anyEvicted := listutils.Any(statuses, "EVICTED")
+	anyEvicted := enumerables.Any(statuses, "EVICTED")
 
 	derivedStatusPtr, err := derivedWorkflowRunStatus.ToProto()
 
@@ -713,11 +721,13 @@ func (a *AdminServiceImpl) newTriggerOpt(
 	ctx context.Context,
 	tenantId uuid.UUID,
 	req *contracts.TriggerWorkflowRunRequest,
+	authContext []byte,
 ) (*v1.WorkflowNameTriggerOpts, error) {
 	t := &v1.TriggerTaskData{
 		WorkflowName:       req.WorkflowName,
 		Data:               req.Input,
 		AdditionalMetadata: req.AdditionalMetadata,
+		AuthContext:        authContext,
 	}
 
 	if len(req.DesiredWorkerLabels) > 0 {
@@ -726,7 +736,7 @@ func (a *AdminServiceImpl) newTriggerOpt(
 
 	if req.Priority != nil {
 		if *req.Priority < 1 || *req.Priority > 3 {
-			return nil, status.Errorf(codes.InvalidArgument, "priority must be between 1 and 3, got %d", *req.Priority)
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("priority must be between 1 and 3, got %d", *req.Priority))
 		}
 		t.Priority = req.Priority
 	}
@@ -807,7 +817,7 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 		namesNotFound := &v1.ErrNamesNotFound{}
 
 		if errors.As(err, &namesNotFound) {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(err.Error()))
 		}
 
 		return nil, fmt.Errorf("could not populate workflow info: %w", err)
@@ -821,10 +831,16 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 		}
 	}
 
-	// if we have _any_ runs to trigger with idempotency keys, we trigger everything in the batch directly to maintain atomicity
+	// Idempotent batches cannot fall back to the queue: the claim must happen in this
+	// transaction. Wait for a slot instead of fail-fast so a saturated gRPC fast-path
+	// does not return Internal to the client.
 	if hasIdempotencyKeys {
-		idempotencyKeyCollisions, err := a.tw.TriggerFromWorkflowNames(ctx, tenantId, optsToSend)
+		idempotencyKeyCollisions, err := a.tw.TriggerFromWorkflowNamesWaiting(ctx, tenantId, optsToSend)
 		if err != nil {
+			if errors.Is(err, trigger.ErrNoTriggerSlots) {
+				return nil, connect.NewError(connect.CodeResourceExhausted, err)
+			}
+
 			return nil, fmt.Errorf("could not trigger workflows: %w", err)
 		}
 		return idempotencyKeyCollisions, nil
@@ -844,24 +860,217 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 }
 
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
+	workflowVersion, err := a.putWorkflow(ctx, req, false)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &contracts.CreateWorkflowVersionResponse{
+		Id:         workflowVersion.WorkflowVersion.ID.String(),
+		WorkflowId: workflowVersion.WorkflowVersion.WorkflowId.String(),
+	}, nil
+}
+
+func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
+	}
+
+	workflowVersion, err := a.putWorkflow(ctx, req, true)
+
+	if err != nil {
+		return nil, err
+	}
+
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
+}
+
+func unsupportedDynamicDagFields(req *contracts.CreateWorkflowVersionRequest) []string {
+	var fields []string
+
+	if len(req.EventTriggers) > 0 {
+		fields = append(fields, "event_triggers")
+	}
+
+	if len(req.CronTriggers) > 0 || req.CronInput != nil {
+		fields = append(fields, "cron_triggers")
+	}
+
+	if req.Sticky != nil {
+		fields = append(fields, "sticky")
+	}
+
+	if req.Idempotency != nil {
+		fields = append(fields, "idempotency")
+	}
+
+	if len(req.DefaultFilters) > 0 {
+		fields = append(fields, "default_filters")
+	}
+
+	if req.RequiresAuth {
+		fields = append(fields, "requires_auth")
+	}
+
+	return fields
+}
+
+func (a *AdminServiceImpl) GetDynamicDag(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	workflowId, err := uuid.Parse(req.WorkflowId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+	}
+
+	workflowVersion, err := a.repo.Workflows().GetLatestWorkflowVersion(ctx, tenant.ID, workflowId)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	if !workflowVersion.WorkflowVersion.IsDynamicDag {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	return a.buildDynamicDag(ctx, tenant.ID, workflowVersion)
+}
+
+func (a *AdminServiceImpl) buildDynamicDag(ctx context.Context, tenantId uuid.UUID, workflowVersion *sqlcv1.GetWorkflowVersionForEngineRow) (*contracts.DynamicDag, error) {
+	steps, err := a.repo.Workflows().ListStepsByWorkflowVersionId(ctx, tenantId, workflowVersion.WorkflowVersion.ID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	stepIdToReadableId := make(map[uuid.UUID]string, len(steps))
+	stepIds := make([]uuid.UUID, len(steps))
+
+	for i, step := range steps {
+		stepIdToReadableId[step.ID] = step.ReadableId.String
+		stepIds[i] = step.ID
+	}
+
+	matchConditions, err := a.repo.Workflows().ListStepMatchConditions(ctx, tenantId, stepIds)
+
+	if err != nil {
+		return nil, err
+	}
+
+	stepIdToConditions := make(map[uuid.UUID]*contracts.TaskConditions)
+
+	for _, matchCondition := range matchConditions {
+		conditions, ok := stepIdToConditions[matchCondition.StepID]
+
+		if !ok {
+			conditions = &contracts.TaskConditions{}
+			stepIdToConditions[matchCondition.StepID] = conditions
+		}
+
+		action, err := enums.ToProto[contracts.Action](matchCondition.Action)
+
+		if err != nil {
+			return nil, err
+		}
+
+		base := &contracts.BaseMatchCondition{
+			ReadableDataKey: matchCondition.ReadableDataKey,
+			Action:          action,
+			OrGroupId:       matchCondition.OrGroupID.String(),
+			Expression:      matchCondition.Expression.String,
+		}
+
+		switch matchCondition.Kind {
+		case enums.V1StepMatchConditionKindPARENTOVERRIDE:
+			conditions.ParentOverrideConditions = append(conditions.ParentOverrideConditions, &contracts.ParentOverrideMatchCondition{
+				Base:             base,
+				ParentReadableId: matchCondition.ParentReadableID.String,
+			})
+		case enums.V1StepMatchConditionKindSLEEP:
+			conditions.SleepConditions = append(conditions.SleepConditions, &contracts.SleepMatchCondition{
+				Base:     base,
+				SleepFor: matchCondition.SleepDuration.String,
+			})
+		case enums.V1StepMatchConditionKindUSEREVENT:
+			conditions.UserEventConditions = append(conditions.UserEventConditions, &contracts.UserEventMatchCondition{
+				Base:         base,
+				UserEventKey: matchCondition.EventKey.String,
+			})
+		default:
+			return nil, fmt.Errorf("unknown match condition kind %q", matchCondition.Kind)
+		}
+	}
+
+	tasks := make([]*contracts.CreateTaskOpts, 0, len(steps))
+	var onFailureTask *contracts.CreateTaskOpts
+
+	for _, step := range steps {
+		if step.IsDagOrchestrator {
+			continue
+		}
+
+		parents := make([]string, len(step.Parents))
+
+		for i, parentId := range step.Parents {
+			parents[i] = stepIdToReadableId[parentId]
+		}
+
+		task := &contracts.CreateTaskOpts{
+			ReadableId: step.ReadableId.String,
+			Action:     step.ActionId,
+			Parents:    parents,
+			Conditions: stepIdToConditions[step.ID],
+		}
+
+		if step.JobKind == sqlcv1.JobKindONFAILURE {
+			onFailureTask = task
+		} else {
+			tasks = append(tasks, task)
+		}
+	}
+
+	return &contracts.DynamicDag{
+		Dag: &contracts.CreateWorkflowVersionRequest{
+			Name:            workflowVersion.WorkflowName,
+			Tasks:           tasks,
+			OnFailureTask:   onFailureTask,
+			InputJsonSchema: workflowVersion.WorkflowVersion.InputJsonSchema,
+		},
+		WorkflowId:        workflowVersion.WorkflowVersion.WorkflowId.String(),
+		WorkflowVersionId: workflowVersion.WorkflowVersion.ID.String(),
+	}, nil
+}
+
+func (a *AdminServiceImpl) putWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest, isDynamicDag bool) (*sqlcv1.GetWorkflowVersionForEngineRow, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 	a.analytics.Count(ctx, analytics.Workflow, analytics.Create, putWorkflowFeatureFlags(req))
 
-	createOpts, err := getCreateWorkflowOpts(req)
+	createOpts, err := getCreateWorkflowOpts(req, isDynamicDag)
 
 	if err != nil {
-		return nil, err
+		// the request could not be turned into workflow options: a malformed duration,
+		// expression or reference the caller supplied
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	// validate createOpts
 	if apiErrors, err := a.v.ValidateAPI(createOpts); err != nil {
 		return nil, err
 	} else if apiErrors != nil {
-		return nil, status.Error(
-			codes.InvalidArgument,
-			apiErrors.String(),
-		)
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(apiErrors.String()))
+	}
+
+	if err := validateMaxReassignmentsAllowed(createOpts, a.maxInternalRetryCount); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	currWorkflow, err := a.repo.Workflows().PutWorkflowVersion(
@@ -876,7 +1085,21 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 		var tenantConcurrencyErr *v1.TenantConcurrencyError
 
 		if errors.As(err, &tenantConcurrencyErr) {
-			return nil, status.Error(codes.InvalidArgument, tenantConcurrencyErr.Error())
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(tenantConcurrencyErr.Error()))
+		}
+
+		// a cycle among the tasks is a property of the workflow as declared; only a changed
+		// declaration can fix it
+		var cycleErr *v1.JobRunHasCycleError
+
+		if errors.As(err, &cycleErr) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(cycleErr.Error()))
+		}
+
+		var dynamicDagErr *v1.DynamicDagError
+
+		if errors.As(err, &dynamicDagErr) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(dynamicDagErr.Error()))
 		}
 
 		return nil, err
@@ -884,15 +1107,9 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 
 	if len(createOpts.CronTriggers) > 0 {
 		msg := tasktypes.NewCronUpdateMessage(tenantId, msgqueue.MsgIDCronUpdate)
-		err = a.mq.SendMessage(ctx, msgqueue.TICKER_UPDATE_QUEUE, msg)
+		err = a.pubsub.Pub(ctx, msgqueue.CronRefreshTopic(), msg)
 		if err != nil {
 			a.l.Err(err).Ctx(ctx).Msg("could not send cron trigger update message")
-		}
-	}
-
-	if currWorkflow.WorkflowVersion.IsUsingDagOperator {
-		if err := a.ensureDAGOperator(ctx, tenantId); err != nil {
-			a.l.Err(err).Ctx(ctx).Msg("could not ensure DAG operator for tenant")
 		}
 	}
 
@@ -934,36 +1151,7 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 		}()
 	}
 
-	return &contracts.CreateWorkflowVersionResponse{
-		Id:         currWorkflow.WorkflowVersion.ID.String(),
-		WorkflowId: currWorkflow.WorkflowVersion.WorkflowId.String(),
-	}, nil
-}
-
-func (a *AdminServiceImpl) ensureDAGOperator(ctx context.Context, tenantId uuid.UUID) error {
-	exists, err := a.repo.Operators().HasDAGOperator(ctx, tenantId)
-
-	if err != nil {
-		return fmt.Errorf("could not check for DAG operator: %w", err)
-	}
-
-	if exists {
-		return nil
-	}
-
-	config, err := json.Marshal(struct{}{})
-
-	if err != nil {
-		return fmt.Errorf("could not marshal DAG operator config: %w", err)
-	}
-
-	_, err = a.repo.Operators().CreateOperator(ctx, tenantId, v1.CreateOperatorOpts{
-		Name:   "default",
-		Kind:   sqlcv1.V1OperatorKindDAG,
-		Config: config,
-	})
-
-	return err
+	return currWorkflow, nil
 }
 
 func getActionsForTasks(tasks []*contracts.CreateTaskOpts) ([]string, error) {
@@ -984,16 +1172,38 @@ func getActionsForTasks(tasks []*contracts.CreateTaskOpts) ([]string, error) {
 	return actions, nil
 }
 
-func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.CreateWorkflowVersionOpts, error) {
+func validateMaxReassignmentsAllowed(createOpts *v1.CreateWorkflowVersionOpts, maxInternalRetryCount int32) error {
+	for _, task := range createOpts.Tasks {
+		if err := validateTaskMaxReassignmentsAllowed(task, maxInternalRetryCount); err != nil {
+			return err
+		}
+	}
+
+	if createOpts.OnFailure != nil {
+		return validateTaskMaxReassignmentsAllowed(*createOpts.OnFailure, maxInternalRetryCount)
+	}
+
+	return nil
+}
+
+func validateTaskMaxReassignmentsAllowed(task v1.CreateStepOpts, maxInternalRetryCount int32) error {
+	if task.MaxReassignmentsAllowed != nil && *task.MaxReassignmentsAllowed > maxInternalRetryCount {
+		return fmt.Errorf(
+			"task %s sets max_reassignments_allowed to %d, which is above the maximum allowed of %d",
+			task.ReadableId, *task.MaxReassignmentsAllowed, maxInternalRetryCount,
+		)
+	}
+
+	return nil
+}
+
+func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest, isDynamicDag bool) (*v1.CreateWorkflowVersionOpts, error) {
 	tasks, err := getCreateTaskOpts(req.Tasks, "DEFAULT")
 
 	if err != nil {
 		if errors.Is(err, v1.ErrDagParentNotFound) {
 			// Extract the additional error information
-			return nil, status.Error(
-				codes.InvalidArgument,
-				err.Error(),
-			)
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(err.Error()))
 		}
 
 		return nil, err
@@ -1015,37 +1225,27 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		onFailureTask = &onFailureTasks[0]
 	}
 
-	var sticky *string
-
-	if req.Sticky != nil {
-		s := req.Sticky.String()
-		sticky = &s
+	sticky, err := enums.FromProtoPtr[sqlcv1.StickyStrategy](req.Sticky)
+	if err != nil {
+		return nil, err
 	}
 
 	var concurrency []v1.CreateConcurrencyOpts
 
 	if req.Concurrency != nil {
 		if req.Concurrency.Expression == "" {
-			return nil, status.Error(
-				codes.InvalidArgument,
-				"CEL expression is required for concurrency",
-			)
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("CEL expression is required for concurrency"))
 		}
 
 		tenantScoped := req.Concurrency.IsTenantScoped != nil && *req.Concurrency.IsTenantScoped
 
 		if tenantScoped && (req.Concurrency.Name == nil || *req.Concurrency.Name == "") {
-			return nil, status.Error(
-				codes.InvalidArgument,
-				"a name is required for tenant-scoped concurrency",
-			)
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("a name is required for tenant-scoped concurrency"))
 		}
 
-		var limitStrategy *string
-
-		if req.Concurrency.LimitStrategy != nil && req.Concurrency.LimitStrategy.String() != "" {
-			s := req.Concurrency.LimitStrategy.String()
-			limitStrategy = &s
+		limitStrategy, err := enums.FromProtoPtr[enums.V1ConcurrencyStrategy](req.Concurrency.LimitStrategy)
+		if err != nil {
+			return nil, err
 		}
 
 		var name string
@@ -1055,7 +1255,7 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		}
 
 		concurrency = append(concurrency, v1.CreateConcurrencyOpts{
-			LimitStrategy:     limitStrategy,
+			LimitStrategy:     (*string)(limitStrategy),
 			Expression:        req.Concurrency.Expression,
 			MaxRuns:           req.Concurrency.MaxRuns,
 			Name:              name,
@@ -1066,26 +1266,18 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 
 	for _, c := range req.ConcurrencyArr {
 		if c.Expression == "" {
-			return nil, status.Error(
-				codes.InvalidArgument,
-				"CEL expression is required for concurrency",
-			)
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("CEL expression is required for concurrency"))
 		}
 
 		tenantScoped := c.IsTenantScoped != nil && *c.IsTenantScoped
 
 		if tenantScoped && (c.Name == nil || *c.Name == "") {
-			return nil, status.Error(
-				codes.InvalidArgument,
-				"a name is required for tenant-scoped concurrency",
-			)
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("a name is required for tenant-scoped concurrency"))
 		}
 
-		var limitStrategy *string
-
-		if c.LimitStrategy != nil && c.LimitStrategy.String() != "" {
-			s := c.LimitStrategy.String()
-			limitStrategy = &s
+		limitStrategy, err := enums.FromProtoPtr[enums.V1ConcurrencyStrategy](c.LimitStrategy)
+		if err != nil {
+			return nil, err
 		}
 
 		var name string
@@ -1095,7 +1287,7 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		}
 
 		concurrency = append(concurrency, v1.CreateConcurrencyOpts{
-			LimitStrategy:     limitStrategy,
+			LimitStrategy:     (*string)(limitStrategy),
 			Expression:        c.Expression,
 			MaxRuns:           c.MaxRuns,
 			Name:              name,
@@ -1138,7 +1330,11 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		method := sqlcv1.IdempotencyMethodTTL
 
 		if req.Idempotency.Method != nil {
-			method = sqlcv1.IdempotencyMethod(req.Idempotency.Method.String())
+			m, err := enums.FromProto[sqlcv1.IdempotencyMethod](*req.Idempotency.Method)
+			if err != nil {
+				return nil, err
+			}
+			method = m
 		}
 
 		idempotency = &v1.IdempotencyConfig{
@@ -1157,11 +1353,13 @@ func getCreateWorkflowOpts(req *contracts.CreateWorkflowVersionRequest) (*v1.Cre
 		CronInput:       cronInput,
 		Tasks:           tasks,
 		OnFailure:       onFailureTask,
-		Sticky:          sticky,
+		Sticky:          (*string)(sticky),
 		DefaultPriority: req.DefaultPriority,
+		RequiresAuth:    req.RequiresAuth,
 		DefaultFilters:  defaultFilters,
 		InputJsonSchema: req.InputJsonSchema,
 		Idempotency:     idempotency,
+		IsDynamicDag:    isDynamicDag,
 	}, nil
 }
 
@@ -1228,16 +1426,17 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 
 		// Create the step with minimal required fields
 		steps[j] = v1.CreateStepOpts{
-			ReadableId:          stepCp.ReadableId,
-			Action:              parsedAction.String(),
-			Parents:             nil, // Will be set safely below
-			Retries:             &retries,
-			DesiredWorkerLabels: affinity,
-			TriggerConditions:   make([]v1.CreateStepMatchConditionOpt, 0),
-			RateLimits:          make([]v1.CreateWorkflowStepRateLimitOpts, 0), // Initialize to avoid nil
-			ScheduleTimeout:     stepCp.ScheduleTimeout,
-			IsDurable:           stepCp.IsDurable,
-			SlotRequests:        nil,
+			ReadableId:              stepCp.ReadableId,
+			Action:                  parsedAction.String(),
+			Parents:                 nil, // Will be set safely below
+			Retries:                 &retries,
+			DesiredWorkerLabels:     affinity,
+			TriggerConditions:       make([]v1.CreateStepMatchConditionOpt, 0),
+			RateLimits:              make([]v1.CreateWorkflowStepRateLimitOpts, 0), // Initialize to avoid nil
+			ScheduleTimeout:         stepCp.ScheduleTimeout,
+			IsDurable:               stepCp.IsDurable,
+			SlotRequests:            nil,
+			MaxReassignmentsAllowed: stepCp.MaxReassignmentsAllowed,
 		}
 
 		if stepCp.SlotRequests != nil {
@@ -1321,10 +1520,15 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 
 					eventKey := userEventCondition.UserEventKey
 
+					action, err := enums.FromProto[enums.V1MatchConditionAction](userEventCondition.Base.Action)
+					if err != nil {
+						return nil, err
+					}
+
 					steps[j].TriggerConditions = append(steps[j].TriggerConditions, v1.CreateStepMatchConditionOpt{
 						MatchConditionKind: "USER_EVENT",
 						ReadableDataKey:    userEventCondition.Base.ReadableDataKey,
-						Action:             userEventCondition.Base.Action.String(),
+						Action:             string(action),
 						OrGroupId:          orGroupId,
 						Expression:         userEventCondition.Base.Expression,
 						EventKey:           &eventKey,
@@ -1353,10 +1557,15 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 						return nil, fmt.Errorf("invalid OrGroupId in SleepCondition for step %s: %w", stepCp.ReadableId, err)
 					}
 
+					action, err := enums.FromProto[enums.V1MatchConditionAction](sleepCondition.Base.Action)
+					if err != nil {
+						return nil, err
+					}
+
 					steps[j].TriggerConditions = append(steps[j].TriggerConditions, v1.CreateStepMatchConditionOpt{
 						MatchConditionKind: "SLEEP",
 						ReadableDataKey:    sleepCondition.Base.ReadableDataKey,
-						Action:             sleepCondition.Base.Action.String(),
+						Action:             string(action),
 						OrGroupId:          orGroupId,
 						SleepDuration:      &duration,
 					})
@@ -1385,10 +1594,15 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 						return nil, fmt.Errorf("invalid OrGroupId in ParentOverrideCondition for step %s: %w", stepCp.ReadableId, err)
 					}
 
+					action, err := enums.FromProto[enums.V1MatchConditionAction](parentOverrideCondition.Base.Action)
+					if err != nil {
+						return nil, err
+					}
+
 					steps[j].TriggerConditions = append(steps[j].TriggerConditions, v1.CreateStepMatchConditionOpt{
 						MatchConditionKind: "PARENT_OVERRIDE",
 						ReadableDataKey:    parentReadableId,
-						Action:             parentOverrideCondition.Base.Action.String(),
+						Action:             string(action),
 						Expression:         parentOverrideCondition.Base.Expression,
 						OrGroupId:          orGroupId,
 						ParentReadableId:   &parentReadableId,
@@ -1406,26 +1620,18 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 				}
 
 				if concurrency.Expression == "" {
-					return nil, status.Error(
-						codes.InvalidArgument,
-						fmt.Sprintf("CEL expression is required for concurrency (step %s)", stepCp.ReadableId),
-					)
+					return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("CEL expression is required for concurrency (step %s)", stepCp.ReadableId))
 				}
 
 				tenantScoped := concurrency.IsTenantScoped != nil && *concurrency.IsTenantScoped
 
 				if tenantScoped && (concurrency.Name == nil || *concurrency.Name == "") {
-					return nil, status.Error(
-						codes.InvalidArgument,
-						fmt.Sprintf("a name is required for tenant-scoped concurrency (step %s)", stepCp.ReadableId),
-					)
+					return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("a name is required for tenant-scoped concurrency (step %s)", stepCp.ReadableId))
 				}
 
-				var limitStrategy *string
-
-				if concurrency.LimitStrategy != nil && concurrency.LimitStrategy.String() != "" {
-					s := concurrency.LimitStrategy.String()
-					limitStrategy = &s
+				limitStrategy, err := enums.FromProtoPtr[enums.V1ConcurrencyStrategy](concurrency.LimitStrategy)
+				if err != nil {
+					return nil, err
 				}
 
 				var name string
@@ -1437,7 +1643,7 @@ func getCreateTaskOpts(tasks []*contracts.CreateTaskOpts, kind string) ([]v1.Cre
 				steps[j].Concurrency = append(steps[j].Concurrency, v1.CreateConcurrencyOpts{
 					Expression:        concurrency.Expression,
 					MaxRuns:           concurrency.MaxRuns,
-					LimitStrategy:     limitStrategy,
+					LimitStrategy:     (*string)(limitStrategy),
 					Name:              name,
 					IsTenantScoped:    tenantScoped,
 					MaxRunsExpression: concurrency.MaxRunsExpression,
@@ -1543,18 +1749,13 @@ func putWorkflowFeatureFlags(req *contracts.CreateWorkflowVersionRequest) map[st
 func protoMapToDesiredWorkerLabels(m map[string]*contracts.DesiredWorkerLabels) []*sqlcv1.GetDesiredLabelsRow {
 	labels := make([]*sqlcv1.GetDesiredLabelsRow, 0, len(m))
 	for key, label := range m {
-		var comparator *string
-		if label.Comparator != nil {
-			c := label.Comparator.String()
-			comparator = &c
-		}
 		labels = append(labels, v1.ProtoToDesiredWorkerLabel(
 			key,
 			label.StrValue,
 			label.IntValue,
 			label.Required,
 			label.Weight,
-			comparator,
+			label.Comparator,
 		))
 	}
 	return labels

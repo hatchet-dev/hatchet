@@ -1,7 +1,5 @@
-import {
-  CloudOrganizationSettings,
-  OrganizationSettingsSection,
-} from '@/pages/main/v1/tenant-settings/organization';
+import type { OrganizationSettingsSection } from '@/pages/main/v1/tenant-settings/organization';
+import { CloudOrganizationSettings } from '@/pages/main/v1/tenant-settings/organization';
 import { appRoutes } from '@/router';
 import { useParams } from '@tanstack/react-router';
 
@@ -37,6 +35,6 @@ export function OrganizationSsoPage() {
   return <OrganizationSectionPage section="sso" />;
 }
 
-export function OrganizationAuditLogPage() {
-  return <OrganizationSectionPage section="audit-log" />;
+export function OrganizationCompliancePage() {
+  return <OrganizationSectionPage section="compliance" />;
 }

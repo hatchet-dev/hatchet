@@ -13,9 +13,9 @@ import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { WorkflowsGuard } from '@/components/v1/molecules/empty-state/workflows-guard';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useSidePanel } from '@/hooks/use-side-panel';
-import { V1Filter } from '@/lib/api';
+import type { V1Filter } from '@/lib/api';
 import { docsPages } from '@/lib/generated/docs';
-import { VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 
 export default function FiltersPage() {
   return (
@@ -45,6 +45,7 @@ function Filters() {
     error,
     isLoading,
     isRefetching,
+    isPlaceholderData,
     columnFilters,
     setColumnFilters,
     workflowIdToName,
@@ -83,6 +84,7 @@ function Filters() {
     <DataTable
       error={error}
       isLoading={isLoading}
+      isPlaceholderData={isPlaceholderData}
       columns={tableColumns}
       data={filters}
       filters={[
@@ -121,7 +123,7 @@ function Filters() {
       showSelectedRows={false}
       refetchProps={{
         isRefetching,
-        onRefetch: refetch,
+        onRefetch: () => void refetch(),
       }}
     />
   );
