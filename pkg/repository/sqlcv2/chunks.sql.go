@@ -192,7 +192,7 @@ FROM
     v2_stream_chunk
 WHERE
     partition_id = ANY($1::smallint[])
-    AND state = 'DROPPED'
+    AND state = 'COLD_STORAGE'
     AND uploaded_at <= now() - $2::interval
 ORDER BY
     id
@@ -210,7 +210,7 @@ type ListExpirableChunksRow struct {
 	ObjectKey pgtype.Text `json:"object_key"`
 }
 
-// Dropped chunks past the total retention: their object is deleted, then the row becomes a tombstone.
+// Cold-storage chunks past the total retention: their object is deleted, then the row becomes a tombstone.
 func (q *Queries) ListExpirableChunks(ctx context.Context, db DBTX, arg ListExpirableChunksParams) ([]*ListExpirableChunksRow, error) {
 	rows, err := db.Query(ctx, listExpirableChunks, arg.PartitionIds, arg.Retention, arg.RowLimit)
 	if err != nil {

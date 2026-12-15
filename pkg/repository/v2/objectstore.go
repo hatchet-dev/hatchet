@@ -33,10 +33,12 @@ type ObjectStore interface {
 // ErrObjectNotFound is what a read of a deleted object returns, whatever the store.
 var ErrObjectNotFound = errors.New("object not found")
 
-// ChunkObjectKey is the object key of a chunk: derived from the id, so a retried export overwrites
-// the same object (v2_stream_chunk.object_key).
-func ChunkObjectKey(chunkID int64) string {
-	return fmt.Sprintf("chunks/p%d/c%d.hcl", chunkPartition(chunkID), chunkID)
+// ChunkObjectKey is the object key of a chunk: derived from the id and the block size, so a retried
+// export overwrites the same object (v2_stream_chunk.object_key), and two exporters that cut blocks
+// differently (a rolling change of the block size) write two objects, each marked with its own block
+// index; readers take the key from the row.
+func ChunkObjectKey(chunkID int64, blockSize int) string {
+	return fmt.Sprintf("chunks/p%d/c%d.b%d.hcl", chunkPartition(chunkID), chunkID, blockSize)
 }
 
 // S3ObjectStoreConfig is the v1 payload store's S3 configuration (cloud's S3ExternalStoreConfig):

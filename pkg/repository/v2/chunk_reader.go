@@ -106,7 +106,7 @@ func (r *chunkReader) object(ctx context.Context, chunkID int64) (*chunkObject, 
 	switch row.State {
 	case sqlcv2.V2ChunkStateEXPIRED:
 		return nil, ErrChunkExpired
-	case sqlcv2.V2ChunkStateUPLOADED, sqlcv2.V2ChunkStateDROPPED:
+	case sqlcv2.V2ChunkStateUPLOADED, sqlcv2.V2ChunkStateCOLDSTORAGE:
 	case sqlcv2.V2ChunkStatePENDING, sqlcv2.V2ChunkStateOPEN, sqlcv2.V2ChunkStateCLOSING, sqlcv2.V2ChunkStateSEALED:
 		return nil, ErrChunkNotOffloaded
 	default:

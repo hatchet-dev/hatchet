@@ -8,7 +8,6 @@ package v2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -232,12 +231,8 @@ func (e *ChunkExporter) export(ctx context.Context, owned []int16) {
 			res, err := e.repo.Offload().ExportChunk(gctx, chunkID, e.opts.BlockSize)
 
 			if err != nil {
-				// the chunk stays SEALED: the next tick tries again (a chunk another process is
-				// exporting right now is simply not ours this tick)
-				if !errors.Is(err, repov2.ErrChunkBusy) {
-					e.l.Error().Err(err).Int64("chunk_id", chunkID).Msg("v2 chunk exporter: export failed")
-				}
-
+				// the chunk stays SEALED: the next tick tries again
+				e.l.Error().Err(err).Int64("chunk_id", chunkID).Msg("v2 chunk exporter: export failed")
 				return nil
 			}
 

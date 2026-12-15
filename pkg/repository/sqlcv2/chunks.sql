@@ -53,7 +53,7 @@ SELECT
     v2_drop_chunk_table(@chunk_id::bigint)::integer AS dropped;
 
 -- name: ListExpirableChunks :many
--- Dropped chunks past the total retention: their object is deleted, then the row becomes a tombstone.
+-- Cold-storage chunks past the total retention: their object is deleted, then the row becomes a tombstone.
 SELECT
     id,
     object_key
@@ -61,7 +61,7 @@ FROM
     v2_stream_chunk
 WHERE
     partition_id = ANY(@partition_ids::smallint[])
-    AND state = 'DROPPED'
+    AND state = 'COLD_STORAGE'
     AND uploaded_at <= now() - @retention::interval
 ORDER BY
     id

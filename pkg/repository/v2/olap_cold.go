@@ -14,7 +14,7 @@ import (
 
 // The cold side of the OLAP readers (06-offload.md): the ChunkReader the API's reads use serves a
 // chunk whose rows are in Postgres through pgChunkReader and a chunk whose Postgres copy is gone
-// (DROPPED) from its object through the object-store reader, so the retention boundary the list
+// (COLD_STORAGE) from its object through the object-store reader, so the retention boundary the list
 // paths truncate at (ErrChunkOffloaded) is the end of the object store, not of Postgres.
 type coldChunkReader struct {
 	pg   ChunkReader
@@ -44,7 +44,7 @@ func isColdErr(err, target error) bool {
 	return errors.Is(err, target)
 }
 
-// useCold says the Postgres reader could not serve the chunk (it is DROPPED, or its table went
+// useCold says the Postgres reader could not serve the chunk (it is COLD_STORAGE, or its table went
 // between the chunk list and the probe) and the object store is the place to look.
 func useCold(err error) bool {
 	return IsChunkOffloaded(err)

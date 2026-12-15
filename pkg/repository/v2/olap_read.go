@@ -344,7 +344,7 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 		pr := cold[i]
 
 		for _, c := range pr.chunks {
-			ev, err := reader.ReadEvent(ctx, Chunk{ID: c, PartitionID: chunkPartition(c), State: sqlcv2.V2ChunkStateDROPPED}, pr.row.TenantNamespaceID, pr.row.ID, pr.eventID)
+			ev, err := reader.ReadEvent(ctx, Chunk{ID: c, PartitionID: chunkPartition(c), State: sqlcv2.V2ChunkStateCOLDSTORAGE}, pr.row.TenantNamespaceID, pr.row.ID, pr.eventID)
 
 			if err != nil {
 				if IsChunkOffloaded(err) {

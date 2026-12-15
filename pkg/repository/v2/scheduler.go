@@ -240,7 +240,7 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 	return state, nil
 }
 
-// goneChunks is the set of the given chunks that have no Postgres copy (DROPPED or EXPIRED).
+// goneChunks is the set of the given chunks that have no Postgres copy (COLD_STORAGE or EXPIRED).
 func (r *sharedRepository) goneChunks(ctx context.Context, db sqlcv2.DBTX, chunkIDs []int64) (map[int64]bool, error) {
 	if len(chunkIDs) == 0 {
 		return nil, nil
@@ -255,7 +255,7 @@ func (r *sharedRepository) goneChunks(ctx context.Context, db sqlcv2.DBTX, chunk
 	gone := make(map[int64]bool)
 
 	for _, row := range rows {
-		if row.State == sqlcv2.V2ChunkStateDROPPED || row.State == sqlcv2.V2ChunkStateEXPIRED {
+		if row.State == sqlcv2.V2ChunkStateCOLDSTORAGE || row.State == sqlcv2.V2ChunkStateEXPIRED {
 			gone[row.ID] = true
 		}
 	}

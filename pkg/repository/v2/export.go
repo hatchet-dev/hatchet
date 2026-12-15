@@ -2,7 +2,6 @@ package v2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -21,8 +20,8 @@ type OffloadRepository interface {
 	// Enabled says whether an object store is configured; without one nothing here runs.
 	Enabled() bool
 	ListSealedChunks(ctx context.Context, partitionIDs []int16) ([]int64, error)
-	// ExportChunk streams the chunk table in primary-key order into the object format, uploads it
-	// under the chunk's key and marks the row uploaded.
+	// ExportChunk reads the chunk table in primary-key order, a page per statement, into the object
+	// format, uploads it under the chunk's key and marks the row uploaded in a statement of its own.
 	ExportChunk(ctx context.Context, chunkID int64, blockSize int) (*ExportResult, error)
 	// DropChunkTables drops the Postgres copy of the partitions' uploaded chunks past the hot
 	// retention; it returns the chunks dropped.
@@ -33,9 +32,6 @@ type OffloadRepository interface {
 	// AgeBlockIndexes nulls the block index copy of chunks uploaded before the cutoff.
 	AgeBlockIndexes(ctx context.Context, uploadedBefore time.Time) (int, error)
 }
-
-// ErrChunkBusy: another process is exporting the chunk right now.
-var ErrChunkBusy = errors.New("chunk is being exported by another process")
 
 // ExportResult is what one export wrote.
 type ExportResult struct {
@@ -76,9 +72,26 @@ func (r *offloadRepository) ListSealedChunks(ctx context.Context, partitionIDs [
 	return ids, nil
 }
 
-// exportSelect reads the chunk table in primary-key order: an index scan, never a sort (the
-// template name is rewritten to the chunk's table).
-const exportSelect = `SELECT tenant_namespace_id, topic_id, id, kind, inserted_at, payload FROM v2_stream_event ORDER BY tenant_namespace_id, topic_id, id`
+// exportPage is how many rows one page of the export reads at most, and exportPageBytes how many
+// payload bytes a page should stay under: the page after one that went over asks for half the
+// rows, the page after one well under asks for twice (v1's cutover sizes its window by bytes the
+// same way, OptimizePayloadWindowSize). Each page is its own statement under the v2 pool's
+// statement timeout, read whole into memory before its rows go to the upload, so a slow upload
+// never holds a statement open: no transaction and no snapshot span the export, and a long export
+// holds back neither vacuum nor the tails' safe rule (rule 11), the same keyset walk as v1's payload
+// cutover (ProcessPayloadCutoverBatch, by the last external id).
+const (
+	exportPage      = 10000
+	exportPageBytes = 32 << 20
+)
+
+// exportSelectFirst and exportSelectAfter read the chunk table in primary-key order, a page at a
+// time: an index scan, never a sort (the template name is rewritten to the chunk's table). The
+// second continues after the last row of the previous page.
+const (
+	exportSelectFirst = `SELECT tenant_namespace_id, topic_id, id, kind, inserted_at, payload FROM v2_stream_event ORDER BY tenant_namespace_id, topic_id, id LIMIT $1`
+	exportSelectAfter = `SELECT tenant_namespace_id, topic_id, id, kind, inserted_at, payload FROM v2_stream_event WHERE (tenant_namespace_id, topic_id, id) > ($2, $3, $4) ORDER BY tenant_namespace_id, topic_id, id LIMIT $1`
+)
 
 func (r *offloadRepository) ExportChunk(ctx context.Context, chunkID int64, blockSize int) (*ExportResult, error) {
 	store := r.objectStore()
@@ -87,45 +100,14 @@ func (r *offloadRepository) ExportChunk(ctx context.Context, chunkID int64, bloc
 		return nil, ErrNoObjectStore
 	}
 
-	// one transaction for the read, the upload and the mark: the mark rides on the same connection
-	// (no second one is acquired while this one is held), and an advisory lock on the chunk id
-	// serializes two processes exporting the same chunk during a membership change, so the object
-	// and the block index that is marked always come from one export. READ COMMITTED, so the state
-	// check after the lock sees the export that held it before (a sealed table is immutable, the
-	// one streaming statement has one snapshot anyway). The transaction writes nothing until the
-	// mark, so it holds no xid while it streams (rule 11: a long write transaction stalls the
-	// tails); uploaded_at is the transaction's now(), the export's start.
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
-
-	if err != nil {
-		return nil, err
-	}
-
-	defer tx.Rollback(context.Background()) // nolint:errcheck
-
-	// a whole chunk takes longer than the v2 pool's statement timeout; the read streams, so the
-	// session is never idle in transaction while it runs
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
-		return nil, err
-	}
-
-	if _, err := tx.Exec(ctx, "SET LOCAL idle_in_transaction_session_timeout = 0"); err != nil {
-		return nil, err
-	}
-
-	var locked bool
-
-	if err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock($1)", chunkID).Scan(&locked); err != nil {
-		return nil, err
-	}
-
-	if !locked {
-		return nil, ErrChunkBusy
-	}
-
+	// no transaction spans the export: a SEALED chunk is immutable (its table refuses inserts), so
+	// the pages need no common snapshot, and the mark is a short statement of its own at the end.
+	// Two processes exporting one chunk during a JOBS membership change write the same object
+	// twice (the key and the content are determined by the chunk and the block size) and both
+	// marks are accepted; nothing is corrupted.
 	var state sqlcv2.V2ChunkState
 
-	if err := tx.QueryRow(ctx, "SELECT state FROM v2_stream_chunk WHERE id = $1", chunkID).Scan(&state); err != nil {
+	if err := r.pool.QueryRow(ctx, "SELECT state FROM v2_stream_chunk WHERE id = $1", chunkID).Scan(&state); err != nil {
 		return nil, fmt.Errorf("could not read chunk %d: %w", chunkID, err)
 	}
 
@@ -133,15 +115,7 @@ func (r *offloadRepository) ExportChunk(ctx context.Context, chunkID int64, bloc
 		return nil, fmt.Errorf("chunk %d is %s, not SEALED", chunkID, state)
 	}
 
-	rows, err := tx.Query(ctx, sqlcv2.RewriteForChunk(exportSelect, chunkID))
-
-	if err != nil {
-		return nil, fmt.Errorf("could not read chunk %d: %w", chunkID, err)
-	}
-
-	defer rows.Close()
-
-	key := ChunkObjectKey(chunkID)
+	key := ChunkObjectKey(chunkID, blockSize)
 	pr, pw := io.Pipe()
 	uploaded := make(chan struct {
 		n   int64
@@ -163,51 +137,58 @@ func (r *offloadRepository) ExportChunk(ctx context.Context, chunkID int64, bloc
 	res := &ExportResult{ChunkID: chunkID, ObjectKey: key}
 
 	var (
-		ev        StoredEvent
-		inserted  pgtype.Timestamptz
-		kind      int16
 		minID     int64
 		maxID     int64
 		lastNS    int64
 		lastTopic uuid.UUID
-		writeErr  error
+		lastID    int64
 	)
 
-	for rows.Next() {
-		if err := rows.Scan(&ev.TenantNamespaceID, &ev.TopicID, &ev.ID, &kind, &inserted, &ev.Payload); err != nil {
-			writeErr = fmt.Errorf("could not scan chunk %d: %w", chunkID, err)
-			break
+	// one page per statement, in primary-key order, each from after the last row of the one
+	// before; a page is read whole and its statement is over before its rows go to the upload
+	writeErr := func() error {
+		limit := exportPage
+
+		for {
+			page, pageBytes, err := r.readExportPage(ctx, chunkID, limit, res.Events > 0, lastNS, lastTopic, lastID)
+
+			if err != nil {
+				return err
+			}
+
+			for _, ev := range page {
+				if err := cw.add(ev); err != nil {
+					return err
+				}
+
+				if res.Events == 0 || ev.ID < minID {
+					minID = ev.ID
+				}
+
+				if ev.ID > maxID {
+					maxID = ev.ID
+				}
+
+				if res.Events == 0 || ev.TenantNamespaceID != lastNS || ev.TopicID != lastTopic {
+					res.Topics++
+				}
+
+				lastNS, lastTopic, lastID = ev.TenantNamespaceID, ev.TopicID, ev.ID
+				res.Events++
+				res.RawBytes += int64(len(ev.Payload))
+			}
+
+			if len(page) < limit {
+				return nil
+			}
+
+			if pageBytes > exportPageBytes && limit > 1 {
+				limit /= 2
+			} else if pageBytes < exportPageBytes/4 && limit < exportPage {
+				limit = min(limit*2, exportPage)
+			}
 		}
-
-		ev.Kind, ev.InsertedAt = EventKind(kind), inserted.Time
-
-		if err := cw.add(ev); err != nil {
-			writeErr = err
-			break
-		}
-
-		if res.Events == 0 || ev.ID < minID {
-			minID = ev.ID
-		}
-
-		if ev.ID > maxID {
-			maxID = ev.ID
-		}
-
-		if res.Events == 0 || ev.TenantNamespaceID != lastNS || ev.TopicID != lastTopic {
-			res.Topics++
-			lastNS, lastTopic = ev.TenantNamespaceID, ev.TopicID
-		}
-
-		res.Events++
-		res.RawBytes += int64(len(ev.Payload))
-	}
-
-	if writeErr == nil {
-		writeErr = rows.Err()
-	}
-
-	rows.Close()
+	}()
 
 	var footer []byte
 
@@ -229,7 +210,8 @@ func (r *offloadRepository) ExportChunk(ctx context.Context, chunkID int64, bloc
 
 	res.ObjectBytes, res.Blocks = up.n, len(cw.entries)
 
-	err = r.queries.MarkChunkUploaded(ctx, tx, sqlcv2.MarkChunkUploadedParams{
+	// the mark is one short statement (uploaded_at is its now()), accepted on SEALED and UPLOADED
+	err := r.queries.MarkChunkUploaded(ctx, r.pool, sqlcv2.MarkChunkUploadedParams{
 		ChunkID:     chunkID,
 		ObjectKey:   key,
 		ObjectBytes: res.ObjectBytes,
@@ -246,7 +228,54 @@ func (r *offloadRepository) ExportChunk(ctx context.Context, chunkID int64, bloc
 		return nil, fmt.Errorf("could not mark chunk %d uploaded: %w", chunkID, err)
 	}
 
-	return res, tx.Commit(ctx)
+	return res, nil
+}
+
+// readExportPage reads one page of the chunk table, after the given row when after is set, and
+// returns it with its payload bytes. The statement is over when it returns.
+func (r *offloadRepository) readExportPage(ctx context.Context, chunkID int64, limit int, after bool, afterNS int64, afterTopic uuid.UUID, afterID int64) ([]StoredEvent, int64, error) {
+	var (
+		rows pgx.Rows
+		err  error
+	)
+
+	if after {
+		rows, err = r.pool.Query(ctx, sqlcv2.RewriteForChunk(exportSelectAfter, chunkID), limit, afterNS, afterTopic, afterID)
+	} else {
+		rows, err = r.pool.Query(ctx, sqlcv2.RewriteForChunk(exportSelectFirst, chunkID), limit)
+	}
+
+	if err != nil {
+		return nil, 0, fmt.Errorf("could not read chunk %d: %w", chunkID, err)
+	}
+
+	defer rows.Close()
+
+	page := make([]StoredEvent, 0, limit)
+
+	var bytes int64
+
+	for rows.Next() {
+		var (
+			ev       StoredEvent
+			inserted pgtype.Timestamptz
+			kind     int16
+		)
+
+		if err := rows.Scan(&ev.TenantNamespaceID, &ev.TopicID, &ev.ID, &kind, &inserted, &ev.Payload); err != nil {
+			return nil, 0, fmt.Errorf("could not scan chunk %d: %w", chunkID, err)
+		}
+
+		ev.Kind, ev.InsertedAt = EventKind(kind), inserted.Time
+		page = append(page, ev)
+		bytes += int64(len(ev.Payload))
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("could not read chunk %d: %w", chunkID, err)
+	}
+
+	return page, bytes, nil
 }
 
 func (r *offloadRepository) DropChunkTables(ctx context.Context, partitionIDs []int16, retention time.Duration) ([]int64, error) {
