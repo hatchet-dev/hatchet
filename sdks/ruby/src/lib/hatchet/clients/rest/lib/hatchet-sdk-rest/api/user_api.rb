@@ -660,7 +660,7 @@ module HatchetSdkRest
     end
 
     # Update current user preferences
-    # Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+    # Updates the preferences of the current user. Omitted preferences are left unchanged.
     # @param update_user_preferences_request [UpdateUserPreferencesRequest]
     # @param [Hash] opts the optional parameters
     # @return [UserPreferences]
@@ -670,7 +670,7 @@ module HatchetSdkRest
     end
 
     # Update current user preferences
-    # Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+    # Updates the preferences of the current user. Omitted preferences are left unchanged.
     # @param update_user_preferences_request [UpdateUserPreferencesRequest]
     # @param [Hash] opts the optional parameters
     # @return [Array<(UserPreferences, Integer, Hash)>] UserPreferences data, response status code and response headers

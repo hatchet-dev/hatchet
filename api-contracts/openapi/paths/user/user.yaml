@@ -168,7 +168,7 @@ preferences:
     tags:
       - User
   patch:
-    description: Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+    description: Updates the preferences of the current user. Omitted preferences are left unchanged.
     operationId: user:update:preferences
     x-payloads: false
     requestBody:

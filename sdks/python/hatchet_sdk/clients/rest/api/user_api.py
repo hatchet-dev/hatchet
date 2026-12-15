@@ -2700,7 +2700,7 @@ class UserApi:
     ) -> UserPreferences:
         """Update current user preferences
 
-        Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+        Updates the preferences of the current user. Omitted preferences are left unchanged.
 
         :param update_user_preferences_request: (required)
         :type update_user_preferences_request: UpdateUserPreferencesRequest
@@ -2768,7 +2768,7 @@ class UserApi:
     ) -> ApiResponse[UserPreferences]:
         """Update current user preferences
 
-        Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+        Updates the preferences of the current user. Omitted preferences are left unchanged.
 
         :param update_user_preferences_request: (required)
         :type update_user_preferences_request: UpdateUserPreferencesRequest
@@ -2836,7 +2836,7 @@ class UserApi:
     ) -> RESTResponseType:
         """Update current user preferences
 
-        Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+        Updates the preferences of the current user. Omitted preferences are left unchanged.
 
         :param update_user_preferences_request: (required)
         :type update_user_preferences_request: UpdateUserPreferencesRequest

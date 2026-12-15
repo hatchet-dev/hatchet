@@ -2440,7 +2440,7 @@ export class Api<
       xResources: [],
     }), { resources: new Set<string>([]) });
   /**
-   * @description Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+   * @description Updates the preferences of the current user. Omitted preferences are left unchanged.
    *
    * @tags User
    * @name UserUpdatePreferences
