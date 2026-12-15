@@ -142,7 +142,6 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		return fmt.Errorf("could not get internal tenant: %w", err)
 	}
 
-	// The task can start long after this request, and must not act on runs created in between.
 	if now := time.Now(); filter.Until == nil || filter.Until.AsTime().After(now) {
 		filter.Until = timestamppb.New(now)
 	}
@@ -278,9 +277,6 @@ func listWorkflowRunOptsFromTasksFilter(filter *contracts.TasksFilter) (v1.ListW
 	}, nil
 }
 
-// ListRunsMatchingFilter returns up to limit runs matching filter, newest first, starting after
-// listedAfterRun. The returned run is the last one listed, to pass as listedAfterRun for the next
-// page; it is nil once no runs are left.
 func (a *AdminServiceImpl) ListRunsMatchingFilter(
 	ctx context.Context,
 	tenantId uuid.UUID,

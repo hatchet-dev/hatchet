@@ -125,8 +125,6 @@ type ListWorkflowRunOpts struct {
 
 	IdempotencyKeys *[]string
 
-	// ListedAfterRun limits the result to the runs that follow this run in the listing order,
-	// which is newest first.
 	ListedAfterRun *IdInsertedAt
 }
 
@@ -292,8 +290,6 @@ type OLAPRepository interface {
 	ListTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) ([]*TaskWithPayloads, int, error)
 	ListWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*WorkflowRunData, int, error)
 
-	// ListWorkflowRunIds lists the same runs in the same order as ListWorkflowRuns, without
-	// reading anything else about them.
 	ListWorkflowRunIds(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*sqlcv1.FetchWorkflowRunIdsRow, error)
 	ListFailedWorkflowRunsByFinishedAt(ctx context.Context, tenantId uuid.UUID, finishedAfter, finishedThrough time.Time, limit int) ([]*WorkflowRunData, error)
 	CountTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) (int, error)

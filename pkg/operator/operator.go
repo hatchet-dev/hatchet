@@ -422,7 +422,7 @@ func (s *SharedOperator[T]) RegisterCancellableContext(ctx context.Context, task
 
 	return cctx, func() {
 		s.mu.Lock()
-		// A later invocation of the same task replaces the entry while this one is still ending.
+		// A later invocation of the same task may have replaced this entry.
 		if s.inFlight[taskRunExternalId] == &cancel {
 			delete(s.inFlight, taskRunExternalId)
 		}

@@ -30,12 +30,8 @@ const (
 
 	cancelPageSize = 1000
 
-	// A page is memoized only once all of it succeeded, and a retry acts on all of it again,
-	// so this matches the number of tasks in one replay message.
 	replayPageSize = 100
 
-	// A task whose completion event is lost holds its target tenant's concurrency key until this
-	// timeout fails it. A bulk action that needs longer is retried and resumes from its memoized pages.
 	taskTimeout = "30m"
 
 	maxRetries = 5
@@ -43,8 +39,6 @@ const (
 	retryBackoffFactor     = 2
 	retryBackoffMaxSeconds = 300
 )
-
-var errInvocationEvicted = errors.New("invocation evicted")
 
 type Input struct {
 	TargetTenantId uuid.UUID       `json:"target_tenant_id"`
@@ -55,8 +49,6 @@ type Output struct {
 	RunCount int `json:"run_count"`
 }
 
-// filterPage is what one page of a filtered bulk action memoizes. LastListedRun is nil once the
-// filter has no runs left.
 type filterPage struct {
 	LastListedRun *repository.IdInsertedAt `json:"last_listed_run,omitempty"`
 	RunCount      int                      `json:"run_count"`
@@ -199,8 +191,8 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 		}
 	case o.ctx.Err() != nil:
 		l.Warn().Err(err).Msg("bulk run action interrupted by operator shutdown; leaving task for reassignment")
-	case errors.Is(err, errInvocationEvicted):
-		// A newer invocation owns the task, and a failure reported from this one would end it.
+	case errors.Is(err, operator.ErrInvocationEvicted):
+		// Reporting a failure here would end the task for the newer invocation that owns it.
 		l.Warn().Err(err).Msg("bulk run action invocation evicted; standing down without reporting")
 	case ctx.Err() != nil:
 		if err := o.SendCancelled(action); err != nil {
@@ -216,35 +208,10 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 }
 
 func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction) (int, error) {
-	var payload struct {
-		Input Input `json:"input"`
-	}
+	parsedAction, err := o.parseBulkAction(action)
 
-	if err := json.Unmarshal([]byte(action.ActionPayload), &payload); err != nil {
-		return 0, fmt.Errorf("could not decode input: %w", err)
-	}
-
-	input := payload.Input
-	filter := &v1.TasksFilter{}
-
-	if err := protojson.Unmarshal(input.Filter, filter); err != nil {
-		return 0, fmt.Errorf("could not decode filter: %w", err)
-	}
-
-	var (
-		actOnPage func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
-		pageSize  int
-	)
-
-	switch action.ActionId {
-	case cancelActionId:
-		actOnPage = o.runActions.CancelRunsByExternalIds
-		pageSize = cancelPageSize
-	case replayActionId:
-		actOnPage = o.runActions.ReplayRunsByExternalIds
-		pageSize = replayPageSize
-	default:
-		return 0, fmt.Errorf("unknown action %s", action.ActionId)
+	if err != nil {
+		return 0, err
 	}
 
 	taskExternalId, err := uuid.Parse(action.TaskRunExternalId)
@@ -263,35 +230,15 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 
 	runCount := 0
 
-	// Each page is listed after the last run of the page before it, because acting on a run can
-	// move it out of the filter: listing by offset would skip the runs that took its place.
 	var listedAfterRun *repository.IdInsertedAt
 
 	for pageNumber := 0; ; pageNumber++ {
-		memoizedPage, err := memoize(ctx, durable, fmt.Sprintf("filter_page_%d", pageNumber), func() ([]byte, error) {
-			externalIds, lastListedRun, err := o.runActions.ListRunsMatchingFilter(ctx, input.TargetTenantId, filter, listedAfterRun, pageSize)
-
-			if err != nil {
-				return nil, err
-			}
-
-			if len(externalIds) > 0 {
-				if err := actOnPage(ctx, input.TargetTenantId, externalIds); err != nil {
-					return nil, err
-				}
-			}
-
-			return json.Marshal(filterPage{LastListedRun: lastListedRun, RunCount: len(externalIds)})
+		page, err := operator.Memo(ctx, durable, fmt.Sprintf("filter_page_%d", pageNumber), func() (filterPage, error) {
+			return o.listAndActOnPage(ctx, parsedAction, listedAfterRun)
 		})
 
 		if err != nil {
 			return runCount, err
-		}
-
-		var page filterPage
-
-		if err := json.Unmarshal(memoizedPage, &page); err != nil {
-			return runCount, fmt.Errorf("could not decode memoized page %d: %w", pageNumber, err)
 		}
 
 		if page.LastListedRun == nil {
@@ -303,62 +250,60 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 	}
 }
 
-func memoize(ctx context.Context, durable operator.DurableChannel, key string, compute func() ([]byte, error)) ([]byte, error) {
-	err := durable.Send(ctx, &v1.DurableTaskRequest{
-		Message: &v1.DurableTaskRequest_Memo{Memo: &v1.DurableTaskMemoRequest{Key: []byte(key)}},
-	})
+type bulkAction struct {
+	targetTenantId uuid.UUID
+	filter         *v1.TasksFilter
+	pageSize       int
+	actOnRuns      func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+}
 
-	if err != nil {
-		return nil, fmt.Errorf("could not send memo request %s: %w", key, err)
+func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction, error) {
+	var payload struct {
+		Input Input `json:"input"`
 	}
 
-	var memoAck *v1.DurableTaskEventMemoAckResponse
+	if err := json.Unmarshal([]byte(action.ActionPayload), &payload); err != nil {
+		return bulkAction{}, fmt.Errorf("could not decode input: %w", err)
+	}
 
-	for memoAck == nil {
-		resp, err := durable.Recv(ctx)
+	filter := &v1.TasksFilter{}
 
-		if err != nil {
-			return nil, fmt.Errorf("could not receive memo ack %s: %w", key, err)
+	if err := protojson.Unmarshal(payload.Input.Filter, filter); err != nil {
+		return bulkAction{}, fmt.Errorf("could not decode filter: %w", err)
+	}
+
+	switch action.ActionId {
+	case cancelActionId:
+		return bulkAction{
+			targetTenantId: payload.Input.TargetTenantId,
+			filter:         filter,
+			pageSize:       cancelPageSize,
+			actOnRuns:      o.runActions.CancelRunsByExternalIds,
+		}, nil
+	case replayActionId:
+		return bulkAction{
+			targetTenantId: payload.Input.TargetTenantId,
+			filter:         filter,
+			pageSize:       replayPageSize,
+			actOnRuns:      o.runActions.ReplayRunsByExternalIds,
+		}, nil
+	default:
+		return bulkAction{}, fmt.Errorf("unknown action %s", action.ActionId)
+	}
+}
+
+func (o *Operator) listAndActOnPage(ctx context.Context, action bulkAction, listedAfterRun *repository.IdInsertedAt) (filterPage, error) {
+	externalIds, lastListedRun, err := o.runActions.ListRunsMatchingFilter(ctx, action.targetTenantId, action.filter, listedAfterRun, action.pageSize)
+
+	if err != nil {
+		return filterPage{}, err
+	}
+
+	if len(externalIds) > 0 {
+		if err := action.actOnRuns(ctx, action.targetTenantId, externalIds); err != nil {
+			return filterPage{}, err
 		}
-
-		switch m := resp.GetMessage().(type) {
-		case *v1.DurableTaskResponse_MemoAck:
-			memoAck = m.MemoAck
-		case *v1.DurableTaskResponse_Error:
-			return nil, fmt.Errorf("durable task error on memo %s: %s", key, m.Error.GetErrorMessage())
-		case *v1.DurableTaskResponse_ServerEvict:
-			return nil, fmt.Errorf("%w: %s", errInvocationEvicted, m.ServerEvict.GetReason())
-		}
 	}
 
-	// The engine also sends an entry_completed for a memo that is already stored. The channel holds
-	// it until it is expected, and fails once it holds too many.
-	if err := durable.ExpectEntry(memoAck.GetRef().GetBranchId(), memoAck.GetRef().GetNodeId()); err != nil {
-		return nil, fmt.Errorf("could not expect memo entry %s: %w", key, err)
-	}
-
-	// A memo that an earlier invocation requested but never stored exists with no payload.
-	if memoAck.GetMemoAlreadyExisted() && len(memoAck.GetMemoResultPayload()) > 0 {
-		return memoAck.GetMemoResultPayload(), nil
-	}
-
-	payload, err := compute()
-
-	if err != nil {
-		return nil, err
-	}
-
-	err = durable.Send(ctx, &v1.DurableTaskRequest{
-		Message: &v1.DurableTaskRequest_CompleteMemo{CompleteMemo: &v1.DurableTaskCompleteMemoRequest{
-			Ref:     memoAck.GetRef(),
-			MemoKey: []byte(key),
-			Payload: payload,
-		}},
-	})
-
-	if err != nil {
-		return nil, fmt.Errorf("could not store memo %s: %w", key, err)
-	}
-
-	return payload, nil
+	return filterPage{LastListedRun: lastListedRun, RunCount: len(externalIds)}, nil
 }

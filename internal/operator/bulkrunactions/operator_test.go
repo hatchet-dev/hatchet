@@ -18,8 +18,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-// memoChannel answers memo requests from a map that outlives the channel, the way the durable
-// event log outlives an invocation.
 type memoChannel struct {
 	memos map[string][]byte
 	ack   *v1.DurableTaskResponse
@@ -59,8 +57,6 @@ func (s *memoSession) OpenDurable(context.Context, uuid.UUID, int32) (operator.D
 	return &memoChannel{memos: s.memos}, nil
 }
 
-// cancellingRunActions lists the runs that are not cancelled yet, so a cancelled run leaves the
-// filter the way a run does when the filter selects by status.
 type cancellingRunActions struct {
 	RunActions
 	runs            []uuid.UUID
