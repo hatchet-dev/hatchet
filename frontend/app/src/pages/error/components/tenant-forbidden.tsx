@@ -119,19 +119,17 @@ export function TenantForbidden() {
   // denied" with no way to accept the invite.
   const { pendingInvitesQuery } = usePendingInvites();
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
-  useEffect(() => {
-    if (
-      pendingInvitesQuery.isSuccess &&
-      !pendingInvitesQuery.isFetching &&
-      (pendingInvitesQuery.data?.inviteCount ?? 0) > 0
-    ) {
+  const hasSettledInvites =
+    pendingInvitesQuery.isSuccess &&
+    !pendingInvitesQuery.isFetching &&
+    (pendingInvitesQuery.data?.inviteCount ?? 0) > 0;
+  const [prevHasSettledInvites, setPrevHasSettledInvites] = useState(false);
+  if (hasSettledInvites !== prevHasSettledInvites) {
+    setPrevHasSettledInvites(hasSettledInvites);
+    if (hasSettledInvites) {
       setInviteModalOpen(true);
     }
-  }, [
-    pendingInvitesQuery.isSuccess,
-    pendingInvitesQuery.isFetching,
-    pendingInvitesQuery.data?.inviteCount,
-  ]);
+  }
 
   // Accepting an org invite, or picking "Maybe later" after a tenant invite,
   // grants access without navigating, and closing the modal alone leaves this
@@ -204,11 +202,12 @@ export function TenantForbidden() {
       const tenantId = membership.tenant?.metadata.id || '';
       const org = getOrganizationForTenant(tenantId);
       if (org) {
-        const orgId = org.metadata.id;
-        if (!orgMap.has(orgId)) {
-          orgMap.set(orgId, []);
+        const memberships = orgMap.get(org.metadata.id);
+        if (memberships) {
+          memberships.push(membership);
+        } else {
+          orgMap.set(org.metadata.id, [membership]);
         }
-        orgMap.get(orgId)!.push(membership);
       } else {
         standalone.push(membership);
       }

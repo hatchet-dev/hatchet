@@ -84,7 +84,7 @@ export function TriggerWorkflowForm({
   const [timingOption, setTimingOption] =
     useState<TimingOption>(defaultTimingOption);
   const [scheduleTime, setScheduleTime] = useState<Date | undefined>(
-    new Date(),
+    () => new Date(),
   );
   const [cronExpression, setCronExpression] = useState<string>('* * * * *');
   const [cronName, setCronName] = useState<string>('');

@@ -1,5 +1,6 @@
 import RelativeDate from '@/components/v1/molecules/relative-date';
 import { useTimestampFormat } from '@/hooks/use-timestamp-format';
+import { cn } from '@/lib/utils';
 import type { Column } from '@tanstack/react-table';
 import { format, isValid, parseISO } from 'date-fns';
 
@@ -17,9 +18,11 @@ export function isTimestampColumn<TData>(column: Column<TData>) {
 export function DataTableTimestamp({
   date,
   future,
+  className,
 }: {
   date?: Date | string;
   future?: boolean;
+  className?: string;
 }) {
   const [timestampFormat] = useTimestampFormat();
 
@@ -37,7 +40,7 @@ export function DataTableTimestamp({
   }
 
   return (
-    <span className="whitespace-nowrap tabular-nums">
+    <span className={cn('whitespace-nowrap tabular-nums', className)}>
       {format(parsed, 'yyyy-MM-dd HH:mm:ss.SSS')}
     </span>
   );

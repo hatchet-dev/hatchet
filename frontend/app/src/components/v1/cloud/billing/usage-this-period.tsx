@@ -75,7 +75,7 @@ import { cn } from '@/lib/utils';
 import { ArrowUpCircleIcon } from '@heroicons/react/24/outline';
 import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -542,9 +542,11 @@ export function UsageThisPeriod({
     enabled: isControlPlaneEnabled && canBill && !!organizationId,
   });
 
-  useEffect(() => {
+  // Single-tenant usage only lists that tenant, so the options keep the list
+  // last seen while "all" was selected.
+  const allTenantOptions = useMemo(() => {
     if (tenantId !== 'all') {
-      return;
+      return undefined;
     }
 
     const fromLimits = (resourceLimits.data?.tenants ?? []).map((tenant) => ({
@@ -552,19 +554,16 @@ export function UsageThisPeriod({
       tenantName: tenant.tenantName,
     }));
     if (fromLimits.length > 0) {
-      setTenantOptions(fromLimits);
-      return;
+      return fromLimits;
     }
-    if (!timeseries.data?.tenants) {
-      return;
-    }
-    setTenantOptions(
-      timeseries.data.tenants.map((tenant) => ({
-        tenantId: tenant.tenantId,
-        tenantName: tenant.tenantName,
-      })),
-    );
+    return timeseries.data?.tenants?.map((tenant) => ({
+      tenantId: tenant.tenantId,
+      tenantName: tenant.tenantName,
+    }));
   }, [resourceLimits.data?.tenants, tenantId, timeseries.data?.tenants]);
+  if (allTenantOptions && allTenantOptions !== tenantOptions) {
+    setTenantOptions(allTenantOptions);
+  }
 
   const rows = useMemo(() => {
     const shardTenants = timeseries.data?.tenants ?? [];

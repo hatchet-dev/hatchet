@@ -107,25 +107,22 @@ export function DataTableToolbar<TData>({
   });
 
   const hasFilters = visibleFilters.length > 0;
-  if (tableActions) {
-    rightActions.push(
-      <TableActions
-        key="table-actions"
-        onTriggerWorkflow={tableActions.onTriggerWorkflow}
-      />,
-    );
-  }
+  const tableActionsNode = tableActions && (
+    <TableActions onTriggerWorkflow={tableActions.onTriggerWorkflow} />
+  );
 
   return (
     <div className="flex items-center justify-between">
       <div className="flex w-full flex-row items-center gap-2 overflow-x-auto">
         <div className="flex min-w-0 flex-shrink-0 items-center gap-2">
+          {filtersInSidebar && tableActionsNode}
           {!leftActions && isLoading && <Spinner />}
           {leftActions}
         </div>
         {searchBar && <div className="min-w-0 flex-1">{searchBar}</div>}
         <div className="ml-auto flex flex-shrink-0 flex-row items-center gap-2">
           {rightActions}
+          {!filtersInSidebar && tableActionsNode}
           {refetchProps && (
             <RefetchIntervalDropdown
               isRefetching={refetchProps.isRefetching}

@@ -218,6 +218,9 @@ message AssignedAction {
 
     // (optional) inserted_at of the assigned task. The DAG operator uses this to prune durable log partitions.
     optional google.protobuf.Timestamp task_inserted_at = 29;
+
+    // (optional) JSON auth context the engine attached to the run
+    optional string auth_context = 30;
 }
 
 message BatchStartPayload {

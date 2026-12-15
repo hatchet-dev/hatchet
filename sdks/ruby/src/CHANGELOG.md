@@ -5,6 +5,18 @@ All notable changes to Hatchet's Ruby SDK will be documented in this changelog.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-10
+
+### Added
+
+- `hatchet.dynamic_dag` and `Hatchet::DynamicDagTask`, which build a DAG at runtime out of standalone tasks a worker has already registered, with parents and `wait_for`, `skip_if`, and `cancel_if` conditions. `create` registers the DAG with Hatchet, replacing an existing dynamic DAG with the same name and raising if the name belongs to any other workflow, and returns the DAG with its `workflow_id` set. Save either that `workflow_id`, to fetch the DAG later with `hatchet.dynamic_dags.get`, or `to_json`, to rebuild it later without calling Hatchet with `hatchet.dynamic_dags.from_json`, then run, schedule, or create crons of it like any other workflow. `get_task_output` returns one task's output from a run's result. Requires an engine that supports `CreateDynamicDag` and `GetDynamicDag`.
+
+## [0.13.3] - 2026-12-08
+
+### Changed
+
+- Regenerated protobuf bindings for `requires_auth` on `CreateWorkflowVersionRequest` and `auth_context` on `AssignedAction`, which the engine uses for sandbox run tokens. Nothing in the Ruby SDK reads them yet.
+
 ## [0.13.2] - 2026-12-02
 
 ### Changed

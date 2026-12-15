@@ -38,11 +38,11 @@ export default function OrganizationsNew() {
         </Button>
       }
     >
-      {showUpgrade ? (
+      {showUpgrade && ownedOrganization ? (
         <UpgradeGateContent
           gate="organizations"
-          organizationId={ownedOrganization!.metadata.id}
-          organizationName={ownedOrganization!.name}
+          organizationId={ownedOrganization.metadata.id}
+          organizationName={ownedOrganization.name}
           onDismiss={() => window.history.back()}
         />
       ) : (

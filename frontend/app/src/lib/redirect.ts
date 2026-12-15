@@ -19,7 +19,7 @@ export function useRedirectOrNavigate() {
       const redirectTo = sessionStorage.getItem(REDIRECT_TARGET_KEY);
       if (redirectTo) {
         sessionStorage.removeItem(REDIRECT_TARGET_KEY);
-        return navigate({ to: redirectTo, replace: true } as never);
+        return navigate({ href: redirectTo, replace: true });
       }
       return navigate(fallbackOpts as never);
     },

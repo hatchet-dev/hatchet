@@ -579,6 +579,7 @@ CREATE TABLE v1_task (
     child_task_desired_worker_labels JSONB,
     task_input_payload_version SMALLINT NOT NULL DEFAULT 1,
     max_reassignments_allowed INTEGER,
+    auth_context JSONB,
     CONSTRAINT v1_task_pkey PRIMARY KEY (id, inserted_at)
 ) PARTITION BY RANGE(inserted_at);
 
@@ -3288,6 +3289,10 @@ CREATE TABLE v1_durable_event_log_entry (
 
     user_message TEXT,
     wait_data JSONB,
+    -- For a WAIT_FOR entry, the readable data keys of the conditions that resolved it, which tells
+    -- an or-wait's event apart from its timeout without reading the result payload. NULL until
+    -- satisfied, for other kinds, and for entries satisfied before this column existed.
+    satisfied_keys TEXT[],
 
     -- Set when the entry's trigger side effect (spawning a child RUN / registering WAIT_FOR match
     -- conditions) has committed. In this atomic-write version it is always stamped at insert time,
@@ -3515,6 +3520,7 @@ CREATE TABLE v1_sandbox (
     last_used_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
     egress JSONB,
+    run_token_id UUID,
     CONSTRAINT v1_sandbox_pkey PRIMARY KEY (tenant_id, id)
 );
 

@@ -22,7 +22,7 @@ import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useMutation } from '@tanstack/react-query';
 import type { AxiosError } from 'axios';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 interface EditMemberRoleModalProps {
   open: boolean;
@@ -48,12 +48,16 @@ export function EditMemberRoleModal({
   const { handleApiError } = useApiError({ setErrors: setFormErrors });
   const orgApi = useOrganizationApi();
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [prevMember, setPrevMember] = useState(member);
+  if (open !== prevOpen || member !== prevMember) {
+    setPrevOpen(open);
+    setPrevMember(member);
     if (open) {
       setRole(member.role);
       setFormErrors([]);
     }
-  }, [open, member]);
+  }
 
   const memberUpdate = orgApi.organizationMemberUpdateMutation(
     member.metadata.id,

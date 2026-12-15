@@ -29,6 +29,8 @@ type CreateAPITokenOpts struct {
 
 	// (optional) capabilities limiting REST and gRPC access; nil stores NULL, which resolves to all (or read-only)
 	Capabilities []string
+
+	RunContext []byte
 }
 
 type APITokenGenerator func(ctx context.Context, tenantId uuid.UUID, name string, internal bool, expires *time.Time) (string, error)
@@ -39,6 +41,9 @@ type APITokenRepository interface {
 	ListAPITokensByTenant(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.APIToken, error)
 	RevokeAPIToken(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) error
 	DeleteAPIToken(ctx context.Context, tenantId, id uuid.UUID) error
+	IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error)
+	PruneRunTokens(ctx context.Context, cutoff time.Time) (int64, error)
+	CacheRunAlive(id uuid.UUID, check func() (bool, error)) (bool, error)
 }
 
 type apiTokenRepository struct {
@@ -60,6 +65,32 @@ func (a *apiTokenRepository) RevokeAPIToken(ctx context.Context, tenantId uuid.U
 	return a.queries.RevokeAPIToken(ctx, a.pool.ForTenant(tenantId), id)
 }
 
+func (a *apiTokenRepository) IncrementSpawnCount(ctx context.Context, tenantId uuid.UUID, id uuid.UUID) (int32, error) {
+	return a.queries.IncrementAPITokenSpawnCount(ctx, a.pool.ForTenant(tenantId), id)
+}
+
+func (a *apiTokenRepository) CacheRunAlive(id uuid.UUID, check func() (bool, error)) (bool, error) {
+	key := "run-alive:" + id.String()
+
+	if _, ok := a.c.Get(key); ok {
+		return true, nil
+	}
+
+	alive, err := check()
+
+	if err != nil || !alive {
+		return alive, err
+	}
+
+	a.c.Set(key, struct{}{})
+
+	return true, nil
+}
+
+func (a *apiTokenRepository) PruneRunTokens(ctx context.Context, cutoff time.Time) (int64, error) {
+	return a.queries.PruneRunTokens(ctx, a.pool.ForShared(), sqlchelpers.TimestampFromTime(cutoff))
+}
+
 func (a *apiTokenRepository) ListAPITokensByTenant(ctx context.Context, tenantId uuid.UUID) ([]*sqlcv1.APIToken, error) {
 	db := a.pool.ForTenant(tenantId)
 
@@ -77,6 +108,7 @@ func (a *apiTokenRepository) CreateAPIToken(ctx context.Context, opts *CreateAPI
 		Internal:     &opts.Internal,
 		Readonly:     opts.ReadOnly,
 		Capabilities: opts.Capabilities,
+		RunContext:   opts.RunContext,
 	}
 
 	if opts.TenantId != nil {

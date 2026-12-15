@@ -51,7 +51,7 @@ function BasicRegister() {
   const createMutation = useMutation({
     ...userCreateMutation(),
     onSuccess: () => {
-      getUserUniverse();
+      getUserUniverse().catch(() => undefined);
       navigate({ to: appRoutes.authenticatedRoute.to });
     },
     onError: handleApiError,

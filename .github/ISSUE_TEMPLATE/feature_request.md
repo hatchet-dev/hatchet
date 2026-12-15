@@ -1,8 +1,7 @@
 ---
 name: Feature request
 about: Suggest an idea for Hatchet
-title: "[FEAT] "
-labels: enhancement
+labels: feature
 assignees: ''
 
 ---

@@ -12,7 +12,6 @@ export function useLiveClock(
     if (!enabled) {
       return;
     }
-    setNow(Date.now());
     const id = setInterval(() => setNow(Date.now()), tickIntervalMs);
     return () => clearInterval(id);
   }, [enabled, tickIntervalMs]);

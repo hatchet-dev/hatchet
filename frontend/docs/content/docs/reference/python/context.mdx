@@ -156,9 +156,9 @@ Check if a given task was skipped. You can read about skipping in [the docs](/v1
 
 Parameters:
 
-| Name   | Type                      | Description                                       | Default    |
-| ------ | ------------------------- | ------------------------------------------------- | ---------- |
-| `task` | `Task[TWorkflowInput, R]` | The task to check the status of (skipped or not). | _required_ |
+| Name   | Type                                                       | Description                                                                                              | Default    |
+| ------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------- |
+| `task` | `Task[TWorkflowInput, R] \| Standalone[TWorkflowInput, R]` | The task to check the status of (skipped or not). A standalone task refers to its task in a dynamic DAG. | _required_ |
 
 Returns:
 
@@ -172,9 +172,9 @@ Get the output of a parent task in a DAG.
 
 Parameters:
 
-| Name   | Type                      | Description                                 | Default    |
-| ------ | ------------------------- | ------------------------------------------- | ---------- |
-| `task` | `Task[TWorkflowInput, R]` | The task whose output you want to retrieve. | _required_ |
+| Name   | Type                                                       | Description                                                                                        | Default    |
+| ------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------- |
+| `task` | `Task[TWorkflowInput, R] \| Standalone[TWorkflowInput, R]` | The task whose output you want to retrieve. A standalone task refers to its task in a dynamic DAG. | _required_ |
 
 Returns:
 

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Eac
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-08
+
+### Added
+
+- `grant` on `create` lets code inside the sandbox call Hatchet as the given session, for the `workflows` named, up to `maxRuns` times. The sandbox receives a `HATCHET_CLIENT_TOKEN` scoped to the grant, and the `withAuth` handler on the tools worker receives the session. The create must run inside a task, the access is revoked when the sandbox is killed or deleted and refused once that task's run ends. Vercel and Freestyle do not take environment variables at create yet and fail the create when `grant` is set. `@hatchet-dev/sandbox/wire` exports the `grant` schema.
+
 ## [0.1.7] - 2026-11-30
 
 ### Added

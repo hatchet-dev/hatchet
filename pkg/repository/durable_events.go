@@ -150,6 +150,8 @@ type HandleBranchResult struct {
 	EventLogFile *sqlcv1.V1DurableEventLogFile
 	NodeId       int64
 	BranchId     int64
+	// no branch was created, and the caller must not enqueue a replay of the task
+	TaskCannotBeReplayed bool
 }
 
 type IncrementDurableTaskInvocationCountsOpts struct {
@@ -445,6 +447,8 @@ type DurableWaitCondition struct {
 	SleepDurationMs *int64                   `json:"sleepDurationMs,omitempty"`
 	EventKey        *string                  `json:"eventKey,omitempty"`
 	WorkflowName    *string                  `json:"workflowName,omitempty"`
+	// Joins against satisfied_keys.
+	ReadableDataKey string `json:"readableDataKey,omitempty"`
 }
 
 type DurableWaitOrGroup struct {
@@ -550,9 +554,9 @@ func waitDataFromWaitForConditions(conditions []CreateExternalSignalConditionOpt
 		var cond DurableWaitCondition
 		switch c.Kind {
 		case CreateExternalSignalConditionKindSLEEP:
-			cond = DurableWaitCondition{Kind: DurableWaitConditionKindSleep, SleepDurationMs: parseDurationMs(c.SleepFor)}
+			cond = DurableWaitCondition{Kind: DurableWaitConditionKindSleep, SleepDurationMs: parseDurationMs(c.SleepFor), ReadableDataKey: c.ReadableDataKey}
 		case CreateExternalSignalConditionKindUSEREVENT:
-			cond = DurableWaitCondition{Kind: DurableWaitConditionKindUserEvent, EventKey: c.UserEventKey}
+			cond = DurableWaitCondition{Kind: DurableWaitConditionKindUserEvent, EventKey: c.UserEventKey, ReadableDataKey: c.ReadableDataKey}
 		default:
 			continue
 		}
@@ -2018,7 +2022,7 @@ func (r *durableEventsRepository) appendDurableEventLogBatch(ctx context.Context
 					ReadableDataKey:   "output",
 					EventResourceHint: &childHint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCREATE,
+					Action:            enums.V1MatchConditionActionCREATE,
 				},
 				{
 					GroupId:           orGroupId,
@@ -2027,7 +2031,7 @@ func (r *durableEventsRepository) appendDurableEventLogBatch(ctx context.Context
 					ReadableDataKey:   "output",
 					EventResourceHint: &childHint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCREATE,
+					Action:            enums.V1MatchConditionActionCREATE,
 				},
 				{
 					GroupId:           orGroupId,
@@ -2036,7 +2040,7 @@ func (r *durableEventsRepository) appendDurableEventLogBatch(ctx context.Context
 					ReadableDataKey:   "output",
 					EventResourceHint: &childHint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCREATE,
+					Action:            enums.V1MatchConditionActionCREATE,
 				},
 			}
 
@@ -2478,7 +2482,7 @@ func (r *durableEventsRepository) TriggerPendingRunEntries(ctx context.Context, 
 				ReadableDataKey:   "output",
 				EventResourceHint: &childHint,
 				Expression:        "true",
-				Action:            sqlcv1.V1MatchConditionActionCREATE,
+				Action:            enums.V1MatchConditionActionCREATE,
 			},
 			{
 				GroupId:           orGroupId,
@@ -2487,7 +2491,7 @@ func (r *durableEventsRepository) TriggerPendingRunEntries(ctx context.Context, 
 				ReadableDataKey:   "output",
 				EventResourceHint: &childHint,
 				Expression:        "true",
-				Action:            sqlcv1.V1MatchConditionActionCREATE,
+				Action:            enums.V1MatchConditionActionCREATE,
 			},
 			{
 				GroupId:           orGroupId,
@@ -2496,7 +2500,7 @@ func (r *durableEventsRepository) TriggerPendingRunEntries(ctx context.Context, 
 				ReadableDataKey:   "output",
 				EventResourceHint: &childHint,
 				Expression:        "true",
-				Action:            sqlcv1.V1MatchConditionActionCREATE,
+				Action:            enums.V1MatchConditionActionCREATE,
 			},
 		}
 
@@ -2546,7 +2550,7 @@ func (r *durableEventsRepository) TriggerPendingRunEntries(ctx context.Context, 
 					ReadableDataKey:   readableDataKey,
 					EventResourceHint: &childHint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCREATE,
+					Action:            enums.V1MatchConditionActionCREATE,
 				},
 				GroupMatchCondition{
 					GroupId:           orGroupId,
@@ -2555,7 +2559,7 @@ func (r *durableEventsRepository) TriggerPendingRunEntries(ctx context.Context, 
 					ReadableDataKey:   readableDataKey,
 					EventResourceHint: &childHint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCREATE,
+					Action:            enums.V1MatchConditionActionCREATE,
 				},
 				GroupMatchCondition{
 					GroupId:           orGroupId,
@@ -2564,7 +2568,7 @@ func (r *durableEventsRepository) TriggerPendingRunEntries(ctx context.Context, 
 					ReadableDataKey:   readableDataKey,
 					EventResourceHint: &childHint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCREATE,
+					Action:            enums.V1MatchConditionActionCREATE,
 				},
 			)
 		}
@@ -2957,10 +2961,10 @@ func (r *durableEventsRepository) CompleteMemoEntry(ctx context.Context, opts Co
 }
 
 func (r *durableEventsRepository) HandleBranch(ctx context.Context, tenantId uuid.UUID, nodeId, branchId int64, task *sqlcv1.FlattenExternalIdsRow) (*HandleBranchResult, error) {
-	return r.handleBranch(ctx, tenantId, nodeId, branchId, task, nil)
+	return r.handleBranch(ctx, tenantId, nodeId, branchId, task, nil, false)
 }
 
-func (r *durableEventsRepository) handleBranch(ctx context.Context, tenantId uuid.UUID, nodeId, branchId int64, task *sqlcv1.FlattenExternalIdsRow, replayChildExternalIds []uuid.UUID) (*HandleBranchResult, error) {
+func (r *durableEventsRepository) handleBranch(ctx context.Context, tenantId uuid.UUID, nodeId, branchId int64, task *sqlcv1.FlattenExternalIdsRow, replayChildExternalIds []uuid.UUID, onlyIfTaskCanBeReplayed bool) (*HandleBranchResult, error) {
 	optTx, err := r.PrepareOptimisticTx(ctx, tenantId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare tx: %w", err)
@@ -2973,6 +2977,31 @@ func (r *durableEventsRepository) handleBranch(ctx context.Context, tenantId uui
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to lock log file: %w", err)
+	}
+
+	if onlyIfTaskCanBeReplayed {
+		// the tasks controller drops the replay of a task that fails this check, so the invocation
+		// that is already running would keep appending entries to the new branch, and its next
+		// restore would re-create the earlier nodes with later satisfied orders than those entries
+		tasksThatCannotBeReplayed, err := r.queries.PreflightCheckTasksForReplay(ctx, tx, sqlcv1.PreflightCheckTasksForReplayParams{
+			Tenantid:        tenantId,
+			Taskids:         []int64{task.ID},
+			Taskinsertedats: []pgtype.Timestamptz{task.InsertedAt},
+			Mininsertedat:   task.InsertedAt,
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("failed to check whether the durable task can be replayed: %w", err)
+		}
+
+		if len(tasksThatCannotBeReplayed) > 0 {
+			return &HandleBranchResult{
+				NodeId:               nodeId,
+				BranchId:             logFile.LatestBranchID,
+				EventLogFile:         logFile,
+				TaskCannotBeReplayed: true,
+			}, nil
+		}
 	}
 
 	newBranchId := logFile.LatestBranchID + 1
@@ -3039,7 +3068,7 @@ func (r *durableEventsRepository) HandleBranchForDAGReplay(ctx context.Context, 
 		return nil, nil
 	}
 
-	return r.handleBranch(ctx, tenantId, 0, logFiles[0].LatestBranchID, task, forcedChildExternalIds)
+	return r.handleBranch(ctx, tenantId, 0, logFiles[0].LatestBranchID, task, forcedChildExternalIds, true)
 }
 
 func (r *durableEventsRepository) GetDurableTaskInvocationCounts(ctx context.Context, tenantId uuid.UUID, tasks []IdInsertedAt) (map[IdInsertedAt]*int32, error) {
@@ -3270,6 +3299,7 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 		Branchids:                make([]int64, 0, len(unsatisfiedEntries)),
 		Childtaskisfailures:      make([]bool, 0, len(unsatisfiedEntries)),
 		Childtaskerrormessages:   make([]string, 0, len(unsatisfiedEntries)),
+		Satisfiedkeys:            make([][]byte, 0, len(unsatisfiedEntries)),
 		Mindurabletaskinsertedat: lookupParams.Mindurabletaskinsertedat,
 		Maxdurabletaskinsertedat: lookupParams.Maxdurabletaskinsertedat,
 	}
@@ -3284,6 +3314,7 @@ func (r *sharedRepository) satisfyOperatorStepChildEntries(ctx context.Context, 
 		updateParams.Branchids = append(updateParams.Branchids, entry.BranchID)
 		updateParams.Childtaskisfailures = append(updateParams.Childtaskisfailures, isFailure)
 		updateParams.Childtaskerrormessages = append(updateParams.Childtaskerrormessages, errorMessage)
+		updateParams.Satisfiedkeys = append(updateParams.Satisfiedkeys, nil)
 	}
 
 	satisfiedRows, err := r.queries.UpdateDurableEventLogEntriesSatisfied(ctx, tx, updateParams)

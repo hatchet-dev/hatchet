@@ -486,8 +486,11 @@ export const CreateTenantInviteModal = ({
       // tenant directly (immediate access, bypassing tag matching) rather than
       // sending an email invite.
       if (args.mode === 'add') {
+        if (!organizationId) {
+          throw new Error('No organization id');
+        }
         await orgApi
-          .organizationTenantMembersAddMutation(organizationId!, args.tenantId)
+          .organizationTenantMembersAddMutation(organizationId, args.tenantId)
           .mutationFn({
             memberIds: [args.memberId],
             canViewPayloads: args.canViewPayloads,

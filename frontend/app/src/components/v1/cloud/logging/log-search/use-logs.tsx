@@ -236,11 +236,11 @@ export function useLogs({
       } finally {
         isPollingRef.current = false;
         // Schedule next poll using setTimeout chaining
-        timeoutIdRef.current = setTimeout(pollForNewLogs, 1000);
+        timeoutIdRef.current = setTimeout(() => void pollForNewLogs(), 1000);
       }
     };
 
-    pollForNewLogs();
+    void pollForNewLogs();
 
     return () => {
       if (timeoutIdRef.current) {
@@ -294,7 +294,7 @@ export function useLogs({
 
   const fetchOlderLogs = useCallback(() => {
     if (!getLogsQuery.isFetchingNextPage && getLogsQuery.hasNextPage) {
-      getLogsQuery.fetchNextPage();
+      void getLogsQuery.fetchNextPage();
     }
   }, [getLogsQuery]);
 

@@ -1,3 +1,4 @@
+import { lookup } from '@/lib/utils';
 import type { CSSProperties } from 'react';
 
 // ---- ANSI parser (adapted from react-logviewer/src/components/Utils/ansiparse.ts) ----
@@ -13,7 +14,7 @@ interface AnsiPart {
 
 type AnsiState = Omit<AnsiPart, 'text'>;
 
-const FOREGROUND_COLORS: Record<string, string> = {
+const FOREGROUND_COLORS = {
   '30': 'black',
   '31': 'red',
   '32': 'green',
@@ -23,9 +24,9 @@ const FOREGROUND_COLORS: Record<string, string> = {
   '36': 'cyan',
   '37': 'white',
   '90': 'grey',
-};
+} as const satisfies Record<string, string>;
 
-const BACKGROUND_COLORS: Record<string, string> = {
+const BACKGROUND_COLORS = {
   '40': 'black',
   '41': 'red',
   '42': 'green',
@@ -34,7 +35,7 @@ const BACKGROUND_COLORS: Record<string, string> = {
   '45': 'magenta',
   '46': 'cyan',
   '47': 'white',
-};
+} as const satisfies Record<string, string>;
 
 function ansiparse(str: string): AnsiPart[] {
   let matchingControl: string | null = null;
@@ -71,10 +72,12 @@ function ansiparse(str: string): AnsiPart[] {
         matchingText = '';
 
         for (const code of ansiState) {
-          if (FOREGROUND_COLORS[code]) {
-            state.foreground = FOREGROUND_COLORS[code];
-          } else if (BACKGROUND_COLORS[code]) {
-            state.background = BACKGROUND_COLORS[code];
+          const foreground = lookup(FOREGROUND_COLORS, code);
+          const background = lookup(BACKGROUND_COLORS, code);
+          if (foreground) {
+            state.foreground = foreground;
+          } else if (background) {
+            state.background = background;
           } else if (code === '39') {
             delete state.foreground;
           } else if (code === '49') {
@@ -128,20 +131,20 @@ function ansiparse(str: string): AnsiPart[] {
 
 // ---- Color mapping to existing CSS variables ----
 
-const FOREGROUND_CSS_VARS: Record<string, string> = {
+const FOREGROUND_CSS_VARS = {
   red: 'var(--terminal-red)',
   green: 'var(--terminal-green)',
   yellow: 'var(--terminal-yellow)',
   blue: 'var(--terminal-blue)',
   magenta: 'var(--terminal-magenta)',
   cyan: 'var(--terminal-cyan)',
-};
+} as const satisfies Record<string, string>;
 
 function partStyle(part: AnsiPart): CSSProperties | undefined {
   const style: CSSProperties = {};
   let hasStyle = false;
 
-  const fg = part.foreground && FOREGROUND_CSS_VARS[part.foreground];
+  const fg = part.foreground && lookup(FOREGROUND_CSS_VARS, part.foreground);
   if (fg) {
     style.color = fg;
     hasStyle = true;

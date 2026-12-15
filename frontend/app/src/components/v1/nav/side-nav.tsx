@@ -8,6 +8,7 @@ import {
   useSidebar,
 } from '@/components/hooks/use-sidebar';
 import { SidebarCloudCTA } from '@/components/v1/nav/cloud-cta';
+import { FeedbackPopover } from '@/components/v1/nav/feedback-popover';
 import { HelpDropdown } from '@/components/v1/nav/help-dropdown';
 import {
   SidebarButtonPrimary,
@@ -93,7 +94,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const [startX, setStartX] = useState(0);
   const [startWidth, setStartWidth] = useState(0);
-  const wasCollapsedAtDragStartRef = useRef(false);
+  const [wasCollapsedAtDragStart, setWasCollapsedAtDragStart] = useState(false);
   const didDragRef = useRef(false);
   const [showResizeToggle, setShowResizeToggle] = useState(false);
   const sidebarRef = useRef<HTMLDivElement>(null);
@@ -113,7 +114,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
     }
 
     if (isResizing && liveWidth !== null) {
-      if (wasCollapsedAtDragStartRef.current) {
+      if (wasCollapsedAtDragStart) {
         return liveWidth < EXPAND_SNAP_AT;
       }
 
@@ -162,7 +163,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
   const handleMouseUp = useCallback(() => {
     // If this was a click (no real drag), toggle collapsed state.
     if (!didDragRef.current) {
-      if (wasCollapsedAtDragStartRef.current) {
+      if (wasCollapsedAtDragStart) {
         setStoredCollapsed(false);
       } else {
         setStoredCollapsed(true);
@@ -178,7 +179,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
       (storedCollapsed ? COLLAPSED_SIDEBAR_WIDTH : storedExpandedWidth);
 
     // Snap rules depend on the mode we started dragging in.
-    if (wasCollapsedAtDragStartRef.current) {
+    if (wasCollapsedAtDragStart) {
       if (finalWidth >= EXPAND_SNAP_AT) {
         setStoredCollapsed(false);
         setStoredExpandedWidth(
@@ -208,6 +209,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
     setIsResizing(false);
   }, [
     liveWidth,
+    wasCollapsedAtDragStart,
     storedCollapsed,
     storedExpandedWidth,
     setStoredCollapsed,
@@ -221,7 +223,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
       }
 
       e.preventDefault();
-      wasCollapsedAtDragStartRef.current = storedCollapsed;
+      setWasCollapsedAtDragStart(storedCollapsed);
       didDragRef.current = false;
       setIsResizing(true);
       setStartX(e.clientX);
@@ -470,6 +472,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
             <div className="w-full shrink-0 py-2">
               <div className="flex w-full flex-col items-center gap-1">
                 <SidebarCloudCTA collapsed className="w-10" />
+                <FeedbackPopover collapsed />
                 <HelpDropdown
                   triggerVariant="icon"
                   align="start"
@@ -555,6 +558,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
               className="flex w-full shrink-0 flex-col gap-1 border-t border-slate-200 px-4 py-2 dark:border-slate-800"
             >
               <SidebarCloudCTA collapsed={false} />
+              <FeedbackPopover collapsed={false} />
               <HelpDropdown
                 triggerVariant="split"
                 align="start"

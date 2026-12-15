@@ -13,6 +13,7 @@ type TokenConf struct {
 	ServerURL            string
 	GrpcBroadcastAddress string
 	TenantId             string
+	TokenId              string // empty for tokens issued before the token_id claim existed
 }
 
 func GetConfFromJWT(token string) (*TokenConf, error) {
@@ -45,7 +46,10 @@ func GetConfFromJWT(token string) (*TokenConf, error) {
 		return nil, fmt.Errorf("sub claim not found")
 	}
 
+	tokenId, _ := claims["token_id"].(string)
+
 	return &TokenConf{
+		TokenId:              tokenId,
 		ExpiresAt:            expiresAt,
 		ServerURL:            serverURL,
 		GrpcBroadcastAddress: grpcBroadcastAddress,

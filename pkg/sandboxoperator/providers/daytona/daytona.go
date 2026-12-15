@@ -183,7 +183,7 @@ func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) 
 	labels := map[string]string{managedLabel: "true"}
 	maps.Copy(labels, opts.Metadata)
 	autoStop, autoDelete := idleMinutes(opts.IdleTTL), -1
-	base := types.SandboxBaseParams{Labels: labels, AutoStopInterval: &autoStop, AutoDeleteInterval: &autoDelete}
+	base := types.SandboxBaseParams{Labels: labels, AutoStopInterval: &autoStop, AutoDeleteInterval: &autoDelete, EnvVars: opts.Env}
 	if e := opts.Egress; e != nil {
 		switch {
 		case e.DenyAll():

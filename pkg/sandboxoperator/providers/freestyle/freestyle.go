@@ -194,6 +194,9 @@ func idleSeconds(ttl time.Duration) int {
 }
 
 func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) (sandboxoperator.Instance, error) {
+	if len(opts.Env) > 0 {
+		return sandboxoperator.Instance{}, sandboxoperator.EnvError("freestyle", errors.New("environment variables at create are not supported on this provider yet"))
+	}
 	template := opts.FromSnapshot
 	if template == "" {
 		template = opts.Template

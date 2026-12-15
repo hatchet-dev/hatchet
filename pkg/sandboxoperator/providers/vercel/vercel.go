@@ -258,6 +258,9 @@ func networkPolicy(e *sandboxoperator.Egress) (map[string]any, error) {
 }
 
 func (d *Provider) Create(ctx context.Context, opts sandboxoperator.CreateOpts) (sandboxoperator.Instance, error) {
+	if len(opts.Env) > 0 {
+		return sandboxoperator.Instance{}, sandboxoperator.EnvError("vercel", errors.New("environment variables at create are not supported on this provider yet"))
+	}
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
 	name := namePrefix + hex.EncodeToString(suffix[:])

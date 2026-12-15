@@ -1,3 +1,4 @@
+import { useFilterCount } from '../hooks/use-filter-count';
 import { useToast } from '@/components/v1/hooks/use-toast';
 import { ConfirmDialog } from '@/components/v1/molecules/confirm-dialog';
 import { DateTimePicker } from '@/components/v1/molecules/time-picker/date-time-picker';
@@ -8,8 +9,8 @@ import type { ScheduledWorkflows } from '@/lib/api';
 import api from '@/lib/api';
 import type { ScheduledWorkflowsBulkDeleteFilter } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
-import { useMutation } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMemo, useRef, useState } from 'react';
 
 const formatCount = (n: number) => new Intl.NumberFormat().format(n);
 
@@ -40,12 +41,7 @@ export function BulkRescheduleScheduledRuns({
     return m;
   }, [initialRuns]);
 
-  const [targetDate, setTargetDate] = useState<Date | undefined>(undefined);
-  const [filterCount, setFilterCount] = useState<number | undefined>(undefined);
-  const [isFilterCountLoading, setIsFilterCountLoading] = useState(false);
-  const [filterCountError, setFilterCountError] = useState<string | undefined>(
-    undefined,
-  );
+  const [pickedDate, setPickedDate] = useState<Date | undefined>(undefined);
   const [lastResult, setLastResult] = useState<
     | {
         updatedIds: string[];
@@ -65,145 +61,51 @@ export function BulkRescheduleScheduledRuns({
   }>({ phase: 'idle', processed: 0 });
 
   const isFilterMode = scheduledRunIds.length === 0 && !!filter;
+  const { filterCount, isFilterCountLoading, filterCountError } =
+    useFilterCount(filter, open && isFilterMode);
 
-  useEffect(() => {
-    if (!open) {
-      setConfirmationText('');
-      setProgress({ phase: 'idle', processed: 0 });
-    }
-  }, [open]);
-
-  // In filter mode, fetch an exact count quickly using 1-2 list queries (first page -> num_pages, then last page).
-  useEffect(() => {
-    if (!open || !isFilterMode || !filter) {
-      setFilterCount(undefined);
-      setIsFilterCountLoading(false);
-      setFilterCountError(undefined);
-      setLastResult(undefined);
-      return;
-    }
-
-    let cancelled = false;
-    setIsFilterCountLoading(true);
-    setFilterCountError(undefined);
-    setFilterCount(undefined);
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    setConfirmationText('');
+    setProgress({ phase: 'idle', processed: 0 });
     setLastResult(undefined);
+  }
 
-    const limit = 200;
+  const loadedTriggerAt = scheduledRunIds
+    .map((id) => initialById.get(id)?.triggerAt)
+    .find(Boolean);
+  const firstId = scheduledRunIds[0];
 
-    const load = async () => {
-      const first = await api.workflowScheduledList(tenantId, {
-        ...filter,
-        limit,
-        offset: 0,
-      });
-
-      const numPages = first.data?.pagination?.num_pages ?? 0;
-      const firstLen = first.data?.rows?.length ?? 0;
-
-      if (numPages <= 1) {
-        if (!cancelled) {
-          setFilterCount(firstLen);
-        }
-        return;
+  const defaultTriggerQuery = useQuery({
+    queryKey: [
+      'scheduled-run:default-trigger',
+      tenantId,
+      isFilterMode ? filter : firstId,
+    ],
+    queryFn: async () => {
+      if (isFilterMode && filter) {
+        const res = await api.workflowScheduledList(tenantId, {
+          ...filter,
+          limit: 1,
+          offset: 0,
+        });
+        return res.data?.rows?.[0]?.triggerAt ?? null;
       }
+      const res = await api.workflowScheduledGet(tenantId, firstId);
+      return res.data?.triggerAt ?? null;
+    },
+    enabled:
+      open && !pickedDate && !loadedTriggerAt && (isFilterMode || !!firstId),
+    retry: false,
+  });
 
-      const lastOffset = (numPages - 1) * limit;
-      const last = await api.workflowScheduledList(tenantId, {
-        ...filter,
-        limit,
-        offset: lastOffset,
-      });
-      const lastLen = last.data?.rows?.length ?? 0;
-
-      if (!cancelled) {
-        setFilterCount((numPages - 1) * limit + lastLen);
-      }
-    };
-
-    load()
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setFilterCountError(
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsFilterCountLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, isFilterMode, filter, tenantId]);
-
-  // When opening, default the target date to the first available trigger time (if present).
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    if (targetDate) {
-      return;
-    }
-
-    // Try to find a trigger time in already-loaded page data first.
-    for (const id of scheduledRunIds) {
-      const triggerAt = initialById.get(id)?.triggerAt;
-      if (triggerAt) {
-        setTargetDate(new Date(triggerAt));
-        return;
-      }
-    }
-
-    let cancelled = false;
-
-    const loadDefault = async () => {
-      try {
-        if (isFilterMode && filter) {
-          const res = await api.workflowScheduledList(tenantId, {
-            ...filter,
-            limit: 1,
-            offset: 0,
-          });
-          const first = res.data?.rows?.[0];
-          if (!cancelled && first?.triggerAt) {
-            setTargetDate(new Date(first.triggerAt));
-          }
-          return;
-        }
-
-        // Selected mode: fall back to fetching the first id if it's not in initial data.
-        const firstId = scheduledRunIds[0];
-        if (!firstId) {
-          return;
-        }
-        const res = await api.workflowScheduledGet(tenantId, firstId);
-        if (!cancelled && res.data?.triggerAt) {
-          setTargetDate(new Date(res.data.triggerAt));
-        }
-      } catch {
-        // Ignore default load errors; the user can still pick a time manually.
-      }
-    };
-
-    loadDefault();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    open,
-    targetDate,
-    scheduledRunIds,
-    initialById,
-    isFilterMode,
-    filter,
-    tenantId,
-  ]);
+  const defaultTriggerAt = loadedTriggerAt ?? defaultTriggerQuery.data;
+  const targetDate = useMemo(
+    () =>
+      pickedDate ?? (defaultTriggerAt ? new Date(defaultTriggerAt) : undefined),
+    [pickedDate, defaultTriggerAt],
+  );
 
   const selectedUpdates = useMemo(() => {
     if (!targetDate) {
@@ -412,7 +314,7 @@ export function BulkRescheduleScheduledRuns({
 
               <DateTimePicker
                 date={targetDate}
-                setDate={setTargetDate}
+                setDate={setPickedDate}
                 label="Trigger at"
               />
             </div>

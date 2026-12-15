@@ -3,6 +3,8 @@ export * from './client/features';
 export type { RunDetail, TaskRunDetail } from './client/features/runs';
 export * from './client/worker/worker';
 export * from './declaration';
+export { DynamicDagDeclaration } from './dynamic-dag';
+export type { DynamicDagTask, StandaloneTask } from './dynamic-dag';
 export * from './conditions';
 export * from './client/duration';
 export * from './types';

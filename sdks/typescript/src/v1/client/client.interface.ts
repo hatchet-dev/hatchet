@@ -37,4 +37,5 @@ export interface IHatchetClient {
   scheduled: ScheduleClient;
   crons: CronClient;
   admin: AdminClient;
+  getEngineVersion(): Promise<string | undefined>;
 }

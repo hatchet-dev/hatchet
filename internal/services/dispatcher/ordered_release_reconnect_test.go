@@ -2,6 +2,7 @@ package dispatcher
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -50,4 +51,26 @@ func TestOrderedReleaseResumesAfterStreamReconnect(t *testing.T) {
 	require.NoError(t, reconnected.resumeOrderedRelease(releaseKey, 2))
 	deliverSatisfiedEntry(t, d, tenantId, taskId, 4, 4)
 	require.Equal(t, []int64{1, 2, 3, 4}, delivered)
+}
+
+func TestIdleReleasesArePrunedAndPurgesAreThrottled(t *testing.T) {
+	d := newTestDispatcher()
+	tenantId, taskId := uuid.New(), uuid.New()
+	session := &durableTaskInvocation{tenantId: tenantId, l: d.l, sendFn: func(*contracts.DurableTaskResponse) error { return nil }}
+	d.durableInvocations.Store(durableInvocationsKey{tenantId: tenantId, taskId: taskId}, session)
+
+	// a finished invocation never announces itself, so its release has to age out
+	deliverSatisfiedEntry(t, d, tenantId, taskId, 1, 1)
+	require.Len(t, session.releases, 1)
+	for _, rel := range session.releases {
+		rel.lastActivityAt = time.Now().Add(-durableReleaseIdleTTL - time.Second)
+	}
+	session.pruneIdleReleases(durableReleaseIdleTTL)
+	require.Empty(t, session.releases)
+
+	// worker_status arrives on every callback registration; purge at most once per interval
+	require.True(t, session.releasePurgeDue())
+	require.False(t, session.releasePurgeDue())
+	session.lastPurgeAt = time.Now().Add(-durableReleasePurgeInterval)
+	require.True(t, session.releasePurgeDue())
 }

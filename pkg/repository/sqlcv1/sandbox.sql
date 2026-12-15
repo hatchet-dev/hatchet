@@ -278,6 +278,19 @@ INSERT INTO v1_sandbox (id, tenant_id, provider_id, template, metadata, idle_ttl
 VALUES (@id::TEXT, @tenantId::UUID, @providerId::UUID, sqlc.narg('template')::TEXT, @metadata::JSONB, @idleTtlMs::BIGINT, sqlc.narg('latestSnapshotId')::TEXT, sqlc.narg('egress')::JSONB)
 RETURNING *;
 
+-- name: LockTenantSandboxes :exec
+SELECT pg_advisory_xact_lock(hashtext(@tenantId::text)::bigint);
+
+-- name: CountOtherActiveSandboxes :one
+SELECT count(*)
+FROM v1_sandbox
+WHERE tenant_id = @tenantId::UUID AND id <> @id::TEXT AND deleted_at IS NULL AND status IN ('CREATING', 'RUNNING');
+
+-- name: SetSandboxCreating :exec
+UPDATE v1_sandbox
+SET status = 'CREATING', status_error = NULL, last_used_at = NOW()
+WHERE tenant_id = @tenantId::UUID AND id = @id::TEXT;
+
 -- name: GetSandbox :one
 SELECT *
 FROM v1_sandbox
@@ -311,6 +324,11 @@ WHERE tenant_id = @tenantId::UUID AND id = @id::TEXT;
 -- name: SetSandboxEgress :exec
 UPDATE v1_sandbox
 SET egress = sqlc.narg('egress')::JSONB
+WHERE tenant_id = @tenantId::UUID AND id = @id::TEXT;
+
+-- name: SetSandboxRunToken :exec
+UPDATE v1_sandbox
+SET run_token_id = @runTokenId::UUID
 WHERE tenant_id = @tenantId::UUID AND id = @id::TEXT;
 
 -- name: TouchSandbox :exec

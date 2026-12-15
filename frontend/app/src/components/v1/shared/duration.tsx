@@ -46,7 +46,7 @@ function formatDuration(duration: DateFnsDuration, rawTimeMs: number): string {
   return parts.join(' ');
 }
 
-const isValidTimestamp = (
+export const isValidTimestamp = (
   timestamp?: string | Date | null,
 ): timestamp is string | Date => {
   if (!timestamp) {
@@ -109,6 +109,7 @@ export function Duration({
   }
 
   const startDate = typeof start === 'string' ? new Date(start) : start;
+  // oxlint-disable-next-line react/purity -- a running duration counts up to the time of each re-render
   const endDate = isValidTimestamp(end) ? new Date(end) : new Date();
   const duration = intervalToDuration({ start: startDate, end: endDate });
   const rawDuration = endDate.getTime() - startDate.getTime();

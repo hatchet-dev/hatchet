@@ -109,7 +109,7 @@ func (d transportDeadlines) enforce(next http.Handler) http.Handler {
 				readDeadline = time.Time{}
 			}
 
-			if !d.routes.isServerStreaming(r.URL.Path) {
+			if st, _ := d.routes.streamType(r.URL.Path); st&connect.StreamTypeServer == 0 {
 				w = &deadlineOnWriteResponse{ResponseWriter: w, arm: func() {
 					if deadline := time.Now().Add(d.http1UnaryWriteTimeout); writeDeadline.IsZero() || deadline.Before(writeDeadline) {
 						_ = rc.SetWriteDeadline(deadline)
@@ -204,26 +204,35 @@ func rpcTimeout(header http.Header) (time.Duration, bool) {
 	return 0, false
 }
 
-// grpcRoutes is the set of mounted procedures, by service and method name. The value is whether
-// the method streams its response.
-type grpcRoutes map[string]map[string]bool
+// grpcRoutes is the set of mounted procedures, by service and method name, with which sides of
+// each one stream.
+type grpcRoutes map[string]map[string]connect.StreamType
 
 func (routes grpcRoutes) addService(service protoreflect.ServiceDescriptor) {
 	methods := service.Methods()
 
 	for i := range methods.Len() {
 		method := methods.Get(i)
+		streamType := connect.StreamTypeUnary
 
-		routes.add(string(service.FullName()), string(method.Name()), method.IsStreamingServer())
+		if method.IsStreamingClient() {
+			streamType |= connect.StreamTypeClient
+		}
+
+		if method.IsStreamingServer() {
+			streamType |= connect.StreamTypeServer
+		}
+
+		routes.add(string(service.FullName()), string(method.Name()), streamType)
 	}
 }
 
-func (routes grpcRoutes) add(service, method string, serverStreaming bool) {
+func (routes grpcRoutes) add(service, method string, streamType connect.StreamType) {
 	if routes[service] == nil {
-		routes[service] = map[string]bool{}
+		routes[service] = map[string]connect.StreamType{}
 	}
 
-	routes[service][method] = serverStreaming
+	routes[service][method] = streamType
 }
 
 // splitProcedure splits /Service/Method. ok is false for a path without a method.
@@ -238,10 +247,16 @@ func splitProcedure(path string) (service, method string, ok bool) {
 	return procedure[:pos], procedure[pos+1:], true
 }
 
-func (routes grpcRoutes) isServerStreaming(path string) bool {
-	service, method, _ := splitProcedure(path)
+// streamType reports a mounted procedure's stream type, or (0, false) if not mounted.
+func (routes grpcRoutes) streamType(path string) (connect.StreamType, bool) {
+	service, method, ok := splitProcedure(path)
+	if !ok {
+		return 0, false
+	}
 
-	return routes[service][method]
+	st, ok := routes[service][method]
+
+	return st, ok
 }
 
 // unimplemented answers gRPC calls to procedures that are not mounted the way

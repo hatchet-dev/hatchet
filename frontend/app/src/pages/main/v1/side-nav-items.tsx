@@ -26,7 +26,6 @@ export function sideNavItems(opts: {
   hasServerlessEndpoints?: boolean;
   hasSandboxProviders?: boolean;
   hasDurableStreams?: boolean;
-  isConcurrencyEnabled?: boolean;
 }): SideNavSection[] {
   return [
     {
@@ -267,20 +266,16 @@ export function sideNavItems(opts: {
             />
           ),
         },
-        ...(opts.isConcurrencyEnabled
-          ? [
-              {
-                key: 'concurrency',
-                name: 'Concurrency',
-                to: appRoutes.tenantConcurrencyRoute.to,
-                icon: ({ collapsed }: { collapsed: boolean }) => (
-                  <RiLock2Line
-                    className={collapsed ? 'size-5' : 'mr-2 size-4 shrink-0'}
-                  />
-                ),
-              },
-            ]
-          : []),
+        {
+          key: 'concurrency',
+          name: 'Concurrency',
+          to: appRoutes.tenantConcurrencyRoute.to,
+          icon: ({ collapsed }: { collapsed: boolean }) => (
+            <RiLock2Line
+              className={collapsed ? 'size-5' : 'mr-2 size-4 shrink-0'}
+            />
+          ),
+        },
         {
           key: 'filters',
           name: 'Filters',

@@ -44,6 +44,11 @@ export function DeleteScheduledRun({
     onError: handleApiError,
   });
 
+  const isFutureRun =
+    !!scheduledRun?.triggerAt &&
+    // oxlint-disable-next-line react/purity -- compared against the time the dialog renders
+    new Date(scheduledRun.triggerAt) > new Date();
+
   return (
     <Dialog
       open={!!scheduledRun}
@@ -55,11 +60,7 @@ export function DeleteScheduledRun({
         isLoading={deleteMutation.isPending}
         onSubmit={() => deleteMutation.mutate()}
         onCancel={() => setShowScheduledRunRevoke(undefined)}
-        isFutureRun={
-          scheduledRun?.triggerAt
-            ? new Date(scheduledRun.triggerAt) > new Date()
-            : false
-        }
+        isFutureRun={isFutureRun}
       />
     </Dialog>
   );

@@ -498,13 +498,12 @@ function toDurableEventLogLines(entries: V1DurableEventLogEntry[]): LogLine[] {
         taskExternalId: first.taskExternalId,
       });
 
-      const satisfiedEntries = groupEntries.filter(
-        (e) => e.isSatisfied && e.satisfiedAt,
+      const satisfiedAts = groupEntries.flatMap((e) =>
+        e.isSatisfied && e.satisfiedAt ? [e.satisfiedAt] : [],
       );
-      if (satisfiedEntries.length > 0) {
-        const lastSatisfiedAt = satisfiedEntries.reduce(
-          (latest, e) => (e.satisfiedAt! > latest ? e.satisfiedAt! : latest),
-          satisfiedEntries[0].satisfiedAt!,
+      if (satisfiedAts.length > 0) {
+        const lastSatisfiedAt = satisfiedAts.reduce((latest, at) =>
+          at > latest ? at : latest,
         );
         lines.push({
           timestamp: lastSatisfiedAt,
