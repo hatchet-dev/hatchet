@@ -143,9 +143,8 @@ $$
 $$;
 
 -- v2_chunk_id compresses the partition and chunk sequence number into an id number: partition in the
--- top 16 bits, the chunk number in the lower 48. this lets us use int8ranges instead of lists for tracking
--- which chunks correspond to a topic.
--- CLAUDE: does this mean we should have a constraint on the max p_seq?? where is this enforced?
+-- top 16 bits, the chunk number in the lower 48 bits; the chunk sequence's MAXVALUE enforces it. this lets
+-- us use int8ranges instead of lists for tracking which chunks correspond to a topic.
 CREATE OR REPLACE FUNCTION v2_chunk_id(p_partition_id smallint, p_seq bigint) RETURNS bigint
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
@@ -159,40 +158,21 @@ $$
     SELECT (p_chunk_id >> 48)::smallint;
 $$;
 
--- v2_append_chunk adds p_chunk_id to the p_ranges array, maintaining canonical and ordered int8ranges.
--- this is meant to be inlined into the calling query: https://wiki.postgresql.org/wiki/Inlining_of_SQL_functions
--- CLAUDE: I think we should write some test cases for this...also is this the most efficient in all cases?
-CREATE OR REPLACE FUNCTION v2_append_chunk(p_ranges int8range[], p_chunk_id bigint) RETURNS int8range[]
+-- v2_append_chunk adds p_chunk_id to the p_ranges multirange; the multirange keeps itself canonical and
+-- ordered (adjacent chunks merge into one range).
+CREATE OR REPLACE FUNCTION v2_append_chunk(p_ranges int8multirange, p_chunk_id bigint) RETURNS int8multirange
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
-    -- one expression without a subquery, so the planner inlines it into the calling UPDATE
-    SELECT CASE
-        WHEN p_ranges IS NULL OR cardinality(p_ranges) = 0
-            THEN ARRAY[int8range(p_chunk_id, p_chunk_id, '[]')]
-        WHEN p_chunk_id <@ ANY (p_ranges)
-            THEN p_ranges
-        WHEN upper(p_ranges[cardinality(p_ranges)]) = p_chunk_id
-            THEN p_ranges[1:cardinality(p_ranges) - 1]
-                 || int8range(lower(p_ranges[cardinality(p_ranges)]), p_chunk_id, '[]')
-        ELSE p_ranges || int8range(p_chunk_id, p_chunk_id, '[]')
-    END;
+    SELECT COALESCE(p_ranges, '{}'::int8multirange) + int8multirange(int8range(p_chunk_id, p_chunk_id, '[]'));
 $$;
 
 -- ' (do not remove: this random apostrophe fixes my formatting locally).
-
-CREATE OR REPLACE FUNCTION v2_scheduler_topic(p_tenant_id uuid, p_namespace text) RETURNS text
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
-$$
-    -- CLAUDE: why is this v2_sched, why not v2_scheduler?
-    SELECT format('v2_sched.%s.%s', p_tenant_id, p_namespace);
-$$;
 
 -- v2_precreate_chunk creates the next chunk of the event log for a given partition in a 'PENDING' state.
 -- it uses the v2_stream_event table as a template. we don't use postgres partitioning because:
 -- 1. we know exactly which chunk we want to query
 -- 2. chunks may be offloaded, so the application needs to create a plan to read chunks anyway, and
 -- 3. partitions can add unexpected overhead in both query planning and execution
--- CLAUDE: without autovacuum, there is no autoanalyze? are we concerned about that? do we not use primary-key lookups?
 CREATE OR REPLACE FUNCTION v2_precreate_chunk(p_partition_id smallint) RETURNS bigint
     LANGUAGE plpgsql AS
 $$
@@ -209,7 +189,7 @@ BEGIN
 
     EXECUTE format('CREATE TABLE %I (LIKE v2_stream_event INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)', v_table);
     EXECUTE format('ALTER TABLE %I ALTER COLUMN id SET DEFAULT nextval(%L)', v_table, v2_event_sequence_name(p_partition_id));
-    EXECUTE format('ALTER TABLE %I SET (autovacuum_enabled = false, fillfactor = 100)', v_table);
+    EXECUTE format('ALTER TABLE %I SET (fillfactor = 100)', v_table);
 
     RETURN v_chunk_id;
 END;
@@ -217,9 +197,6 @@ $$;
 
 -- v2_activate_next_chunk sets the most recent PENDING chunk to OPEN, precreates the next chunk, and
 -- closes the previous chunk.
--- CLAUDE: is it possible that first_event_id ends up smaller than the last event id written to an earlier chunk?
--- does that have any correctness consequences?
--- CLAUDE: which locks are taken out on v2_stream_chunk to prevent writers to previous chunks?
 CREATE OR REPLACE FUNCTION v2_activate_next_chunk(p_partition_id smallint) RETURNS bigint
     LANGUAGE plpgsql AS
 $$
@@ -253,10 +230,6 @@ BEGIN
         UPDATE v2_stream_chunk SET state = 'CLOSING', closed_at = now() WHERE id = v_prev AND state = 'OPEN';
     END IF;
 
-    -- CLAUDE: do we want to be using pg_notify so liberally here? it might not work with things
-    -- like pgbouncer, and I wonder if we just want to hook into pub/sub. this feels bad.
-    PERFORM pg_notify(format('v2_partition_%s', p_partition_id), v_next::text);
-
     -- keep one pending chunk ahead so the next flip never waits on DDL
     PERFORM v2_precreate_chunk(p_partition_id);
 
@@ -264,7 +237,7 @@ BEGIN
 END;
 $$;
 
--- v2_refuse_insert_into_sealed_chunk is the trigger v2_seal_chunk puts on a sealed chunk's table.
+-- v2_refuse_insert_into_sealed_chunk is the trigger v2_seal_chunks puts on a sealed chunk's table.
 CREATE OR REPLACE FUNCTION v2_refuse_insert_into_sealed_chunk() RETURNS trigger
     LANGUAGE plpgsql AS
 $$
@@ -273,33 +246,32 @@ BEGIN
 END;
 $$;
 
--- v2_seal_chunk moves a chunk from CLOSING to SEALED after a writer grace period. it is meant to be polled
--- periodically from the application for unsealed chunks.
-CREATE OR REPLACE FUNCTION v2_seal_chunk(p_chunk_id bigint, p_grace interval DEFAULT INTERVAL '30 seconds') RETURNS boolean
+-- v2_seal_chunks moves the CLOSING chunks of the given partitions to SEALED after the writer grace
+-- period. It is meant to be polled periodically from the application for unsealed chunks.
+CREATE OR REPLACE FUNCTION v2_seal_chunks(p_partition_ids smallint[], p_grace interval) RETURNS SETOF bigint
     LANGUAGE plpgsql AS
 $$
 DECLARE
-    v_table text;
+    v_chunk record;
 BEGIN
     -- don't wait forever on a stuck writer: inserts queue behind the seal; the next tick retries
     PERFORM set_config('lock_timeout', '5s', true);
 
-    SELECT table_name INTO v_table
-    FROM v2_stream_chunk
-    WHERE id = p_chunk_id
-      AND state = 'CLOSING'
-      AND closed_at <= now() - p_grace
-    FOR UPDATE;
+    FOR v_chunk IN
+        SELECT id, table_name
+        FROM v2_stream_chunk
+        WHERE partition_id = ANY (p_partition_ids)
+          AND state = 'CLOSING'
+          AND closed_at <= now() - p_grace
+        ORDER BY id
+        FOR UPDATE SKIP LOCKED
+    LOOP
+        EXECUTE format('CREATE TRIGGER v2_sealed BEFORE INSERT ON %I FOR EACH STATEMENT EXECUTE FUNCTION v2_refuse_insert_into_sealed_chunk()', v_chunk.table_name);
 
-    IF NOT FOUND THEN
-        RETURN false;
-    END IF;
+        UPDATE v2_stream_chunk SET state = 'SEALED', sealed_at = now() WHERE id = v_chunk.id;
 
-    EXECUTE format('CREATE TRIGGER v2_sealed BEFORE INSERT ON %I FOR EACH STATEMENT EXECUTE FUNCTION v2_refuse_insert_into_sealed_chunk()', v_table);
-
-    UPDATE v2_stream_chunk SET state = 'SEALED', sealed_at = now() WHERE id = p_chunk_id;
-
-    RETURN true;
+        RETURN NEXT v_chunk.id;
+    END LOOP;
 END;
 $$;
 
@@ -322,10 +294,7 @@ $$
 BEGIN
     UPDATE v2_stream_chunk
     SET state = 'UPLOADED',
-        -- CLAUDE: this needs investigation. why is the export running inside a single tx? the chunk should
-        -- be sealed and rejecting writes, and we don't want any txs which are taking minutes to run on the
-        -- database.
-        uploaded_at = clock_timestamp(),
+        uploaded_at = now(),
         object_key = p_object_key,
         object_bytes = p_object_bytes,
         block_size = p_block_size,
@@ -341,21 +310,17 @@ END;
 $$;
 
 -- v2_drop_chunk_table drops the chunk table and updates the chunk metadata (v2_stream_chunk) to mark it
--- as DROPPED or EXPIRED. it is DROPPED when it's been uploaded to a different location given by object_key,
+-- as COLD_STORAGE or EXPIRED. it is COLD_STORAGE when it's been uploaded to a different location given by object_key,
 -- and EXPIRED when it hasn't been offloaded but we've hit the retention window. Returns the number of
 -- chunks dropped (0 or 1).
---
--- CLAUDE: perhaps DROPPED should be more descriptive, something like UPLOADED_AND_DROPPED since it is
--- still UPLOADED
 CREATE OR REPLACE FUNCTION v2_drop_chunk_table(p_chunk_id bigint) RETURNS integer
     LANGUAGE plpgsql AS
 $$
 DECLARE
     v_table text;
-    v_uploaded boolean;
+    v_state text;  -- text: the enum is declared below this function
 BEGIN
-    -- CLAUDE: why is object_key written into v_uploaded? shouldn't we just write c.state into v_chunk_state?
-    SELECT c.table_name, c.object_key IS NOT NULL INTO v_table, v_uploaded
+    SELECT c.table_name, c.state::text INTO v_table, v_state
     FROM v2_stream_chunk c
     WHERE c.id = p_chunk_id
       AND c.state IN ('SEALED', 'UPLOADED')
@@ -367,8 +332,8 @@ BEGIN
 
     EXECUTE format('DROP TABLE IF EXISTS %I', v_table);
 
-    IF v_uploaded THEN
-        UPDATE v2_stream_chunk SET state = 'DROPPED', dropped_at = now() WHERE id = p_chunk_id;
+    IF v_state = 'UPLOADED' THEN
+        UPDATE v2_stream_chunk SET state = 'COLD_STORAGE', dropped_at = now() WHERE id = p_chunk_id;
     ELSE
         UPDATE v2_stream_chunk SET state = 'EXPIRED', dropped_at = now(), expired_at = now() WHERE id = p_chunk_id;
     END IF;
@@ -385,11 +350,18 @@ $$
 DECLARE
     v_updated integer;
 BEGIN
-    -- CLAUDE: we likely need a stable ordering on v2_stream_chunk rows to prevent deadlocks?
-    UPDATE v2_stream_chunk
+    -- lock in id order so two concurrent calls cannot deadlock
+    WITH locked AS (
+        SELECT id FROM v2_stream_chunk
+        WHERE id = ANY (p_chunk_ids)
+          AND state = 'COLD_STORAGE'
+        ORDER BY id
+        FOR UPDATE
+    )
+    UPDATE v2_stream_chunk c
     SET state = 'EXPIRED', expired_at = now(), block_index = NULL
-    WHERE id = ANY (p_chunk_ids)
-      AND state = 'DROPPED';
+    FROM locked
+    WHERE c.id = locked.id;
 
     GET DIAGNOSTICS v_updated = ROW_COUNT;
     RETURN v_updated;
@@ -408,11 +380,9 @@ BEGIN
     SET block_index = NULL
     WHERE id IN (
         SELECT id FROM v2_stream_chunk
-        -- CLAUDE: it doesn't look like we have an index here, and it indeed seems like this query will suffer
-        -- under millions of rows. we should ensure that we test this in such a scenario.
         WHERE block_index IS NOT NULL
           AND uploaded_at < p_uploaded_before
-        ORDER BY id
+        ORDER BY uploaded_at
         LIMIT p_limit
         FOR UPDATE SKIP LOCKED
     );
@@ -429,10 +399,9 @@ CREATE OR REPLACE FUNCTION v2_create_partition(p_partition_id smallint) RETURNS 
     LANGUAGE plpgsql AS
 $$
 BEGIN
-    -- CLAUDE: don't the topics use advisory locks / other locks to guarantee ordering? otherwise
-    -- we'd also be impacted by rollbacks here. anyway, cache 1 is the default so we don't need this.
+    -- the application depends on CACHE 1 here; even though it's the default it's best to be explicit
     EXECUTE format('CREATE SEQUENCE %I AS bigint CACHE 1', v2_event_sequence_name(p_partition_id));
-    EXECUTE format('CREATE SEQUENCE %I AS bigint', v2_chunk_sequence_name(p_partition_id));
+    EXECUTE format('CREATE SEQUENCE %I AS bigint MAXVALUE 281474976710655', v2_chunk_sequence_name(p_partition_id));  -- 2^48 - 1: v2_chunk_id
 
     -- active_chunk_id has no foreign key (it would be circular with v2_stream_chunk.partition_id), so
     -- the row can be inserted with a placeholder and corrected by the activation below.
@@ -568,10 +537,6 @@ $$;
 
 -- v2_checkpoint_namespace updates the safe "min horizon" event id that a consumer has applied in the event log.
 --
--- CLAUDE: I'm wondering if it's necessary to check OWNER, STANDBY, AND OLAP here, and whether these should even
--- be enums in the database versus enums in the application. perhaps we should defer to the application to ensure
--- it is an owner before calling the update; doing it here feels like a tight coupling to application logic which
--- I don't love.
 CREATE OR REPLACE FUNCTION v2_checkpoint_namespace(p_tenant_id uuid, p_namespace text, p_process_id uuid, p_event_id bigint) RETURNS void
     LANGUAGE plpgsql AS
 $$
@@ -580,24 +545,10 @@ BEGIN
     SET applied_event_id = GREATEST(COALESCE(c.applied_event_id, 0), p_event_id), applied_at = now()
     WHERE c.tenant_id = p_tenant_id
       AND c.namespace = p_namespace
-      AND c.process_id = p_process_id
-      AND CASE c.role
-            WHEN 'OWNER' THEN EXISTS (
-                SELECT 1
-                FROM v2_tenant_namespace tp
-                JOIN v2_partition p ON p.id = tp.partition_id
-                WHERE tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace AND p.owner_process_id = p_process_id
-            )
-            WHEN 'STANDBY' THEN EXISTS (
-                SELECT 1 FROM v2_process pr WHERE pr.process_id = p_process_id AND pr.expires_at > now()
-            )
-            WHEN 'OLAP' THEN EXISTS (
-                SELECT 1 FROM v2_process pr WHERE pr.process_id = p_process_id AND pr.expires_at > now()
-            )
-          END;
+      AND c.process_id = p_process_id;
 
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'process % is not a live consumer of namespace %/%', p_process_id, p_tenant_id, p_namespace
+        RAISE EXCEPTION 'process % is not a consumer of namespace %/%', p_process_id, p_tenant_id, p_namespace
             USING ERRCODE = 'V2P02';
     END IF;
 END;
@@ -704,7 +655,7 @@ ALTER TABLE v2_process SET (
 -- meaningless without one. The roller must never roll an empty chunk.
 CREATE TABLE v2_partition (
     id                smallint    NOT NULL,
-    -- The only hot column: writers cache it and refresh on NOTIFY. No FK (circular with v2_stream_chunk).
+    -- The only hot column: writers cache it and refresh on a timer. No FK (circular with v2_stream_chunk).
     active_chunk_id   bigint      NOT NULL,
     -- ownership; liveness is resolved through v2_process, never by a column here. What the owner
     -- has applied is not recorded here: positions are per namespace and per consumer
@@ -806,7 +757,7 @@ ALTER TABLE v2_namespace_consumer SET (fillfactor = 50);
 -- dropped   Postgres copy gone; only the object remains
 -- expired   nothing remains (object deleted by retention, or dropped with no object store); row kept
 --           as a tombstone so a replay can say "expired" rather than "not found"
-CREATE TYPE v2_chunk_state AS ENUM ('PENDING', 'OPEN', 'CLOSING', 'SEALED', 'UPLOADED', 'DROPPED', 'EXPIRED');
+CREATE TYPE v2_chunk_state AS ENUM ('PENDING', 'OPEN', 'CLOSING', 'SEALED', 'UPLOADED', 'COLD_STORAGE', 'EXPIRED');
 
 -- One row per chunk, for its whole life. At 64 partitions and 15-minute rolling this grows by ~6k
 -- rows a day; block_index is the only wide column and is aged out after 30 days, so the table stays
@@ -851,7 +802,9 @@ CREATE TABLE v2_stream_chunk (
 -- partition's chunks by id for heavy topics that are read without a view row
 CREATE INDEX v2_stream_chunk_partition_idx ON v2_stream_chunk (partition_id, id);
 -- the background jobs: everything that still needs sealing, uploading or dropping
-CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHERE state IN ('CLOSING', 'SEALED', 'UPLOADED');
+CREATE INDEX v2_stream_chunk_pending_work_idx ON v2_stream_chunk (state, id) WHERE state IN ('CLOSING', 'SEALED', 'UPLOADED', 'COLD_STORAGE');
+-- the block-index ager (v2_age_chunk_block_indexes) walks this, oldest upload first; bounded by the aging window
+CREATE INDEX v2_stream_chunk_block_index_age_idx ON v2_stream_chunk (uploaded_at) WHERE block_index IS NOT NULL;
 
 -- v2_stream_event is a TEMPLATE. It is never written. v2_precreate_chunk copies it into
 -- v2_stream_event_c{chunk_id} (one table per chunk) and repoints the id default at the partition's
@@ -1037,7 +990,7 @@ CREATE TABLE v2_task_version (
     -- written by the registration pipeline in the same batch as the event.
     -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
     last_event_id              bigint,
-    chunk_ranges               int8range[],
+    chunk_ranges               int8multirange,
     -- UUIDv4, deliberately: v0 workflow ids are copied into this column at cutover, and tasks
     -- reference it for life. It is therefore NOT the version's topic.
     id                         uuid                      NOT NULL DEFAULT gen_random_uuid(),
@@ -1243,7 +1196,7 @@ CREATE TABLE v2_concurrency_strategy (
     tenant_id            uuid                           NOT NULL,
     namespace            text                           NOT NULL,
     last_event_id        bigint                         NOT NULL,
-    chunk_ranges         int8range[]                    NOT NULL,
+    chunk_ranges         int8multirange                    NOT NULL,
     name                 text                           NOT NULL,
     -- the topic CONCURRENCY_STRATEGY_* events are on, a UUIDv7 minted by the writer that creates the
     -- row (the same batch appends the first event on it); this row is the mapping from the name to
@@ -1267,7 +1220,7 @@ CREATE TABLE v2_concurrency_strategy (
 -- A view is the projection of one topic's events onto a row. Every view row carries:
 --   last_event_id  the id of the last event applied; an event is applied only if its id is greater,
 --                  which makes re-applying a batch after a retry a no-op
---   chunk_ranges   the chunks the topic has events in, as ordered int8ranges over chunk ids
+--   chunk_ranges   the chunks the topic has events in, as an int8multirange over chunk ids
 --                  (v2_append_chunk). Chunk ids are consecutive within a partition and a topic lives
 --                  on one partition, so a task that finishes inside one chunk holds one single-element
 --                  range, a 24-hour durable task one range of ~100 chunks, and a topic that never
@@ -1312,7 +1265,7 @@ CREATE TYPE v2_run_final_status AS ENUM ('COMPLETED', 'FAILED', 'CANCELLED', 'SK
 -- so there is no poller that needs them, and leaving them unindexed means every update is HOT.
 -- fillfactor 70 leaves room on the page for those HOT chains between vacuums.
 --
--- Not stored here: input (in the TASK_CREATED event, located by created_event_id and lower(chunk_ranges[1])),
+-- Not stored here: input (in the TASK_CREATED event, located by created_event_id and lower(chunk_ranges)),
 -- the task's own configuration beyond the two snapshotted fields (one lookup through task_version_id),
 -- its creation time (v2_uuid7_timestamp(id)).
 CREATE TABLE v2_active_runs (
@@ -1320,7 +1273,7 @@ CREATE TABLE v2_active_runs (
     namespace              text                 NOT NULL,
     -- log pointer
     last_event_id          bigint               NOT NULL,
-    chunk_ranges           int8range[]          NOT NULL,
+    chunk_ranges           int8multirange          NOT NULL,
     id                     uuid                 NOT NULL,            -- UUIDv7; also the topic id
     task_version_id        uuid                 NOT NULL,
     status                 v2_run_status       NOT NULL DEFAULT 'QUEUED',
@@ -1397,7 +1350,7 @@ CREATE TABLE v2_finalized_runs (
     tenant_id            uuid                   NOT NULL,
     namespace            text                   NOT NULL,
     last_event_id        bigint                 NOT NULL,
-    chunk_ranges         int8range[]            NOT NULL,
+    chunk_ranges         int8multirange            NOT NULL,
     id                   uuid                   NOT NULL,
     task_version_id      uuid                   NOT NULL,
     status               v2_run_final_status    NOT NULL,
@@ -1430,7 +1383,7 @@ CREATE TABLE v2_durable_log_view (
     tenant_id               uuid         NOT NULL,
     namespace               text         NOT NULL,
     last_event_id           bigint       NOT NULL,
-    chunk_ranges            int8range[]  NOT NULL,
+    chunk_ranges            int8multirange  NOT NULL,
     task_id                 uuid         NOT NULL,
     -- publisher epoch: bumped on every invocation, carried by every DURABLE_* event the invocation
     -- writes, so an event from a superseded invocation is rejected on apply
@@ -1475,7 +1428,7 @@ CREATE TABLE v2_wait_condition (
     -- it exists; until then the event of the batch that registered the wait). The row is never
     -- updated, so this is also the id a replay of that event is a no-op at
     last_event_id      bigint          NOT NULL,
-    chunk_ranges       int8range[]     NOT NULL,
+    chunk_ranges       int8multirange     NOT NULL,
     task_id            uuid            NOT NULL,          -- the waiting task
     id                 bigint          GENERATED ALWAYS AS IDENTITY,
     durable_node_id    bigint,                            -- the durable log entry this resolves, if any
@@ -1651,7 +1604,7 @@ CREATE TABLE v2_stream_view (
     tenant_id          uuid         NOT NULL,
     namespace          text         NOT NULL,
     last_event_id      bigint       NOT NULL DEFAULT 0,
-    chunk_ranges       int8range[]  NOT NULL DEFAULT '{}',
+    chunk_ranges       int8multirange  NOT NULL DEFAULT '{}',
     topic_id           uuid         NOT NULL,                      -- UUIDv7; the topic in the log
     name               text         NOT NULL,                      -- the user-facing stream name
     created_at         timestamptz  NOT NULL DEFAULT now(),
@@ -1707,7 +1660,7 @@ CREATE TABLE v2_cron_trigger (
     namespace            text               NOT NULL,
     -- log pointer: this row is the projection of the cron id's topic (CRON_PUT, CRON_FIRED, ...)
     last_event_id        bigint             NOT NULL,
-    chunk_ranges         int8range[]        NOT NULL,
+    chunk_ranges         int8multirange        NOT NULL,
     id                   uuid               NOT NULL,                -- UUIDv7
     task_name            text               NOT NULL,
     name                 text               NOT NULL,                -- user-visible cron name
@@ -1738,7 +1691,7 @@ CREATE TABLE v2_scheduled_trigger (
     namespace            text               NOT NULL,
     -- log pointer: this row is the projection of the schedule id's topic (SCHEDULE_PUT, ...)
     last_event_id        bigint             NOT NULL,
-    chunk_ranges         int8range[]        NOT NULL,
+    chunk_ranges         int8multirange        NOT NULL,
     id                   uuid               NOT NULL,                -- UUIDv7
     task_name            text               NOT NULL,
     trigger_at           timestamptz        NOT NULL,
@@ -1762,7 +1715,7 @@ CREATE TABLE v2_event_filter (
     namespace       text         NOT NULL,
     -- log pointer: this row is the projection of the filter id's topic (FILTER_PUT, FILTER_DELETED)
     last_event_id   bigint       NOT NULL,
-    chunk_ranges    int8range[]  NOT NULL,
+    chunk_ranges    int8multirange  NOT NULL,
     id              uuid         NOT NULL,                           -- UUIDv7
     task_name       text         NOT NULL,
     scope           text         NOT NULL,
@@ -1791,7 +1744,7 @@ CREATE TABLE v2_rate_limit (
     tenant_id     uuid         NOT NULL,
     namespace     text         NOT NULL,
     last_event_id bigint       NOT NULL,
-    chunk_ranges  int8range[]  NOT NULL,
+    chunk_ranges  int8multirange  NOT NULL,
     key           text         NOT NULL,
     -- the topic RATE_LIMIT_* events are on, a UUIDv7 minted by the writer that creates the row (the
     -- same batch appends the first event on it); this row is the mapping from the key to the topic
@@ -1816,7 +1769,7 @@ CREATE TABLE v2_idempotency_key (
     -- log pointer: the TASK_CREATED event (on the claiming task's topic) that claimed the key; a
     -- replay of that event is a no-op here
     last_event_id       bigint       NOT NULL,
-    chunk_ranges        int8range[]  NOT NULL,
+    chunk_ranges        int8multirange  NOT NULL,
     key                 text         NOT NULL,
     expires_at          timestamptz  NOT NULL,
     claimed_by_task_id  uuid,
@@ -2223,7 +2176,7 @@ CREATE TABLE v2_worker (
     -- WORKER_HEARTBEAT advances it and nothing else (one HOT update per heartbeat; see the fillfactor).
     -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
     last_event_id bigint,
-    chunk_ranges int8range[],
+    chunk_ranges int8multirange,
     -- the worker's topic, so a UUIDv7 like every topic (the event template checks it)
     id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
