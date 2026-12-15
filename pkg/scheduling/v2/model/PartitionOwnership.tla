@@ -18,10 +18,10 @@ Init ==
 \* A fenced batch holds the row FOR SHARE until it commits; the claim's FOR UPDATE SKIP LOCKED skips it.
 Locked == \E s \in Procs : writing[s]
 
-\* pool.go reconcile: ClaimPartitions (v2_claim_partitions with a TTL: renews or re-creates the
-\* process row, claims when P has no owner or the owner's row expired, and returns what the process
-\* owns, in one statement), then setOwned. One step: a takeover holds the expired owner's process
-\* row FOR SHARE, so that owner's renewal waits for the takeover and then finds P gone.
+\* pool.go reconcile: ClaimPartitions (v2_claim_partitions: renews or re-creates the process row,
+\* claims when P has no owner or the owner's row expired and no batch holds P's row, and returns what
+\* the process owns, in one statement), then setOwned. What a scheduler believes can be out of date
+\* from the next step on: the partition row decides, and the fence checks it.
 Tick(s) ==
     LET live2 == [live EXCEPT ![s] = TRUE]
         claim == owner # s /\ (owner = None \/ ~live2[owner]) /\ ~Locked
@@ -31,19 +31,10 @@ Tick(s) ==
        /\ believes' = [believes EXCEPT ![s] = (owner2 = s)]
        /\ UNCHANGED writing
 
-\* The local lease deadline (pool.go renewed and expire: send time of the last successful claim + TTL
-\* - one interval) passes: a timer calls setOwned(nil), whether or not a tick is stuck. The model lets
-\* it pass at any time, which only adds runs.
-SelfFence(s) ==
-    /\ believes[s]
-    /\ believes' = [believes EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<owner, live, writing>>
-
 \* No successful claim for the TTL (3 x OwnershipInterval = 6 s): a stall, a GC pause, the database
-\* unreachable. The local deadline passes first: the database sets expires_at after the claim was
-\* sent, and the deadline is one interval before the send time plus the TTL.
+\* unreachable. The scheduler goes on believing it owns P until a tick lists what it owns.
 LeaseExpires(s) ==
-    /\ live[s] /\ ~believes[s]
+    /\ live[s]
     /\ live' = [live EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<owner, believes, writing>>
 
@@ -68,12 +59,10 @@ ShutDown(s) ==
     /\ UNCHANGED writing
 
 Next == \E s \in Procs :
-    Tick(s) \/ SelfFence(s) \/ LeaseExpires(s) \/ BeginWrite(s) \/ CommitWrite(s) \/ ShutDown(s)
+    Tick(s) \/ LeaseExpires(s) \/ BeginWrite(s) \/ CommitWrite(s) \/ ShutDown(s)
 
 Spec == Init /\ [][Next]_vars
 
 \* A batch that passed the fence commits only while its process still owns P.
 FenceHolds == \A s \in Procs : writing[s] => owner = s
-\* At most one scheduler believes it owns P.
-OneBeliever == ~(believes[A] /\ believes[B])
 ====

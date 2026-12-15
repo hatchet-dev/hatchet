@@ -55,8 +55,8 @@ TailChunks == {c \in Chunks : cstate[c] \in {"OPEN", "CLOSING"}}
 
 \* ---- writers ----
 
-\* PartitionCache.Resolve (partition.go:135-175): the active chunk as the process last read it
-\* (Refresh, partition.go:90). The writer may use it any time later: a stale cache.
+\* PartitionCache.Resolve (partition.go:155-179): the active chunk as the process last read it
+\* (Refresh, partition.go:86). The writer may use it any time later: a stale cache.
 Resolve(w) ==
     /\ wpc[w] = "idle"
     /\ wpc' = [wpc EXCEPT ![w] = "resolved"]

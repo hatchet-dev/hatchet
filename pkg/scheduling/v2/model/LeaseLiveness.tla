@@ -34,12 +34,12 @@ Init ==
     /\ churn = 0
 
 Owned(s) == {p \in Parts : owner[p] = s}
-\* ceil(partitions / live SCHEDULER rows): v2.sql:604-607 and FairShare (ownership.go:113-127).
+\* ceil(partitions / live SCHEDULER rows): v2.sql:658-661 and FairShare (ownership.go:120-133).
 Share(l) ==
     LET n == Cardinality({s \in Procs : l[s]})
         m == IF n = 0 THEN 1 ELSE n
     IN (NP + m - 1) \div m
-\* The k lowest ids of S: ORDER BY p.id LIMIT k (v2.sql:621-622), owned[:fair] (pool.go:207).
+\* The k lowest ids of S: ORDER BY p.id LIMIT k (v2.sql:670-671), owned[:fair] (pool.go:224).
 Lowest(S, k) == {p \in S : Cardinality({q \in S : q < p}) < k}
 \* With ProgressLease a process renews only while every partition it runs a manager for polls.
 Renews(s) == ~(ProgressLease /\ s \in Stuck /\ mem[s] # {})
@@ -53,9 +53,10 @@ Heartbeat(s) ==
     /\ UNCHANGED <<up, owner, seen, mem, churn>>
 
 \* pool.go reconcile: v2_claim_partitions takes up to share - owned of the partitions with no owner
-\* or an expired owner, lowest ids first, and returns what the process owns afterwards. The row
-\* locks are left out: SKIP LOCKED on the partitions, and FOR SHARE on an expired owner's process
-\* row, which makes a takeover and that owner's renewal one after the other, as this one step does.
+\* or an expired owner, lowest ids first, and returns what the process owns afterwards. Left out:
+\* SKIP LOCKED on the partitions, and the claim's snapshot: it can predate a renewal the owner
+\* commits meanwhile, and then the claim takes a partition from an owner that just renewed. This one
+\* step reads the lease as it is.
 \* With LeaseInClaim the same statement renews the lease first, so a claim that fails renews nothing
 \* and is not a step.
 Claim(s) ==
@@ -79,8 +80,8 @@ ClaimFails(s) ==
     /\ pc' = [pc EXCEPT ![s] = "hb"]
     /\ UNCHANGED <<up, live, owner, seen, mem, churn>>
 
-\* pool.go:178, 200-222: FairShare counts the live rows again; above the share, the process keeps
-\* owned[:fair] and releases the rest (v2_release_partitions, v2.sql:691-705), then setOwned. On
+\* pool.go:185, 217-245: FairShare counts the live rows again; above the share, the process keeps
+\* owned[:fair] and releases the rest (v2_release_partitions, v2.sql:753-767), then setOwned. On
 \* the scheduler branch setOwned stops the managers of what it gave up and startPartitions starts
 \* one for each partition it kept (pool.go:225-229 at 0c0e6a67f).
 ReleaseExcess(s) ==
@@ -98,8 +99,8 @@ Tick(s) == Heartbeat(s) \/ Claim(s) \/ ClaimFails(s) \/ ReleaseExcess(s)
 HasWork(s) == seen[s] # mem[s] \/ Cardinality(seen[s]) > Share(live)
 
 \* The TTL (3 x OwnershipInterval = 6 s) passes with no renewal: the process is gone, or it does
-\* not renew (ProgressLease), or its tick is still busy (SlowRebalance). With StuckRejoins the
-\* process drops `owned` when its own lease lapses, as PartitionOwnership.tla's SelfFence does.
+\* not renew (ProgressLease), or its tick is still busy (SlowRebalance). With StuckRejoins (proposed,
+\* with ProgressLease) the process drops `owned` when its own lease lapses.
 Expire(s) ==
     /\ live[s]
     /\ \/ ~up[s]
@@ -125,14 +126,14 @@ Crash(s) ==
     /\ Gone(s)
     /\ UNCHANGED <<live, owner>>
 
-\* Start's stop function (pool.go:111-130): ReleasePartitions, DeleteProcess.
+\* Start's stop function (pool.go:120-139): ReleasePartitions, DeleteProcess.
 ShutDown(s) ==
     /\ CanLeave(s)
     /\ Gone(s)
     /\ owner' = [p \in Parts |-> IF owner[p] = s THEN None ELSE owner[p]]
     /\ live' = [live EXCEPT ![s] = FALSE]
 
-\* A new process starts under a new id (pool.go:64), so nothing is left of the name it reuses here.
+\* A new process starts under a new id (pool.go:63), so nothing is left of the name it reuses here.
 Start(s) ==
     /\ ~up[s] /\ ~live[s] /\ Owned(s) = {} /\ churn < MaxChurn
     /\ up' = [up EXCEPT ![s] = TRUE]

@@ -6,11 +6,11 @@ Each model has variants. A variant named `today` (or `today-*`) describes the co
 
 | Model | Question | Code it describes | Finding |
 |---|---|---|---|
-| `PartitionOwnership` | Can a batch commit for a partition its process no longer owns? | `pool.go`, `v2_claim_partitions`, `v2_assert_partition_owner` at `35cb3c9fc` | No. The fence holds. |
-| `OwnershipGeneration` | What does a scheduler write after it lost a partition, or lost it and claimed it back? | `namespace_manager.go`, `pass.go` at `0c0e6a67f`; `pool.go` at `35cb3c9fc` | Cancels commit under the next owner, and a pass computed before the loss passes the fence. A claim generation plus fenced cancels closes both. |
-| `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `35cb3c9fc` | Not when a process owns partitions without polling them. A process whose claim fails no longer counts: the claim renews the lease. |
+| `PartitionOwnership` | Can a batch commit for a partition its process no longer owns? | `pool.go`, `v2_claim_partitions`, `v2_assert_partition_owner` at `ad6cd8870` | No. The fence holds. |
+| `OwnershipGeneration` | What does a scheduler write after it lost a partition, or lost it and claimed it back? | `namespace_manager.go`, `pass.go` at `0c0e6a67f`; `pool.go` at `ad6cd8870` | Cancels commit under the next owner, and a pass computed before the loss passes the fence. A claim generation plus fenced cancels closes both. |
+| `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `ad6cd8870` | Not when a process owns partitions without polling them. A process whose claim fails no longer counts: the claim renews the lease. |
 | `TailReader` | Can the reader move past an event it never delivered? | `reader.go`, `PollNamespaces` at `0c0e6a67f` | Yes, for a writer whose first statement is the event insert. |
-| `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go` at `0c0e6a67f`; `v2_seal_chunk` at `35cb3c9fc` | Not after a graceful release. No row commits into a sealed chunk: the seal waits for inserts in flight and refuses later ones. |
+| `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go` at `0c0e6a67f`; `v2_seal_chunk` at `ad6cd8870` | Not after a graceful release. No row commits into a sealed chunk: the seal waits for inserts in flight and refuses later ones. |
 | `AsyncCommit` | Is a worker's report accepted only for an assignment the database still has? | `pass.go`, `AssignTaskGuarded`, `v2_lock_task` at `0c0e6a67f` | No. After a lost asynchronous commit a report is accepted on a queued row. |
 
 The scheduler files are in the pull requests stacked on this one; the commit after each file list is the one the model was last read against.
@@ -32,7 +32,7 @@ java -cp tla2tools.jar tlc2.TLC -config OwnershipGeneration.today-cancel.cfg Own
 
 ## Partition ownership
 
-`PartitionOwnership.tla` is a TLA+ model of how v2 schedulers own partitions. It covers one partition P and two schedulers, A and B. TLC, the TLA+ model checker, explores every order in which the steps below can happen and checks two rules in every state it reaches.
+`PartitionOwnership.tla` is a TLA+ model of how v2 schedulers own partitions. It covers one partition P and two schedulers, A and B. TLC, the TLA+ model checker, explores every order in which the steps below can happen and checks its rule in every state it reaches.
 
 ### What the model stands for
 
@@ -46,22 +46,19 @@ java -cp tla2tools.jar tlc2.TLC -config OwnershipGeneration.today-cancel.cfg Own
 | Step | Code |
 |---|---|
 | `Tick(s)` | one `reconcile` that gets all the way through: `v2_claim_partitions`, which renews the lease and claims (P has no owner or its owner expired, and the row is not locked), then `setOwned` |
-| `SelfFence(s)` | the local lease deadline passes (send time of the last successful claim, plus the TTL, minus one interval): a timer (`expire`) calls `setOwned(nil)`, which stops the partition's loops. The model lets it happen at any time, which only adds runs |
-| `LeaseExpires(s)` | the TTL passes with no successful claim. Allowed only once `s` has dropped P: the database sets `expires_at` after the claim was sent, so the local deadline passes first |
+| `LeaseExpires(s)` | the TTL passes with no successful claim. The scheduler goes on believing it owns P until a tick lists what it owns: the pool has no local deadline |
 | `BeginWrite(s)` / `CommitWrite(s)` | a batch passes the fence, then commits. A batch the fence refuses (`V2P01`) changes nothing, so it is not a step |
 | `ShutDown(s)` | `Start`'s stop function: `setOwned(nil)`, `ReleasePartitions`, `DeleteProcess` |
 
 ### Rules
 
-- `FenceHolds`: a batch that passed the fence commits only while its process still owns P. **Holds.**
-- `OneBeliever`: at most one scheduler believes it owns P. **Holds.**
+- `FenceHolds`: a batch that passed the fence commits only while its process still owns P. **Holds**, 29 states.
+
+Two schedulers can believe they own P at the same time: one whose lease expired believes it until its next tick lists what it owns. The partition row is the only authority, and the fence makes the stale belief harmless: the row names one owner, and the other's batch fails with `V2P01`.
 
 ### Breaking it
 
-A passing rule only means something if the model can break it. Two edits each break one:
-
-- Let the lease expire before the local deadline, as if the margin were too small: delete `/\ ~believes[s]` from `LeaseExpires`. `OneBeliever` breaks in 3 steps: A claims P, A's lease expires, B claims P while A still believes it owns P.
-- Let the claim take a locked row, which is the claim without `SKIP LOCKED`: delete `/\ ~Locked` from `claim` in `Tick`. `FenceHolds` breaks in 5 steps: A claims P, A's batch passes the fence, A's deadline passes, A's lease expires, B claims P while the batch is in flight. Dropping ownership does not stop a batch already past the fence, so the row lock is still what keeps it safe.
+A passing rule only means something if the model can break it. Let the claim take a locked row, which is the claim without `SKIP LOCKED`: delete `/\ ~Locked` from `claim` in `Tick`. `FenceHolds` breaks in 4 steps: A claims P, A's lease expires, A's batch passes the fence, B claims P while the batch is in flight. The fence reads P's row, not the lease, so the row lock is what keeps a batch in flight safe.
 
 ### State chart
 
@@ -71,36 +68,29 @@ All reachable states, grouped by what they mean. The chart is drawn from TLC's s
 stateDiagram-v2
   s0: Nobody owns P
   s1: Owner live
-  s2: Owner live, owner has dropped P
+  s2: Owner's lease expired
   s3: Owner live, fenced write in flight
-  s4: Owner's lease expired, owner has dropped P
-  s5: Owner live, owner has dropped P, fenced write in flight
-  s6: Owner's lease expired, owner has dropped P, fenced write in flight
+  s4: Owner's lease expired, fenced write in flight
   [*] --> s0
   s0 --> s1: a scheduler's tick claims P
   s1 --> s0: the owner shuts down and hands P back
-  s1 --> s2: the owner's local deadline passes: it drops P
+  s1 --> s2: the owner misses claims for 6 s
   s1 --> s3: the owner's batch passes the fence and locks P's row
-  s2 --> s0: the owner shuts down and hands P back
-  s2 --> s1: the owner's heartbeat succeeds again
-  s2 --> s4: the owner misses heartbeats for 6 s
+  s2 --> s1: the owner's tick renews, or the other scheduler's tick claims P [no write in flight]
+  s2 --> s4: the owner's batch passes the fence and locks P's row
   s3 --> s1: the owner commits the batch
-  s3 --> s5: the owner's local deadline passes: it drops P
-  s4 --> s1: the other scheduler's tick claims P [owner's lease expired, no write in flight] or the owner's heartbeat succeeds again
-  s5 --> s2: the owner commits the batch
-  s5 --> s3: the owner's heartbeat succeeds again
-  s5 --> s6: the owner misses heartbeats for 6 s
-  s6 --> s3: the owner's heartbeat succeeds again
-  s6 --> s4: the owner commits the batch
+  s3 --> s4: the owner misses claims for 6 s
+  s4 --> s3: the owner's tick renews
+  s4 --> s2: the owner commits the batch
 ```
 
-"Owner" is the scheduler the database names in `owner_process_id`. In every state at most one scheduler believes it owns P, and only the owner.
+"Owner" is the scheduler the database names in `owner_process_id`. In every state the other scheduler may still believe it owns P, from a takeover until its next tick; its batches fail the fence. A batch can pass the fence while the owner's lease has expired: the fence reads the row, and the row still names the owner until another claim takes it.
 
 ### What it leaves out
 
 - Several partitions: fair share, `releaseExcess` and tenant placement.
-- Separate steps within a tick: each `Tick` is one atomic step. In the code the renewal, the claim and the list are one statement, and `setOwned` follows it.
-- Real time: the TTL is a single "lease expired" step, and `SelfFence` is atomic. In the code, stopping the partition's loops takes time, and the margin has to cover it.
+- Separate steps within a tick: each `Tick` is one atomic step. In the code the renewal, the claim and the list are one statement, and `setOwned` follows it. The claim decides from its snapshot, which can predate a renewal the owner commits meanwhile, so it can take P from an owner that just renewed; the model's claim reads the lease as it is. The fence does not depend on the lease.
+- Real time: the TTL is a single "lease expired" step.
 - Chunks, sealing and the writer-side `PartitionCache`.
 - Workers, and anything the scheduler sends outside the database.
 - Shutdown interleaved with other steps: `ShutDown` is one step.
@@ -126,7 +116,7 @@ stateDiagram-v2
 | `BuildPass(s)` | `namespaceManager.pass` decides from memory |
 | `BeginWrite(s)`, `Refused(s)`, `CommitWrite(s)` | `WriteDecisions` (`pass.go:124`, `:528`): the fence passes or raises `V2P01` |
 | `RunCancels(s)` | `cancel` (`pass.go:159`): its own transaction, guarded by the task's attempt only |
-| `DropLocally(s)` | the local lease deadline (`expire` in `pool.go`) stops P's loops |
+| `LeaseExpires(s)` | the TTL passes with no successful claim; nothing stops the scheduler's loops |
 
 ### Rules
 
@@ -135,14 +125,13 @@ stateDiagram-v2
 - `OwnerOnlyWrites`: every write a scheduler commits for P commits while that scheduler owns P.
 - `OneBeliever`: at most one scheduler believes it owns P. The three rules above do not need it.
 
-| Variant | Generation | Fenced cancels | Local deadline | Result |
-|---|---|---|---|---|
-| `today-cancel` | no | no | no | `OwnerOnlyWrites` **breaks** in 8 steps |
-| `today-regain` | no | yes | no | `FreshDecisions` **breaks** in 12 steps |
-| `generation-only` | yes | no | no | `OwnerOnlyWrites` **breaks**: the two changes are needed together |
-| `fixed` | yes | yes | no | the three rules **hold**, 21,486 states |
-| `fixed-believers` | yes | yes | no | `OneBeliever` **breaks**: two schedulers can believe, and it does no harm |
-| `fixed-selffence` | yes | yes | yes | all four rules **hold** |
+| Variant | Generation | Fenced cancels | Result |
+|---|---|---|---|
+| `today-cancel` | no | no | `OwnerOnlyWrites` **breaks** in 8 steps |
+| `today-regain` | no | yes | `FreshDecisions` **breaks** in 12 steps |
+| `generation-only` | yes | no | `OwnerOnlyWrites` **breaks**: the two changes are needed together |
+| `fixed` | yes | yes | the three rules **hold**, 21,486 states |
+| `fixed-believers` | yes | yes | `OneBeliever` **breaks**: two schedulers can believe, and it does no harm |
 
 `today-cancel`: A claims P and starts its manager; A's pass commits and has cancels to run; A misses heartbeats for the TTL; B claims P; A's cancels commit. The next owner then decides from memory that lacks them.
 
@@ -150,9 +139,9 @@ stateDiagram-v2
 
 The second path needs the pass to be written before the reader has applied B's commits. In the code the reader keeps tailing while B owns P, so the window is one pass. What happens every time is narrower and is in the code, not the model: B deletes A's consumer row as a dead consumer's, and after the reclaim every checkpoint by A is refused.
 
-The local deadline alone also satisfies the rules in the model, because the model stops the loops in one step before the database expires the lease. A paused process runs no timer, so the generation is what the design should rest on.
+A local deadline cannot replace the generation: a paused process runs no timer. The pool has none, and the design rests on the generation and the fence: every write for P, cancels included, has to pass the fence with the grant it was decided under.
 
-The ownership branch has the generation in the schema, the claim, the fence and the pool's report, and the local deadline. The `today` variants still describe the code: the managers and the pass on the scheduler branch do not carry the generation yet, and `SelfFence = FALSE` stands for a process paused past its deadline.
+The ownership branch has the generation in the schema, the claim, the fence and the pool's report. The `today` variants still describe the code: the managers and the pass on the scheduler branch do not carry the generation yet, and the cancels there are not fenced.
 
 ### What it leaves out
 
@@ -203,6 +192,7 @@ Deleting `\/ ~live2[owner[p]]` from `claimable` breaks `healthy`: a crashed proc
 
 - Real time: the TTL is one step, and `slow-rebalance` assumes the slow tick instead of deriving it.
 - Row locks in the claim, tenant placement and chunks.
+- The claim's snapshot: a claim can take a partition from an owner whose renewal commits meanwhile, and until that owner's next tick both run a manager for it, so `OneManager` does not hold across that window in the code. The fence refuses the old owner's writes.
 - The fence and batches in flight; `PartitionOwnership.tla` covers those.
 - New process ids on restart: a name is reused only once nothing is left of it.
 

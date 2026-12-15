@@ -4,7 +4,6 @@ OwnershipGeneration.tla     OwnershipGeneration.today-cancel.cfg     OwnerOnlyWr
 OwnershipGeneration.tla     OwnershipGeneration.today-regain.cfg     FreshDecisions
 OwnershipGeneration.tla     OwnershipGeneration.generation-only.cfg  OwnerOnlyWrites
 OwnershipGeneration.tla     OwnershipGeneration.fixed.cfg            holds
-OwnershipGeneration.tla     OwnershipGeneration.fixed-selffence.cfg  holds
 OwnershipGeneration.tla     OwnershipGeneration.fixed-believers.cfg  OneBeliever
 LeaseLiveness.tla           LeaseLiveness.healthy.cfg                holds
 LeaseLiveness.tla           LeaseLiveness.today-b.cfg                holds

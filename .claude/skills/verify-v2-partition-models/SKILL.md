@@ -13,16 +13,16 @@ The v2 engine keeps worker slots, concurrency groups and rate limits in one sche
 
 | Model | Covers | Last read against |
 |---|---|---|
-| `PartitionOwnership` | `pkg/scheduling/v2/pool.go` (`reconcile`, `setOwned`, `Start`'s stop function); `v2_claim_partitions`, `v2_assert_partition_owner`, `v2_heartbeat_process`, `v2_release_partitions` in `sql/schema/v2.sql` | `35cb3c9fc` |
-| `OwnershipGeneration` | `pool.go` (`reconcile`, `setOwned`); `namespace_manager.go` (`pass`); `pkg/repository/v2/pass.go` (`WriteDecisions`, `queueFence`, `cancel`) | `0c0e6a67f`; `pool.go` at `35cb3c9fc` |
-| `LeaseLiveness` | `pool.go` (`reconcile`, `releaseExcess`, `FairShare`); `v2_claim_partitions` | `35cb3c9fc` |
+| `PartitionOwnership` | `pkg/scheduling/v2/pool.go` (`reconcile`, `setOwned`, `Start`'s stop function); `v2_claim_partitions`, `v2_assert_partition_owner`, `v2_heartbeat_process`, `v2_release_partitions` in `sql/schema/v2.sql` | `ad6cd8870` |
+| `OwnershipGeneration` | `pool.go` (`reconcile`, `setOwned`); `namespace_manager.go` (`pass`); `pkg/repository/v2/pass.go` (`WriteDecisions`, `queueFence`, `cancel`) | `0c0e6a67f`; `pool.go` at `ad6cd8870` |
+| `LeaseLiveness` | `pool.go` (`reconcile`, `releaseExcess`, `FairShare`); `v2_claim_partitions` | `ad6cd8870` |
 | `TailReader` | `pkg/scheduling/v2/reader.go` (`poll`, `advance`, `observe`); `PollNamespaces` in `pkg/repository/v2/scheduler.go`; `Pipeline.AssignTransactionID`; every writer that appends an event (`wakeup.append`) | `0c0e6a67f` |
-| `Handover` | `partition_manager.go` (`tail`, `stop`, `catchUpWindow`); `reader.go` (`poll`, `retain`); `LoadSnapshot`; `PartitionCache`; `v2_activate_next_chunk`, `v2_seal_chunk`, `v2_checkpoint_namespace` | `0c0e6a67f`; `PartitionCache` and `v2_seal_chunk` at `35cb3c9fc` |
+| `Handover` | `partition_manager.go` (`tail`, `stop`, `catchUpWindow`); `reader.go` (`poll`, `retain`); `LoadSnapshot`; `PartitionCache`; `v2_activate_next_chunk`, `v2_seal_chunk`, `v2_checkpoint_namespace` | `0c0e6a67f`; `PartitionCache` and `v2_seal_chunk` at `ad6cd8870` |
 | `AsyncCommit` | `pass.go` (`onlyAssigns`, `SetSynchronousCommit`); `AssignTaskGuarded`, `RequeueTaskGuarded` in `pkg/repository/sqlcv2/tasks.sql`; `v2_lock_task` and its callers (`StartTask`, `finalize`, `retry`); the `bump` on a task loaded QUEUED in `scheduler.go` | `0c0e6a67f` |
 
 The scheduler files are in the pull requests stacked on the ownership one. If the commit in the last column is not an ancestor of your branch, diff the covered files against it before you trust a pass.
 
-The local lease deadline (`SelfFence` in `PartitionOwnership`, `DropLocally` in `OwnershipGeneration`) is code: `expire` in `pool.go`. Every constant a `fixed`, `fix-*`, `keep-*` or `seal-lock*` variant turns on is a proposal, unless a `today` variant of the same model turns it on too.
+The pool has no local lease deadline: the partition row is the only authority on ownership, and a scheduler's list of grants can be out of date until its next tick, which the fence makes harmless. Every constant a `fixed`, `fix-*`, `keep-*` or `seal-lock*` variant turns on is a proposal, unless a `today` variant of the same model turns it on too.
 
 ## Run the check
 

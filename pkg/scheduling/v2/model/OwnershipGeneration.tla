@@ -4,7 +4,7 @@
 \* under another owner; this model adds the scheduler's memory, which the fence does not see.
 \* See README.md for how to run it and what it leaves out.
 \*
-\* Code read at 0c0e6a67f (scheduler) and 35cb3c9fc (schema, pool):
+\* Code read at 0c0e6a67f (scheduler) and ad6cd8870 (schema, pool):
 \*   pkg/scheduling/v2/pool.go            reconcile, setOwned
 \*   pkg/scheduling/v2/namespace_manager.go pass
 \*   pkg/repository/v2/pass.go            WriteDecisions, cancel
@@ -12,8 +12,7 @@
 EXTENDS Naturals, TLC
 CONSTANTS A, B, None,
     Generation,   \* TRUE: the claim bumps a generation; the fence and setOwned compare it
-    FenceCancels, \* TRUE: a cancel's transaction starts with the fence
-    SelfFence     \* TRUE: a scheduler drops P before the database expires its lease
+    FenceCancels  \* TRUE: a cancel's transaction starts with the fence
 Procs == {A, B}
 NoPass == 99
 NoTick == [owns |-> FALSE, gen |-> 99]
@@ -136,22 +135,10 @@ RunCancels(s) ==
             /\ foreignWrite' = (foreignWrite \/ owner # s)
     /\ UNCHANGED <<owner, gen, live, listed, believes, mgrGen, pass, writing, staleWrite>>
 
-\* The local deadline (pool.go expire: last successful claim's send time + TTL - one interval): stop
-\* P's loops. Atomic here; in the code stopping takes time, and a paused process runs no timer, so
-\* SelfFence = FALSE stands for a process paused past its deadline.
-DropLocally(s) ==
-    /\ SelfFence /\ believes[s] /\ listed[s] = NoTick
-    /\ believes' = [believes EXCEPT ![s] = FALSE]
-    /\ mgrGen' = [mgrGen EXCEPT ![s] = 0]
-    /\ pass' = [pass EXCEPT ![s] = NoPass]
-    /\ cancels' = [cancels EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<owner, gen, live, listed, memv, writing, dbv, staleWrite, foreignWrite>>
-
-\* No successful claim for the TTL. Without SelfFence nothing stops the scheduler's loops first: the
-\* process was paused past its local deadline.
+\* No successful claim for the TTL: a stall, a pause, the database unreachable. Nothing stops the
+\* scheduler's loops: it goes on believing it owns P until a tick lists what it owns.
 LeaseExpires(s) ==
     /\ live[s] /\ listed[s] = NoTick
-    /\ SelfFence => ~believes[s]
     /\ live' = [live EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<owner, gen, listed, believes, mgrGen, memv, pass, cancels, writing, dbv,
                    staleWrite, foreignWrite>>
@@ -169,7 +156,7 @@ ShutDown(s) ==
 
 Next == \E s \in Procs :
     \/ Claim(s) \/ SetOwned(s) \/ Poll(s) \/ BuildPass(s) \/ BeginWrite(s) \/ Refused(s)
-    \/ CommitWrite(s) \/ RunCancels(s) \/ DropLocally(s) \/ LeaseExpires(s) \/ ShutDown(s)
+    \/ CommitWrite(s) \/ RunCancels(s) \/ LeaseExpires(s) \/ ShutDown(s)
 
 Spec == Init /\ [][Next]_vars
 
