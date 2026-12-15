@@ -113,7 +113,7 @@ func (q *Queries) DeleteTaskVersionWaitConditions(ctx context.Context, db DBTX, 
 
 const getLatestTaskVersion = `-- name: GetLatestTaskVersion :one
 SELECT
-    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
+    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 FROM
     v2_task_version
 WHERE
@@ -177,13 +177,14 @@ func (q *Queries) GetLatestTaskVersion(ctx context.Context, db DBTX, arg GetLate
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxReassignments,
 	)
 	return &i, err
 }
 
 const getTaskVersion = `-- name: GetTaskVersion :one
 SELECT
-    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
+    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 FROM
     v2_task_version
 WHERE
@@ -253,13 +254,14 @@ func (q *Queries) GetTaskVersion(ctx context.Context, db DBTX, arg GetTaskVersio
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxReassignments,
 	)
 	return &i, err
 }
 
 const getTaskVersionByID = `-- name: GetTaskVersionByID :one
 SELECT
-    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
+    tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 FROM
     v2_task_version
 WHERE
@@ -312,6 +314,7 @@ func (q *Queries) GetTaskVersionByID(ctx context.Context, db DBTX, id uuid.UUID)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxReassignments,
 	)
 	return &i, err
 }
@@ -379,7 +382,7 @@ INSERT INTO v2_task_version (
     $28::v2_paused_queue_behavior,
     $29::v2_paused_queue_behavior,
     $30::interval
-) RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
+) RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 `
 
 type InsertTaskVersionParams struct {
@@ -492,13 +495,14 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxReassignments,
 	)
 	return &i, err
 }
 
 const listTaskVersionsForEventKey = `-- name: ListTaskVersionsForEventKey :many
 SELECT
-    c.tenant_id, c.namespace, c.last_event_id, c.chunk_ranges, c.id, c.topic_id, c.name, c.kind, c.parent_task_version_id, c.step_readable_id, c.version, c.is_latest, c.revision, c.checksum, c.action_id, c.queue, c.schedule_timeout, c.execution_timeout, c.retries, c.retry_backoff_factor, c.retry_max_backoff, c.default_priority, c.sticky, c.batch_max_size, c.batch_max_interval, c.batch_group_key, c.batch_group_max_runs, c.batch_broadcast_output, c.idempotency_key_expression, c.idempotency_key_ttl, c.idempotency_method, c.on_failure_task_version_id, c.event_triggers, c.input_schema, c.custom_user_data, c.paused_at, c.paused_cron_behavior, c.paused_scheduled_behavior, c.paused_queue_ttl, c.created_at, c.updated_at, c.deleted_at
+    c.tenant_id, c.namespace, c.last_event_id, c.chunk_ranges, c.id, c.topic_id, c.name, c.kind, c.parent_task_version_id, c.step_readable_id, c.version, c.is_latest, c.revision, c.checksum, c.action_id, c.queue, c.schedule_timeout, c.execution_timeout, c.retries, c.retry_backoff_factor, c.retry_max_backoff, c.default_priority, c.sticky, c.batch_max_size, c.batch_max_interval, c.batch_group_key, c.batch_group_max_runs, c.batch_broadcast_output, c.idempotency_key_expression, c.idempotency_key_ttl, c.idempotency_method, c.on_failure_task_version_id, c.event_triggers, c.input_schema, c.custom_user_data, c.paused_at, c.paused_cron_behavior, c.paused_scheduled_behavior, c.paused_queue_ttl, c.created_at, c.updated_at, c.deleted_at, c.max_reassignments
 FROM
     v2_task_version_event_trigger t
 JOIN
@@ -568,6 +572,7 @@ func (q *Queries) ListTaskVersionsForEventKey(ctx context.Context, db DBTX, arg 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.DeletedAt,
+			&i.MaxReassignments,
 		); err != nil {
 			return nil, err
 		}
@@ -781,7 +786,7 @@ SET
     updated_at = now()
 WHERE
     id = $22::uuid
-RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at
+RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, kind, parent_task_version_id, step_readable_id, version, is_latest, revision, checksum, action_id, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, on_failure_task_version_id, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 `
 
 type UpdateTaskVersionParams struct {
@@ -878,6 +883,7 @@ func (q *Queries) UpdateTaskVersion(ctx context.Context, db DBTX, arg UpdateTask
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.MaxReassignments,
 	)
 	return &i, err
 }
