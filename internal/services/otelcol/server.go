@@ -155,14 +155,12 @@ func (oc *otelCollectorImpl) extractHatchetCorrelation(attrs []*commonv1.KeyValu
 	for _, attr := range attrs {
 		switch attr.GetKey() {
 		case AttrHatchetTaskRunID:
-			if strVal := attr.GetValue().GetStringValue(); strVal != "" {
-				uuid := uuid.MustParse(strVal)
-				spanData.TaskRunExternalID = &uuid
+			if parsed, err := uuid.Parse(attr.GetValue().GetStringValue()); err == nil {
+				spanData.TaskRunExternalID = &parsed
 			}
 		case AttrHatchetWorkflowRunID:
-			if strVal := attr.GetValue().GetStringValue(); strVal != "" {
-				uuid := uuid.MustParse(strVal)
-				spanData.WorkflowRunID = &uuid
+			if parsed, err := uuid.Parse(attr.GetValue().GetStringValue()); err == nil {
+				spanData.WorkflowRunID = &parsed
 			}
 		case AttrHatchetRetryCount:
 			if intVal := attr.GetValue().GetIntValue(); intVal > 0 {

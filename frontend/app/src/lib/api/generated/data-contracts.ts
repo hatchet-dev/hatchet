@@ -2327,6 +2327,8 @@ export interface CreateAPITokenRequest {
   capabilities?: string[];
   /** The duration for which the token is valid. */
   expiresIn?: string;
+  /** Mark the token as short-lived, such as one minted by `hatchet login`, so it does not trigger expiring-token alerts. Defaults to false. */
+  ephemeral?: boolean;
 }
 
 export interface CreateAPITokenResponse {

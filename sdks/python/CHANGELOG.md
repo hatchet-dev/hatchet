@@ -5,11 +5,17 @@ All notable changes to Hatchet's Python SDK will be documented in this changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.1] - 2026-12-15
+## [2.1.2] - 2026-12-15
 
 ### Changed
 
 - Regenerated REST and protobuf bindings for `additional_metadata_operator`, `running_filter`, and `idempotency_keys` on `TasksFilter` and `V1TaskFilter`, which select the runs to cancel or replay. `hatchet.runs` doesn't accept them yet.
+
+## [2.1.1] - 2026-12-14
+
+### Fixed
+
+- `Worker.start()` now raises when the worker's lifespan raises before its `yield`, so the worker process exits with a non-zero code. Previously `start()` returned normally and the process exited with code 0, as if it had shut down cleanly.
 
 ## [2.1.0] - 2026-12-10
 

@@ -46,6 +46,9 @@ CreateAPITokenRequest:
       description: The duration for which the token is valid.
       x-oapi-codegen-extra-tags:
         validate: "omitnil,duration"
+    ephemeral:
+      type: boolean
+      description: Mark the token as short-lived, such as one minted by `hatchet login`, so it does not trigger expiring-token alerts. Defaults to false.
   required:
     - name
 

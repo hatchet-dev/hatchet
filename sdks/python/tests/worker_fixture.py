@@ -55,6 +55,7 @@ def log_output(pipe: BytesIO, log_func: Callable[[str], None]) -> None:
 def hatchet_worker(
     command: list[str],
     healthcheck_port: int = 8001,
+    wait_for_health: bool = True,
 ) -> Generator[subprocess.Popen[bytes], None, None]:
     logging.info("Starting background worker: %s", " ".join(command))
 
@@ -75,7 +76,8 @@ def hatchet_worker(
     # The finally block also runs when the health check raises, so a worker
     # that never came up is still torn down instead of leaking.
     try:
-        wait_for_worker_health(healthcheck_port=healthcheck_port)
+        if wait_for_health:
+            wait_for_worker_health(healthcheck_port=healthcheck_port)
 
         yield proc
     finally:

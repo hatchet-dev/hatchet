@@ -66,10 +66,11 @@ def worker() -> Generator[Popen[bytes], None, None]:
 
 def _on_demand_worker_fixture(
     request: pytest.FixtureRequest,
+    wait_for_health: bool = True,
 ) -> Generator[Popen[bytes], None, None]:
     command = cast("list[str]", request.param)
 
-    with hatchet_worker(command, get_free_port()) as proc:
+    with hatchet_worker(command, get_free_port(), wait_for_health) as proc:
         yield proc
 
 
