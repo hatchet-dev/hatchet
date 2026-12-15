@@ -2913,7 +2913,7 @@ type V2WaitCondition struct {
 type V2Worker struct {
 	TenantID            uuid.UUID                                    `json:"tenant_id"`
 	Namespace           string                                       `json:"namespace"`
-	LastEventID         pgtype.Int8                                  `json:"last_event_id"`
+	LastEventID         int64                                        `json:"last_event_id"`
 	ChunkRanges         pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID                  uuid.UUID                                    `json:"id"`
 	CreatedAt           pgtype.Timestamptz                           `json:"created_at"`
@@ -2933,6 +2933,7 @@ type V2Worker struct {
 	ActionHash          []byte                                       `json:"action_hash"`
 	OperatorActionCount int32                                        `json:"operator_action_count"`
 	IsExemptFromLimits  bool                                         `json:"is_exempt_from_limits"`
+	IsPaused            bool                                         `json:"is_paused"`
 }
 
 type V2WorkerAction struct {

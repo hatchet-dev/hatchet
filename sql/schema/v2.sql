@@ -2178,9 +2178,8 @@ CREATE TABLE v2_worker (
     namespace text NOT NULL,
     -- log pointer: every WORKER_* event on the worker's topic advances it in the same batch, a
     -- WORKER_HEARTBEAT advances it and nothing else (one HOT update per heartbeat; see the fillfactor).
-    -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
-    last_event_id bigint,
-    chunk_ranges int8multirange,
+    last_event_id bigint NOT NULL,
+    chunk_ranges int8multirange NOT NULL,
     -- the worker's topic, so a UUIDv7 like every topic (the event template checks it)
     id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2210,6 +2209,8 @@ CREATE TABLE v2_worker (
     operator_action_count integer NOT NULL DEFAULT 0,
     -- Set at creation by the host: in-process operator workers are exempt, wire-registered ones are metered.
     is_exempt_from_limits boolean NOT NULL DEFAULT false,
+    -- an operator worker its host is tearing down: it keeps what it runs and advertises no actions
+    is_paused boolean NOT NULL DEFAULT false,
 
     CONSTRAINT v2_worker_pkey PRIMARY KEY (id),
     CONSTRAINT v2_worker_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES v2_tenant (id) ON DELETE CASCADE ON UPDATE CASCADE
