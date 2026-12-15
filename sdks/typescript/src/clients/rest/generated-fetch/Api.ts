@@ -2286,7 +2286,7 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
       ...params,
     });
   /**
-   * @description Updates the preferences of the current user. Omitted preferences are left unchanged, and null unsets a preference.
+   * @description Updates the preferences of the current user. Omitted preferences are left unchanged.
    *
    * @tags User
    * @name UserUpdatePreferences
