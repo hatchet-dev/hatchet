@@ -161,7 +161,6 @@ HatchetSdkRest.autoload :UserRegisterRequest, 'hatchet-sdk-rest/models/user_regi
 HatchetSdkRest.autoload :UserTenantMembershipsList, 'hatchet-sdk-rest/models/user_tenant_memberships_list'
 HatchetSdkRest.autoload :UserTenantPublic, 'hatchet-sdk-rest/models/user_tenant_public'
 HatchetSdkRest.autoload :UserTheme, 'hatchet-sdk-rest/models/user_theme'
-HatchetSdkRest.autoload :UserTimezoneList, 'hatchet-sdk-rest/models/user_timezone_list'
 HatchetSdkRest.autoload :V1AdditionalMetadataOperator, 'hatchet-sdk-rest/models/v1_additional_metadata_operator'
 HatchetSdkRest.autoload :V1BranchDurableTaskRequest, 'hatchet-sdk-rest/models/v1_branch_durable_task_request'
 HatchetSdkRest.autoload :V1BranchDurableTaskResponse, 'hatchet-sdk-rest/models/v1_branch_durable_task_response'

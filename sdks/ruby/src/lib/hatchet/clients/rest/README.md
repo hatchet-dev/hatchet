@@ -202,7 +202,6 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::UserApi* | [**user_create**](docs/UserApi.md#user_create) | **POST** /api/v1/users/register | Register user
 *HatchetSdkRest::UserApi* | [**user_get_current**](docs/UserApi.md#user_get_current) | **GET** /api/v1/users/current | Get current user
 *HatchetSdkRest::UserApi* | [**user_get_preferences**](docs/UserApi.md#user_get_preferences) | **GET** /api/v1/users/current/preferences | Get current user preferences
-*HatchetSdkRest::UserApi* | [**user_list_timezones**](docs/UserApi.md#user_list_timezones) | **GET** /api/v1/users/current/preferences/timezones | List time zones
 *HatchetSdkRest::UserApi* | [**user_update_github_oauth_callback**](docs/UserApi.md#user_update_github_oauth_callback) | **GET** /api/v1/users/github/callback | Complete OAuth flow
 *HatchetSdkRest::UserApi* | [**user_update_github_oauth_start**](docs/UserApi.md#user_update_github_oauth_start) | **GET** /api/v1/users/github/start | Start OAuth flow
 *HatchetSdkRest::UserApi* | [**user_update_google_oauth_callback**](docs/UserApi.md#user_update_google_oauth_callback) | **GET** /api/v1/users/google/callback | Complete OAuth flow
@@ -412,7 +411,6 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::UserTenantMembershipsList](docs/UserTenantMembershipsList.md)
  - [HatchetSdkRest::UserTenantPublic](docs/UserTenantPublic.md)
  - [HatchetSdkRest::UserTheme](docs/UserTheme.md)
- - [HatchetSdkRest::UserTimezoneList](docs/UserTimezoneList.md)
  - [HatchetSdkRest::V1AdditionalMetadataOperator](docs/V1AdditionalMetadataOperator.md)
  - [HatchetSdkRest::V1BranchDurableTaskRequest](docs/V1BranchDurableTaskRequest.md)
  - [HatchetSdkRest::V1BranchDurableTaskResponse](docs/V1BranchDurableTaskResponse.md)

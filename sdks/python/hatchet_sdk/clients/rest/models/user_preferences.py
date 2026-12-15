@@ -17,7 +17,7 @@ import re  # noqa: F401
 import json
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List
 from hatchet_sdk.clients.rest.models.user_theme import UserTheme
 from typing import Optional, Set
 from typing_extensions import Self
@@ -25,12 +25,12 @@ from typing_extensions import Self
 
 class UserPreferences(BaseModel):
     """
-    The preferences of the user. An omitted theme is unset, so the client default applies.
+    UserPreferences
     """  # noqa: E501
 
-    theme: Optional[UserTheme] = None
+    theme: UserTheme
     timezone: StrictStr = Field(
-        description="An IANA time zone name, for example `Europe/Paris`. Defaults to `UTC`."
+        description="An IANA time zone name, for example `Europe/Paris`."
     )
     __properties: ClassVar[List[str]] = ["theme", "timezone"]
 

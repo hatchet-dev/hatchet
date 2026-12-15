@@ -25,7 +25,7 @@ from typing_extensions import Self
 
 class UpdateUserPreferencesRequest(BaseModel):
     """
-    Omit a preference to leave it unchanged. Send a null theme to unset it.
+    Omit a preference to leave it unchanged.
     """  # noqa: E501
 
     theme: Optional[UserTheme] = None
@@ -71,11 +71,6 @@ class UpdateUserPreferencesRequest(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
-        # set to None if theme (nullable) is None
-        # and model_fields_set contains the field
-        if self.theme is None and "theme" in self.model_fields_set:
-            _dict["theme"] = None
-
         return _dict
 
     @classmethod

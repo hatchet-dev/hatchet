@@ -14,7 +14,7 @@ require 'date'
 require 'time'
 
 module HatchetSdkRest
-  # Omit a preference to leave it unchanged. Send a null theme to unset it.
+  # Omit a preference to leave it unchanged.
   class UpdateUserPreferencesRequest
     attr_accessor :theme
 
@@ -72,7 +72,6 @@ module HatchetSdkRest
     # List of attributes with nullable: true
     def self.openapi_nullable
       Set.new([
-        :'theme',
       ])
     end
 

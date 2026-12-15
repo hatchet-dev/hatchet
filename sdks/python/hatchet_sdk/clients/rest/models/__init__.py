@@ -292,7 +292,6 @@ if TYPE_CHECKING:
     )
     from hatchet_sdk.clients.rest.models.user_tenant_public import UserTenantPublic
     from hatchet_sdk.clients.rest.models.user_theme import UserTheme
-    from hatchet_sdk.clients.rest.models.user_timezone_list import UserTimezoneList
     from hatchet_sdk.clients.rest.models.v1_additional_metadata_operator import (
         V1AdditionalMetadataOperator,
     )
@@ -755,7 +754,6 @@ _LAZY_IMPORTS: dict[str, str] = {
     "UserTenantMembershipsList": "hatchet_sdk.clients.rest.models.user_tenant_memberships_list",
     "UserTenantPublic": "hatchet_sdk.clients.rest.models.user_tenant_public",
     "UserTheme": "hatchet_sdk.clients.rest.models.user_theme",
-    "UserTimezoneList": "hatchet_sdk.clients.rest.models.user_timezone_list",
     "V1AdditionalMetadataOperator": "hatchet_sdk.clients.rest.models.v1_additional_metadata_operator",
     "V1BranchDurableTaskRequest": "hatchet_sdk.clients.rest.models.v1_branch_durable_task_request",
     "V1BranchDurableTaskResponse": "hatchet_sdk.clients.rest.models.v1_branch_durable_task_response",
