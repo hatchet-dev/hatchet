@@ -12,10 +12,13 @@ import { Textarea } from '@/components/v1/ui/textarea';
 import { useAnalytics } from '@/hooks/use-analytics';
 import { cn } from '@/lib/utils';
 import { usePostHogStatus } from '@/providers/posthog';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { SurveyEventName, SurveyEventProperties } from 'posthog-js';
 import { usePostHog } from 'posthog-js/react';
 import { useId, useState } from 'react';
+import { Controller, useForm } from 'react-hook-form';
 import { RiFeedbackLine } from 'react-icons/ri';
+import { z } from 'zod';
 
 // IDs of the "Dashboard feedback" API survey in PostHog. Responses are keyed by
 // question ID, so these must match the survey definition there.
@@ -45,7 +48,13 @@ const KINDS = [
   'Other',
 ] as const;
 
-type Kind = (typeof KINDS)[number];
+const schema = z.object({
+  kind: z.enum(KINDS),
+  details: z.string().trim().min(1),
+  canContact: z.boolean(),
+});
+
+type FeedbackValues = z.infer<typeof schema>;
 
 export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
   const posthog = usePostHog();
@@ -56,9 +65,17 @@ export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
   const contactId = useId();
 
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<Kind>();
-  const [details, setDetails] = useState('');
-  const [canContact, setCanContact] = useState(true);
+  const {
+    register,
+    control,
+    handleSubmit,
+    reset,
+    formState: { isValid },
+  } = useForm<FeedbackValues>({
+    resolver: zodResolver(schema),
+    mode: 'onChange',
+    defaultValues: { details: '', canContact: true },
+  });
 
   if (!isReady || isCapturePaused || !isAvailable || !posthog.is_capturing()) {
     return null;
@@ -68,12 +85,6 @@ export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
   // the user, so there is no one to contact.
   const isAnonymous = posthog.has_opted_out_capturing();
 
-  const reset = () => {
-    setKind(undefined);
-    setDetails('');
-    setCanContact(true);
-  };
-
   const onOpenChange = (next: boolean) => {
     capture(next ? SurveyEventName.SHOWN : SurveyEventName.DISMISSED, {
       [SurveyEventProperties.SURVEY_ID]: SURVEY.id,
@@ -82,19 +93,11 @@ export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
     setOpen(next);
   };
 
-  const trimmed = details.trim();
-  const canSubmit = !!kind && trimmed.length > 0;
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmit) {
-      return;
-    }
-
+  const submit = ({ kind, details, canContact }: FeedbackValues) => {
     const { questions } = SURVEY;
     const answers = [
       { ...questions.kind, response: kind },
-      { ...questions.details, response: trimmed },
+      { ...questions.details, response: details },
       ...(isAnonymous
         ? []
         : [{ ...questions.contact, response: canContact ? 'Yes' : 'No' }]),
@@ -137,30 +140,36 @@ export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
         )}
       </PopoverTrigger>
       <PopoverContent side="right" align="end" className="w-80">
-        <form onSubmit={submit} className="flex flex-col gap-4">
+        <form onSubmit={handleSubmit(submit)} className="flex flex-col gap-4">
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-2 text-sm font-medium">
               {SURVEY.questions.kind.question}
             </legend>
-            <div className="flex flex-wrap gap-1.5">
-              {KINDS.map((k) => (
-                <Button
-                  key={k}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  aria-pressed={kind === k}
-                  onClick={() => setKind(k)}
-                  className={cn(
-                    'h-7 font-normal',
-                    kind === k &&
-                      'border-primary bg-accent text-accent-foreground',
-                  )}
-                >
-                  {k}
-                </Button>
-              ))}
-            </div>
+            <Controller
+              control={control}
+              name="kind"
+              render={({ field }) => (
+                <div className="flex flex-wrap gap-1.5">
+                  {KINDS.map((k) => (
+                    <Button
+                      key={k}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-pressed={field.value === k}
+                      onClick={() => field.onChange(k)}
+                      className={cn(
+                        'h-7 font-normal',
+                        field.value === k &&
+                          'border-primary bg-accent text-accent-foreground',
+                      )}
+                    >
+                      {k}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            />
           </fieldset>
 
           <div className="flex flex-col gap-2">
@@ -170,8 +179,7 @@ export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
             <Textarea
               id={detailsId}
               rows={4}
-              value={details}
-              onChange={(e) => setDetails(e.target.value)}
+              {...register('details')}
               placeholder="What were you trying to do, and what happened?"
             />
             <p className="text-xs text-muted-foreground">
@@ -181,10 +189,16 @@ export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
 
           {!isAnonymous && (
             <div className="flex items-center gap-2">
-              <Checkbox
-                id={contactId}
-                checked={canContact}
-                onCheckedChange={(v) => setCanContact(v === true)}
+              <Controller
+                control={control}
+                name="canContact"
+                render={({ field }) => (
+                  <Checkbox
+                    id={contactId}
+                    checked={field.value}
+                    onCheckedChange={(v) => field.onChange(v === true)}
+                  />
+                )}
               />
               <Label htmlFor={contactId} className="font-normal">
                 You can contact me about this
@@ -192,7 +206,7 @@ export function FeedbackPopover({ collapsed }: { collapsed: boolean }) {
             </div>
           )}
 
-          <Button type="submit" size="sm" disabled={!canSubmit}>
+          <Button type="submit" size="sm" disabled={!isValid}>
             Send feedback
           </Button>
         </form>
