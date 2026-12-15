@@ -460,17 +460,11 @@ type NamespacePosition struct {
 }
 
 func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error {
-	params := make([]sqlcv2.CheckpointNamespaceParams, len(positions))
-
-	for i, pos := range positions {
-		params[i] = sqlcv2.CheckpointNamespaceParams{TenantID: pos.Namespace.TenantID, Namespace: pos.Namespace.Namespace, ProcessID: processID, EventID: pos.Applied}
-	}
-
 	// the owner's checkpoints ride behind the fence in one batch, like its decisions: a process
 	// that lost the partition writes none of them (v2_checkpoint_namespace itself checks no role)
 	p := NewPipeline()
 	fence := r.queueFence(ctx, p, grant, processID)
-	res := r.queries.CheckpointNamespace(ctx, p.DB(), params)
+	res := r.queries.CheckpointNamespace(ctx, p.DB(), checkpointParams(positions, processID))
 
 	if err := p.Send(ctx, r.pool); err != nil {
 		return err
@@ -488,6 +482,37 @@ func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, posit
 		err = closeErr
 	}
 
+	return checkpointErr(err)
+}
+
+func (r *schedulerRepository) CheckpointFollower(ctx context.Context, positions []NamespacePosition, processID uuid.UUID) error {
+	var err error
+
+	res := r.queries.CheckpointNamespace(ctx, r.pool, checkpointParams(positions, processID))
+	res.Exec(func(_ int, e error) {
+		if err == nil {
+			err = e
+		}
+	})
+
+	if closeErr := res.Close(); err == nil {
+		err = closeErr
+	}
+
+	return checkpointErr(err)
+}
+
+func checkpointParams(positions []NamespacePosition, processID uuid.UUID) []sqlcv2.CheckpointNamespaceParams {
+	params := make([]sqlcv2.CheckpointNamespaceParams, len(positions))
+
+	for i, pos := range positions {
+		params[i] = sqlcv2.CheckpointNamespaceParams{TenantID: pos.Namespace.TenantID, Namespace: pos.Namespace.Namespace, ProcessID: processID, EventID: pos.Applied}
+	}
+
+	return params
+}
+
+func checkpointErr(err error) error {
 	if guardCode(err) == codeNotConsumer {
 		return fmt.Errorf("%w: checkpoint refused", ErrNotOwner)
 	}

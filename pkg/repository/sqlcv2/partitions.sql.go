@@ -119,7 +119,7 @@ WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
     AND tp.partition_id = ANY($1::smallint[])
-    AND c.role <> 'OLAP'
+    AND c.role <> 'CONSUMER'
     AND NOT EXISTS (
         SELECT 1
         FROM v2_process p
@@ -130,7 +130,7 @@ WHERE
 `
 
 // The rows of processes that are gone, on the partitions this process owns: a takeover has read
-// its predecessor's position by the time its owner runs this. OLAP rows are left to the OLAP
+// its predecessor's position by the time its owner runs this. CONSUMER rows are left to the OLAP
 // writers (DeleteDeadOLAPNamespaceConsumers): their successor may start later than this tick.
 func (q *Queries) DeleteDeadNamespaceConsumers(ctx context.Context, db DBTX, partitionIds []int16) error {
 	_, err := db.Exec(ctx, deleteDeadNamespaceConsumers, partitionIds)
@@ -146,7 +146,7 @@ WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
     AND tp.id = ANY($1::bigint[])
-    AND c.role = 'OLAP'
+    AND c.role = 'CONSUMER'
     AND NOT EXISTS (
         SELECT 1
         FROM v2_process p
@@ -156,7 +156,7 @@ WHERE
     )
 `
 
-// The OLAP rows of processes that are gone, for the namespaces this writer follows: it has read
+// The CONSUMER rows of processes that are gone, for the namespaces this writer follows: it has read
 // their positions by the time it runs this.
 func (q *Queries) DeleteDeadOLAPNamespaceConsumers(ctx context.Context, db DBTX, tenantNamespaceIds []int64) error {
 	_, err := db.Exec(ctx, deleteDeadOLAPNamespaceConsumers, tenantNamespaceIds)
@@ -375,7 +375,7 @@ JOIN
     v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
 WHERE
     tp.partition_id = $1::smallint
-    AND c.role = 'OLAP'
+    AND c.role = 'CONSUMER'
     AND c.applied_event_id IS NOT NULL
 GROUP BY
     tp.id
@@ -387,7 +387,7 @@ type ListOLAPNamespaceStartsRow struct {
 }
 
 // Where an OLAP writer starts each namespace's cursor on a partition: the position the
-// namespace's OLAP rows hold (a predecessor's, live or dead). ListNamespaceStarts for role OLAP.
+// namespace's CONSUMER rows hold (a predecessor's, live or dead). ListNamespaceStarts for role CONSUMER.
 func (q *Queries) ListOLAPNamespaceStarts(ctx context.Context, db DBTX, partitionID int16) ([]*ListOLAPNamespaceStartsRow, error) {
 	rows, err := db.Query(ctx, listOLAPNamespaceStarts, partitionID)
 	if err != nil {

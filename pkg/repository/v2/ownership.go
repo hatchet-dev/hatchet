@@ -84,6 +84,9 @@ type SchedulerRepository interface {
 	// own rows on the partitions it releases.
 	RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID, role sqlcv2.V2ConsumerRole) error
 	Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error
+	// CheckpointFollower moves a STANDBY or OLAP consumer's rows: plain updates, the process is the
+	// only writer of its own rows and owns no partition to fence on.
+	CheckpointFollower(ctx context.Context, positions []NamespacePosition, processID uuid.UUID) error
 	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
 	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
 
@@ -91,7 +94,7 @@ type SchedulerRepository interface {
 	// processes of a kind in id order, which the writers divide the namespaces by; LoadFollowerStart
 	// is the horizon, the oldest retained position and each namespace's OLAP checkpoint on a
 	// partition, in one repeatable-read transaction; ListRetainedChunks is the chunks whose Postgres
-	// copy may hold an event above a position; DeleteDeadOLAPConsumers removes the OLAP rows of
+	// copy may hold an event above a position; DeleteDeadOLAPConsumers removes the CONSUMER rows of
 	// expired processes for the namespaces this writer has checkpointed; ReadEventBodies reads the
 	// bodies of the given events by primary key, in one batch.
 	ListLiveProcesses(ctx context.Context, kind sqlcv2.V2ProcessKind) ([]uuid.UUID, error)

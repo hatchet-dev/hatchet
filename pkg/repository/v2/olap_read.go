@@ -207,10 +207,10 @@ func isMissingTable(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.SQLState() == "42P01"
 }
 
-// chunkGone is what a probe gets when its chunk table was dropped between the retained-chunk check
+// isChunkGone is what a probe gets when its chunk table was dropped between the retained-chunk check
 // and the probe (42P01), and what every later statement of the same transaction gets (25P02): the
 // events of that chunk are simply not retained, and the read goes on without their bodies.
-func chunkGone(err error) bool {
+func isChunkGone(err error) bool {
 	var pgErr interface{ SQLState() string }
 
 	return errors.As(err, &pgErr) && (pgErr.SQLState() == "42P01" || pgErr.SQLState() == "25P02")
@@ -268,7 +268,7 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 	for _, pr := range probes {
 		pr.res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
 			if err != nil {
-				if !errors.Is(err, pgx.ErrNoRows) && !chunkGone(err) && readErr == nil {
+				if !errors.Is(err, pgx.ErrNoRows) && !isChunkGone(err) && readErr == nil {
 					readErr = err
 				}
 
@@ -646,7 +646,7 @@ func (r *olapRepository) fill(ctx context.Context, db sqlcv2.DBTX, rows []*RunRo
 			pr.res.Query(func(_ int, items []*sqlcv2.ReadTopicLifecycleRow, err error) {
 				if err != nil {
 					// a chunk dropped since the span was resolved: its events are not retained
-					if !chunkGone(err) && readErr == nil {
+					if !isChunkGone(err) && readErr == nil {
 						readErr = err
 					}
 
@@ -659,7 +659,7 @@ func (r *olapRepository) fill(ctx context.Context, db sqlcv2.DBTX, rows []*RunRo
 			})
 		}
 
-		if err := p.Close(); err != nil && !chunkGone(err) && readErr == nil {
+		if err := p.Close(); err != nil && !isChunkGone(err) && readErr == nil {
 			readErr = err
 		}
 

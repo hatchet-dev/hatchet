@@ -110,7 +110,7 @@ SELECT
 
 -- name: DeleteDeadNamespaceConsumers :exec
 -- The rows of processes that are gone, on the partitions this process owns: a takeover has read
--- its predecessor's position by the time its owner runs this. OLAP rows are left to the OLAP
+-- its predecessor's position by the time its owner runs this. CONSUMER rows are left to the OLAP
 -- writers (DeleteDeadOLAPNamespaceConsumers): their successor may start later than this tick.
 DELETE FROM
     v2_namespace_consumer c
@@ -120,7 +120,7 @@ WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
     AND tp.partition_id = ANY(@partition_ids::smallint[])
-    AND c.role <> 'OLAP'
+    AND c.role <> 'CONSUMER'
     AND NOT EXISTS (
         SELECT 1
         FROM v2_process p
@@ -156,7 +156,7 @@ ORDER BY
 
 -- name: ListOLAPNamespaceStarts :many
 -- Where an OLAP writer starts each namespace's cursor on a partition: the position the
--- namespace's OLAP rows hold (a predecessor's, live or dead). ListNamespaceStarts for role OLAP.
+-- namespace's CONSUMER rows hold (a predecessor's, live or dead). ListNamespaceStarts for role CONSUMER.
 SELECT
     tp.id AS tenant_namespace_id,
     max(c.applied_event_id)::bigint AS applied_event_id
@@ -166,13 +166,13 @@ JOIN
     v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
 WHERE
     tp.partition_id = @partition_id::smallint
-    AND c.role = 'OLAP'
+    AND c.role = 'CONSUMER'
     AND c.applied_event_id IS NOT NULL
 GROUP BY
     tp.id;
 
 -- name: DeleteDeadOLAPNamespaceConsumers :exec
--- The OLAP rows of processes that are gone, for the namespaces this writer follows: it has read
+-- The CONSUMER rows of processes that are gone, for the namespaces this writer follows: it has read
 -- their positions by the time it runs this.
 DELETE FROM
     v2_namespace_consumer c
@@ -182,7 +182,7 @@ WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
     AND tp.id = ANY(@tenant_namespace_ids::bigint[])
-    AND c.role = 'OLAP'
+    AND c.role = 'CONSUMER'
     AND NOT EXISTS (
         SELECT 1
         FROM v2_process p

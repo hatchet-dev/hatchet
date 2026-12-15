@@ -231,7 +231,7 @@ func (p *partitionFollower) checkpoint(ctx context.Context) {
 		return
 	}
 
-	if err := p.repo.Scheduler().Checkpoint(ctx, positions, p.processID); err != nil {
+	if err := p.repo.Scheduler().CheckpointFollower(ctx, positions, p.processID); err != nil {
 		if errors.Is(err, repov2.ErrNotOwner) {
 			p.l.Warn().Int16("partition_id", p.id).Msg("v2 olap: checkpoint refused, the process or its rows are gone")
 			p.forgetRegistrations()
@@ -702,7 +702,7 @@ func (p *partitionFollower) positions(ctx context.Context) []repov2.NamespacePos
 
 	for _, c := range all {
 		if !c.reg {
-			if err := p.repo.Scheduler().RegisterConsumer(ctx, c.ns, p.processID, sqlcv2.V2ConsumerRoleOLAP); err != nil {
+			if err := p.repo.Scheduler().RegisterConsumer(ctx, c.ns, p.processID, sqlcv2.V2ConsumerRoleCONSUMER); err != nil {
 				p.l.Error().Err(err).Str("tenant_id", c.ns.TenantID.String()).Str("namespace", c.ns.Namespace).Msg("v2 olap: could not register as the namespace's consumer")
 				continue
 			}

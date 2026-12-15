@@ -21,7 +21,7 @@ import (
 // namespace's key range in the chunks whose time window overlaps the request. One ChunkReader call
 // reads one chunk; the caller fans the chunks out, a few at a time in parallel, and merges in Go.
 // The Postgres reader below serves a chunk whose rows are still in Postgres (OPEN, CLOSING, SEALED,
-// UPLOADED). A chunk in state DROPPED is in the object store only, which this base cannot read: the
+// UPLOADED). A chunk in state COLD_STORAGE is in the object store only, which this base cannot read: the
 // reader answers ErrChunkOffloaded, and the list paths truncate at that chunk (the retention boundary
 // of what is readable). The object-store reader of the offload branch plugs in behind this interface.
 
@@ -115,7 +115,7 @@ type UserEventQuery struct {
 }
 
 // ErrChunkOffloaded is a reader's answer for a chunk whose rows are not where it can read them: in
-// the object store only (DROPPED), or gone (EXPIRED).
+// the object store only (COLD_STORAGE), or gone (EXPIRED).
 type ErrChunkOffloaded struct {
 	ChunkID int64
 	State   sqlcv2.V2ChunkState
@@ -155,7 +155,7 @@ func (p *pgChunkReader) check(chunk Chunk) error {
 // gone maps a probe of a chunk table dropped since the chunk list was read (42P01) to ErrChunkOffloaded.
 func (p *pgChunkReader) gone(chunk Chunk, err error) error {
 	if isMissingTable(err) {
-		return &ErrChunkOffloaded{ChunkID: chunk.ID, State: sqlcv2.V2ChunkStateDROPPED}
+		return &ErrChunkOffloaded{ChunkID: chunk.ID, State: sqlcv2.V2ChunkStateCOLDSTORAGE}
 	}
 
 	return err

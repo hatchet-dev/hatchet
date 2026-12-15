@@ -147,7 +147,7 @@ FROM
 WHERE
     tenant_id = @tenant_id::uuid
     AND namespace = @namespace::text
-    AND role = 'OLAP';
+    AND role = 'CONSUMER';
 
 -- name: GetRun :one
 -- A run by id from the core views: the active row, else the finalized one (one day partition).
@@ -473,7 +473,7 @@ ORDER BY
 -- The chunks of the given partitions from a chunk on, oldest first, with the window of time their
 -- events were written in (opened_at to closed_at, NULL while open; a writer behind a roll still
 -- writes to the previous chunk through the seal grace) and where their rows are: in Postgres (OPEN,
--- CLOSING, SEALED, UPLOADED), in the object store only (DROPPED), nowhere (EXPIRED). The span of an
+-- CLOSING, SEALED, UPLOADED), in the object store only (COLD_STORAGE), nowhere (EXPIRED). The span of an
 -- OLAP row's events is [created_chunk_id - 1, finalized_chunk_id + 1], or every later chunk of its
 -- partition while it is live (chunk ids are consecutive within a partition; v2_chunk_partition is
 -- the id's high bits).
