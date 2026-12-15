@@ -684,8 +684,16 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 	if spawn != nil {
 		if spawn.StartedAt != nil {
-			// the active row before the durable log row: the order every writer locks them in
-			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: spawn.TaskID, Statuses: workerStatuses, Attempt: nullInt4(spawn.Attempt)}})
+			// the active row before the durable log row: the order every writer locks them in. A
+			// worker's held start applies to an assigned task; a DAG run's start is the scheduler's,
+			// on a run no worker holds (QUEUED).
+			lock := sqlcv2.LockTaskParams{TenantID: tenantID, TaskID: spawn.TaskID, Attempt: nullInt4(spawn.Attempt)}
+
+			if !spawn.DAG {
+				lock.Statuses = workerStatuses
+			}
+
+			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{lock})
 		}
 
 		// the parent's log row: the current invocation, extending the log at its end. Locked before
@@ -698,7 +706,13 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 		}})
 
 		if spawn.StartedAt != nil {
-			if err := r.appendTaskStarted(ctx, p, w, spawn.TaskID, spawn.Attempt, *spawn.StartedAt); err != nil {
+			appendStarted := r.appendTaskStarted
+
+			if spawn.DAG {
+				appendStarted = r.appendDAGRunStarted
+			}
+
+			if err := appendStarted(ctx, p, w, spawn.TaskID, spawn.Attempt, *spawn.StartedAt); err != nil {
 				return nil, err
 			}
 		}
@@ -1080,6 +1094,23 @@ func (r *viewController) appendTaskStarted(ctx context.Context, p *Pipeline, w *
 	}
 
 	r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
+		StartedAt:     pgtype.Timestamptz{Time: at, Valid: true},
+		EventSequence: w.place.EventSequence,
+		ChunkID:       w.place.ChunkID,
+		ID:            taskID,
+	}})
+
+	return nil
+}
+
+// appendDAGRunStarted queues a DAG run's TASK_STARTED and its projection, QUEUED to RUNNING, for a
+// run whose active row the batch has locked: the scheduler writes it with the run's first steps.
+func (r *viewController) appendDAGRunStarted(ctx context.Context, p *Pipeline, w *wakeup, taskID uuid.UUID, attempt *int32, at time.Time) error {
+	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: at}, nil); err != nil {
+		return err
+	}
+
+	r.queries.UpdateActiveDAGRunStarted(ctx, p.DB(), []sqlcv2.UpdateActiveDAGRunStartedParams{{
 		StartedAt:     pgtype.Timestamptz{Time: at, Valid: true},
 		EventSequence: w.place.EventSequence,
 		ChunkID:       w.place.ChunkID,

@@ -254,8 +254,8 @@ Two edits each break `fixed`:
 |---|---|
 | `cstate[c]`, `cfirst[c]` | `v2_stream_chunk.state` and `first_event_id` |
 | `wchunk[w]` | the active chunk the writer's `PartitionCache` gave it |
-| `ckpt` | the old owner's OWNER row in `v2_namespace_consumer`; `None` when deleted |
-| `snap`, `startRow`, `hz` | `LoadSnapshot`: the events its views hold, the OWNER row it read, `last_value` |
+| `ckpt` | the old owner's PRIMARY row in `v2_namespace_consumer`; `None` when deleted |
+| `snap`, `startRow`, `hz` | `LoadSnapshot`: the events its views hold, the PRIMARY row it read, `last_value` |
 | `rchunks` | `reader.chunks` |
 | `applied`, `readPos`, `pending`, `horizon` | `nsState` |
 
@@ -272,7 +272,7 @@ Two edits each break `fixed`:
 | Constant | Today | Proposed |
 |---|---|---|
 | `Release` | `"delete"` | `"keep"` |
-| `Fallback` (start with no OWNER row) | `"window"`: `Horizon - W` | `"oldestChunk"`: `first_event_id` of the oldest chunk in the first list |
+| `Fallback` (start with no PRIMARY row) | `"window"`: `Horizon - W` | `"oldestChunk"`: `first_event_id` of the oldest chunk in the first list |
 | `Seal` | `"lock"`: an insert into a SEALED chunk is refused, and the seal waits for rows in flight in the chunk | `"lock"` |
 | `ListBeforeSnapshot` | `FALSE` | `TRUE`: the first chunk list is read before the snapshot |
 | `ListAllAbove` | `FALSE` | `TRUE`: a poll also lists every chunk above the highest it has listed, whatever its state |
@@ -299,7 +299,7 @@ Two edits each break `fixed`:
 
 What each breaking run shows:
 
-- `today-graceful`: a writer holds id 1; another id is allocated; the OWNER row is deleted; the snapshot is taken; the writer commits; the cursor starts at `Horizon - W` = 1.
+- `today-graceful`: a writer holds id 1; another id is allocated; the PRIMARY row is deleted; the snapshot is taken; the writer commits; the cursor starts at `Horizon - W` = 1.
 - `list-after-snapshot`: a writer commits into a closing chunk after the snapshot, and the chunk is sealed before the first chunk list is read.
 - `list-tail-only`: a chunk opens, takes a row and is sealed between two list reads, so it is never listed.
 - `drop-same-poll`: a row commits and its chunk is sealed between a poll's reads and its chunk list; `retain` drops the chunk unread.
@@ -313,7 +313,7 @@ To break a variant that holds, change one constant to its "today" value, or dele
 ### What it leaves out
 
 - Several namespaces: the window is counted in ids of the whole partition.
-- The paths where no OWNER row exists although release keeps it: a namespace placed after the claim, and an owner that dies before its first checkpoint once its tick has deleted its predecessor's row (`pool.go:230`). They take the fallback.
+- The paths where no PRIMARY row exists although release keeps it: a namespace placed after the claim, and an owner that dies before its first checkpoint once its tick has deleted its predecessor's row (`pool.go:230`). They take the fallback.
 - Real time: the grace period, the statement timeout and the cache refresh are enabling conditions, not clocks.
 - Paging of the new-row read and wake-ups: see the tail reader model.
 - A restart of `tail` after a failed poll, standbys, and a late checkpoint from the old owner.

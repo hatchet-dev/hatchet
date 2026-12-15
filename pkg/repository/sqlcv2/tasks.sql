@@ -258,6 +258,22 @@ WHERE
         ELSE false
     END;
 
+-- name: UpdateActiveDAGRunStarted :batchexec
+-- Projection of a DAG run's TASK_STARTED, which the scheduler appends (plainly, after LockTask on
+-- the run) when it creates the run's first steps: a DAG run is held by no worker and is QUEUED
+-- until then, so the worker's ASSIGNED guard above does not apply to it.
+UPDATE
+    v2_active_runs
+SET
+    status = 'RUNNING',
+    started_at = @started_at::timestamptz,
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND status = 'QUEUED'
+    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+
 -- name: UpdateActiveTaskTimeoutRefreshed :batchone
 -- Projection of TASK_TIMEOUT_REFRESHED: the attempt's deadline moves by the increment. Runs after
 -- LockTask, which holds the task to the attempt.
@@ -370,7 +386,7 @@ SELECT
     t.worker_id,
     t.created_event_id,
     t.last_event_id,
-    lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
+    lower(t.chunk_ranges)::bigint AS created_chunk_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     t.internal_retry_count,
     v.max_reassignments,
@@ -387,7 +403,7 @@ SELECT
     (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
     (CASE WHEN v.kind = 'DAG' AND v.parent_task_version_id IS NULL THEN ARRAY(
         SELECT DISTINCT generate_series(lower(r), upper(r) - 1) AS chunk_id
-        FROM unnest(t.chunk_ranges || COALESCE(d.chunk_ranges, '{}')) r
+        FROM unnest(t.chunk_ranges + COALESCE(d.chunk_ranges, '{}'::int8multirange)) r
         ORDER BY chunk_id
     ) END)::bigint[] AS dag_chunk_ids
 FROM

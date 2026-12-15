@@ -63,7 +63,7 @@ INSERT INTO v2_rate_limit (
     @tenant_id::uuid,
     @namespace::text,
     currval((@event_sequence::text)::regclass),
-    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')],
+    int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')),
     @key::text,
     @topic_id::uuid,
     @limit_value::integer,

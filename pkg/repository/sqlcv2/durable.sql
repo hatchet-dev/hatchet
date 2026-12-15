@@ -56,7 +56,7 @@ INSERT INTO v2_durable_log_view (
     @tenant_id::uuid,
     @namespace::text,
     currval((@event_sequence::text)::regclass),
-    ARRAY(SELECT int8range(c, c, '[]') FROM unnest(@chunk_ids::bigint[]) AS c),
+    COALESCE((SELECT range_agg(int8range(c, c, '[]')) FROM unnest(@chunk_ids::bigint[]) AS c), '{}'::int8multirange),
     @invocation_count::integer,
     @latest_node_id::bigint
 ) ON CONFLICT (task_id) DO UPDATE SET
@@ -254,7 +254,7 @@ INSERT INTO v2_wait_condition (
     sqlc.narg('sleep_until')::timestamptz,
     @registered_at::timestamptz,
     currval((@event_sequence::text)::regclass),
-    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
+    int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
 -- name: SatisfyWaitGuarded :batchone

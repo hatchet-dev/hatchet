@@ -75,12 +75,13 @@ type SchedulerRepository interface {
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
 
-	// RegisterConsumer inserts the process's OWNER row for the namespace; Checkpoint moves each
-	// namespace's row to its own applied position (ErrNotOwner when the function refuses one);
+	// RegisterConsumer inserts the process's PRIMARY row for the namespace; Checkpoint moves each
+	// namespace's row to its own applied position, in one batch fenced on the grant (ErrNotOwner
+	// when the fence or the function refuses);
 	// DeleteDeadConsumers removes the rows of expired processes on the partitions, and
 	// DeleteConsumers the process's own rows on the partitions it releases.
 	RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error
-	Checkpoint(ctx context.Context, positions []NamespacePosition, processID uuid.UUID) error
+	Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error
 	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
 	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
 
@@ -216,24 +217,24 @@ func (r *schedulerRepository) Fence(ctx context.Context, db sqlcv2.DBTX, grant G
 		err = closeErr
 	}
 
-	return fenceErr(err, partitionID)
+	return fenceErr(err, grant)
 }
 
 // queueFence queues the ownership assertion as the first statement of a pipeline. The assertion
 // locks the partition row FOR SHARE, which also assigns the batch its xid ahead of its first
 // nextval (tail POC A.5). The returned read reports ErrNotOwner when it refused.
-func (r *schedulerRepository) queueFence(ctx context.Context, p *Pipeline, partitionID int16, processID uuid.UUID) func() error {
-	res := r.queries.AssertPartitionOwner(ctx, p.DB(), []sqlcv2.AssertPartitionOwnerParams{{PartitionID: partitionID, ProcessID: processID}})
+func (r *schedulerRepository) queueFence(ctx context.Context, p *Pipeline, grant Grant, processID uuid.UUID) func() error {
+	res := r.queries.AssertPartitionOwner(ctx, p.DB(), []sqlcv2.AssertPartitionOwnerParams{{PartitionID: grant.PartitionID, ProcessID: processID, Generation: grant.Generation}})
 
 	return func() error {
 		var err error
 		res.Exec(func(_ int, e error) { err = e })
 
-		return fenceErr(err, partitionID)
+		return fenceErr(err, grant)
 	}
 }
 
-func fenceErr(err error, partitionID int16) error {
+func fenceErr(err error, grant Grant) error {
 	var pgErr *pgconn.PgError
 
 	if errors.As(err, &pgErr) && pgErr.Code == notOwnerErrCode {

@@ -29,7 +29,9 @@ type inbound struct {
 // and writes its decisions in fenced passes, for as long as this process owns the partition. From
 // the prototype's namespaceManager.
 type namespaceManager struct {
-	ns        repov2.Namespace
+	ns repov2.Namespace
+	// grant is the claim of the namespace's partition every pass is fenced on
+	grant     repov2.Grant
 	processID uuid.UUID
 	repo      repov2.Repository
 	l         *zerolog.Logger
@@ -59,9 +61,10 @@ type namespaceManager struct {
 	done   chan struct{}
 }
 
-func newNamespaceManager(ns repov2.Namespace, processID uuid.UUID, repo repov2.Repository, l *zerolog.Logger, opts PoolOpts, onIdle func()) *namespaceManager {
+func newNamespaceManager(ns repov2.Namespace, grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, l *zerolog.Logger, opts PoolOpts, onIdle func()) *namespaceManager {
 	return &namespaceManager{
 		ns:        ns,
+		grant:     grant,
 		processID: processID,
 		repo:      repo,
 		l:         l,
@@ -307,5 +310,5 @@ func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.De
 		return nil, err
 	}
 
-	return m.repo.Scheduler().WriteDecisions(ctx, repov2.PassContext{Placement: place, Namespace: m.ns, ProcessID: m.processID, Now: now}, d)
+	return m.repo.Scheduler().WriteDecisions(ctx, repov2.PassContext{Placement: place, Namespace: m.ns, ProcessID: m.processID, Grant: m.grant, Now: now}, d)
 }

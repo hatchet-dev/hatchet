@@ -13,7 +13,7 @@ import (
 func TestBusyLoopTakesNoRowsAndAsksForAReadOnceIdle(t *testing.T) {
 	l := zerolog.Nop()
 	reads := 0
-	m := newNamespaceManager(repov2.Namespace{ID: 7}, uuid.New(), nil, &l, PoolOpts{}, func() { reads++ })
+	m := newNamespaceManager(repov2.Namespace{ID: 7}, repov2.Grant{}, uuid.New(), nil, &l, PoolOpts{}, func() { reads++ })
 
 	require.True(t, m.accepting())
 	m.push(inbound{rows: []repov2.EventRow{{ID: 1, TenantNamespaceID: 7}}, applied: 1})
@@ -35,7 +35,7 @@ func TestBusyLoopTakesNoRowsAndAsksForAReadOnceIdle(t *testing.T) {
 func TestIdleWithRowsWaitingStaysBusy(t *testing.T) {
 	l := zerolog.Nop()
 	reads := 0
-	m := newNamespaceManager(repov2.Namespace{ID: 7}, uuid.New(), nil, &l, PoolOpts{}, func() { reads++ })
+	m := newNamespaceManager(repov2.Namespace{ID: 7}, repov2.Grant{}, uuid.New(), nil, &l, PoolOpts{}, func() { reads++ })
 
 	m.push(inbound{rows: []repov2.EventRow{{ID: 1, TenantNamespaceID: 7}}, applied: 1})
 	require.False(t, m.accepting())

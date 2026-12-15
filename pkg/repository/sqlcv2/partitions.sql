@@ -70,7 +70,7 @@ ORDER BY
     last_active_at DESC;
 
 -- name: ListNamespaceStarts :many
--- Where a new owner starts each namespace's cursor: the position the namespace's OWNER rows hold
+-- Where a new owner starts each namespace's cursor: the position the namespace's PRIMARY rows hold
 -- (the predecessor's; a namespace with none starts a bounded distance below the partition
 -- sequence's last_value, which the caller reads in the same snapshot).
 SELECT
@@ -82,7 +82,7 @@ JOIN
     v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
 WHERE
     tp.partition_id = @partition_id::smallint
-    AND c.role = 'OWNER'
+    AND c.role = 'PRIMARY'
     AND c.applied_event_id IS NOT NULL
 GROUP BY
     tp.id;
@@ -103,7 +103,7 @@ INSERT INTO v2_namespace_consumer (
 ) ON CONFLICT (tenant_id, namespace, process_id) DO NOTHING;
 
 -- name: CheckpointNamespace :batchexec
--- The namespace's own applied position, one row per namespace. Fenced by the function: an OWNER row
+-- The namespace's own applied position, one row per namespace. Fenced by the function: an PRIMARY row
 -- is written only by the owner of the namespace's partition.
 SELECT
     v2_checkpoint_namespace(@tenant_id::uuid, @namespace::text, @process_id::uuid, @event_id::bigint);

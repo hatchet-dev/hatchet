@@ -137,8 +137,9 @@ func (d Decisions) onlyAssigns() bool {
 type PassContext struct {
 	Placement Placement
 	Namespace Namespace
-	// ProcessID is the partition's owner, which the pass is fenced on
+	// ProcessID and Grant are the partition's owner and its claim, which the pass is fenced on
 	ProcessID uuid.UUID
+	Grant     Grant
 	Now       time.Time
 }
 
@@ -151,7 +152,7 @@ type PassContext struct {
 // own (the fence, the connection), and then none of its decisions was written.
 func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext, d Decisions) ([]EventRow, error) {
 	ps := &pass{PassContext: pc, r: r, p: NewPipeline(), messages: make(map[uuid.UUID][]*DispatchMessage)}
-	ps.then(r.queueFence(ctx, ps.p, pc.Placement.PartitionID, pc.ProcessID))
+	ps.then(r.queueFence(ctx, ps.p, pc.Grant, pc.ProcessID))
 
 	for _, v := range d.Verdicts {
 		ps.workerDown(ctx, v)

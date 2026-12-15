@@ -20,7 +20,7 @@ var (
 
 const assertPartitionOwner = `-- name: AssertPartitionOwner :batchexec
 SELECT
-    v2_assert_partition_owner($1::smallint, $2::uuid)
+    v2_assert_partition_owner($1::smallint, $2::uuid, $3::bigint)
 `
 
 type AssertPartitionOwnerBatchResults struct {
@@ -32,15 +32,18 @@ type AssertPartitionOwnerBatchResults struct {
 type AssertPartitionOwnerParams struct {
 	PartitionID int16     `json:"partition_id"`
 	ProcessID   uuid.UUID `json:"process_id"`
+	Generation  int64     `json:"generation"`
 }
 
-// Fencing: aborts the batch it rides in when the process no longer owns the partition.
+// Fencing: aborts the batch it rides in when the process no longer holds the partition under the
+// generation its claim gave it.
 func (q *Queries) AssertPartitionOwner(ctx context.Context, db DBTX, arg []AssertPartitionOwnerParams) *AssertPartitionOwnerBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
 			a.PartitionID,
 			a.ProcessID,
+			a.Generation,
 		}
 		batch.Queue(assertPartitionOwner, vals...)
 	}
@@ -306,7 +309,7 @@ type CheckpointNamespaceParams struct {
 	EventID   int64     `json:"event_id"`
 }
 
-// The namespace's own applied position, one row per namespace. Fenced by the function: an OWNER row
+// The namespace's own applied position, one row per namespace. Fenced by the function: an PRIMARY row
 // is written only by the owner of the namespace's partition.
 func (q *Queries) CheckpointNamespace(ctx context.Context, db DBTX, arg []CheckpointNamespaceParams) *CheckpointNamespaceBatchResults {
 	batch := &pgx.Batch{}
@@ -1003,7 +1006,7 @@ INSERT INTO v2_active_runs (
     $24::integer,
     currval(($25::text)::regclass),
     currval(($25::text)::regclass),
-    ARRAY[int8range($26::bigint, $26::bigint, '[]')]
+    int8multirange(int8range($26::bigint, $26::bigint, '[]'))
 )
 `
 
@@ -1184,7 +1187,7 @@ INSERT INTO v2_durable_task (
     $2::uuid,
     $3::bigint,
     currval(($4::text)::regclass),
-    ARRAY[int8range($5::bigint, $5::bigint, '[]')]
+    int8multirange(int8range($5::bigint, $5::bigint, '[]'))
 )
 `
 
@@ -1314,6 +1317,90 @@ func (b *InsertEventBatchResults) QueryRow(f func(int, *InsertEventRow, error)) 
 }
 
 func (b *InsertEventBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertEventWhileAssigned = `-- name: InsertEventWhileAssigned :batchone
+INSERT INTO v2_stream_event (
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    payload
+)
+SELECT
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
+WHERE EXISTS (
+    SELECT 1
+    FROM v2_active_runs
+    WHERE
+        id = $2::uuid
+        AND tenant_id = $5::uuid
+        AND status = 'ASSIGNED'
+)
+RETURNING id, inserted_at
+`
+
+type InsertEventWhileAssignedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertEventWhileAssignedParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+}
+
+type InsertEventWhileAssignedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// TASK_STARTED on a task's topic, written only while the task's active row is ASSIGNED (LockTask
+// holds it, earlier in the batch). A task has one start: a second report of it, or one that a later
+// request of the worker carries, inserts nothing, and the batch goes on with no row to read back.
+func (q *Queries) InsertEventWhileAssigned(ctx context.Context, db DBTX, arg []InsertEventWhileAssignedParams) *InsertEventWhileAssignedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.Kind,
+			a.Payload,
+			a.TenantID,
+		}
+		batch.Queue(insertEventWhileAssigned, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertEventWhileAssignedBatchResults{br, len(arg), false}
+}
+
+func (b *InsertEventWhileAssignedBatchResults) QueryRow(f func(int, *InsertEventWhileAssignedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i InsertEventWhileAssignedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *InsertEventWhileAssignedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -1803,7 +1890,7 @@ INSERT INTO v2_wait_condition (
     $6::text,
     $7::uuid,
     currval(($8::text)::regclass),
-    ARRAY[int8range($9::bigint, $9::bigint, '[]')]
+    int8multirange(int8range($9::bigint, $9::bigint, '[]'))
 )
 `
 
@@ -1898,7 +1985,7 @@ INSERT INTO v2_wait_condition (
     $11::timestamptz,
     $12::timestamptz,
     currval(($13::text)::regclass),
-    ARRAY[int8range($14::bigint, $14::bigint, '[]')]
+    int8multirange(int8range($14::bigint, $14::bigint, '[]'))
 )
 `
 
@@ -1993,7 +2080,7 @@ INSERT INTO v2_worker (
     $6::integer,
     false,
     currval(($7::text)::regclass),
-    ARRAY[int8range($8::bigint, $8::bigint, '[]')]
+    int8multirange(int8range($8::bigint, $8::bigint, '[]'))
 )
 `
 
@@ -3284,7 +3371,7 @@ INSERT INTO v2_durable_log_view (
     $2::uuid,
     $3::text,
     currval(($4::text)::regclass),
-    ARRAY(SELECT int8range(c, c, '[]') FROM unnest($5::bigint[]) AS c),
+    COALESCE((SELECT range_agg(int8range(c, c, '[]')) FROM unnest($5::bigint[]) AS c), '{}'::int8multirange),
     $6::integer,
     $7::bigint
 ) ON CONFLICT (task_id) DO UPDATE SET
@@ -3873,6 +3960,72 @@ func (b *TouchWorkerLabelsBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const updateActiveDAGRunStarted = `-- name: UpdateActiveDAGRunStarted :batchexec
+UPDATE
+    v2_active_runs
+SET
+    status = 'RUNNING',
+    started_at = $1::timestamptz,
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+    AND status = 'QUEUED'
+    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+`
+
+type UpdateActiveDAGRunStartedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateActiveDAGRunStartedParams struct {
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	ID            uuid.UUID          `json:"id"`
+}
+
+// Projection of a DAG run's TASK_STARTED, which the scheduler appends (plainly, after LockTask on
+// the run) when it creates the run's first steps: a DAG run is held by no worker and is QUEUED
+// until then, so the worker's ASSIGNED guard above does not apply to it.
+func (q *Queries) UpdateActiveDAGRunStarted(ctx context.Context, db DBTX, arg []UpdateActiveDAGRunStartedParams) *UpdateActiveDAGRunStartedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.StartedAt,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(updateActiveDAGRunStarted, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateActiveDAGRunStartedBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateActiveDAGRunStartedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateActiveDAGRunStartedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const updateActiveTaskRetried = `-- name: UpdateActiveTaskRetried :batchexec
 UPDATE
     v2_active_runs
@@ -3946,12 +4099,15 @@ UPDATE
     v2_active_runs
 SET
     status = 'RUNNING',
-    started_at = now(),
-    last_event_id = currval(($1::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+    started_at = $1::timestamptz,
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
 WHERE
-    id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    id = $4::uuid
+    AND CASE
+        WHEN status = 'ASSIGNED' THEN COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+        ELSE false
+    END
 `
 
 type UpdateActiveTaskStartedBatchResults struct {
@@ -3961,16 +4117,21 @@ type UpdateActiveTaskStartedBatchResults struct {
 }
 
 type UpdateActiveTaskStartedParams struct {
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
-	ID            uuid.UUID `json:"id"`
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+	ID            uuid.UUID          `json:"id"`
 }
 
-// Projection of TASK_STARTED.
+// Projection of TASK_STARTED, right after InsertEventWhileAssigned in the same batch: it applies
+// exactly when that insert did, to the row that is still ASSIGNED. started_at is the time in the
+// event's header. The CASE keeps currval from being evaluated when nothing was inserted: the
+// session may not have taken an id from the sequence yet.
 func (q *Queries) UpdateActiveTaskStarted(ctx context.Context, db DBTX, arg []UpdateActiveTaskStartedParams) *UpdateActiveTaskStartedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
+			a.StartedAt,
 			a.EventSequence,
 			a.ChunkID,
 			a.ID,
@@ -4156,9 +4317,9 @@ type UpdateDurableTaskEntrySatisfiedParams struct {
 }
 
 type UpdateDurableLogViewEntrySatisfiedRow struct {
-	LatestSatisfiedOrder int64                       `json:"latest_satisfied_order"`
-	InvocationCount      int32                       `json:"invocation_count"`
-	ChunkRanges          []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	LatestSatisfiedOrder int64                                        `json:"latest_satisfied_order"`
+	InvocationCount      int32                                        `json:"invocation_count"`
+	ChunkRanges          pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 }
 
 // Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
@@ -4283,7 +4444,7 @@ INSERT INTO v2_rate_limit (
     $1::uuid,
     $2::text,
     currval(($3::text)::regclass),
-    ARRAY[int8range($4::bigint, $4::bigint, '[]')],
+    int8multirange(int8range($4::bigint, $4::bigint, '[]')),
     $5::text,
     $6::uuid,
     $7::integer,

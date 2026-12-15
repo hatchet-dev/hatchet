@@ -391,8 +391,8 @@ func (d *Dispatcher) wrote(taskID uuid.UUID, parent *inflightTask, spawn repov2.
 		parent.acked.Store(true)
 	}
 
-	// a start report that could not be written with the request is not the worker's problem to
-	// retry differently: it gets the same answer
+	// a start report that could not be written with the request goes back to its own call, which
+	// writes it (Dispatcher.start)
 	finishHeld(err)
 
 	if err != nil && repov2.IsStaleInvocation(err) {

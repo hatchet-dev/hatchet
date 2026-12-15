@@ -54,7 +54,7 @@ type NamespaceSnapshot struct {
 // PartitionSnapshot is one repeatable-read snapshot of a partition's namespaces, with the positions
 // their cursors start from: Horizon is the partition sequence's last_value inside the snapshot, so
 // every committed event with id <= Horizon is either in the views or in flight; Starts holds, by
-// namespace, the position a predecessor's OWNER row left for it (absent when none: the cursor then
+// namespace, the position a predecessor's PRIMARY row left for it (absent when none: the cursor then
 // starts a bounded distance below the horizon).
 type PartitionSnapshot struct {
 	Horizon int64
@@ -438,7 +438,7 @@ func (r *schedulerRepository) ListWaitsDue(ctx context.Context, ns Namespace, fr
 }
 
 func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error {
-	return r.queries.UpsertNamespaceConsumer(ctx, r.pool, sqlcv2.UpsertNamespaceConsumerParams{TenantID: ns.TenantID, Namespace: ns.Namespace, ProcessID: processID, Role: sqlcv2.V2ConsumerRoleOWNER})
+	return r.queries.UpsertNamespaceConsumer(ctx, r.pool, sqlcv2.UpsertNamespaceConsumerParams{TenantID: ns.TenantID, Namespace: ns.Namespace, ProcessID: processID, Role: sqlcv2.V2ConsumerRolePRIMARY})
 }
 
 // NamespacePosition is a namespace's applied position, what its consumer row is checkpointed to.
@@ -447,23 +447,32 @@ type NamespacePosition struct {
 	Applied   int64
 }
 
-func (r *schedulerRepository) Checkpoint(ctx context.Context, positions []NamespacePosition, processID uuid.UUID) error {
+func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error {
 	params := make([]sqlcv2.CheckpointNamespaceParams, len(positions))
 
 	for i, pos := range positions {
 		params[i] = sqlcv2.CheckpointNamespaceParams{TenantID: pos.Namespace.TenantID, Namespace: pos.Namespace.Namespace, ProcessID: processID, EventID: pos.Applied}
 	}
 
-	var err error
+	// the owner's checkpoints ride behind the fence in one batch, like its decisions: a process
+	// that lost the partition writes none of them (v2_checkpoint_namespace itself checks no role)
+	p := NewPipeline()
+	fence := r.queueFence(ctx, p, grant, processID)
+	res := r.queries.CheckpointNamespace(ctx, p.DB(), params)
 
-	res := r.queries.CheckpointNamespace(ctx, r.pool, params)
+	if err := p.Send(ctx, r.pool); err != nil {
+		return err
+	}
+
+	err := fence()
+
 	res.Exec(func(_ int, e error) {
 		if err == nil {
 			err = e
 		}
 	})
 
-	if closeErr := res.Close(); err == nil {
+	if closeErr := p.Close(); err == nil {
 		err = closeErr
 	}
 

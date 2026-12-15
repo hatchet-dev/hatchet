@@ -10,8 +10,8 @@ CONSTANTS Writers,             \* writer transactions; each appends one event
           MaxChunk,            \* chunks 1..MaxChunk; chunk 1 starts OPEN
           MaxPolls,            \* bound on the new owner's polls
           W,                   \* catchUpWindow (partition_manager.go:22), 131072 in the code
-          Release,             \* "delete": the release deletes the old owner's OWNER row; "keep": it stays
-          Fallback,            \* start with no OWNER row: "window" or "oldestChunk"
+          Release,             \* "delete": the release deletes the old owner's PRIMARY row; "keep": it stays
+          Fallback,            \* start with no PRIMARY row: "window" or "oldestChunk"
           Seal,                \* what keeps a sealed chunk closed: "grace", "none", "check", "wait", "lock"
           ListBeforeSnapshot,  \* TRUE: the new owner reads its first chunk list before its snapshot
           ListAllAbove,        \* TRUE: a poll also lists every chunk above the highest it has listed
@@ -40,7 +40,7 @@ Init ==
     /\ nextId = 1 /\ nextXid = 1
     /\ cstate = [c \in Chunks |-> IF c = 1 THEN "OPEN" ELSE "PENDING"]
     /\ cfirst = [c \in Chunks |-> 0]
-    /\ ckpt = 0     \* the old owner's OWNER row exists, at position 0; None once deleted
+    /\ ckpt = 0     \* the old owner's PRIMARY row exists, at position 0; None once deleted
     /\ wpc = [w \in Writers |-> "idle"]
     /\ wchunk = [w \in Writers |-> 0] /\ wxid = [w \in Writers |-> 0] /\ wid = [w \in Writers |-> 0]
     /\ hstep = 0 /\ snap = {} /\ startRow = None /\ hz = 0
@@ -146,7 +146,7 @@ ReleasePartition ==
 
 \* LoadSnapshot's REPEATABLE READ snapshot (scheduler.go:60): the views hold the effect of every
 \* event committed so far (a writer projects in the batch that appends), and ListNamespaceStarts
-\* (scheduler.go:75) reads the OWNER row.
+\* (scheduler.go:75) reads the PRIMARY row.
 LoadSnapshot ==
     /\ Doing("snapshot")
     /\ snap' = Committed
@@ -172,7 +172,7 @@ ListChunks ==
                    horizon, delivered, rgone, rfrom, polls>>
 
 \* startLoops (partition_manager.go:400-406) and reader.add (reader.go:100-110): the cursor starts
-\* at the OWNER row's position, else at the fallback, catching up to the horizon.
+\* at the PRIMARY row's position, else at the fallback, catching up to the horizon.
 StartReader ==
     /\ hstep = 4
     /\ LET start == IF startRow # None THEN startRow

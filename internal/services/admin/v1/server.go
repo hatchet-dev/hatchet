@@ -864,8 +864,6 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 }
 
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
-	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
-
 	workflowVersion, err := a.putWorkflow(ctx, req, false)
 
 	if err != nil {

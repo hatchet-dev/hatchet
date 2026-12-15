@@ -32,7 +32,7 @@ WITH inputs AS (
         $4::uuid,
         $5::text,
         0,
-        '{}'::int8range[],
+        '{}'::int8multirange,
         key,
         expires_at,
         task_id
@@ -408,7 +408,7 @@ SELECT
     t.worker_id,
     t.created_event_id,
     t.last_event_id,
-    lower(t.chunk_ranges[1])::bigint AS created_chunk_id,
+    lower(t.chunk_ranges)::bigint AS created_chunk_id,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     t.internal_retry_count,
     v.max_reassignments,
@@ -425,7 +425,7 @@ SELECT
     (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
     (CASE WHEN v.kind = 'DAG' AND v.parent_task_version_id IS NULL THEN ARRAY(
         SELECT DISTINCT generate_series(lower(r), upper(r) - 1) AS chunk_id
-        FROM unnest(t.chunk_ranges || COALESCE(d.chunk_ranges, '{}')) r
+        FROM unnest(t.chunk_ranges + COALESCE(d.chunk_ranges, '{}'::int8multirange)) r
         ORDER BY chunk_id
     ) END)::bigint[] AS dag_chunk_ids
 FROM
@@ -714,19 +714,19 @@ type ListRunsParams struct {
 }
 
 type ListRunsRow struct {
-	ID               uuid.UUID                   `json:"id"`
-	Namespace        string                      `json:"namespace"`
-	DisplayName      string                      `json:"display_name"`
-	ActionID         pgtype.Text                 `json:"action_id"`
-	Status           string                      `json:"status"`
-	IsFinal          bool                        `json:"is_final"`
-	ErrorMessage     pgtype.Text                 `json:"error_message"`
-	CreatedEventID   int64                       `json:"created_event_id"`
-	FinalizedEventID pgtype.Int8                 `json:"finalized_event_id"`
-	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
-	RetryCount       int32                       `json:"retry_count"`
-	StartedAt        pgtype.Timestamptz          `json:"started_at"`
-	FinishedAt       pgtype.Timestamptz          `json:"finished_at"`
+	ID               uuid.UUID                                    `json:"id"`
+	Namespace        string                                       `json:"namespace"`
+	DisplayName      string                                       `json:"display_name"`
+	ActionID         pgtype.Text                                  `json:"action_id"`
+	Status           string                                       `json:"status"`
+	IsFinal          bool                                         `json:"is_final"`
+	ErrorMessage     pgtype.Text                                  `json:"error_message"`
+	CreatedEventID   int64                                        `json:"created_event_id"`
+	FinalizedEventID pgtype.Int8                                  `json:"finalized_event_id"`
+	ChunkRanges      pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
+	RetryCount       int32                                        `json:"retry_count"`
+	StartedAt        pgtype.Timestamptz                           `json:"started_at"`
+	FinishedAt       pgtype.Timestamptz                           `json:"finished_at"`
 }
 
 // The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails

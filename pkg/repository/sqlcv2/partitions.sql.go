@@ -222,7 +222,7 @@ JOIN
     v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
 WHERE
     tp.partition_id = $1::smallint
-    AND c.role = 'OWNER'
+    AND c.role = 'PRIMARY'
     AND c.applied_event_id IS NOT NULL
 GROUP BY
     tp.id
@@ -233,7 +233,7 @@ type ListNamespaceStartsRow struct {
 	AppliedEventID    int64       `json:"applied_event_id"`
 }
 
-// Where a new owner starts each namespace's cursor: the position the namespace's OWNER rows hold
+// Where a new owner starts each namespace's cursor: the position the namespace's PRIMARY rows hold
 // (the predecessor's; a namespace with none starts a bounded distance below the partition
 // sequence's last_value, which the caller reads in the same snapshot).
 func (q *Queries) ListNamespaceStarts(ctx context.Context, db DBTX, partitionID int16) ([]*ListNamespaceStartsRow, error) {

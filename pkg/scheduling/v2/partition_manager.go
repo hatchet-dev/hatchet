@@ -26,7 +26,10 @@ const catchUpWindow = 1 << 17
 // subscription to the partition's wake-ups, and the routing of every row to its namespace's loop by
 // tenant_namespace_id. It runs from the claim of the partition until its release.
 type partitionManager struct {
-	id        int16
+	id int16
+	// grant is the claim this manager runs under; a partition that changed hands and came back
+	// gets a new manager under its new generation
+	grant     repov2.Grant
 	processID uuid.UUID
 	repo      repov2.Repository
 	pubsub    msgqueue.PubSub
@@ -49,9 +52,10 @@ type partitionManager struct {
 	done   chan struct{}
 }
 
-func newPartitionManager(id int16, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts) *partitionManager {
+func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts) *partitionManager {
 	return &partitionManager{
-		id:        id,
+		id:        grant.PartitionID,
+		grant:     grant,
 		processID: processID,
 		repo:      repo,
 		pubsub:    pubsub,
@@ -362,7 +366,7 @@ func (p *partitionManager) register(namespaces []repov2.Namespace) []*namespaceM
 			continue
 		}
 
-		m := newNamespaceManager(ns, p.processID, p.repo, p.l, p.opts, p.wake.signal)
+		m := newNamespaceManager(ns, p.grant, p.processID, p.repo, p.l, p.opts, p.wake.signal)
 		p.loops[ns.ID] = m
 		created = append(created, m)
 	}
@@ -387,7 +391,7 @@ func (p *partitionManager) unregister(loops []*namespaceManager) {
 // the reader (the predecessor's OWNER position, else a bounded distance below the horizon; design
 // 4.4) and its goroutine. A loop a rebuild of the partition has replaced since it was registered
 // is skipped (the replacement runs; two loops of one namespace would each account the slots). The
-// OWNER rows are inserted once the lock is released.
+// PRIMARY rows are inserted once the lock is released.
 func (p *partitionManager) startLoops(ctx context.Context, r *reader, loops []*namespaceManager, snap *repov2.PartitionSnapshot) {
 	p.mu.Lock()
 	started := make([]*namespaceManager, 0, len(loops))
@@ -459,7 +463,7 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 	p.kickTail()
 }
 
-// registerConsumer inserts the process's OWNER row for the loop's namespace; a failure is retried
+// registerConsumer inserts the process's PRIMARY row for the loop's namespace; a failure is retried
 // at the checkpoint, which needs the row.
 func (p *partitionManager) registerConsumer(ctx context.Context, m *namespaceManager) {
 	if err := p.repo.Scheduler().RegisterConsumer(ctx, m.ns, p.processID); err != nil {
@@ -470,7 +474,7 @@ func (p *partitionManager) registerConsumer(ctx context.Context, m *namespaceMan
 	m.registered = true
 }
 
-// checkpoint writes each namespace's applied position into the process's OWNER row for it (design
+// checkpoint writes each namespace's applied position into the process's PRIMARY row for it (design
 // 3.3): the namespace's own position, not a partition-wide one.
 func (p *partitionManager) checkpoint(ctx context.Context) error {
 	p.mu.Lock()
@@ -503,7 +507,7 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 		return nil
 	}
 
-	return p.repo.Scheduler().Checkpoint(ctx, positions, p.processID)
+	return p.repo.Scheduler().Checkpoint(ctx, p.grant, positions, p.processID)
 }
 
 // waitsUntil is the horizon of the waits a snapshot loads.
