@@ -117,13 +117,7 @@ func upsertBulkRunActionsOperator(sc *server.ServerConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	internalTenant, err := sc.V1.Tenant().GetTenantBySlug(ctx, repository.InternalTenantSlug)
-
-	if err != nil {
-		return fmt.Errorf("could not get internal tenant: %w", err)
-	}
-
-	_, err = sc.V1.Operators().UpsertOperator(ctx, internalTenant.ID, repository.UpsertOperatorOpts{
+	_, err := sc.V1.Operators().UpsertOperator(ctx, repository.InternalTenantId, repository.UpsertOperatorOpts{
 		Name:           bulkrunactions.OperatorName,
 		Kind:           sqlcv1.V1OperatorKindGRPC,
 		LeasingManager: sqlcv1.V1OperatorLeasingManagerDISPATCHER,

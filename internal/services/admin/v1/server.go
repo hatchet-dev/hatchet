@@ -136,12 +136,6 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		return err
 	}
 
-	internalTenant, err := a.repo.Tenant().GetTenantBySlug(ctx, v1.InternalTenantSlug)
-
-	if err != nil {
-		return fmt.Errorf("could not get internal tenant: %w", err)
-	}
-
 	if now := time.Now(); filter.Until == nil || filter.Until.AsTime().After(now) {
 		filter.Until = timestamppb.New(now)
 	}
@@ -170,11 +164,11 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		},
 	}
 
-	if err := a.generateExternalIds(ctx, internalTenant.ID, []*v1.WorkflowNameTriggerOpts{opt}); err != nil {
+	if err := a.generateExternalIds(ctx, v1.InternalTenantId, []*v1.WorkflowNameTriggerOpts{opt}); err != nil {
 		return fmt.Errorf("could not generate external ids: %w", err)
 	}
 
-	if _, err := a.ingest(ctx, internalTenant.ID, opt); err != nil {
+	if _, err := a.ingest(ctx, v1.InternalTenantId, opt); err != nil {
 		return fmt.Errorf("could not trigger %s: %w", workflowName, err)
 	}
 

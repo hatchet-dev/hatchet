@@ -35,9 +35,6 @@ const (
 	taskTimeout = "30m"
 
 	maxRetries = 5
-
-	retryBackoffFactor     = 2
-	retryBackoffMaxSeconds = 300
 )
 
 type Input struct {
@@ -97,22 +94,16 @@ func (o *Operator) Start(ctx context.Context, s operator.Session) error {
 		return err
 	}
 
-	actions := make([]string, 0, 2)
-
 	for _, workflow := range []*v1.CreateWorkflowVersionRequest{
 		workflowVersion(CancelWorkflowName, cancelActionId),
 		workflowVersion(ReplayWorkflowName, replayActionId),
 	} {
-		workflowActions, err := s.PutWorkflow(ctx, workflow)
-
-		if err != nil {
+		if _, err := s.PutWorkflow(ctx, workflow); err != nil {
 			return fmt.Errorf("could not register workflow %s: %w", workflow.Name, err)
 		}
-
-		actions = append(actions, workflowActions...)
 	}
 
-	_, err := o.UpdateWorkerActions(ctx, actions)
+	_, err := o.UpdateWorkerActions(ctx, []string{cancelActionId, replayActionId})
 
 	return err
 }
@@ -120,8 +111,8 @@ func (o *Operator) Start(ctx context.Context, s operator.Session) error {
 func workflowVersion(name, actionId string) *v1.CreateWorkflowVersionRequest {
 	maxRunsPerTargetTenant := int32(1)
 	limitStrategy := v1.ConcurrencyLimitStrategy_GROUP_ROUND_ROBIN
-	backoffFactor := float32(retryBackoffFactor)
-	backoffMaxSeconds := int32(retryBackoffMaxSeconds)
+	backoffFactor := float32(2)
+	backoffMaxSeconds := int32(300)
 
 	return &v1.CreateWorkflowVersionRequest{
 		Name: name,
@@ -189,11 +180,9 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 		if err := o.SendCompleted(action, output); err != nil {
 			l.Error().Err(err).Msg("could not report bulk run action completed")
 		}
-	case o.ctx.Err() != nil:
-		l.Warn().Err(err).Msg("bulk run action interrupted by operator shutdown; leaving task for reassignment")
-	case errors.Is(err, operator.ErrInvocationEvicted):
-		// Reporting a failure here would end the task for the newer invocation that owns it.
-		l.Warn().Err(err).Msg("bulk run action invocation evicted; standing down without reporting")
+	case o.ctx.Err() != nil || errors.Is(err, operator.ErrInvocationEvicted):
+		// Reporting a result here would end the task for the invocation that takes over from this one.
+		l.Warn().Err(err).Msg("bulk run action interrupted by operator shutdown or eviction")
 	case ctx.Err() != nil:
 		if err := o.SendCancelled(action); err != nil {
 			l.Error().Err(err).Msg("could not report bulk run action cancelled")

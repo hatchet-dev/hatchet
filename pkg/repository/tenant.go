@@ -92,8 +92,6 @@ type GetQueueMetricsResponse struct {
 	ByWorkflowId map[string]QueueMetric `json:"by_workflow"`
 }
 
-const InternalTenantSlug = "internal"
-
 var InternalTenantId = uuid.MustParse("8d420720-ef03-41dc-9c73-1c93f276db97")
 
 type TenantRepository interface {
