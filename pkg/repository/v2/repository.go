@@ -17,6 +17,7 @@ type Repository interface {
 	Scheduler() SchedulerRepository
 	Partitions() *PartitionCache
 	Views() ViewController
+	Operators() OperatorRepository
 }
 
 type sharedRepository struct {
@@ -34,6 +35,7 @@ type repositoryImpl struct {
 	scheduler  SchedulerRepository
 	partitions *PartitionCache
 	views      ViewController
+	operators  OperatorRepository
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
@@ -56,6 +58,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
 		partitions: partitions,
 		views:      views,
+		operators:  newOperatorRepository(shared),
 	}
 }
 
@@ -64,3 +67,4 @@ func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
 func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
+func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }

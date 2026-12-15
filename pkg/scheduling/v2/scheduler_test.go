@@ -35,7 +35,7 @@ func row(eventID int64, topic uuid.UUID, kind repov2.EventKind, header map[strin
 }
 
 func created(eventID int64, task uuid.UUID, action string) repov2.EventRow {
-	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": action, "queue": action, "priority": 1})
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": action, "queue": action, "priority": 1, "slot_type": repov2.SlotTypeDefault})
 }
 
 func workerUp(eventID int64, worker uuid.UUID, slots int32, actions ...string) repov2.EventRow {
@@ -94,7 +94,8 @@ func TestUnwrittenAssignmentIsDecidedAgain(t *testing.T) {
 	require.Len(t, s.pass(t0).Assignments, 1)
 
 	// no TASK_ASSIGNED came back: its guard did not hold or its pass failed
-	d := s.pass(t0.Add(ackTimeout))
+	s.releaseUnwritten(nil)
+	d := s.pass(t0)
 	require.Len(t, d.Assignments, 1)
 	require.Equal(t, int32(0), d.Assignments[0].Attempt)
 	require.Equal(t, int32(1), s.workers[workerID(1)].used[repov2.SlotTypeDefault])
@@ -151,7 +152,7 @@ func TestReplayReopensAFinalTaskOnItsNextAttempt(t *testing.T) {
 	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
 	s.apply(row(4, taskID(1), repov2.EventKindTaskCompleted, map[string]any{}))
 
-	s.apply(row(6, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "attempt": 1}))
+	s.apply(row(6, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "attempt": 1}))
 
 	d := s.pass(t0)
 	require.Len(t, d.Assignments, 1)
@@ -267,9 +268,10 @@ func TestSilentWorkerGetsNothingAndLosesItsAssignments(t *testing.T) {
 	require.Len(t, d.Requeues, 1)
 	require.Equal(t, taskID(1), d.Requeues[0].TaskID)
 
-	// a heartbeat brings it back once the verdict is given up on, without a WORKER_UP
+	// a heartbeat brings it back once the verdict was refused, without a WORKER_UP
+	s.releaseUnwritten(nil)
 	s.apply(heartbeat(5, workerID(1), late))
-	d = s.pass(late.Add(ackTimeout))
+	d = s.pass(late)
 	require.Empty(t, d.Verdicts)
 	require.Len(t, d.Assignments, 1)
 }
@@ -329,7 +331,7 @@ func TestFinalTaskLeavesBackoff(t *testing.T) {
 func TestRunningTaskIsTimedOutAtItsDeadline(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(workerUp(1, workerID(1), 1, "a"))
-	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "execution_timeout": 5 * time.Second}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "execution_timeout": 5 * time.Second}))
 
 	d := s.pass(t0)
 	require.Len(t, d.Assignments, 1)
@@ -350,8 +352,31 @@ func TestRunningTaskIsTimedOutAtItsDeadline(t *testing.T) {
 	require.Len(t, d.Fails, 1)
 	require.Equal(t, int32(0), d.Fails[0].Attempt)
 
-	// pending until its event is read
+	// committed in its own transaction: pending until its event is read, through passes that
+	// write nothing
+	s.releaseUnwritten([]uuid.UUID{taskID(1)})
 	require.Empty(t, s.pass(deadline.Add(11*time.Second)).Fails)
+	s.releaseUnwritten(nil)
+	require.Empty(t, s.pass(deadline.Add(12*time.Second)).Fails)
+
+	s.apply(row(7, taskID(1), repov2.EventKindTaskFailed, map[string]any{"attempt": 0, "at": deadline}))
+	require.NotContains(t, s.tasks, taskID(1))
+}
+
+func TestFailNotWrittenIsDecidedAgain(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(workerUp(1, workerID(1), 1, "a"))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "execution_timeout": 5 * time.Second}))
+	s.pass(t0)
+
+	deadline := t0.Add(5 * time.Second)
+	s.apply(row(3, taskID(1), repov2.EventKindTaskAssigned, map[string]any{"worker_id": workerID(1), "process_id": processA, "attempt": 0, "at": t0, "timeout_at": deadline}))
+	s.apply(row(4, taskID(1), repov2.EventKindTaskStarted, map[string]any{"attempt": 0, "at": t0}))
+	require.Len(t, s.pass(deadline).Fails, 1)
+
+	// refused, or its transaction failed: the next pass decides it again, with no wait
+	s.releaseUnwritten(nil)
+	require.Len(t, s.pass(deadline).Fails, 1)
 }
 
 func TestDurableTaskHasNoExecutionTimeout(t *testing.T) {
@@ -392,7 +417,7 @@ func TestRunningTaskOfADeadWorkerIsRequeued(t *testing.T) {
 func TestTaskOutOfReassignmentsIsFailedNotRequeued(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(workerUp(1, workerID(1), 1, "a"))
-	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "max_reassignments": 0}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "max_reassignments": 0}))
 	s.pass(t0)
 	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
 	s.apply(started(4, taskID(1)))

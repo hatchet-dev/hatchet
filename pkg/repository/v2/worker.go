@@ -21,6 +21,10 @@ type CreateWorkerOpts struct {
 	Slots     map[string]int32
 	Labels    []WorkerLabel
 	SDK       *WorkerSDK
+	// OperatorID is the operator whose host registered the worker; in-process operator workers are
+	// exempt from the tenant's limits
+	OperatorID       *uuid.UUID
+	ExemptFromLimits bool
 }
 
 // WorkerLabel is one v2_worker_label row: exactly one of the values is set.
@@ -55,6 +59,8 @@ type Worker struct {
 	Name             string
 	ProcessID        *uuid.UUID
 	DurableProcessID *uuid.UUID
+	OperatorID       *uuid.UUID
+	Paused           bool
 }
 
 func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (id uuid.UUID, err error) {
@@ -89,14 +95,16 @@ func (r *viewController) registerWorker(ctx context.Context, tenantID uuid.UUID,
 	}
 
 	r.queries.InsertWorker(ctx, p.DB(), []sqlcv2.InsertWorkerParams{{
-		ID:            id,
-		TenantID:      tenantID,
-		Namespace:     namespace,
-		Name:          opts.Name,
-		ProcessID:     opts.ProcessID,
-		MaxRuns:       opts.Slots[SlotTypeDefault],
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
+		ID:                 id,
+		TenantID:           tenantID,
+		Namespace:          namespace,
+		Name:               opts.Name,
+		ProcessID:          opts.ProcessID,
+		MaxRuns:            opts.Slots[SlotTypeDefault],
+		OperatorID:         opts.OperatorID,
+		IsExemptFromLimits: opts.ExemptFromLimits,
+		EventSequence:      place.EventSequence,
+		ChunkID:            place.ChunkID,
 	}})
 
 	actions := make([]sqlcv2.InsertWorkerActionParams, len(opts.Actions))
@@ -182,7 +190,7 @@ func (r *viewController) GetWorker(ctx context.Context, tenantID, workerID uuid.
 		return nil, err
 	}
 
-	return &Worker{ID: row.ID, Namespace: row.Namespace, Name: row.Name, ProcessID: row.ProcessID, DurableProcessID: row.DurableProcessID}, nil
+	return &Worker{ID: row.ID, Namespace: row.Namespace, Name: row.Name, ProcessID: row.ProcessID, DurableProcessID: row.DurableProcessID, OperatorID: row.OperatorID, Paused: row.IsPaused}, nil
 }
 
 // Heartbeat is one batch on any process: the worker's row is locked first (the topic's ids are
@@ -335,8 +343,8 @@ func (r *viewController) listLabels(ctx context.Context, tx pgx.Tx, tenantID uui
 }
 
 // upHeader is the WORKER_UP header: the worker's full current set of actions, slots and labels,
-// so that applying it needs no read.
-func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, workerID uuid.UUID, processID, durableProcessID *uuid.UUID) (WorkerHeader, error) {
+// so that applying it needs no read. A paused worker advertises no actions.
+func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, workerID uuid.UUID, processID, durableProcessID *uuid.UUID, paused bool) (WorkerHeader, error) {
 	ids := []uuid.UUID{workerID}
 	header := WorkerHeader{At: time.Now(), ProcessID: processID, DurableProcessID: durableProcessID, Slots: map[string]int32{}}
 
@@ -347,7 +355,9 @@ func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.
 	}
 
 	for _, a := range actions {
-		header.Actions = append(header.Actions, a.ActionID)
+		if !paused {
+			header.Actions = append(header.Actions, a.ActionID)
+		}
 	}
 
 	slots, err := r.queries.ListWorkerSlotConfigs(ctx, tx, sqlcv2.ListWorkerSlotConfigsParams{TenantID: tenantID, Namespace: namespace, WorkerIds: ids})
@@ -367,7 +377,7 @@ func (r *viewController) upHeader(ctx context.Context, tx pgx.Tx, tenantID uuid.
 
 func (r *viewController) ListenerConnected(ctx context.Context, tenantID uuid.UUID, namespace string, workerID, processID uuid.UUID) error {
 	return r.inTx(ctx, tenantID, namespace, workerID, func(tx pgx.Tx, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkerRow) error {
-		header, err := r.upHeader(ctx, tx, tenantID, namespace, workerID, &processID, locked.DurableProcessID)
+		header, err := r.upHeader(ctx, tx, tenantID, namespace, workerID, &processID, locked.DurableProcessID, locked.IsPaused)
 
 		if err != nil {
 			return err
@@ -390,7 +400,7 @@ func (r *viewController) ListenerConnected(ctx context.Context, tenantID uuid.UU
 
 func (r *viewController) DurableListenerConnected(ctx context.Context, tenantID uuid.UUID, namespace string, workerID, processID uuid.UUID) error {
 	return r.inTx(ctx, tenantID, namespace, workerID, func(tx pgx.Tx, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkerRow) error {
-		header, err := r.upHeader(ctx, tx, tenantID, namespace, workerID, locked.ProcessID, &processID)
+		header, err := r.upHeader(ctx, tx, tenantID, namespace, workerID, locked.ProcessID, &processID, locked.IsPaused)
 
 		if err != nil {
 			return err

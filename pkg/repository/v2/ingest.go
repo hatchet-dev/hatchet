@@ -88,8 +88,6 @@ type CreateTaskOpts struct {
 	// Final creates the task already final, never queued: a DAG step the DAG operator skipped or
 	// cancelled. SpawnDurable only.
 	Final *CreatedFinal
-	// Attempt is the attempt the task starts on: a DAG step's is its DAG run's
-	Attempt int32
 	// replay is set when the task is a finalized run being replayed under its own id
 	replay *replayOf
 }
@@ -219,7 +217,7 @@ type TaskInfo struct {
 	AdditionalMetadata []byte
 	Attempt            int32
 	IsDurable          bool
-	// IsDAG: a DAG run, which the scheduler drives through its steps and never assigns
+	// IsDAG: a DAG run, whose live steps are cancelled with it
 	IsDAG       bool
 	VersionName string
 	// ActionID names the task as the SDKs know it, with VersionName (TaskName)
@@ -807,8 +805,6 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		ChildKey:            t.ChildKey,
 		AdditionalMetadata:  t.AdditionalMetadata,
 		IdempotencyKey:      t.idempotencyKey,
-		DAG:                 t.Config.shape(),
-		Attempt:             t.Attempt,
 		ExecutionTimeout:    t.Config.ExecutionTimeout,
 		MaxReassignments:    t.Config.MaxReassignments,
 	}

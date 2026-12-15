@@ -9,6 +9,8 @@ INSERT INTO v2_worker (
     process_id,
     max_runs,
     is_active,
+    operator_id,
+    is_exempt_from_limits,
     last_event_id,
     chunk_ranges
 ) VALUES (
@@ -19,6 +21,8 @@ INSERT INTO v2_worker (
     @process_id::uuid,
     @max_runs::integer,
     false,
+    sqlc.narg('operator_id')::uuid,
+    @is_exempt_from_limits::boolean,
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
@@ -29,7 +33,9 @@ INSERT INTO v2_worker (
 SELECT
     process_id,
     durable_process_id,
-    is_active
+    is_active,
+    is_paused,
+    operator_id
 FROM
     v2_worker
 WHERE
@@ -100,7 +106,9 @@ SELECT
     name,
     process_id,
     durable_process_id,
-    is_active
+    is_active,
+    operator_id,
+    is_paused
 FROM
     v2_worker
 WHERE
@@ -119,7 +127,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: SetWorkerDurableListener :batchexec
 -- Projection of WORKER_UP from the durable task stream.
@@ -133,7 +141,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: SetWorkerInactive :batchexec
 -- Projection of WORKER_DOWN. The writer has checked, on the locked row, that the stream it closes is
@@ -147,7 +155,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: HeartbeatWorker :batchexec
 -- Projection of WORKER_HEARTBEAT: the pointer and nothing else, one HOT update (the table's
@@ -159,7 +167,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: TouchWorkerLabels :batchexec
 -- Projection of WORKER_LABELS_PUT on the parent row: the pointer; the label rows are rewritten by
@@ -172,7 +180,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: ListActiveWorkersByNamespace :many
 -- The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.
@@ -180,7 +188,8 @@ SELECT
     w.id,
     w.process_id,
     w.durable_process_id,
-    w.last_event_id
+    w.last_event_id,
+    w.is_paused
 FROM
     v2_worker w
 JOIN
@@ -327,3 +336,27 @@ ORDER BY
 -- name: GetWorkerTenant :one
 -- The tenant of a worker, for a caller that knows the worker's id alone.
 SELECT tenant_id FROM v2_worker WHERE id = @id::uuid AND deleted_at IS NULL;
+
+-- name: DeleteWorkerAction :batchexec
+DELETE FROM
+    v2_worker_action
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND worker_id = @worker_id::uuid
+    AND action_id = @action_id::text;
+
+-- name: TouchWorker :batchexec
+-- Projection of WORKER_ACTIONS_PUT on the parent row: the pointer, and the pause the event sets
+-- or lifts; the action rows are written by InsertWorkerAction and DeleteWorkerAction in the same
+-- batch.
+UPDATE
+    v2_worker
+SET
+    is_paused = @is_paused::boolean,
+    updated_at = now(),
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND last_event_id < currval((@event_sequence::text)::regclass);

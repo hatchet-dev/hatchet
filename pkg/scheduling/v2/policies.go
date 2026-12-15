@@ -228,11 +228,6 @@ func (s *scheduler) cancelAll(tasks []*task, now time.Time) []repov2.Cancel {
 	var out []repov2.Cancel
 
 	for _, t := range tasks {
-		if t.dag != nil {
-			s.cancelDAG(t.dag)
-			continue
-		}
-
 		if !t.pending.is(pendingCancel) {
 			out = append(out, s.cancel(t, now))
 		}
@@ -251,7 +246,7 @@ func (s *scheduler) cancel(t *task, now time.Time) repov2.Cancel {
 
 	s.dropSlots(t)
 	s.dequeue(t)
-	t.markPending(pendingCancel, now)
+	t.markPending(pendingCancel)
 
 	c := repov2.Cancel{
 		TaskID:    t.id,

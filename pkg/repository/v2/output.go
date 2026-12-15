@@ -3,6 +3,8 @@ package v2
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 )
 
 // TaskName is the task's name as the SDKs know it, v1's step readable id: what keys a run's result
@@ -14,8 +16,8 @@ import (
 // the Python SDK lowercases the action's service name but registers the version under the name as
 // written.
 func TaskName(displayName, actionID string) string {
-	// no action: a DAG run, whose result is its steps'
-	if actionID == "" {
+	// a DAG run, whose result is its steps'
+	if actionID == "" || repository.IsDAGOrchestratorActionId(actionID) {
 		return ""
 	}
 

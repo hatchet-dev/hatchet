@@ -87,7 +87,7 @@ type SchedulerRepository interface {
 
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
 	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
-	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) ([]EventRow, error)
+	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) (Written, error)
 	Push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage)
 
 	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no

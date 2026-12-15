@@ -4,10 +4,9 @@ import "github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 
 // EventKind is the kind column of a log event. The canonical list lives here (event-sourced
 // scheduler design, 7.9); the comment on v2_stream_event in sql/schema/v2.sql is the reference
-// copy. Reserved, never written, so a chunk written before the design is still decodable: 2
-// (queued; QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate limited,
-// concurrency held and released, paused and resumed; all row projections or final-event reasons
-// now), 23 and 24 (sleep registered and elapsed; folded into the WAIT_* kinds).
+// copy. Unused numbers: 2 (QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate
+// limited, concurrency held and released, paused and resumed: row projections or final-event
+// reasons), 23 and 24 (sleeps: WAIT_* entries).
 type EventKind int16
 
 const (

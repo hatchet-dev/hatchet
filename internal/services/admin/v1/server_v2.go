@@ -305,7 +305,7 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		return nil, fmt.Errorf("could not decode the run's header: %w", err)
 	}
 
-	if created.DAG != nil {
+	if v1.IsDAGOrchestratorActionId(created.ActionID) {
 		return a.getDAGRunDetailsV2(ctx, run.ID, input, created)
 	}
 

@@ -50,12 +50,16 @@ func (d *Dispatcher) DurableTask(
 	receive func() (*contracts.DurableTaskRequest, error),
 	send func(*contracts.DurableTaskResponse) error,
 ) error {
-	session := &durableSession{sendFn: send}
-
 	var registered []uuid.UUID
 
+	return d.durableLoop(ctx, tenantID, &durableSession{sendFn: send}, &registered, receive)
+}
+
+// durableLoop serves a durable task stream's requests in order until it ends, then takes the
+// stream off the tasks registered on it.
+func (d *Dispatcher) durableLoop(ctx context.Context, tenantID uuid.UUID, session *durableSession, registered *[]uuid.UUID, receive func() (*contracts.DurableTaskRequest, error)) error {
 	defer func() {
-		for _, taskID := range registered {
+		for _, taskID := range *registered {
 			d.durableByTask.CompareAndDelete(taskID, session)
 		}
 	}()
@@ -93,7 +97,7 @@ func (d *Dispatcher) DurableTask(
 				return err
 			}
 		case *contracts.DurableTaskRequest_TriggerRuns:
-			if err := d.serve(ctx, tenantID, session, &registered, msg.TriggerRuns.DurableTaskExternalId, msg.TriggerRuns.InvocationCount, func(taskID uuid.UUID) (bool, error) {
+			if err := d.serve(ctx, tenantID, session, registered, msg.TriggerRuns.DurableTaskExternalId, msg.TriggerRuns.InvocationCount, func(taskID uuid.UUID) (bool, error) {
 				// requests of one stream are handled in order; the SDK multiplexes its tasks over
 				// one stream and waits for each ack, so a slow spawn delays only that stream
 				return d.handleTriggerRuns(ctx, tenantID, taskID, session, msg.TriggerRuns)
@@ -101,13 +105,13 @@ func (d *Dispatcher) DurableTask(
 				return err
 			}
 		case *contracts.DurableTaskRequest_WaitFor:
-			if err := d.serve(ctx, tenantID, session, &registered, msg.WaitFor.DurableTaskExternalId, msg.WaitFor.InvocationCount, func(taskID uuid.UUID) (bool, error) {
+			if err := d.serve(ctx, tenantID, session, registered, msg.WaitFor.DurableTaskExternalId, msg.WaitFor.InvocationCount, func(taskID uuid.UUID) (bool, error) {
 				return d.handleWaitFor(ctx, tenantID, taskID, session, msg.WaitFor)
 			}); err != nil {
 				return err
 			}
 		case *contracts.DurableTaskRequest_Memo:
-			if err := d.serve(ctx, tenantID, session, &registered, msg.Memo.DurableTaskExternalId, msg.Memo.InvocationCount, func(taskID uuid.UUID) (bool, error) {
+			if err := d.serve(ctx, tenantID, session, registered, msg.Memo.DurableTaskExternalId, msg.Memo.InvocationCount, func(taskID uuid.UUID) (bool, error) {
 				return d.handleMemo(ctx, tenantID, taskID, session, msg.Memo)
 			}); err != nil {
 				return err
@@ -115,7 +119,7 @@ func (d *Dispatcher) DurableTask(
 		case *contracts.DurableTaskRequest_CompleteMemo:
 			ref := msg.CompleteMemo.GetRef()
 
-			if err := d.serve(ctx, tenantID, session, &registered, ref.GetDurableTaskExternalId(), ref.GetInvocationCount(), func(taskID uuid.UUID) (bool, error) {
+			if err := d.serve(ctx, tenantID, session, registered, ref.GetDurableTaskExternalId(), ref.GetInvocationCount(), func(taskID uuid.UUID) (bool, error) {
 				return false, d.handleCompleteMemo(ctx, tenantID, taskID, msg.CompleteMemo)
 			}); err != nil {
 				return err
@@ -715,7 +719,7 @@ func (d *Dispatcher) sendKnown(ctx context.Context, tenantID, taskID uuid.UUID, 
 		}
 
 		d.sendSatisfied(ctx, &repov2.SatisfiedEntry{
-			Waiter:          repov2.Waiter{TaskID: taskID, NodeID: e.NodeID},
+			Waiter:          repov2.Waiter{TaskID: taskID, NodeID: e.NodeID, DAG: e.DAG},
 			TenantID:        tenantID,
 			InvocationCount: invocation,
 			Status:          e.Status,
@@ -815,6 +819,11 @@ func (d *Dispatcher) sendSatisfied(ctx context.Context, e *repov2.SatisfiedEntry
 			NodeId:                e.NodeID,
 		},
 		Payload: e.Payload,
+	}
+
+	// a DAG step's result is its output as the step returned it, which its conditions read
+	if e.DAG && e.Status == "COMPLETED" {
+		resp.Payload = repov2.UnwrapStepOutput(e.Payload)
 	}
 
 	if e.SatisfiedOrder > 0 {

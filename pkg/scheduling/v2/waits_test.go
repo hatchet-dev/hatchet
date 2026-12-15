@@ -73,8 +73,10 @@ func TestUnwrittenSatisfactionIsDecidedAgain(t *testing.T) {
 	s.apply(waitCreated(4, taskID(1), 1, sleep("k", uuid.New(), time.Second)))
 
 	require.Len(t, s.pass(t0.Add(time.Second)).Waits, 1)
-	require.Empty(t, s.pass(t0.Add(time.Second+ackTimeout/2)).Waits)
-	require.Len(t, s.pass(t0.Add(time.Second+10*ackTimeout)).Waits, 1)
+	require.Empty(t, s.pass(t0.Add(time.Second)).Waits, "pending")
+
+	s.releaseUnwritten(nil)
+	require.Len(t, s.pass(t0.Add(time.Second)).Waits, 1)
 }
 
 func TestWaitIsSatisfiedOnceEveryOrGroupIs(t *testing.T) {

@@ -20,7 +20,9 @@ SELECT
     name,
     process_id,
     durable_process_id,
-    is_active
+    is_active,
+    operator_id,
+    is_paused
 FROM
     v2_worker
 WHERE
@@ -41,6 +43,8 @@ type GetWorkerRow struct {
 	ProcessID        *uuid.UUID `json:"process_id"`
 	DurableProcessID *uuid.UUID `json:"durable_process_id"`
 	IsActive         bool       `json:"is_active"`
+	OperatorID       *uuid.UUID `json:"operator_id"`
+	IsPaused         bool       `json:"is_paused"`
 }
 
 func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (*GetWorkerRow, error) {
@@ -54,6 +58,8 @@ func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (
 		&i.ProcessID,
 		&i.DurableProcessID,
 		&i.IsActive,
+		&i.OperatorID,
+		&i.IsPaused,
 	)
 	return &i, err
 }
@@ -75,7 +81,8 @@ SELECT
     w.id,
     w.process_id,
     w.durable_process_id,
-    w.last_event_id
+    w.last_event_id,
+    w.is_paused
 FROM
     v2_worker w
 JOIN
@@ -97,6 +104,7 @@ type ListActiveWorkersByNamespaceRow struct {
 	ProcessID        *uuid.UUID `json:"process_id"`
 	DurableProcessID *uuid.UUID `json:"durable_process_id"`
 	LastEventID      int64      `json:"last_event_id"`
+	IsPaused         bool       `json:"is_paused"`
 }
 
 // The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.
@@ -114,6 +122,7 @@ func (q *Queries) ListActiveWorkersByNamespace(ctx context.Context, db DBTX, arg
 			&i.ProcessID,
 			&i.DurableProcessID,
 			&i.LastEventID,
+			&i.IsPaused,
 		); err != nil {
 			return nil, err
 		}

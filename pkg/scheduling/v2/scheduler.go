@@ -14,17 +14,16 @@ import (
 
 // scheduler is the in-memory state of one namespace. It is confined to the namespace's goroutine
 // and has no locks. It changes in two ways only: apply, from the log (apply.go), and pass, which
-// decides from the state alone and marks its decisions pending (decide.go). Its decisions depend on
-// nothing but the events it has applied and the instant it is given.
+// decides from the state alone and marks its decisions pending (decide.go), until the write of the
+// pass releases the ones it did not write. Its decisions depend on nothing but the events it has
+// applied and the instant it is given.
 type scheduler struct {
 	tenantID  uuid.UUID
 	namespace string
 	// tenantNamespaceID is the namespace's surrogate (v2_tenant_namespace.id), on every message pushed
 	tenantNamespaceID int64
 
-	tasks map[uuid.UUID]*task
-	// dags are the DAG runs, which are never assigned: the scheduler runs them from their topics
-	dags   map[uuid.UUID]*dagRun
+	tasks  map[uuid.UUID]*task
 	queues map[string]*list.List // action id -> queued tasks, by priority then age
 	// backoff are the retried tasks waiting for their retryAt, out of their queues
 	backoff map[uuid.UUID]*task
@@ -70,9 +69,6 @@ type scheduler struct {
 	heartbeatTimeout time.Duration
 	// maxReassignments is how many times any task may be given up on short of a retry
 	maxReassignments int32
-	// pendingTimeout is how long a decision may go without its event being read back before the
-	// scheduler takes it to have written nothing
-	pendingTimeout time.Duration
 }
 
 func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64, opts PoolOpts) *scheduler {
@@ -82,10 +78,8 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		tenantNamespaceID: tenantNamespaceID,
 		ackTimeout:        opts.AckTimeout,
 		heartbeatTimeout:  opts.HeartbeatTimeout,
-		pendingTimeout:    opts.AckTimeout,
 		maxReassignments:  opts.MaxReassignments,
 		tasks:             make(map[uuid.UUID]*task),
-		dags:              make(map[uuid.UUID]*dagRun),
 		queues:            make(map[string]*list.List),
 		backoff:           make(map[uuid.UUID]*task),
 		workers:           make(map[uuid.UUID]*worker),
@@ -135,11 +129,6 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	}
 
 	s.loadWaits(waits)
-
-	// a DAG run is its topic's events, applied as the tail applies them
-	for _, row := range snap.DAGEvents {
-		s.apply(row)
-	}
 }
 
 func timePtr(t pgtype.Timestamptz) *time.Time {
@@ -182,11 +171,6 @@ func concurrencyByTask(rows []*sqlcv2.ListActiveRunConcurrencyRow) map[uuid.UUID
 }
 
 func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrency []repov2.TaskConcurrency) {
-	// a DAG run is its topic's events, which the snapshot reads for it: it is never assigned
-	if row.IsDag {
-		return
-	}
-
 	t := &task{
 		id:             row.ID,
 		actionID:       row.ActionID.String,
@@ -288,8 +272,6 @@ func (s *scheduler) prune(applied int64) {
 			delete(s.waitTombstones, k)
 		}
 	}
-
-	s.pruneDAGs(applied)
 }
 
 // reachable: the worker has an action stream, has been heard from within the heartbeat timeout,

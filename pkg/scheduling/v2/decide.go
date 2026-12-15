@@ -28,9 +28,6 @@ type decisions struct {
 // the same decisions, in the same order. It changes the state only by marking what it decided as
 // pending; the decisions take effect when their events are read back.
 func (s *scheduler) pass(now time.Time) decisions {
-	s.expire(now)
-	s.expireDAGs(now)
-
 	var d decisions
 
 	// verdicts first: a worker being downed gets no assignment
@@ -47,10 +44,6 @@ func (s *scheduler) pass(now time.Time) decisions {
 
 	a := s.admit(now)
 	d.Cancels = s.cancelAll(a.cancelled, now)
-
-	// after the strategies: a DAG run with any starts only once its groups admit it
-	dags, stepCancels := s.advanceDAGs(now, a)
-	d.DAGs, d.Cancels = dags, append(d.Cancels, stepCancels...)
 	d.Assignments, d.wakeAt = s.assign(now, a)
 	d.wakeAt = earliest(earliest(d.wakeAt, s.nextSleep()), nextRetry)
 	s.giveBack(a)
@@ -60,10 +53,24 @@ func (s *scheduler) pass(now time.Time) decisions {
 	return d
 }
 
-// expire gives up on the decisions whose events have not come back in time. An assignment given up
-// on puts the task back in its queue, on the same attempt.
-func (s *scheduler) expire(now time.Time) {
-	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending.due(now, s.pendingTimeout) }) {
+// releaseUnwritten ends the pending decisions of the pass that just wrote, once its events are applied:
+// those written in the batch were settled by their events, and one committed in a transaction of
+// its own (committed, by task) stays pending until its event is read back. The rest were not
+// written, and the next pass decides on their resources afresh. A pass that failed releases them
+// all.
+func (s *scheduler) releaseUnwritten(committed []uuid.UUID) {
+	inFlight := make(map[uuid.UUID]bool, len(committed))
+
+	for _, id := range committed {
+		inFlight[id] = true
+	}
+
+	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending.unwritten() }) {
+		if inFlight[t.id] {
+			t.pending.written = true
+			continue
+		}
+
 		if t.pending.is(pendingAssign) {
 			s.enqueue(t)
 		}
@@ -72,8 +79,14 @@ func (s *scheduler) expire(now time.Time) {
 	}
 
 	for _, w := range s.workers {
-		if w.downing.due(now, s.pendingTimeout) {
+		if w.downing.unwritten() {
 			w.downing = nil
+		}
+	}
+
+	for _, w := range s.ready {
+		if w.pending.unwritten() {
+			w.pending = nil
 		}
 	}
 }
@@ -89,7 +102,7 @@ func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
 	}
 
 	for _, w := range inOrder(s.workers, silent) {
-		w.downing = &pending{kind: pendingDown, at: now}
+		w.downing = &pending{kind: pendingDown}
 		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: repov2.WorkerDownHeartbeatTimeout, LastHeartbeatAt: w.lastHeartbeatAt})
 	}
 
@@ -106,7 +119,7 @@ func (s *scheduler) timeouts(now time.Time, given *givenUp) (lost []repov2.Assig
 			continue
 		}
 
-		t.markPending(pendingLost, now)
+		t.markPending(pendingLost)
 		lost = append(lost, t.current())
 	}
 
@@ -143,13 +156,13 @@ func (s *scheduler) giveUp(t *task, reason repov2.RequeueReason, now time.Time, 
 	}
 
 	if t.reassigns >= limit {
-		t.markPending(pendingFail, now)
+		t.markPending(pendingFail)
 		given.fails = append(given.fails, repov2.Fail{Assignment: t.current(), Message: repository.ReachedMaxReassignmentsErrorMessage, Reason: "max_reassignments"})
 
 		return
 	}
 
-	t.markPending(pendingRequeue, now)
+	t.markPending(pendingRequeue)
 	given.requeues = append(given.requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: reason})
 }
 
@@ -162,7 +175,7 @@ func (s *scheduler) timedOut(now time.Time) []repov2.Fail {
 	}
 
 	for _, t := range inOrder(s.tasks, overrun) {
-		t.markPending(pendingFail, now)
+		t.markPending(pendingFail)
 		out = append(out, repov2.Fail{Assignment: t.current(), Message: "Task exceeded timeout of " + t.execTimeout.String(), Reason: "timeout", Retryable: true})
 	}
 
@@ -240,7 +253,7 @@ func (s *scheduler) reserve(t *task, w *worker, now time.Time) repov2.Assignment
 	s.hold(t, w.id)
 	s.holdSlots(t)
 	units := s.consume(t, now)
-	t.markPending(pendingAssign, now)
+	t.markPending(pendingAssign)
 
 	a := t.next(w)
 	a.ConcurrencyHeld, a.RateLimits = t.heldSlots(), units

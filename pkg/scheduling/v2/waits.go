@@ -35,42 +35,20 @@ type waitCondition struct {
 	event *repov2.WaitEvent
 }
 
-// action is what the condition does once its wait is satisfied: a durable wait's create, or a DAG
-// step's gate's queue, skip or cancel.
-func (c *waitCondition) action() string {
-	return cmp.Or(c.Action, actionCreate)
-}
-
-// actionCreate is a durable wait's action, which its conditions leave unset.
+// actionCreate is what a durable wait's result is keyed under, as v1's is.
 const actionCreate = string(sqlcv2.V2WaitActionCREATE)
 
-// wait is a durable task's wait on sleeps and user events, or a DAG step's condition gate. It is
-// satisfied once each or-group of one of its actions has a satisfied condition.
+// wait is a durable task's wait on sleeps and user events. It is satisfied once each of its
+// or-groups has a satisfied condition.
 type wait struct {
 	key        waitKey
 	conditions []*waitCondition
-	// action is what satisfied it, once it is
-	action string
 	// pending is the decision to satisfy it, until its event is read back
 	pending *pending
 }
 
-// waitActions are the actions a wait takes, in the order they win: a gate's whose actions are
-// satisfied at once, then a durable wait's one.
-var waitActions = append(slices.Clone(repov2.GateActions), actionCreate)
-
-// ready: an action of the wait is satisfied, which becomes the wait's.
 func (w *wait) ready() bool {
-	byAction := enumerables.GroupBy(w.conditions, (*waitCondition).action)
-
-	for _, action := range waitActions {
-		if conds, ok := byAction[action]; ok && everyGroupSatisfied(conds) {
-			w.action = action
-			return true
-		}
-	}
-
-	return false
+	return everyGroupSatisfied(w.conditions)
 }
 
 // everyGroupSatisfied: each or-group of the conditions has a satisfied condition.
@@ -84,10 +62,10 @@ func orGroupOf(c *waitCondition) uuid.UUID {
 	return c.OrGroupID
 }
 
-// events are the user events that satisfied conditions of the wait's action.
+// events are the user events that satisfied conditions of the wait.
 func (w *wait) events() []repov2.WaitEvent {
 	matched := enumerables.Filter(w.conditions, func(c *waitCondition) bool {
-		return c.satisfied && c.event != nil && c.action() == w.action
+		return c.satisfied && c.event != nil
 	})
 
 	if len(matched) == 0 {
@@ -98,12 +76,12 @@ func (w *wait) events() []repov2.WaitEvent {
 }
 
 // result is what the worker gets, v1's shape: the data of each satisfied condition under its
-// readable key, under the action the conditions take.
+// readable key.
 func (w *wait) result() []byte {
 	byKey := make(map[string][]map[string]any)
 
 	for _, c := range w.conditions {
-		if c.satisfied && c.Kind == sqlcv2.V2WaitKindSLEEP && c.action() == w.action {
+		if c.satisfied && c.Kind == sqlcv2.V2WaitKindSLEEP {
 			byKey[c.ReadableDataKey] = append(byKey[c.ReadableDataKey], map[string]any{"sleep_duration": c.SleepFor})
 		}
 	}
@@ -111,7 +89,7 @@ func (w *wait) result() []byte {
 	out := map[string]any{}
 
 	if len(byKey) > 0 {
-		out[w.action] = byKey
+		out[actionCreate] = byKey
 	}
 
 	body, _ := json.Marshal(out)
@@ -238,11 +216,8 @@ func (s *scheduler) dropWaits(task uuid.UUID) {
 }
 
 func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeader) {
-	if h.DAG {
-		s.dagStepCreated(row, h)
-	}
-
-	if h.Kind != repov2.DurableEntryKindWait || !s.waiting(row, h) {
+	// the task that registered the wait is still there to have it satisfied
+	if _, held := s.tasks[row.TopicID]; h.Kind != repov2.DurableEntryKindWait || !held {
 		return
 	}
 
@@ -252,24 +227,8 @@ func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeade
 	})
 }
 
-// waiting: whoever registered the wait is still there to have it satisfied, a DAG run not ended
-// since or a task held and not final.
-func (s *scheduler) waiting(row repov2.EventRow, h repov2.DurableEntryHeader) bool {
-	if h.DAG {
-		return !s.finished(row.TopicID, row.ID)
-	}
-
-	_, held := s.tasks[row.TopicID]
-
-	return held
-}
-
 // entrySatisfied reads back a wait's satisfaction: the wait is done, and its worker is told.
 func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHeader) {
-	if h.DAG {
-		s.dagStepSatisfied(row, h)
-	}
-
 	if h.Kind != repov2.DurableEntryKindWait {
 		return
 	}
@@ -279,15 +238,10 @@ func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHea
 	s.dropWait(k)
 	s.waitTombstones[k] = max(s.waitTombstones[k], row.ID)
 
-	// a gate's satisfaction moves its run, which has no worker to tell
-	if h.DAG {
-		return
-	}
-
 	s.unrouted = append(s.unrouted, delivery{
 		Waiter:  repov2.Waiter{TaskID: row.TopicID, NodeID: h.NodeID},
 		byTask:  row.TopicID,
-		status:  cmp.Or(h.Status, string(repov2.TaskFinalStatusCompleted)),
+		status:  h.Status,
 		chunkID: row.ChunkID,
 		eventID: row.ID,
 	})
@@ -314,7 +268,7 @@ func (s *scheduler) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 			}
 
 			c.satisfied = true
-			c.event = &repov2.WaitEvent{Action: c.action(), ReadableDataKey: c.ReadableDataKey, ChunkID: row.ChunkID, TopicID: row.TopicID, EventID: row.ID}
+			c.event = &repov2.WaitEvent{Action: actionCreate, ReadableDataKey: c.ReadableDataKey, ChunkID: row.ChunkID, TopicID: row.TopicID, EventID: row.ID}
 		}
 
 		if w.ready() {
@@ -401,7 +355,7 @@ func (s *scheduler) extendWaits(rows []waitRow, until time.Time) {
 }
 
 // wake satisfies the waits whose sleeps are due and decides on every satisfied wait not decided on
-// yet, or whose decision was not read back in time.
+// yet, or whose decision was not written.
 func (s *scheduler) wake(now time.Time) []repov2.WaitSatisfied {
 	for len(s.timers) > 0 && !s.timers[0].until.After(now) {
 		t := heap.Pop(&s.timers).(timer)
@@ -421,7 +375,7 @@ func (s *scheduler) wake(now time.Time) []repov2.WaitSatisfied {
 	keys := make([]waitKey, 0, len(s.ready))
 
 	for k, w := range s.ready {
-		if w.pending == nil || w.pending.due(now, s.pendingTimeout) {
+		if w.pending == nil {
 			keys = append(keys, k)
 		}
 	}
@@ -432,18 +386,8 @@ func (s *scheduler) wake(now time.Time) []repov2.WaitSatisfied {
 
 	for _, k := range keys {
 		w := s.ready[k]
-		w.pending = &pending{kind: pendingSatisfy, at: now}
-		ws := repov2.WaitSatisfied{TaskID: k.task, NodeID: k.node, Result: w.result(), Events: w.events()}
-
-		if run, ok := s.dags[k.task]; ok {
-			ws.DAG, ws.Action = true, w.action
-
-			if g, ok := run.conds[k.node]; ok {
-				ws.Step = g.step
-			}
-		}
-
-		out = append(out, ws)
+		w.pending = &pending{kind: pendingSatisfy}
+		out = append(out, repov2.WaitSatisfied{TaskID: k.task, NodeID: k.node, Result: w.result(), Events: w.events()})
 	}
 
 	return out

@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
@@ -69,6 +70,9 @@ type inflightTask struct {
 	// spawned are the child keys this invocation has spawned under: a spawn that names one of
 	// them again resolves to that spawn's entry
 	spawned map[string]bool
+	// inherited: the log held entries when the task came to this process, which an earlier
+	// invocation or a replay wrote
+	inherited bool
 
 	// start is the worker's start report while it is held back (see startLinger)
 	startMu sync.Mutex
@@ -405,6 +409,7 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 	if msg.LatestNodeID != nil {
 		t.nextNodeID = *msg.LatestNodeID
 		t.replays = *msg.LatestNodeID > 0
+		t.inherited = t.replays
 	}
 
 	d.tasks.Store(msg.TaskID, t)
@@ -461,6 +466,12 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 	if msg.IsDurable && msg.InvocationCount != nil {
 		count := *msg.InvocationCount
 		action.DurableTaskInvocationCount = &count
+	}
+
+	// a task's id is a UUIDv7, minted when it was created
+	if row.ID.Version() == 7 {
+		sec, nsec := row.ID.Time().UnixTime()
+		action.TaskInsertedAt = timestamppb.New(time.Unix(sec, nsec))
 	}
 
 	// a row without metadata rides in the message as JSON null; the SDKs take an unset field as

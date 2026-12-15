@@ -66,7 +66,7 @@ func DAGFactory(l *zerolog.Logger, repo repository.Repository, writer operator.T
 			return nil, operator.OpenOpts{}, fmt.Errorf("could not determine slot config for dag operator: %w", err)
 		}
 
-		dagOp, err := dagoperator.NewDAGOperator(op, l, repo, writer, dagoperator.WithSlots(defaultSlots))
+		dagOp, err := dagoperator.NewDAGOperator(op, l, dagoperator.RepositoryStore(repo), writer, dagoperator.WithSlots(defaultSlots))
 
 		if err != nil {
 			return nil, operator.OpenOpts{}, fmt.Errorf("could not construct dag operator: %w", err)

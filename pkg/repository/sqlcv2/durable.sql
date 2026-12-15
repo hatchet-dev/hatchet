@@ -75,7 +75,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     task_id = @task_id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: UpdateDurableTaskEntrySatisfied :batchone
 -- Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
@@ -87,7 +87,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     task_id = @task_id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
+    AND last_event_id < currval((@event_sequence::text)::regclass)
 RETURNING latest_satisfied_order, invocation_count, chunk_ranges;
 
 -- name: DeleteDurableTask :batchexec

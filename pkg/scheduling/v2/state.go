@@ -26,23 +26,24 @@ const (
 	pendingDown
 	pendingCancel
 	pendingSatisfy
-	pendingDAG
 	pendingFail
 )
 
 // pending is a decision the scheduler has made and not yet read back from the log. While it is
 // pending the resource is not decided on again; its event, or any other event of the resource,
-// settles it. Past the pending timeout with no event, the decision is taken to have written
-// nothing (its guard did not hold, or its pass failed) and the resource is decided on afresh. If it
-// was written after all, the writer's guard turns the new decision into a no-op, and the event,
-// once read, puts the resource where it is.
+// settles it. One its pass did not write (its guard did not hold, or the pass failed) is released
+// once the write returns, and the next pass decides on the resource afresh: if it was written
+// after all, the writer's guard turns the repeat into a no-op, and the event, once read, puts the
+// resource where it is.
 type pending struct {
 	kind pendingKind
-	at   time.Time
+	// written: committed in a transaction of its own, its event not read back yet
+	written bool
 }
 
-func (p *pending) due(now time.Time, timeout time.Duration) bool {
-	return p != nil && !now.Before(p.at.Add(timeout))
+// unwritten: a decision of the pass that just wrote, not committed apart from its batch.
+func (p *pending) unwritten() bool {
+	return p != nil && !p.written
 }
 
 func (p *pending) is(kind pendingKind) bool {
@@ -104,13 +105,10 @@ type task struct {
 	// retries); maxReassigns is its own limit on them, nil for the server's
 	reassigns    int32
 	maxReassigns *int32
-	// dag is set on a DAG run's gate: the run's place in its concurrency groups, never queued for
-	// a worker. Held from the run's first steps to its final event.
-	dag *dagRun
 }
 
-func (t *task) markPending(kind pendingKind, now time.Time) {
-	t.pending = &pending{kind: kind, at: now}
+func (t *task) markPending(kind pendingKind) {
+	t.pending = &pending{kind: kind}
 }
 
 // overdue: assigned, with no report from the worker by the end of the acknowledgement window and no

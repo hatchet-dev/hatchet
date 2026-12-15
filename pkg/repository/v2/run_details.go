@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -185,7 +186,7 @@ func (r *viewController) runTask(ctx context.Context, place Placement, run *RunL
 		Name:               TaskName(run.DisplayName, created.ActionID),
 		WorkflowName:       cfg.Name,
 		DisplayName:        run.DisplayName,
-		IsDAG:              created.DAG != nil,
+		IsDAG:              repository.IsDAGOrchestratorActionId(created.ActionID),
 		Input:              input,
 		AdditionalMetadata: created.AdditionalMetadata,
 		CreatedAt:          time.Unix(sec, nsec),

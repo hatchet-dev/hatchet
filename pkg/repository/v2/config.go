@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -113,25 +114,6 @@ func (c *TaskConfig) IsDurable() bool {
 
 func (c *TaskConfig) isDAG() bool {
 	return c.Kind == sqlcv2.V2TaskVersionKindDAG && c.StepReadableID == ""
-}
-
-// shape is a DAG version's steps, as its runs' TASK_CREATED carries them.
-func (c *TaskConfig) shape() *DAGShape {
-	if !c.isDAG() {
-		return nil
-	}
-
-	s := &DAGShape{Steps: make([]DAGStepShape, len(c.Steps))}
-
-	for i, step := range c.Steps {
-		s.Steps[i] = DAGStepShape{Name: step.StepReadableID, Parents: step.Parents, Conditions: len(step.Conditions) > 0}
-	}
-
-	if c.OnFailure != nil {
-		s.OnFailure = c.OnFailure.StepReadableID
-	}
-
-	return s
 }
 
 func (c *TaskConfig) SlotType() string {
@@ -560,6 +542,11 @@ func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 		}
 	}
 
+	// a DAG run is a durable task of its DAG's action, which the DAG operator holds
+	if row.Kind == sqlcv2.V2TaskVersionKindDAG && row.ParentTaskVersionID == nil {
+		cfg.ActionID = repository.DAGOrchestratorActionId(row.Name)
+	}
+
 	return cfg
 }
 
@@ -854,6 +841,19 @@ func (r *configRepository) putSteps(ctx context.Context, tx pgx.Tx, tenantID uui
 
 	if opts.Kind != sqlcv2.V2TaskVersionKindDAG {
 		return ids, nil
+	}
+
+	// the namespace's DAG runs are run by its DAG operator, which every engine process hosts
+	err = r.queries.EnsureOperator(ctx, tx, sqlcv2.EnsureOperatorParams{
+		TenantID:       tenantID,
+		Namespace:      namespace,
+		Name:           DAGOperatorName,
+		Kind:           sqlcv2.V2OperatorKindDAG,
+		LeasingManager: sqlcv2.V2OperatorLeasingManagerDISPATCHER,
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not create the DAG operator of %s: %w", namespace, err)
 	}
 
 	parents := make([]sqlcv2.InsertTaskVersionStepParentParams, 0, len(opts.Steps))

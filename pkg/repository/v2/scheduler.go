@@ -46,9 +46,6 @@ type NamespaceSnapshot struct {
 	// Concurrency holds the runs' concurrency keys, by run then position
 	Concurrency []*sqlcv2.ListActiveRunConcurrencyRow
 	RateLimits  []*sqlcv2.ListRateLimitsByNamespaceRow
-	// DAGEvents are the events of the live DAG runs' topics, by run in id order, which the scheduler
-	// rebuilds each run from as it applies them from the log
-	DAGEvents []EventRow
 }
 
 // PartitionSnapshot is one repeatable-read snapshot of a partition's namespaces, with the positions
@@ -137,9 +134,12 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 
 	workers := make(map[uuid.UUID]*NamespaceWorker, len(workerRows))
 	ids := make([]uuid.UUID, 0, len(workerRows))
+	paused := make(map[uuid.UUID]bool)
 
 	for _, row := range workerRows {
-		workers[row.ID] = &NamespaceWorker{ID: row.ID, ProcessID: *row.ProcessID, DurableProcessID: row.DurableProcessID, Slots: make(map[string]int32), LastEventID: row.LastEventID.Int64}
+		paused[row.ID] = row.IsPaused
+
+		workers[row.ID] = &NamespaceWorker{ID: row.ID, ProcessID: *row.ProcessID, DurableProcessID: row.DurableProcessID, Slots: make(map[string]int32), LastEventID: row.LastEventID}
 		ids = append(ids, row.ID)
 	}
 
@@ -151,7 +151,10 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		}
 
 		for _, a := range actions {
-			workers[a.WorkerID].Actions = append(workers[a.WorkerID].Actions, a.ActionID)
+			// a paused operator worker keeps what it runs and is assigned nothing more
+			if !paused[a.WorkerID] {
+				workers[a.WorkerID].Actions = append(workers[a.WorkerID].Actions, a.ActionID)
+			}
 		}
 
 		slots, err := r.queries.ListWorkerSlotConfigs(ctx, tx, sqlcv2.ListWorkerSlotConfigsParams{TenantID: ns.TenantID, Namespace: ns.Namespace, WorkerIds: ids})
@@ -175,57 +178,13 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		}
 	}
 
-	dagEvents, err := r.dagEvents(ctx, tx, ns, runs)
-
-	if err != nil {
-		return nil, fmt.Errorf("could not read DAG runs: %w", err)
-	}
-
-	state := &NamespaceSnapshot{Runs: runs, Waits: waits, WaitsUntil: waitsUntil, Concurrency: concurrency, RateLimits: limits, DAGEvents: dagEvents}
+	state := &NamespaceSnapshot{Runs: runs, Waits: waits, WaitsUntil: waitsUntil, Concurrency: concurrency, RateLimits: limits}
 
 	for _, id := range ids {
 		state.Workers = append(state.Workers, workers[id])
 	}
 
 	return state, nil
-}
-
-func (r *schedulerRepository) dagEvents(ctx context.Context, tx pgx.Tx, ns Namespace, runs []*sqlcv2.ListActiveRunsByNamespaceRow) ([]EventRow, error) {
-	var out []EventRow
-
-	for _, run := range runs {
-		if !run.IsDag {
-			continue
-		}
-
-		for _, chunk := range run.DagChunkIds {
-			rows, err := r.queries.ListTopicEvents(ctx, sqlcv2.ChunkDB(tx, chunk), sqlcv2.ListTopicEventsParams{TenantNamespaceID: ns.ID, TopicID: run.ID})
-
-			if err != nil {
-				return nil, err
-			}
-
-			for _, row := range rows {
-				header, err := HeaderOf(row.Payload)
-
-				if err != nil {
-					return nil, err
-				}
-
-				out = append(out, EventRow{
-					ID:                row.ID,
-					TenantNamespaceID: ns.ID,
-					TopicID:           run.ID,
-					Kind:              EventKind(row.Kind),
-					InsertedAt:        row.InsertedAt.Time,
-					Header:            header,
-					ChunkID:           chunk,
-				})
-			}
-		}
-	}
-
-	return out, nil
 }
 
 // NamespaceCursor is one namespace's positions going into a poll: Applied and ReadPos bound the

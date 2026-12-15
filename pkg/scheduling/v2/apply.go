@@ -1,7 +1,6 @@
 package v2
 
 import (
-	"cmp"
 	"encoding/json"
 	"time"
 
@@ -128,8 +127,8 @@ func (s *scheduler) settle(t *task) {
 		s.uncancel(t)
 	case pendingRequeue, pendingLost, pendingDown, pendingFail:
 		// these decisions hold nothing until their event is applied
-	case pendingSatisfy, pendingDAG:
-		// a wait's and a DAG run's, never a task's
+	case pendingSatisfy:
+		// a wait's, never a task's
 	}
 
 	t.pending = nil
@@ -149,11 +148,6 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		delete(s.tombstones, row.TopicID)
 	}
 
-	if h.DAG != nil {
-		s.dagCreated(row, h)
-		return
-	}
-
 	// created final: nothing to assign
 	if h.Queue == "" {
 		return
@@ -162,7 +156,7 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 	t := &task{
 		id:             row.TopicID,
 		actionID:       h.ActionID,
-		slotType:       cmp.Or(h.SlotType, repov2.SlotTypeDefault),
+		slotType:       h.SlotType,
 		priority:       h.Priority,
 		createdChunkID: row.ChunkID,
 		createdEventID: row.ID,
@@ -171,7 +165,7 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		concurrency:    h.Concurrency,
 		rateLimits:     h.RateLimits,
 		attempt:        h.Attempt,
-		execTimeout:    execTimeout(cmp.Or(h.SlotType, repov2.SlotTypeDefault), h.ExecutionTimeout),
+		execTimeout:    execTimeout(h.SlotType, h.ExecutionTimeout),
 		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
 		maxReassigns:   h.MaxReassignments,
 	}
@@ -191,7 +185,6 @@ func (s *scheduler) taskFinal(row repov2.EventRow, h repov2.ReportHeader) {
 	}
 
 	s.dropWaits(row.TopicID)
-	s.dagFinal(row)
 	s.tombstones[row.TopicID] = max(s.tombstones[row.TopicID], row.ID)
 	s.deliverLater(row, h.SatisfiedWaiter)
 }

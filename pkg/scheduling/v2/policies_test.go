@@ -29,7 +29,7 @@ func gated(eventID int64, task uuid.UUID, keys ...key) repov2.EventRow {
 		cs[i] = map[string]any{"strategy_id": k.strategy, "key": k.key, "strategy": k.kind, "max_runs": k.maxRuns}
 	}
 
-	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "concurrency": cs})
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "concurrency": cs})
 }
 
 type use struct {
@@ -50,13 +50,13 @@ func limited(eventID int64, task uuid.UUID, uses ...use) repov2.EventRow {
 		}
 	}
 
-	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "rate_limits": ls})
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "rate_limits": ls})
 }
 
 // gatedAndLimited is a task in one concurrency group that consumes one rate limit.
 func gatedAndLimited(eventID int64, task uuid.UUID, k key, u use) repov2.EventRow {
 	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{
-		"action_id": "a", "queue": "a", "priority": 1,
+		"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault,
 		"concurrency": []map[string]any{{"strategy_id": k.strategy, "key": k.key, "strategy": k.kind, "max_runs": k.maxRuns}},
 		"rate_limits": []map[string]any{{"key": u.key, "units": u.units}},
 	})
@@ -284,7 +284,7 @@ func TestAdmittedTaskWithNoFreeWorkerSlotWaitsInLine(t *testing.T) {
 	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0)))
 }
 
-func TestCancelNotReadBackPutsTheTaskBackInItsGroup(t *testing.T) {
+func TestCancelNotWrittenPutsTheTaskBackInItsGroup(t *testing.T) {
 	s := withWorker()
 	k := key{strategy: "s", key: "k", kind: "CANCEL_NEWEST", maxRuns: 1}
 
@@ -295,9 +295,9 @@ func TestCancelNotReadBackPutsTheTaskBackInItsGroup(t *testing.T) {
 	require.Len(t, s.pass(t0).Cancels, 1)
 
 	// the cancel wrote nothing; meanwhile the running task completed
+	s.releaseUnwritten(nil)
 	s.apply(completed(13, taskID(1)))
-	require.Empty(t, s.pass(t0.Add(time.Second)).Assignments, "pending: not decided on again")
-	require.Equal(t, []uuid.UUID{taskID(2)}, assignedTasks(s.pass(t0.Add(s.pendingTimeout))))
+	require.Equal(t, []uuid.UUID{taskID(2)}, assignedTasks(s.pass(t0)))
 }
 
 func TestCancelOfAPendingAssignmentGivesBackItsSlotAndUnits(t *testing.T) {
@@ -327,7 +327,7 @@ func TestCancelOfAPendingAssignmentGivesBackItsSlotAndUnits(t *testing.T) {
 	require.Equal(t, int32(2), used)
 }
 
-func TestPendingAssignmentNotReadBackGivesItsSlotBack(t *testing.T) {
+func TestAssignmentNotWrittenGivesItsSlotBack(t *testing.T) {
 	s := withWorker()
 	k := key{strategy: "s", key: "k", kind: "GROUP_ROUND_ROBIN", maxRuns: 1}
 
@@ -336,7 +336,8 @@ func TestPendingAssignmentNotReadBackGivesItsSlotBack(t *testing.T) {
 	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0)))
 
 	// the oldest is decided on again, not the one behind it
-	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0.Add(s.pendingTimeout))))
+	s.releaseUnwritten(nil)
+	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0)))
 }
 
 func TestConcurrencyIsTheSameWhicheverOrderTheLogIsRead(t *testing.T) {
@@ -421,15 +422,15 @@ func TestRateLimitWindowStartedByAPendingAssignment(t *testing.T) {
 	require.Empty(t, s.pass(t0.Add(time.Second)).Assignments)
 }
 
-func TestRateLimitUnitsOfAnAssignmentNotReadBackAreGivenBack(t *testing.T) {
+func TestRateLimitUnitsOfAnAssignmentNotWrittenAreGivenBack(t *testing.T) {
 	s := withWorker()
 	s.apply(ratePut(5, "rl", 1, time.Hour))
 	s.apply(limited(10, taskID(1), use{key: "rl", units: 1}))
 
 	require.Len(t, s.pass(t0).Assignments, 1)
 
-	d := s.pass(t0.Add(s.pendingTimeout))
-	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(d))
+	s.releaseUnwritten(nil)
+	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0)))
 }
 
 func TestPausedRateLimitAdmitsNothingUntilThePauseEnds(t *testing.T) {

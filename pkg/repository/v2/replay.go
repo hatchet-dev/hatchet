@@ -1,7 +1,6 @@
 package v2
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -163,11 +162,7 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 
 	var kept []*keptStep
 
-	if created.DAG != nil {
-		// a DAG run is never assigned: its attempt goes on from its TASK_CREATED's, and its steps
-		// run on it
-		from.attempt = created.Attempt + 1
-
+	if cfg.isDAG() {
 		// a step of an earlier run of it is replayed as the whole run
 		for _, step := range steps {
 			if step.entry.TaskID == fromStep {
@@ -295,7 +290,8 @@ type DurableLogEntry struct {
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), empty for an entry written
 	// before entries had one; SpawnKey a spawn's child key
 	Key, SpawnKey string
-	// Step is a DAG step's readable id; Skipped: the step was created skipped
+	// DAG: a DAG run's step; Step is its readable id, Skipped: it was created skipped
+	DAG     bool
 	Step    string
 	Skipped bool
 	// Superseded: the entry was written before the run was last replayed
@@ -368,7 +364,7 @@ func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uu
 				entries[h.NodeID] = e
 			}
 
-			e.Kind, e.Conditions, e.Key, e.SpawnKey, e.Step, e.Skipped = cmp.Or(h.Kind, DurableEntryKindRun), h.Conditions, h.Key, h.SpawnKey, h.Step, h.Skipped
+			e.Kind, e.Conditions, e.Key, e.SpawnKey, e.DAG, e.Step, e.Skipped = h.Kind, h.Conditions, h.Key, h.SpawnKey, h.DAG, h.Step, h.Skipped
 			runOf[h.NodeID] = created
 
 			if e.Kind == DurableEntryKindRun {
@@ -390,8 +386,13 @@ func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uu
 			return nil, err
 		}
 
-		// a child's result is its own final event
-		if e.Kind == DurableEntryKindRun {
+		// a DAG step's entry carries its output, and the error of one that failed
+		if e.DAG && h.Error != nil {
+			e.Payload = []byte(*h.Error)
+		}
+
+		// any other child's result is its own final event
+		if e.Kind == DurableEntryKindRun && !e.DAG {
 			if e.Payload, err = r.finalBody(ctx, tenantID, e.ChildID); err != nil {
 				return nil, err
 			}

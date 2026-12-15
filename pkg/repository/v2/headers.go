@@ -39,8 +39,6 @@ type TaskCreatedHeader struct {
 	RateLimits  []TaskRateLimit   `json:"rate_limits,omitempty"`
 	// Attempt is the attempt the task starts on: zero, or a replay's next one
 	Attempt int32 `json:"attempt,omitempty"`
-	// DAG is a DAG run's shape, which the scheduler runs the DAG by
-	DAG *DAGShape `json:"dag,omitempty"`
 	// LatestNodeID is where a replayed durable task's log goes on from
 	LatestNodeID int64 `json:"latest_node_id,omitempty"`
 	// ExecutionTimeout is how long an assignment may run before it is failed, zero for no limit
@@ -48,21 +46,6 @@ type TaskCreatedHeader struct {
 	// MaxReassignments is how many times the task may be taken off a worker that died, nil for the
 	// server's limit
 	MaxReassignments *int32 `json:"max_reassignments,omitempty"`
-}
-
-// DAGShape is a DAG version's steps, in the version's order, and its on-failure step.
-type DAGShape struct {
-	Steps     []DAGStepShape `json:"steps"`
-	OnFailure string         `json:"on_failure,omitempty"`
-}
-
-// DAGStepShape is a step: its readable id, and those of the steps it runs after.
-type DAGStepShape struct {
-	Name    string   `json:"name"`
-	Parents []string `json:"parents,omitempty"`
-	// Conditions: the step has wait_for, skip_if or cancel_if conditions, which decide how it is
-	// created once its parents are done
-	Conditions bool `json:"conditions,omitempty"`
 }
 
 // TaskConcurrency is one concurrency strategy of a task, evaluated when the task was created.
@@ -241,10 +224,8 @@ type DurableEntryHeader struct {
 	Skipped bool `json:"skipped,omitempty"`
 	// Kept: a step a replay from another step carried over from the run before, on its
 	// DURABLE_ENTRY_CREATED
-	Kept bool `json:"kept,omitempty"`
-	// Action is what a DAG step's condition gate decided once satisfied: QUEUE, SKIP or CANCEL
-	Action string  `json:"action,omitempty"`
-	Error  *string `json:"error,omitempty"`
+	Kept  bool    `json:"kept,omitempty"`
+	Error *string `json:"error,omitempty"`
 	// Conditions are a wait's, on its DURABLE_ENTRY_CREATED
 	Conditions []WaitCondition `json:"conditions,omitempty"`
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), on its

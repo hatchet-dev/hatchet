@@ -206,9 +206,9 @@ func (m *namespaceManager) goLive() {
 // pass is one decision cycle (design 3.1): the decisions are made from memory and the instant
 // alone, written in one fenced batch of guarded statements, and pushed once it has committed.
 // What the write returns are the log's rows of the decisions whose guards held, applied like any
-// other row; a decision whose guard did not hold wrote nothing, and one whose pass failed is given
-// up on when it stays pending too long. Satisfied entries are routed first: their events are
-// committed already.
+// other row; a decision whose guard did not hold, or whose pass failed, wrote nothing and is
+// released for the next pass to decide again. Satisfied entries are routed first: their events
+// are committed already.
 func (m *namespaceManager) pass(ctx context.Context) time.Time {
 	ctx, span := telemetry.NewSpan(ctx, "v2-schedule-namespace")
 	defer span.End()
@@ -232,21 +232,24 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 
 	if err != nil {
 		if ctx.Err() == nil {
-			m.l.Warn().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: pass failed, its decisions stay pending until they time out")
+			m.l.Warn().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: pass failed, its decisions are decided again")
 		}
+
+		m.sched.releaseUnwritten(nil)
 
 		return d.wakeAt
 	}
 
-	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "v2.written", Value: len(written)})
+	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "v2.written", Value: len(written.Events)})
 
 	// before anything a worker reports on them: a report read first would move the task's pointer
 	// past its TASK_ASSIGNED, and the assignment would never be applied
-	for _, e := range written {
+	for _, e := range written.Events {
 		m.sched.apply(e)
 	}
 
-	m.warn(written)
+	m.sched.releaseUnwritten(written.Committed)
+	m.warn(written.Events)
 
 	return d.wakeAt
 }
@@ -303,11 +306,11 @@ var warnWritten = map[repov2.EventKind]string{
 	repov2.EventKindTaskRequeued: "v2 scheduler: requeued an assignment no worker acknowledged",
 }
 
-func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.Decisions) ([]repov2.EventRow, error) {
+func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.Decisions) (repov2.Written, error) {
 	place, err := m.repo.Partitions().Resolve(ctx, m.ns.TenantID, m.ns.Namespace)
 
 	if err != nil {
-		return nil, err
+		return repov2.Written{}, err
 	}
 
 	return m.repo.Scheduler().WriteDecisions(ctx, repov2.PassContext{Placement: place, Namespace: m.ns, ProcessID: m.processID, Grant: m.grant, Now: now}, d)

@@ -412,7 +412,7 @@ SELECT
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     t.internal_retry_count,
     v.max_reassignments,
-    (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
+    (v.kind = 'DURABLE_TASK' OR (v.kind = 'DAG' AND v.parent_task_version_id IS NULL))::boolean AS is_durable,
     d.invocation_count,
     t.rate_limit_keys,
     t.rate_limit_units,
@@ -421,13 +421,7 @@ SELECT
     v.execution_timeout,
     t.sticky,
     t.desired_worker_id,
-    t.desired_worker_labels,
-    (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
-    (CASE WHEN v.kind = 'DAG' AND v.parent_task_version_id IS NULL THEN ARRAY(
-        SELECT DISTINCT generate_series(lower(r), upper(r) - 1) AS chunk_id
-        FROM unnest(t.chunk_ranges + COALESCE(d.chunk_ranges, '{}'::int8multirange)) r
-        ORDER BY chunk_id
-    ) END)::bigint[] AS dag_chunk_ids
+    t.desired_worker_labels
 FROM
     v2_active_runs t
 JOIN
@@ -468,12 +462,9 @@ type ListActiveRunsByNamespaceRow struct {
 	Sticky              V2StickyStrategy   `json:"sticky"`
 	DesiredWorkerID     *uuid.UUID         `json:"desired_worker_id"`
 	DesiredWorkerLabels []byte             `json:"desired_worker_labels"`
-	IsDag               bool               `json:"is_dag"`
-	DagChunkIds         []int64            `json:"dag_chunk_ids"`
 }
 
-// The scheduler's snapshot of a namespace: every live run, in creation order. A DAG run comes with
-// the chunks its events are in, which the scheduler rebuilds it from.
+// The scheduler's snapshot of a namespace: every live run, in creation order.
 func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg ListActiveRunsByNamespaceParams) ([]*ListActiveRunsByNamespaceRow, error) {
 	rows, err := db.Query(ctx, listActiveRunsByNamespace, arg.TenantID, arg.Namespace)
 	if err != nil {
@@ -505,8 +496,6 @@ func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg Li
 			&i.Sticky,
 			&i.DesiredWorkerID,
 			&i.DesiredWorkerLabels,
-			&i.IsDag,
-			&i.DagChunkIds,
 		); err != nil {
 			return nil, err
 		}

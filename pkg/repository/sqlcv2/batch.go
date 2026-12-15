@@ -604,6 +604,65 @@ func (b *DeleteWaitConditionsForTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const deleteWorkerAction = `-- name: DeleteWorkerAction :batchexec
+DELETE FROM
+    v2_worker_action
+WHERE
+    tenant_id = $1::uuid
+    AND namespace = $2::text
+    AND worker_id = $3::uuid
+    AND action_id = $4::text
+`
+
+type DeleteWorkerActionBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type DeleteWorkerActionParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	WorkerID  uuid.UUID `json:"worker_id"`
+	ActionID  string    `json:"action_id"`
+}
+
+func (q *Queries) DeleteWorkerAction(ctx context.Context, db DBTX, arg []DeleteWorkerActionParams) *DeleteWorkerActionBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.WorkerID,
+			a.ActionID,
+		}
+		batch.Queue(deleteWorkerAction, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeleteWorkerActionBatchResults{br, len(arg), false}
+}
+
+func (b *DeleteWorkerActionBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeleteWorkerActionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const deleteWorkerLabels = `-- name: DeleteWorkerLabels :batchexec
 DELETE FROM
     v2_worker_label
@@ -658,8 +717,8 @@ WITH active AS (
         v2_active_runs t
     WHERE
         t.id = $6::uuid
-        AND COALESCE(t.last_event_id, 0) < currval(($4::text)::regclass)
-    RETURNING t.tenant_id, t.tenant_namespace_id, t.last_event_id, t.chunk_ranges, t.id, t.task_version_id, t.status, t.root_task_id, t.parent_task_id, t.child_index, t.child_key, t.display_name, t.action_id, t.queue, t.priority, t.sticky, t.desired_worker_id, t.desired_worker_labels, t.concurrency_keys, t.concurrency_max_runs, t.rate_limit_keys, t.rate_limit_units, t.batch_key, t.schedule_timeout_at, t.idempotency_key, t.triggering_event_id, t.created_event_id, t.additional_metadata, t.retry_count, t.app_retry_count, t.internal_retry_count, t.retry_after, t.worker_id, t.batch_id, t.assigned_at, t.started_at, t.timeout_at
+        AND t.last_event_id < currval(($4::text)::regclass)
+    RETURNING t.tenant_id, t.namespace, t.last_event_id, t.chunk_ranges, t.id, t.task_version_id, t.status, t.root_task_id, t.parent_task_id, t.child_index, t.child_key, t.display_name, t.action_id, t.queue, t.priority, t.sticky, t.desired_worker_id, t.desired_worker_labels, t.concurrency_keys, t.concurrency_max_runs, t.rate_limit_keys, t.rate_limit_units, t.batch_key, t.schedule_timeout_at, t.idempotency_key, t.triggering_event_id, t.created_event_id, t.additional_metadata, t.retry_count, t.app_retry_count, t.internal_retry_count, t.retry_after, t.worker_id, t.batch_id, t.assigned_at, t.started_at, t.timeout_at
 )
 INSERT INTO v2_finalized_runs (
     id,
@@ -896,7 +955,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
 WHERE
     id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    AND last_event_id < currval(($1::text)::regclass)
 `
 
 type HeartbeatWorkerBatchResults struct {
@@ -2069,6 +2128,8 @@ INSERT INTO v2_worker (
     process_id,
     max_runs,
     is_active,
+    operator_id,
+    is_exempt_from_limits,
     last_event_id,
     chunk_ranges
 ) VALUES (
@@ -2079,8 +2140,10 @@ INSERT INTO v2_worker (
     $5::uuid,
     $6::integer,
     false,
-    currval(($7::text)::regclass),
-    int8multirange(int8range($8::bigint, $8::bigint, '[]'))
+    $7::uuid,
+    $8::boolean,
+    currval(($9::text)::regclass),
+    int8multirange(int8range($10::bigint, $10::bigint, '[]'))
 )
 `
 
@@ -2091,14 +2154,16 @@ type InsertWorkerBatchResults struct {
 }
 
 type InsertWorkerParams struct {
-	ID            uuid.UUID `json:"id"`
-	TenantID      uuid.UUID `json:"tenant_id"`
-	Namespace     string    `json:"namespace"`
-	Name          string    `json:"name"`
-	ProcessID     uuid.UUID `json:"process_id"`
-	MaxRuns       int32     `json:"max_runs"`
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
+	ID                 uuid.UUID  `json:"id"`
+	TenantID           uuid.UUID  `json:"tenant_id"`
+	Namespace          string     `json:"namespace"`
+	Name               string     `json:"name"`
+	ProcessID          uuid.UUID  `json:"process_id"`
+	MaxRuns            int32      `json:"max_runs"`
+	OperatorID         *uuid.UUID `json:"operator_id"`
+	IsExemptFromLimits bool       `json:"is_exempt_from_limits"`
+	EventSequence      string     `json:"event_sequence"`
+	ChunkID            int64      `json:"chunk_id"`
 }
 
 // Projection of WORKER_REGISTERED. Runs right after the InsertEvent for the worker's topic in the
@@ -2113,6 +2178,8 @@ func (q *Queries) InsertWorker(ctx context.Context, db DBTX, arg []InsertWorkerP
 			a.Name,
 			a.ProcessID,
 			a.MaxRuns,
+			a.OperatorID,
+			a.IsExemptFromLimits,
 			a.EventSequence,
 			a.ChunkID,
 		}
@@ -2627,7 +2694,9 @@ const lockWorker = `-- name: LockWorker :batchone
 SELECT
     process_id,
     durable_process_id,
-    is_active
+    is_active,
+    is_paused,
+    operator_id
 FROM
     v2_worker
 WHERE
@@ -2651,6 +2720,8 @@ type LockWorkerRow struct {
 	ProcessID        *uuid.UUID `json:"process_id"`
 	DurableProcessID *uuid.UUID `json:"durable_process_id"`
 	IsActive         bool       `json:"is_active"`
+	IsPaused         bool       `json:"is_paused"`
+	OperatorID       *uuid.UUID `json:"operator_id"`
 }
 
 // First statement of a batch that appends to a worker's topic: locks the row so that the topic's
@@ -2679,7 +2750,13 @@ func (b *LockWorkerBatchResults) QueryRow(f func(int, *LockWorkerRow, error)) {
 			continue
 		}
 		row := b.br.QueryRow()
-		err := row.Scan(&i.ProcessID, &i.DurableProcessID, &i.IsActive)
+		err := row.Scan(
+			&i.ProcessID,
+			&i.DurableProcessID,
+			&i.IsActive,
+			&i.IsPaused,
+			&i.OperatorID,
+		)
 		if f != nil {
 			f(t, &i, err)
 		}
@@ -3720,7 +3797,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
 WHERE
     id = $4::uuid
-    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+    AND last_event_id < currval(($2::text)::regclass)
 `
 
 type SetWorkerDurableListenerBatchResults struct {
@@ -3783,7 +3860,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
 WHERE
     id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    AND last_event_id < currval(($1::text)::regclass)
 `
 
 type SetWorkerInactiveBatchResults struct {
@@ -3846,7 +3923,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
 WHERE
     id = $4::uuid
-    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+    AND last_event_id < currval(($2::text)::regclass)
 `
 
 type SetWorkerListenerBatchResults struct {
@@ -3899,6 +3976,71 @@ func (b *SetWorkerListenerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const touchWorker = `-- name: TouchWorker :batchexec
+UPDATE
+    v2_worker
+SET
+    is_paused = $1::boolean,
+    updated_at = now(),
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+    AND last_event_id < currval(($2::text)::regclass)
+`
+
+type TouchWorkerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type TouchWorkerParams struct {
+	IsPaused      bool      `json:"is_paused"`
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of WORKER_ACTIONS_PUT on the parent row: the pointer, and the pause the event sets
+// or lifts; the action rows are written by InsertWorkerAction and DeleteWorkerAction in the same
+// batch.
+func (q *Queries) TouchWorker(ctx context.Context, db DBTX, arg []TouchWorkerParams) *TouchWorkerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.IsPaused,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(touchWorker, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &TouchWorkerBatchResults{br, len(arg), false}
+}
+
+func (b *TouchWorkerBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *TouchWorkerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const touchWorkerLabels = `-- name: TouchWorkerLabels :batchexec
 UPDATE
     v2_worker
@@ -3908,7 +4050,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
 WHERE
     id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    AND last_event_id < currval(($1::text)::regclass)
 `
 
 type TouchWorkerLabelsBatchResults struct {
@@ -4040,7 +4182,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
 WHERE
     id = $4::uuid
-    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+    AND last_event_id < currval(($2::text)::regclass)
 `
 
 type UpdateActiveTaskRetriedBatchResults struct {
@@ -4105,7 +4247,7 @@ SET
 WHERE
     id = $4::uuid
     AND CASE
-        WHEN status = 'ASSIGNED' THEN COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+        WHEN status = 'ASSIGNED' THEN last_event_id < currval(($2::text)::regclass)
         ELSE false
     END
 `
@@ -4238,7 +4380,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
 WHERE
     task_id = $4::uuid
-    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+    AND last_event_id < currval(($2::text)::regclass)
 `
 
 type UpdateDurableTaskEntryCreatedBatchResults struct {
@@ -4300,7 +4442,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
 WHERE
     task_id = $3::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    AND last_event_id < currval(($1::text)::regclass)
 RETURNING latest_satisfied_order, invocation_count, chunk_ranges
 `
 
@@ -4371,7 +4513,7 @@ WHERE
     AND namespace = $4::text
     AND key = $5::text
     AND claimed_by_task_id = $6::uuid
-    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+    AND last_event_id < currval(($1::text)::regclass)
 `
 
 type UpdateIdempotencyKeyClaimedBatchResults struct {

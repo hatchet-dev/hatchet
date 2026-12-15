@@ -15,8 +15,8 @@ const CancelReasonUser = "user"
 
 // CancelRuns cancels the tenant's runs that are live, and returns those it cancelled. A task is
 // finalized CANCELLED on whatever attempt it is on, and a worker running it is told to stop; its
-// report is refused from then on. A DAG run is cancelled through its live steps, after which it
-// finalizes CANCELLED itself.
+// report is refused from then on. A DAG run's live steps are cancelled with it, so they stop even
+// while no DAG operator runs it.
 func (r *viewController) CancelRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
 	var cancelled []uuid.UUID
 
@@ -54,20 +54,10 @@ func (r *viewController) cancelRun(ctx context.Context, tenantID, id uuid.UUID) 
 			return false, err
 		}
 
-		cancelled := false
-
 		for _, step := range steps {
-			ok, err := r.cancelRun(ctx, tenantID, step)
-
-			if err != nil {
-				return cancelled, err
+			if _, err := r.cancelRun(ctx, tenantID, step); err != nil {
+				return false, err
 			}
-
-			cancelled = cancelled || ok
-		}
-
-		if cancelled {
-			return true, nil
 		}
 	}
 

@@ -254,7 +254,7 @@ SET
 WHERE
     id = @id::uuid
     AND CASE
-        WHEN status = 'ASSIGNED' THEN COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
+        WHEN status = 'ASSIGNED' THEN last_event_id < currval((@event_sequence::text)::regclass)
         ELSE false
     END;
 
@@ -315,7 +315,7 @@ SET
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
     id = @id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: FinalizeTask :batchexec
 -- Projection of the final lifecycle event: the active row moves to the finalized view.
@@ -324,7 +324,7 @@ WITH active AS (
         v2_active_runs t
     WHERE
         t.id = @id::uuid
-        AND COALESCE(t.last_event_id, 0) < currval((@event_sequence::text)::regclass)
+        AND t.last_event_id < currval((@event_sequence::text)::regclass)
     RETURNING t.*
 )
 INSERT INTO v2_finalized_runs (
@@ -376,8 +376,7 @@ FROM
     active a;
 
 -- name: ListActiveRunsByNamespace :many
--- The scheduler's snapshot of a namespace: every live run, in creation order. A DAG run comes with
--- the chunks its events are in, which the scheduler rebuilds it from.
+-- The scheduler's snapshot of a namespace: every live run, in creation order.
 SELECT
     t.id,
     t.status,
@@ -390,7 +389,7 @@ SELECT
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     t.internal_retry_count,
     v.max_reassignments,
-    (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
+    (v.kind = 'DURABLE_TASK' OR (v.kind = 'DAG' AND v.parent_task_version_id IS NULL))::boolean AS is_durable,
     d.invocation_count,
     t.rate_limit_keys,
     t.rate_limit_units,
@@ -399,13 +398,7 @@ SELECT
     v.execution_timeout,
     t.sticky,
     t.desired_worker_id,
-    t.desired_worker_labels,
-    (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
-    (CASE WHEN v.kind = 'DAG' AND v.parent_task_version_id IS NULL THEN ARRAY(
-        SELECT DISTINCT generate_series(lower(r), upper(r) - 1) AS chunk_id
-        FROM unnest(t.chunk_ranges + COALESCE(d.chunk_ranges, '{}'::int8multirange)) r
-        ORDER BY chunk_id
-    ) END)::bigint[] AS dag_chunk_ids
+    t.desired_worker_labels
 FROM
     v2_active_runs t
 JOIN
@@ -582,7 +575,7 @@ WHERE
     AND namespace = @namespace::text
     AND key = @key::text
     AND claimed_by_task_id = @task_id::uuid
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: ReleaseIdempotencyKeyClaims :exec
 -- The claims ClaimIdempotencyKeys gave tasks of this transaction that are not created after all: a

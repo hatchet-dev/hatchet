@@ -32,6 +32,9 @@ type ViewController interface {
 	// *IdempotencyCollisionError: nothing is written (the parent's log has no entry for a child
 	// that was not created).
 	SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error
+	// SpawnDAGSteps creates steps the DAG operator triggers for the DAG run parent names, of its
+	// version versionID, as the entries that follow its log's end, as SpawnDurable does.
+	SpawnDAGSteps(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, versionID uuid.UUID, steps []DAGStep) error
 
 	// RegisterWait appends DURABLE_ENTRY_CREATED for a durable task's wait on sleeps and user events
 	// at nodeID, the end of its log, and inserts the wait's conditions, in one batch. A request from
@@ -138,6 +141,12 @@ type ViewController interface {
 	Heartbeat(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID) error
 	// UpsertWorkerLabels appends WORKER_LABELS_PUT and rewrites the worker's labels.
 	UpsertWorkerLabels(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, labels []WorkerLabel) error
+	// PutWorkerActions changes an operator worker's actions and appends WORKER_ACTIONS_PUT; it
+	// reports how many it added and removed. A change past maxActions across the worker's operator
+	// returns an *ActionBudgetError; negative is no bound.
+	PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, add, remove []string, maxActions int64) (int, int, error)
+	// PauseWorker stops the scheduler assigning to an operator worker, or lets it assign again.
+	PauseWorker(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, paused bool) error
 
 	// PutRateLimit appends RATE_LIMIT_PUT and sets the key's limit and window.
 	PutRateLimit(ctx context.Context, tenantID uuid.UUID, namespace, key string, limit int32, window time.Duration) error

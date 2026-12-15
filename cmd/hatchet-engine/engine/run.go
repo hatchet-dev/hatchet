@@ -554,6 +554,14 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not start operator claimer: %w", err)
 		}
 
+		stopDAGOperatorsV2 := func() error { return nil }
+
+		if sc.Runtime.V2Engine {
+			if stopDAGOperatorsV2, err = startDAGOperatorsV2(sc, dv2); err != nil {
+				return fmt.Errorf("could not start v2 dag operators: %w", err)
+			}
+		}
+
 		var dispatcherSvc dispatcher.Dispatcher = d
 		var dispatcherV1Svc v1connect.V1DispatcherHandler = d.V1()
 
@@ -663,6 +671,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 
@@ -1197,6 +1209,14 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not start operator claimer: %w", err)
 		}
 
+		stopDAGOperatorsV2 := func() error { return nil }
+
+		if sc.Runtime.V2Engine {
+			if stopDAGOperatorsV2, err = startDAGOperatorsV2(sc, dv2); err != nil {
+				return fmt.Errorf("could not start v2 dag operators: %w", err)
+			}
+		}
+
 		var dispatcherSvc dispatcher.Dispatcher = d
 		var dispatcherV1Svc v1connect.V1DispatcherHandler = d.V1()
 
@@ -1307,6 +1327,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 

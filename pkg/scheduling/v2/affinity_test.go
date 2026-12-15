@@ -27,7 +27,7 @@ func labelledWorker(eventID int64, n int, slots int32, labels map[string]any) re
 }
 
 func createdWith(eventID int64, task int, fields map[string]any) repov2.EventRow {
-	h := map[string]any{"action_id": "a", "queue": "a", "priority": 1}
+	h := map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault}
 
 	for k, v := range fields {
 		h[k] = v

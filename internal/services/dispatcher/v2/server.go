@@ -249,6 +249,7 @@ func (d *Dispatcher) taskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (
 		waiter:          info.Waiter,
 		invocationCount: info.InvocationCount,
 		nextNodeID:      info.LatestNodeID,
+		inherited:       info.LatestNodeID > 0,
 	}
 
 	// This process did not deliver the task, so it cannot tell a log written by the current

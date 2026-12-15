@@ -91,11 +91,6 @@ type WaitSatisfied struct {
 	Result []byte
 	// Events are the user events that satisfied conditions, whose payloads the result gets
 	Events []WaitEvent
-	// DAG: the wait is the condition gate of Step, a step of the DAG run TaskID; Action is what its
-	// conditions decided, QUEUE, SKIP or CANCEL
-	DAG    bool
-	Step   string
-	Action string
 }
 
 // WaitEvent is a user event that satisfied a wait's condition.
@@ -116,11 +111,10 @@ type Decisions struct {
 	Assignments []Assignment
 	Cancels     []Cancel
 	Fails       []Fail
-	DAGs        []DAGAdvance
 }
 
 func (d Decisions) Len() int {
-	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels) + len(d.Fails) + len(d.DAGs)
+	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels) + len(d.Fails)
 }
 
 // onlyAssigns: a pass that only assigns commits without waiting for its WAL flush (design 3.4: the
@@ -128,7 +122,7 @@ func (d Decisions) Len() int {
 // reassigned under a new attempt). One that requeues, marks a delivery lost or downs a worker
 // waits for the flush.
 func (d Decisions) onlyAssigns() bool {
-	return d.Len()-len(d.Cancels)-len(d.Fails)-len(d.DAGs) == len(d.Assignments)
+	return d.Len()-len(d.Cancels)-len(d.Fails) == len(d.Assignments)
 }
 
 // PassContext is where and for whom a pass writes. Now is the instant its decisions were made for:
@@ -143,14 +137,22 @@ type PassContext struct {
 	Now       time.Time
 }
 
+// Written is what a pass wrote: the events of the decisions written in its batch and the
+// cancels, and the tasks whose decision committed in a transaction of its own,
+// whose events are read back from the log.
+type Written struct {
+	Events    []EventRow
+	Committed []uuid.UUID
+}
+
 // WriteDecisions writes a pass (design 3.1) as one batch: the ownership assertion, then one guarded
 // statement per decision that locks the task or worker, appends the decision's event and projects it
 // only while the resource is still in the state the decision was made for. A stale decision writes
 // nothing and the rest of the pass goes on: the scheduler is never refused, and learns what was
 // written, like everything else, from the log. Once the batch has committed, the dispatchers are
-// told about what it wrote. It returns the events the guards let through; an error is the pass's
-// own (the fence, the connection), and then none of its decisions was written.
-func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext, d Decisions) ([]EventRow, error) {
+// told about what it wrote. An error is the pass's own (the fence, the connection), and then none of
+// its decisions was written.
+func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext, d Decisions) (Written, error) {
 	ps := &pass{PassContext: pc, r: r, p: NewPipeline(), messages: make(map[uuid.UUID][]*DispatchMessage)}
 	ps.then(r.queueFence(ctx, ps.p, pc.Grant, pc.ProcessID))
 
@@ -180,25 +182,24 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 		ps.then(func() error { return execResult(async.Exec) })
 	}
 
-	// the cancels, timeouts and the DAG runs' writes follow the batch, so a pass refused by the
-	// fence writes none of them
+	// the cancels and timeouts follow the batch, so a pass refused by the fence writes none of them
 	events, err := ps.commit(ctx)
 
 	if err != nil {
-		return nil, err
+		return Written{}, err
 	}
 
-	r.advanceDAGs(ctx, pc, d.DAGs)
-
 	events = append(events, r.cancel(ctx, pc, d.Cancels)...)
-	r.fail(ctx, pc, d.Fails)
 
-	return events, nil
+	return Written{Events: events, Committed: r.fail(ctx, pc, d.Fails)}, nil
 }
 
-// timeOut fails each assignment on its own, guarded on its attempt: one the worker has reported on
-// since is refused and the rest go on. Its events reach the scheduler through the wake-up.
-func (r *schedulerRepository) fail(ctx context.Context, pc PassContext, fails []Fail) {
+// fail fails each assignment on its own, guarded on its attempt: one the worker has reported on
+// since is refused and the rest go on. It returns the tasks it failed or retried, whose events reach
+// the scheduler through the log.
+func (r *schedulerRepository) fail(ctx context.Context, pc PassContext, fails []Fail) []uuid.UUID {
+	var failed []uuid.UUID
+
 	for _, t := range fails {
 		msg := t.Message
 		attempt := t.Attempt
@@ -222,6 +223,8 @@ func (r *schedulerRepository) fail(ctx context.Context, pc PassContext, fails []
 			continue
 		}
 
+		failed = append(failed, t.TaskID)
+
 		if t.ProcessID == uuid.Nil {
 			continue
 		}
@@ -236,6 +239,8 @@ func (r *schedulerRepository) fail(ctx context.Context, pc PassContext, fails []
 			Attempt:           attempt,
 		}})
 	}
+
+	return failed
 }
 
 // cancel finalizes each task on its own, as a worker's report would: a task that is no longer
@@ -500,7 +505,7 @@ func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) {
 		return
 	}
 
-	header := DurableEntryHeader{NodeID: ws.NodeID, Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID, DAG: ws.DAG, Step: ws.Step, Action: ws.Action}
+	header := DurableEntryHeader{NodeID: ws.NodeID, Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
 
 	payload, err := Frame(header, result)
 
