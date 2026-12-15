@@ -25,12 +25,12 @@ from typing_extensions import Self
 
 class UserPreferences(BaseModel):
     """
-    The preferences the user has set. An omitted preference is unset, so the client default applies.
+    The preferences of the user. An omitted theme is unset, so the client default applies.
     """  # noqa: E501
 
     theme: Optional[UserTheme] = None
-    timezone: Optional[StrictStr] = Field(
-        default=None, description="An IANA time zone name, for example `Europe/Paris`."
+    timezone: StrictStr = Field(
+        description="An IANA time zone name, for example `Europe/Paris`. Defaults to `UTC`."
     )
     __properties: ClassVar[List[str]] = ["theme", "timezone"]
 

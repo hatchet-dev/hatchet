@@ -16,7 +16,7 @@ import pprint
 import re  # noqa: F401
 import json
 
-from pydantic import BaseModel, ConfigDict, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
 from hatchet_sdk.clients.rest.models.user_theme import UserTheme
 from typing import Optional, Set
@@ -25,11 +25,13 @@ from typing_extensions import Self
 
 class UpdateUserPreferencesRequest(BaseModel):
     """
-    Omit a preference to leave it unchanged, or send null to unset it.
+    Omit a preference to leave it unchanged. Send a null theme to unset it.
     """  # noqa: E501
 
     theme: Optional[UserTheme] = None
-    timezone: Optional[StrictStr] = None
+    timezone: Optional[StrictStr] = Field(
+        default=None, description="An IANA time zone name, for example `Europe/Paris`."
+    )
     __properties: ClassVar[List[str]] = ["theme", "timezone"]
 
     model_config = ConfigDict(
@@ -73,11 +75,6 @@ class UpdateUserPreferencesRequest(BaseModel):
         # and model_fields_set contains the field
         if self.theme is None and "theme" in self.model_fields_set:
             _dict["theme"] = None
-
-        # set to None if timezone (nullable) is None
-        # and model_fields_set contains the field
-        if self.timezone is None and "timezone" in self.model_fields_set:
-            _dict["timezone"] = None
 
         return _dict
 

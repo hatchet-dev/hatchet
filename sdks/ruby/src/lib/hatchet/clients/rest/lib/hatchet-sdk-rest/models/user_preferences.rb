@@ -14,12 +14,12 @@ require 'date'
 require 'time'
 
 module HatchetSdkRest
-  # The preferences the user has set. An omitted preference is unset, so the client default applies.
+  # The preferences of the user. An omitted theme is unset, so the client default applies.
   class UserPreferences
-    attr_accessor :theme
-
-    # An IANA time zone name, for example `Europe/Paris`.
+    # An IANA time zone name, for example `Europe/Paris`. Defaults to `UTC`.
     attr_accessor :timezone
+
+    attr_accessor :theme
 
     class EnumAttributeValidator
       attr_reader :datatype
@@ -46,8 +46,8 @@ module HatchetSdkRest
     # Attribute mapping from ruby-style variable name to JSON key.
     def self.attribute_map
       {
-        :'theme' => :'theme',
-        :'timezone' => :'timezone'
+        :'timezone' => :'timezone',
+        :'theme' => :'theme'
       }
     end
 
@@ -64,8 +64,8 @@ module HatchetSdkRest
     # Attribute type mapping.
     def self.openapi_types
       {
-        :'theme' => :'UserTheme',
-        :'timezone' => :'String'
+        :'timezone' => :'String',
+        :'theme' => :'UserTheme'
       }
     end
 
@@ -91,12 +91,14 @@ module HatchetSdkRest
         h[k.to_sym] = v
       }
 
-      if attributes.key?(:'theme')
-        self.theme = attributes[:'theme']
-      end
-
       if attributes.key?(:'timezone')
         self.timezone = attributes[:'timezone']
+      else
+        self.timezone = nil
+      end
+
+      if attributes.key?(:'theme')
+        self.theme = attributes[:'theme']
       end
     end
 
@@ -105,6 +107,10 @@ module HatchetSdkRest
     def list_invalid_properties
       warn '[DEPRECATED] the `list_invalid_properties` method is obsolete'
       invalid_properties = Array.new
+      if @timezone.nil?
+        invalid_properties.push('invalid value for "timezone", timezone cannot be nil.')
+      end
+
       invalid_properties
     end
 
@@ -112,7 +118,18 @@ module HatchetSdkRest
     # @return true if the model is valid
     def valid?
       warn '[DEPRECATED] the `valid?` method is obsolete'
+      return false if @timezone.nil?
       true
+    end
+
+    # Custom attribute writer method with validation
+    # @param [Object] timezone Value to be assigned
+    def timezone=(timezone)
+      if timezone.nil?
+        fail ArgumentError, 'timezone cannot be nil'
+      end
+
+      @timezone = timezone
     end
 
     # Checks equality by comparing each attribute.
@@ -120,8 +137,8 @@ module HatchetSdkRest
     def ==(o)
       return true if self.equal?(o)
       self.class == o.class &&
-          theme == o.theme &&
-          timezone == o.timezone
+          timezone == o.timezone &&
+          theme == o.theme
     end
 
     # @see the `==` method
@@ -133,7 +150,7 @@ module HatchetSdkRest
     # Calculates hash code according to all attributes.
     # @return [Integer] Hash code
     def hash
-      [theme, timezone].hash
+      [timezone, theme].hash
     end
 
     # Builds the object from hash

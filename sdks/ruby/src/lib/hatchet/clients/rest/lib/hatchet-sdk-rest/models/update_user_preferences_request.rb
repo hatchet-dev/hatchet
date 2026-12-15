@@ -14,10 +14,11 @@ require 'date'
 require 'time'
 
 module HatchetSdkRest
-  # Omit a preference to leave it unchanged, or send null to unset it.
+  # Omit a preference to leave it unchanged. Send a null theme to unset it.
   class UpdateUserPreferencesRequest
     attr_accessor :theme
 
+    # An IANA time zone name, for example `Europe/Paris`.
     attr_accessor :timezone
 
     class EnumAttributeValidator
@@ -72,7 +73,6 @@ module HatchetSdkRest
     def self.openapi_nullable
       Set.new([
         :'theme',
-        :'timezone'
       ])
     end
 
