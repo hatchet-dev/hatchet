@@ -1,4 +1,9 @@
-import type { AdminServiceClient, TasksFilter } from '@hatchet/protoc/v1/workflows';
+import {
+  AdditionalMetadataOperator,
+  RunningFilter,
+  type AdminServiceClient,
+  type TasksFilter,
+} from '@hatchet/protoc/v1/workflows';
 import type { ListRunsOpts, RestRunsClient } from '@hatchet/clients/rest/runs';
 import { toRunDetail } from '../run-detail';
 import { WorkflowRunRef } from '../run-ref';
@@ -105,5 +110,8 @@ function prepareFilter(filter: RunFilter): TasksFilter {
     additionalMetadata: Object.entries(filter.additionalMetadata ?? {}).map(
       ([key, value]) => `${key}:${value}`
     ),
+    additionalMetadataOperator: AdditionalMetadataOperator.ADDITIONAL_METADATA_OPERATOR_OR,
+    runningFilter: RunningFilter.RUNNING_FILTER_ALL,
+    idempotencyKeys: [],
   };
 }
