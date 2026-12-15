@@ -153,7 +153,7 @@
       "brace-expansion@2": "^2.1.7",
       "flatted": "^3.4.2",
       "@opentelemetry/core": "^2.8.0",
-      "protobufjs": "^7.6.3",
+      "protobufjs": "^7.6.6",
       "form-data": "^4.0.6",
       "@babel/core": "^7.29.6",
       "tmp": "^0.2.6",
