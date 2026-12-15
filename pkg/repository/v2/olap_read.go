@@ -229,6 +229,7 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 	type probe struct {
 		row    *RunRow
 		output bool
+		chunk  int64
 		res    *sqlcv2.GetEventPayloadBatchResults
 	}
 
@@ -252,13 +253,13 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 
 	for _, row := range rows {
 		if input && slices.Contains(retained, row.CreatedChunkID) {
-			probes = append(probes, probe{row: row, res: r.queries.GetEventPayload(ctx, p.Chunk(row.CreatedChunkID), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: row.TenantNamespaceID, TopicID: row.ID, ID: row.CreatedEventID}})})
+			probes = append(probes, probe{row: row, chunk: row.CreatedChunkID, res: r.queries.GetEventPayload(ctx, p.Chunk(row.CreatedChunkID), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: row.TenantNamespaceID, TopicID: row.ID, ID: row.CreatedEventID}})})
 		}
 
 		if output && row.FinalizedEventID != nil {
 			for _, c := range row.outputChunks() {
 				if slices.Contains(retained, c) {
-					probes = append(probes, probe{row: row, output: true, res: r.queries.GetEventPayload(ctx, p.Chunk(c), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: row.TenantNamespaceID, TopicID: row.ID, ID: *row.FinalizedEventID}})})
+					probes = append(probes, probe{row: row, output: true, chunk: c, res: r.queries.GetEventPayload(ctx, p.Chunk(c), []sqlcv2.GetEventPayloadParams{{TenantNamespaceID: row.TenantNamespaceID, TopicID: row.ID, ID: *row.FinalizedEventID}})})
 				}
 			}
 		}
@@ -270,13 +271,16 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 		output  bool
 		eventID int64
 		chunks  []int64
+		// state is what the reader is told of the chunks: COLD_STORAGE goes to the object store,
+		// UPLOADED tries Postgres first
+		state sqlcv2.V2ChunkState
 	}
 
 	var cold []coldProbe
 
 	for _, row := range rows {
 		if input && !slices.Contains(retained, row.CreatedChunkID) {
-			cold = append(cold, coldProbe{row: row, eventID: row.CreatedEventID, chunks: []int64{row.CreatedChunkID}})
+			cold = append(cold, coldProbe{row: row, eventID: row.CreatedEventID, chunks: []int64{row.CreatedChunkID}, state: sqlcv2.V2ChunkStateCOLDSTORAGE})
 		}
 
 		if output && row.FinalizedEventID != nil {
@@ -289,12 +293,17 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 			}
 
 			if len(chunks) > 0 {
-				cold = append(cold, coldProbe{row: row, output: true, eventID: *row.FinalizedEventID, chunks: chunks})
+				cold = append(cold, coldProbe{row: row, output: true, eventID: *row.FinalizedEventID, chunks: chunks, state: sqlcv2.V2ChunkStateCOLDSTORAGE})
 			}
 		}
 	}
 
 	var readErr error
+
+	// aborted: a chunk of the probes was dropped between the retention read and the batch, which
+	// failed as a whole (06-offload.md); its probes are read again through the reader, which goes
+	// to Postgres for a chunk that is still there and to the object store for the one that is gone
+	aborted := false
 
 	if len(probes) > 0 {
 		if err := p.Send(ctx, r.pool); err != nil {
@@ -304,7 +313,9 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 		for _, pr := range probes {
 			pr.res.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
 				if err != nil {
-					if !errors.Is(err, pgx.ErrNoRows) && !isChunkGone(err) && readErr == nil {
+					if isChunkGone(err) {
+						aborted = true
+					} else if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
 						readErr = err
 					}
 
@@ -326,11 +337,27 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 		}
 
 		if err := p.Close(); err != nil {
-			return err
+			if !isChunkGone(err) {
+				return err
+			}
+
+			aborted = true
 		}
 
 		if readErr != nil {
 			return readErr
+		}
+	}
+
+	if aborted {
+		for _, pr := range probes {
+			eventID := pr.row.CreatedEventID
+
+			if pr.output {
+				eventID = *pr.row.FinalizedEventID
+			}
+
+			cold = append(cold, coldProbe{row: pr.row, output: pr.output, eventID: eventID, chunks: []int64{pr.chunk}, state: sqlcv2.V2ChunkStateUPLOADED})
 		}
 	}
 
@@ -344,7 +371,7 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 		pr := cold[i]
 
 		for _, c := range pr.chunks {
-			ev, err := reader.ReadEvent(ctx, Chunk{ID: c, PartitionID: chunkPartition(c), State: sqlcv2.V2ChunkStateCOLDSTORAGE}, pr.row.TenantNamespaceID, pr.row.ID, pr.eventID)
+			ev, err := reader.ReadEvent(ctx, Chunk{ID: c, PartitionID: chunkPartition(c), State: pr.state}, pr.row.TenantNamespaceID, pr.row.ID, pr.eventID)
 
 			if err != nil {
 				if IsChunkOffloaded(err) {
