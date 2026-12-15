@@ -24,11 +24,15 @@ type namespaceKey struct {
 	namespace string
 }
 
+// maxCacheAge bounds the age of the copy a writer resolves a chunk from. A writer may keep inserting
+// into a rolled chunk for as long as its copy predates the roll, and the roller seals that chunk one
+// grace period (30 s by default) after the roll, so the bound stays well under the grace. Run
+// refreshes the copy far more often; the bound applies when the refresher has stopped or is failing.
+const maxCacheAge = 5 * time.Second
+
 // PartitionCache is a process's read-only copy of namespace placement and of each partition's
 // active chunk. Writers never decide placement and never roll a chunk; they only follow what the
-// scheduling layer wrote. The copy is refreshed on an interval that must stay well under the
-// roller's sealing grace period, since a writer may keep inserting into the previous chunk for up
-// to one refresh after a roll.
+// scheduling layer wrote.
 type PartitionCache struct {
 	shared  *sharedRepository
 	tenants TenantRepository
@@ -83,6 +87,30 @@ func (c *PartitionCache) Refresh(ctx context.Context) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 
+	return c.refreshLocked(ctx)
+}
+
+// refreshIfOlder refreshes the copy unless it is at most maxAge old, so concurrent callers that
+// found it old refresh it once.
+func (c *PartitionCache) refreshIfOlder(ctx context.Context, maxAge time.Duration) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	if c.age() <= maxAge {
+		return nil
+	}
+
+	return c.refreshLocked(ctx)
+}
+
+func (c *PartitionCache) age() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return time.Since(c.lastRefresh)
+}
+
+func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 	partitions, err := c.shared.queries.ListPartitions(ctx, c.shared.pool)
 
 	if err != nil {
@@ -123,45 +151,49 @@ func (c *PartitionCache) Refresh(ctx context.Context) error {
 // ErrNamespaceNotPlaced means no scheduler has placed the namespace on a partition yet.
 var ErrNamespaceNotPlaced = fmt.Errorf("namespace is not placed on a partition yet")
 
-// Resolve returns where to write an event of the namespace.
+// Resolve returns where to write an event of the namespace, from a copy at most maxCacheAge old.
 func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namespace string) (Placement, error) {
-	if p, ok := c.lookup(tenantID, namespace); ok {
+	p, refreshed, ok := c.lookup(tenantID, namespace)
+
+	if ok && time.Since(refreshed) <= maxCacheAge {
 		return p, nil
 	}
 
-	// a namespace this process has not seen: look again, at most a few times a second
-	c.mu.RLock()
-	stale := time.Since(c.lastRefresh) > 200*time.Millisecond
-	c.mu.RUnlock()
+	// a hit from a copy past the bound is refreshed first; a namespace this process has not seen
+	// is looked up again, at most a few times a second
+	maxAge := 200 * time.Millisecond
 
-	if stale {
-		if err := c.Refresh(ctx); err != nil {
-			return Placement{}, err
-		}
+	if ok {
+		maxAge = maxCacheAge
 	}
 
-	if p, ok := c.lookup(tenantID, namespace); ok {
+	if err := c.refreshIfOlder(ctx, maxAge); err != nil {
+		return Placement{}, err
+	}
+
+	if p, _, ok := c.lookup(tenantID, namespace); ok {
 		return p, nil
 	}
 
 	return Placement{}, fmt.Errorf("%w: tenant %s namespace %s", ErrNamespaceNotPlaced, tenantID, namespace)
 }
 
-func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement, bool) {
+// lookup returns the namespace's placement and when the copy it came from was read.
+func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement, time.Time, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	partitionID, ok := c.namespaces[namespaceKey{tenantID: tenantID, namespace: namespace}]
 
 	if !ok {
-		return Placement{}, false
+		return Placement{}, time.Time{}, false
 	}
 
 	chunkID, ok := c.active[partitionID]
 
 	if !ok {
-		return Placement{}, false
+		return Placement{}, time.Time{}, false
 	}
 
-	return Placement{PartitionID: partitionID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(partitionID)}, true
+	return Placement{PartitionID: partitionID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(partitionID)}, c.lastRefresh, true
 }
