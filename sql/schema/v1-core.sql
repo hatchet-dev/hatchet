@@ -3780,7 +3780,7 @@ WHEN (NEW."scheduledId" IS NOT NULL)
 EXECUTE FUNCTION tenant_allocated_resource_count_on_schedule_fire();
 
 -- sqlc does not read goose migrations. The table is created by
--- 20261208150000_shard_stream_credential.sql.
+-- 20261215150000_shard_stream_credential.sql.
 -- token_enc is envelope ciphertext. The associated data is shard_stream_credential,
 -- so a value copied from another encrypted column does not decrypt as this bearer.
 CREATE TABLE shard_stream_credential (
