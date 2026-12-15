@@ -155,9 +155,9 @@ func AllV2ConcurrencyLimitStrategyValues() []V2ConcurrencyLimitStrategy {
 type V2ConsumerRole string
 
 const (
-	V2ConsumerRoleOWNER   V2ConsumerRole = "OWNER"
-	V2ConsumerRoleSTANDBY V2ConsumerRole = "STANDBY"
-	V2ConsumerRoleOLAP    V2ConsumerRole = "OLAP"
+	V2ConsumerRolePRIMARY  V2ConsumerRole = "PRIMARY"
+	V2ConsumerRoleSTANDBY  V2ConsumerRole = "STANDBY"
+	V2ConsumerRoleCONSUMER V2ConsumerRole = "CONSUMER"
 )
 
 func (e *V2ConsumerRole) Scan(src interface{}) error {
@@ -197,9 +197,9 @@ func (ns NullV2ConsumerRole) Value() (driver.Value, error) {
 
 func (e V2ConsumerRole) Valid() bool {
 	switch e {
-	case V2ConsumerRoleOWNER,
+	case V2ConsumerRolePRIMARY,
 		V2ConsumerRoleSTANDBY,
-		V2ConsumerRoleOLAP:
+		V2ConsumerRoleCONSUMER:
 		return true
 	}
 	return false
@@ -207,9 +207,9 @@ func (e V2ConsumerRole) Valid() bool {
 
 func AllV2ConsumerRoleValues() []V2ConsumerRole {
 	return []V2ConsumerRole{
-		V2ConsumerRoleOWNER,
+		V2ConsumerRolePRIMARY,
 		V2ConsumerRoleSTANDBY,
-		V2ConsumerRoleOLAP,
+		V2ConsumerRoleCONSUMER,
 	}
 }
 

@@ -708,14 +708,15 @@ CREATE INDEX v2_tenant_namespace_partition_active_idx ON v2_tenant_namespace (pa
 
 ALTER TABLE v2_tenant_namespace SET (fillfactor = 80);
 
--- OWNER    the process that owns the namespace's partition and schedules it
--- STANDBY  a process that applies the namespace's events and decides nothing
--- OLAP     the controllers' OLAP writer: projects the namespace's events into the v1 OLAP tables
-CREATE TYPE v2_consumer_role AS ENUM ('OWNER', 'STANDBY', 'OLAP');
+-- PRIMARY   the process that owns the namespace's partition and schedules it
+-- STANDBY   a process that applies the namespace's events and decides nothing
+-- CONSUMER  any other reader of the namespace's log (the OLAP writer today); registered by the
+--           application, nothing here names a particular consumer
+CREATE TYPE v2_consumer_role AS ENUM ('PRIMARY', 'STANDBY', 'CONSUMER');
 
 -- One row per (namespace, process) that reads the namespace's events: the consumer's role and the
 -- position it has applied (v2_checkpoint_namespace). These rows are the cursors. The partition owner
--- writes an OWNER row for each namespace it schedules and reads each one by (tenant_namespace_id, id) from
+-- writes a PRIMARY row for each namespace it schedules and reads each one by (tenant_namespace_id, id) from
 -- its own position (the reads of one poll go out as one batch); each standby writes a STANDBY row
 -- for the namespace it follows and runs the same read. A namespace may have any number of standbys.
 -- Liveness is v2_process, as
