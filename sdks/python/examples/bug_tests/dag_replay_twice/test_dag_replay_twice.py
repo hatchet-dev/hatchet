@@ -23,10 +23,15 @@ SECOND_DURATION_FORCING_OPERATOR_EVICTION_SECONDS = 15
 
 
 async def run_until_first_step_fails(
-    hatchet: Hatchet, second_duration_seconds: float = 1
+    hatchet: Hatchet,
+    second_duration_seconds: float = 1,
+    first_duration_seconds: float = 1,
 ) -> str:
     ref = await dag_replay_twice.aio_run(
-        DagReplayTwiceInput(second_duration_seconds=second_duration_seconds),
+        DagReplayTwiceInput(
+            first_duration_seconds=first_duration_seconds,
+            second_duration_seconds=second_duration_seconds,
+        ),
         wait_for_result=False,
     )
 
@@ -155,3 +160,25 @@ async def test_dag_completes_after_replaying_a_step_that_is_still_running(
     details = await hatchet.runs.aio_get_details(run_id)
     assert details.task_runs[first.name].status == "COMPLETED"
     assert details.task_runs[second.name].status == "COMPLETED"
+
+
+@pytest.mark.timeout(180, func_only=True)
+@pytest.mark.asyncio(loop_scope="session")
+async def test_dag_completes_after_whole_run_is_replayed_again_while_the_first_replay_is_running(
+    hatchet: Hatchet,
+) -> None:
+    run_id = await run_until_first_step_fails(
+        hatchet,
+        second_duration_seconds=SECOND_DURATION_FORCING_OPERATOR_EVICTION_SECONDS,
+        first_duration_seconds=3,
+    )
+
+    await hatchet.runs.aio_replay(run_id)
+    await wait_for_task_status(hatchet, run_id, first.name, "RUNNING")
+    await hatchet.runs.aio_replay(run_id)
+
+    await wait_for_run_status(hatchet, run_id, "COMPLETED", timeout=90)
+
+    details = await hatchet.runs.aio_get_details(run_id)
+    assert details.task_runs[first.name].output == {"retry_count": 1}
+    assert details.task_runs[second.name].output == {"retry_count": 1}

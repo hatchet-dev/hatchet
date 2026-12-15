@@ -265,9 +265,11 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	}
 
 	wholeRunOrchestrators := make(map[uuid.UUID]bool)
+	replayableTasks := make([]*sqlcv1.FlattenExternalIdsRow, 0, len(tasks))
 
 	for _, task := range tasks {
 		if !task.IsDagOrchestrator {
+			replayableTasks = append(replayableTasks, task)
 			continue
 		}
 
@@ -280,12 +282,20 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 			return nil, fmt.Errorf("failed to list orchestrator children for replay: %w", err)
 		}
 
-		if _, err := a.repo.DurableEvents().HandleBranchForDAGReplay(ctx, tenant.ID, task, childExternalIds); err != nil {
+		branch, err := a.repo.DurableEvents().HandleBranchForDAGReplay(ctx, tenant.ID, task, childExternalIds)
+
+		if err != nil {
 			return nil, fmt.Errorf("failed to branch durable task for replay: %w", err)
 		}
+
+		if branch != nil && branch.TaskCannotBeReplayed {
+			continue
+		}
+
+		replayableTasks = append(replayableTasks, task)
 	}
 
-	tasks, err = a.handleOperatorDAGStepReplays(ctx, tenant.ID, tasks, wholeRunOrchestrators)
+	tasks, err = a.handleOperatorDAGStepReplays(ctx, tenant.ID, replayableTasks, wholeRunOrchestrators)
 
 	if err != nil {
 		return nil, err
@@ -481,6 +491,10 @@ func (a *AdminServiceImpl) handleOperatorDAGStepReplays(
 				result = append(result, childRows[childExternalId])
 			}
 
+			continue
+		}
+
+		if branch.TaskCannotBeReplayed {
 			continue
 		}
 
