@@ -314,7 +314,13 @@ func do(config LoadTestConfig) error {
 
 			l.Info().Msgf("externalWorker: resolving workflow(s) %v (make sure a separately-running SDK worker, e.g. cmd/hatchet-loadtest/go, is already up and has registered them)...", names)
 
-			ids, err := ResolveWorkflowIDs(ctx, hc.V0().API(), uuid.MustParse(hc.V0().TenantId()), names, registrationTimeout)
+			tenantId, err := uuid.Parse(hc.V0().TenantId())
+			if err != nil {
+				registered <- fmt.Errorf("externalWorker: invalid tenant id: %w", err)
+				return
+			}
+
+			ids, err := ResolveWorkflowIDs(ctx, hc.V0().API(), tenantId, names, registrationTimeout)
 			if err != nil {
 				registered <- fmt.Errorf("externalWorker: %w", err)
 				return

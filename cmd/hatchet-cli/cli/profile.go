@@ -613,7 +613,13 @@ func getProfileFromToken(cmd *cobra.Command, token, nameOverride, tlsOverride st
 		cli.Logger.Fatalf("could not create client with provided token: %v", err)
 	}
 
-	tenant, err := client.API().TenantGetWithResponse(cmd.Context(), uuid.MustParse(client.TenantId()), cliSourceEditor(cmd))
+	tenantId, err := uuid.Parse(client.TenantId())
+
+	if err != nil {
+		cli.Logger.Fatalf("token has an invalid tenant id: %v", err)
+	}
+
+	tenant, err := client.API().TenantGetWithResponse(cmd.Context(), tenantId, cliSourceEditor(cmd))
 
 	if err != nil {
 		cli.Logger.Fatalf("could not connect to Hatchet server with provided token: %v", err)

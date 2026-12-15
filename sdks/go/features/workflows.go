@@ -77,7 +77,12 @@ func (w *WorkflowsClient) GetId(ctx context.Context, workflowName string) (uuid.
 		return uuid.Nil, errors.Wrap(err, "failed to get workflow ID")
 	}
 
-	return uuid.MustParse(workflow.Metadata.Id), nil
+	workflowId, err := uuid.Parse(workflow.Metadata.Id)
+	if err != nil {
+		return uuid.Nil, errors.Wrap(err, "invalid workflow ID")
+	}
+
+	return workflowId, nil
 }
 
 // List retrieves all workflows for the tenant with optional filtering parameters.

@@ -115,7 +115,12 @@ func (w *workflowsClientImpl) GetId(ctx context.Context, workflowName string) (u
 		return uuid.Nil, err
 	}
 
-	return uuid.MustParse(workflow.Metadata.Id), nil
+	workflowId, err := uuid.Parse(workflow.Metadata.Id)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("invalid workflow id: %w", err)
+	}
+
+	return workflowId, nil
 }
 
 // Deprecated: List is part of the old generics-based v1 Go SDK.

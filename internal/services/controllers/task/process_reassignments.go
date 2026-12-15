@@ -21,7 +21,10 @@ func (tc *TasksControllerImpl) processTaskReassignments(ctx context.Context, ten
 	defer span.End()
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
-	tenantIdUUID := uuid.MustParse(tenantId)
+	tenantIdUUID, err := uuid.Parse(tenantId)
+	if err != nil {
+		return false, fmt.Errorf("invalid tenant id %s: %w", tenantId, err)
+	}
 
 	res, shouldContinue, err := tc.repov1.Tasks().ProcessTaskReassignments(ctx, tenantIdUUID)
 

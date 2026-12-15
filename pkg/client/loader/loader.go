@@ -97,6 +97,10 @@ func GetClientConfigFromConfigFile(tokenOverride *string, cf *client.ClientConfi
 		cf.TenantId = tokenConf.TenantId
 	}
 
+	if _, err := uuid.Parse(cf.TenantId); err != nil {
+		return nil, fmt.Errorf("tenant ID %q is not a valid UUID: %w", cf.TenantId, err)
+	}
+
 	tlsServerName := cf.TLS.TLSServerName
 
 	// if the tls server name is empty, parse the domain from the host:port

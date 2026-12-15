@@ -2,11 +2,11 @@ package transformers
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/oapi-codegen/runtime/types"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -572,14 +572,19 @@ func ToTaskTimings(
 	return toReturn
 }
 
-func ToCancelledOrReplayedTaskResponse(ids []string) gen.V1ReplayedTasks {
-	idUuids := make([]types.UUID, len(ids))
+func ToCancelledOrReplayedTaskResponse(ids []string) (gen.V1ReplayedTasks, error) {
+	idUuids := make([]uuid.UUID, len(ids))
 
 	for i, id := range ids {
-		idUuids[i] = uuid.MustParse(id)
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return gen.V1ReplayedTasks{}, fmt.Errorf("invalid task id %s: %w", id, err)
+		}
+
+		idUuids[i] = parsed
 	}
 
 	return gen.V1ReplayedTasks{
 		Ids: &idUuids,
-	}
+	}, nil
 }
