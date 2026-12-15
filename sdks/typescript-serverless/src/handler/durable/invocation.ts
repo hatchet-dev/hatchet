@@ -62,7 +62,7 @@ export interface DurableInvocationOptions {
    * UTF-8 size. Defaults to `OPERATOR_MAX_FRAME_BYTES`.
    */
   maxFrameBytes?: number;
-  /** How many completions are kept for entries without a waiter yet. Defaults to 4096. */
+  /** How many satisfied entries are kept for entries without a waiter yet. Defaults to 4096. */
   maxPendingCompletions?: number;
 }
 

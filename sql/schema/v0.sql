@@ -156,6 +156,11 @@ CREATE TABLE "APIToken" (
     "nextAlertAt" TIMESTAMP(3),
     "internal" BOOLEAN NOT NULL DEFAULT false,
     "readOnly" BOOLEAN NOT NULL DEFAULT false,
+    "capabilities" TEXT[],
+    "revokedAt" TIMESTAMPTZ(3),
+    "runContext" JSONB,
+    "spawnCount" INTEGER NOT NULL DEFAULT 0,
+    "ephemeral" BOOLEAN NOT NULL DEFAULT false,
 
     CONSTRAINT "APIToken_pkey" PRIMARY KEY ("id")
 );
@@ -926,7 +931,7 @@ CREATE TABLE "Workflow" (
     "tenantId" UUID NOT NULL,
     "name" TEXT NOT NULL,
     "description" TEXT,
-    "isPaused" BOOLEAN DEFAULT false,
+    "isPaused" BOOLEAN NOT NULL DEFAULT false,
     "pausedWorkflowCronRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowScheduledRunQueueBehavior" "WorkflowPauseQueueBehavior",
     "pausedWorkflowQueueTTL" INTERVAL,
@@ -1138,6 +1143,8 @@ CREATE TABLE
         "idempotencyMethod" idempotency_method,
         "isUsingDagOperator" BOOLEAN NOT NULL DEFAULT false,
         "dagShape" JSONB,
+        "requiresAuth" BOOLEAN NOT NULL DEFAULT false,
+        "isDynamicDag" BOOLEAN NOT NULL DEFAULT false,
         CONSTRAINT "WorkflowVersion_pkey" PRIMARY KEY ("id")
     );
 
@@ -1195,6 +1202,10 @@ CREATE INDEX "MessageQueueItem_queueId_expiresAt_readAfter_status_id_idx" ON "Me
 
 -- CreateIndex
 CREATE UNIQUE INDEX "APIToken_id_key" ON "APIToken" ("id" ASC);
+
+CREATE INDEX "APIToken_tenantId_user_idx" ON "APIToken" ("tenantId") WHERE "internal" = false;
+
+CREATE INDEX "APIToken_runToken_createdAt_idx" ON "APIToken" ("createdAt") WHERE "runContext" IS NOT NULL;
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Action_id_key" ON "Action" ("id" ASC);

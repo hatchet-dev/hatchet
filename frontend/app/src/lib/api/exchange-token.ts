@@ -1,11 +1,11 @@
-import { TenantExchangeToken } from '@/lib/api/generated/control-plane/data-contracts';
+import type { TenantExchangeToken } from '@/lib/api/generated/control-plane/data-contracts';
 import { isRetryableRequestError, NonRetryableError } from '@/lib/query-retry';
-import { Query } from '@tanstack/react-query';
+import type { Query } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 
 // Refresh the token 60 seconds before it actually expires.
 const EXPIRY_BUFFER_MS = 60_000;
-const RETRY_BASE_DELAY_MS = 1_000;
+const RETRY_BASE_DELAY_MS = 1000;
 const RETRY_MAX_DELAY_MS = 10_000;
 export const EXCHANGE_TOKEN_QUERY_KEY_PREFIX = 'exchange-token';
 

@@ -1,4 +1,4 @@
-import { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
+import type { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
 
 /**
  * Builds the compact API selector used when creating tenants.

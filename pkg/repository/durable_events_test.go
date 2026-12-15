@@ -174,8 +174,7 @@ func strPtr(s string) *string { return &s }
 
 func keyFromKind(t *testing.T, kind enums.V1DurableEventLogKind, triggerOpts *WorkflowNameTriggerOpts, waitForConditions []CreateExternalSignalConditionOpt) string {
 	t.Helper()
-	r := &durableEventsRepository{}
-	k, err := r.createIdempotencyKey(kind, triggerOpts, waitForConditions)
+	k, err := createIdempotencyKey(kind, triggerOpts, waitForConditions)
 	assert.NoError(t, err)
 	return string(k)
 }
@@ -276,14 +275,40 @@ func TestCreateIdempotencyKey_DagStepsOfSameWorkflowDiffer(t *testing.T) {
 func TestIdempotencyKeyMatches_DagStepIsNeverCheckedForNonDeterminism(t *testing.T) {
 	opt := GetOrCreateLogEntryOpt{IdempotencyKey: []byte("key-hashed-from-compact-input"), IsDagStepTrigger: true}
 
-	assert.True(t, opt.idempotencyKeyMatches([]byte("key-hashed-from-spaced-input")))
+	assert.True(t, opt.idempotencyKeyMatches(&sqlcv1.BulkGetDurableEventLogEntriesRow{IdempotencyKey: []byte("key-hashed-from-spaced-input")}))
 }
 
 func TestIdempotencyKeyMatches_ChildRunMatchesByKey(t *testing.T) {
 	opt := GetOrCreateLogEntryOpt{IdempotencyKey: []byte("key")}
 
-	assert.True(t, opt.idempotencyKeyMatches([]byte("key")))
-	assert.False(t, opt.idempotencyKeyMatches([]byte("other key")))
+	assert.True(t, opt.idempotencyKeyMatches(&sqlcv1.BulkGetDurableEventLogEntriesRow{IdempotencyKey: []byte("key")}))
+	assert.False(t, opt.idempotencyKeyMatches(&sqlcv1.BulkGetDurableEventLogEntriesRow{IdempotencyKey: []byte("other key")}))
+}
+
+func TestIdempotencyKeyMatches_ChildRunInputComparedIgnoringKeyOrder(t *testing.T) {
+	childRun := func(workflowName, data string) GetOrCreateLogEntryOpt {
+		triggerOpts := &WorkflowNameTriggerOpts{TriggerTaskData: &TriggerTaskData{WorkflowName: workflowName, Data: []byte(data)}}
+
+		return GetOrCreateLogEntryOpt{
+			Kind:           enums.V1DurableEventLogKindRUN,
+			IdempotencyKey: []byte(keyFromKind(t, enums.V1DurableEventLogKindRUN, triggerOpts, nil)),
+			TriggerOpts:    triggerOpts,
+		}
+	}
+
+	original := childRun("child", `{"aaaa": "1", "b": {"x": 1, "yy": 12345678901234567890}}`)
+	stored := &sqlcv1.BulkGetDurableEventLogEntriesRow{
+		IdempotencyKey:                      original.IdempotencyKey,
+		IdempotencyKeyIgnoringInputKeyOrder: original.idempotencyKeyIgnoringInputKeyOrder(),
+	}
+	storedBeforeColumnExisted := &sqlcv1.BulkGetDurableEventLogEntriesRow{IdempotencyKey: original.IdempotencyKey}
+
+	keysReorderedAsJsonbReturnsThem := childRun("child", `{"b":{"yy":12345678901234567890,"x":1},"aaaa":"1"}`)
+
+	assert.True(t, keysReorderedAsJsonbReturnsThem.idempotencyKeyMatches(stored))
+	assert.False(t, keysReorderedAsJsonbReturnsThem.idempotencyKeyMatches(storedBeforeColumnExisted))
+	assert.False(t, childRun("child", `{"aaaa":"1","b":{"x":1,"yy":12345678901234567891}}`).idempotencyKeyMatches(stored), "large integer differs in the last digit")
+	assert.False(t, childRun("other-child", `{"aaaa":"1","b":{"x":1,"yy":12345678901234567890}}`).idempotencyKeyMatches(stored))
 }
 
 func int32Ptr(i int32) *int32 { return &i }

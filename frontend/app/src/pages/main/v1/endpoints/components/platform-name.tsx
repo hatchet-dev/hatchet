@@ -26,9 +26,10 @@ export const PlatformIcon = ({
       return <SiVercel className={cn('size-4', className)} />;
     case V1ServerlessEndpointKind.GENERIC_HTTP:
       return <Globe className={cn('size-4', className)} />;
-    default:
+    default: {
       const exhaustiveCheck: never = kind;
       throw new Error(`Unhandled endpoint kind: ${exhaustiveCheck}`);
+    }
   }
 };
 

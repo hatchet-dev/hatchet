@@ -8,7 +8,7 @@ import { docsPages } from '@/lib/generated/docs';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
-import { useMemo } from 'react';
+import { useState } from 'react';
 
 export default function RunsPage() {
   const { tenant: tenantId } = useParams({ from: appRoutes.tenantRoute.to });
@@ -18,9 +18,8 @@ export default function RunsPage() {
   });
   const { isSelfHosted } = useControlPlane();
 
-  const since24h = useMemo(
-    () => new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
-    [],
+  const [since24h] = useState(() =>
+    new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
   );
 
   const workflowCountQuery = useQuery(

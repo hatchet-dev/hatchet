@@ -16,18 +16,18 @@ export const RefetchInterval = {
   },
   '10s': {
     label: '10s',
-    value: 10000,
+    value: 10_000,
   },
   '30s': {
     label: '30s',
-    value: 30000,
+    value: 30_000,
   },
   '1m': {
     label: '1m',
-    value: 60000,
+    value: 60_000,
   },
   '5m': {
     label: '5m',
-    value: 300000,
+    value: 300_000,
   },
 } as const satisfies Record<RefetchIntervalOption, LabeledRefetchInterval>;

@@ -1,4 +1,4 @@
-import { CopyKey } from './copy-keys';
+import type { CopyKey } from './copy-keys';
 
 export type { CopyKey } from './copy-keys';
 
@@ -24,7 +24,7 @@ export type CopyEntry = string | string[];
  */
 export function parseCopy(source: string): Map<string, CopyEntry> {
   const entries = new Map<string, CopyEntry>();
-  const lines = source.replace(/\{\/\*[\s\S]*?\*\/\}/g, '').split('\n');
+  const lines = source.replaceAll(/\{\/\*[\s\S]*?\*\/\}/g, '').split('\n');
 
   let key: string | undefined;
   let body: string[] = [];
@@ -78,7 +78,7 @@ export function parseCopy(source: string): Map<string, CopyEntry> {
 /** Looks copy up in parsed entries and fills in its placeholders. */
 export function createCopy(entries: Map<string, CopyEntry>) {
   const fill = (text: string, params?: CopyParams): string =>
-    text.replace(/\[\[(\w+)\]\]/g, (match, name: string) => {
+    text.replaceAll(/\[\[(\w+)\]\]/g, (match, name: string) => {
       const value = params?.[name];
 
       if (value === undefined) {

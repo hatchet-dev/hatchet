@@ -26,7 +26,8 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/v1/ui/tabs';
-import { V1TaskStatus, V1TaskSummary, queries } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
+import { V1TaskStatus, queries } from '@/lib/api';
 import { emptyGolangUUID, formatDuration } from '@/lib/utils';
 import { TaskRunActionButton } from '@/pages/main/v1/task-runs-v1/actions';
 import { ReplaySplitButton } from '@/pages/main/v1/task-runs-v1/replay-split-button';
@@ -72,7 +73,7 @@ const TaskRunPermalinkOrBacklink = ({
     return (
       <Link
         to={appRoutes.tenantRunRoute.to}
-        params={{ tenant: tenant, run: taskRun.metadata.id }}
+        params={{ tenant, run: taskRun.metadata.id }}
       >
         <Button
           size={'sm'}
@@ -91,7 +92,7 @@ const TaskRunPermalinkOrBacklink = ({
     return (
       <Link
         to={appRoutes.tenantRunRoute.to}
-        params={{ tenant: tenant, run: taskRun.workflowRunExternalId }}
+        params={{ tenant, run: taskRun.workflowRunExternalId }}
       >
         <Button
           size={'sm'}
@@ -287,8 +288,11 @@ export const TaskRunDetail = ({
                 isDurable={taskRun.isDurable}
               />
             </TabsContent>
-            <TabsContent value={TabOption.ChildWorkflowRuns} className="mt-4">
-              <div className="flex flex-col h-96">
+            <TabsContent
+              value={TabOption.ChildWorkflowRuns}
+              className="mt-4 flex min-h-96 flex-1 flex-col"
+            >
+              <div className="flex min-h-0 flex-1 flex-col">
                 <RunsProvider
                   tableKey={`child-runs-${taskRunId}`}
                   display={{
@@ -459,7 +463,7 @@ function TriggeringParentWorkflowRunSection({
       <Link
         to={appRoutes.tenantRunRoute.to}
         params={{
-          tenant: tenant,
+          tenant,
           run: parentWorkflowRun.workflowRunExternalId,
         }}
         className="font-semibold text-indigo-500 hover:underline dark:text-indigo-200"

@@ -13,8 +13,6 @@ from hatchet_sdk import Hatchet
 from hatchet_sdk.clients.admin import WorkflowRunDetail
 from hatchet_sdk.runnables.workflow import Workflow
 
-requires_durable_eviction = pytest.mark.usefixtures("_skip_unless_durable_eviction")
-
 
 def spawned_run_ids(details: WorkflowRunDetail) -> set[str]:
     return {
@@ -85,7 +83,6 @@ async def test_root_claiming_every_step_index(hatchet: Hatchet) -> None:
     assert len(spawned_run_ids(details)) == 4
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_step_spawning_a_dag(hatchet: Hatchet) -> None:
     details = await run_dag_to_completion(
@@ -104,7 +101,6 @@ async def test_durable_step_spawning_a_dag(hatchet: Hatchet) -> None:
     assert set(child.task_runs.keys()) == {"child_dag_step_a", "child_dag_step_b"}
 
 
-@requires_durable_eviction
 @pytest.mark.asyncio(loop_scope="session")
 async def test_durable_and_regular_steps_both_spawning(hatchet: Hatchet) -> None:
     details = await run_dag_to_completion(

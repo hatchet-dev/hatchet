@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -38,6 +39,11 @@ type CreateFilterOpts struct {
 func (r *filterRepository) CreateFilter(ctx context.Context, tenantId uuid.UUID, opts CreateFilterOpts) (*sqlcv1.V1Filter, error) {
 	db := r.pool.ForTenant(tenantId)
 
+	// an empty scope is allowed, so only the expression is checked
+	if _, err := r.celParser.ParseEventExpression(opts.Expression); err != nil {
+		return nil, fmt.Errorf("invalid filter expression: %w", err)
+	}
+
 	return r.queries.CreateFilter(ctx, db, sqlcv1.CreateFilterParams{
 		Tenantid:   tenantId,
 		Workflowid: opts.Workflowid,
@@ -56,7 +62,7 @@ type ListFiltersOpts struct {
 
 type UpdateFilterOpts struct {
 	Scope      *string `json:"scope"`
-	Expression *string `json:"expression"`
+	Expression *string `json:"expression" validate:"omitnil,celeventexpr"`
 	Payload    []byte  `json:"payload"`
 }
 

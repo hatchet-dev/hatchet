@@ -1,12 +1,13 @@
 import useControlPlane from '@/hooks/use-control-plane';
-import api, {
+import type {
   UpdateTenantRequest,
   Tenant,
   CreateTenantRequest,
-  queries,
 } from '@/lib/api';
-import { BillingContext, lastTenantAtom } from '@/lib/atoms';
-import { Evaluate } from '@/lib/can/shared/permission.base';
+import api, { queries } from '@/lib/api';
+import type { BillingContext } from '@/lib/atoms';
+import { lastTenantAtom } from '@/lib/atoms';
+import type { Evaluate } from '@/lib/can/shared/permission.base';
 import { useAppContext } from '@/providers/app-context';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
@@ -97,7 +98,7 @@ export function useTenantDetails() {
     mutationFn: async ({ name }: { name: string }): Promise<Tenant> => {
       const tenantData: CreateTenantRequest = {
         name,
-        slug: name.toLowerCase().replace(/\s+/g, '-'),
+        slug: name.toLowerCase().replaceAll(/\s+/g, '-'),
       };
 
       const response = await api.tenantCreate(tenantData);

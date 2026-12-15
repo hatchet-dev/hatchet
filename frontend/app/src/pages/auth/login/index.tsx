@@ -95,7 +95,9 @@ function BasicLogin() {
     ...userUpdateLoginMutation(),
     onSuccess: async () => {
       await invalidateUserUniverse();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       navigate({ to: appRoutes.authenticatedRoute.to });
     },
     onError: (error) => {

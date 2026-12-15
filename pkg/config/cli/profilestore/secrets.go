@@ -3,8 +3,10 @@ package profilestore
 import (
 	"errors"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
+	"unicode"
 
 	"github.com/zalando/go-keyring"
 )
@@ -31,8 +33,15 @@ func KeyringName() string {
 type systemKeyring struct{}
 
 func (systemKeyring) Get(key string) (string, error) { return keyring.Get(keyringService, key) }
-func (systemKeyring) Set(key, value string) error    { return keyring.Set(keyringService, key, value) }
-func (systemKeyring) Delete(key string) error        { return keyring.Delete(keyringService, key) }
+func (systemKeyring) Set(key, value string) error {
+	if hasControlChar(key) {
+		return errors.New("keyring key contains control characters")
+	}
+	return keyring.Set(keyringService, key, value)
+}
+func (systemKeyring) Delete(key string) error { return keyring.Delete(keyringService, key) }
+
+func hasControlChar(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
 
 type MemorySecrets map[string]string
 

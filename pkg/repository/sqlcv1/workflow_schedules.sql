@@ -18,7 +18,7 @@ WHERE v."deletedAt" IS NULL
 	AND w."tenantId" = @tenantId::uuid
     AND (sqlc.narg('scheduleId')::uuid IS NULL OR t."id" = sqlc.narg('scheduleId')::uuid)
     AND (sqlc.narg('workflowId')::uuid IS NULL OR w."id" = sqlc.narg('workflowId')::uuid)
-    AND (sqlc.narg('parentWorkflowRunId')::uuid IS NULL OR t."id" = sqlc.narg('parentWorkflowRunId')::uuid)
+    AND (sqlc.narg('parentWorkflowRunId')::uuid IS NULL OR t."parentWorkflowRunId" = sqlc.narg('parentWorkflowRunId')::uuid)
     AND (sqlc.narg('parentStepRunId')::uuid IS NULL OR t."parentStepRunId" = sqlc.narg('parentStepRunId')::uuid)
     AND (sqlc.narg('additionalMetadata')::jsonb IS NULL OR
         t."additionalMetadata" @> sqlc.narg('additionalMetadata')::jsonb)
@@ -52,7 +52,7 @@ WHERE v."deletedAt" IS NULL
 	AND w."tenantId" = @tenantId::uuid
     AND (sqlc.narg('scheduleId')::uuid IS NULL OR t."id" = sqlc.narg('scheduleId')::uuid)
     AND (sqlc.narg('workflowId')::uuid IS NULL OR w."id" = sqlc.narg('workflowId')::uuid)
-    AND (sqlc.narg('parentWorkflowRunId')::uuid IS NULL OR t."id" = sqlc.narg('parentWorkflowRunId')::uuid)
+    AND (sqlc.narg('parentWorkflowRunId')::uuid IS NULL OR t."parentWorkflowRunId" = sqlc.narg('parentWorkflowRunId')::uuid)
     AND (sqlc.narg('parentStepRunId')::uuid IS NULL OR t."parentStepRunId" = sqlc.narg('parentStepRunId')::uuid)
     AND (sqlc.narg('additionalMetadata')::jsonb IS NULL OR
         t."additionalMetadata" @> sqlc.narg('additionalMetadata')::jsonb)

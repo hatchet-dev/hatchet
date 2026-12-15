@@ -4,7 +4,7 @@ import {
   metadataKey,
 } from '../components/scheduled-runs-columns';
 import { useToast } from '@/components/v1/hooks/use-toast';
-import { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
+import type { FilterOption } from '@/components/v1/molecules/data-table/data-table-toolbar';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';

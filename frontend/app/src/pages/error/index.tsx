@@ -5,11 +5,8 @@ import { TenantForbidden } from './components/tenant-forbidden';
 import { getErrorStatus, getErrorStatusText } from '@/lib/error-utils';
 import { getOptionalStringParam } from '@/lib/router-helpers';
 import { appRoutes } from '@/router';
-import {
-  ErrorComponentProps,
-  useMatchRoute,
-  useParams,
-} from '@tanstack/react-router';
+import type { ErrorComponentProps } from '@tanstack/react-router';
+import { useMatchRoute, useParams } from '@tanstack/react-router';
 
 export default function ErrorBoundary({ error }: ErrorComponentProps) {
   const matchRoute = useMatchRoute();

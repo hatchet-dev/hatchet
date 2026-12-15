@@ -1,9 +1,5 @@
-import {
-  Trigger,
-  TriggerBadge,
-  triggerDescription,
-  triggerKey,
-} from './trigger-badge';
+import type { Trigger } from './trigger-badge';
+import { TriggerBadge, triggerDescription, triggerKey } from './trigger-badge';
 import {
   Dialog,
   DialogContent,

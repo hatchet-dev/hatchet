@@ -1,4 +1,5 @@
-import { EmptyState, EmptyStateAction } from './empty-state';
+import type { EmptyStateAction } from './empty-state';
+import { EmptyState } from './empty-state';
 import { usePylon } from '@/components/support-chat';
 import { queries } from '@/lib/api';
 import { DISCORD_INVITE_URL, OFFICE_HOURS_URL } from '@/lib/external-links';

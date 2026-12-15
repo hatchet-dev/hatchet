@@ -18,7 +18,8 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { ReactNode, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useState } from 'react';
 
 // RunsTable reads the tenant from the route and keeps its filters in the URL,
 // so it runs inside a real router on an in-memory history.
@@ -45,11 +46,7 @@ function RunsPageHarness({
         <UserUniverseProvider>
           <AppContextProvider>
             <SidePanelProvider>
-              <RefetchIntervalProvider>
-                <div className="h-[860px]" style={{ width }}>
-                  {children}
-                </div>
-              </RefetchIntervalProvider>
+              <RefetchIntervalProvider>{children}</RefetchIntervalProvider>
             </SidePanelProvider>
           </AppContextProvider>
         </UserUniverseProvider>
@@ -66,13 +63,19 @@ function RunsPageHarness({
 
   return (
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <div className="h-[860px]" style={{ width }}>
+        <RouterProvider router={router} />
+      </div>
     </QueryClientProvider>
   );
 }
 
 const withRunsPage: Decorator = (Story, context) => (
-  <RunsPageHarness width={context.parameters.harnessWidth}>
+  <RunsPageHarness
+    width={
+      typeof context.args.width === 'number' ? context.args.width : undefined
+    }
+  >
     <Story />
   </RunsPageHarness>
 );
@@ -86,6 +89,9 @@ const meta = {
       <RunsTable />
     </RunsProvider>
   ),
+  argTypes: {
+    leftLabel: { table: { disable: true } },
+  },
   parameters: {
     msw: { handlers: runsHandlers(60) },
   },
@@ -108,9 +114,10 @@ export const Loading: Story = {
   },
 };
 
-// Below the 900px container breakpoint the sidebar stacks above the table.
-export const NarrowWidth: Story = {
-  parameters: {
-    harnessWidth: 760,
+// Below the 900px container breakpoint the filters collapse into a rail.
+export const NarrowWidth: StoryObj<{ width: number }> = {
+  args: { width: 760 },
+  argTypes: {
+    width: { control: { type: 'range', min: 320, max: 1400, step: 10 } },
   },
 };

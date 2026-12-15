@@ -190,7 +190,7 @@ describe('invocation lifecycle settles', () => {
   });
 });
 
-describe('completion identity', () => {
+describe('satisfied entry identity', () => {
   function transportHarness() {
     const fake = fakeSocket();
     const transport = new FrameTransport({
@@ -205,7 +205,7 @@ describe('completion identity', () => {
     });
     fake.socket.onMessage((text) => transport.handleFrame(decodeFrame(text)));
 
-    const completion = (ref: DurableEventLogEntryRef, payload = '{}') =>
+    const satisfiedEntry = (ref: DurableEventLogEntryRef, payload = '{}') =>
       fake.deliver(
         encodeFrame({
           response: { entryCompleted: { ref, payload: encoder.encode(payload), isFailure: false } },
@@ -213,25 +213,25 @@ describe('completion identity', () => {
       );
     const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-    return { fake, transport, completion, flush };
+    return { fake, transport, satisfiedEntry, flush };
   }
 
-  it('ignores a completion whose reference names another task or invocation', async () => {
-    const { transport, completion, flush } = transportHarness();
+  it('ignores a satisfied entry whose reference names another task or invocation', async () => {
+    const { transport, satisfiedEntry, flush } = transportHarness();
     let resolved: unknown;
     void transport.waitForCallback('task-a', 1, 0, 1).then((result) => {
       resolved = result;
     });
 
-    completion({ durableTaskExternalId: 'task-b', invocationCount: 1, branchId: 0, nodeId: 1 });
+    satisfiedEntry({ durableTaskExternalId: 'task-b', invocationCount: 1, branchId: 0, nodeId: 1 });
     await flush();
     expect(resolved).toBeUndefined();
 
-    completion({ durableTaskExternalId: 'task-a', invocationCount: 2, branchId: 0, nodeId: 1 });
+    satisfiedEntry({ durableTaskExternalId: 'task-a', invocationCount: 2, branchId: 0, nodeId: 1 });
     await flush();
     expect(resolved).toBeUndefined();
 
-    completion(
+    satisfiedEntry(
       { durableTaskExternalId: 'task-a', invocationCount: 1, branchId: 0, nodeId: 1 },
       '{"from":"task-a"}'
     );
@@ -291,7 +291,7 @@ describe('frame and pending-state budgets', () => {
     expect(h.isSettled()).toBe(true);
   });
 
-  it('fails the invocation when unrequested completions exceed maxPendingCompletions', async () => {
+  it('fails the invocation when unrequested satisfied entries exceed maxPendingCompletions', async () => {
     const h = start(sleepOnly, { maxPendingCompletions: 4 });
     h.sendFirst();
     await settle();
@@ -306,14 +306,14 @@ describe('frame and pending-state budgets', () => {
     await settle();
 
     expect(h.last().done).toMatchObject({
-      error: expect.stringMatching(/completions/),
+      error: expect.stringMatching(/satisfied entries/),
       retry: true,
     });
     expect(h.isSettled()).toBe(true);
   });
 });
 
-describe('malformed completions', () => {
+describe('malformed satisfied entries', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -323,7 +323,7 @@ describe('malformed completions', () => {
     vi.useRealTimers();
   });
 
-  it('fails the invocation instead of throwing when a completion payload is not JSON', async () => {
+  it('fails the invocation instead of throwing when a satisfied entry payload is not JSON', async () => {
     const h = start(sleepOnly);
     h.sendFirst();
     await settle();

@@ -26,13 +26,17 @@ module HatchetSdkRest
     # When the API token expires.
     attr_accessor :expires_at
 
+    # The capabilities the token holds, which grant REST operations and gRPC procedures. Tokens created without capabilities hold \"all\", or \"read-only\" if they are read-only.
+    attr_accessor :capabilities
+
     # Attribute mapping from ruby-style variable name to JSON key.
     def self.attribute_map
       {
         :'metadata' => :'metadata',
         :'name' => :'name',
         :'read_only' => :'readOnly',
-        :'expires_at' => :'expiresAt'
+        :'expires_at' => :'expiresAt',
+        :'capabilities' => :'capabilities'
       }
     end
 
@@ -52,7 +56,8 @@ module HatchetSdkRest
         :'metadata' => :'APIResourceMeta',
         :'name' => :'String',
         :'read_only' => :'Boolean',
-        :'expires_at' => :'Time'
+        :'expires_at' => :'Time',
+        :'capabilities' => :'Array<String>'
       }
     end
 
@@ -100,6 +105,12 @@ module HatchetSdkRest
         self.expires_at = attributes[:'expires_at']
       else
         self.expires_at = nil
+      end
+
+      if attributes.key?(:'capabilities')
+        if (value = attributes[:'capabilities']).is_a?(Array)
+          self.capabilities = value
+        end
       end
     end
 
@@ -195,7 +206,8 @@ module HatchetSdkRest
           metadata == o.metadata &&
           name == o.name &&
           read_only == o.read_only &&
-          expires_at == o.expires_at
+          expires_at == o.expires_at &&
+          capabilities == o.capabilities
     end
 
     # @see the `==` method
@@ -207,7 +219,7 @@ module HatchetSdkRest
     # Calculates hash code according to all attributes.
     # @return [Integer] Hash code
     def hash
-      [metadata, name, read_only, expires_at].hash
+      [metadata, name, read_only, expires_at, capabilities].hash
     end
 
     # Builds the object from hash

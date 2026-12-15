@@ -3,7 +3,7 @@ import {
   findSubtreeByTaskRunId,
 } from './convert-otel-spans-to-agent-prism-span-tree';
 import type { RelevantOpenTelemetrySpanProperties } from './span-tree-type';
-import * as assert from 'node:assert';
+import assert from 'node:assert';
 import { describe, test } from 'node:test';
 
 const OtelStatusCode = { UNSET: 'UNSET', OK: 'OK', ERROR: 'ERROR' } as const;
@@ -217,11 +217,11 @@ describe('convertOtelSpansToOtelSpanTree', () => {
       const tree = convertOtelSpansToOtelSpanTree(spans);
       const root = tree[0];
 
-      const allNames = root.children.map(
-        (c) => c.spanAttributes?.['hatchet.step_run_id'],
+      const allNames = new Set(
+        root.children.map((c) => c.spanAttributes?.['hatchet.step_run_id']),
       );
-      assert.ok(!allNames.includes('notif1'), 'notif1 should be dropped');
-      assert.ok(!allNames.includes('notif2'), 'notif2 should be dropped');
+      assert.ok(!allNames.has('notif1'), 'notif1 should be dropped');
+      assert.ok(!allNames.has('notif2'), 'notif2 should be dropped');
     });
 
     test('keeps queued spans whose missing parent is shared by siblings (implicit trace root)', () => {
@@ -338,11 +338,11 @@ describe('convertOtelSpansToOtelSpanTree', () => {
         'dag span should have 2 reparented children',
       );
 
-      const childNames = dagSpan.children.map(
-        (c) => c.spanAttributes?.['hatchet.task_name'],
+      const childNames = new Set(
+        dagSpan.children.map((c) => c.spanAttributes?.['hatchet.task_name']),
       );
-      assert.ok(childNames.includes('otel-send-notification'));
-      assert.ok(childNames.includes('otel-other-task'));
+      assert.ok(childNames.has('otel-send-notification'));
+      assert.ok(childNames.has('otel-other-task'));
     });
 
     test('orphan SDK user spans reparented under step_run with same step_run_id', () => {
@@ -392,11 +392,11 @@ describe('convertOtelSpansToOtelSpanTree', () => {
       const root = tree[0];
 
       assert.ok(root.children.length <= 3, 'should have at most 3 children');
-      const names = root.children.map(
-        (c) => c.spanAttributes?.['hatchet.step_name'],
+      const names = new Set(
+        root.children.map((c) => c.spanAttributes?.['hatchet.step_name']),
       );
-      assert.ok(names.includes('validate'));
-      assert.ok(names.includes('charge'));
+      assert.ok(names.has('validate'));
+      assert.ok(names.has('charge'));
     });
 
     test('real task spans retain queuedPhase but are not synthetic roots', () => {
@@ -462,31 +462,25 @@ describe('convertOtelSpansToOtelSpanTree', () => {
       const tree = convertOtelSpansToOtelSpanTree(spans);
       const root = tree[0];
 
-      const childStepRunIds = root.children.map(
-        (c) => c.spanAttributes?.['hatchet.step_run_id'],
+      const childStepRunIds = new Set(
+        root.children.map((c) => c.spanAttributes?.['hatchet.step_run_id']),
       );
 
+      assert.ok(!childStepRunIds.has('notif1'), 'notif1 should be dropped');
+      assert.ok(!childStepRunIds.has('notif2'), 'notif2 should be dropped');
       assert.ok(
-        !childStepRunIds.includes('notif1'),
-        'notif1 should be dropped',
-      );
-      assert.ok(
-        !childStepRunIds.includes('notif2'),
-        'notif2 should be dropped',
-      );
-      assert.ok(
-        !childStepRunIds.includes('other-task'),
+        !childStepRunIds.has('other-task'),
         'other-task should be dropped',
       );
 
-      assert.ok(childStepRunIds.includes('validate'));
-      assert.ok(childStepRunIds.includes('charge'));
+      assert.ok(childStepRunIds.has('validate'));
+      assert.ok(childStepRunIds.has('charge'));
       assert.ok(
-        childStepRunIds.includes('reserve'),
+        childStepRunIds.has('reserve'),
         'reserve should be synthesized',
       );
       assert.ok(
-        childStepRunIds.includes('dag-conf'),
+        childStepRunIds.has('dag-conf'),
         'dag-conf should be synthesized',
       );
     });
@@ -538,8 +532,8 @@ describe('convertOtelSpansToOtelSpanTree', () => {
       const tree = convertOtelSpansToOtelSpanTree(spans);
       const root = tree[0];
 
-      const childStepRunIds = root.children.map(
-        (c) => c.spanAttributes?.['hatchet.step_run_id'],
+      const childStepRunIds = new Set(
+        root.children.map((c) => c.spanAttributes?.['hatchet.step_run_id']),
       );
 
       assert.strictEqual(
@@ -547,25 +541,19 @@ describe('convertOtelSpansToOtelSpanTree', () => {
         4,
         'root should have 4 children, not 5',
       );
-      assert.ok(childStepRunIds.includes('validate'));
-      assert.ok(childStepRunIds.includes('reserve'));
-      assert.ok(childStepRunIds.includes('charge'));
+      assert.ok(childStepRunIds.has('validate'));
+      assert.ok(childStepRunIds.has('reserve'));
+      assert.ok(childStepRunIds.has('charge'));
       assert.ok(
-        childStepRunIds.includes('dag-conf'),
+        childStepRunIds.has('dag-conf'),
         'dag-conf should be synthesized',
       );
       assert.ok(
-        !childStepRunIds.includes('other-task'),
+        !childStepRunIds.has('other-task'),
         'other-task should not be at root',
       );
-      assert.ok(
-        !childStepRunIds.includes('notif1'),
-        'notif1 should not be at root',
-      );
-      assert.ok(
-        !childStepRunIds.includes('notif2'),
-        'notif2 should not be at root',
-      );
+      assert.ok(!childStepRunIds.has('notif1'), 'notif1 should not be at root');
+      assert.ok(!childStepRunIds.has('notif2'), 'notif2 should not be at root');
     });
 
     test('poll 4: SDK run_workflow spans arrive, reparented under dag engine step_run', () => {
@@ -615,17 +603,11 @@ describe('convertOtelSpansToOtelSpanTree', () => {
         'dag should have run_workflow children',
       );
 
-      const rootStepRunIds = root.children.map(
-        (c) => c.spanAttributes?.['hatchet.step_run_id'],
+      const rootStepRunIds = new Set(
+        root.children.map((c) => c.spanAttributes?.['hatchet.step_run_id']),
       );
-      assert.ok(
-        !rootStepRunIds.includes('notif1'),
-        'notif1 should not be at root',
-      );
-      assert.ok(
-        !rootStepRunIds.includes('notif2'),
-        'notif2 should not be at root',
-      );
+      assert.ok(!rootStepRunIds.has('notif1'), 'notif1 should not be at root');
+      assert.ok(!rootStepRunIds.has('notif2'), 'notif2 should not be at root');
     });
 
     test('orphan run_workflow spans suppressed when step_run not yet present', () => {
@@ -661,12 +643,12 @@ describe('convertOtelSpansToOtelSpanTree', () => {
         'root should have 3 children (no orphan run_workflows)',
       );
 
-      const childNames = root.children.map(
-        (c) => c.spanAttributes?.['hatchet.step_run_id'],
+      const childNames = new Set(
+        root.children.map((c) => c.spanAttributes?.['hatchet.step_run_id']),
       );
-      assert.ok(childNames.includes('validate'));
-      assert.ok(childNames.includes('charge'));
-      assert.ok(childNames.includes('reserve'));
+      assert.ok(childNames.has('validate'));
+      assert.ok(childNames.has('charge'));
+      assert.ok(childNames.has('reserve'));
     });
 
     test('final poll: SDK dag-confirmation arrives, tree fully nested and stable', () => {

@@ -11,11 +11,11 @@ import {
 } from '@/components/v1/ui/dialog';
 import { Input } from '@/components/v1/ui/input';
 import { Spinner } from '@/components/v1/ui/loading';
-import { SandboxProvider } from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
-import { AxiosError } from 'axios';
+import type { AxiosError } from 'axios';
 import { Info } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 const EFFECTS = [
   {
@@ -38,7 +38,7 @@ export const DeleteProviderDialog = ({
   onOpenChange,
   onDeleted,
 }: {
-  provider: SandboxProvider;
+  provider: V1SandboxProvider;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDeleted?: () => void;
@@ -48,12 +48,14 @@ export const DeleteProviderDialog = ({
   const [checked, setChecked] = useState<boolean[]>(EFFECTS.map(() => false));
   const [typed, setTyped] = useState('');
 
-  useEffect(() => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (open) {
       setChecked(EFFECTS.map(() => false));
       setTyped('');
     }
-  }, [open]);
+  }
 
   const confirmed = checked.every(Boolean) && typed.trim() === provider.name;
 

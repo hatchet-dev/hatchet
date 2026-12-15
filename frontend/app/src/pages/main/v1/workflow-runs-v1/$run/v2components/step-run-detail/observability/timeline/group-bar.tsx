@@ -1,11 +1,8 @@
-import {
-  ROW_HEIGHT,
-  rowHighlightClass,
-  type FlatGroupRow,
-  type SpanGroupInfo,
-} from './trace-timeline-utils';
+import { ROW_HEIGHT, rowHighlightClass } from './trace-timeline-utils';
+import type { FlatGroupRow, SpanGroupInfo } from './trace-timeline-utils';
 import { cn } from '@/lib/utils';
-import { memo, type MouseEvent } from 'react';
+import { memo } from 'react';
+import type { MouseEvent } from 'react';
 
 interface GroupBarProps {
   row: FlatGroupRow;

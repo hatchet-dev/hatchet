@@ -22,7 +22,8 @@ import {
   useSsoSetupFormMetadata,
 } from '@/hooks/sso/SsoSetupHooks';
 import { PROVIDER_CONFIG } from '@/lib/sso/sso-constants';
-import { SsoSetupProps, SsoSetupStep } from '@/lib/sso/sso-types';
+import type { SsoSetupProps } from '@/lib/sso/sso-types';
+import { SsoSetupStep } from '@/lib/sso/sso-types';
 import { Loader2, ShieldCheck, X } from 'lucide-react';
 
 export default function SsoSetup({

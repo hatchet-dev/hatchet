@@ -1,11 +1,12 @@
 import useControlPlane from '@/hooks/use-control-plane';
-import {
+import type {
+  CreateManagementTokenRequest,
   CreateManagementTokenResponse,
   ManagementTokenDuration,
   OrganizationForUser,
   OrganizationMember,
-  TenantStatusType,
-} from '@/lib/api/generated/cloud/data-contracts';
+} from '@/lib/api/generated/control-plane/data-contracts';
+import { TenantStatusType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
 import { useUserUniverse } from '@/providers/user-universe';
@@ -128,7 +129,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       cancelInviteMutation.mutate(
-        { inviteId: inviteId },
+        { inviteId },
         {
           onSuccess: () => {
             onSuccess();
@@ -150,11 +151,7 @@ export function useOrganizations() {
       duration?: ManagementTokenDuration;
       tags?: string[];
     }) => {
-      const body: {
-        name: string;
-        duration?: ManagementTokenDuration;
-        tags?: string[];
-      } = {
+      const body: CreateManagementTokenRequest = {
         name: data.name,
       };
       if (data.duration != null) {
@@ -214,7 +211,7 @@ export function useOrganizations() {
     ...orgCreate,
     onError: handleApiError,
     onSuccess: () => {
-      organizationListQuery.refetch();
+      void organizationListQuery.refetch();
     },
   });
 
@@ -297,7 +294,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       deleteTokenMutation.mutate(
-        { tokenId: tokenId },
+        { tokenId },
         {
           onSuccess: () => {
             onSuccess();
@@ -319,7 +316,7 @@ export function useOrganizations() {
       onOpenChange: (open: boolean) => void,
     ) => {
       deleteTenantMutation.mutate(
-        { tenantId: tenantId },
+        { tenantId },
         {
           onSuccess: () => {
             onSuccess();

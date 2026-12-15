@@ -20,6 +20,7 @@ import {
   APIErrors,
   APIMetaAuth,
   APITokenList,
+  AuditLogList,
   CreateManagementTokenRequest,
   CreateManagementTokenResponse,
   CreateNewTenantForOrganizationRequest,
@@ -62,6 +63,7 @@ import {
   TenantInviteList,
   TenantMember,
   TenantMemberList,
+  TenantName,
   TenantTransferMemberPreviewList,
   TransferTenantRequest,
   UpdateOrganizationMemberRequest,
@@ -70,6 +72,7 @@ import {
   UpdateOrganizationSubscriptionResponse,
   UpdateTenantInviteRequest,
   UpdateTenantMemberRequest,
+  UpdateTenantNameRequest,
   UpdateUserGroupRequest,
   User,
   UserChangePasswordRequest,
@@ -515,6 +518,61 @@ export class Api<
     this.request<OrganizationAvailableShardList, APIError>({
       path: `/api/v1/control-plane/organizations/${organization}/available-shards`,
       method: "GET",
+      secure: true,
+      format: "json",
+      ...params,
+    });
+  /**
+   * @description List audit logs across the organization's tenants (federated across shards)
+   *
+   * @tags Management
+   * @name OrganizationListAuditLogs
+   * @summary List Audit Logs for Organization
+   * @request GET:/api/v1/control-plane/organizations/{organization}/audit-logs
+   * @secure
+   */
+  organizationListAuditLogs = (
+    organization: string,
+    query?: {
+      /**
+       * Optional tenant ID to scope results to a single tenant
+       * @format uuid
+       * @minLength 36
+       * @maxLength 36
+       */
+      tenant?: string;
+      /**
+       * The maximum number of rows to return
+       * @format int32
+       * @min 1
+       * @max 1000
+       * @default 1000
+       */
+      limit?: number;
+      /**
+       * The number of rows to skip for pagination
+       * @format int32
+       * @min 0
+       * @default 0
+       */
+      offset?: number;
+      /**
+       * The start of the time range (RFC3339). When omitted, defaults to the beginning of the retained audit history (i.e. results are not limited to a recent window); the response is still bounded by limit and offset, returning the most recent rows first.
+       * @format date-time
+       */
+      since?: string;
+      /**
+       * The end of the time range (RFC3339). When omitted, defaults to the current time.
+       * @format date-time
+       */
+      until?: string;
+    },
+    params: RequestParams = {},
+  ) =>
+    this.request<AuditLogList, APIError>({
+      path: `/api/v1/control-plane/organizations/${organization}/audit-logs`,
+      method: "GET",
+      query: query,
       secure: true,
       format: "json",
       ...params,
@@ -1425,6 +1483,29 @@ export class Api<
       body: data,
       secure: true,
       type: ContentType.Json,
+      ...params,
+    });
+  /**
+   * @description Rename a tenant. The control plane stores the name and syncs it to the shard that hosts the tenant. The slug is unchanged.
+   *
+   * @tags Tenant
+   * @name TenantUpdate
+   * @summary Rename Tenant
+   * @request PATCH:/api/v1/control-plane/tenants/{tenant}
+   * @secure
+   */
+  tenantUpdate = (
+    tenant: string,
+    data: UpdateTenantNameRequest,
+    params: RequestParams = {},
+  ) =>
+    this.request<TenantName, APIError>({
+      path: `/api/v1/control-plane/tenants/${tenant}`,
+      method: "PATCH",
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: "json",
       ...params,
     });
   /**

@@ -1,12 +1,13 @@
 import { V1RunIndicator } from '../../components/run-statuses';
-import { TabOption } from './step-run-detail/step-run-detail';
+import type { TabOption } from './step-run-detail/step-run-detail';
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import { V1TaskStatus, V1TaskSummary } from '@/lib/api';
+import type { V1TaskSummary } from '@/lib/api';
+import { V1TaskStatus } from '@/lib/api';
 import { cn, formatDuration } from '@/lib/utils';
 import { memo } from 'react';
 import { Handle, Position } from 'reactflow';
@@ -20,7 +21,6 @@ export type NodeData = {
   isSkipped?: boolean;
 };
 
-// eslint-disable-next-line react/display-name
 export default memo(({ data }: { data: NodeData }) => {
   const variant = data.graphVariant;
 
@@ -33,7 +33,7 @@ export default memo(({ data }: { data: NodeData }) => {
 
   return (
     <div className="flex min-w-fit grow flex-col justify-start">
-      {(variant == 'default' || variant == 'input_only') && (
+      {(variant === 'default' || variant === 'input_only') && (
         <Handle
           type="target"
           position={Position.Left}
@@ -56,7 +56,7 @@ export default memo(({ data }: { data: NodeData }) => {
               )}
               onClick={() => data.onClick()}
             >
-              {data.taskRun?.status == V1TaskStatus.RUNNING && (
+              {data.taskRun?.status === V1TaskStatus.RUNNING && (
                 <span className="spark mask-gradient absolute inset-0 h-[100%] w-[100%] animate-flip overflow-hidden [mask:linear-gradient(#ccc,_transparent_50%)] before:absolute before:aspect-square before:w-[200%] before:rotate-[-90deg] before:animate-rotate before:bg-[conic-gradient(from_0deg,transparent_0_340deg,#ccc_360deg)] before:content-[''] before:[inset:0_auto_auto_50%] before:[translate:-50%_-15%]" />
               )}
               <span className="step-run-backdrop absolute inset-[1px] bg-background transition-colors duration-200" />
@@ -77,7 +77,7 @@ export default memo(({ data }: { data: NodeData }) => {
                 )}
               </div>
 
-              {(variant == 'default' || variant == 'output_only') && (
+              {(variant === 'default' || variant === 'output_only') && (
                 <Handle
                   type="source"
                   position={Position.Right}

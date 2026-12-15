@@ -5,7 +5,7 @@ import { Alert, AlertDescription } from '@/components/v1/ui/alert';
 import { Button } from '@/components/v1/ui/button';
 import { HatchetLogo } from '@/components/v1/ui/hatchet-logo';
 import { Spinner } from '@/components/v1/ui/loading.tsx';
-import { type User } from '@/lib/api';
+import type { User } from '@/lib/api';
 import { isMfaRequiredResponse } from '@/lib/api/api';
 import { useUserApi } from '@/lib/api/user-wrapper';
 import { useApiError } from '@/lib/hooks';
@@ -49,7 +49,9 @@ export default function MagicLinkConfirm() {
       // current-user key, and the app shell reads that key without refetching.
       queryClient.setQueryData(userGetCurrentQuery().queryKey, user);
       await invalidateUserUniverse();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
       await navigate({ to: appRoutes.authenticatedRoute.to });
     } catch {
       setRetryErrors(["Couldn't finish signing in."]);

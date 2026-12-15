@@ -1,6 +1,6 @@
+import type { EndpointCreateFormData } from '../hooks/use-endpoints';
 import {
   buildCreateRequest,
-  EndpointCreateFormData,
   endpointCreateFormSchema,
   resolveCreateUrls,
   useEndpointMutations,
@@ -8,9 +8,9 @@ import {
 } from '../hooks/use-endpoints';
 import { PLATFORM_ORDER, PLATFORMS } from '../lib/platforms';
 import { Copy, t } from './copy';
+import type { AdvancedFormFields } from './form-fields';
 import {
   AdvancedFields,
-  AdvancedFormFields,
   FieldErrorText,
   RequiredMark,
   SigningSecretField,
@@ -36,10 +36,12 @@ import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useNavigate } from '@tanstack/react-router';
-import { AxiosError, isAxiosError } from 'axios';
+import type { AxiosError } from 'axios';
+import { isAxiosError } from 'axios';
 import { ArrowLeft, BookOpen, Cloud, Code2, ShieldAlert } from 'lucide-react';
 import { useCallback, useState } from 'react';
-import { useForm, UseFormRegister } from 'react-hook-form';
+import type { UseFormRegister } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 
 const defaultValues = (
   kind: V1ServerlessEndpointKind,
@@ -313,6 +315,7 @@ export const CreateEndpointDialog = ({
 
             <AdvancedFields
               register={
+                // oxlint-disable-next-line quality/no-chained-type-assertions -- register is invariant in the form type, so a subset form can't accept it
                 register as unknown as UseFormRegister<AdvancedFormFields>
               }
               errors={errors}

@@ -2,7 +2,6 @@ package workflows
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -66,7 +65,7 @@ func (t *WorkflowService) CronWorkflowList(ctx echo.Context, request gen.CronWor
 		additionalMetadata := make(map[string]interface{}, len(*request.Params.AdditionalMetadata))
 
 		for _, v := range *request.Params.AdditionalMetadata {
-			splitValue := strings.Split(fmt.Sprintf("%v", v), ":")
+			splitValue := strings.SplitN(v, ":", 2)
 
 			if len(splitValue) == 2 {
 				additionalMetadata[splitValue[0]] = splitValue[1]

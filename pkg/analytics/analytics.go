@@ -26,6 +26,9 @@ const (
 	StreamEvent   Resource = "stream-event"
 	DurableStream Resource = "durable-stream"
 	OtelSpan      Resource = "otel-span"
+
+	Sandbox         Resource = "sandbox"
+	SandboxProvider Resource = "sandbox-provider"
 )
 
 type Action string
@@ -55,6 +58,7 @@ const (
 	WaitFor   Action = "wait-for"
 	Connect   Action = "connect"
 	Publish   Action = "publish"
+	Turn      Action = "turn"
 )
 
 // Totals are additive integers summed into one aggregated event. They are flushed

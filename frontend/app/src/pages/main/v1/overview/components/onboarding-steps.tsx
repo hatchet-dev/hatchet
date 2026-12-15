@@ -1,26 +1,27 @@
-import { installMethodOptions, type InstallMethod } from './onboarding-options';
+import { installMethodOptions } from './onboarding-options';
+import type { InstallMethod } from './onboarding-options';
 import {
   agentPatternOrder,
   agentPatterns,
   buildOnboardingPrompt,
-  type AgentPatternKey,
 } from './prompt-templates';
+import type { AgentPatternKey } from './prompt-templates';
 import {
   availableUseCases,
   escapeForDoubleQuotes,
   scaffoldCommand,
   triggerCommand,
   workerDevCommand,
-  type AvailableUseCaseKey,
 } from './use-case-options';
-import { type OnboardingProgress } from './use-onboarding-progress';
+import type { AvailableUseCaseKey } from './use-case-options';
+import type { OnboardingProgress } from './use-onboarding-progress';
 import {
   focusRing,
   SdkSwitcher,
   segmentedTabsListClass,
   segmentedTabsTriggerClass,
-  type Sdk,
 } from './use-preferred-sdk';
+import type { Sdk } from './use-preferred-sdk';
 import { HelpDropdown } from '@/components/v1/nav/help-dropdown';
 import { Button } from '@/components/v1/ui/button';
 import { CodeHighlighter } from '@/components/v1/ui/code-highlighter';
@@ -34,7 +35,8 @@ import {
 } from '@/components/v1/ui/tabs';
 import { Textarea } from '@/components/v1/ui/textarea';
 import { cn } from '@/lib/utils';
-import { appRoutes, type OnboardingSearch } from '@/router';
+import { appRoutes } from '@/router';
+import type { OnboardingSearch } from '@/router';
 import {
   CheckIcon,
   ChevronLeftIcon,
@@ -43,7 +45,8 @@ import {
 } from '@radix-ui/react-icons';
 import { Link } from '@tanstack/react-router';
 import { Bot, LifeBuoy, Terminal } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 
 // Brand-tinted selected state for the use-case cards, layered over the
 // RadioGroupCardItem base so selection reads as the app's brand blue instead

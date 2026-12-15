@@ -1,10 +1,8 @@
 import { useRunsContext } from '../workflow-runs-v1/hooks/runs-provider';
 import { useToast } from '@/components/v1/hooks/use-toast';
-import { IDGetter } from '@/components/v1/molecules/data-table/data-table';
-import {
-  DataTableOptionsContent,
-  DataTableOptionsContentProps,
-} from '@/components/v1/molecules/data-table/data-table-options';
+import type { IDGetter } from '@/components/v1/molecules/data-table/data-table';
+import type { DataTableOptionsContentProps } from '@/components/v1/molecules/data-table/data-table-options';
+import { DataTableOptionsContent } from '@/components/v1/molecules/data-table/data-table-options';
 import { Button } from '@/components/v1/ui/button';
 import {
   DialogTitle,
@@ -20,11 +18,8 @@ import {
 } from '@/components/v1/ui/tooltip';
 import useCanWrite from '@/hooks/use-can-write';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
-import api, {
-  queries,
-  V1CancelTaskRequest,
-  V1ReplayTaskRequest,
-} from '@/lib/api';
+import type { V1CancelTaskRequest, V1ReplayTaskRequest } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { cn } from '@/lib/utils';
 import { XCircleIcon } from '@heroicons/react/24/outline';
@@ -38,14 +33,10 @@ export type ActionType = 'cancel' | 'replay';
 export type BaseTaskRunActionParams =
   | {
       filter?: never;
-      externalIds:
-        | NonNullable<V1CancelTaskRequest['externalIds']>
-        | NonNullable<V1ReplayTaskRequest['externalIds']>;
+      externalIds: NonNullable<V1CancelTaskRequest['externalIds']>;
     }
   | {
-      filter:
-        | NonNullable<V1CancelTaskRequest['filter']>
-        | NonNullable<V1ReplayTaskRequest['filter']>;
+      filter: NonNullable<V1CancelTaskRequest['filter']>;
       externalIds?: never;
     };
 
@@ -114,9 +105,10 @@ const useTaskRunActions = () => {
           return api.v1TaskCancel(tenantId, params);
         case 'replay':
           return api.v1TaskReplay(tenantId, params);
-        default:
+        default: {
           const exhaustiveCheck: never = actionType;
           throw new Error(`Unhandled action type: ${exhaustiveCheck}`);
+        }
       }
     },
     onError: handleApiError,
@@ -127,9 +119,9 @@ const useTaskRunActions = () => {
 
   const handleTaskRunActionInner = useCallback(
     async (params: TaskRunActionsParams) => {
-      const resp = await handleAction(params);
+      const resp = await handleAction(params).catch(() => undefined);
 
-      if (resp.data?.ids) {
+      if (resp?.data?.ids) {
         handleActionProcessed(params.actionType, resp.data.ids);
       }
     },
@@ -139,7 +131,7 @@ const useTaskRunActions = () => {
   const handleTaskRunAction = useCallback(
     (params: TaskRunActionsParams) => {
       if (params.externalIds?.length) {
-        handleTaskRunActionInner({
+        void handleTaskRunActionInner({
           actionType: params.actionType,
           externalIds: params.externalIds,
         });
@@ -147,7 +139,7 @@ const useTaskRunActions = () => {
         params.filter &&
         Object.values(params.filter).some((filter) => !!filter)
       ) {
-        handleTaskRunActionInner({
+        void handleTaskRunActionInner({
           actionType: params.actionType,
           filter: params.filter,
         });
@@ -170,9 +162,10 @@ const actionTypeToLabel = (actionType: ActionType) => {
       return 'Cancel';
     case 'replay':
       return 'Replay';
-    default:
+    default: {
       const exhaustiveCheck: never = actionType;
       throw new Error(`Unhandled action type: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -320,6 +313,7 @@ const BaseActionButton = ({
   showModal,
   showLabel,
   className,
+  labelClassName,
 }: {
   disabled: boolean;
   params: TaskRunActionsParams;
@@ -328,6 +322,7 @@ const BaseActionButton = ({
   showLabel: boolean;
   showModal: boolean;
   className?: string;
+  labelClassName?: string;
 }) => {
   const { handleTaskRunAction } = useTaskRunActions();
   const {
@@ -355,7 +350,7 @@ const BaseActionButton = ({
             }}
           >
             {icon}
-            {showLabel && label}
+            {showLabel && <span className={labelClassName}>{label}</span>}
           </Button>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
@@ -371,6 +366,7 @@ export const TaskRunActionButton = ({
   showModal,
   showLabel,
   className,
+  labelClassName,
 }: {
   actionType: ActionType;
   disabled: boolean;
@@ -378,6 +374,7 @@ export const TaskRunActionButton = ({
   showModal: boolean;
   showLabel: boolean;
   className?: string;
+  labelClassName?: string;
 }) => {
   const { actionModalParams } = useRunsContext();
   const params = paramOverrides || actionModalParams;
@@ -394,6 +391,7 @@ export const TaskRunActionButton = ({
           showModal={showModal}
           className={className}
           showLabel={showLabel}
+          labelClassName={labelClassName}
         />
       );
     case 'replay':
@@ -406,10 +404,12 @@ export const TaskRunActionButton = ({
           showModal={showModal}
           className={className}
           showLabel={showLabel}
+          labelClassName={labelClassName}
         />
       );
-    default:
+    default: {
       const exhaustiveCheck: never = actionType;
       throw new Error(`Unhandled action type: ${exhaustiveCheck}`);
+    }
   }
 };

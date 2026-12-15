@@ -3,15 +3,13 @@ import { useWorkflows } from './hooks/use-workflows';
 import { DataTable } from '@/components/v1/molecules/data-table/data-table.tsx';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
 import { WorkflowsGuard } from '@/components/v1/molecules/empty-state/workflows-guard';
-import {
-  SearchBarWithFilters,
-  type SearchSuggestion,
-} from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
+import { SearchBarWithFilters } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
+import type { SearchSuggestion } from '@/components/v1/molecules/search-bar-with-filters/search-bar-with-filters';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { docsPages } from '@/lib/generated/docs';
 import { appRoutes } from '@/router';
 import { useParams } from '@tanstack/react-router';
-import { VisibilityState } from '@tanstack/react-table';
+import type { VisibilityState } from '@tanstack/react-table';
 import { useMemo } from 'react';
 
 const noopAutocomplete = () => ({ suggestions: [] as SearchSuggestion[] });
@@ -99,7 +97,7 @@ function WorkflowTable() {
       columnKeyToName={WorkflowColumn}
       refetchProps={{
         isRefetching,
-        onRefetch: refetch,
+        onRefetch: () => void refetch(),
       }}
       columnFilters={columnFilters}
       setColumnFilters={setColumnFilters}

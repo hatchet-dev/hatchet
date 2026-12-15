@@ -2,18 +2,18 @@ import { DataTableColumnsButton, DataTableOptions } from './data-table-options';
 import { ToolbarType } from './toolbar-type';
 import { RefetchIntervalDropdown } from '@/components/refetch-interval-dropdown';
 import { Spinner } from '@/components/v1/ui/loading';
-import {
+import type {
   ActionType,
   BaseTaskRunActionParams,
 } from '@/pages/main/v1/task-runs-v1/actions';
 import { TableActions } from '@/pages/main/v1/workflow-runs-v1/components/task-runs-table/table-actions';
-import { Table } from '@tanstack/react-table';
-import * as React from 'react';
+import type { Table } from '@tanstack/react-table';
+import type { ComponentType } from 'react';
 
 export interface FilterOption {
   label: string;
   value: string;
-  icon?: React.ComponentType<{ className?: string }>;
+  icon?: ComponentType<{ className?: string }>;
   subFilterColumnId?: string;
   subOptions?: FilterOption[];
 }
@@ -107,25 +107,22 @@ export function DataTableToolbar<TData>({
   });
 
   const hasFilters = visibleFilters.length > 0;
-  if (tableActions) {
-    rightActions.push(
-      <TableActions
-        key="table-actions"
-        onTriggerWorkflow={tableActions.onTriggerWorkflow}
-      />,
-    );
-  }
+  const tableActionsNode = tableActions && (
+    <TableActions onTriggerWorkflow={tableActions.onTriggerWorkflow} />
+  );
 
   return (
     <div className="flex items-center justify-between">
       <div className="flex w-full flex-row items-center gap-2 overflow-x-auto">
         <div className="flex min-w-0 flex-shrink-0 items-center gap-2">
+          {filtersInSidebar && tableActionsNode}
           {!leftActions && isLoading && <Spinner />}
           {leftActions}
         </div>
         {searchBar && <div className="min-w-0 flex-1">{searchBar}</div>}
         <div className="ml-auto flex flex-shrink-0 flex-row items-center gap-2">
           {rightActions}
+          {!filtersInSidebar && tableActionsNode}
           {refetchProps && (
             <RefetchIntervalDropdown
               isRefetching={refetchProps.isRefetching}

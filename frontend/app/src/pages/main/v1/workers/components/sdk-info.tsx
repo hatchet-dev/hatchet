@@ -1,6 +1,6 @@
-import { WorkerRuntimeSDKs } from '@/lib/api';
+import type { WorkerRuntimeSDKs } from '@/lib/api';
 import React from 'react';
-import { IconType } from 'react-icons';
+import type { IconType } from 'react-icons';
 import { BiLogoGoLang, BiLogoPython, BiLogoTypescript } from 'react-icons/bi';
 import { DiRuby } from 'react-icons/di';
 

@@ -2,11 +2,8 @@ import { SimpleTable } from '@/components/v1/molecules/simple-table/simple-table
 import { Badge } from '@/components/v1/ui/badge';
 import { CodeHighlighter } from '@/components/v1/ui/code-highlighter';
 import { Label } from '@/components/v1/ui/label';
-import {
-  ConcurrencyLimitStrategy,
-  ConcurrencyScope,
-  WorkflowVersion,
-} from '@/lib/api';
+import type { WorkflowVersion } from '@/lib/api';
+import { ConcurrencyLimitStrategy, ConcurrencyScope } from '@/lib/api';
 import { formatCron } from '@/lib/cron';
 
 function formatLimitStrategy(strategy: ConcurrencyLimitStrategy): string {

@@ -69,6 +69,18 @@ The configuration object used by this client.
 
 The cron client is a client for managing cron workflow triggers within Hatchet. See the [Cron client](/reference/ruby/feature-clients/cron).
 
+#### `dynamic_dag`
+
+Define a DAG of standalone tasks that are already registered by a worker. Call `create` on the result to register it, then save its `workflow_id` to fetch it later with `Features::DynamicDags#get`, or its `to_json` to rebuild it later with `Features::DynamicDags#from_json`.
+
+#### `dynamic_dags`
+
+The dynamic DAGs client is a client for fetching dynamic DAGs created with `dynamic_dag`, or rebuilding them from saved JSON. See the [Dynamic Dags client](/reference/ruby/feature-clients/dynamic_dags).
+
+#### `engine_version`
+
+The engine version, fetched the first time it is needed and reused afterwards.
+
 #### `events`
 
 The events client, which you can use to push events to Hatchet to trigger event-driven workflows. See the [Events client](/reference/ruby/feature-clients/events).

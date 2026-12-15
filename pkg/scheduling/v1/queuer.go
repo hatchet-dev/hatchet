@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"sort"
 	"sync"
@@ -612,7 +613,7 @@ func (q *Queuer) refillQueue(ctx context.Context) ([]*sqlcv1.V1QueueItem, error)
 
 	// determine whether we need to replenish with the following cases:
 	// - we last replenished more than 1 second ago
-	// - if we are at less than 50% of the limit, we always attempt to replenish
+	// - if we hold fewer unassigned items than the limit, we always attempt to replenish
 	replenish := false
 
 	if len(curr) < q.limit {
@@ -634,6 +635,22 @@ func (q *Queuer) refillQueue(ctx context.Context) ([]*sqlcv1.V1QueueItem, error)
 		if err != nil {
 			return nil, err
 		}
+
+		// Drop unassigned items this read didn't return. Either their rows left the table outside
+		// this queuer (for example, the task was cancelled), or they rank below the read and come
+		// back once a read includes them.
+		inRead := make(map[int64]struct{}, len(curr))
+
+		for _, qi := range curr {
+			inRead[qi.ID] = struct{}{}
+		}
+
+		maps.DeleteFunc(q.unassigned, func(id int64, _ *sqlcv1.V1QueueItem) bool {
+			_, ok := inRead[id]
+			return !ok
+		})
+
+		q.unassignedCount.Store(int64(len(q.unassigned)))
 	}
 
 	newCurr := enumerables.Filter(curr, func(qi *sqlcv1.V1QueueItem) bool {

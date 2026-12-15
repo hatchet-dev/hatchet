@@ -1,6 +1,6 @@
 {
   "name": "@hatchet-dev/typescript-sdk",
-  "version": "1.49.0",
+  "version": "1.51.0",
   "engines": {
     "node": ">=22"
   },
@@ -205,7 +205,7 @@
     "long": "^5.3.1",
     "nice-grpc": "^2.1.14",
     "nice-grpc-common": "^2.0.2",
-    "protobufjs": "^7.5.5",
+    "protobufjs": "^7.6.6",
     "qs": "^6.16.0",
     "yaml": "^2.8.3",
     "zod-to-json-schema": "^3.24.2"
@@ -258,7 +258,7 @@
       "optional": true
     }
   },
-  "packageManager": "pnpm@10.16.1",
+  "packageManager": "pnpm@10.34.9",
   "pnpm": {
     "overrides": {
       "diff": "8.0.3",
@@ -268,7 +268,7 @@
       "markdown-it": ">=14.1.1",
       "axios": "^1.15.2",
       "follow-redirects": "^1.16.0",
-      "protobufjs": "^7.5.5",
+      "protobufjs": "^7.6.6",
       "@anthropic-ai/sdk": "^0.91.1",
       "hono": "^4.12.25",
       "@babel/core": "^7.29.6",

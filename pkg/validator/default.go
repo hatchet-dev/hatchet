@@ -144,6 +144,8 @@ func getErrorStr(errObj *ValidationErrObject) string {
 		return errObj.SafeExternalError(CELIntExprErr)
 	case "celidempotencykeystr":
 		return errObj.SafeExternalError(CELExprErr)
+	case "celeventexpr":
+		return errObj.SafeExternalError(CELExprErr)
 	default:
 		return errObj.SafeExternalError("")
 	}

@@ -1,8 +1,10 @@
 import { diagnoseEndpoint, explainFailure, statusCodeOf } from './diagnose';
-import {
+import type {
   V1ServerlessEndpoint,
-  V1ServerlessEndpointCheckStage,
   V1ServerlessEndpointEvent,
+} from '@/lib/api/generated/data-contracts';
+import {
+  V1ServerlessEndpointCheckStage,
   V1ServerlessEndpointEventKind,
   V1ServerlessEndpointKind,
 } from '@/lib/api/generated/data-contracts';

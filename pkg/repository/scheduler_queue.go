@@ -436,10 +436,10 @@ func (d *sharedRepository) markQueueItemsProcessed(ctx context.Context, tenantId
 			continue
 		}
 
-		if row.IsDurable.Valid {
-			assignedItem.IsDurable = row.IsDurable.Bool
+		if row.IsDurable != nil {
+			assignedItem.IsDurable = *row.IsDurable
 
-			if row.IsDurable.Bool {
+			if *row.IsDurable {
 				incrementInvocationCountOpts = append(incrementInvocationCountOpts, IncrementDurableTaskInvocationCountsOpts{
 					TaskId:         row.TaskID,
 					TaskInsertedAt: row.TaskInsertedAt,
@@ -1308,8 +1308,13 @@ func (b *batchQueueRepository) applyBatchMetadataTx(ctx context.Context, tx pgx.
 			batchIndexes[i] = int32(i) // nolint: gosec
 		}
 
+		batchUUID, err := uuid.Parse(batchID)
+		if err != nil {
+			return fmt.Errorf("invalid batch id %s: %w", batchID, err)
+		}
+
 		if err := b.queries.UpdateTaskBatchMetadata(ctx, tx, sqlcv1.UpdateTaskBatchMetadataParams{
-			Batchid:              uuid.MustParse(batchID),
+			Batchid:              batchUUID,
 			Batchsize:            int32(len(group)), // nolint: gosec
 			Workerid:             group[0].WorkerID,
 			Batchkey:             group[0].BatchKey,
@@ -1340,6 +1345,11 @@ func (b *batchQueueRepository) ReserveAndCommitBatchRun(
 		return true, succeeded, err
 	}
 
+	batchUUID, err := uuid.Parse(batchId)
+	if err != nil {
+		return false, nil, fmt.Errorf("invalid batch id %s: %w", batchId, err)
+	}
+
 	ctx, span := telemetry.NewSpan(ctx, "reserve-and-commit-batch-run")
 	defer span.End()
 
@@ -1364,7 +1374,7 @@ func (b *batchQueueRepository) ReserveAndCommitBatchRun(
 		Stepid:   stepId,
 		Batchkey: batchKey,
 		Actionid: actionId,
-		Batchid:  uuid.MustParse(batchId),
+		Batchid:  batchUUID,
 		Maxruns:  int32(maxRuns), // nolint: gosec
 	})
 	if err != nil {

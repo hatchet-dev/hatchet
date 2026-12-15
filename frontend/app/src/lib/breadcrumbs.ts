@@ -113,10 +113,10 @@ const createRouteLabel = (
     case '/tenants/:tenant/workflows/:workflow':
     case '/tenants/:tenant/settings':
       return '';
-    default:
-      // eslint-disable-next-line no-case-declarations
+    default: {
       const exhaustiveCheck: never = path;
       throw new Error(`Unhandled tenanted path: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -141,10 +141,10 @@ const createOrganizationRouteLabel = (path: OrganizationPath): string => {
       return 'Compliance';
     case '/organizations/:organization/settings/billing':
       return 'Billing & Usage';
-    default:
-      // eslint-disable-next-line no-case-declarations
+    default: {
       const exhaustiveCheck: never = path;
       throw new Error(`Unhandled organization path: ${exhaustiveCheck}`);
+    }
   }
 };
 

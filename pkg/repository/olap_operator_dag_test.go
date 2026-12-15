@@ -553,6 +553,30 @@ func TestOperatorDAG_CatchesUpWhenOrchestratorEventsPrecedeDagRow(t *testing.T) 
 		assert.Equal(t, int32(1), latestRetry)
 	})
 
+	// an orchestrator created already FAILED (e.g. a trigger-time expression error) emits a
+	// single FAILED event and never ASSIGNED or STARTED
+	t.Run("lone failed event before dag row", func(t *testing.T) {
+		f := newOperatorDagFixture(604, uuid.New())
+
+		f.applyOrchestratorMonitoringEvents(t, ctx, repo,
+			f.orchestratorEvent(enums.V1EventTypeOlapFAILED, enums.V1ReadableStatusOlapFAILED, 0),
+		)
+
+		f.create(t, ctx, repo)
+
+		f.assertDagStatus(t, ctx, pool, "FAILED")
+	})
+
+	t.Run("lone failed event after dag row", func(t *testing.T) {
+		f := newOperatorDagFixture(605, uuid.New())
+
+		f.create(t, ctx, repo)
+
+		result := f.applyOrchestratorEvents(t, ctx, repo, f.orchestratorUpdate(enums.V1ReadableStatusOlapFAILED, 0))
+		require.Len(t, result.DAGRows, 1)
+		f.assertDagStatus(t, ctx, pool, "FAILED")
+	})
+
 	t.Run("no orchestrator events yet is a no-op", func(t *testing.T) {
 		f := newOperatorDagFixture(603, uuid.New())
 

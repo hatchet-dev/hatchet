@@ -27,7 +27,9 @@ test('lists the markdown doc URLs and the SDK reference', () => {
   );
   assert.match(
     prompt,
-    new RegExp(sdkFragments.typescript.refDoc.replace(/[.]/g, '\\.')),
+    new RegExp(
+      sdkFragments.typescript.refDoc.replaceAll(/[.]/g, String.raw`\.`),
+    ),
   );
 });
 

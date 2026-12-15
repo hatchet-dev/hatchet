@@ -1,16 +1,14 @@
 import { UpgradeGateDialog } from '@/components/v1/cloud/billing/upgrade-gate-dialog';
 import { TenantRegionBadge } from '@/components/v1/molecules/nav-bar/tenant-region-badge';
-import {
-  SwitcherOrganization,
-  TenantSwitcherPanel,
-} from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
+import type { SwitcherOrganization } from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
+import { TenantSwitcherPanel } from '@/components/v1/molecules/nav-bar/tenant-switcher-panel';
 import { useRecentTenants } from '@/components/v1/molecules/nav-bar/use-recent-tenants';
 import { useTenantSwitcherShortcut } from '@/components/v1/molecules/nav-bar/use-tenant-switcher-shortcut';
 import { Button } from '@/components/v1/ui/button';
 import { Spinner } from '@/components/v1/ui/loading';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import { Tenant, TenantMember } from '@/lib/api';
+import type { Tenant, TenantMember } from '@/lib/api';
 import { globalEmitter } from '@/lib/global-emitter';
 import { cn } from '@/lib/utils';
 import { useUserUniverse } from '@/providers/user-universe';

@@ -189,6 +189,8 @@ type TenantRepository interface {
 	DeleteTenant(ctx context.Context, id uuid.UUID) error
 
 	GetTenantUsageData(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.GetTenantUsageDataRow, error)
+
+	CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error)
 }
 
 type tenantRepository struct {
@@ -369,13 +371,9 @@ func (r *tenantRepository) UpdateTenant(ctx context.Context, id uuid.UUID, opts 
 		params.Name = sqlchelpers.TextFromStr(*opts.Name)
 	}
 
-	if opts.AnalyticsOptOut != nil {
-		params.AnalyticsOptOut = sqlchelpers.BoolFromBoolean(*opts.AnalyticsOptOut)
-	}
+	params.AnalyticsOptOut = opts.AnalyticsOptOut
 
-	if opts.AlertMemberEmails != nil {
-		params.AlertMemberEmails = sqlchelpers.BoolFromBoolean(*opts.AlertMemberEmails)
-	}
+	params.AlertMemberEmails = opts.AlertMemberEmails
 
 	if opts.Version != nil {
 		params.Version = opts.Version
@@ -430,7 +428,7 @@ func (r *tenantRepository) CreateTenantMember(ctx context.Context, tenantId uuid
 			Tenantid:        tenantId,
 			Userid:          opts.UserId,
 			Role:            enums.TenantMemberRole(opts.Role),
-			CanViewPayloads: canViewPayloadsParam(opts.CanViewPayloads),
+			CanViewPayloads: opts.CanViewPayloads,
 		},
 	)
 
@@ -540,9 +538,7 @@ func (r *tenantRepository) UpdateTenantMember(ctx context.Context, tenantId uuid
 		params.Role = new(enums.TenantMemberRole(*opts.Role))
 	}
 
-	if opts.CanViewPayloads != nil {
-		params.CanViewPayloads = sqlchelpers.BoolFromBoolean(*opts.CanViewPayloads)
-	}
+	params.CanViewPayloads = opts.CanViewPayloads
 
 	updatedMember, err := r.queries.UpdateTenantMember(
 		ctx,
@@ -966,10 +962,6 @@ func getPartitionName() pgtype.Text {
 	return sqlchelpers.TextFromStr(hostname)
 }
 
-func canViewPayloadsParam(v *bool) pgtype.Bool {
-	if v == nil {
-		return pgtype.Bool{}
-	}
-
-	return sqlchelpers.BoolFromBoolean(*v)
+func (r *tenantRepository) CountTenantFeatureUsage(ctx context.Context, tenantIds []uuid.UUID) ([]*sqlcv1.CountTenantFeatureUsageRow, error) {
+	return r.queries.CountTenantFeatureUsage(ctx, r.pool.ForShared(), tenantIds)
 }

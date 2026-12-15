@@ -4,19 +4,16 @@ import { ThreeColumnLayout } from '@/components/layout/three-column-layout';
 import { SidePanel } from '@/components/v1/nav/side-panel';
 import { Loading } from '@/components/v1/ui/loading';
 import useControlPlane from '@/hooks/use-control-plane';
-import { FeatureFlagId, useIsFeatureEnabled } from '@/hooks/use-feature-flags';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { useTenantEntitlements } from '@/hooks/use-tenant-entitlements';
 import { queries } from '@/lib/api';
-import {
-  MembershipsContextType,
-  UserContextType,
-  useContextFromParent,
-} from '@/lib/outlet';
+import type { MembershipsContextType, UserContextType } from '@/lib/outlet';
+import { useContextFromParent } from '@/lib/outlet';
 import { OutletWithContext, useOutletContext } from '@/lib/router-helpers';
 import { useQueryClient } from '@tanstack/react-query';
-import { ReactNode, useEffect, useMemo } from 'react';
+import type { ReactNode } from 'react';
+import { useEffect, useMemo } from 'react';
 
 export function MainShell({ children }: { children?: ReactNode }) {
   const ctx = useOutletContext<UserContextType & MembershipsContextType>();
@@ -46,11 +43,6 @@ export function MainShell({ children }: { children?: ReactNode }) {
   const hasServerlessEndpoints = !!entitlements?.serverlessOperator;
   const hasSandboxProviders = !!entitlements?.sandboxOperator;
 
-  const { isEnabled: isConcurrencyEnabled } = useIsFeatureEnabled(
-    FeatureFlagId.ConcurrencyPageEnabled,
-    false,
-  );
-
   const navSections = useMemo(
     () =>
       sideNavItems({
@@ -60,7 +52,6 @@ export function MainShell({ children }: { children?: ReactNode }) {
         hasServerlessEndpoints,
         hasSandboxProviders,
         hasDurableStreams,
-        isConcurrencyEnabled,
       }),
     [
       canBill,
@@ -69,7 +60,6 @@ export function MainShell({ children }: { children?: ReactNode }) {
       hasServerlessEndpoints,
       hasSandboxProviders,
       hasDurableStreams,
-      isConcurrencyEnabled,
     ],
   );
 

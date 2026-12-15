@@ -10,7 +10,7 @@ import { Api as ControlPlaneApi } from './generated/control-plane/Api';
 import { config } from '@/config';
 import { isRetryableRequestError } from '@/lib/query-retry';
 import queryClient from '@/query-client';
-import { InternalAxiosRequestConfig } from 'axios';
+import type { InternalAxiosRequestConfig } from 'axios';
 import qs from 'qs';
 import { validate as validateUuid } from 'uuid';
 
@@ -189,7 +189,7 @@ export const controlPlaneMetaQuery = {
   queryFn: async (): Promise<ControlPlaneMetaResponse | null> => {
     try {
       return await controlPlaneApi.metadataGet();
-    } catch (err) {
+    } catch (error) {
       // The control plane doesn't appear or disappear at runtime; once we
       // have an answer (including a definitive null), keep serving it so a
       // transient failure can't flip the app into "control plane disabled"
@@ -207,12 +207,12 @@ export const controlPlaneMetaQuery = {
       // First load: a non-retryable 4xx (404 on OSS deployments without a
       // control plane) is a definitive "no control plane" answer. Retryable
       // statuses (408/429) are transient and must not be cached as one.
-      const status = getApiErrorStatus(err);
+      const status = getApiErrorStatus(error);
       if (
         status &&
         status >= 400 &&
         status < 500 &&
-        !isRetryableRequestError(err)
+        !isRetryableRequestError(error)
       ) {
         return null;
       }
@@ -220,7 +220,7 @@ export const controlPlaneMetaQuery = {
       // First load with a transient error (network, timeout, 408/429, 5xx):
       // fail so React Query retries, rather than caching "disabled" for
       // staleTime.
-      throw err;
+      throw error;
     }
   },
   // Whether the control plane exists doesn't change at runtime, so a longer
@@ -293,13 +293,13 @@ export async function exchangeTokenInterceptor(
     config.withCredentials = false;
     config.headers.set('Authorization', `Bearer ${exchangeToken.token}`);
     config.headers.set('X-Exchange-Token', 'true');
-  } catch (err) {
+  } catch (error) {
     console.error('[exchange-token interceptor] failed to get token', {
       url: config.url,
       tenantId,
-      err,
+      err: error,
     });
-    throw new ExchangeTokenFetchError(tenantId, err);
+    throw new ExchangeTokenFetchError(tenantId, error);
   }
 
   return config;

@@ -1,9 +1,6 @@
-import {
-  V1TaskStatus,
-  WorkerStatus,
-  type V1TaskRunMetric,
-  type Worker,
-} from '@/lib/api';
+import type { V1TaskStatus } from '@/lib/api';
+import { WorkerStatus } from '@/lib/api';
+import type { V1TaskRunMetric, Worker } from '@/lib/api';
 
 // Worker utilization is defined as occupied slots / total slots across ACTIVE
 // workers only. For each ACTIVE worker we sum, over every slot type in its
@@ -57,6 +54,7 @@ export function totalTaskCount(metrics: V1TaskRunMetric[] | undefined): number {
 // Sum of queued step-run counts across the queue map returned by
 // getStepRunQueueMetrics. The map is typed as `object` in the generated
 // client; values are per-queue counts.
+// oxlint-disable-next-line quality/no-object-parameters
 export function sumQueueMetrics(queues: object | undefined): number {
   if (!queues) {
     return 0;
@@ -75,7 +73,7 @@ export function truncateError(message: string | undefined): string {
     return '';
   }
 
-  const normalized = message.replace(/\s+/g, ' ').trim();
+  const normalized = message.replaceAll(/\s+/g, ' ').trim();
   if (normalized.length <= ERROR_MAX_CHARS) {
     return normalized;
   }

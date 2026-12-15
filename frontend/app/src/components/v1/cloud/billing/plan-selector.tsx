@@ -10,7 +10,7 @@ import {
 import { Spinner } from '@/components/v1/ui/loading';
 import useControlPlane from '@/hooks/use-control-plane';
 import { queries } from '@/lib/api';
-import {
+import type {
   Coupon,
   SubscriptionPlan,
   SubscriptionPlanFeatureGroup,

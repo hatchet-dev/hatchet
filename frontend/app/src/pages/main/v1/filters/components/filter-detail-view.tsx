@@ -1,5 +1,6 @@
 import { useFilterDetails, useFilters } from '../hooks/use-filters';
-import { updateFilterSchema, UpdateFilterFormData } from '../schemas';
+import type { UpdateFilterFormData } from '../schemas';
+import { updateFilterSchema } from '../schemas';
 import { Button } from '@/components/v1/ui/button';
 import {
   Dialog,
@@ -247,7 +248,7 @@ export function FilterDetailView({ filterId }: FilterDetailViewProps) {
                   placeholder='{"key": "value"} or leave empty for {}'
                   className="min-h-[120px] font-mono text-sm"
                   onChange={(e) => {
-                    register('payload').onChange(e);
+                    void register('payload').onChange(e);
                     setPayloadError(null);
                   }}
                 />

@@ -6,7 +6,7 @@ import { Button } from '@/components/v1/ui/button';
 import { Spinner } from '@/components/v1/ui/loading.tsx';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import { Tenant, TenantMember } from '@/lib/api';
+import type { Tenant, TenantMember } from '@/lib/api';
 import { globalEmitter } from '@/lib/global-emitter';
 import { cn } from '@/lib/utils';
 import useApiMeta from '@/pages/auth/hooks/use-api-meta';
@@ -82,7 +82,7 @@ export function TenantSwitcher({
             id: 'new-tenant',
             label: 'New tenant',
             icon: <PlusIcon className="size-3.5" />,
-            dataCy: 'new-tenant',
+            testId: 'new-tenant',
             onSelect: () => {
               globalEmitter.emit('create-new-tenant', {});
               setOpen(false);

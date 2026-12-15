@@ -396,7 +396,7 @@ func buildEventEmittedSpan(
 }
 
 func (tc *OLAPControllerImpl) synthesizeEngineSpans(ctx context.Context, tenantId uuid.UUID, events []engineSpanEvent) {
-	if len(events) == 0 {
+	if !tc.observabilityEnabled || len(events) == 0 {
 		return
 	}
 

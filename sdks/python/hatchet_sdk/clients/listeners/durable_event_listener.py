@@ -158,7 +158,7 @@ InvocationCount = int
 PendingCallback = tuple[TaskExternalId, InvocationCount, BranchId, NodeId]
 PendingEventAck = tuple[TaskExternalId, InvocationCount]
 PendingEvictionAck = tuple[TaskExternalId, InvocationCount]
-CompletionOrderKey = tuple[TaskExternalId, InvocationCount]
+InvocationKey = tuple[TaskExternalId, InvocationCount]
 
 
 def _swallow_future_result(
@@ -169,7 +169,7 @@ def _swallow_future_result(
 
 
 @dataclass
-class OrderedCompletionQueue:
+class OrderedSatisfiedEntryQueue:
     pending: deque[tuple[PendingCallback, "DurableTaskEventLogEntryResult"]] = field(
         default_factory=deque[tuple[PendingCallback, DurableTaskEventLogEntryResult]]
     )
@@ -217,17 +217,17 @@ class DurableEventListener:
             asyncio.Future[DurableTaskEventLogEntryResult]
         ](on_evict=self._cancel_superseded_callback)
 
-        # Completions held in server delivery order until their waiters can
-        # consume them without overtaking an earlier-delivered completion.
+        # Satisfied entries held in server delivery order until their waiters can
+        # consume them without overtaking an earlier-delivered entry.
         # The TTL only garbage-collects queues for invocations that died
         # without consuming everything; the server stall-evicts long before.
-        self._ordered_completions: TTLCache[
-            CompletionOrderKey, OrderedCompletionQueue
+        self._ordered_satisfied_entries: TTLCache[
+            InvocationKey, OrderedSatisfiedEntryQueue
         ] = TTLCache(ttl=timedelta(minutes=5))
 
         # Reported in worker status requests so that after a reconnect the server resumes
         # ordered delivery where this worker left off instead of waiting for orders it already sent.
-        self._highest_received_satisfied_orders: dict[CompletionOrderKey, int] = {}
+        self._highest_received_satisfied_orders: dict[InvocationKey, int] = {}
 
         self._receive_task: asyncio.Task[None] | None = None
         self._send_task: asyncio.Task[None] | None = None
@@ -311,7 +311,7 @@ class DurableEventListener:
 
     async def stop(self) -> None:
         self._running = False
-        self._ordered_completions.stop_eviction_job()
+        self._ordered_satisfied_entries.stop_eviction_job()
 
         self._fail_all_pending(Exception("DurableListener stopped"))
 
@@ -429,7 +429,7 @@ class DurableEventListener:
             if not future.done():
                 future.set_exception(exc)
         self._pending_callbacks.clear()
-        self._ordered_completions.clear()
+        self._ordered_satisfied_entries.clear()
         self._highest_received_satisfied_orders.clear()
 
     async def _receive_loop(self) -> None:
@@ -551,14 +551,14 @@ class DurableEventListener:
                 completed.ref.node_id,
             )
             result = DurableTaskEventLogEntryResult.from_proto(completed)
-            order_key: CompletionOrderKey = (
+            order_key: InvocationKey = (
                 completed.ref.durable_task_external_id,
                 completed.ref.invocation_count,
             )
             queue = (
-                self._ordered_completions[order_key]
-                if order_key in self._ordered_completions
-                else OrderedCompletionQueue()
+                self._ordered_satisfied_entries[order_key]
+                if order_key in self._ordered_satisfied_entries
+                else OrderedSatisfiedEntryQueue()
             )
             if completed.HasField("satisfied_order"):
                 self._highest_received_satisfied_orders[order_key] = max(
@@ -568,7 +568,7 @@ class DurableEventListener:
             if completed_key not in queue.delivered:
                 queue.enqueue(completed_key, result)
             elif completed_key not in queue.pending_keys:
-                # Re-delivery of a completion that already drained (reconnect,
+                # Re-delivery of a satisfied entry that was already delivered (reconnect,
                 # worker-status re-send, or a repeated wait on a node deduped by
                 # child key). Its satisfied_order was released before anything
                 # still queued, so handing it straight to a waiter keeps order.
@@ -577,8 +577,8 @@ class DurableEventListener:
                     del self._pending_callbacks[completed_key]
                     if not redelivered_future.done():
                         redelivered_future.set_result(result)
-            self._ordered_completions[order_key] = queue
-            self._drain_ordered_completions(order_key)
+            self._ordered_satisfied_entries[order_key] = queue
+            self._deliver_ordered_satisfied_entries(order_key)
         elif response.HasField("eviction_ack"):
             eviction_ack = response.eviction_ack
             eviction_key = (
@@ -775,17 +775,17 @@ class DurableEventListener:
 
         return await self._await_event_ack(key, future)
 
-    def _drain_ordered_completions(self, order_key: CompletionOrderKey) -> None:
-        """Hand queued completions to their waiters strictly in delivery order.
+    def _deliver_ordered_satisfied_entries(self, order_key: InvocationKey) -> None:
+        """Hand queued satisfied entries to their waiters strictly in delivery order.
 
-        Stops at the first completion whose waiter has not registered yet:
-        releasing a later completion first would resume its coroutine ahead of
+        Stops at the first entry whose waiter has not registered yet:
+        releasing a later entry first would resume its coroutine ahead of
         the recorded order and diverge the re-emitted event sequence.
         """
-        if order_key not in self._ordered_completions:
+        if order_key not in self._ordered_satisfied_entries:
             return
 
-        queue = self._ordered_completions[order_key]
+        queue = self._ordered_satisfied_entries[order_key]
 
         while queue.pending:
             head_key, result = queue.pending[0]
@@ -798,7 +798,7 @@ class DurableEventListener:
             if not future.done():
                 future.set_result(result)
 
-    ## we need this so that a memo wait + completion before a wait doesn't cause a hang / deadlock
+    ## we need this so that a memo wait + satisfied entry before a wait doesn't cause a hang / deadlock
     def consume_callback_without_blocking(
         self,
         durable_task_external_id: str,
@@ -814,7 +814,9 @@ class DurableEventListener:
         future.add_done_callback(_swallow_future_result)
         self._pending_callbacks[key] = future
         self._register_waiting_key(key)
-        self._drain_ordered_completions((durable_task_external_id, invocation_count))
+        self._deliver_ordered_satisfied_entries(
+            (durable_task_external_id, invocation_count)
+        )
 
     async def wait_for_callback(
         self,
@@ -831,7 +833,9 @@ class DurableEventListener:
         future: asyncio.Future[DurableTaskEventLogEntryResult] = asyncio.Future()
         self._pending_callbacks[key] = future
         self._register_waiting_key(key)
-        self._drain_ordered_completions((durable_task_external_id, invocation_count))
+        self._deliver_ordered_satisfied_entries(
+            (durable_task_external_id, invocation_count)
+        )
         if not future.done():
             self._schedule_worker_status_send()
         return await future
@@ -839,7 +843,7 @@ class DurableEventListener:
     def cleanup_task_state(
         self, durable_task_external_id: str, invocation_count: int
     ) -> None:
-        """Remove pending callbacks, acks, and buffered completions for old invocations of a task."""
+        """Remove pending callbacks, acks, and buffered satisfied entries for old invocations of a task."""
         stale_cb_keys = [
             k
             for k in self._pending_callbacks
@@ -862,11 +866,11 @@ class DurableEventListener:
 
         stale_order_keys = [
             ok
-            for ok in self._ordered_completions
+            for ok in self._ordered_satisfied_entries
             if ok[0] == durable_task_external_id and ok[1] <= invocation_count
         ]
         for ok in stale_order_keys:
-            del self._ordered_completions[ok]
+            del self._ordered_satisfied_entries[ok]
 
         stale_received_order_keys = [
             ok

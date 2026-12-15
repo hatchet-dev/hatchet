@@ -48,7 +48,7 @@ function cleanParams(state: ParamState): ParamState | undefined {
       hasValue = true;
     }
   }
-  return hasValue ? (cleaned as ParamState) : undefined;
+  return hasValue ? cleaned : undefined;
 }
 
 function patchToParams(patch: {

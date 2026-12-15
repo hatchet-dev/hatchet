@@ -10,8 +10,8 @@ import {
   TIME_WINDOW_LABELS,
   TIME_WINDOW_PRESETS,
   isTimeWindowOutsideRetention,
-  type TimeWindowPreset,
 } from '@/lib/utils/retention';
+import type { TimeWindowPreset } from '@/lib/utils/retention';
 import { Lock } from 'lucide-react';
 
 const PRESETS: { value: TimeWindowPreset | 'custom'; label: string }[] = [

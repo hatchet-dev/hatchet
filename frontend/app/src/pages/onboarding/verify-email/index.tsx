@@ -47,9 +47,9 @@ export async function loader({ request }: { request: Request }) {
 }
 
 function VerifyEmailInner() {
-  const res = useLoaderData({
+  const res: Awaited<ReturnType<typeof loader>> = useLoaderData({
     from: appRoutes.onboardingVerifyRoute.to,
-  }) as Awaited<ReturnType<typeof loader>>;
+  });
   const { capture } = useAnalytics();
   const { userUpdateLogoutMutation } = useUserApi();
 

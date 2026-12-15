@@ -1,7 +1,5 @@
-import {
-  CloudOrganizationSettings,
-  OrganizationSettingsSection,
-} from '@/pages/main/v1/tenant-settings/organization';
+import type { OrganizationSettingsSection } from '@/pages/main/v1/tenant-settings/organization';
+import { CloudOrganizationSettings } from '@/pages/main/v1/tenant-settings/organization';
 import { appRoutes } from '@/router';
 import { useParams } from '@tanstack/react-router';
 

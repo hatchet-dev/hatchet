@@ -3,11 +3,11 @@
  * with `DurableListenerClient` over gRPC; here every durable event becomes a
  * `{ request }` frame with a sequence id, acks come back as `{ response }` frames, and
  * `entryCompleted` responses resolve the callback registered for their `(branchId, nodeId)`
- * in delivery order, the way the SDK's ordered-completion queue does.
+ * in delivery order, the way the SDK's ordered satisfied-entry queue does.
  *
  * The operator allows one ack-bearing request in flight; requests queue here so a task
  * that fans out never trips that rule. The inline wait budget is measured from the ack
- * that created an entry to the moment its completion is awaited past the budget; when it
+ * that created an entry to the moment its satisfied entry is awaited past the budget; when it
  * elapses the transport tells the invocation, which evicts.
  */
 import {
@@ -67,19 +67,19 @@ export interface FrameTransportOptions {
   durableTaskExternalId: string;
   invocationCount: number;
   inlineWaitBudgetMs: number;
-  /** Called once when an awaited completion outlives the inline budget. */
+  /** Called once when an awaited entry is not satisfied within the inline budget. */
   onBudgetElapsed: (reason: string) => void;
   /** Called when the operator reports an engine-side error for the invocation. */
   onEngineError: (error: Error) => void;
   /** Called when the engine superseded the invocation. */
   onServerEvict: (reason: string) => void;
   /**
-   * Called once when the operator breaks the protocol (a completion whose payload is not
-   * JSON, more pending completions than `maxPendingCompletions`); pending work has been
+   * Called once when the operator breaks the protocol (a satisfied entry whose payload is not
+   * JSON, more pending satisfied entries than `maxPendingCompletions`); pending work has been
    * failed already. Without it the transport only fails its pending work.
    */
   onProtocolError?: (reason: string) => void;
-  /** How many completions are kept for entries whose waiter is not installed yet. */
+  /** How many satisfied entries are kept for entries whose waiter is not installed yet. */
   maxPendingCompletions?: number;
   /** Where dropped frames are reported; defaults to the global console. */
   console?: ConsoleLike;
@@ -137,9 +137,9 @@ export class FrameTransport implements DurableTransport {
     [];
 
   private callbacks = new Map<string, Deferred<DurableTaskEventLogEntryResult>>();
-  private completions: Array<{ key: string; result: DurableTaskEventLogEntryResult }> = [];
+  private satisfiedEntries: Array<{ key: string; result: DurableTaskEventLogEntryResult }> = [];
   private delivered = new Set<string>();
-  private draining = false;
+  private deliveringSatisfiedEntries = false;
 
   private ackedAt = new Map<string, number>();
   private budgetTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -215,7 +215,7 @@ export class FrameTransport implements DurableTransport {
     }
 
     if (response.entryCompleted) {
-      this.handleCompletion(response.entryCompleted);
+      this.handleSatisfiedEntry(response.entryCompleted);
       return;
     }
 
@@ -271,11 +271,11 @@ export class FrameTransport implements DurableTransport {
     this.options.onProtocolError?.(reason);
   }
 
-  private handleCompletion(completed: DurableTaskEventLogEntryCompletedResponse): void {
+  private handleSatisfiedEntry(completed: DurableTaskEventLogEntryCompletedResponse): void {
     const { ref } = completed;
 
     if (!this.isOwn(ref)) {
-      this.out.warn(`[hatchet] dropping ${this.foreign('a completion', ref).message}`);
+      this.out.warn(`[hatchet] dropping ${this.foreign('a satisfied entry', ref).message}`);
       return;
     }
 
@@ -286,23 +286,23 @@ export class FrameTransport implements DurableTransport {
       result = entryResult(completed, ref);
     } catch (err) {
       this.protocolError(
-        `the completion payload for entry ${key} is not JSON: ${errorMessage(err)}`
+        `the satisfied entry payload for entry ${key} is not JSON: ${errorMessage(err)}`
       );
       return;
     }
 
     if (!this.delivered.has(key)) {
-      if (this.completions.length >= this.maxPendingCompletions) {
+      if (this.satisfiedEntries.length >= this.maxPendingCompletions) {
         this.protocolError(
-          `more than ${this.maxPendingCompletions} completions are pending without a waiter`
+          `more than ${this.maxPendingCompletions} satisfied entries are pending without a waiter`
         );
         return;
       }
 
       this.delivered.add(key);
-      this.completions.push({ key, result });
-    } else if (this.completions.every((entry) => entry.key !== key)) {
-      // A re-delivered completion that already drained; hand it straight to a waiter.
+      this.satisfiedEntries.push({ key, result });
+    } else if (this.satisfiedEntries.every((entry) => entry.key !== key)) {
+      // A re-delivered satisfied entry that was already delivered; hand it straight to a waiter.
       const waiter = this.callbacks.get(key);
 
       if (waiter) {
@@ -310,35 +310,35 @@ export class FrameTransport implements DurableTransport {
       }
     }
 
-    this.drain();
+    this.deliverSatisfiedEntriesInOrder();
   }
 
   /**
-   * Hands queued completions to their waiters strictly in delivery order, stopping at the
+   * Hands queued satisfied entries to their waiters strictly in delivery order, stopping at the
    * first one whose waiter has not registered yet, with a macrotask boundary between
    * releases, as the worker's listener keeps: a resumed waiter then runs through every
-   * nested promise callback to its next durable event before the following completion
+   * nested promise callback to its next durable event before the following satisfied entry
    * lands, so two branches resumed together emit their next events in release order
    * rather than in the order their continuations happened to be attached. A microtask is
    * not enough for a wait with more nested callbacks than its neighbour.
    */
-  private drain(): void {
-    if (this.draining) {
+  private deliverSatisfiedEntriesInOrder(): void {
+    if (this.deliveringSatisfiedEntries) {
       return;
     }
 
-    this.draining = true;
+    this.deliveringSatisfiedEntries = true;
 
     const step = (): void => {
-      const [head] = this.completions;
+      const [head] = this.satisfiedEntries;
       const waiter = head ? this.callbacks.get(head.key) : undefined;
 
       if (!head || !waiter) {
-        this.draining = false;
+        this.deliveringSatisfiedEntries = false;
         return;
       }
 
-      this.completions.shift();
+      this.satisfiedEntries.shift();
       this.settleCallback(head.key, waiter, head.result);
       nextTurn(step);
     };
@@ -550,7 +550,7 @@ export class FrameTransport implements DurableTransport {
     if (!d) {
       d = deferred<DurableTaskEventLogEntryResult>();
       this.callbacks.set(key, d);
-      this.drain();
+      this.deliverSatisfiedEntriesInOrder();
     }
 
     if (this.callbacks.has(key)) {
@@ -638,7 +638,7 @@ export class FrameTransport implements DurableTransport {
     }
 
     this.callbacks.set(key, deferred<DurableTaskEventLogEntryResult>());
-    this.drain();
+    this.deliverSatisfiedEntriesInOrder();
   }
 
   async sendMemoCompletedNotification(
@@ -715,7 +715,7 @@ export class FrameTransport implements DurableTransport {
     }
 
     this.callbacks.clear();
-    this.completions = [];
+    this.satisfiedEntries = [];
   }
 
   /** Clears timers and pending state; the invocation is over. */

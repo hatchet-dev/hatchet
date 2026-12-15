@@ -1,14 +1,9 @@
 import source from '../copy.mdx?raw';
-import {
-  CopyKey,
-  CopyParams,
-  CopyRef,
-  createCopy,
-  parseCopy,
-  ref,
-} from '../lib/copy';
+import type { CopyKey, CopyParams, CopyRef } from '../lib/copy';
+import { createCopy, parseCopy, ref } from '../lib/copy';
 import { cn } from '@/lib/utils';
-import { Fragment, ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { Fragment } from 'react';
 
 const { resolveText, resolveList } = createCopy(parseCopy(source));
 

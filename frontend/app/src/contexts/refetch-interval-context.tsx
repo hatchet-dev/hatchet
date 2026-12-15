@@ -1,16 +1,16 @@
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
-import {
-  RefetchInterval,
+import type {
   RefetchIntervalOption,
   LabeledRefetchInterval,
 } from '@/lib/api/refetch-interval';
+import { RefetchInterval } from '@/lib/api/refetch-interval';
 import { useLocation } from '@tanstack/react-router';
+import type { ReactNode } from 'react';
 import {
   createContext,
   useCallback,
   useContext,
   useMemo,
-  ReactNode,
   useEffect,
 } from 'react';
 

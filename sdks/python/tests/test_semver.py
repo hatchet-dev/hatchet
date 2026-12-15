@@ -1,4 +1,4 @@
-from hatchet_sdk.deprecated.deprecation import parse_semver, semver_less_than
+from hatchet_sdk.engine_version import parse_semver, semver_less_than
 
 
 def test_parse_semver_standard_version_with_v_prefix() -> None:

@@ -51,9 +51,12 @@ func (s *Scheduler) RunOptimisticSchedulingFromEvents(ctx context.Context, tenan
 			return s.signaler.SignalEventsCreated(ctx, tenantId, eventIdToOpts, eventRes.EventExternalIdToRuns)
 		})
 
-		eg.Go(func() error {
-			return s.signaler.SignalCELEvaluationFailures(ctx, tenantId, eventRes.CELEvaluationFailures)
-		})
+		// a message without failures makes its consumer write nothing, in a round trip of its own
+		if len(eventRes.CELEvaluationFailures) > 0 {
+			eg.Go(func() error {
+				return s.signaler.SignalCELEvaluationFailures(ctx, tenantId, eventRes.CELEvaluationFailures)
+			})
+		}
 
 		eg.Go(func() error {
 			return s.signaler.SignalCreated(ctx, tenantId, eventRes.Tasks, eventRes.Dags)

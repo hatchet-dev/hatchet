@@ -2,11 +2,13 @@ import { AuthMethod } from './components/auth-method';
 import { AuthSetup } from './components/auth-setup';
 import { SourceName } from './components/source-name';
 import { WebhookActionsCell } from './components/webhook-columns';
+import type {
+  WebhookFormData,
+  WebhookUpdateFormData,
+} from './hooks/use-webhooks';
 import {
   useWebhooks,
-  WebhookFormData,
   webhookFormSchema,
-  WebhookUpdateFormData,
   webhookUpdateFormSchema,
 } from './hooks/use-webhooks';
 import { EmptyState } from '@/components/v1/molecules/empty-state/empty-state';
@@ -33,9 +35,8 @@ import {
 } from '@/components/v1/ui/select';
 import { Switch } from '@/components/v1/ui/switch';
 import useCanWrite from '@/hooks/use-can-write';
+import type { V1CreateWebhookRequest, V1Webhook } from '@/lib/api';
 import {
-  V1CreateWebhookRequest,
-  V1Webhook,
   V1WebhookAuthType,
   V1WebhookHMACAlgorithm,
   V1WebhookHMACEncoding,
@@ -239,9 +240,10 @@ const buildWebhookPayload = (data: WebhookFormData): V1CreateWebhookRequest => {
               signingSecret: data.signingSecret,
             },
           };
-        default:
+        default: {
           const exhaustiveCheck: never = data.authType;
           throw new Error(`Unhandled auth type: ${exhaustiveCheck}`);
+        }
       }
     case V1WebhookSourceName.GITHUB:
       if (!data.signingSecret) {
@@ -351,9 +353,10 @@ const buildWebhookPayload = (data: WebhookFormData): V1CreateWebhookRequest => {
           signingSecret: data.signingSecret,
         },
       };
-    default:
+    default: {
       const exhaustiveCheck: never = data.sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -367,9 +370,10 @@ const createSourceInlineDescription = (sourceName: V1WebhookSourceName) => {
     case V1WebhookSourceName.SLACK:
     case V1WebhookSourceName.SVIX:
       return '';
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -383,9 +387,10 @@ const createEventKeyPlaceholder = (sourceName: V1WebhookSourceName) => {
     case V1WebhookSourceName.STRIPE:
     case V1WebhookSourceName.SVIX:
       return 'input.id';
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -407,9 +412,10 @@ const SourceCaption = ({ sourceName }: { sourceName: V1WebhookSourceName }) => {
     case V1WebhookSourceName.SLACK:
     case V1WebhookSourceName.SVIX:
       return '';
-    default:
+    default: {
       const exhaustiveCheck: never = sourceName;
       throw new Error(`Unhandled source name: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -451,8 +457,8 @@ const CreateWebhookModal = () => {
         await navigator.clipboard.writeText(createWebhookURL(webhookName));
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
-      } catch (err) {
-        console.error('Failed to copy URL:', err);
+      } catch (error) {
+        console.error('Failed to copy URL:', error);
       }
     }
   }, [webhookName, createWebhookURL]);

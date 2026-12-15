@@ -1,10 +1,12 @@
 import { config } from './config';
+import { cliAuthorizeSearchSchema } from './pages/cli/authorize/search';
 import { NotFound } from './pages/error/components/not-found';
 import ErrorBoundary from './pages/error/index.tsx';
 import { concurrencySearchSchema } from './pages/main/v1/concurrency/search';
 import Root from './pages/root.tsx';
 import { userUniverseQuery } from './providers/user-universe';
-import api, { TenantMember } from '@/lib/api';
+import type { TenantMember } from '@/lib/api';
+import api from '@/lib/api';
 import {
   controlPlaneApi,
   fetchControlPlaneStatus,
@@ -21,7 +23,7 @@ import {
   redirect,
 } from '@tanstack/react-router';
 import { Outlet } from '@tanstack/react-router';
-import { FC } from 'react';
+import type { FC } from 'react';
 import { validate } from 'uuid';
 import { z } from 'zod';
 
@@ -413,6 +415,16 @@ const onboardingNoTenantsRoute = createRoute({
   ),
 });
 
+export const cliAuthorizeRoute = createRoute({
+  getParentRoute: () => authenticatedRoute,
+  path: 'cli/authorize',
+  component: lazyRouteComponent(
+    () => import('./pages/cli/authorize'),
+    'default',
+  ),
+  validateSearch: cliAuthorizeSearchSchema,
+});
+
 const onboardingInvitesRoute = createRoute({
   getParentRoute: () => authenticatedRoute,
   path: 'onboarding/invites',
@@ -474,6 +486,7 @@ const tenantRoute = createRoute({
     );
 
     if (!hasAccess) {
+      // oxlint-disable-next-line typescript/only-throw-error -- the error page reads status and statusText from a thrown Response
       throw new Response('Forbidden', { status: 403, statusText: 'Forbidden' });
     }
 
@@ -1189,6 +1202,7 @@ const routeTree = rootRoute.addChildren([
     onboardingCreateOrganizationRoute,
     onboardingNoTenantsRoute,
     onboardingInvitesRoute,
+    cliAuthorizeRoute,
     organizationsRoute.addChildren([
       organizationSettingsLayoutRoute.addChildren([
         organizationsIndexRoute,
@@ -1281,6 +1295,7 @@ export const appRoutes = {
   onboardingCreateOrganizationRoute,
   onboardingNoTenantsRoute,
   onboardingInvitesRoute,
+  cliAuthorizeRoute,
   tenantRoute,
   tenantEventsRoute,
   tenantLogsRoute,

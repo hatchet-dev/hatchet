@@ -1,6 +1,6 @@
 import { Skeleton } from '@/components/v1/ui/skeleton';
 import { cn } from '@/lib/utils';
-import { type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 export type StatCellProps = {
   label: string;

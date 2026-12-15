@@ -1,17 +1,14 @@
-import {
-  SPAN_STATUSES,
-  SPAN_STATUS_COLORS,
-  type TraceAutocompleteContext,
-} from './types';
-import {
-  type FilterSuggestion,
-  type AutocompleteState,
-  applySuggestion as applyFilterSuggestion,
+import { SPAN_STATUSES, SPAN_STATUS_COLORS } from './types';
+import type { SpanStatus, TraceAutocompleteContext } from './types';
+import { applySuggestion as applyFilterSuggestion } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
+import type {
+  FilterSuggestion,
+  AutocompleteState,
 } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
 
 export type { AutocompleteMode } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
 
-const STATUS_DESCRIPTIONS: Record<string, string> = {
+const STATUS_DESCRIPTIONS: Record<SpanStatus, string> = {
   ok: 'Successful spans',
   error: 'Failed spans',
   unset: 'Spans without explicit status',

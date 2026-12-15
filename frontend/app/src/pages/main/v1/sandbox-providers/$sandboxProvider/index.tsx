@@ -27,7 +27,8 @@ import { ResourceNotFound } from '@/pages/error/components/resource-not-found';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from '@tanstack/react-router';
-import { AxiosError, isAxiosError } from 'axios';
+import type { AxiosError } from 'axios';
+import { isAxiosError } from 'axios';
 import { useMemo, useState } from 'react';
 
 const Row = ({
@@ -63,13 +64,13 @@ function SandboxProviderDetailContent() {
   const [isDisableOpen, setIsDisableOpen] = useState(false);
 
   const providerQuery = useQuery({
-    ...queries.cloud.getSandboxProvider(params.sandboxProvider),
+    ...queries.v1SandboxProviders.get(params.sandboxProvider),
     refetchInterval: SANDBOX_PROVIDERS_REFETCH_INTERVAL_MS,
     retry: (_failureCount, error) => shouldRetryQueryError(error),
   });
 
   const eventsQuery = useQuery({
-    ...queries.cloud.listSandboxProviderEvents(params.sandboxProvider),
+    ...queries.v1SandboxProviders.events(params.sandboxProvider),
     refetchInterval: SANDBOX_PROVIDERS_REFETCH_INTERVAL_MS,
     enabled: !!providerQuery.data,
   });

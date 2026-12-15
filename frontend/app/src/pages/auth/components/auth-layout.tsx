@@ -1,6 +1,6 @@
 import { HeroPanel } from './hero-panel';
 import { config } from '@/config';
-import { CSSProperties, PropsWithChildren } from 'react';
+import type { CSSProperties, PropsWithChildren } from 'react';
 
 export function AuthLayout({ children }: PropsWithChildren) {
   const bgContentStyle = {

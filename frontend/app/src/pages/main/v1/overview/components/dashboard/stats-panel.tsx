@@ -9,7 +9,9 @@ import { queries, V1TaskStatus, WorkerStatus } from '@/lib/api';
 import { useQuery } from '@tanstack/react-query';
 import { RiBarChart2Line } from 'react-icons/ri';
 
-const REFETCH_MS = 20000;
+const REFETCH_MS = 20_000;
+
+const fmt = (n: number) => n.toLocaleString('en-US');
 
 export function StatsPanel({
   tenantId,
@@ -50,8 +52,6 @@ export function StatsPanel({
   const workersConnected = workers.filter(
     (worker) => worker.status === WorkerStatus.ACTIVE,
   ).length;
-
-  const fmt = (n: number) => n.toLocaleString('en-US');
 
   return (
     <PanelCard

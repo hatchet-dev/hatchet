@@ -89,6 +89,28 @@ export const ClientConfigSchema = z.object({
 export type LogConstructor = (context: string, logLevel?: LogLevel) => Logger;
 
 /**
+ * The identity the engine attached to a run triggered with a run token. It never comes from the
+ * task input, so a task can trust it.
+ */
+export interface AuthContext {
+  sessionId: string;
+  sessionMetadata?: Record<string, string>;
+  sandboxId: string;
+  tokenId: string;
+}
+
+/**
+ * Runs on the worker before every task of a `withAuth` client. The fields it returns overwrite
+ * same-named keys of the task input. Throw a `NonRetryableError` to deny the run.
+ * @param auth - The engine-attached auth context, or undefined when the run was not triggered with a run token.
+ * @param ctx - The task execution context.
+ */
+export type AuthHandlerFn<T extends Record<string, any> = Record<string, any>> = (
+  auth: AuthContext | undefined,
+  ctx: Context<any>
+) => T | void | Promise<T | void>;
+
+/**
  * A middleware function that runs before every task invocation.
  * Returns extra fields to replace the task input, or void to skip.
  * @template T - The expected input type for the hook.
@@ -171,5 +193,7 @@ export type ClientConfig = Omit<
 } & {
   logger: LogConstructor;
   middleware?: TaskMiddleware;
+  authHandler?: AuthHandlerFn;
+  requiresAuth?: boolean;
 };
 export type ClientTLSConfig = z.infer<typeof ClientTLSConfigSchema>;

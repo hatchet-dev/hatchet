@@ -1,5 +1,5 @@
 import { billingUsageDismissKey } from './dismissed';
-import { Notification, NotificationColor } from './types';
+import type { Notification, NotificationColor } from './types';
 import {
   dailyLimitAlerts,
   shouldNotifyUsageFeature,
@@ -7,11 +7,9 @@ import {
 import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
-import { OrganizationUsageFeature } from '@/lib/api/generated/control-plane/data-contracts';
-import {
-  getUsageLimitStatus,
-  ResourceLimitStatus,
-} from '@/lib/resource-limit-status';
+import type { OrganizationUsageFeature } from '@/lib/api/generated/control-plane/data-contracts';
+import type { ResourceLimitStatus } from '@/lib/resource-limit-status';
+import { getUsageLimitStatus } from '@/lib/resource-limit-status';
 import { useAppContext } from '@/providers/app-context';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';

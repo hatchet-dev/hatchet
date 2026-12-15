@@ -19,6 +19,6 @@ case "$pv" in
     ;;
 esac
 
-poetry install --extras docs --no-interaction
+poetry install --with docs --no-interaction
 
 poetry run python -m docs.generator.generate "$@"

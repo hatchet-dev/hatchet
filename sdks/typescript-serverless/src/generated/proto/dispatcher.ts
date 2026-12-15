@@ -503,7 +503,11 @@ export interface AssignedAction {
     | string
     | undefined;
   /** (optional) inserted_at of the assigned task. The DAG operator uses this to prune durable log partitions. */
-  taskInsertedAt?: Date | undefined;
+  taskInsertedAt?:
+    | Date
+    | undefined;
+  /** (optional) JSON auth context the engine attached to the run */
+  authContext?: string | undefined;
 }
 
 export interface BatchStartPayload {
@@ -1761,6 +1765,7 @@ function createBaseAssignedAction(): AssignedAction {
     batchStartPayload: undefined,
     batchKey: undefined,
     taskInsertedAt: undefined,
+    authContext: undefined,
   };
 }
 
@@ -1852,6 +1857,9 @@ export const AssignedAction: MessageFns<AssignedAction> = {
     }
     if (message.taskInsertedAt !== undefined) {
       Timestamp.encode(toTimestamp(message.taskInsertedAt), writer.uint32(234).fork()).join();
+    }
+    if (message.authContext !== undefined) {
+      writer.uint32(242).string(message.authContext);
     }
     return writer;
   },
@@ -2095,6 +2103,14 @@ export const AssignedAction: MessageFns<AssignedAction> = {
           message.taskInsertedAt = fromTimestamp(Timestamp.decode(reader, reader.uint32()));
           continue;
         }
+        case 30: {
+          if (tag !== 242) {
+            break;
+          }
+
+          message.authContext = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -2229,6 +2245,11 @@ export const AssignedAction: MessageFns<AssignedAction> = {
         : isSet(object.task_inserted_at)
         ? fromJsonTimestamp(object.task_inserted_at)
         : undefined,
+      authContext: isSet(object.authContext)
+        ? globalThis.String(object.authContext)
+        : isSet(object.auth_context)
+        ? globalThis.String(object.auth_context)
+        : undefined,
     };
   },
 
@@ -2321,6 +2342,9 @@ export const AssignedAction: MessageFns<AssignedAction> = {
     if (message.taskInsertedAt !== undefined) {
       obj.taskInsertedAt = message.taskInsertedAt.toISOString();
     }
+    if (message.authContext !== undefined) {
+      obj.authContext = message.authContext;
+    }
     return obj;
   },
 
@@ -2360,6 +2384,7 @@ export const AssignedAction: MessageFns<AssignedAction> = {
       : undefined;
     message.batchKey = object.batchKey ?? undefined;
     message.taskInsertedAt = object.taskInsertedAt ?? undefined;
+    message.authContext = object.authContext ?? undefined;
     return message;
   },
 };

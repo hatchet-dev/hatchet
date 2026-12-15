@@ -14,7 +14,9 @@ export function CopyWorkflowConfigButton({
       variant="outline"
       size="sm"
       onClick={() => {
-        navigator.clipboard.writeText(JSON.stringify(workflowConfig ?? {}));
+        void navigator.clipboard.writeText(
+          JSON.stringify(workflowConfig ?? {}),
+        );
         setCopySuccess(true);
         setTimeout(() => setCopySuccess(false), 2000);
       }}

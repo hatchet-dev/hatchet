@@ -1,0 +1,9 @@
+module Hatchet
+  module Features
+    class DynamicDags
+      def initialize: (client: Client) -> void
+      def get: (String workflow_id, tasks: Array[Task]) -> DynamicDag
+      def from_json: (String dag_json, tasks: Array[Task]) -> DynamicDag
+    end
+  end
+end

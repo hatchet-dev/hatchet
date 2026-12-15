@@ -28,6 +28,7 @@ sql:
       - tenants.sql
       - tenant_invites.sql
       - tenant_limits.sql
+      - tenant_feature_usage.sql
       - tenant_entitlements.sql
       - ticker.sql
       - filters.sql
@@ -44,6 +45,7 @@ sql:
       - operator.sql
       - maintenance.sql
       - serverless.sql
+      - sandbox.sql
       - streams.sql
     schema:
       - ../../../sql/schema/v0.sql
@@ -85,6 +87,11 @@ sql:
             go_type:
               import: "github.com/google/uuid"
               type: "UUID"
+              pointer: true
+          - db_type: "pg_catalog.bool"
+            nullable: true
+            go_type:
+              type: "bool"
               pointer: true
           # enums shared with the API layer; hack/sqlc/extract-enums.go moves their sqlc output into pkg/enums
           - db_type: "TenantMemberRole"
@@ -247,6 +254,16 @@ sql:
               import: "github.com/hatchet-dev/hatchet/pkg/enums"
               type: "V1LogLineLevel"
               pointer: true
+          - db_type: "v1_match_condition_action"
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1MatchConditionAction"
+          - db_type: "v1_match_condition_action"
+            nullable: true
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1MatchConditionAction"
+              pointer: true
           - db_type: "v1_otel_span_kind"
             go_type:
               import: "github.com/hatchet-dev/hatchet/pkg/enums"
@@ -336,6 +353,16 @@ sql:
             go_type:
               import: "github.com/hatchet-dev/hatchet/pkg/enums"
               type: "V1ServerlessEndpointKind"
+              pointer: true
+          - db_type: "v1_step_match_condition_kind"
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1StepMatchConditionKind"
+          - db_type: "v1_step_match_condition_kind"
+            nullable: true
+            go_type:
+              import: "github.com/hatchet-dev/hatchet/pkg/enums"
+              type: "V1StepMatchConditionKind"
               pointer: true
           - db_type: "uuidrange"
             go_type:

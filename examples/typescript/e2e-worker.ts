@@ -21,6 +21,7 @@ import {
 } from './concurrency_shared/workflow';
 import { concurrencyWorkflowLevelWorkflow } from './concurrency_workflow_level/workflow';
 import { dag } from './dag/workflow';
+import { dynamicDagGreet, dynamicDagShout, dynamicDagSkipped } from './dynamic_dag/workflow';
 import {
   durableWorkflow,
   waitForSleepTwice,
@@ -89,6 +90,7 @@ import { webhookWorkflow } from './webhooks/workflow';
 import {
   childIndexChild,
   childIndexParent,
+  childIndexBulkParent,
   scenarioTask,
   orchestratorTask,
 } from './child_index/workflow';
@@ -119,6 +121,9 @@ const workflows = [
   concurrencySharedMixedWorkflow,
   concurrencyWorkflowLevelWorkflow,
   dag,
+  dynamicDagGreet,
+  dynamicDagShout,
+  dynamicDagSkipped,
   durableWorkflow,
   waitForSleepTwice,
   spawnChildTask,
@@ -172,6 +177,7 @@ const workflows = [
   webhookWorkflow,
   childIndexChild,
   childIndexParent,
+  childIndexBulkParent,
   scenarioTask,
   orchestratorTask,
   supportAgent,

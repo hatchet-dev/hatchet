@@ -38,6 +38,7 @@ export class Heartbeat {
       const {
         middleware: _m,
         logger: _l,
+        authHandler: _a,
         ...clonableConfig
       } = this.config as Record<string, unknown>;
       this.heartbeatWorker = runThreaded(path.join(__dirname, './heartbeat-worker'), {

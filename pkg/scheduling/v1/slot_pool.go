@@ -36,6 +36,9 @@ type slotPool struct {
 
 	// free is a stack of indexes into slots that are not in use.
 	free []int
+
+	// builtFree is the number of free slots the pool had when it was last built.
+	builtFree int
 }
 
 func (p *slotPool) staleAt(now time.Time) bool {
@@ -93,4 +96,15 @@ func (p *slotPool) reset(slots []*slot, expiresAt time.Time) {
 			p.free = append(p.free, i)
 		}
 	}
+
+	p.builtFree = len(p.free)
+}
+
+// needsRebuildAt reports whether the pool should be rebuilt from the database: it is stale,
+// or at most half of the slots that were free when it was built are still free. A slot stays
+// taken in memory after its task finished, until the pool is rebuilt, so a pool built with no
+// free slot is rebuilt on every call: a release is what gives it a slot, and only a rebuild
+// can see it.
+func (p *slotPool) needsRebuildAt(now time.Time) bool {
+	return p.staleAt(now) || len(p.free) <= p.builtFree/2
 }

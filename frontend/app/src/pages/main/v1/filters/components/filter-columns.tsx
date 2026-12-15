@@ -1,8 +1,8 @@
 import { DataTableColumnHeader } from '@/components/v1/molecules/data-table/data-table-column-header';
 import { Button } from '@/components/v1/ui/button';
 import { CodeHighlighter } from '@/components/v1/ui/code-highlighter';
-import { V1Filter } from '@/lib/api';
-import { ColumnDef } from '@tanstack/react-table';
+import type { V1Filter } from '@/lib/api';
+import type { ColumnDef } from '@tanstack/react-table';
 import { CheckIcon } from 'lucide-react';
 
 export const FilterColumn = {

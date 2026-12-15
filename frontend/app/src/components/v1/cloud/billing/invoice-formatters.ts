@@ -1,4 +1,4 @@
-import { BadgeProps } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
 
 export function formatInvoiceAmount(cents: number, currency = 'usd'): string {
   try {

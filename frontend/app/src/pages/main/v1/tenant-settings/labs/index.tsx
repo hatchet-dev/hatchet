@@ -1,4 +1,5 @@
-import { LabsFlag, LabsPreview } from './labs-preview';
+import type { LabsFlag } from './labs-preview';
+import { LabsPreview } from './labs-preview';
 import { payAsYouGoPlan } from '@/components/v1/cloud/billing/subscription-plan-code';
 import useControlPlane from '@/hooks/use-control-plane';
 import {
@@ -7,12 +8,12 @@ import {
 } from '@/hooks/use-subscription-upgrade';
 import { useCurrentTenantId, useTenantDetails } from '@/hooks/use-tenant';
 import { useTenantEntitlements } from '@/hooks/use-tenant-entitlements';
-import api, {
-  queries,
+import { useTenantRoles } from '@/hooks/use-tenant-roles';
+import type {
   TenantEntitlements,
-  TenantMemberRole,
   UpdateTenantEntitlementsRequest,
 } from '@/lib/api';
+import api, { queries } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,8 +23,8 @@ import { useState } from 'react';
 
 export default function LabsSettings() {
   const { tenantId } = useCurrentTenantId();
-  const { membership, billing, organizationId, isUserUniverseLoaded } =
-    useTenantDetails();
+  const { billing, organizationId, isUserUniverseLoaded } = useTenantDetails();
+  const { can, isLoading: rolesLoading } = useTenantRoles();
   const { canBill, isControlPlaneEnabled } = useControlPlane();
   const {
     entitlements,
@@ -80,7 +81,7 @@ export default function LabsSettings() {
     },
   });
 
-  if (!isUserUniverseLoaded || isLoading || billingPending) {
+  if (!isUserUniverseLoaded || isLoading || billingPending || rolesLoading) {
     return <LabsPreview status="loading" />;
   }
 
@@ -114,10 +115,7 @@ export default function LabsSettings() {
     );
   }
 
-  if (
-    membership !== TenantMemberRole.OWNER &&
-    membership !== TenantMemberRole.ADMIN
-  ) {
+  if (!can('TenantEntitlementsUpdate')) {
     return <LabsPreview status="gated" />;
   }
 

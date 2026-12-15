@@ -3,7 +3,8 @@ import {
   qualifiedRunQueryParams,
 } from './onboarding-state';
 import useControlPlane from '@/hooks/use-control-plane';
-import { queries, type V1TaskSummaryList } from '@/lib/api';
+import { queries } from '@/lib/api';
+import type { V1TaskSummaryList } from '@/lib/api';
 import { emptyGolangUUID } from '@/lib/utils';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
@@ -38,10 +39,14 @@ function readStickyOnboarded(tenantId: string | undefined): boolean {
 // flashing the nudge at tenants whose state is simply not known yet. Once a
 // tenant is seen as set up, that is remembered per browser: it cannot become
 // un-set-up, and run retention may later delete the run that proved it.
-export function useTenantOnboarded(tenantId: string | undefined): {
+interface TenantOnboarded {
   onboarded: boolean;
   isLoading: boolean;
-} {
+}
+
+export function useTenantOnboarded(
+  tenantId: string | undefined,
+): TenantOnboarded {
   const { isSelfHosted } = useControlPlane();
   const sticky = readStickyOnboarded(tenantId);
 
@@ -105,6 +110,9 @@ export type OnboardingProgress = {
   completedRun?: { runId: string; workerId?: string };
 };
 
+const hasRows = (data: V1TaskSummaryList | 'timeout' | undefined) =>
+  data !== 'timeout' && (data?.rows?.length ?? 0) > 0;
+
 // Live onboarding completion detection for the onboarding overlay. Polls
 // workers and runs every 2s until a qualifying run completes, then stops.
 // Nothing can qualify before a selection is confirmed, so the queries stay
@@ -117,9 +125,6 @@ export function useOnboardingProgress(
 
   const enabled = !!tenantId && !!selectionConfirmedAt;
   const since = selectionConfirmedAt ?? new Date(0).toISOString();
-
-  const hasRows = (data: V1TaskSummaryList | 'timeout' | undefined) =>
-    data !== 'timeout' && (data?.rows?.length ?? 0) > 0;
 
   const qualifiedRunQuery = useQuery({
     ...queries.v1WorkflowRuns.list(

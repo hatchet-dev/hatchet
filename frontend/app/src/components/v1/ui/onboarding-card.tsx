@@ -2,7 +2,8 @@ import { Alert, AlertDescription, AlertTitle } from './alert';
 import { Button } from './button';
 import { cn } from '@/lib/utils';
 import { X } from 'lucide-react';
-import { type ReactNode, useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
+import type { ReactNode } from 'react';
 
 type OnboardingCardProps = {
   title: string;

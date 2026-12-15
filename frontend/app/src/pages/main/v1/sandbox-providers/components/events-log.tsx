@@ -1,36 +1,34 @@
 import { escapeControls } from '../../endpoints/lib/escape';
-import { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
+import type { LogLine } from '@/components/v1/cloud/logging/log-search/use-logs';
 import { LogViewer } from '@/components/v1/cloud/logging/log-viewer';
 import { V1LogLineLevel } from '@/lib/api';
-import {
-  SandboxProviderEvent,
-  SandboxProviderEventKind,
-} from '@/lib/api/generated/cloud/data-contracts';
+import type { V1SandboxProviderEvent } from '@/lib/api/generated/data-contracts';
+import { V1SandboxProviderEventKind } from '@/lib/api/generated/data-contracts';
 import { useMemo } from 'react';
 
-const LEVEL: Record<SandboxProviderEventKind, V1LogLineLevel> = {
-  [SandboxProviderEventKind.HEALTHCHECK_FAILED]: V1LogLineLevel.WARN,
-  [SandboxProviderEventKind.UNHEALTHY]: V1LogLineLevel.ERROR,
-  [SandboxProviderEventKind.HEALTHY]: V1LogLineLevel.INFO,
-  [SandboxProviderEventKind.SANDBOX_CREATED]: V1LogLineLevel.INFO,
-  [SandboxProviderEventKind.SANDBOX_CREATE_FAILED]: V1LogLineLevel.ERROR,
-  [SandboxProviderEventKind.TURN_FAILED]: V1LogLineLevel.ERROR,
-  [SandboxProviderEventKind.SNAPSHOT_FAILED]: V1LogLineLevel.ERROR,
-  [SandboxProviderEventKind.SANDBOX_DESTROYED]: V1LogLineLevel.INFO,
+const LEVEL: Record<V1SandboxProviderEventKind, V1LogLineLevel> = {
+  [V1SandboxProviderEventKind.HEALTHCHECK_FAILED]: V1LogLineLevel.WARN,
+  [V1SandboxProviderEventKind.UNHEALTHY]: V1LogLineLevel.ERROR,
+  [V1SandboxProviderEventKind.HEALTHY]: V1LogLineLevel.INFO,
+  [V1SandboxProviderEventKind.SANDBOX_CREATED]: V1LogLineLevel.INFO,
+  [V1SandboxProviderEventKind.SANDBOX_CREATE_FAILED]: V1LogLineLevel.ERROR,
+  [V1SandboxProviderEventKind.TURN_FAILED]: V1LogLineLevel.ERROR,
+  [V1SandboxProviderEventKind.SNAPSHOT_FAILED]: V1LogLineLevel.ERROR,
+  [V1SandboxProviderEventKind.SANDBOX_DESTROYED]: V1LogLineLevel.INFO,
 };
 
-const LABEL: Record<SandboxProviderEventKind, string> = {
-  [SandboxProviderEventKind.HEALTHCHECK_FAILED]: 'Credential check failed',
-  [SandboxProviderEventKind.UNHEALTHY]: 'Provider unhealthy',
-  [SandboxProviderEventKind.HEALTHY]: 'Provider healthy',
-  [SandboxProviderEventKind.SANDBOX_CREATED]: 'Sandbox created',
-  [SandboxProviderEventKind.SANDBOX_CREATE_FAILED]: 'Sandbox create failed',
-  [SandboxProviderEventKind.TURN_FAILED]: 'Turn failed',
-  [SandboxProviderEventKind.SNAPSHOT_FAILED]: 'Snapshot failed',
-  [SandboxProviderEventKind.SANDBOX_DESTROYED]: 'Sandbox destroyed',
+const LABEL: Record<V1SandboxProviderEventKind, string> = {
+  [V1SandboxProviderEventKind.HEALTHCHECK_FAILED]: 'Credential check failed',
+  [V1SandboxProviderEventKind.UNHEALTHY]: 'Provider unhealthy',
+  [V1SandboxProviderEventKind.HEALTHY]: 'Provider healthy',
+  [V1SandboxProviderEventKind.SANDBOX_CREATED]: 'Sandbox created',
+  [V1SandboxProviderEventKind.SANDBOX_CREATE_FAILED]: 'Sandbox create failed',
+  [V1SandboxProviderEventKind.TURN_FAILED]: 'Turn failed',
+  [V1SandboxProviderEventKind.SNAPSHOT_FAILED]: 'Snapshot failed',
+  [V1SandboxProviderEventKind.SANDBOX_DESTROYED]: 'Sandbox destroyed',
 };
 
-const toLogLine = (event: SandboxProviderEvent): LogLine => {
+const toLogLine = (event: V1SandboxProviderEvent): LogLine => {
   const parts = [LABEL[event.kind]];
 
   if (event.sandboxId) {
@@ -53,7 +51,7 @@ export const EventsLog = ({
   events,
   isLoading,
 }: {
-  events: SandboxProviderEvent[];
+  events: V1SandboxProviderEvent[];
   isLoading?: boolean;
 }) => {
   const logs = useMemo(() => events.map(toLogLine), [events]);

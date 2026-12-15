@@ -172,7 +172,8 @@ WITH inputs AS (
         UNNEST(@nodeIds::BIGINT[]) AS node_id,
         UNNEST(@branchIds::BIGINT[]) AS branch_id,
         UNNEST(@childTaskIsFailures::BOOLEAN[]) AS child_task_is_failure,
-        UNNEST(@childTaskErrorMessages::TEXT[]) AS child_task_error_message
+        UNNEST(@childTaskErrorMessages::TEXT[]) AS child_task_error_message,
+        UNNEST(@satisfiedKeys::JSONB[]) AS satisfied_keys
 ), satisfied_orders_to_apply AS (
     SELECT
         e.durable_task_id,
@@ -214,7 +215,12 @@ WITH inputs AS (
         satisfied_at = COALESCE(e.satisfied_at, NOW()),
         satisfied_order = COALESCE(e.satisfied_order, so.satisfied_order),
         child_task_is_failure = inputs.child_task_is_failure,
-        child_task_error_message = CASE WHEN inputs.child_task_is_failure THEN NULLIF(inputs.child_task_error_message, '') ELSE NULL END
+        child_task_error_message = CASE WHEN inputs.child_task_is_failure THEN NULLIF(inputs.child_task_error_message, '') ELSE NULL END,
+        satisfied_keys = CASE
+            WHEN e.kind = 'WAIT_FOR' AND inputs.satisfied_keys IS NOT NULL
+                THEN ARRAY(SELECT jsonb_array_elements_text(inputs.satisfied_keys))
+            ELSE e.satisfied_keys
+        END
     FROM inputs
     LEFT JOIN satisfied_orders_to_apply so USING(durable_task_id, durable_task_inserted_at, branch_id, node_id)
     WHERE e.durable_task_id = inputs.durable_task_id
@@ -391,6 +397,7 @@ WITH inputs AS (
         UNNEST(@nodeIds::BIGINT[]) AS node_id,
         UNNEST(@branchIds::BIGINT[]) AS branch_id,
         UNNEST(@idempotencyKeys::BYTEA[]) AS idempotency_key,
+        UNNEST(@idempotencyKeysIgnoringInputKeyOrder::BYTEA[]) AS idempotency_key_ignoring_input_key_order,
         UNNEST(@isSatisfieds::BOOLEAN[]) AS is_satisfied,
         UNNEST(@isTriggereds::BOOLEAN[]) AS is_triggered,
         UNNEST(@userMessages::TEXT[]) AS user_message,
@@ -422,6 +429,7 @@ WITH inputs AS (
         node_id,
         branch_id,
         idempotency_key,
+        idempotency_key_ignoring_input_key_order,
         is_satisfied,
         satisfied_at,
         satisfied_order,
@@ -443,6 +451,7 @@ WITH inputs AS (
         i.node_id,
         i.branch_id,
         i.idempotency_key,
+        i.idempotency_key_ignoring_input_key_order,
         i.is_satisfied,
         CASE WHEN i.satisfied_order IS NOT NULL THEN NOW() END,
         i.satisfied_order,
@@ -498,6 +507,42 @@ WITH inputs AS (
         UNNEST((SELECT @branchIds::BIGINT[])) AS branch_id,
         UNNEST((SELECT @durableTaskIds::BIGINT[])) AS durable_task_id,
         UNNEST((SELECT @durableTaskInsertedAts::TIMESTAMPTZ[])) AS durable_task_inserted_at
+), cancelled_durable_tasks AS MATERIALIZED (
+    -- a durable task whose current retry is cancelled must not spawn new work. Earlier retries'
+    -- events don't count, so a replayed task triggers its entries again.
+    -- MATERIALIZED runs the lookup once per task rather than once per entry.
+    SELECT
+        t.id,
+        t.inserted_at
+    FROM
+        v1_task t
+    WHERE
+        (t.id, t.inserted_at) IN (
+            SELECT durable_task_id, durable_task_inserted_at
+            FROM inputs
+        )
+        AND t.inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+        AND t.inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+        -- a cancellation deletes the v1_task_runtime, so a task which still has one for its current
+        -- retry, running or evicted, is not cancelled. The v1_task_event lookup reads every event of
+        -- the task, one or more per child it spawned, so it only runs for tasks without a runtime.
+        AND NOT EXISTS (
+            SELECT 1
+            FROM v1_task_runtime tr
+            WHERE tr.task_id = t.id
+                AND tr.task_inserted_at = t.inserted_at
+                AND tr.retry_count = t.retry_count
+        )
+        AND EXISTS (
+            SELECT 1
+            FROM v1_task_event te
+            WHERE te.task_id = t.id
+                AND te.task_inserted_at = t.inserted_at
+                AND te.task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
+                AND te.task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
+                AND te.retry_count = t.retry_count
+                AND te.event_type = 'CANCELLED'
+        )
 ), to_claim AS (
     SELECT
         e.durable_task_id,
@@ -513,6 +558,12 @@ WITH inputs AS (
             AND e.branch_id = i.branch_id
     WHERE
         e.triggered_at IS NULL
+        AND NOT EXISTS (
+            SELECT 1
+            FROM cancelled_durable_tasks c
+            WHERE c.id = e.durable_task_id
+                AND c.inserted_at = e.durable_task_inserted_at
+        )
         AND e.durable_task_inserted_at >= @minDurableTaskInsertedAt::TIMESTAMPTZ
         AND e.durable_task_inserted_at <= @maxDurableTaskInsertedAt::TIMESTAMPTZ
     ORDER BY e.durable_task_id, e.durable_task_inserted_at, e.branch_id, e.node_id

@@ -214,7 +214,7 @@ func TestDurableChannelWaitForDeliversEntryCompleted(t *testing.T) {
 	assert.Equal(t, `{"slept":true}`, string(completed.Payload))
 }
 
-func TestDurableChannelTriggerRunsDeliversChildCompletions(t *testing.T) {
+func TestDurableChannelTriggerRunsDeliversSatisfiedChildEntries(t *testing.T) {
 	s, fs, ch := openTestChannel(t)
 	ctx := context.Background()
 

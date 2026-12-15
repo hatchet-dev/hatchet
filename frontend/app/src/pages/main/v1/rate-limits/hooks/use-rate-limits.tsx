@@ -3,9 +3,9 @@ import { useRefetchInterval } from '@/contexts/refetch-interval-context';
 import { usePagination } from '@/hooks/use-pagination';
 import { useCurrentTenantId } from '@/hooks/use-tenant';
 import { useZodColumnFilters } from '@/hooks/use-zod-column-filters';
+import type { RateLimit } from '@/lib/api';
 import {
   queries,
-  RateLimit,
   RateLimitOrderByDirection,
   RateLimitOrderByField,
 } from '@/lib/api';

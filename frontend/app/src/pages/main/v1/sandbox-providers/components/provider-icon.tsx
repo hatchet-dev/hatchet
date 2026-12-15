@@ -1,5 +1,5 @@
 import { KINDS } from '../lib/kinds';
-import { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
+import { V1SandboxProviderKind } from '@/lib/api/generated/data-contracts';
 import { cn } from '@/lib/utils';
 
 const DaytonaIcon = ({ className }: { className?: string }) => (
@@ -93,26 +93,27 @@ export const ProviderIcon = ({
   kind,
   className,
 }: {
-  kind: SandboxProviderKind;
+  kind: V1SandboxProviderKind;
   className?: string;
 }) => {
   const cls = cn('size-4 shrink-0', className);
   switch (kind) {
-    case SandboxProviderKind.DAYTONA:
+    case V1SandboxProviderKind.DAYTONA:
       return <DaytonaIcon className={cls} />;
-    case SandboxProviderKind.E2B:
+    case V1SandboxProviderKind.E2B:
       return <E2BIcon className={cls} />;
-    case SandboxProviderKind.ARCHIL:
+    case V1SandboxProviderKind.ARCHIL:
       return <ArchilIcon className={cls} />;
-    case SandboxProviderKind.FREESTYLE:
+    case V1SandboxProviderKind.FREESTYLE:
       return <FreestyleIcon className={cls} />;
-    case SandboxProviderKind.MODAL:
+    case V1SandboxProviderKind.MODAL:
       return <ModalIcon className={cls} />;
-    case SandboxProviderKind.VERCEL:
+    case V1SandboxProviderKind.VERCEL:
       return <VercelIcon className={cls} />;
-    default:
+    default: {
       const exhaustiveCheck: never = kind;
       throw new Error(`Unhandled sandbox provider kind: ${exhaustiveCheck}`);
+    }
   }
 };
 
@@ -120,7 +121,7 @@ export const ProviderName = ({
   kind,
   className,
 }: {
-  kind: SandboxProviderKind;
+  kind: V1SandboxProviderKind;
   className?: string;
 }) => (
   <span className={cn('inline-flex items-center gap-x-2', className)}>

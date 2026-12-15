@@ -34,6 +34,8 @@ var enumValues = map[string][]string{
 	"V1OtelSpanKind":                     values(enums.AllV1OtelSpanKindValues()),
 	"V1OtelStatusCode":                   values(enums.AllV1OtelStatusCodeValues()),
 	"V1RunKind":                          values(enums.AllV1RunKindValues()),
+	"V1SandboxEventKind":                 values(enums.AllV1SandboxEventKindValues()),
+	"V1SandboxProviderKind":              values(enums.AllV1SandboxProviderKindValues()),
 	"V1ServerlessEndpointEventKind":      values(enums.AllV1ServerlessEndpointEventKindValues()),
 	"V1ServerlessEndpointKind":           values(enums.AllV1ServerlessEndpointKindValues()),
 	"V1TaskStatus":                       values(enums.AllV1TaskStatusValues()),

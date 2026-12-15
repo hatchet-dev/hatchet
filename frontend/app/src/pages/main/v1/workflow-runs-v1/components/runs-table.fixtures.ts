@@ -1,19 +1,20 @@
-import {
-  FeatureFlagEvaluationResult,
+import type {
   Tenant,
   TenantMember,
-  TenantMemberRole,
   TenantResourcePolicy,
-  TenantVersion,
   User,
   V1TaskPointMetrics,
   V1TaskRunMetrics,
-  V1TaskStatus,
   V1TaskSummary,
   V1TaskSummaryList,
-  V1WorkflowType,
   Workflow,
   WorkflowList,
+} from '@/lib/api';
+import {
+  TenantMemberRole,
+  TenantVersion,
+  V1TaskStatus,
+  V1WorkflowType,
 } from '@/lib/api';
 import { delay, http, HttpResponse } from 'msw';
 
@@ -80,6 +81,8 @@ const STATUS_CYCLE: V1TaskStatus[] = [
 
 const MINUTE = 60 * 1000;
 
+const iso = (t: number) => new Date(t).toISOString();
+
 // Dates are relative to load time so runs always fall inside the default
 // 1-day window and the relative times stay readable.
 function buildRuns(count: number): V1TaskSummary[] {
@@ -90,18 +93,17 @@ function buildRuns(count: number): V1TaskSummary[] {
     const workflow = workflows[i % workflows.length];
     const created = now - (i * 17 + 2) * MINUTE;
     const started =
-      status === V1TaskStatus.QUEUED ? undefined : created + 4_000 + i * 150;
+      status === V1TaskStatus.QUEUED ? undefined : created + 4000 + i * 150;
     const finished =
       status === V1TaskStatus.QUEUED || status === V1TaskStatus.RUNNING
         ? undefined
-        : (started ?? created) + 1_500 + (i % 7) * 2_300;
+        : (started ?? created) + 1500 + (i % 7) * 2300;
     const id = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
-    const iso = (t: number) => new Date(t).toISOString();
 
     return {
       metadata: meta(id, iso(created)),
       createdAt: iso(created),
-      displayName: `${workflow.name}-${1794320000 + i * 37}`,
+      displayName: `${workflow.name}-${1_794_320_000 + i * 37}`,
       input: {},
       output: {},
       numSpawnedChildren: 0,
@@ -198,12 +200,6 @@ function sessionHandlers() {
     http.get(`${base}/users/current`, () => HttpResponse.json(user)),
     http.get(`${base}/users/memberships`, () =>
       HttpResponse.json({ rows: [membership] }),
-    ),
-    // The stories show the table as it looks with the filter sidebar flag on.
-    http.get(`${base}/tenants/:tenant/feature-flags`, () =>
-      HttpResponse.json({
-        isEnabled: true,
-      } satisfies FeatureFlagEvaluationResult),
     ),
     http.get(`${base}/tenants/:tenant/resource-policy`, () =>
       HttpResponse.json({ limits: [] } satisfies TenantResourcePolicy),

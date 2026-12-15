@@ -1,4 +1,5 @@
-import { Badge, BadgeProps } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
 import { HoverCard, HoverCardTrigger } from '@/components/v1/ui/hover-card';
 import {
   Tooltip,
@@ -6,13 +7,9 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import {
-  JobRunStatus,
-  StepRunStatus,
-  V1TaskStatus,
-  WorkflowRunStatus,
-} from '@/lib/api';
-import { capitalize } from '@/lib/utils';
+import type { JobRunStatus, StepRunStatus, WorkflowRunStatus } from '@/lib/api';
+import { V1TaskStatus } from '@/lib/api';
+import { capitalize, lookup } from '@/lib/utils';
 import { HoverCardContent } from '@radix-ui/react-hover-card';
 
 type RunStatusType =
@@ -69,10 +66,10 @@ function createV1RunStatusVariant(status: V1TaskStatus): RunStatusVariant {
   }
 }
 
-const RUN_STATUS_REASONS: Record<string, string> = {
+const RUN_STATUS_REASONS = {
   TIMED_OUT: 'Runtime Timed Out',
   SCHEDULING_TIMED_OUT: 'Scheduling Timed Out',
-};
+} as const satisfies Record<string, string>;
 
 const RUN_STATUS_VARIANTS_REASON_OVERRIDES: Record<
   keyof typeof RUN_STATUS_REASONS,
@@ -102,25 +99,25 @@ export function RunStatus({
 }) {
   const { text, variant } = createRunStatusVariant(status);
   const { text: overrideText, variant: overrideVariant } =
-    (reason && RUN_STATUS_VARIANTS_REASON_OVERRIDES[reason]) || {};
+    (reason && lookup(RUN_STATUS_VARIANTS_REASON_OVERRIDES, reason)) || {};
 
-  const StatusBadge = () => (
+  const badge = (
     <Badge variant={overrideVariant || variant} className={className}>
       {capitalize(overrideText || text)}
     </Badge>
   );
 
   if (!reason) {
-    return <StatusBadge />;
+    return badge;
   }
 
   return (
     <TooltipProvider>
       <Tooltip>
-        <TooltipTrigger>
-          <StatusBadge />
-        </TooltipTrigger>
-        <TooltipContent>{RUN_STATUS_REASONS[reason] || reason}</TooltipContent>
+        <TooltipTrigger>{badge}</TooltipTrigger>
+        <TooltipContent>
+          {lookup(RUN_STATUS_REASONS, reason) || reason}
+        </TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );
@@ -137,21 +134,19 @@ export function V1RunStatus({
 }) {
   const { text, variant } = createV1RunStatusVariant(status);
 
-  const StatusBadge = () => (
+  const badge = (
     <Badge variant={variant} className={className}>
       <span className="flex items-center gap-1">{capitalize(text)}</span>
     </Badge>
   );
 
   if (!errorMessage) {
-    return <StatusBadge />;
+    return badge;
   }
 
   return (
     <HoverCard>
-      <HoverCardTrigger className="hover:cursor-help">
-        <StatusBadge />
-      </HoverCardTrigger>
+      <HoverCardTrigger className="hover:cursor-help">{badge}</HoverCardTrigger>
       <HoverCardContent className="z-10 max-h-96 max-w-96 overflow-auto rounded-md border border-gray-600 border-opacity-50 bg-card p-4 shadow-xl lg:max-w-[500px]">
         <p className="text-xs">{errorMessage}</p>
       </HoverCardContent>

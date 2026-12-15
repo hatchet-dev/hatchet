@@ -67,6 +67,35 @@ func TestValidatorActionId(t *testing.T) {
 	}
 }
 
+type eventExprResource struct {
+	Expression string `validate:"celeventexpr"`
+}
+
+func TestValidatorCELEventExpr(t *testing.T) {
+	v := newValidator()
+
+	for _, expr := range []string{
+		`input.event == "created"`,
+		`has(input.subject) && input.subject.lowerAscii().contains("sign")`,
+		`payload.id == event_key && additional_metadata.source != ""`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			assert.NoError(t, v.Struct(&eventExprResource{Expression: expr}))
+		})
+	}
+
+	for _, expr := range []string{
+		`(input.a == 1)) && true`,
+		`(input.a == 1 && true`,
+		`workflow_run_id == "x"`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			err := v.Struct(&eventExprResource{Expression: expr})
+			assert.ErrorContains(t, err, "failed on the 'celeventexpr' tag")
+		})
+	}
+}
+
 type cronResource struct {
 	Cron string `validate:"cron"`
 }

@@ -559,7 +559,7 @@ CREATE TABLE v1_task (
     batch_key TEXT,
     retry_backoff_factor DOUBLE PRECISION,
     retry_max_backoff INTEGER,
-    is_durable BOOLEAN,
+    is_durable BOOLEAN NOT NULL DEFAULT FALSE,
     desired_worker_label JSONB,
     triggering_event_external_id UUID,
     triggering_event_key TEXT,
@@ -579,6 +579,7 @@ CREATE TABLE v1_task (
     child_task_desired_worker_labels JSONB,
     task_input_payload_version SMALLINT NOT NULL DEFAULT 1,
     max_reassignments_allowed INTEGER,
+    auth_context JSONB,
     CONSTRAINT v1_task_pkey PRIMARY KEY (id, inserted_at)
 ) PARTITION BY RANGE(inserted_at);
 
@@ -2523,8 +2524,6 @@ CREATE TABLE v1_payload (
     )
 ) PARTITION BY RANGE(inserted_at);
 
-CREATE INDEX v1_payload_external_id_idx ON v1_payload (external_id ASC);
-
 -- can't use the built-in version of this since it was only introduced in pg 18
 CREATE OR REPLACE FUNCTION extract_uuid7_timestamp(
     id UUID
@@ -3086,8 +3085,8 @@ DECLARE
     temp_table_name varchar;
     old_pk_name varchar;
     new_pk_name varchar;
-    old_ext_id_idx_name varchar;
-    new_ext_id_idx_name varchar;
+    old_external_id_unique_constraint_name varchar;
+    new_external_id_unique_constraint_name varchar;
     partition_start date;
     partition_end date;
     trigger_function_name varchar;
@@ -3102,8 +3101,8 @@ BEGIN
     SELECT format('v1_payload_offload_tmp_%s', partition_date_str) INTO temp_table_name;
     SELECT format('v1_payload_offload_tmp_%s_pkey', partition_date_str) INTO old_pk_name;
     SELECT format('v1_payload_%s_pkey', partition_date_str) INTO new_pk_name;
-    SELECT format('v1_payload_offload_tmp_%s_external_id_idx', partition_date_str) INTO old_ext_id_idx_name;
-    SELECT format('v1_payload_%s_external_id_idx', partition_date_str) INTO new_ext_id_idx_name;
+    SELECT format('v1_payload_offload_tmp_%s_external_id_key', partition_date_str) INTO old_external_id_unique_constraint_name;
+    SELECT format('v1_payload_%s_external_id_uq', partition_date_str) INTO new_external_id_unique_constraint_name;
     SELECT format('sync_to_%s', temp_table_name) INTO trigger_function_name;
     SELECT format('trigger_sync_to_%s', temp_table_name) INTO trigger_name;
 
@@ -3144,8 +3143,8 @@ BEGIN
     RAISE NOTICE 'Renaming primary key % to %', old_pk_name, new_pk_name;
     EXECUTE format('ALTER INDEX %I RENAME TO %I', old_pk_name, new_pk_name);
 
-    RAISE NOTICE 'Renaming external_id index % to %', old_ext_id_idx_name, new_ext_id_idx_name;
-    EXECUTE format('ALTER INDEX %I RENAME TO %I', old_ext_id_idx_name, new_ext_id_idx_name);
+    RAISE NOTICE 'Renaming external_id unique constraint % to %', old_external_id_unique_constraint_name, new_external_id_unique_constraint_name;
+    EXECUTE format('ALTER TABLE %I RENAME CONSTRAINT %I TO %I', temp_table_name, old_external_id_unique_constraint_name, new_external_id_unique_constraint_name);
 
     RAISE NOTICE 'Renaming temp table % to %', temp_table_name, source_partition_name;
     EXECUTE format('ALTER TABLE %I RENAME TO %I', temp_table_name, source_partition_name);
@@ -3290,12 +3289,19 @@ CREATE TABLE v1_durable_event_log_entry (
 
     user_message TEXT,
     wait_data JSONB,
+    -- For a WAIT_FOR entry, the readable data keys of the conditions that resolved it, which tells
+    -- an or-wait's event apart from its timeout without reading the result payload. NULL until
+    -- satisfied, for other kinds, and for entries satisfied before this column existed.
+    satisfied_keys TEXT[],
 
     -- Set when the entry's trigger side effect (spawning a child RUN / registering WAIT_FOR match
     -- conditions) has committed. In this atomic-write version it is always stamped at insert time,
     -- since the entry and its trigger commit together; a later change splits those into separate
     -- transactions and uses a null value to mark an entry whose trigger has not yet run.
     triggered_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+
+    -- Only set for RUN entries: idempotency_key computed from the child input with its JSON object keys sorted
+    idempotency_key_ignoring_input_key_order BYTEA,
 
     CONSTRAINT v1_durable_event_log_entry_pkey PRIMARY KEY (durable_task_id, durable_task_inserted_at, branch_id, node_id)
 ) PARTITION BY RANGE(durable_task_inserted_at);
@@ -3513,6 +3519,8 @@ CREATE TABLE v1_sandbox (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_used_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
+    egress JSONB,
+    run_token_id UUID,
     CONSTRAINT v1_sandbox_pkey PRIMARY KEY (tenant_id, id)
 );
 

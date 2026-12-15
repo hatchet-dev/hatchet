@@ -431,7 +431,7 @@ func (c *durableChannel) awaitWaitForAck(resp *v1.DurableTaskResponse) {
 	c.awaitEntryAsync(ref.GetBranchId(), ref.GetNodeId())
 }
 
-// awaitTriggerRunsAck registers for every spawned run's completion, as the SDK does when
+// awaitTriggerRunsAck registers for every spawned run's entry to be satisfied, as the SDK does when
 // the caller awaits a child result.
 func (c *durableChannel) awaitTriggerRunsAck(resp *v1.DurableTaskResponse) {
 	for _, entry := range resp.GetTriggerRunsAck().GetRunEntries() {
@@ -474,7 +474,7 @@ func (c *durableChannel) ExpectEntry(branchId, nodeId int64) error {
 	return nil
 }
 
-// awaitEntry registers for the entry's completion and delivers it, unless the channel is
+// awaitEntry registers for the entry to be satisfied and delivers it, unless the channel is
 // already closing: a registration after the invocation's cleanup would outlive it.
 func (c *durableChannel) awaitEntry(branchId, nodeId int64) {
 	if c.isClosed() {

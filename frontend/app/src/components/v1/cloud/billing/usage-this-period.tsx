@@ -1,4 +1,5 @@
-import { UpgradeGate, UpgradeGateDialog } from './upgrade-gate-dialog';
+import type { UpgradeGate } from './upgrade-gate-dialog';
+import { UpgradeGateDialog } from './upgrade-gate-dialog';
 import {
   dailyMeterSeverity,
   formatObservedUsage,
@@ -15,12 +16,14 @@ import {
   tenantUsageChart,
   tenantUsageColor,
   usageMetric,
-  type TenantChartPoint,
-  type TenantChartSeries,
-  type DailyMeter,
-  type UsageDisplayRow,
-  type UsageRangePreset,
-  type UsageSeverity,
+} from './usage-features';
+import type {
+  TenantChartPoint,
+  TenantChartSeries,
+  DailyMeter,
+  UsageDisplayRow,
+  UsageRangePreset,
+  UsageSeverity,
 } from './usage-features';
 import {
   setupCardDialogClassName,
@@ -39,8 +42,8 @@ import {
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
-  type ChartConfig,
 } from '@/components/v1/ui/chart';
+import type { ChartConfig } from '@/components/v1/ui/chart';
 import {
   Dialog,
   DialogContent,
@@ -64,7 +67,7 @@ import {
 import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizationEntitlements } from '@/hooks/use-organization-entitlements';
 import { queries } from '@/lib/api';
-import {
+import type {
   OrganizationUsageFeature,
   SubscriptionPlan,
 } from '@/lib/api/generated/control-plane/data-contracts';
@@ -72,7 +75,7 @@ import { cn } from '@/lib/utils';
 import { ArrowUpCircleIcon } from '@heroicons/react/24/outline';
 import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -539,9 +542,11 @@ export function UsageThisPeriod({
     enabled: isControlPlaneEnabled && canBill && !!organizationId,
   });
 
-  useEffect(() => {
+  // Single-tenant usage only lists that tenant, so the options keep the list
+  // last seen while "all" was selected.
+  const allTenantOptions = useMemo(() => {
     if (tenantId !== 'all') {
-      return;
+      return undefined;
     }
 
     const fromLimits = (resourceLimits.data?.tenants ?? []).map((tenant) => ({
@@ -549,19 +554,16 @@ export function UsageThisPeriod({
       tenantName: tenant.tenantName,
     }));
     if (fromLimits.length > 0) {
-      setTenantOptions(fromLimits);
-      return;
+      return fromLimits;
     }
-    if (!timeseries.data?.tenants) {
-      return;
-    }
-    setTenantOptions(
-      timeseries.data.tenants.map((tenant) => ({
-        tenantId: tenant.tenantId,
-        tenantName: tenant.tenantName,
-      })),
-    );
+    return timeseries.data?.tenants?.map((tenant) => ({
+      tenantId: tenant.tenantId,
+      tenantName: tenant.tenantName,
+    }));
   }, [resourceLimits.data?.tenants, tenantId, timeseries.data?.tenants]);
+  if (allTenantOptions && allTenantOptions !== tenantOptions) {
+    setTenantOptions(allTenantOptions);
+  }
 
   const rows = useMemo(() => {
     const shardTenants = timeseries.data?.tenants ?? [];

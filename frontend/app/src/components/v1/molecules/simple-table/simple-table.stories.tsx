@@ -1,5 +1,6 @@
 import { SimpleTable } from './simple-table';
-import { Badge, type BadgeProps } from '@/components/v1/ui/badge';
+import { Badge } from '@/components/v1/ui/badge';
+import type { BadgeProps } from '@/components/v1/ui/badge';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 
 type Run = {

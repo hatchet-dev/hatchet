@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-// eslint-disable-next-line import/no-extraneous-dependencies -- test-only DOM; never bundled
 const { JSDOM } = await import('jsdom');
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', {
@@ -38,10 +37,12 @@ const KEY_B = 'hatchet:onboarding:tenant-b';
 
 type Marker = { marker: string } | null;
 
-let latest: {
+interface ProbeState {
   value: Marker;
   setValue: (value: Marker) => void;
-};
+}
+
+let latest: ProbeState;
 const committedValues: Marker[] = [];
 
 function Probe({ storageKey }: { storageKey: string }) {

@@ -1,7 +1,5 @@
-import {
-  workflowLanguageOptions,
-  type WorkflowLanguageKey,
-} from './onboarding-options';
+import { workflowLanguageOptions } from './onboarding-options';
+import type { WorkflowLanguageKey } from './onboarding-options';
 import { Tabs, TabsList, TabsTrigger } from '@/components/v1/ui/tabs';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 

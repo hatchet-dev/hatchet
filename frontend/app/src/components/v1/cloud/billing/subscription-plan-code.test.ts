@@ -4,11 +4,11 @@ import {
   payAsYouGoPlan,
   resolveSubscriptionPlanCode,
 } from './subscription-plan-code';
-import {
+import type {
   OrganizationBillingStateSubscription,
   SubscriptionPlan,
-  SubscriptionPlanCode,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 

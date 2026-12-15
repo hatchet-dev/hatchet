@@ -6,7 +6,7 @@ import {
   idKey,
   scopeKey,
 } from '../components/event-columns';
-import {
+import type {
   FilterOption,
   TimeRangeConfig,
 } from '@/components/v1/molecules/data-table/data-table-toolbar';
@@ -27,8 +27,8 @@ import {
   largestAllowedTimeWindow,
   TIME_WINDOW_HOURS,
   TIME_WINDOW_PRESETS,
-  type TimeWindowPreset,
 } from '@/lib/utils/retention';
+import type { TimeWindowPreset } from '@/lib/utils/retention';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';

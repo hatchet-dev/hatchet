@@ -1,5 +1,6 @@
 import { config } from '@/config';
-import { NavigateOptions, useNavigate } from '@tanstack/react-router';
+import type { NavigateOptions } from '@tanstack/react-router';
+import { useNavigate } from '@tanstack/react-router';
 import { useCallback } from 'react';
 
 export const REDIRECT_TARGET_KEY = 'hatchet:redirect_target';
@@ -18,7 +19,7 @@ export function useRedirectOrNavigate() {
       const redirectTo = sessionStorage.getItem(REDIRECT_TARGET_KEY);
       if (redirectTo) {
         sessionStorage.removeItem(REDIRECT_TARGET_KEY);
-        return navigate({ to: redirectTo, replace: true } as never);
+        return navigate({ href: redirectTo, replace: true });
       }
       return navigate(fallbackOpts as never);
     },

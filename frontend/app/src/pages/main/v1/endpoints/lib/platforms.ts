@@ -1,4 +1,4 @@
-import { CopyKey } from './copy-keys';
+import type { CopyKey } from './copy-keys';
 import { V1ServerlessEndpointKind } from '@/lib/api/generated/data-contracts';
 
 export type PlatformInfo = {
@@ -46,10 +46,15 @@ export const PLATFORM_ORDER: V1ServerlessEndpointKind[] = [
  * paths the platform adapter serves. Returns empty strings for a platform
  * without fixed paths.
  */
+interface EndpointUrls {
+  healthcheckUrl: string;
+  triggerUrl: string;
+}
+
 export function deriveEndpointUrls(
   kind: V1ServerlessEndpointKind,
   baseUrl: string,
-): { healthcheckUrl: string; triggerUrl: string } {
+): EndpointUrls {
   const platform = PLATFORMS[kind];
   const base = baseUrl.trim().replace(/\/+$/, '');
 

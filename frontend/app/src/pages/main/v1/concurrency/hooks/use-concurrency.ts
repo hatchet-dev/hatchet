@@ -1,5 +1,6 @@
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
-import { queries, V1ConcurrencyScope, V1ConcurrencyStrategy } from '@/lib/api';
+import type { V1ConcurrencyStrategy } from '@/lib/api';
+import { queries, V1ConcurrencyScope } from '@/lib/api';
 import { withPolling } from '@/lib/api/polling';
 import { useQuery } from '@tanstack/react-query';
 
@@ -11,6 +12,15 @@ export function useConcurrencyStrategies(tenantId: string) {
 
   return useQuery({
     ...withPolling(queries.v1Concurrency.strategies(tenantId), refetchInterval),
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useConcurrencyTotals(tenantId: string) {
+  const { refetchInterval } = useRefetchInterval();
+
+  return useQuery({
+    ...withPolling(queries.v1Concurrency.totals(tenantId), refetchInterval),
     placeholderData: (prev) => prev,
   });
 }

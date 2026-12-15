@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2020",
     "useDefineForClassFields": true,
-    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
     "moduleResolution": "bundler",
@@ -11,7 +11,6 @@
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     },
@@ -24,9 +23,8 @@
     "postcss.config.js",
     "src/**/*.tsx",
     "src/**/*.ts",
-    "cypress/**/*.ts",
-    "cypress/**/*.tsx",
-    "cypress.config.ts",
+    "e2e/**/*.ts",
+    "playwright.config.ts",
     ".storybook/**/*.ts",
     ".storybook/**/*.tsx"
   ],

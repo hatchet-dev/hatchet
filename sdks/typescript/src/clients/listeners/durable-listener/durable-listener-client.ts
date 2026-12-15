@@ -149,9 +149,9 @@ type NodeId = number;
 type PendingEventAckKey = `${TaskExternalId}:${InvocationCount}`;
 type PendingCallbackKey = `${TaskExternalId}:${InvocationCount}:${BranchId}:${NodeId}`;
 type PendingEvictionAckKey = `${TaskExternalId}:${InvocationCount}`;
-type CompletionOrderKey = `${TaskExternalId}:${InvocationCount}`;
+type InvocationKey = `${TaskExternalId}:${InvocationCount}`;
 
-interface OrderedCompletionQueue {
+interface OrderedSatisfiedEntryQueue {
   pending: Array<{ key: PendingCallbackKey; result: DurableTaskEventLogEntryResult }>;
   pendingKeys: Set<PendingCallbackKey>;
   delivered: Set<PendingCallbackKey>;
@@ -172,7 +172,7 @@ function awaitedCompletedEntryFromCallbackKey(
 function ackKey(taskExtId: string, invocationCount: number): PendingEventAckKey {
   return `${taskExtId}:${invocationCount}`;
 }
-function completionOrderKey(taskExtId: string, invocationCount: number): CompletionOrderKey {
+function invocationKey(taskExtId: string, invocationCount: number): InvocationKey {
   return `${taskExtId}:${invocationCount}`;
 }
 function callbackKey(
@@ -218,14 +218,14 @@ export class DurableListenerClient {
     PendingCallbackKey,
     Deferred<DurableTaskEventLogEntryResult>
   >();
-  // Completions held in server delivery order until their waiters can
-  // consume them without overtaking an earlier-delivered completion.
+  // Satisfied entries held in server delivery order until their waiters can
+  // consume them without overtaking an earlier-delivered entry.
   // The TTL only garbage-collects queues for invocations that died
   // without consuming everything; the server stall-evicts long before.
-  private _orderedCompletions = new TTLMap<CompletionOrderKey, OrderedCompletionQueue>(300_000);
+  private _orderedSatisfiedEntries = new TTLMap<InvocationKey, OrderedSatisfiedEntryQueue>(300_000);
   // Reported in worker status requests so that after a reconnect the server resumes ordered
   // delivery where this worker left off instead of waiting for orders it already sent.
-  private _highestReceivedSatisfiedOrders = new Map<CompletionOrderKey, number>();
+  private _highestReceivedSatisfiedOrders = new Map<InvocationKey, number>();
   private _pendingEvictionAcks = new Map<PendingEvictionAckKey, Deferred<void>>();
   private _newlyWaitingKeys = new Set<PendingCallbackKey>();
   private _waitingSince = new Map<PendingCallbackKey, number>();
@@ -283,7 +283,7 @@ export class DurableListenerClient {
       this._receiveAbort.abort();
     }
     this._failPendingAcks(new Error('DurableListener stopped'));
-    this._orderedCompletions.destroy();
+    this._orderedSatisfiedEntries.destroy();
   }
 
   private async _connect(): Promise<void> {
@@ -455,10 +455,10 @@ export class DurableListenerClient {
   private _receivedSatisfiedOrdersFor(
     waitingEntries: DurableTaskAwaitedCompletedEntry[]
   ): DurableTaskReceivedSatisfiedOrder[] {
-    const receivedByInvocation = new Map<CompletionOrderKey, DurableTaskReceivedSatisfiedOrder>();
+    const receivedByInvocation = new Map<InvocationKey, DurableTaskReceivedSatisfiedOrder>();
 
     for (const entry of waitingEntries) {
-      const orderKey = completionOrderKey(entry.durableTaskExternalId, entry.invocationCount);
+      const orderKey = invocationKey(entry.durableTaskExternalId, entry.invocationCount);
       const highestReceived = this._highestReceivedSatisfiedOrders.get(orderKey);
       if (highestReceived !== undefined) {
         receivedByInvocation.set(orderKey, {
@@ -491,7 +491,7 @@ export class DurableListenerClient {
       d.reject(exc);
     }
     this._pendingCallbacks.clear();
-    this._orderedCompletions.clear();
+    this._orderedSatisfiedEntries.clear();
     this._highestReceivedSatisfiedOrders.clear();
   }
 
@@ -557,10 +557,7 @@ export class DurableListenerClient {
         ref?.nodeId ?? 0
       );
       const result = eventLogEntryResultFromProto(completed);
-      const orderKey = completionOrderKey(
-        ref?.durableTaskExternalId ?? '',
-        ref?.invocationCount ?? 0
-      );
+      const orderKey = invocationKey(ref?.durableTaskExternalId ?? '', ref?.invocationCount ?? 0);
       if (completed.satisfiedOrder !== undefined) {
         this._highestReceivedSatisfiedOrders.set(
           orderKey,
@@ -570,7 +567,7 @@ export class DurableListenerClient {
           )
         );
       }
-      const queue: OrderedCompletionQueue = this._orderedCompletions.get(orderKey) ?? {
+      const queue: OrderedSatisfiedEntryQueue = this._orderedSatisfiedEntries.get(orderKey) ?? {
         pending: [],
         pendingKeys: new Set(),
         delivered: new Set(),
@@ -580,7 +577,7 @@ export class DurableListenerClient {
         queue.pendingKeys.add(key);
         queue.pending.push({ key, result });
       } else if (!queue.pendingKeys.has(key)) {
-        // Re-delivery of a completion that already drained (reconnect,
+        // Re-delivery of a satisfied entry that was already delivered (reconnect,
         // worker-status re-send, or a repeated wait on a node deduped by
         // child key). Its satisfied order was released before anything
         // still queued, so handing it straight to a waiter keeps order.
@@ -590,8 +587,8 @@ export class DurableListenerClient {
           redelivered.resolve(result);
         }
       }
-      this._orderedCompletions.set(orderKey, queue);
-      this._drainOrderedCompletions(orderKey);
+      this._orderedSatisfiedEntries.set(orderKey, queue);
+      this._deliverOrderedSatisfiedEntries(orderKey);
     } else if (response.evictionAck) {
       const ack = response.evictionAck;
       const key = evictionKey(ack.durableTaskExternalId, ack.invocationCount);
@@ -755,34 +752,34 @@ export class DurableListenerClient {
     return { ackType: 'run', invocationCount, durableTaskExternalId, runEntries };
   }
 
-  private _drainsInProgress = new Set<CompletionOrderKey>();
-  private _drainRerunRequests = new Set<CompletionOrderKey>();
+  private _deliveriesInProgress = new Set<InvocationKey>();
+  private _deliveryRerunRequests = new Set<InvocationKey>();
 
-  // Hands queued completions to their waiters strictly in delivery order.
-  // Stops at the first completion whose waiter has not registered yet:
-  // releasing a later completion first would resume its coroutine ahead of
+  // Hands queued satisfied entries to their waiters strictly in delivery order.
+  // Stops at the first entry whose waiter has not registered yet:
+  // releasing a later entry first would resume its coroutine ahead of
   // the recorded order and diverge the re-emitted event sequence.
-  private _drainOrderedCompletions(orderKey: CompletionOrderKey): void {
-    if (this._drainsInProgress.has(orderKey)) {
-      this._drainRerunRequests.add(orderKey);
+  private _deliverOrderedSatisfiedEntries(orderKey: InvocationKey): void {
+    if (this._deliveriesInProgress.has(orderKey)) {
+      this._deliveryRerunRequests.add(orderKey);
       return;
     }
-    this._drainsInProgress.add(orderKey);
-    void this._drainLoop(orderKey).finally(() => {
-      this._drainsInProgress.delete(orderKey);
-      if (this._drainRerunRequests.delete(orderKey)) {
-        this._drainOrderedCompletions(orderKey);
+    this._deliveriesInProgress.add(orderKey);
+    void this._deliverOrderedSatisfiedEntriesLoop(orderKey).finally(() => {
+      this._deliveriesInProgress.delete(orderKey);
+      if (this._deliveryRerunRequests.delete(orderKey)) {
+        this._deliverOrderedSatisfiedEntries(orderKey);
       }
     });
   }
 
-  private async _drainLoop(orderKey: CompletionOrderKey): Promise<void> {
+  private async _deliverOrderedSatisfiedEntriesLoop(orderKey: InvocationKey): Promise<void> {
     let released = false;
     while (true) {
       if (released) {
         // A macrotask boundary between releases lets the just-resumed waiter
         // run to its next suspension point (emitting its next durable event)
-        // before the following completion is released. Resolving several
+        // before the following satisfied entry is released. Resolving several
         // deferreds back-to-back would instead resume them in the order their
         // continuations happened to be attached, not in release order.
         await new Promise<void>((resolve) => {
@@ -790,7 +787,7 @@ export class DurableListenerClient {
         });
       }
 
-      const queue = this._orderedCompletions.get(orderKey);
+      const queue = this._orderedSatisfiedEntries.get(orderKey);
       if (!queue || queue.pending.length === 0) return;
 
       const [head] = queue.pending;
@@ -805,10 +802,10 @@ export class DurableListenerClient {
     }
   }
 
-  // A memo's value arrives in its ack and its completion is never awaited,
-  // but the server still delivers that completion on replay, in recorded
-  // order. Register a waiter that nothing blocks on so the drain can hand the
-  // completion through instead of stalling the queue at it forever.
+  // A memo's value arrives in its ack and its satisfied entry is never awaited,
+  // but the server still delivers that entry on replay, in recorded
+  // order. Register a waiter that nothing blocks on so delivery can hand the
+  // entry through instead of stalling the queue at it forever.
   consumeCallbackWithoutBlocking(
     durableTaskExternalId: string,
     invocationCount: number,
@@ -822,7 +819,7 @@ export class DurableListenerClient {
     d.promise.catch(() => {});
     this._pendingCallbacks.set(key, d);
     this._registerWaitingKey(key);
-    this._drainOrderedCompletions(completionOrderKey(durableTaskExternalId, invocationCount));
+    this._deliverOrderedSatisfiedEntries(invocationKey(durableTaskExternalId, invocationCount));
   }
 
   async waitForCallback(
@@ -848,7 +845,7 @@ export class DurableListenerClient {
       d.promise.catch(() => {});
       this._pendingCallbacks.set(key, d);
       this._registerWaitingKey(key);
-      this._drainOrderedCompletions(completionOrderKey(durableTaskExternalId, invocationCount));
+      this._deliverOrderedSatisfiedEntries(invocationKey(durableTaskExternalId, invocationCount));
       if (this._pendingCallbacks.has(key)) {
         this._scheduleWorkerStatusSend();
       }
@@ -908,10 +905,10 @@ export class DurableListenerClient {
       }
     }
 
-    for (const k of this._orderedCompletions.keys()) {
+    for (const k of this._orderedSatisfiedEntries.keys()) {
       const parts = k.split(':');
       if (parts[0] === durableTaskExternalId && parseInt(parts[1], 10) <= invocationCount) {
-        this._orderedCompletions.delete(k);
+        this._orderedSatisfiedEntries.delete(k);
       }
     }
 

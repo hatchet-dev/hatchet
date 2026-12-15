@@ -28,11 +28,9 @@ from hatchet_sdk.conditions import (
     build_conditions_proto,
     flatten_conditions,
     raise_for_duplicate_readable_data_keys,
+    task_of_task_or_standalone,
 )
-from hatchet_sdk.context.pre_eviction import aio_wait_for_pre_eviction
 from hatchet_sdk.contracts.dispatcher_pb2 import STEP_EVENT_TYPE_CANCELLED
-from hatchet_sdk.deprecated.deprecation import semver_less_than
-from hatchet_sdk.engine_version import MinEngineVersion
 from hatchet_sdk.exceptions import TaskRunError
 from hatchet_sdk.logger import logger
 from hatchet_sdk.runnables.action import BatchEventItem
@@ -73,12 +71,10 @@ if TYPE_CHECKING:
         Action,
         DispatcherClient,
     )
-    from hatchet_sdk.clients.listeners.legacy.pre_eviction_durable_event_listener import (
-        PreEvictionDurableEventListener,
-    )
     from hatchet_sdk.features.events import EventClient
     from hatchet_sdk.features.runs import RunsClient
     from hatchet_sdk.runnables.task import Task
+    from hatchet_sdk.runnables.workflow import Standalone
     from hatchet_sdk.types.labels import WorkerLabel
     from hatchet_sdk.worker.durable_eviction.manager import DurableEvictionManager
 
@@ -186,9 +182,7 @@ class Context:
         dispatcher_client: DispatcherClient,
         admin_client: AdminClient,
         event_client: EventClient,
-        durable_event_listener: (
-            DurableEventListener | PreEvictionDurableEventListener | None
-        ),
+        durable_event_listener: DurableEventListener | None,
         runs_client: RunsClient,
         lifespan_context: Any | None,  # noqa: ANN401
         log_sender: AsyncLogSender,
@@ -249,24 +243,32 @@ class Context:
 
         return index
 
-    def was_skipped(self, task: Task[TWorkflowInput, R]) -> bool:
+    def was_skipped(
+        self, task: Task[TWorkflowInput, R] | Standalone[TWorkflowInput, R]
+    ) -> bool:
         """
         Check if a given task was skipped. You can read about skipping in [the docs](https://docs.hatchet.run/v1/directed-acyclic-graphs#checking-if-a-parent-was-skipped).
 
-        :param task: The task to check the status of (skipped or not).
+        :param task: The task to check the status of (skipped or not). A standalone task refers to its task in a dynamic DAG.
         :return: True if the task was skipped, False otherwise.
         """
+        task = task_of_task_or_standalone(task)
+
         return self._data.parents.get(task.name, {}).get("skipped", False) is True
 
-    def task_output(self, task: Task[TWorkflowInput, R]) -> R:
+    def task_output(
+        self, task: Task[TWorkflowInput, R] | Standalone[TWorkflowInput, R]
+    ) -> R:
         """
         Get the output of a parent task in a DAG.
 
-        :param task: The task whose output you want to retrieve.
+        :param task: The task whose output you want to retrieve. A standalone task refers to its task in a dynamic DAG.
         :return: The output of the parent task, validated against the task's validators.
         :raises ValueError: If the task was skipped or if the task output for the task is not found.
         """
         from hatchet_sdk.serde import HATCHET_PYDANTIC_SENTINEL
+
+        task = task_of_task_or_standalone(task)
 
         if self.was_skipped(task):
             raise ValueError(f"{task.name} was skipped")
@@ -643,9 +645,7 @@ class DurableContext(Context):
         dispatcher_client: DispatcherClient,
         admin_client: AdminClient,
         event_client: EventClient,
-        durable_event_listener: (
-            DurableEventListener | PreEvictionDurableEventListener | None
-        ),
+        durable_event_listener: DurableEventListener | None,
         runs_client: RunsClient,
         lifespan_context: Any | None,  # noqa: ANN401
         log_sender: AsyncLogSender,
@@ -654,7 +654,6 @@ class DurableContext(Context):
         workflow_name: str,
         worker_labels: list[WorkerLabel],
         durable_eviction_manager: DurableEvictionManager | None = None,
-        engine_version: str | None = None,
     ) -> None:
         super().__init__(
             action,
@@ -673,7 +672,6 @@ class DurableContext(Context):
 
         self._wait_index = 0
         self._durable_eviction_manager = durable_eviction_manager
-        self._engine_version = engine_version
         self._send_event_lock = asyncio.Lock()
 
     @property
@@ -681,20 +679,7 @@ class DurableContext(Context):
         if self._durable_event_listener is None:
             raise ValueError("Durable task client is not available")
 
-        if not isinstance(self._durable_event_listener, DurableEventListener):
-            raise TypeError(
-                "Expected DurableEventListener, got "
-                f"{type(self._durable_event_listener).__name__}"
-            )
         return self._durable_event_listener
-
-    @property
-    def _supports_durable_eviction(self) -> bool:
-        if not self._engine_version:
-            return False
-        return not semver_less_than(
-            self._engine_version, MinEngineVersion.DURABLE_EVICTION
-        )
 
     def _increment_wait_index(self) -> int:
         index = self._wait_index
@@ -720,7 +705,7 @@ class DurableContext(Context):
         :return: A list with one result for each condition (or or-group) that was satisfied.
 
         :raises ValueError: If the durable task client is not available, or if two conditions have the same `readable_data_key`.
-        :raises TypeError: If the durable event listener is not of type DurableEventListener or PreEvictionDurableEventListener.
+        :raises TypeError: If the engine responds with an unexpected acknowledgement.
         """
         if self._durable_event_listener is None:
             raise ValueError("Durable task client is not available")
@@ -730,10 +715,6 @@ class DurableContext(Context):
         flat_conditions = flatten_conditions(list(conditions))
         raise_for_duplicate_readable_data_keys(flat_conditions)
         meta = _build_condition_meta(list(conditions), flat_conditions)
-
-        if not self._supports_durable_eviction:
-            raw = await aio_wait_for_pre_eviction(self, signal_key, *conditions)
-            return _parse_wait_for_payload(raw, meta)
 
         listener = self._durable_listener
 
@@ -944,10 +925,7 @@ class DurableContext(Context):
         return result.payload or {}
 
     async def _ensure_stream_started(self) -> None:
-        if not isinstance(self._durable_event_listener, DurableEventListener):
-            raise ValueError("Durable task client is not available")
-
-        await self._durable_event_listener.ensure_started(self._action.worker_id)
+        await self._durable_listener.ensure_started(self._action.worker_id)
 
     @property
     def invocation_count(self) -> int:
@@ -975,17 +953,8 @@ class DurableContext(Context):
 
         :return: The memoized value, either retrieved from durable storage or computed by calling the function.
 
-        :raises TypeError: If the durable event listener is not of type DurableEventListener or PreEvictionDurableEventListener.
+        :raises TypeError: If the engine responds with an unexpected acknowledgement.
         """
-        if not self._supports_durable_eviction:
-            logger.warning(
-                "Engine does not support memoization (requires >= %s). "
-                "aio_memo will execute the function but results will not be "
-                "persisted across replays. Upgrade your engine to enable durable memoization.",
-                MinEngineVersion.DURABLE_EVICTION,
-            )
-            return await fn(*args, **kwargs)
-
         listener = self._durable_listener
 
         run_external_id = self._task_run_external_id

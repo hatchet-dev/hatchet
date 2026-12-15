@@ -5,7 +5,6 @@ import queryClient from '@/query-client';
 import { appRoutes } from '@/router';
 import { redirect, useNavigate } from '@tanstack/react-router';
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 export async function loader(_args: { request: Request }) {
   const { isControlPlaneEnabled } = await fetchControlPlaneStatus();
 

@@ -1025,6 +1025,10 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		cf.Runtime.OperatorInfraBlockedCIDRs = getStrArr(cf.Runtime.OperatorInfraBlockedCIDRsString)
 	}
 
+	if cf.Runtime.SandboxOperator.BlocklistExceptionsString != "" {
+		cf.Runtime.SandboxOperator.BlocklistExceptions = strings.Fields(cf.Runtime.SandboxOperator.BlocklistExceptionsString)
+	}
+
 	// The API server creates tenant rows with this value, so it is checked whether or not the
 	// in-engine operator is enabled.
 	if err := serverlessoperator.ValidateEndpointPartitionCount(cf.Runtime.ServerlessOperator.EndpointPartitionCount); err != nil {

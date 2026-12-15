@@ -23,7 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/v1/ui/table';
-import {
+import type {
   OrganizationInvoice,
   OrganizationInvoicePreview,
 } from '@/lib/api/generated/control-plane/data-contracts';

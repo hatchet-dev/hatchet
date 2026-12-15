@@ -3,7 +3,7 @@ import {
   scopeClassName,
   scopeLabel,
 } from './concurrency-format';
-import { V1ConcurrencyStrategy } from '@/lib/api';
+import type { V1ConcurrencyStrategy } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 type StrategyBadgeProps = { strategy: V1ConcurrencyStrategy };

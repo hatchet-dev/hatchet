@@ -1,5 +1,5 @@
 import { escapeForDoubleQuotes } from './use-case-options';
-import { type Sdk } from './use-preferred-sdk';
+import type { Sdk } from './use-preferred-sdk';
 
 // Pure prompt-assembly module for the coding-agent onboarding path. No React
 // imports, so it is trivially unit-testable.

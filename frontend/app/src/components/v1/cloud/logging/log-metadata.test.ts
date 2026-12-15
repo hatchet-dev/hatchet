@@ -1,5 +1,5 @@
 import { formatLogMetadata, hasLogMetadata } from './log-metadata';
-import * as assert from 'node:assert';
+import assert from 'node:assert';
 import { test } from 'node:test';
 
 test('hasLogMetadata returns true for non-empty metadata objects', () => {

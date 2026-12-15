@@ -29,13 +29,13 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import {
+import type {
   Coupon,
   OrganizationBillingStateSubscription,
   OrganizationInvoicePreview,
   SubscriptionPlan,
-  SubscriptionPlanCode,
 } from '@/lib/api/generated/control-plane/data-contracts';
+import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
 import { OFFICE_HOURS_URL } from '@/lib/external-links';
 import { useApiError } from '@/lib/hooks';
 import { useQuery } from '@tanstack/react-query';
@@ -155,8 +155,8 @@ export const Subscription: React.FC<SubscriptionProps> = ({
       }
       const link = await controlPlaneApi.billingPortalLinkGet(organizationId);
       window.open(link.data.url, '_blank');
-    } catch (e) {
-      handleApiError(e as any);
+    } catch (error) {
+      handleApiError(error as any);
     } finally {
       setPortalLoading(false);
     }

@@ -1306,73 +1306,6 @@ func AllV1EventTypeValues() []V1EventType {
 	}
 }
 
-type V1MatchConditionAction string
-
-const (
-	V1MatchConditionActionCREATE      V1MatchConditionAction = "CREATE"
-	V1MatchConditionActionQUEUE       V1MatchConditionAction = "QUEUE"
-	V1MatchConditionActionCANCEL      V1MatchConditionAction = "CANCEL"
-	V1MatchConditionActionSKIP        V1MatchConditionAction = "SKIP"
-	V1MatchConditionActionCREATEMATCH V1MatchConditionAction = "CREATE_MATCH"
-)
-
-func (e *V1MatchConditionAction) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V1MatchConditionAction(s)
-	case string:
-		*e = V1MatchConditionAction(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V1MatchConditionAction: %T", src)
-	}
-	return nil
-}
-
-type NullV1MatchConditionAction struct {
-	V1MatchConditionAction V1MatchConditionAction `json:"v1_match_condition_action"`
-	Valid                  bool                   `json:"valid"` // Valid is true if V1MatchConditionAction is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV1MatchConditionAction) Scan(value interface{}) error {
-	if value == nil {
-		ns.V1MatchConditionAction, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V1MatchConditionAction.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV1MatchConditionAction) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V1MatchConditionAction), nil
-}
-
-func (e V1MatchConditionAction) Valid() bool {
-	switch e {
-	case V1MatchConditionActionCREATE,
-		V1MatchConditionActionQUEUE,
-		V1MatchConditionActionCANCEL,
-		V1MatchConditionActionSKIP,
-		V1MatchConditionActionCREATEMATCH:
-		return true
-	}
-	return false
-}
-
-func AllV1MatchConditionActionValues() []V1MatchConditionAction {
-	return []V1MatchConditionAction{
-		V1MatchConditionActionCREATE,
-		V1MatchConditionActionQUEUE,
-		V1MatchConditionActionCANCEL,
-		V1MatchConditionActionSKIP,
-		V1MatchConditionActionCREATEMATCH,
-	}
-}
-
 type V1MatchKind string
 
 const (
@@ -1794,67 +1727,6 @@ func AllV1StatusKindValues() []V1StatusKind {
 	return []V1StatusKind{
 		V1StatusKindTASK,
 		V1StatusKindDAG,
-	}
-}
-
-type V1StepMatchConditionKind string
-
-const (
-	V1StepMatchConditionKindPARENTOVERRIDE V1StepMatchConditionKind = "PARENT_OVERRIDE"
-	V1StepMatchConditionKindUSEREVENT      V1StepMatchConditionKind = "USER_EVENT"
-	V1StepMatchConditionKindSLEEP          V1StepMatchConditionKind = "SLEEP"
-)
-
-func (e *V1StepMatchConditionKind) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V1StepMatchConditionKind(s)
-	case string:
-		*e = V1StepMatchConditionKind(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V1StepMatchConditionKind: %T", src)
-	}
-	return nil
-}
-
-type NullV1StepMatchConditionKind struct {
-	V1StepMatchConditionKind V1StepMatchConditionKind `json:"v1_step_match_condition_kind"`
-	Valid                    bool                     `json:"valid"` // Valid is true if V1StepMatchConditionKind is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV1StepMatchConditionKind) Scan(value interface{}) error {
-	if value == nil {
-		ns.V1StepMatchConditionKind, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V1StepMatchConditionKind.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV1StepMatchConditionKind) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V1StepMatchConditionKind), nil
-}
-
-func (e V1StepMatchConditionKind) Valid() bool {
-	switch e {
-	case V1StepMatchConditionKindPARENTOVERRIDE,
-		V1StepMatchConditionKindUSEREVENT,
-		V1StepMatchConditionKindSLEEP:
-		return true
-	}
-	return false
-}
-
-func AllV1StepMatchConditionKindValues() []V1StepMatchConditionKind {
-	return []V1StepMatchConditionKind{
-		V1StepMatchConditionKindPARENTOVERRIDE,
-		V1StepMatchConditionKindUSEREVENT,
-		V1StepMatchConditionKindSLEEP,
 	}
 }
 
@@ -2502,16 +2374,21 @@ func AllWorkflowRunStatusValues() []WorkflowRunStatus {
 }
 
 type APIToken struct {
-	ID          uuid.UUID        `json:"id"`
-	CreatedAt   pgtype.Timestamp `json:"createdAt"`
-	UpdatedAt   pgtype.Timestamp `json:"updatedAt"`
-	ExpiresAt   pgtype.Timestamp `json:"expiresAt"`
-	Revoked     bool             `json:"revoked"`
-	Name        pgtype.Text      `json:"name"`
-	TenantId    *uuid.UUID       `json:"tenantId"`
-	NextAlertAt pgtype.Timestamp `json:"nextAlertAt"`
-	Internal    bool             `json:"internal"`
-	ReadOnly    bool             `json:"readOnly"`
+	ID           uuid.UUID          `json:"id"`
+	CreatedAt    pgtype.Timestamp   `json:"createdAt"`
+	UpdatedAt    pgtype.Timestamp   `json:"updatedAt"`
+	ExpiresAt    pgtype.Timestamp   `json:"expiresAt"`
+	Revoked      bool               `json:"revoked"`
+	Name         pgtype.Text        `json:"name"`
+	TenantId     *uuid.UUID         `json:"tenantId"`
+	NextAlertAt  pgtype.Timestamp   `json:"nextAlertAt"`
+	Internal     bool               `json:"internal"`
+	ReadOnly     bool               `json:"readOnly"`
+	Capabilities []string           `json:"capabilities"`
+	RevokedAt    pgtype.Timestamptz `json:"revokedAt"`
+	RunContext   []byte             `json:"runContext"`
+	SpawnCount   int32              `json:"spawnCount"`
+	Ephemeral    bool               `json:"ephemeral"`
 }
 
 type Action struct {
@@ -2589,7 +2466,7 @@ type GetGroupKeyRun struct {
 type GooseDbVersion struct {
 	ID        pgtype.Int4      `json:"id"`
 	VersionID pgtype.Int8      `json:"version_id"`
-	IsApplied pgtype.Bool      `json:"is_applied"`
+	IsApplied *bool            `json:"is_applied"`
 	Tstamp    pgtype.Timestamp `json:"tstamp"`
 }
 
@@ -3440,26 +3317,28 @@ type V1DurableEventLogBranchPoint struct {
 }
 
 type V1DurableEventLogEntry struct {
-	TenantID                uuid.UUID                   `json:"tenant_id"`
-	ExternalID              uuid.UUID                   `json:"external_id"`
-	ResultPayloadExternalID uuid.UUID                   `json:"result_payload_external_id"`
-	ChildTaskExternalID     *uuid.UUID                  `json:"child_task_external_id"`
-	ChildTaskIsFailure      bool                        `json:"child_task_is_failure"`
-	ChildTaskErrorMessage   pgtype.Text                 `json:"child_task_error_message"`
-	InsertedAt              pgtype.Timestamptz          `json:"inserted_at"`
-	ID                      int64                       `json:"id"`
-	DurableTaskID           int64                       `json:"durable_task_id"`
-	DurableTaskInsertedAt   pgtype.Timestamptz          `json:"durable_task_inserted_at"`
-	Kind                    enums.V1DurableEventLogKind `json:"kind"`
-	NodeID                  int64                       `json:"node_id"`
-	BranchID                int64                       `json:"branch_id"`
-	IdempotencyKey          []byte                      `json:"idempotency_key"`
-	IsSatisfied             bool                        `json:"is_satisfied"`
-	SatisfiedAt             pgtype.Timestamptz          `json:"satisfied_at"`
-	SatisfiedOrder          pgtype.Int8                 `json:"satisfied_order"`
-	UserMessage             pgtype.Text                 `json:"user_message"`
-	WaitData                []byte                      `json:"wait_data"`
-	TriggeredAt             pgtype.Timestamptz          `json:"triggered_at"`
+	TenantID                            uuid.UUID                   `json:"tenant_id"`
+	ExternalID                          uuid.UUID                   `json:"external_id"`
+	ResultPayloadExternalID             uuid.UUID                   `json:"result_payload_external_id"`
+	ChildTaskExternalID                 *uuid.UUID                  `json:"child_task_external_id"`
+	ChildTaskIsFailure                  bool                        `json:"child_task_is_failure"`
+	ChildTaskErrorMessage               pgtype.Text                 `json:"child_task_error_message"`
+	InsertedAt                          pgtype.Timestamptz          `json:"inserted_at"`
+	ID                                  int64                       `json:"id"`
+	DurableTaskID                       int64                       `json:"durable_task_id"`
+	DurableTaskInsertedAt               pgtype.Timestamptz          `json:"durable_task_inserted_at"`
+	Kind                                enums.V1DurableEventLogKind `json:"kind"`
+	NodeID                              int64                       `json:"node_id"`
+	BranchID                            int64                       `json:"branch_id"`
+	IdempotencyKey                      []byte                      `json:"idempotency_key"`
+	IsSatisfied                         bool                        `json:"is_satisfied"`
+	SatisfiedAt                         pgtype.Timestamptz          `json:"satisfied_at"`
+	SatisfiedOrder                      pgtype.Int8                 `json:"satisfied_order"`
+	UserMessage                         pgtype.Text                 `json:"user_message"`
+	WaitData                            []byte                      `json:"wait_data"`
+	SatisfiedKeys                       []string                    `json:"satisfied_keys"`
+	TriggeredAt                         pgtype.Timestamptz          `json:"triggered_at"`
+	IdempotencyKeyIgnoringInputKeyOrder []byte                      `json:"idempotency_key_ignoring_input_key_order"`
 }
 
 type V1DurableEventLogFile struct {
@@ -3635,19 +3514,19 @@ type V1Match struct {
 }
 
 type V1MatchCondition struct {
-	V1MatchID         int64                  `json:"v1_match_id"`
-	ID                int64                  `json:"id"`
-	TenantID          uuid.UUID              `json:"tenant_id"`
-	RegisteredAt      pgtype.Timestamptz     `json:"registered_at"`
-	EventType         V1EventType            `json:"event_type"`
-	EventKey          string                 `json:"event_key"`
-	EventResourceHint pgtype.Text            `json:"event_resource_hint"`
-	ReadableDataKey   string                 `json:"readable_data_key"`
-	IsSatisfied       bool                   `json:"is_satisfied"`
-	Action            V1MatchConditionAction `json:"action"`
-	OrGroupID         uuid.UUID              `json:"or_group_id"`
-	Expression        pgtype.Text            `json:"expression"`
-	Data              []byte                 `json:"data"`
+	V1MatchID         int64                        `json:"v1_match_id"`
+	ID                int64                        `json:"id"`
+	TenantID          uuid.UUID                    `json:"tenant_id"`
+	RegisteredAt      pgtype.Timestamptz           `json:"registered_at"`
+	EventType         V1EventType                  `json:"event_type"`
+	EventKey          string                       `json:"event_key"`
+	EventResourceHint pgtype.Text                  `json:"event_resource_hint"`
+	ReadableDataKey   string                       `json:"readable_data_key"`
+	IsSatisfied       bool                         `json:"is_satisfied"`
+	Action            enums.V1MatchConditionAction `json:"action"`
+	OrGroupID         uuid.UUID                    `json:"or_group_id"`
+	Expression        pgtype.Text                  `json:"expression"`
+	Data              []byte                       `json:"data"`
 }
 
 type V1OperationIntervalSettings struct {
@@ -3754,14 +3633,6 @@ type V1PayloadsOlap struct {
 	UpdatedAt           pgtype.Timestamptz    `json:"updated_at"`
 }
 
-type V1PayloadsOlapCutoverJobOffset struct {
-	Key            pgtype.Date        `json:"key"`
-	IsCompleted    bool               `json:"is_completed"`
-	LeaseProcessID uuid.UUID          `json:"lease_process_id"`
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	LastExternalID uuid.UUID          `json:"last_external_id"`
-}
-
 type V1PayloadsOlapOffloadedBlockIndex struct {
 	PayloadInsertedAtDate pgtype.Date `json:"payload_inserted_at_date"`
 	BlockExternalIDRange  UUIDRange   `json:"block_external_id_range"`
@@ -3860,6 +3731,8 @@ type V1Sandbox struct {
 	CreatedAt        pgtype.Timestamptz    `json:"created_at"`
 	LastUsedAt       pgtype.Timestamptz    `json:"last_used_at"`
 	DeletedAt        pgtype.Timestamptz    `json:"deleted_at"`
+	Egress           []byte                `json:"egress"`
+	RunTokenID       *uuid.UUID            `json:"run_token_id"`
 }
 
 type V1SandboxEvent struct {
@@ -3903,7 +3776,7 @@ type V1SandboxProvider struct {
 	Labels            []byte                      `json:"labels"`
 	Enabled           bool                        `json:"enabled"`
 	ProviderPartition int32                       `json:"provider_partition"`
-	Healthy           pgtype.Bool                 `json:"healthy"`
+	Healthy           *bool                       `json:"healthy"`
 	StatusError       pgtype.Text                 `json:"status_error"`
 	StatusChangedAt   pgtype.Timestamptz          `json:"status_changed_at"`
 	CreatedAt         pgtype.Timestamptz          `json:"created_at"`
@@ -3948,7 +3821,7 @@ type V1ServerlessEndpoint struct {
 	Labels                []byte                         `json:"labels"`
 	Enabled               bool                           `json:"enabled"`
 	EndpointPartition     int32                          `json:"endpoint_partition"`
-	Healthy               pgtype.Bool                    `json:"healthy"`
+	Healthy               *bool                          `json:"healthy"`
 	StatusError           pgtype.Text                    `json:"status_error"`
 	StatusChangedAt       pgtype.Timestamptz             `json:"status_changed_at"`
 	RegisteredActions     []string                       `json:"registered_actions"`
@@ -4027,17 +3900,17 @@ type V1StepConcurrency struct {
 }
 
 type V1StepMatchCondition struct {
-	ID               int64                    `json:"id"`
-	TenantID         uuid.UUID                `json:"tenant_id"`
-	StepID           uuid.UUID                `json:"step_id"`
-	ReadableDataKey  string                   `json:"readable_data_key"`
-	Action           V1MatchConditionAction   `json:"action"`
-	OrGroupID        uuid.UUID                `json:"or_group_id"`
-	Expression       pgtype.Text              `json:"expression"`
-	Kind             V1StepMatchConditionKind `json:"kind"`
-	SleepDuration    pgtype.Text              `json:"sleep_duration"`
-	EventKey         pgtype.Text              `json:"event_key"`
-	ParentReadableID pgtype.Text              `json:"parent_readable_id"`
+	ID               int64                          `json:"id"`
+	TenantID         uuid.UUID                      `json:"tenant_id"`
+	StepID           uuid.UUID                      `json:"step_id"`
+	ReadableDataKey  string                         `json:"readable_data_key"`
+	Action           enums.V1MatchConditionAction   `json:"action"`
+	OrGroupID        uuid.UUID                      `json:"or_group_id"`
+	Expression       pgtype.Text                    `json:"expression"`
+	Kind             enums.V1StepMatchConditionKind `json:"kind"`
+	SleepDuration    pgtype.Text                    `json:"sleep_duration"`
+	EventKey         pgtype.Text                    `json:"event_key"`
+	ParentReadableID pgtype.Text                    `json:"parent_readable_id"`
 }
 
 type V1StepSlotRequest struct {
@@ -4127,7 +4000,7 @@ type V1Task struct {
 	BatchKey                     pgtype.Text        `json:"batch_key"`
 	RetryBackoffFactor           pgtype.Float8      `json:"retry_backoff_factor"`
 	RetryMaxBackoff              pgtype.Int4        `json:"retry_max_backoff"`
-	IsDurable                    pgtype.Bool        `json:"is_durable"`
+	IsDurable                    bool               `json:"is_durable"`
 	DesiredWorkerLabel           []byte             `json:"desired_worker_label"`
 	TriggeringEventExternalID    *uuid.UUID         `json:"triggering_event_external_id"`
 	TriggeringEventKey           pgtype.Text        `json:"triggering_event_key"`
@@ -4140,6 +4013,7 @@ type V1Task struct {
 	ChildTaskDesiredWorkerLabels []byte             `json:"child_task_desired_worker_labels"`
 	TaskInputPayloadVersion      int16              `json:"task_input_payload_version"`
 	MaxReassignmentsAllowed      pgtype.Int4        `json:"max_reassignments_allowed"`
+	AuthContext                  []byte             `json:"auth_context"`
 }
 
 type V1TaskEvent struct {
@@ -4395,7 +4269,7 @@ type Workflow struct {
 	TenantId                                uuid.UUID                         `json:"tenantId"`
 	Name                                    string                            `json:"name"`
 	Description                             pgtype.Text                       `json:"description"`
-	IsPaused                                pgtype.Bool                       `json:"isPaused"`
+	IsPaused                                bool                              `json:"isPaused"`
 	PausedWorkflowCronRunQueueBehavior      *enums.WorkflowPauseQueueBehavior `json:"pausedWorkflowCronRunQueueBehavior"`
 	PausedWorkflowScheduledRunQueueBehavior *enums.WorkflowPauseQueueBehavior `json:"pausedWorkflowScheduledRunQueueBehavior"`
 	PausedWorkflowQueueTTL                  pgtype.Interval                   `json:"pausedWorkflowQueueTTL"`
@@ -4553,4 +4427,6 @@ type WorkflowVersion struct {
 	IdempotencyMethod         NullIdempotencyMethod `json:"idempotencyMethod"`
 	IsUsingDagOperator        bool                  `json:"isUsingDagOperator"`
 	DagShape                  []byte                `json:"dagShape"`
+	RequiresAuth              bool                  `json:"requiresAuth"`
+	IsDynamicDag              bool                  `json:"isDynamicDag"`
 }

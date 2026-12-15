@@ -139,7 +139,7 @@ test('resolveExchangeTokenTenantId falls back to location when the request path 
       );
       assert.equal(
         resolveExchangeTokenTenantId({
-          url: `/api/v1/management/organization-tenants/${tenantC}`,
+          url: `/api/v1/control-plane/organization-tenants/${tenantC}`,
         }),
         tenantA,
       );

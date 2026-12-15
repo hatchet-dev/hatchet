@@ -1,11 +1,11 @@
 import { defaultQueryRetry } from '@/lib/query-retry';
-import {
-  hashKey,
+import type {
   Query,
   QueryCacheNotifyEvent,
   QueryFunction,
   QueryKey,
 } from '@tanstack/react-query';
+import { hashKey } from '@tanstack/react-query';
 
 const lastFetchDurationMsByQueryHash = new Map<string, number>();
 

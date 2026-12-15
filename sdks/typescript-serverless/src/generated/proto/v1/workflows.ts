@@ -369,7 +369,11 @@ export interface CreateWorkflowVersionRequest {
     | Uint8Array
     | undefined;
   /** (optional) idempotency configuration for the workflow */
-  idempotency?: IdempotencyConfig | undefined;
+  idempotency?:
+    | IdempotencyConfig
+    | undefined;
+  /** (optional) only runs with an engine-attached auth context may trigger this workflow */
+  requiresAuth: boolean;
 }
 
 export interface IdempotencyConfig {
@@ -534,6 +538,17 @@ export interface CreateTaskRateLimit {
     | undefined;
   /** (optional) the default rate limit window to use for dynamic rate limits */
   duration?: RateLimitDuration | undefined;
+}
+
+export interface DynamicDag {
+  dag: CreateWorkflowVersionRequest | undefined;
+  workflowId: string;
+  workflowVersionId: string;
+}
+
+export interface GetDynamicDagRequest {
+  /** (required) the workflow id returned by CreateDynamicDag */
+  workflowId: string;
 }
 
 /** CreateWorkflowVersionResponse represents the response after creating a workflow version. */
@@ -1559,6 +1574,7 @@ function createBaseCreateWorkflowVersionRequest(): CreateWorkflowVersionRequest 
     defaultFilters: [],
     inputJsonSchema: undefined,
     idempotency: undefined,
+    requiresAuth: false,
   };
 }
 
@@ -1608,6 +1624,9 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     }
     if (message.idempotency !== undefined) {
       IdempotencyConfig.encode(message.idempotency, writer.uint32(122).fork()).join();
+    }
+    if (message.requiresAuth !== false) {
+      writer.uint32(128).bool(message.requiresAuth);
     }
     return writer;
   },
@@ -1739,6 +1758,14 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
           message.idempotency = IdempotencyConfig.decode(reader, reader.uint32());
           continue;
         }
+        case 16: {
+          if (tag !== 128) {
+            break;
+          }
+
+          message.requiresAuth = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -1797,6 +1824,11 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
         ? bytesFromBase64(object.input_json_schema)
         : undefined,
       idempotency: isSet(object.idempotency) ? IdempotencyConfig.fromJSON(object.idempotency) : undefined,
+      requiresAuth: isSet(object.requiresAuth)
+        ? globalThis.Boolean(object.requiresAuth)
+        : isSet(object.requires_auth)
+        ? globalThis.Boolean(object.requires_auth)
+        : false,
     };
   },
 
@@ -1847,6 +1879,9 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     if (message.idempotency !== undefined) {
       obj.idempotency = IdempotencyConfig.toJSON(message.idempotency);
     }
+    if (message.requiresAuth !== false) {
+      obj.requiresAuth = message.requiresAuth;
+    }
     return obj;
   },
 
@@ -1876,6 +1911,7 @@ export const CreateWorkflowVersionRequest: MessageFns<CreateWorkflowVersionReque
     message.idempotency = (object.idempotency !== undefined && object.idempotency !== null)
       ? IdempotencyConfig.fromPartial(object.idempotency)
       : undefined;
+    message.requiresAuth = object.requiresAuth ?? false;
     return message;
   },
 };
@@ -3288,6 +3324,172 @@ export const CreateTaskRateLimit: MessageFns<CreateTaskRateLimit> = {
     message.unitsExpr = object.unitsExpr ?? undefined;
     message.limitValuesExpr = object.limitValuesExpr ?? undefined;
     message.duration = object.duration ?? undefined;
+    return message;
+  },
+};
+
+function createBaseDynamicDag(): DynamicDag {
+  return { dag: undefined, workflowId: "", workflowVersionId: "" };
+}
+
+export const DynamicDag: MessageFns<DynamicDag> = {
+  encode(message: DynamicDag, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.dag !== undefined) {
+      CreateWorkflowVersionRequest.encode(message.dag, writer.uint32(10).fork()).join();
+    }
+    if (message.workflowId !== "") {
+      writer.uint32(18).string(message.workflowId);
+    }
+    if (message.workflowVersionId !== "") {
+      writer.uint32(26).string(message.workflowVersionId);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): DynamicDag {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseDynamicDag();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.dag = CreateWorkflowVersionRequest.decode(reader, reader.uint32());
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.workflowId = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.workflowVersionId = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): DynamicDag {
+    return {
+      dag: isSet(object.dag) ? CreateWorkflowVersionRequest.fromJSON(object.dag) : undefined,
+      workflowId: isSet(object.workflowId)
+        ? globalThis.String(object.workflowId)
+        : isSet(object.workflow_id)
+        ? globalThis.String(object.workflow_id)
+        : "",
+      workflowVersionId: isSet(object.workflowVersionId)
+        ? globalThis.String(object.workflowVersionId)
+        : isSet(object.workflow_version_id)
+        ? globalThis.String(object.workflow_version_id)
+        : "",
+    };
+  },
+
+  toJSON(message: DynamicDag): unknown {
+    const obj: any = {};
+    if (message.dag !== undefined) {
+      obj.dag = CreateWorkflowVersionRequest.toJSON(message.dag);
+    }
+    if (message.workflowId !== "") {
+      obj.workflowId = message.workflowId;
+    }
+    if (message.workflowVersionId !== "") {
+      obj.workflowVersionId = message.workflowVersionId;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<DynamicDag>): DynamicDag {
+    return DynamicDag.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<DynamicDag>): DynamicDag {
+    const message = createBaseDynamicDag();
+    message.dag = (object.dag !== undefined && object.dag !== null)
+      ? CreateWorkflowVersionRequest.fromPartial(object.dag)
+      : undefined;
+    message.workflowId = object.workflowId ?? "";
+    message.workflowVersionId = object.workflowVersionId ?? "";
+    return message;
+  },
+};
+
+function createBaseGetDynamicDagRequest(): GetDynamicDagRequest {
+  return { workflowId: "" };
+}
+
+export const GetDynamicDagRequest: MessageFns<GetDynamicDagRequest> = {
+  encode(message: GetDynamicDagRequest, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.workflowId !== "") {
+      writer.uint32(10).string(message.workflowId);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GetDynamicDagRequest {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseGetDynamicDagRequest();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.workflowId = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): GetDynamicDagRequest {
+    return {
+      workflowId: isSet(object.workflowId)
+        ? globalThis.String(object.workflowId)
+        : isSet(object.workflow_id)
+        ? globalThis.String(object.workflow_id)
+        : "",
+    };
+  },
+
+  toJSON(message: GetDynamicDagRequest): unknown {
+    const obj: any = {};
+    if (message.workflowId !== "") {
+      obj.workflowId = message.workflowId;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<GetDynamicDagRequest>): GetDynamicDagRequest {
+    return GetDynamicDagRequest.fromPartial(base ?? {});
+  },
+  fromPartial(object: DeepPartial<GetDynamicDagRequest>): GetDynamicDagRequest {
+    const message = createBaseGetDynamicDagRequest();
+    message.workflowId = object.workflowId ?? "";
     return message;
   },
 };

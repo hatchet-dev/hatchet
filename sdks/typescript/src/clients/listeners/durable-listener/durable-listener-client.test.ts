@@ -375,7 +375,7 @@ describe('DurableListenerClient reconnection', () => {
       return expect(d.promise).rejects.toThrow('disconnected');
     });
 
-    it('preserves ordered completions (server-side state survives reconnection)', () => {
+    it('preserves ordered satisfied entries (server-side state survives reconnection)', () => {
       const l = listener as any;
       const queue = {
         pending: [
@@ -386,12 +386,12 @@ describe('DurableListenerClient reconnection', () => {
         ],
         delivered: new Set(['task:1:0:1']),
       };
-      l._orderedCompletions.set('task:1', queue);
+      l._orderedSatisfiedEntries.set('task:1', queue);
 
       l._failPendingAcks(new Error('disconnected'));
 
-      expect(l._orderedCompletions.size).toBe(1);
-      expect(l._orderedCompletions.get('task:1')).toBe(queue);
+      expect(l._orderedSatisfiedEntries.size).toBe(1);
+      expect(l._orderedSatisfiedEntries.get('task:1')).toBe(queue);
     });
   });
 
@@ -415,9 +415,9 @@ describe('DurableListenerClient reconnection', () => {
       return expect(d.promise).rejects.toThrow('stopped');
     });
 
-    it('clears ordered completions', () => {
+    it('clears ordered satisfied entries', () => {
       const l = listener as any;
-      l._orderedCompletions.set('task:1', {
+      l._orderedSatisfiedEntries.set('task:1', {
         pending: [
           {
             key: 'task:1:0:1',
@@ -429,7 +429,7 @@ describe('DurableListenerClient reconnection', () => {
 
       l._failAllPending(new Error('stopped'));
 
-      expect(l._orderedCompletions.size).toBe(0);
+      expect(l._orderedSatisfiedEntries.size).toBe(0);
     });
 
     it('also rejects pending event acks and eviction acks', () => {
@@ -529,9 +529,9 @@ describe('DurableListenerClient reconnection', () => {
     });
   });
 
-  // ── completion ordering ──
+  // ── satisfied entry ordering ──
 
-  describe('completion ordering', () => {
+  describe('satisfied entry ordering', () => {
     function entryCompleted(nodeId: number, invocationCount = 1, branchId = 0) {
       return {
         entryCompleted: {
@@ -549,17 +549,17 @@ describe('DurableListenerClient reconnection', () => {
       await listener.start('w1');
     });
 
-    it('resolves a completion that arrived before its waiter registered', async () => {
+    it('resolves a satisfied entry that arrived before its waiter registered', async () => {
       const l = listener as any;
       l._handleResponse(entryCompleted(1));
 
       const result = await listener.waitForCallback('task', 1, 0, 1);
 
       expect(result.payload).toEqual({ node: 1 });
-      expect(l._orderedCompletions.get('task:1').pending).toHaveLength(0);
+      expect(l._orderedSatisfiedEntries.get('task:1').pending).toHaveLength(0);
     });
 
-    it('holds a later completion until every earlier completion has been consumed', async () => {
+    it('holds a later satisfied entry until every earlier one has been consumed', async () => {
       const l = listener as any;
       l._handleResponse(entryCompleted(1));
       l._handleResponse(entryCompleted(2));
@@ -590,7 +590,7 @@ describe('DurableListenerClient reconnection', () => {
       expect(resumed).toEqual([1, 2]);
     });
 
-    it('resolves a re-delivered completion directly to its waiter', async () => {
+    it('resolves a re-delivered satisfied entry directly to its waiter', async () => {
       const l = listener as any;
       l._handleResponse(entryCompleted(1));
       await listener.waitForCallback('task', 1, 0, 1);
@@ -601,7 +601,7 @@ describe('DurableListenerClient reconnection', () => {
 
       const result = await secondWait;
       expect(result.payload).toEqual({ node: 1 });
-      expect(l._orderedCompletions.get('task:1').pending).toHaveLength(1);
+      expect(l._orderedSatisfiedEntries.get('task:1').pending).toHaveLength(1);
     });
 
     it('does not let a non-blocking consumer registered first stall later waiters', async () => {
@@ -615,7 +615,7 @@ describe('DurableListenerClient reconnection', () => {
       expect(result.payload).toEqual({ node: 2 });
     });
 
-    it('unblocks the queue when a non-blocking consumer registers after its completion arrived', async () => {
+    it('unblocks the queue when a non-blocking consumer registers after its satisfied entry arrived', async () => {
       const l = listener as any;
       l._handleResponse(entryCompleted(1));
       l._handleResponse(entryCompleted(2));

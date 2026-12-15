@@ -70,6 +70,12 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.PutWo
 		createOpts,
 	)
 
+	var dynamicDagErr *v1.DynamicDagError
+
+	if errors.As(err, &dynamicDagErr) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(dynamicDagErr.Error()))
+	}
+
 	if err != nil {
 		return nil, err
 	}

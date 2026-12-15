@@ -5,11 +5,8 @@ import { PaginationFooter } from './pagination-footer';
 import { LimitStrategyBadge, ScopeBadge } from './strategy-badges';
 import { Input } from '@/components/v1/ui/input';
 import { Skeleton } from '@/components/v1/ui/skeleton';
-import {
-  V1ConcurrencyKey,
-  V1ConcurrencyScope,
-  V1ConcurrencyStrategy,
-} from '@/lib/api';
+import type { V1ConcurrencyKey, V1ConcurrencyStrategy } from '@/lib/api';
+import { V1ConcurrencyScope } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { Link } from '@tanstack/react-router';

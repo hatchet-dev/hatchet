@@ -11,11 +11,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
-import {
-  Notification,
-  NotificationColor,
-  useNotifications,
-} from '@/hooks/notifications';
+import type { Notification, NotificationColor } from '@/hooks/notifications';
+import { useNotifications } from '@/hooks/notifications';
 import { useCurrentUser } from '@/hooks/use-current-user';
 import { cn } from '@/lib/utils';
 import { useNavigate } from '@tanstack/react-router';
@@ -68,7 +65,7 @@ export function Notifications() {
           variant="icon"
           title={ariaLabel}
           aria-label={ariaLabel}
-          data-cy="notifications-button"
+          data-testid="notifications-button"
           className="relative gap-1.5 rounded-md border border-border px-2.5"
           size="sm"
         >

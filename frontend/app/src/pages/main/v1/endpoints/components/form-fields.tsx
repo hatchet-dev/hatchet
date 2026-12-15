@@ -1,4 +1,4 @@
-import { LabelRow } from '../lib/labels';
+import type { LabelRow } from '../lib/labels';
 import { generateSigningSecret } from '../lib/platforms';
 import { Copy, t } from './copy';
 import { Button } from '@/components/v1/ui/button';
@@ -8,13 +8,14 @@ import {
   CollapsibleTrigger,
 } from '@/components/v1/ui/collapsible';
 import CopyToClipboard from '@/components/v1/ui/copy-to-clipboard';
-import EnvGroupArray, { KeyValueType } from '@/components/v1/ui/envvar';
+import type { KeyValueType } from '@/components/v1/ui/envvar';
+import EnvGroupArray from '@/components/v1/ui/envvar';
 import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { Switch } from '@/components/v1/ui/switch';
 import { ChevronRight, KeyRound } from 'lucide-react';
 import { useState } from 'react';
-import {
+import type {
   FieldError,
   FieldErrors,
   UseFormRegister,

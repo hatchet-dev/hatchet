@@ -4,8 +4,10 @@ import { Button } from '@/components/v1/ui/button';
 import { appRoutes } from '@/router';
 import { useLocation, useNavigate } from '@tanstack/react-router';
 import type { NavigateOptions } from '@tanstack/react-router';
-import { FileQuestion, Home, LucideIcon, Undo2 } from 'lucide-react';
-import { ReactNode, useState } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import { FileQuestion, Home, Undo2 } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { useState } from 'react';
 
 export function ResourceNotFound({
   resource,

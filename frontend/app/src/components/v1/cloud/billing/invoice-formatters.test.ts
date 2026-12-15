@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 
 describe('formatInvoiceAmount', () => {
   it('formats cents in the given currency', () => {
-    assert.equal(formatInvoiceAmount(51000, 'usd'), '$510.00');
+    assert.equal(formatInvoiceAmount(51_000, 'usd'), '$510.00');
   });
 
   it('falls back to USD for invalid currencies', () => {

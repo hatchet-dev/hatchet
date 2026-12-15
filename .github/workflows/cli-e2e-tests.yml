@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/cli-e2e-tests.yml"
+      - "go.mod"
       - "cmd/hatchet-cli/cli/quickstart.go"
       - "cmd/hatchet-cli/cli/internal/templater/**"
       - "cmd/hatchet-cli/cli/quickstart_e2e_test.go"
@@ -18,6 +19,7 @@ on:
       - main
     paths:
       - ".github/workflows/cli-e2e-tests.yml"
+      - "go.mod"
       - "cmd/hatchet-cli/cli/quickstart.go"
       - "cmd/hatchet-cli/cli/internal/templater/**"
       - "cmd/hatchet-cli/cli/quickstart_e2e_test.go"

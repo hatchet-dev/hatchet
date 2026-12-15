@@ -5,7 +5,7 @@ import {
   parseSearchQuery,
 } from './tenant-switcher-search';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
-import * as assert from 'node:assert';
+import assert from 'node:assert';
 import { test } from 'node:test';
 
 test('normalizeSearchText ignores case and separators', () => {

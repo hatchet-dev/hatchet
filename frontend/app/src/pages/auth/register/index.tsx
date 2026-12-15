@@ -43,15 +43,15 @@ function BasicRegister() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const { get: getUserUniverse } = useUserUniverse();
   const { handleApiError } = useApiError({
-    setFieldErrors: setFieldErrors,
-    setErrors: setErrors,
+    setFieldErrors,
+    setErrors,
   });
 
   const { userCreateMutation } = useUserApi();
   const createMutation = useMutation({
     ...userCreateMutation(),
     onSuccess: () => {
-      getUserUniverse();
+      getUserUniverse().catch(() => undefined);
       navigate({ to: appRoutes.authenticatedRoute.to });
     },
     onError: handleApiError,

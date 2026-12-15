@@ -259,12 +259,16 @@ export class Context<T, K = {}> {
 
   /**
    * Retrieves the output of a parent task.
-   * @param parentTask - The a CreateTaskOpts or string of the parent task name.
+   * @param parentTask - The a CreateTaskOpts or string of the parent task name. A standalone task refers to that task in a dynamic DAG.
    * @returns The output of the specified parent task.
    * @throws An error if the task output is not found.
    */
   async parentOutput<L extends OutputType>(
-    parentTask: CreateWorkflowTaskOpts<any, L> | CreateWorkflowDurableTaskOpts<any, L> | string
+    parentTask:
+      | CreateWorkflowTaskOpts<any, L>
+      | CreateWorkflowDurableTaskOpts<any, L>
+      | TaskWorkflowDeclaration<any, L, any, any, any, any>
+      | string
   ): Promise<L> {
     // NOTE: parentOutput is async since we plan on potentially making this a cacheable server call
     if (typeof parentTask !== 'string') {

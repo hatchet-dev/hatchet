@@ -55,6 +55,8 @@ type TriggerTaskData struct {
 	// (optional) the workflow run metadata
 	AdditionalMetadata []byte `json:"additional_metadata"`
 
+	AuthContext []byte `json:"auth_context,omitempty"`
+
 	// (optional) the desired worker id
 	DesiredWorkerId *uuid.UUID `json:"desired_worker_id"`
 
@@ -235,6 +237,7 @@ type TriggerDecision struct {
 	ShouldTrigger bool
 	FilterPayload []byte
 	FilterId      *uuid.UUID
+	FailureReason *string
 }
 
 func (r *sharedRepository) makeTriggerDecisions(ctx context.Context, filters []*sqlcv1.V1Filter, hasAnyFilters bool, opt EventTriggerOpts) ([]TriggerDecision, []CELEvaluationFailure) {
@@ -288,23 +291,23 @@ func (r *sharedRepository) makeTriggerDecisions(ctx context.Context, filters []*
 			shouldTrigger, err := r.processWorkflowExpression(ctx, filter.Expression, opt, filter.Payload)
 
 			if err != nil {
-				r.l.Error().
-					Err(err).
-					Str("expression", filter.Expression).
-					Msg("Failed to evaluate workflow expression")
+				// a filter that cannot be evaluated creates the run already failed, so the error is
+				// visible on the run
+				reason := fmt.Sprintf("failed to evaluate filter %s: %s", filterId, err)
 
-				// If we fail to parse the expression, we should not run the workflow.
-				// See: https://github.com/hatchet-dev/hatchet/pull/1676#discussion_r2073790939
 				decisions = append(decisions, TriggerDecision{
-					ShouldTrigger: false,
+					ShouldTrigger: true,
 					FilterPayload: filter.Payload,
 					FilterId:      &filterId,
+					FailureReason: &reason,
 				})
 
 				celEvaluationFailures = append(celEvaluationFailures, CELEvaluationFailure{
 					Source:       sqlcv1.V1CelEvaluationFailureSourceFILTER,
 					ErrorMessage: err.Error(),
 				})
+
+				continue
 			}
 
 			decisions = append(decisions, TriggerDecision{
@@ -749,6 +752,7 @@ type triggerTuple struct {
 	workflowId                uuid.UUID
 	isPaused                  bool
 	additionalMetadata        []byte
+	authContext               []byte
 	filterPayload             []byte
 	input                     []byte
 	desiredWorkerLabels       []*sqlcv1.GetDesiredLabelsRow
@@ -765,6 +769,10 @@ type triggerTuple struct {
 	payloadReferenceId        *uuid.UUID
 
 	orchestratorPayloadReferenceId *uuid.UUID
+
+	// failureReason creates the run already failed with this error, for trigger-time
+	// expression errors that depend on the run's input
+	failureReason *string
 }
 
 // runInputPayloadReferenceId is the row holding the input every task in this run shares: the orchestrator's row
@@ -862,17 +870,21 @@ func (r *sharedRepository) triggerWorkflowsPreflight(
 	var celEvaluationFailures []CELEvaluationFailure
 
 	for _, tuple := range triggerCandidateTuples {
-		if tuple.idempotency == nil {
+		// a run that starts failed never claims an idempotency key, so it cannot block a retry
+		if tuple.idempotency == nil || tuple.failureReason != nil {
 			tuples = append(tuples, tuple)
 		} else {
 			externalIdToTuple[tuple.externalId] = tuple
 			key, err := r.evalIdempotencyKey(tuple)
 			if err != nil {
-				r.l.Error().Ctx(ctx).Err(err).Msg("failed to evaluate idempotency key, skipping tuple")
 				celEvaluationFailures = append(celEvaluationFailures, CELEvaluationFailure{
 					Source:       sqlcv1.V1CelEvaluationFailureSourceIDEMPOTENCYKEY,
 					ErrorMessage: err.Error(),
 				})
+
+				reason := err.Error()
+				tuple.failureReason = &reason
+				tuples = append(tuples, tuple)
 				continue
 			}
 
@@ -1108,7 +1120,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 		if tuple.targetActionId != nil {
 			regularSteps = filterStepsByActionId(regularSteps, *tuple.targetActionId)
 		}
-		isDag := len(regularSteps) > 1
+		isDag := triggerCreatesDAG(tuple, regularSteps, stepsToAdditionalMatches)
 
 		for _, step := range regularSteps {
 			if !isDag {
@@ -1177,7 +1189,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				return nil, nil, nil, nil, nil, nil, fmt.Errorf("no step with action id %q found in workflow version %s", *tuple.targetActionId, tuple.workflowVersionId)
 			}
 		}
-		isDag := len(regularSteps) > 1
+		isDag := triggerCreatesDAG(tuple, regularSteps, stepsToAdditionalMatches)
 
 		var orchestratorStep *sqlcv1.ListStepsByWorkflowVersionIdsRow
 		for _, s := range steps {
@@ -1206,7 +1218,9 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				StepId:                    orchestratorStep.ID,
 				Input:                     orchestratorInput,
 				AdditionalMetadata:        tuple.additionalMetadata,
+				AuthContext:               tuple.authContext,
 				InitialState:              sqlcv1.V1TaskInitialStateQUEUED,
+				InitialStateReason:        tuple.failureReason,
 				DesiredWorkerId:           tuple.desiredWorkerId,
 				ParentTaskExternalId:      tuple.parentExternalId,
 				ParentTaskId:              tuple.parentTaskId,
@@ -1216,6 +1230,10 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				Priority:                  tuple.priority,
 				TriggeringEventExternalId: tuple.triggeringEventExternalId,
 				TriggeringEventKey:        tuple.triggeringEventKey,
+			}
+
+			if tuple.failureReason != nil {
+				orchestratorTaskOpts.InitialState = sqlcv1.V1TaskInitialStateFAILED
 			}
 
 			if idempotencyKey, ok := externalIdToIdempotencyKey[tuple.externalId]; ok {
@@ -1247,9 +1265,10 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 			// This only applies when triggering the whole DAG at once (no targetActionId): an
 			// operator-targeted trigger for a single step (including the on-failure step) has
 			// already had its wait/skip conditions resolved by the caller and must go through the
-			// direct-create branch below instead.
+			// direct-create branch below instead. A run that starts failed also skips these matches:
+			// the root steps' FAILED events would otherwise queue the on-failure step and run user code.
 			switch {
-			case step.JobKind == sqlcv1.JobKindONFAILURE && tuple.targetActionId == nil:
+			case step.JobKind == sqlcv1.JobKindONFAILURE && tuple.targetActionId == nil && tuple.failureReason == nil:
 				conditions := make([]GroupMatchCondition, 0)
 				groupId := uuid.New()
 
@@ -1342,7 +1361,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 				// conditions before calling TriggerDAGStep, so we must create the task directly
 				// without re-applying the step's match conditions.
 				var additionalMatches []*sqlcv1.V1StepMatchCondition
-				if tuple.targetActionId == nil {
+				if tuple.targetActionId == nil && tuple.failureReason == nil {
 					additionalMatches = stepsToAdditionalMatches[stepId]
 				}
 
@@ -1352,7 +1371,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 
 					for _, condition := range additionalMatches {
 						switch condition.Kind {
-						case sqlcv1.V1StepMatchConditionKindSLEEP:
+						case enums.V1StepMatchConditionKindSLEEP:
 							c, err := r.durableSleepCondition(
 								ctx,
 								tx,
@@ -1368,7 +1387,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 							}
 
 							groupConditions = append(groupConditions, *c)
-						case sqlcv1.V1StepMatchConditionKindUSEREVENT:
+						case enums.V1StepMatchConditionKindUSEREVENT:
 							groupConditions = append(groupConditions, r.userEventCondition(
 								condition.OrGroupID,
 								condition.ReadableDataKey,
@@ -1376,7 +1395,7 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 								condition.Expression.String,
 								condition.Action,
 							))
-						case sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE:
+						case enums.V1StepMatchConditionKindPARENTOVERRIDE:
 							continue
 						}
 					}
@@ -1464,9 +1483,12 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 					}
 
 					initialState := sqlcv1.V1TaskInitialStateQUEUED
-					if tuple.isSkipped {
+					switch {
+					case tuple.failureReason != nil:
+						initialState = sqlcv1.V1TaskInitialStateFAILED
+					case tuple.isSkipped:
 						initialState = sqlcv1.V1TaskInitialStateSKIPPED
-					} else if tuple.isCancelled {
+					case tuple.isCancelled:
 						initialState = sqlcv1.V1TaskInitialStateCANCELLED
 					}
 
@@ -1484,7 +1506,9 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 						Input:                     r.newTaskInput(tuple.input, nil, tuple.filterPayload, tuple.dagParentTaskRunIds),
 						PayloadReferenceId:        r.sharedRunInputPayloadReferenceId(tuple.runInputPayloadReferenceId()),
 						AdditionalMetadata:        tuple.additionalMetadata,
+						AuthContext:               tuple.authContext,
 						InitialState:              initialState,
+						InitialStateReason:        tuple.failureReason,
 						DesiredWorkerId:           tuple.desiredWorkerId,
 						ParentTaskExternalId:      tuple.parentExternalId,
 						ParentTaskId:              tuple.parentTaskId,
@@ -1531,12 +1555,12 @@ func (r *sharedRepository) triggerWorkflowsWrite(
 					parentOverrideMatches := make([]*sqlcv1.V1StepMatchCondition, 0)
 
 					for _, match := range additionalMatches {
-						if match.Kind == sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+						if match.Kind == enums.V1StepMatchConditionKindPARENTOVERRIDE {
 							if match.ParentReadableID.String == readableId {
 								parentOverrideMatches = append(parentOverrideMatches, match)
 							}
 
-							if match.Action == sqlcv1.V1MatchConditionActionSKIP {
+							if match.Action == enums.V1MatchConditionActionSKIP {
 								hasAnySkippingParentOverrides = true
 							}
 						} else {
@@ -2300,20 +2324,20 @@ func getParentInDAGGroupMatch(
 	parentOverrideMatches []*sqlcv1.V1StepMatchCondition,
 	hasUserEventOrSleepMatches, hasAnySkippingParentOverrides bool,
 ) []GroupMatchCondition {
-	completeAction := sqlcv1.V1MatchConditionActionQUEUE
+	completeAction := enums.V1MatchConditionActionQUEUE
 
 	if hasUserEventOrSleepMatches {
-		completeAction = sqlcv1.V1MatchConditionActionCREATEMATCH
+		completeAction = enums.V1MatchConditionActionCREATEMATCH
 	}
 
-	actionsToOverrides := enumerables.GroupBy(parentOverrideMatches, func(match *sqlcv1.V1StepMatchCondition) sqlcv1.V1MatchConditionAction {
+	actionsToOverrides := enumerables.GroupBy(parentOverrideMatches, func(match *sqlcv1.V1StepMatchCondition) enums.V1MatchConditionAction {
 		return match.Action
 	})
 
 	res := []GroupMatchCondition{}
 
-	if len(actionsToOverrides[sqlcv1.V1MatchConditionActionQUEUE]) > 0 {
-		for _, override := range actionsToOverrides[sqlcv1.V1MatchConditionActionQUEUE] {
+	if len(actionsToOverrides[enums.V1MatchConditionActionQUEUE]) > 0 {
+		for _, override := range actionsToOverrides[enums.V1MatchConditionActionQUEUE] {
 			hint := parentExternalId.String()
 			res = append(res, GroupMatchCondition{
 				GroupId:           override.OrGroupID,
@@ -2340,9 +2364,9 @@ func getParentInDAGGroupMatch(
 		})
 	}
 
-	if len(actionsToOverrides[sqlcv1.V1MatchConditionActionSKIP]) > 0 {
+	if len(actionsToOverrides[enums.V1MatchConditionActionSKIP]) > 0 {
 		hint := parentExternalId.String()
-		for _, override := range actionsToOverrides[sqlcv1.V1MatchConditionActionSKIP] {
+		for _, override := range actionsToOverrides[enums.V1MatchConditionActionSKIP] {
 			res = append(res, GroupMatchCondition{
 				GroupId:           override.OrGroupID,
 				EventType:         sqlcv1.V1EventTypeINTERNAL,
@@ -2350,7 +2374,7 @@ func getParentInDAGGroupMatch(
 				ReadableDataKey:   parentReadableId,
 				EventResourceHint: &hint,
 				Expression:        override.Expression.String,
-				Action:            sqlcv1.V1MatchConditionActionSKIP,
+				Action:            enums.V1MatchConditionActionSKIP,
 			})
 		}
 	} else if !hasAnySkippingParentOverrides {
@@ -2362,12 +2386,12 @@ func getParentInDAGGroupMatch(
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "has(output.skipped) && output.skipped",
-			Action:            sqlcv1.V1MatchConditionActionSKIP,
+			Action:            enums.V1MatchConditionActionSKIP,
 		})
 	}
 
-	if len(actionsToOverrides[sqlcv1.V1MatchConditionActionCANCEL]) > 0 {
-		for _, override := range actionsToOverrides[sqlcv1.V1MatchConditionActionCANCEL] {
+	if len(actionsToOverrides[enums.V1MatchConditionActionCANCEL]) > 0 {
+		for _, override := range actionsToOverrides[enums.V1MatchConditionActionCANCEL] {
 			hint := parentExternalId.String()
 			res = append(res,
 				GroupMatchCondition{
@@ -2378,7 +2402,7 @@ func getParentInDAGGroupMatch(
 					ReadableDataKey:   parentReadableId,
 					EventResourceHint: &hint,
 					Expression:        override.Expression.String,
-					Action:            sqlcv1.V1MatchConditionActionCANCEL,
+					Action:            enums.V1MatchConditionActionCANCEL,
 				},
 				// always add the original cancel group match conditions. these can't be modified otherwise DAGs risk
 				// getting stuck in a concurrency queue.
@@ -2389,7 +2413,7 @@ func getParentInDAGGroupMatch(
 					ReadableDataKey:   parentReadableId,
 					EventResourceHint: &hint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCANCEL,
+					Action:            enums.V1MatchConditionActionCANCEL,
 				}, GroupMatchCondition{
 					GroupId:           override.OrGroupID,
 					EventType:         sqlcv1.V1EventTypeINTERNAL,
@@ -2397,7 +2421,7 @@ func getParentInDAGGroupMatch(
 					ReadableDataKey:   parentReadableId,
 					EventResourceHint: &hint,
 					Expression:        "true",
-					Action:            sqlcv1.V1MatchConditionActionCANCEL,
+					Action:            enums.V1MatchConditionActionCANCEL,
 				})
 		}
 	} else {
@@ -2409,7 +2433,7 @@ func getParentInDAGGroupMatch(
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCANCEL,
+			Action:            enums.V1MatchConditionActionCANCEL,
 		}, GroupMatchCondition{
 			GroupId:           cancelGroupId,
 			EventType:         sqlcv1.V1EventTypeINTERNAL,
@@ -2417,7 +2441,7 @@ func getParentInDAGGroupMatch(
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCANCEL,
+			Action:            enums.V1MatchConditionActionCANCEL,
 		})
 	}
 
@@ -2435,7 +2459,7 @@ func getChildWorkflowGroupMatches(taskExternalId uuid.UUID, stepReadableId strin
 			ReadableDataKey:   stepReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCREATE,
+			Action:            enums.V1MatchConditionActionCREATE,
 		},
 		{
 			GroupId:           groupId,
@@ -2444,7 +2468,7 @@ func getChildWorkflowGroupMatches(taskExternalId uuid.UUID, stepReadableId strin
 			ReadableDataKey:   stepReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCREATE,
+			Action:            enums.V1MatchConditionActionCREATE,
 		},
 		{
 			GroupId:           groupId,
@@ -2453,7 +2477,7 @@ func getChildWorkflowGroupMatches(taskExternalId uuid.UUID, stepReadableId strin
 			ReadableDataKey:   stepReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionCREATE,
+			Action:            enums.V1MatchConditionActionCREATE,
 		},
 	}
 }
@@ -2469,7 +2493,7 @@ func getParentOnFailureGroupMatches(createGroupId, parentExternalId uuid.UUID, p
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionQUEUE,
+			Action:            enums.V1MatchConditionActionQUEUE,
 		},
 		{
 			GroupId:           cancelGroupId,
@@ -2478,7 +2502,7 @@ func getParentOnFailureGroupMatches(createGroupId, parentExternalId uuid.UUID, p
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionSKIP,
+			Action:            enums.V1MatchConditionActionSKIP,
 		},
 		{
 			GroupId:           cancelGroupId,
@@ -2487,7 +2511,7 @@ func getParentOnFailureGroupMatches(createGroupId, parentExternalId uuid.UUID, p
 			ReadableDataKey:   parentReadableId,
 			EventResourceHint: &hint,
 			Expression:        "true",
-			Action:            sqlcv1.V1MatchConditionActionSKIP,
+			Action:            enums.V1MatchConditionActionSKIP,
 		},
 	}
 }
@@ -2523,6 +2547,16 @@ func meteredTaskCount(tuple triggerTuple, steps []*sqlcv1.ListStepsByWorkflowVer
 	}
 
 	return len(regularUserSteps(steps))
+}
+
+// A single step with wait_for, skip_if or cancel_if conditions is created by a match once its
+// conditions resolve, and that match reads the run's input from the DAG, so the run needs one.
+func triggerCreatesDAG(tuple triggerTuple, regularSteps []*sqlcv1.ListStepsByWorkflowVersionIdsRow, stepsToAdditionalMatches map[uuid.UUID][]*sqlcv1.V1StepMatchCondition) bool {
+	if len(regularSteps) != 1 {
+		return len(regularSteps) > 1
+	}
+
+	return tuple.targetActionId == nil && len(stepsToAdditionalMatches[regularSteps[0].ID]) > 0
 }
 
 func regularUserSteps(steps []*sqlcv1.ListStepsByWorkflowVersionIdsRow) []*sqlcv1.ListStepsByWorkflowVersionIdsRow {
@@ -2575,7 +2609,7 @@ func (r *sharedRepository) processWorkflowExpression(ctx context.Context, expres
 		}
 	}
 
-	match, err := r.celParser.EvaluateEventExpression(
+	return r.celParser.EvaluateEventExpression(
 		expression,
 		cel.NewInput(
 			cel.WithInput(inputData),
@@ -2585,17 +2619,6 @@ func (r *sharedRepository) processWorkflowExpression(ctx context.Context, expres
 			cel.WithEventKey(opt.Key),
 		),
 	)
-
-	if err != nil {
-		r.l.Warn().
-			Err(err).
-			Str("expression", expression).
-			Msg("Failed to evaluate event expression")
-
-		return false, err
-	}
-
-	return match, nil
 }
 
 func (r *sharedRepository) listWorkflowsByNames(ctx context.Context, tx sqlcv1.DBTX, tenantId uuid.UUID, names []string) ([]*sqlcv1.ListWorkflowsByNamesRow, error) {
@@ -2987,12 +3010,13 @@ func (r *sharedRepository) prepareTriggerFromEvents(ctx context.Context, tx sqlc
 					workflowVersionId:         workflow.WorkflowVersionId,
 					workflowId:                workflow.WorkflowId,
 					workflowName:              workflow.WorkflowName,
-					isPaused:                  workflow.WorkflowIsPaused.Bool,
+					isPaused:                  workflow.WorkflowIsPaused,
 					externalId:                externalId,
 					input:                     opt.Data,
 					additionalMetadata:        additionalMetadata,
 					priority:                  opt.Priority,
 					filterPayload:             decision.FilterPayload,
+					failureReason:             decision.FailureReason,
 					triggeringEventExternalId: &opt.ExternalId,
 					triggeringEventKey:        &opt.Key,
 					idempotency:               idempotency,
@@ -3073,6 +3097,7 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 				externalId:                opt.ExternalId,
 				input:                     opt.Data,
 				additionalMetadata:        opt.AdditionalMetadata,
+				authContext:               opt.AuthContext,
 				desiredWorkerId:           opt.DesiredWorkerId,
 				parentExternalId:          opt.ParentExternalId,
 				parentTaskId:              opt.ParentTaskId,
@@ -3121,6 +3146,10 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 		}
 
 		for _, opt := range opts {
+			if opt.AuthContext != nil && opt.ParentExternalId == nil && !workflowVersion.RequiresAuth {
+				return nil, fmt.Errorf("workflow %s is not registered with requires_auth, so a sandbox cannot trigger it", workflowVersion.WorkflowName)
+			}
+
 			var idempotency *IdempotencyConfig
 			if workflowVersion.IdempotencyKeyExpression.Valid && workflowVersion.IdempotencyKeyTtlMs.Valid {
 				idempotency = &IdempotencyConfig{
@@ -3133,10 +3162,11 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 				workflowVersionId:         workflowVersion.WorkflowVersionId,
 				workflowId:                workflowVersion.WorkflowId,
 				workflowName:              workflowVersion.WorkflowName,
-				isPaused:                  workflowVersion.WorkflowIsPaused.Bool,
+				isPaused:                  workflowVersion.WorkflowIsPaused,
 				externalId:                opt.ExternalId,
 				input:                     opt.Data,
 				additionalMetadata:        opt.AdditionalMetadata,
+				authContext:               opt.AuthContext,
 				desiredWorkerId:           opt.DesiredWorkerId,
 				parentExternalId:          opt.ParentExternalId,
 				parentTaskId:              opt.ParentTaskId,
@@ -3272,6 +3302,8 @@ func (r *sharedRepository) NewTriggerTaskData(
 			parentTask.WorkflowRunID,
 			parentTask.ExternalID,
 		)
+
+		t.AuthContext = parentTask.AuthContext
 	}
 
 	return t, nil

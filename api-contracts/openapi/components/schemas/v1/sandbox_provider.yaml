@@ -1,0 +1,201 @@
+V1SandboxProviderKind:
+  type: string
+  description: The kind of sandbox provider.
+  enum:
+    - DAYTONA
+    - E2B
+    - ARCHIL
+    - FREESTYLE
+    - MODAL
+    - VERCEL
+  x-go-type: enums.V1SandboxProviderKind
+  x-go-type-import:
+    path: github.com/hatchet-dev/hatchet/pkg/enums
+
+V1SandboxProviderStatus:
+  type: object
+  description: >-
+    The health of the provider as last observed by the sandbox operator, which is whether
+    its credentials were accepted. Written on transitions only.
+  properties:
+    healthy:
+      type: boolean
+      description: Whether the last credential check succeeded. Absent until the operator has checked the provider.
+    error:
+      type: string
+      description: The error from the last failed check, if the provider is unhealthy.
+    changedAt:
+      type: string
+      format: date-time
+      description: When the healthy flag last changed.
+
+V1SandboxProvider:
+  type: object
+  properties:
+    metadata:
+      $ref: "../metadata.yaml#/APIResourceMeta"
+    tenantId:
+      type: string
+      format: uuid
+    name:
+      type: string
+      description: The name of the provider. Unique within the tenant; the SDK selects it with metadata.provider.
+    kind:
+      $ref: "#/V1SandboxProviderKind"
+    config:
+      type: object
+      additionalProperties: true
+      description: Provider settings as JSON.
+    defaultTemplate:
+      type: string
+      description: The template or image a sandbox is created from when the SDK names none.
+    maxIdleTtlSeconds:
+      type: integer
+      format: int32
+      description: The longest idle time a sandbox may ask for before the sandbox provider removes it, in seconds.
+    labels:
+      type: object
+      additionalProperties:
+        type: string
+      description: Default metadata for every sandbox this provider creates. The SDK's metadata overrides it key by key.
+    enabled:
+      type: boolean
+      description: Whether the operator serves sandboxes on this provider.
+    status:
+      $ref: "#/V1SandboxProviderStatus"
+  required:
+    - metadata
+    - tenantId
+    - name
+    - kind
+    - config
+    - maxIdleTtlSeconds
+    - labels
+    - enabled
+    - status
+
+V1SandboxProviderList:
+  type: object
+  properties:
+    pagination:
+      $ref: "../metadata.yaml#/PaginationResponse"
+    rows:
+      type: array
+      items:
+        $ref: "#/V1SandboxProvider"
+
+V1CreateSandboxProviderRequest:
+  type: object
+  properties:
+    name:
+      type: string
+      minLength: 1
+      maxLength: 255
+      description: The name of the provider. Unique within the tenant.
+    kind:
+      $ref: "#/V1SandboxProviderKind"
+    apiKey:
+      type: string
+      minLength: 1
+      description: The sandbox provider API key. It is write-only, stored encrypted and never returned.
+    config:
+      type: object
+      additionalProperties: true
+      description: Provider settings as JSON. Unknown keys are rejected.
+    defaultTemplate:
+      type: string
+    maxIdleTtlSeconds:
+      type: integer
+      format: int32
+      description: Defaults to 900.
+    labels:
+      type: object
+      additionalProperties:
+        type: string
+      description: Default metadata for every sandbox this provider creates.
+    enabled:
+      type: boolean
+      description: Defaults to true.
+  required:
+    - name
+    - kind
+    - apiKey
+
+V1UpdateSandboxProviderRequest:
+  type: object
+  description: Fields to update on a sandbox provider. Omitted fields are left unchanged.
+  properties:
+    name:
+      type: string
+      minLength: 1
+      maxLength: 255
+    apiKey:
+      type: string
+      minLength: 1
+      description: A new sandbox provider API key. Provide a value to rotate the key. It is never returned.
+    config:
+      type: object
+      additionalProperties: true
+      description: Replaces the existing config.
+    defaultTemplate:
+      type: string
+    maxIdleTtlSeconds:
+      type: integer
+      format: int32
+    labels:
+      type: object
+      additionalProperties:
+        type: string
+      description: Replaces the default sandbox metadata.
+    enabled:
+      type: boolean
+
+V1SandboxProviderEventKind:
+  type: string
+  enum:
+    - HEALTHCHECK_FAILED
+    - UNHEALTHY
+    - HEALTHY
+    - SANDBOX_CREATED
+    - SANDBOX_CREATE_FAILED
+    - TURN_FAILED
+    - SNAPSHOT_FAILED
+    - SANDBOX_DESTROYED
+  x-go-type: enums.V1SandboxEventKind
+  x-go-type-import:
+    path: github.com/hatchet-dev/hatchet/pkg/enums
+
+V1SandboxProviderEvent:
+  type: object
+  properties:
+    id:
+      type: integer
+      format: int64
+    createdAt:
+      type: string
+      format: date-time
+    kind:
+      $ref: "#/V1SandboxProviderEventKind"
+    sandboxId:
+      type: string
+    message:
+      type: string
+    details:
+      type: object
+      additionalProperties: true
+  required:
+    - id
+    - createdAt
+    - kind
+    - message
+    - details
+
+V1SandboxProviderEventList:
+  type: object
+  properties:
+    rows:
+      type: array
+      items:
+        $ref: "#/V1SandboxProviderEvent"
+  required:
+    - rows

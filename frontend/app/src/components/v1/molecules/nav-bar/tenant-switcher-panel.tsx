@@ -20,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/v1/ui/dropdown-menu';
 import { Spinner } from '@/components/v1/ui/loading';
-import { Tenant } from '@/lib/api';
+import type { Tenant } from '@/lib/api';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
 import {
@@ -58,7 +58,7 @@ export type SwitcherFooterAction = {
   label: string;
   icon: React.ReactNode;
   onSelect: () => void;
-  dataCy?: string;
+  testId?: string;
 };
 
 interface TenantSwitcherPanelProps {
@@ -120,8 +120,8 @@ function Highlighted({ text, words }: { text: string; words: string[] }) {
   const parts: React.ReactNode[] = [];
   let cursor = 0;
   ranges.forEach((range) => {
-    parts.push(text.slice(cursor, range.start));
     parts.push(
+      text.slice(cursor, range.start),
       <mark
         key={range.start}
         className="rounded-sm bg-yellow-200 text-inherit dark:bg-yellow-500/40"
@@ -405,7 +405,7 @@ export function TenantSwitcherPanel({
         value={key}
         onSelect={() => onSelectTenant(tenant)}
         aria-current={isCurrent ? 'true' : undefined}
-        data-cy={`tenant-switcher-${isRecent ? 'recent' : 'item'}-${tenant.slug}`}
+        data-testid={`tenant-switcher-${isRecent ? 'recent' : 'item'}-${tenant.slug}`}
         className={cn(
           'group cursor-pointer gap-2',
           organization && !isRecent && 'pl-9',
@@ -580,7 +580,7 @@ export function TenantSwitcherPanel({
       </div>
 
       <CommandList
-        data-cy="tenant-switcher-list"
+        data-testid="tenant-switcher-list"
         className="max-h-none min-h-0 flex-1"
       >
         {isLoading && (
@@ -671,7 +671,7 @@ export function TenantSwitcherPanel({
               key={action.id}
               value={actionKey(action.id)}
               onSelect={action.onSelect}
-              data-cy={action.dataCy}
+              data-testid={action.testId}
               className="cursor-pointer gap-2"
             >
               {action.icon}

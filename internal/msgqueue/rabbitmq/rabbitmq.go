@@ -284,8 +284,8 @@ func (t *MessageQueueImpl) SetQOS(prefetchCount int) {
 }
 
 const (
-	mb                       = 1024 * 1024 // 1 MB in bytes
-	maxSizeErrorLogThreshold = 10 * mb
+	mb                      = 1024 * 1024 // 1 MB in bytes
+	maxSizeWarnLogThreshold = 10 * mb
 )
 
 func (t *MessageQueueImpl) SendMessage(ctx context.Context, q msgqueue.Queue, msg *msgqueue.Message) error {
@@ -433,8 +433,8 @@ func (t *MessageQueueImpl) pubMessage(ctx context.Context, q msgqueue.Queue, msg
 		return nil
 	}
 
-	if bodySize > maxSizeErrorLogThreshold {
-		t.l.Error().
+	if bodySize > maxSizeWarnLogThreshold {
+		t.l.Warn().
 			Int("message_size_bytes", bodySize).
 			Int("num_messages", len(msg.Payloads)).
 			Str("tenant_id", msg.TenantID.String()).

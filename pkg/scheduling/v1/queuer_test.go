@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	v1repo "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -204,8 +205,7 @@ func TestQueuer_CapacityRestoredDuringFlushRequeuesMisses(t *testing.T) {
 	}))
 	s.setWorkers([]*v1repo.ListActiveWorkersResult{testWorker(workerId)})
 
-	// drained default pool, idle durable pool: only the starved marker makes
-	// a heuristic replenish rebuild this action
+	// drained default pool, idle durable pool
 	w := &worker{ListActiveWorkersResult: testWorker(workerId)}
 	used := newSlot(w, v1repo.SlotTypeDefault)
 	used.used = true
@@ -214,10 +214,7 @@ func TestQueuer_CapacityRestoredDuringFlushRequeuesMisses(t *testing.T) {
 		slots = append(slots, newSlot(w, v1repo.SlotTypeDurable))
 	}
 	a := seedActionPools(t, s, "A", slots...)
-	onLoop(t, s, func() {
-		a.lastReplenishedSlotCount = 11
-		a.lastReplenishedWorkerCount = 1
-	})
+	onLoop(t, s, func() { a.lastReplenishedWorkerCount = 1 })
 
 	qi := testQI(tenantId, "A", 1)
 	qr := &blockingFlushQueueRepo{
@@ -600,4 +597,101 @@ func TestQueuer_FailedFlushDoesNotReplayItself(t *testing.T) {
 	require.Len(t, q.unassigned, 1)
 	require.Contains(t, q.unassigned, repo.items[1].ID)
 	q.unassignedMu.Unlock()
+}
+
+// queueTableRepo serves the queue table from a slice the test edits between passes: appending an
+// item models a task being enqueued, removing one models its row being deleted outside the
+// queuer, for example when the task is cancelled.
+type queueTableRepo struct {
+	fakeQueueRepository
+
+	table []*sqlcv1.V1QueueItem
+}
+
+func (r *queueTableRepo) ListQueueItems(_ context.Context, limit int) ([]*sqlcv1.V1QueueItem, error) {
+	return slices.Clone(r.table[:min(limit, len(r.table))]), nil
+}
+
+func (r *queueTableRepo) enqueue(item *sqlcv1.V1QueueItem) {
+	r.table = append(r.table, item)
+}
+
+func (r *queueTableRepo) remove(item *sqlcv1.V1QueueItem) {
+	r.table = slices.DeleteFunc(r.table, func(qi *sqlcv1.V1QueueItem) bool { return qi.ID == item.ID })
+}
+
+// A task can leave the queue table while the queuer holds its item as unassigned (no worker had a
+// free slot), for example when the task is cancelled. The queuer learns about it only from its next
+// read of the table, and must then forget the item.
+//
+// If it doesn't, these stale entries accumulate. Once they reach the queue limit, refillQueue reads
+// the table at most once every 990ms and, between reads, retries only the entries it already holds,
+// so a newly enqueued item waits up to a second before the queuer sees it.
+func TestQueuer_ForgetsUnassignedItemsThatLeftTheQueue(t *testing.T) {
+	l := zerolog.Nop()
+	repo := &queueTableRepo{}
+	q := &Queuer{
+		repo:         repo,
+		l:            &l,
+		limit:        3,
+		unackedMu:    newRWMu(&l),
+		unacked:      make(map[int64]struct{}),
+		unassignedMu: newMu(&l),
+		unassigned:   make(map[int64]*sqlcv1.V1QueueItem),
+	}
+
+	// pass runs the queue loop's read-then-ack cycle with no free worker slot: every item the read
+	// returns comes back unassigned. It returns the IDs the read returned.
+	pass := func() []int64 {
+		t.Helper()
+
+		qis, err := q.refillQueue(context.Background())
+		require.NoError(t, err)
+
+		q.ack(&assignResults{unassigned: qis})
+
+		ids := make([]int64, 0, len(qis))
+		for _, qi := range qis {
+			ids = append(ids, qi.ID)
+		}
+
+		return ids
+	}
+
+	unassignedIDs := func() []int64 {
+		q.unassignedMu.Lock()
+		defer q.unassignedMu.Unlock()
+
+		ids := make([]int64, 0, len(q.unassigned))
+		for id := range q.unassigned {
+			ids = append(ids, id)
+		}
+
+		return ids
+	}
+
+	// One task waits for a worker the whole time. It stays in the table, so the queuer keeps it.
+	stillWaiting := &sqlcv1.V1QueueItem{ID: 1}
+	repo.enqueue(stillWaiting)
+	pass()
+
+	// Two more tasks each wait for a worker and are then cancelled. Each passes through one read
+	// as unassigned before its row leaves the table.
+	for _, cancelled := range []*sqlcv1.V1QueueItem{{ID: 2}, {ID: 3}} {
+		repo.enqueue(cancelled)
+		pass()
+
+		repo.remove(cancelled)
+		pass()
+	}
+
+	assert.ElementsMatch(t, []int64{stillWaiting.ID}, unassignedIDs(),
+		"only the task still in the queue table should be held as unassigned; the cancelled ones are stale")
+
+	// A newly enqueued task must be picked up by the next pass.
+	newTask := &sqlcv1.V1QueueItem{ID: 4}
+	repo.enqueue(newTask)
+
+	assert.Contains(t, pass(), newTask.ID,
+		"the pass after an enqueue should pick up the new task, not only retry the items already held")
 }

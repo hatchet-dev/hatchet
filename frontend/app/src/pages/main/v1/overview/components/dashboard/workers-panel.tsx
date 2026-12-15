@@ -7,7 +7,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/v1/ui/table';
-import { queries, WorkerStatus, type Worker } from '@/lib/api';
+import { queries, WorkerStatus } from '@/lib/api';
+import type { Worker } from '@/lib/api';
 import { SdkInfo } from '@/pages/main/v1/workers/components/sdk-info';
 import { WorkerStatusBadge } from '@/pages/main/v1/workers/components/worker-columns';
 import { appRoutes } from '@/router';
@@ -15,12 +16,17 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { RiStackLine } from 'react-icons/ri';
 
-const REFETCH_MS = 20000;
+const REFETCH_MS = 20_000;
 const WORKER_LIMIT = 6;
 
 // Aggregate available / limit slots across every slot type of a worker, so the
 // panel can show a single compact "free" figure per worker.
-function slotSummary(worker: Worker): { available: number; limit: number } {
+interface SlotSummary {
+  available: number;
+  limit: number;
+}
+
+function slotSummary(worker: Worker): SlotSummary {
   const slotConfig = worker.slotConfig ?? {};
   let available = 0;
   let limit = 0;

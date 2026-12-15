@@ -15,7 +15,12 @@ func (tc *TasksControllerImpl) evictExpiredIdempotencyKeys(ctx context.Context, 
 
 	telemetry.WithAttributes(span, telemetry.AttributeKV{Key: "tenant.id", Value: tenantId})
 
-	err := tc.repov1.Idempotency().EvictExpiredIdempotencyKeys(ctx, uuid.MustParse(tenantId))
+	tenantIdUUID, err := uuid.Parse(tenantId)
+	if err != nil {
+		return false, fmt.Errorf("invalid tenant id %s: %w", tenantId, err)
+	}
+
+	err = tc.repov1.Idempotency().EvictExpiredIdempotencyKeys(ctx, tenantIdUUID)
 
 	if err != nil {
 		return false, fmt.Errorf("failed to evict expired idempotency keys for tenant %s: %w", tenantId, err)

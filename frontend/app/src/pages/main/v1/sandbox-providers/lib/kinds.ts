@@ -1,4 +1,4 @@
-import { SandboxProviderKind } from '@/lib/api/generated/cloud/data-contracts';
+import { V1SandboxProviderKind } from '@/lib/api/generated/data-contracts';
 
 export type ConfigField = {
   key: string;
@@ -35,17 +35,17 @@ export const ARCHIL_REGIONS = [
   'gcp-us-central1',
 ];
 
-export const KIND_ORDER: SandboxProviderKind[] = [
-  SandboxProviderKind.DAYTONA,
-  SandboxProviderKind.E2B,
-  SandboxProviderKind.ARCHIL,
-  SandboxProviderKind.FREESTYLE,
-  SandboxProviderKind.MODAL,
-  SandboxProviderKind.VERCEL,
+export const KIND_ORDER: V1SandboxProviderKind[] = [
+  V1SandboxProviderKind.DAYTONA,
+  V1SandboxProviderKind.E2B,
+  V1SandboxProviderKind.ARCHIL,
+  V1SandboxProviderKind.FREESTYLE,
+  V1SandboxProviderKind.MODAL,
+  V1SandboxProviderKind.VERCEL,
 ];
 
 export const KINDS: Record<
-  SandboxProviderKind,
+  V1SandboxProviderKind,
   {
     label: string;
     description: string;
@@ -56,14 +56,14 @@ export const KINDS: Record<
     fields: ConfigField[];
   }
 > = {
-  [SandboxProviderKind.DAYTONA]: {
+  [V1SandboxProviderKind.DAYTONA]: {
     label: 'Daytona',
     description: 'Sandboxes with snapshots.',
     keyHint: 'From the Daytona dashboard under Settings and API Keys.',
     templatePlaceholder: 'daytonaio/sandbox:latest',
     fields: [workdir, snapshotEveryTurn],
   },
-  [SandboxProviderKind.E2B]: {
+  [V1SandboxProviderKind.E2B]: {
     label: 'E2B',
     description: 'Sandboxes with filesystem snapshots.',
     keyHint:
@@ -82,7 +82,7 @@ export const KINDS: Record<
       snapshotEveryTurn,
     ],
   },
-  [SandboxProviderKind.ARCHIL]: {
+  [V1SandboxProviderKind.ARCHIL]: {
     label: 'Archil',
     description: 'Persistent microVMs with forks.',
     keyHint: 'From the Archil console. A key works in one region only.',
@@ -99,14 +99,14 @@ export const KINDS: Record<
       snapshotEveryTurn,
     ],
   },
-  [SandboxProviderKind.FREESTYLE]: {
+  [V1SandboxProviderKind.FREESTYLE]: {
     label: 'Freestyle',
     description: 'VMs with instant memory and disk snapshots.',
     keyHint: 'From admin.freestyle.sh.',
     templatePlaceholder: 'sh-… or a snapshot slug',
     fields: [workdir, snapshotEveryTurn],
   },
-  [SandboxProviderKind.MODAL]: {
+  [V1SandboxProviderKind.MODAL]: {
     label: 'Modal',
     description: 'Sandboxes with filesystem snapshots.',
     keyLabel: 'Token secret',
@@ -142,7 +142,7 @@ export const KINDS: Record<
       snapshotEveryTurn,
     ],
   },
-  [SandboxProviderKind.VERCEL]: {
+  [V1SandboxProviderKind.VERCEL]: {
     label: 'Vercel',
     description: 'MicroVMs with persistent snapshots.',
     keyPlaceholder: 'vcp_…',

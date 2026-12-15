@@ -1,4 +1,5 @@
-import { SPAN_STATUSES, type ParsedTraceQuery, type SpanStatus } from './types';
+import { SPAN_STATUSES } from './types';
+import type { ParsedTraceQuery, SpanStatus } from './types';
 import {
   tokenizeFilterQuery,
   isFilterToken,

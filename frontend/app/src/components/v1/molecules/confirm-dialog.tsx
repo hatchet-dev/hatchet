@@ -1,4 +1,5 @@
-import { ButtonProps, Button } from '@/components/v1/ui/button';
+import type { ButtonProps } from '@/components/v1/ui/button';
+import { Button } from '@/components/v1/ui/button';
 import {
   Dialog,
   DialogContent,

@@ -9,11 +9,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/v1/ui/select';
-import { OrganizationForUser } from '@/lib/api/generated/cloud/data-contracts';
-import { OrganizationAvailableShard } from '@/lib/api/generated/control-plane/data-contracts';
+import type {
+  OrganizationAvailableShard,
+  OrganizationForUser,
+} from '@/lib/api/generated/control-plane/data-contracts';
 import { shardDeploymentKey } from '@/lib/shard-deployment-key';
 import { XMarkIcon } from '@heroicons/react/24/outline';
-import { KeyboardEvent, useCallback, useMemo, useState } from 'react';
+import type { KeyboardEvent } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import invariant from 'tiny-invariant';
 
 type NewTenantInputFormProps = {
@@ -240,7 +243,7 @@ export function NewTenantInputForm({
               ))}
             </div>
           )}
-          {allTenantTags.filter((t) => !tags.includes(t)).length > 0 && (
+          {allTenantTags.some((t) => !tags.includes(t)) && (
             <Select onValueChange={addTag} disabled={isSaving} value="">
               <SelectTrigger>
                 <SelectValue placeholder="Add an existing tag…" />

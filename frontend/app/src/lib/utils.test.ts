@@ -21,7 +21,7 @@ test('a JSON error is pretty-printed with real line breaks in its stack', () => 
 });
 
 test('an escaped backslash before n is not treated as a line break', () => {
-  const error = JSON.stringify({ path: 'C:\\new\\file' });
+  const error = JSON.stringify({ path: String.raw`C:\new\file` });
 
   assert.equal(
     formatErrorForDisplay(error).code,

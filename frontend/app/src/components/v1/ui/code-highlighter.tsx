@@ -45,7 +45,7 @@ export function CodeHighlighter({
     <div className={cn('relative h-fit w-full rounded-lg bg-muted', className)}>
       <SyntaxHighlighter
         language={language}
-        style={theme == 'dark' ? anOldHope : atomOneLight}
+        style={theme === 'dark' ? anOldHope : atomOneLight}
         wrapLines={wrapLines}
         lineProps={{
           style: { wordBreak: 'break-all', whiteSpace: 'pre-wrap' },
