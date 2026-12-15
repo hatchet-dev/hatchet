@@ -62,7 +62,8 @@ $$
 $$;
 
 -- create_v2_uuid7_range_partition attaches <table>_YYYYMMDD covering the UTC day of targetDate on a
--- table partitioned BY RANGE (id) where id is a UUIDv7.
+-- table partitioned BY RANGE (id) where id is a UUIDv7. Concurrent calls for one day take turns on a
+-- lock on the table name, and the later one returns 0.
 CREATE OR REPLACE FUNCTION create_v2_uuid7_range_partition(
     targetTableName text,
     targetDate date,
@@ -76,6 +77,8 @@ DECLARE
     upperBound uuid;
 BEGIN
     newTableName := lower(format('%s_%s', targetTableName, to_char(targetDate, 'YYYYMMDD')));
+
+    PERFORM pg_advisory_xact_lock(hashtext(newTableName));
 
     IF EXISTS (SELECT 1 FROM pg_tables WHERE tablename = newTableName) THEN
         RETURN 0;
@@ -261,27 +264,42 @@ BEGIN
 END;
 $$;
 
+-- v2_refuse_insert_into_sealed_chunk is the trigger v2_seal_chunk puts on a sealed chunk's table.
+CREATE OR REPLACE FUNCTION v2_refuse_insert_into_sealed_chunk() RETURNS trigger
+    LANGUAGE plpgsql AS
+$$
+BEGIN
+    RAISE EXCEPTION 'chunk table % is sealed', TG_TABLE_NAME USING ERRCODE = 'V2C01';
+END;
+$$;
+
 -- v2_seal_chunk moves a chunk from CLOSING to SEALED after a writer grace period. it is meant to be polled
 -- periodically from the application for unsealed chunks.
---
--- CLAUDE: wouldn't "CLOSED" make more sense?
--- CLAUDE: curious about "once closed_at is older than the grace period"? does this continue polling from somewhere?
--- CLAUDE: does it even make sense to store a default here? should probably be entirely application-driven?
--- CLAUDE: is there a way to reject writes on older chunks on a more elegant way?
 CREATE OR REPLACE FUNCTION v2_seal_chunk(p_chunk_id bigint, p_grace interval DEFAULT INTERVAL '30 seconds') RETURNS boolean
     LANGUAGE plpgsql AS
 $$
 DECLARE
-    v_updated integer;
+    v_table text;
 BEGIN
-    UPDATE v2_stream_chunk
-    SET state = 'SEALED', sealed_at = now()
+    -- don't wait forever on a stuck writer: inserts queue behind the seal; the next tick retries
+    PERFORM set_config('lock_timeout', '5s', true);
+
+    SELECT table_name INTO v_table
+    FROM v2_stream_chunk
     WHERE id = p_chunk_id
       AND state = 'CLOSING'
-      AND closed_at <= now() - p_grace;
+      AND closed_at <= now() - p_grace
+    FOR UPDATE;
 
-    GET DIAGNOSTICS v_updated = ROW_COUNT;
-    RETURN v_updated = 1;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+
+    EXECUTE format('CREATE TRIGGER v2_sealed BEFORE INSERT ON %I FOR EACH STATEMENT EXECUTE FUNCTION v2_refuse_insert_into_sealed_chunk()', v_table);
+
+    UPDATE v2_stream_chunk SET state = 'SEALED', sealed_at = now() WHERE id = p_chunk_id;
+
+    RETURN true;
 END;
 $$;
 
@@ -436,7 +454,8 @@ DECLARE
 BEGIN
     SELECT count(*) INTO v_count FROM v2_partition;
 
-    v_partition := (abs(hashtext(p_tenant_id::text || '/' || p_namespace)) % v_count)::smallint;
+    -- bigint first: hashtext can return the smallest integer, whose abs does not fit an integer
+    v_partition := (abs(hashtext(p_tenant_id::text || '/' || p_namespace)::bigint) % v_count)::smallint;
 
     INSERT INTO v2_tenant_namespace (tenant_id, namespace, partition_id, control_topic_id)
     VALUES (p_tenant_id, p_namespace, v_partition, v2_uuid7())
@@ -468,43 +487,58 @@ $$;
 -- without queueing; fair share is ceil(partitions / live schedulers) minus what the caller already
 -- owns. Rebalancing away from a live over-subscribed owner is a cooperative release in the
 -- application (v2_release_partitions), never a steal.
-CREATE OR REPLACE FUNCTION v2_claim_partitions(p_process_id uuid) RETURNS SETOF smallint
+--
+-- The claim also renews the caller's lease (p_ttl) and is the scheduler's only renewal, so a
+-- scheduler whose claims fail stops counting toward the fair share once its lease expires. It
+-- returns every partition the caller holds afterwards, with its generation.
+--
+-- That list can be out of date by the time the caller acts on it: the partition row is the only
+-- authority, and every write passes (owner, generation) to v2_assert_partition_owner.
+--
+-- There is no case for an owner without a process row. The foreign key releases a deleted process's
+-- partitions, and a concurrent first claim's new process row is invisible to this snapshot, so such
+-- a case would take the partitions that process just claimed.
+CREATE OR REPLACE FUNCTION v2_claim_partitions(p_process_id uuid, p_ttl interval)
+    RETURNS TABLE (partition_id smallint, generation bigint)
     LANGUAGE plpgsql AS
 $$
+#variable_conflict use_column
 DECLARE
     v_total integer;
     v_live integer;
     v_owned integer;
     v_want integer;
 BEGIN
+    PERFORM v2_heartbeat_process(p_process_id, 'SCHEDULER', p_ttl);
+
     SELECT count(*) INTO v_total FROM v2_partition;
     SELECT count(*) INTO v_live FROM v2_process WHERE kind = 'SCHEDULER' AND expires_at > now();
     SELECT count(*) INTO v_owned FROM v2_partition WHERE owner_process_id = p_process_id;
 
     v_want := ceil(v_total::numeric / GREATEST(v_live, 1))::integer - v_owned;
 
-    IF v_want <= 0 THEN
-        RETURN;
+    IF v_want > 0 THEN
+        WITH claimable AS (
+            SELECT p.id
+            FROM v2_partition p
+            LEFT JOIN v2_process s ON s.process_id = p.owner_process_id
+            WHERE p.owner_process_id IS NULL
+               OR s.expires_at < now()
+            ORDER BY p.id
+            LIMIT v_want
+            FOR UPDATE OF p SKIP LOCKED
+        )
+        UPDATE v2_partition p
+        SET owner_process_id = p_process_id, claimed_at = now(), generation = p.generation + 1
+        FROM claimable c
+        WHERE p.id = c.id;
     END IF;
 
     RETURN QUERY
-    WITH claimable AS (
-        SELECT p.id
-        FROM v2_partition p
-        LEFT JOIN v2_process s ON s.process_id = p.owner_process_id
-        WHERE p.owner_process_id IS NULL
-           OR s.process_id IS NULL
-           OR s.expires_at < now()
-        ORDER BY p.id
-        LIMIT v_want
-        -- CLAUDE: can we do a FOR UPDATE...SKIP LOCKED with a LEFT JOIN? I didn't think this was possible...
-        FOR UPDATE OF p SKIP LOCKED
-    )
-    UPDATE v2_partition p
-    SET owner_process_id = p_process_id, claimed_at = now()
-    FROM claimable c
-    WHERE p.id = c.id
-    RETURNING p.id;
+    SELECT p.id, p.generation
+    FROM v2_partition p
+    WHERE p.owner_process_id = p_process_id
+    ORDER BY p.id;
 END;
 $$;
 
@@ -513,12 +547,17 @@ $$;
 -- which it writes its decisions carries this call: if the partition was taken over since the
 -- scheduler last looked, the statement raises and the whole batch rolls back. The row is locked
 -- FOR SHARE until the batch commits, so a claim (which updates the row) cannot slip in between this
--- check and the commit; passes of the same owner share the lock.
-CREATE OR REPLACE FUNCTION v2_assert_partition_owner(p_partition_id smallint, p_process_id uuid) RETURNS void
+-- check and the commit; passes of the same owner share the lock. p_generation, from the caller's
+-- claim, also refuses a batch decided before the partition left the caller and came back.
+CREATE OR REPLACE FUNCTION v2_assert_partition_owner(p_partition_id smallint, p_process_id uuid, p_generation bigint) RETURNS void
     LANGUAGE plpgsql AS
 $$
 BEGIN
-    PERFORM 1 FROM v2_partition WHERE id = p_partition_id AND owner_process_id = p_process_id FOR SHARE;
+    PERFORM 1 FROM v2_partition
+    WHERE id = p_partition_id
+      AND owner_process_id = p_process_id
+      AND generation = p_generation
+    FOR SHARE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'process % does not own partition %', p_process_id, p_partition_id
@@ -600,6 +639,11 @@ BEGIN
 END;
 $$;
 
+-- v2_delete_expired_processes deletes processes whose lease ended before p_expired_before; the
+-- foreign key releases their partitions. Pass a time well behind now(): a deleted process that
+-- still runs registers again on its next claim, and a concurrent claim can take the partitions it
+-- just claimed back (safe under the fence, but needless). The delete can deadlock with that
+-- process's own v2_release_partitions; Postgres aborts one of the two.
 CREATE OR REPLACE FUNCTION v2_delete_expired_processes(p_expired_before timestamptz) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -666,8 +710,10 @@ CREATE TABLE v2_partition (
     -- has applied is not recorded here: positions are per namespace and per consumer
     -- (v2_namespace_consumer), so a standby of one namespace and the owner of every namespace on the
     -- partition checkpoint the same way
-    owner_process_id  uuid,
+    owner_process_id  uuid REFERENCES v2_process (process_id) ON DELETE SET NULL,
     claimed_at        timestamptz,
+    -- bumped by every claim; the fence (v2_assert_partition_owner) compares owner and generation
+    generation        bigint      NOT NULL DEFAULT 0,
     CONSTRAINT v2_partition_pkey PRIMARY KEY (id)
 );
 

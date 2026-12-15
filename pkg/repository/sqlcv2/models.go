@@ -2374,6 +2374,7 @@ type V2Partition struct {
 	ActiveChunkID  int64              `json:"active_chunk_id"`
 	OwnerProcessID *uuid.UUID         `json:"owner_process_id"`
 	ClaimedAt      pgtype.Timestamptz `json:"claimed_at"`
+	Generation     int64              `json:"generation"`
 }
 
 type V2Process struct {
