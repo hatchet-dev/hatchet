@@ -38,7 +38,7 @@ func startPostgres(t testing.TB) *pgxpool.Pool {
 
 func newTestRepository(pool *pgxpool.Pool) Repository {
 	l := zerolog.Nop()
-	return NewRepository(pool, &l)
+	return NewRepository(pool, nil, &l)
 }
 
 func mustExec(t testing.TB, db sqlcv2.DBTX, sql string, args ...any) {

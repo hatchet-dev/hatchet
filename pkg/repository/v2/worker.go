@@ -69,7 +69,16 @@ type workerHeader struct {
 	SDK              *WorkerSDK       `json:"sdk,omitempty"`
 }
 
-func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error) {
+func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (id uuid.UUID, err error) {
+	err = r.retryOnSealedChunk(ctx, func() error {
+		id, err = r.registerWorker(ctx, tenantID, namespace, opts)
+		return err
+	})
+
+	return id, err
+}
+
+func (r *viewController) registerWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error) {
 	// the topic id: the chunk tables take UUIDv7 topics
 	id, err := uuid.NewV7()
 
@@ -166,6 +175,10 @@ func (r *viewController) GetWorker(ctx context.Context, tenantID, workerID uuid.
 // handed out in commit order), the event is appended and the row's pointer moves. Nothing else on the row changes, and no heartbeat is ever
 // skipped: the scheduler's liveness verdict is computed from these events alone.
 func (r *viewController) Heartbeat(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID) error {
+	return r.retryOnSealedChunk(ctx, func() error { return r.heartbeat(ctx, tenantID, namespace, workerID) })
+}
+
+func (r *viewController) heartbeat(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID) error {
 	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
 
 	if err != nil {
@@ -220,6 +233,10 @@ func (r *viewController) lockWorker(ctx context.Context, tx pgx.Tx, tenantID, wo
 // the locked row and queue the event and the row updates, sends them, commits and publishes the
 // wake-up. f queuing nothing means the write does not apply.
 func (r *viewController) inTx(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, f func(tx pgx.Tx, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkerRow) error) error {
+	return r.retryOnSealedChunk(ctx, func() error { return r.inTxOnce(ctx, tenantID, namespace, workerID, f) })
+}
+
+func (r *viewController) inTxOnce(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, f func(tx pgx.Tx, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkerRow) error) error {
 	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
 
 	if err != nil {

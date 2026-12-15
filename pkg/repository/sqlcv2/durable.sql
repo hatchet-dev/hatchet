@@ -31,7 +31,7 @@ INSERT INTO v2_durable_log_view (
     @tenant_id::uuid,
     @namespace::text,
     currval((@event_sequence::text)::regclass),
-    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
+    int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
 -- name: UpdateDurableLogViewEntryCreated :batchexec
@@ -89,7 +89,7 @@ INSERT INTO v2_wait_condition (
     @readable_data_key::text,
     @wait_for_task_id::uuid,
     currval((@event_sequence::text)::regclass),
-    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
+    int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
 -- name: DeleteWaitCondition :batchexec

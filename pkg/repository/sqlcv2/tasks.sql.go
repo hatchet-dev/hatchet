@@ -32,7 +32,7 @@ WITH inputs AS (
         $4::uuid,
         $5::text,
         0,
-        '{}'::int8range[],
+        '{}'::int8multirange,
         key,
         expires_at,
         task_id
@@ -314,16 +314,16 @@ type ListRunsParams struct {
 }
 
 type ListRunsRow struct {
-	ID               uuid.UUID                   `json:"id"`
-	Namespace        string                      `json:"namespace"`
-	DisplayName      string                      `json:"display_name"`
-	ActionID         pgtype.Text                 `json:"action_id"`
-	Status           string                      `json:"status"`
-	IsFinal          bool                        `json:"is_final"`
-	ErrorMessage     pgtype.Text                 `json:"error_message"`
-	CreatedEventID   int64                       `json:"created_event_id"`
-	FinalizedEventID pgtype.Int8                 `json:"finalized_event_id"`
-	ChunkRanges      []pgtype.Range[pgtype.Int8] `json:"chunk_ranges"`
+	ID               uuid.UUID                                    `json:"id"`
+	Namespace        string                                       `json:"namespace"`
+	DisplayName      string                                       `json:"display_name"`
+	ActionID         pgtype.Text                                  `json:"action_id"`
+	Status           string                                       `json:"status"`
+	IsFinal          bool                                         `json:"is_final"`
+	ErrorMessage     pgtype.Text                                  `json:"error_message"`
+	CreatedEventID   int64                                        `json:"created_event_id"`
+	FinalizedEventID pgtype.Int8                                  `json:"finalized_event_id"`
+	ChunkRanges      pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 }
 
 // The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails

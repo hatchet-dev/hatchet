@@ -53,7 +53,7 @@ INSERT INTO v2_active_runs (
     sqlc.narg('idempotency_key')::text,
     currval((@event_sequence::text)::regclass),
     currval((@event_sequence::text)::regclass),
-    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
+    int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
 -- name: UpdateActiveTaskStarted :batchexec
@@ -227,7 +227,7 @@ WITH inputs AS (
         @tenant_id::uuid,
         @namespace::text,
         0,
-        '{}'::int8range[],
+        '{}'::int8multirange,
         key,
         expires_at,
         task_id

@@ -608,7 +608,7 @@ INSERT INTO v2_active_runs (
     $19::text,
     currval(($20::text)::regclass),
     currval(($20::text)::regclass),
-    ARRAY[int8range($21::bigint, $21::bigint, '[]')]
+    int8multirange(int8range($21::bigint, $21::bigint, '[]'))
 )
 `
 
@@ -708,7 +708,7 @@ INSERT INTO v2_durable_log_view (
     $2::uuid,
     $3::text,
     currval(($4::text)::regclass),
-    ARRAY[int8range($5::bigint, $5::bigint, '[]')]
+    int8multirange(int8range($5::bigint, $5::bigint, '[]'))
 )
 `
 
@@ -1470,7 +1470,7 @@ INSERT INTO v2_wait_condition (
     $6::text,
     $7::uuid,
     currval(($8::text)::regclass),
-    ARRAY[int8range($9::bigint, $9::bigint, '[]')]
+    int8multirange(int8range($9::bigint, $9::bigint, '[]'))
 )
 `
 
@@ -1555,7 +1555,7 @@ INSERT INTO v2_worker (
     $6::integer,
     false,
     currval(($7::text)::regclass),
-    ARRAY[int8range($8::bigint, $8::bigint, '[]')]
+    int8multirange(int8range($8::bigint, $8::bigint, '[]'))
 )
 `
 

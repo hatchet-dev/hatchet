@@ -443,7 +443,16 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 	return winners, collisions, nil
 }
 
-func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) ([]IdempotencyCollision, error) {
+func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) (collisions []IdempotencyCollision, err error) {
+	err = r.retryOnSealedChunk(ctx, func() error {
+		collisions, err = r.createTasksInChunk(ctx, tenantID, namespace, events, spawn, tasks)
+		return err
+	})
+
+	return collisions, err
+}
+
+func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) ([]IdempotencyCollision, error) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-create-tasks")
 	defer span.End()
 
@@ -760,6 +769,10 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 }
 
 func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error {
+	return r.retryOnSealedChunk(ctx, func() error { return r.startTask(ctx, tenantID, namespace, taskID, attempt) })
+}
+
+func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-start-task")
 	defer span.End()
 
@@ -810,7 +823,16 @@ func (r *viewController) appendTaskStarted(ctx context.Context, p *Pipeline, w *
 	return nil
 }
 
-func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error) {
+func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (entry *SatisfiedEntry, err error) {
+	err = r.retryOnSealedChunk(ctx, func() error {
+		entry, err = r.finalizeTask(ctx, tenantID, namespace, opts)
+		return err
+	})
+
+	return entry, err
+}
+
+func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-finalize-task")
 	defer span.End()
 

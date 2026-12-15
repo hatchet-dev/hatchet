@@ -20,7 +20,7 @@ INSERT INTO v2_worker (
     @max_runs::integer,
     false,
     currval((@event_sequence::text)::regclass),
-    ARRAY[int8range(@chunk_id::bigint, @chunk_id::bigint, '[]')]
+    int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
 -- name: LockWorker :batchone

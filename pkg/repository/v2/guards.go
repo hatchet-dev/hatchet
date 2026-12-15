@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"context"
 	"errors"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,6 +15,7 @@ const (
 	codeTaskOtherAttempt = "V2T03"
 	codeStaleInvocation  = "V2D01"
 	codeDurableLogMoved  = "V2D02"
+	codeSealedChunk      = "V2C01"
 )
 
 func guardCode(err error) string {
@@ -47,4 +49,22 @@ func IsStaleInvocation(err error) bool {
 // again and retries; a superseded invocation (V2D01) is not this.
 func IsDurableLogMoved(err error) bool {
 	return guardCode(err) == codeDurableLogMoved
+}
+
+// retryOnSealedChunk runs write, and once more after a V2C01: the chunk the cached placement named
+// was sealed under the writer (the roller seals a rolled chunk one grace period later; this
+// process's copy was older than that), so the copy is refreshed and the write resolves the active
+// chunk again. A write batch is one transaction, so a refused batch applied nothing.
+func (r *viewController) retryOnSealedChunk(ctx context.Context, write func() error) error {
+	err := write()
+
+	if guardCode(err) != codeSealedChunk {
+		return err
+	}
+
+	if err := r.partitions.Refresh(ctx); err != nil {
+		return err
+	}
+
+	return write()
 }
