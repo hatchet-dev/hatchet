@@ -313,11 +313,11 @@ func (p *SchedulingPool) roll(ctx context.Context) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-scheduler-roll-chunks")
 	defer span.End()
 
+	// what could not be rolled or sealed is reported and tried again next tick; the rest went ahead
 	rolled, err := p.repo.Scheduler().RollChunks(ctx, p.processID, owned, p.opts.Roll)
 
 	if err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: roller failed")
-		return
 	}
 
 	if rolled > 0 {

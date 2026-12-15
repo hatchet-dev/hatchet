@@ -4,6 +4,7 @@ package v2
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -225,4 +226,30 @@ func TestPool_LostAndRegained_ReportsTheChange(t *testing.T) {
 	assert.ErrorIs(t, err, repov2.ErrNotOwner,
 		"invariant: the fence refuses a grant from before the partition changed hands; A's grant %+v passed after A claimed the partition back as %+v", lost, regained)
 	assert.NoError(t, a.repo.Scheduler().Fence(ctx, db, regained, a.ProcessID()))
+}
+
+// The roll tick creates the finalized view's daily partitions whatever happens to the roll.
+func TestPool_RollFails_FinalizedPartitionsAreStillCreated(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	db := startPostgres(t)
+
+	a := newTestPool(t, db, time.Hour)
+	a.reconcile(ctx)
+	require.Len(t, a.Owned(), 64)
+
+	// the fault: partition 0's roll cannot read its event sequence
+	mustExec(t, db, `ALTER SEQUENCE v2_event_id_s0 RENAME TO v2_event_id_s0_gone`)
+
+	// the partition for the day after tomorrow is missing
+	table := fmt.Sprintf("v2_finalized_runs_%s", time.Now().UTC().AddDate(0, 0, 2).Format("20060102"))
+	mustExec(t, db, fmt.Sprintf(`DROP TABLE %s`, table))
+
+	a.roll(ctx)
+
+	var exists bool
+	require.NoError(t, db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists))
+
+	assert.True(t, exists, "invariant: the roll tick creates the finalized view's daily partitions whatever happens to the roll; %s is missing after partition 0's roll failed", table)
 }

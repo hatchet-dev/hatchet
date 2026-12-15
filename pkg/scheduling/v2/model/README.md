@@ -10,7 +10,7 @@ Each model has variants. A variant named `today` (or `today-*`) describes the co
 | `OwnershipGeneration` | What does a scheduler write after it lost a partition, or lost it and claimed it back? | `pool.go`, `namespace_manager.go`, `pass.go` at `0c0e6a67f` | Cancels commit under the next owner, and a pass computed before the loss passes the fence. A claim generation plus fenced cancels closes both. |
 | `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `0c0e6a67f` | Not when a process owns partitions without polling them. A process whose claim fails no longer counts: the claim renews the lease. |
 | `TailReader` | Can the reader move past an event it never delivered? | `reader.go`, `PollNamespaces` at `0c0e6a67f` | Yes, for a writer whose first statement is the event insert. |
-| `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go`, `v2_seal_chunk` at `0c0e6a67f` | Not after a graceful release, and not for a row that commits into a sealed chunk. |
+| `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go` at `0c0e6a67f`; `v2_seal_chunk` | Not after a graceful release. No row commits into a sealed chunk: the seal waits for inserts in flight and refuses later ones. |
 | `AsyncCommit` | Is a worker's report accepted only for an assignment the database still has? | `pass.go`, `AssignTaskGuarded`, `v2_lock_task` at `0c0e6a67f` | No. After a lost asynchronous commit a report is accepted on a queued row. |
 
 The scheduler files are in the pull requests stacked on this one; the commit after each file list is the one the model was last read against.
@@ -272,7 +272,7 @@ Two edits each break `fixed`:
 |---|---|
 | `Resolve`, `Begin`, `Insert`, `Commit` | a writer: cached chunk, xid, `InsertEvent` into that chunk's table, commit |
 | `Roll` | `v2_activate_next_chunk` |
-| `SealChunk(c)` | `v2_seal_chunk` |
+| `SealChunk(c)` | `v2_seal_chunk`: its `CREATE TRIGGER` waits for the transactions that inserted into the chunk; the trigger refuses later inserts |
 | `Checkpoint(c)` | the old owner's `Checkpoint`: any position with no transaction in flight at or below it |
 | `ReleasePartition` | `partitionManager.stop` (`partition_manager.go:78`), on shutdown and on a local self-fence |
 | `LoadSnapshot`, `ReadHorizon`, `ListChunks`, `StartReader` | `partitionManager.tail` (`partition_manager.go:132-168`) |
@@ -282,7 +282,7 @@ Two edits each break `fixed`:
 |---|---|---|
 | `Release` | `"delete"` | `"keep"` |
 | `Fallback` (start with no OWNER row) | `"window"`: `Horizon - W` | `"oldestChunk"`: `first_event_id` of the oldest chunk in the first list |
-| `Seal` | `"none"`: the seal looks at the clock only | `"lock"`: an insert into a SEALED chunk is refused, and the seal waits for rows in flight in the chunk |
+| `Seal` | `"lock"`: an insert into a SEALED chunk is refused, and the seal waits for rows in flight in the chunk | `"lock"` |
 | `ListBeforeSnapshot` | `FALSE` | `TRUE`: the first chunk list is read before the snapshot |
 | `ListAllAbove` | `FALSE` | `TRUE`: a poll also lists every chunk above the highest it has listed, whatever its state |
 | `RetainOnePoll` | `FALSE` | `TRUE`: a chunk that left the list is read for one more poll |
@@ -295,7 +295,7 @@ Two edits each break `fixed`:
 
 | Variant | Differs from | Result |
 |---|---|---|
-| `today-graceful` | all constants as today, `Seal = "grace"` | **breaks** in 10 steps |
+| `today-graceful` | all constants as today | **breaks** in 10 steps |
 | `keep-checkpoint` | `Release = "keep"`, the three list rules on, `Seal = "grace"` | **holds**, 10,816,886 states |
 | `keep-checkpoint-list-after-snapshot` | `ListBeforeSnapshot = FALSE` | **breaks** in 19 steps |
 | `keep-checkpoint-list-tail-only` | `ListAllAbove = FALSE` | **breaks** in 20 steps |

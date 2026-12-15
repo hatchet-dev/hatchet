@@ -1,0 +1,297 @@
+//go:build !e2e && !load && !rampup && !integration
+
+package v2
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
+)
+
+// The tests in this file run the ownership side of the repository (claims, rolling, sealing,
+// placement) against Postgres with the v2 schema. Each test starts its own database, so the
+// owners of the 64 partitions in one test cannot leak into another.
+
+func startPostgres(t testing.TB) *pgxpool.Pool {
+	t.Helper()
+
+	pool, stop, err := v2test.Start(context.Background(), false)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+
+	return pool
+}
+
+func newTestRepository(pool *pgxpool.Pool) Repository {
+	l := zerolog.Nop()
+	return NewRepository(pool, &l)
+}
+
+func mustExec(t testing.TB, db sqlcv2.DBTX, sql string, args ...any) {
+	t.Helper()
+
+	_, err := db.Exec(context.Background(), sql, args...)
+	require.NoError(t, err)
+}
+
+func queryOne[T any](t testing.TB, db sqlcv2.DBTX, sql string, args ...any) T {
+	t.Helper()
+
+	var v T
+	require.NoError(t, db.QueryRow(context.Background(), sql, args...).Scan(&v))
+
+	return v
+}
+
+// activeChunk is the partition's active chunk and the table its events go to.
+func activeChunk(t testing.TB, db sqlcv2.DBTX, partitionID int16) (int64, string) {
+	t.Helper()
+
+	var (
+		id    int64
+		table string
+	)
+
+	err := db.QueryRow(context.Background(), `
+		SELECT c.id, c.table_name
+		FROM v2_partition p JOIN v2_stream_chunk c ON c.id = p.active_chunk_id
+		WHERE p.id = $1`, partitionID).Scan(&id, &table)
+	require.NoError(t, err)
+
+	return id, table
+}
+
+// insertEvent writes one event row into a chunk table, as a writer that resolved that chunk does.
+func insertEvent(ctx context.Context, db sqlcv2.DBTX, table string) error {
+	_, err := db.Exec(ctx,
+		fmt.Sprintf("INSERT INTO %s (tenant_namespace_id, topic_id, kind, payload) VALUES (1, $1, 1, '')", pgx.Identifier{table}.Sanitize()),
+		uuid.Must(uuid.NewV7()))
+
+	return err
+}
+
+// waitForLockWait waits until a backend whose query contains fragment waits on a lock, or done
+// fires first. It reports whether it saw the wait.
+func waitForLockWait(t testing.TB, db sqlcv2.DBTX, fragment string, done <-chan error) bool {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Logf("finished without waiting on a lock: %v", err)
+			return false
+		default:
+		}
+
+		n := queryOne[int64](t, db, `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%' AND pid <> pg_backend_pid()`, fragment)
+
+		if n > 0 {
+			return true
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("neither finished nor waited on a lock within 10 s: %s", fragment)
+
+	return false
+}
+
+func newTenant(t testing.TB, db sqlcv2.DBTX, id uuid.UUID) {
+	t.Helper()
+	mustExec(t, db, `INSERT INTO v2_tenant (id, name, slug) VALUES ($1, 'tenant', $2)`, id, id.String())
+}
+
+func placed(t testing.TB, db sqlcv2.DBTX, tenantID uuid.UUID) bool {
+	t.Helper()
+	return queryOne[bool](t, db, `SELECT EXISTS (SELECT 1 FROM v2_tenant_namespace WHERE tenant_id = $1 AND namespace = $2)`, tenantID, DefaultNamespace)
+}
+
+// A tenant whose placement fails must not keep the tenants after it unplaced.
+func TestPlaceTenants_OneFails_OthersArePlaced(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	repo := newTestRepository(pool)
+
+	// the refused tenant is written first, so a scan of the tenants meets it first
+	refused, other := uuid.New(), uuid.New()
+	newTenant(t, pool, refused)
+	newTenant(t, pool, other)
+
+	// the fault: the database refuses the first tenant's placement row
+	mustExec(t, pool, fmt.Sprintf(`
+		CREATE FUNCTION test_refuse_placement() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.tenant_id = '%s' THEN
+				RAISE EXCEPTION 'placement refused';
+			END IF;
+			RETURN NEW;
+		END;
+		$$`, refused))
+	mustExec(t, pool, `CREATE TRIGGER test_refuse_placement BEFORE INSERT ON v2_tenant_namespace FOR EACH ROW EXECUTE FUNCTION test_refuse_placement()`)
+
+	err := repo.Scheduler().PlaceTenants(ctx)
+	require.Error(t, err, "the refused placement is reported")
+
+	assert.True(t, placed(t, pool, other),
+		"invariant: every tenant that can be placed is placed in one tick, whatever happens to the others; tenant %s is not placed because tenant %s's placement failed", other, refused)
+}
+
+// hashAtIntMin is a tenant whose default namespace hashes to the one int4 abs() cannot negate:
+// hashtext('6aa60f51-9ce4-43d4-8d6c-1b620280f934/default') = -2147483648, found by a search over
+// random tenant ids.
+var hashAtIntMin = uuid.MustParse("6aa60f51-9ce4-43d4-8d6c-1b620280f934")
+
+func TestPlaceTenants_NamespaceHashAtIntMinIsPlaced(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	repo := newTestRepository(pool)
+
+	require.Equal(t, int32(math.MinInt32), queryOne[int32](t, pool, `SELECT hashtext($1::text || '/' || $2)`, hashAtIntMin, DefaultNamespace),
+		"precondition: the tenant's namespace hashes to INT_MIN")
+
+	newTenant(t, pool, hashAtIntMin)
+
+	require.NoError(t, repo.Scheduler().PlaceTenants(ctx))
+	assert.True(t, placed(t, pool, hashAtIntMin), "invariant: every namespace can be placed, whatever its hash")
+}
+
+// One partition whose roll fails must not stop the rolls and seals of the others.
+func TestRollChunks_OnePartitionFails_OthersRollAndSeal(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	repo := newTestRepository(pool)
+	sched := repo.Scheduler()
+
+	process := uuid.New()
+	owned, err := sched.ClaimPartitions(ctx, process, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, owned, 64)
+
+	// the fault: partition 0's roll cannot read its event sequence
+	mustExec(t, pool, `ALTER SEQUENCE v2_event_id_s0 RENAME TO v2_event_id_s0_gone`)
+
+	// partition 1 handed out an event id since its chunk opened, so the policy rolls it
+	mustExec(t, pool, `SELECT nextval('v2_event_id_s1')`)
+	closing, _ := activeChunk(t, pool, 1)
+
+	rolled, err := sched.RollChunks(ctx, process, owned[:2], RollPolicy{MaxRows: 1, SealGrace: 0})
+	require.Error(t, err, "partition 0's failure is reported")
+
+	next, _ := activeChunk(t, pool, 1)
+	assert.NotEqual(t, closing, next,
+		"invariant: one partition's failed roll does not stop the roll of the others; partition 1 still has chunk %d open", closing)
+	assert.Equal(t, 1, rolled)
+	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, closing),
+		"invariant: one partition's failed roll does not stop the seal of the others' closing chunks")
+}
+
+// Two schedulers that create the same day's partition of the finalized view at the same time
+// must both succeed.
+func TestCreateFinalizedPartition_Concurrent_BothSucceed(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+
+	const create = `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', '2031-01-01'::date)`
+
+	first, err := pool.Begin(ctx)
+	require.NoError(t, err)
+
+	defer first.Rollback(ctx) // nolint: errcheck
+
+	mustExec(t, first, create)
+
+	second := make(chan error, 1)
+
+	go func() {
+		_, err := pool.Exec(ctx, create)
+		second <- err
+	}()
+
+	// the second creation runs while the first is uncommitted
+	waitForLockWait(t, pool, "create_v2_uuid7_range_partition", second)
+
+	require.NoError(t, first.Commit(ctx))
+
+	assert.NoError(t, <-second, "invariant: creating a day's partition succeeds whoever else creates it at the same time")
+}
+
+// Sealing a chunk waits for the inserts in flight into it and refuses every later one. Either
+// alone loses an event in the handover model (pkg/scheduling/v2/model, Handover seal-check and
+// seal-wait).
+func TestSealChunk_WaitsForInFlightInsertsAndRefusesLaterOnes(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	repo := newTestRepository(pool)
+
+	const partition int16 = 0
+
+	chunk, table := activeChunk(t, pool, partition)
+
+	// a writer's transaction inserted into the open chunk and has not committed yet
+	inflight, err := pool.Begin(ctx)
+	require.NoError(t, err)
+
+	defer inflight.Rollback(ctx) // nolint: errcheck
+
+	require.NoError(t, insertEvent(ctx, inflight, table))
+
+	// the roller rolls the partition: the chunk is CLOSING
+	mustExec(t, pool, `SELECT v2_activate_next_chunk($1::smallint)`, partition)
+
+	// the roller seals closing chunks past the grace period, here at once; the process owns
+	// nothing, so the tick rolls nothing and only seals
+	sealed := make(chan error, 1)
+
+	go func() {
+		_, err := repo.Scheduler().RollChunks(ctx, uuid.New(), []Grant{{PartitionID: partition}}, RollPolicy{SealGrace: 0})
+		sealed <- err
+	}()
+
+	waited := waitForLockWait(t, pool, "v2_seal_chunk", sealed)
+	require.True(t, waited,
+		"invariant: a chunk becomes SEALED only after every transaction that inserted into it has ended; chunk %d is %s while an insert into it is uncommitted",
+		chunk, queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
+
+	require.NoError(t, inflight.Commit(ctx))
+	require.NoError(t, <-sealed)
+
+	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
+	assert.Equal(t, int64(1), queryOne[int64](t, pool, fmt.Sprintf(`SELECT count(*) FROM %s`, pgx.Identifier{table}.Sanitize())),
+		"the in-flight insert committed before the seal")
+
+	// a writer whose cached chunk is stale inserts after the seal
+	err = insertEvent(ctx, pool, table)
+
+	var pgErr *pgconn.PgError
+	assert.True(t, errors.As(err, &pgErr) && pgErr.Code == "V2C01",
+		"invariant: no row commits into a SEALED chunk; the insert into chunk %d after its seal returned %v", chunk, err)
+}

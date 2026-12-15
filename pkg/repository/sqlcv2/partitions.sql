@@ -107,18 +107,22 @@ JOIN
 WHERE
     p.id = @partition_id::smallint;
 
--- name: SealChunks :many
--- Closing chunks past the grace period become sealed.
-UPDATE
+-- name: ListChunksToSeal :many
+-- Closing chunks past the grace period.
+SELECT
+    id
+FROM
     v2_stream_chunk
-SET
-    state = 'SEALED',
-    sealed_at = now()
 WHERE
     partition_id = ANY(@partition_ids::smallint[])
     AND state = 'CLOSING'
     AND closed_at <= now() - @grace::interval
-RETURNING id;
+ORDER BY
+    id;
+
+-- name: SealChunk :one
+SELECT
+    v2_seal_chunk(@chunk_id::bigint, @grace::interval)::boolean;
 
 -- name: CreateFinalizedPartition :one
 SELECT

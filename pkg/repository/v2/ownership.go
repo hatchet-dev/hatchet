@@ -143,13 +143,16 @@ func (r *schedulerRepository) PlaceTenants(ctx context.Context) error {
 		return err
 	}
 
+	var errs []error
+
+	// a tenant that cannot be placed does not hold up the others
 	for _, tenantID := range tenants {
 		if _, err := r.queries.AssignNamespace(ctx, r.pool, sqlcv2.AssignNamespaceParams{TenantID: tenantID, Namespace: DefaultNamespace}); err != nil {
-			return fmt.Errorf("could not place tenant %s: %w", tenantID, err)
+			errs = append(errs, fmt.Errorf("could not place tenant %s: %w", tenantID, err))
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error) {
@@ -197,15 +200,17 @@ func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUI
 	rolled := 0
 	partitionIDs := make([]int16, len(grants))
 
+	var errs []error
+
+	// a partition that cannot be rolled does not hold up the others, nor the seal
 	for i, grant := range grants {
 		partitionIDs[i] = grant.PartitionID
-	}
 
-	for _, grant := range grants {
 		didRoll, err := r.rollPartition(ctx, processID, grant, policy)
 
 		if err != nil {
-			return rolled, err
+			errs = append(errs, err)
+			continue
 		}
 
 		if didRoll {
@@ -213,12 +218,30 @@ func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUI
 		}
 	}
 
-	// sealing is a state transition of closing chunks only, the same whoever runs it
-	if _, err := r.queries.SealChunks(ctx, r.pool, sqlcv2.SealChunksParams{PartitionIds: partitionIDs, Grace: interval(policy.SealGrace)}); err != nil {
-		return rolled, fmt.Errorf("could not seal chunks: %w", err)
+	errs = append(errs, r.sealChunks(ctx, partitionIDs, policy.SealGrace))
+
+	return rolled, errors.Join(errs...)
+}
+
+// sealChunks seals the partitions' closing chunks past the grace, each in its own transaction: a
+// seal waits for the inserts in flight into its chunk, and one that times out holds up no other.
+// Sealing is a state transition of closing chunks only, the same whoever runs it.
+func (r *schedulerRepository) sealChunks(ctx context.Context, partitionIDs []int16, grace time.Duration) error {
+	chunkIDs, err := r.queries.ListChunksToSeal(ctx, r.pool, sqlcv2.ListChunksToSealParams{PartitionIds: partitionIDs, Grace: interval(grace)})
+
+	if err != nil {
+		return fmt.Errorf("could not list chunks to seal: %w", err)
 	}
 
-	return rolled, nil
+	var errs []error
+
+	for _, chunkID := range chunkIDs {
+		if _, err := r.queries.SealChunk(ctx, r.pool, sqlcv2.SealChunkParams{ChunkID: chunkID, Grace: interval(grace)}); err != nil {
+			errs = append(errs, fmt.Errorf("could not seal chunk %d: %w", chunkID, err))
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // rollPartition activates the partition's next chunk when the open one is past the policy. The
