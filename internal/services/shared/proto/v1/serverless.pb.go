@@ -896,6 +896,7 @@ type ServerlessDurableFrame struct {
 	unknownFields protoimpl.UnknownFields
 
 	// Types that are assignable to Frame:
+	//
 	//	*ServerlessDurableFrame_First
 	//	*ServerlessDurableFrame_Request
 	//	*ServerlessDurableFrame_Response
