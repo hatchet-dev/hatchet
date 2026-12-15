@@ -18,8 +18,7 @@ import (
 
 type PoolOpts struct {
 	// OwnershipInterval is how often the process claims partitions, which also renews its lease,
-	// and how often it places new tenants. The lease is three intervals; the process stops acting
-	// for its partitions one interval before the lease it last renewed expires.
+	// and how often it places new tenants. The lease is three intervals.
 	OwnershipInterval time.Duration
 	// RollInterval is how often the roller looks at the owned partitions.
 	RollInterval time.Duration
@@ -45,17 +44,9 @@ type SchedulingPool struct {
 	opts      PoolOpts
 	processID uuid.UUID
 
-	// changeMu orders the changes of owned, and the calls of onChange that report them
-	changeMu sync.Mutex
-
-	mu    sync.Mutex
-	owned []repov2.Grant
-	// deadline is the local end of the lease: past it this process acts for no partition until a
-	// claim renews the lease. deadlineTimer drops the partitions at the deadline, even while the
-	// ownership tick is stuck.
-	deadline      time.Time
-	deadlineTimer *time.Timer
-	onChange      func(owned []repov2.Grant)
+	mu       sync.Mutex
+	owned    []repov2.Grant
+	onChange func(owned []repov2.Grant)
 
 	// registered is set once the process row exists; only then is there anything to clean up
 	registered atomic.Bool
@@ -77,16 +68,12 @@ func (p *SchedulingPool) ProcessID() uuid.UUID {
 	return p.processID
 }
 
-// Owned returns the grants this process holds as of its last ownership tick, ordered by partition,
-// and nothing once the local deadline has passed, even while the callback that reports the drop is
-// still busy with the previous change.
+// Owned returns the grants this process held as of its last ownership tick, ordered by partition.
+// The list can be out of date: the partition rows decide, and the fence refuses every write under a
+// grant this process no longer holds.
 func (p *SchedulingPool) Owned() []repov2.Grant {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	if !time.Now().Before(p.deadline) {
-		return nil
-	}
 
 	return p.owned
 }
@@ -137,18 +124,12 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer releaseCancel()
 
-		p.mu.Lock()
-		if p.deadlineTimer != nil {
-			p.deadlineTimer.Stop()
-		}
-		p.mu.Unlock()
-
-		p.setOwned(nil)
-
 		// a process that never registered (no v2 tenant) has nothing to release
 		if !p.registered.Load() {
 			return nil
 		}
+
+		p.setOwned(nil)
 
 		if err := p.repo.Scheduler().ReleasePartitions(releaseCtx, p.processID); err != nil {
 			return err
@@ -189,9 +170,7 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 
 	sched := p.repo.Scheduler()
 
-	// a claim that has not answered within an interval is given up on; the local deadline then
-	// decides whether this process still acts for its partitions
-	sent := time.Now()
+	// a claim that has not answered within an interval is given up on, and the next tick tries again
 	claimCtx, cancel := context.WithTimeout(ctx, p.opts.OwnershipInterval)
 	owned, err := sched.ClaimPartitions(claimCtx, p.processID, p.ttl())
 	cancel()
@@ -202,7 +181,6 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 	}
 
 	p.registered.Store(true)
-	p.renewed(sent)
 
 	p.setOwned(p.releaseExcess(ctx, owned))
 }
@@ -217,63 +195,9 @@ func (p *SchedulingPool) place(ctx context.Context) {
 	}
 }
 
-// renewed moves the local deadline after a claim sent at sent renewed the lease. The database set
-// the lease's end to its own clock at the claim plus the TTL, which is no earlier than sent plus
-// the TTL; the deadline is one interval before that, so this process stops acting for its
-// partitions before another process can claim them.
-func (p *SchedulingPool) renewed(sent time.Time) {
-	deadline := sent.Add(p.ttl() - p.opts.OwnershipInterval)
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	p.deadline = deadline
-
-	if p.deadlineTimer != nil {
-		p.deadlineTimer.Stop()
-	}
-
-	p.deadlineTimer = time.AfterFunc(time.Until(deadline), func() { p.expire(deadline) })
-}
-
-// expire drops every partition when the deadline passed with no renewal since: the claims are
-// failing or hanging, and another process may claim the partitions once the lease expires.
-func (p *SchedulingPool) expire(deadline time.Time) {
-	p.changeMu.Lock()
-	defer p.changeMu.Unlock()
-
-	p.mu.Lock()
-	renewed := !p.deadline.Equal(deadline)
-	owned := len(p.owned)
-	p.mu.Unlock()
-
-	if renewed {
-		return
-	}
-
-	if owned > 0 {
-		p.l.Warn().Int("partitions", owned).Msg("v2 scheduler: lease not renewed before the local deadline, dropping owned partitions")
-	}
-
-	p.setOwnedLocked(nil)
-}
-
 // setOwned records the grants this process holds and reports a change to the ownership callback.
 func (p *SchedulingPool) setOwned(owned []repov2.Grant) {
-	p.changeMu.Lock()
-	defer p.changeMu.Unlock()
-
-	p.setOwnedLocked(owned)
-}
-
-func (p *SchedulingPool) setOwnedLocked(owned []repov2.Grant) {
 	p.mu.Lock()
-
-	// a tick that reaches this past the deadline (a slow statement after the claim) grants nothing
-	if !time.Now().Before(p.deadline) {
-		owned = nil
-	}
-
 	changed := !slices.Equal(p.owned, owned)
 	p.owned = owned
 	p.mu.Unlock()

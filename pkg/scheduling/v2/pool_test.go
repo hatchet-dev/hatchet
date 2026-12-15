@@ -87,16 +87,6 @@ func waitForLockWait(t testing.TB, db *pgxpool.Pool, fragment string, done <-cha
 	return false
 }
 
-// ownedBy is how many partitions the database names the process as owner of.
-func ownedBy(t testing.TB, db *pgxpool.Pool, processID uuid.UUID) int {
-	t.Helper()
-
-	var n int
-	require.NoError(t, db.QueryRow(context.Background(), `SELECT count(*) FROM v2_partition WHERE owner_process_id = $1`, processID).Scan(&n))
-
-	return n
-}
-
 // ownedByLive is how many partitions have an owner whose lease has not expired.
 func ownedByLive(t testing.TB, db *pgxpool.Pool) int {
 	t.Helper()
@@ -159,56 +149,11 @@ func TestPool_PeerThatCannotClaim_DoesNotLeavePartitionsUnowned(t *testing.T) {
 		len(a.Owned()), len(b.Owned()))
 }
 
-// A process whose lease renewal hangs drops its partitions before its lease expires, so it never
-// believes it owns a partition another process has claimed (PartitionOwnership, OneBeliever).
-func TestPool_RenewalHangs_DropsPartitionsBeforeAnotherClaims(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	db := startPostgres(t)
-
-	// a tenant on v2: the pool's loops do nothing without one
-	mustExec(t, db, `INSERT INTO v2_tenant (id, name, slug) VALUES ($1, 'tenant', 'tenant')`, uuid.New())
-
-	// A's own connection pool, which the test exhausts
-	config := db.Config()
-	config.MaxConns = 1
-
-	own, err := pgxpool.NewWithConfig(ctx, config)
-	require.NoError(t, err)
-	t.Cleanup(own.Close)
-
-	a := newTestPool(t, own, 200*time.Millisecond)
-
-	stop, err := a.Start(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { stop() }) // nolint: errcheck
-
-	require.Eventually(t, func() bool { return len(a.Owned()) == 64 }, 10*time.Second, 10*time.Millisecond, "A claims every partition")
-
-	// the fault: A's renewal hangs, waiting for a connection that never frees up
-	conn, err := own.Acquire(ctx)
-	require.NoError(t, err)
-	t.Cleanup(conn.Release)
-
-	// B ticks until it holds every partition, which it can only once A's lease has expired: until
-	// then B's fair share is half
-	b := newTestPool(t, db, time.Hour)
-
-	require.Eventually(t, func() bool {
-		b.reconcile(ctx)
-		return len(b.Owned()) == 64
-	}, 10*time.Second, 20*time.Millisecond, "B claims A's partitions")
-
-	assert.Empty(t, a.Owned(),
-		"invariant: at most one process believes it owns a partition; B owns %d partitions and A, whose renewal hangs, still believes it owns %d",
-		len(b.Owned()), len(a.Owned()))
-}
-
 // A process whose lease has expired, and whose tick renews it while another process's claim takes
-// its partitions over, must not keep believing it owns them once the takeover commits
-// (PartitionOwnership, OneBeliever).
-func TestPool_RenewalDuringTakeover_DoesNotKeepTheTakenPartitions(t *testing.T) {
+// its partitions over, can come away with grants for them. The partition rows decide: once the
+// takeover commits, the fence refuses those grants, and the process's next tick drops them
+// (OwnershipGeneration).
+func TestPool_RenewalDuringTakeover_StaleGrantsAreRefused(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -242,13 +187,23 @@ func TestPool_RenewalDuringTakeover_DoesNotKeepTheTakenPartitions(t *testing.T) 
 	require.NoError(t, takeover.Commit(ctx))
 	<-ticked
 
+	require.Len(t, a.Owned(), 64, "precondition: A's tick read before the takeover committed and lists the partitions A held")
+
+	for _, grant := range a.Owned() {
+		err := a.repo.Scheduler().Fence(ctx, db, grant, a.ProcessID())
+		require.ErrorIs(t, err, repov2.ErrNotOwner,
+			"invariant: the fence refuses a grant for a partition another process took over; A's grant %+v passed after B's takeover committed", grant)
+	}
+
+	a.reconcile(ctx)
+
 	assert.Empty(t, a.Owned(),
-		"invariant: at most one process believes it owns a partition; A believes it owns %d of the partitions B took over", len(a.Owned()))
+		"invariant: a process's next tick lists only what it owns; A still lists %d of the partitions B took over", len(a.Owned()))
 }
 
-// A tenant whose placement hangs must not keep the process from holding its partitions: placement
-// is not part of the lease.
-func TestPool_PlacementHangs_PartitionsAreStillHeld(t *testing.T) {
+// A tenant whose placement hangs must not keep the process from renewing its lease: placement is
+// not part of the ownership tick.
+func TestPool_PlacementHangs_LeaseIsStillRenewed(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -269,46 +224,20 @@ func TestPool_PlacementHangs_PartitionsAreStillHeld(t *testing.T) {
 
 	stop, err := a.Start(ctx)
 	require.NoError(t, err)
-	t.Cleanup(func() { stop() })                                // nolint: errcheck
+	t.Cleanup(func() { stop() })                                 // nolint: errcheck
 	t.Cleanup(func() { placing.Rollback(context.Background()) }) // nolint: errcheck
+
+	require.True(t, waitForLockWait(t, db, "v2_assign_namespace", nil), "precondition: A's placement waits for the uncommitted one")
+
+	// one lease (three intervals) passes while the placement waits: a lease whose renewal waited for
+	// placement would have expired by now
+	time.Sleep(3 * 200 * time.Millisecond)
 
 	// the uncommitted placement row holds a key share on its partition's row, which a claim skips:
 	// A owns the other 63
-	assert.Eventually(t, func() bool {
-		held := len(a.Owned())
-		return held > 0 && held == ownedBy(t, db, a.ProcessID())
-	}, 5*time.Second, 10*time.Millisecond,
-		"invariant: a process holds the partitions its claims renew, whatever placement does; A holds %d of the %d it owns while its placement of tenant %s waits",
-		len(a.Owned()), ownedBy(t, db, a.ProcessID()), tenantID)
-}
-
-// A process stops acting for its partitions at its local deadline even while the ownership
-// callback, which reports the drop, is stuck.
-func TestPool_OwnershipCallbackStuck_PartitionsDropAtTheDeadline(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	db := startPostgres(t)
-
-	a := newTestPool(t, db, 500*time.Millisecond)
-
-	// the fault: the callback that reports the claimed partitions does not return, and holds up
-	// the next tick with it
-	stuck := make(chan struct{})
-
-	a.OnOwnershipChange(func(owned []repov2.Grant) {
-		if len(owned) > 0 {
-			<-stuck
-		}
-	})
-	t.Cleanup(func() { close(stuck) })
-
-	go a.reconcile(ctx)
-
-	require.Eventually(t, func() bool { return len(a.Owned()) == 64 }, 5*time.Second, time.Millisecond, "A claims every partition")
-
-	assert.Eventually(t, func() bool { return len(a.Owned()) == 0 }, 3*time.Second, 10*time.Millisecond,
-		"invariant: a process acts for no partition past its local deadline; A still holds %d while its ownership callback is stuck", len(a.Owned()))
+	assert.Equal(t, 63, ownedByLive(t, db),
+		"invariant: a process renews its lease, and keeps its partitions, whatever placement does; %d partitions have a live owner while A's placement of tenant %s waits",
+		ownedByLive(t, db), tenantID)
 }
 
 // A process that loses its partitions and claims them back between two of its ticks reports the
