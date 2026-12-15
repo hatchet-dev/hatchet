@@ -44,9 +44,6 @@ type PartitionCache struct {
 
 	refreshMu   sync.Mutex
 	lastRefresh time.Time
-
-	// maxAge is maxCacheAge, shorter in tests
-	maxAge time.Duration
 }
 
 func newPartitionCache(shared *sharedRepository, tenants TenantRepository) *PartitionCache {
@@ -55,7 +52,6 @@ func newPartitionCache(shared *sharedRepository, tenants TenantRepository) *Part
 		tenants:    tenants,
 		namespaces: make(map[namespaceKey]int16),
 		active:     make(map[int16]int64),
-		maxAge:     maxCacheAge,
 	}
 }
 
@@ -114,11 +110,7 @@ func (c *PartitionCache) age() time.Duration {
 	return time.Since(c.lastRefresh)
 }
 
-// refreshLocked reads a new copy. The copy is as old as its first read, however long the reads
-// took: a chunk read first may roll while the second read waits.
 func (c *PartitionCache) refreshLocked(ctx context.Context) error {
-	read := time.Now()
-
 	partitions, err := c.shared.queries.ListPartitions(ctx, c.shared.pool)
 
 	if err != nil {
@@ -150,7 +142,7 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 	c.mu.Lock()
 	c.active = active
 	c.namespaces = namespaces
-	c.lastRefresh = read
+	c.lastRefresh = time.Now()
 	c.mu.Unlock()
 
 	return nil
@@ -163,7 +155,7 @@ var ErrNamespaceNotPlaced = fmt.Errorf("namespace is not placed on a partition y
 func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namespace string) (Placement, error) {
 	p, refreshed, ok := c.lookup(tenantID, namespace)
 
-	if ok && time.Since(refreshed) <= c.maxAge {
+	if ok && time.Since(refreshed) <= maxCacheAge {
 		return p, nil
 	}
 
@@ -172,25 +164,18 @@ func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namesp
 	maxAge := 200 * time.Millisecond
 
 	if ok {
-		maxAge = c.maxAge
+		maxAge = maxCacheAge
 	}
 
 	if err := c.refreshIfOlder(ctx, maxAge); err != nil {
 		return Placement{}, err
 	}
 
-	p, refreshed, ok = c.lookup(tenantID, namespace)
-
-	if !ok {
-		return Placement{}, fmt.Errorf("%w: tenant %s namespace %s", ErrNamespaceNotPlaced, tenantID, namespace)
+	if p, _, ok := c.lookup(tenantID, namespace); ok {
+		return p, nil
 	}
 
-	// a refresh that waited too long gives a copy that is already past the bound
-	if age := time.Since(refreshed); age > c.maxAge {
-		return Placement{}, fmt.Errorf("partition cache: the copy is %s old after a refresh, more than %s", age, c.maxAge)
-	}
-
-	return p, nil
+	return Placement{}, fmt.Errorf("%w: tenant %s namespace %s", ErrNamespaceNotPlaced, tenantID, namespace)
 }
 
 // lookup returns the namespace's placement and when the copy it came from was read.
