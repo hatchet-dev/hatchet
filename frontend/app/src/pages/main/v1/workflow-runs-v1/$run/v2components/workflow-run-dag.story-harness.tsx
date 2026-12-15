@@ -4,7 +4,7 @@ import { WorkflowRunDag } from './workflow-run-visualizer-v2';
 import type { StoryObj } from '@storybook/react-vite';
 import type { ProfilerOnRenderCallback, RefObject } from 'react';
 import { Profiler, useEffect, useMemo, useRef, useState } from 'react';
-import { fn } from 'storybook/test';
+import { expect, fn, waitFor } from 'storybook/test';
 
 type RenderStats = {
   timeToGraphMs: number | null;
@@ -102,13 +102,14 @@ function useLongTasks(stats: StatsStore) {
     }
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        if (entry.startTime >= stats.startedAt) {
+        if (entry.startTime + entry.duration >= stats.startedAt) {
           stats.recordLongTask(entry.duration);
         }
       }
     });
     // Buffered, because main-thread layout runs during the first render,
-    // before this effect subscribes.
+    // before this effect subscribes. That render's task starts before
+    // `startedAt`, so tasks are kept when they end inside the window.
     observer.observe({ type: 'longtask', buffered: true });
     return () => observer.disconnect();
   }, [stats]);
@@ -201,10 +202,26 @@ function DagStory({ build }: { build: () => DagFixture }) {
 export function dagStory(
   specs: () => DagTaskSpec[],
   description: string,
+  { layoutFinishes = true }: { layoutFinishes?: boolean } = {},
 ): StoryObj {
   const build = () => buildDag(specs());
   return {
     render: () => <DagStory build={build} />,
     parameters: { docs: { description: { story: description } } },
+    play: async ({ canvas, canvasElement }) => {
+      if (!layoutFinishes) {
+        await expect(
+          canvas.getByRole('status', { name: 'Laying out workflow graph' }),
+        ).toBeVisible();
+        return;
+      }
+      await waitFor(
+        () =>
+          expect(
+            canvasElement.querySelector('.react-flow__node'),
+          ).not.toBeNull(),
+        { timeout: 10_000 },
+      );
+    },
   };
 }

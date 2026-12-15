@@ -51,22 +51,24 @@ export function useDagLayout(
       setWorkerResult({ graph, ...result });
     };
 
-    // A worker script that fails to load never answers a Comlink call, so its
-    // own error event triggers the main-thread fallback. A rejected call means
-    // the layout itself threw, which would throw again on the main thread.
-    worker.addEventListener('error', () => {
+    // Workers get a smaller stack than the main thread, and dagre recurses
+    // once per rank, so a long chain can overflow only in the worker. Any
+    // worker failure, including a script that never loads (which never
+    // answers a Comlink call), retries the layout on the main thread.
+    const fallBackToMainThread = () => {
+      if (settled) {
+        return;
+      }
       try {
         settle({ positions: layoutDag(graph) });
       } catch (error) {
         settle({ error: toError(error) });
       }
-    });
+    };
+    worker.addEventListener('error', fallBackToMainThread);
     wrap<DagLayoutWorkerApi>(worker)
       .layoutDag(graph)
-      .then(
-        (positions) => settle({ positions }),
-        (error: unknown) => settle({ error: toError(error) }),
-      );
+      .then((positions) => settle({ positions }), fallBackToMainThread);
 
     return () => {
       settled = true;

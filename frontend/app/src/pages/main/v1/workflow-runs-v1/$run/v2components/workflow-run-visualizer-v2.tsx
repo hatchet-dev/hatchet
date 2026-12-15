@@ -147,7 +147,13 @@ export const WorkflowRunDag = ({
   );
 
   if (!positions) {
-    return <Skeleton className="h-[300px] w-full" />;
+    return (
+      <Skeleton
+        role="status"
+        aria-label="Laying out workflow graph"
+        className="h-[300px] w-full"
+      />
+    );
   }
 
   return (

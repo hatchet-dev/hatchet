@@ -17,7 +17,7 @@ import {
 } from './workflow-run-dag.production-shapes';
 import { dagStory } from './workflow-run-dag.story-harness';
 import { V1TaskStatus } from '@/lib/api';
-import type { Meta } from '@storybook/react-vite';
+import type { Meta, StoryObj } from '@storybook/react-vite';
 
 const { COMPLETED, RUNNING, QUEUED, FAILED, CANCELLED } = V1TaskStatus;
 
@@ -395,3 +395,34 @@ export const LongChain50 = dagStory(
   () => withProgress(linearChain(50), { frontierDepth: 31 }),
   '50 sequential steps, 31 done and one running. The graph is wide and short; fitView stops zooming out at React Flow’s default minZoom of 0.5, so most of it is off-screen.',
 );
+
+const replaceWorker = (value: unknown) =>
+  Object.defineProperty(globalThis, 'Worker', {
+    value,
+    configurable: true,
+    writable: true,
+  });
+
+class UnloadableWorker extends EventTarget {
+  constructor() {
+    super();
+    setTimeout(() => this.dispatchEvent(new Event('error')));
+  }
+  postMessage() {}
+  terminate() {}
+}
+
+export const WorkerUnavailable: StoryObj = {
+  ...dagStory(
+    () => withProgress(fanOutFanIn(200), { frontierDepth: 1 }),
+    'Large enough to use the worker, whose script fails to load: layout falls back to the main thread.',
+  ),
+  tags: ['test-only'],
+  beforeEach: () => {
+    const { Worker } = globalThis;
+    replaceWorker(UnloadableWorker);
+    return () => {
+      replaceWorker(Worker);
+    };
+  },
+};

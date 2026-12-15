@@ -11,9 +11,10 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 
 // Hidden from the sidebar unless the `stress` tag filter is on: these are
 // synthetic graphs far larger than production DAGs, and some lay out slowly.
+// Only stories covering a distinct layout path are tested.
 const meta = {
   title: 'Pages/Runs/WorkflowRunDag/Stress tests',
-  tags: ['stress'],
+  tags: ['stress', '!test'],
   parameters: { layout: 'padded' },
 } satisfies Meta;
 
@@ -51,6 +52,7 @@ export const LongChain300: Story = {
     '300 sequential steps: about 69,000px of width.',
   ),
   name: '⚠️ Long chain 300',
+  tags: ['test'],
 };
 
 export const LongConditionalWorkflow: Story = {
@@ -90,6 +92,7 @@ export const LongChain1000: Story = {
     '1,000 sequential steps.',
   ),
   name: '⚠️ Long chain 1000',
+  tags: ['test'],
 };
 
 export const ExtremeDenseLayered: Story = {
@@ -99,7 +102,8 @@ export const ExtremeDenseLayered: Story = {
         denseLayered({ layers: 40, width: 50, fanIn: 3, lookback: 3 }),
         { frontierDepth: 25 },
       ),
-    '40 ranks of 50 tasks with 3 random parents from the last three ranks: 2,000 nodes and about 6,000 edges. Layout takes minutes in the worker.',
+    '40 ranks of 50 tasks with 3 random parents from the last three ranks: 2,000 nodes and about 6,000 edges. Layout takes minutes in the worker while the page stays responsive.',
+    { layoutFinishes: false },
   ),
   name: '⚠️ Extreme dense layered',
 };
