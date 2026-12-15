@@ -163,7 +163,14 @@ jobs:
   e2e:
     runs-on: ubicloud-standard-8
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        queue: [rabbitmq, postgres]
+        shard: [sdk, serverless, remaining]
     env:
+      # Suites using the in-process harness choose their own queue independently of .env.
+      TESTING_MATRIX_RABBITMQ_ENABLED: ${{ matrix.queue == 'rabbitmq' }}
       DATABASE_URL: postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet?sslmode=disable
 
     steps:
@@ -222,7 +229,7 @@ jobs:
           SERVER_AUTH_COOKIE_DOMAIN=app.dev.hatchet-tools.com
           SERVER_AUTH_COOKIE_INSECURE=false
           SERVER_AUTH_SET_EMAIL_VERIFIED=true
-          SERVER_MSGQUEUE_KIND=rabbitmq
+          SERVER_MSGQUEUE_KIND=${{ matrix.queue }}
           SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
           SERVER_GRPC_INSECURE=true
           SERVER_GRPC_BROADCAST_ADDRESS=127.0.0.1:7070
@@ -242,9 +249,6 @@ jobs:
           set -a
           . .env
           set +a
-
-          export SERVER_MSGQUEUE_KIND=rabbitmq
-          export SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
 
           go run ./cmd/hatchet-admin quickstart
 
@@ -297,153 +301,27 @@ jobs:
           echo "HATCHET_CLIENT_TLS_STRATEGY=none" >> $GITHUB_ENV
 
       - name: Test
+        shell: bash
         run: |
-          go test -tags e2e ./... -p 1 -failfast
-
-      - name: Teardown
-        run: docker compose down
-
-  e2e-pgmq:
-    runs-on: ubicloud-standard-8
-    timeout-minutes: 30
-    env:
-      DATABASE_URL: postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet?sslmode=disable
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
-      # pkg/testing/e2e/tscore builds the TypeScript SDK and runs its core client under Node.
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22.x"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
-        with:
-          version: 10.34.9
-          run_install: false
-
-      - name: Compose
-        run: docker compose up -d --wait
-
-      - name: Go deps
-        run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
-
-      - name: Prepare
-        run: |
-          cat > .env <<EOF
-          HATCHET_CLIENT_TENANT_ID=707d0855-80ab-4e1f-a156-f1c4546cbf52
-          DATABASE_URL="postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet"
-          SERVER_TLS_CERT_FILE=./hack/dev/certs/cluster.pem
-          SERVER_TLS_KEY_FILE=./hack/dev/certs/cluster.key
-          SERVER_TLS_ROOT_CA_FILE=./hack/dev/certs/ca.cert
-          SERVER_ENCRYPTION_MASTER_KEYSET_FILE=./hack/dev/encryption-keys/master.key
-          SERVER_ENCRYPTION_JWT_PRIVATE_KEYSET_FILE=./hack/dev/encryption-keys/private_ec256.key
-          SERVER_ENCRYPTION_JWT_PUBLIC_KEYSET_FILE=./hack/dev/encryption-keys/public_ec256.key
-
-          SERVER_LOGGER_LEVEL=warn
-          SERVER_LOGGER_FORMAT=console
-          DATABASE_LOGGER_LEVEL=warn
-          DATABASE_LOGGER_FORMAT=console
-
-          DATABASE_URL='postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet'
-          SERVER_PORT=8080
-          SERVER_URL=http://localhost:8080
-
-          SERVER_AUTH_COOKIE_SECRETS="kPpegRDNpofgkUsr HoWe67haMOF5qnaB"
-          SERVER_AUTH_COOKIE_DOMAIN=app.dev.hatchet-tools.com
-          SERVER_AUTH_COOKIE_INSECURE=false
-          SERVER_AUTH_SET_EMAIL_VERIFIED=true
-
-          SERVER_TASKQUEUE_KIND=postgres
-          SERVER_MSGQUEUE_KIND=rabbitmq
-          SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
-          SERVER_GRPC_INSECURE=true
-          SERVER_GRPC_BROADCAST_ADDRESS=127.0.0.1:7070
-          SERVER_INTERNAL_CLIENT_BASE_STRATEGY=none
-          SERVER_INTERNAL_CLIENT_BASE_INHERIT_BASE=false
-          SERVER_SECURITY_CHECK_ENABLED=false
-          EOF
-
-      - name: Generate
-        run: |
-          go run ./cmd/hatchet-migrate
-          task generate-certs
-          task generate-local-encryption-keys
-
-      - name: Run engine
-        run: |
-          set -a
-          . .env
-          set +a
-
-          export SERVER_MSGQUEUE_KIND=rabbitmq
-          export SERVER_MSGQUEUE_RABBITMQ_URL=amqp://user:password@127.0.0.1:5672/
-
-          go run ./cmd/hatchet-admin quickstart
-
-          # the durable streams e2e suites need the tenant entitled to durable streams
-          docker compose exec -T postgres psql -U hatchet -d hatchet -v ON_ERROR_STOP=1 <<'SQL'
-          INSERT INTO tenant_entitlement (tenant_id, durable_streams)
-          SELECT id, TRUE
-          FROM "Tenant"
-          ON CONFLICT (tenant_id) DO UPDATE SET durable_streams = TRUE;
-          SQL
-
-          go run ./cmd/hatchet-engine --config ./generated/ > /tmp/hatchet-engine.log 2>&1 &
-          ENGINE_PID=$!
-          go run ./cmd/hatchet-api --config ./generated/ > /tmp/hatchet-api.log 2>&1 &
-          API_PID=$!
-
-          for i in {1..60}; do
-            if (echo > /dev/tcp/127.0.0.1/7070) >/dev/null 2>&1 && (echo > /dev/tcp/127.0.0.1/8080) >/dev/null 2>&1; then
-              echo "Hatchet engine and API are ready"
-              break
+          # Keep packages serial within a runner. Each slow suite gets its own
+          # engine, and every other package (including new ones) runs in remaining.
+          packages=$(go list -tags e2e ./...)
+          selected=()
+          for pkg in $packages; do
+            case "$pkg" in
+              github.com/hatchet-dev/hatchet/sdks/go/e2e) shard=sdk ;;
+              github.com/hatchet-dev/hatchet/pkg/serverlessoperator/e2e) shard=serverless ;;
+              *) shard=remaining ;;
+            esac
+            if [[ "$shard" == "${{ matrix.shard }}" ]]; then
+              selected+=("$pkg")
             fi
-
-            if ! kill -0 "$ENGINE_PID" 2>/dev/null; then
-              echo "Hatchet engine exited before becoming ready"
-              cat /tmp/hatchet-engine.log
-              exit 1
-            fi
-
-            if ! kill -0 "$API_PID" 2>/dev/null; then
-              echo "Hatchet API exited before becoming ready"
-              cat /tmp/hatchet-api.log
-              exit 1
-            fi
-
-            sleep 2
           done
-
-          if ! (echo > /dev/tcp/127.0.0.1/7070) >/dev/null 2>&1 || ! (echo > /dev/tcp/127.0.0.1/8080) >/dev/null 2>&1; then
-            echo "Timed out waiting for Hatchet engine/API to become ready"
-            echo "=== Engine logs ==="
-            cat /tmp/hatchet-engine.log
-            echo "=== API logs ==="
-            cat /tmp/hatchet-api.log
+          if (( ${#selected[@]} == 0 )); then
+            echo "No packages found for ${{ matrix.shard }}" >&2
             exit 1
           fi
-
-      - name: Generate API token
-        run: |
-          echo "HATCHET_CLIENT_TOKEN=$(go run ./cmd/hatchet-admin token create --config ./generated/ --tenant-id 707d0855-80ab-4e1f-a156-f1c4546cbf52)" >> $GITHUB_ENV
-          echo "HATCHET_CLIENT_TLS_STRATEGY=none" >> $GITHUB_ENV
-
-      - name: Test
-        run: |
-          go test -tags e2e ./... -p 1 -failfast
+          go test -tags e2e -p 1 -failfast "${selected[@]}"
 
       - name: Teardown
         run: docker compose down
