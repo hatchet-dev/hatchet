@@ -196,6 +196,10 @@ func (t *tenantLimitRepository) GetLimits(ctx context.Context, tenantId uuid.UUI
 	return limits, nil
 }
 
+func (t *tenantLimitRepository) enforcesLimitsForTenant(tenantId uuid.UUID) bool {
+	return t.enforceLimits && tenantId != InternalTenantId
+}
+
 func (t *tenantLimitRepository) CanCreate(ctx context.Context, resource enums.LimitResource, tenantId uuid.UUID, numberOfResources int32) (bool, int, error) {
 	return t.canCreate(ctx, nil, resource, tenantId, numberOfResources)
 }
@@ -203,7 +207,7 @@ func (t *tenantLimitRepository) CanCreate(ctx context.Context, resource enums.Li
 func (t *tenantLimitRepository) canCreate(ctx context.Context, dbtx sqlcv1.DBTX, resource enums.LimitResource, tenantId uuid.UUID, numberOfResources int32) (bool, int, error) {
 	db := t.pool.ForTenant(tenantId)
 
-	if !t.enforceLimits {
+	if !t.enforcesLimitsForTenant(tenantId) {
 		return true, 0, nil
 	}
 
@@ -418,7 +422,7 @@ func (t *tenantLimitRepository) Meter(ctx context.Context, dbtx sqlcv1.DBTX, res
 
 			return nil
 		}, func() {
-			if !t.enforceLimits || numberOfResources == 0 {
+			if !t.enforcesLimitsForTenant(tenantId) || numberOfResources == 0 {
 				return
 			}
 

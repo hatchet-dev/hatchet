@@ -28,7 +28,11 @@ const (
 
 	slots = 10
 
-	pageSize = 1000
+	cancelPageSize = 1000
+
+	// A page is memoized only once all of it succeeded, and a retry acts on all of it again,
+	// so this matches the number of tasks in one replay message.
+	replayPageSize = 100
 
 	// A task whose completion event is lost holds its target tenant's concurrency key until this
 	// timeout fails it. A bulk action that needs longer is retried and resumes from its memoized pages.
@@ -227,13 +231,18 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 		return 0, fmt.Errorf("could not decode filter: %w", err)
 	}
 
-	var actOnPage func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+	var (
+		actOnPage func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+		pageSize  int
+	)
 
 	switch action.ActionId {
 	case cancelActionId:
 		actOnPage = o.runActions.CancelRunsByExternalIds
+		pageSize = cancelPageSize
 	case replayActionId:
 		actOnPage = o.runActions.ReplayRunsByExternalIds
+		pageSize = replayPageSize
 	default:
 		return 0, fmt.Errorf("unknown action %s", action.ActionId)
 	}
@@ -320,6 +329,12 @@ func memoize(ctx context.Context, durable operator.DurableChannel, key string, c
 		case *v1.DurableTaskResponse_ServerEvict:
 			return nil, fmt.Errorf("%w: %s", errInvocationEvicted, m.ServerEvict.GetReason())
 		}
+	}
+
+	// The engine also sends an entry_completed for a memo that is already stored. The channel holds
+	// it until it is expected, and fails once it holds too many.
+	if err := durable.ExpectEntry(memoAck.GetRef().GetBranchId(), memoAck.GetRef().GetNodeId()); err != nil {
+		return nil, fmt.Errorf("could not expect memo entry %s: %w", key, err)
 	}
 
 	// A memo that an earlier invocation requested but never stored exists with no payload.

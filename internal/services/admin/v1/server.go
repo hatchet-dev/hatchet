@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
@@ -141,6 +142,11 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		return fmt.Errorf("could not get internal tenant: %w", err)
 	}
 
+	// The task can start long after this request, and must not act on runs created in between.
+	if now := time.Now(); filter.Until == nil || filter.Until.AsTime().After(now) {
+		filter.Until = timestamppb.New(now)
+	}
+
 	marshalledFilter, err := protojson.Marshal(filter)
 
 	if err != nil {
@@ -193,7 +199,19 @@ func parseRunExternalIds(ids []string) ([]uuid.UUID, error) {
 }
 
 func listWorkflowRunOptsFromTasksFilter(filter *contracts.TasksFilter) (v1.ListWorkflowRunOpts, error) {
-	statuses, err := v1.ReadableStatusesForFilter(filter.Statuses, v1.RunningStatusFilterAll)
+	runningFilter := v1.RunningStatusFilterAll
+
+	switch filter.RunningFilter {
+	case contracts.RunningFilter_RUNNING_FILTER_ALL:
+	case contracts.RunningFilter_RUNNING_FILTER_ON_WORKER:
+		runningFilter = v1.RunningStatusFilterOnWorker
+	case contracts.RunningFilter_RUNNING_FILTER_EVICTED:
+		runningFilter = v1.RunningStatusFilterEvicted
+	default:
+		return v1.ListWorkflowRunOpts{}, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid running filter: %s", filter.RunningFilter))
+	}
+
+	statuses, err := v1.ReadableStatusesForFilter(filter.Statuses, runningFilter)
 
 	if err != nil {
 		return v1.ListWorkflowRunOpts{}, connect.NewError(connect.CodeInvalidArgument, err)
@@ -232,13 +250,31 @@ func listWorkflowRunOptsFromTasksFilter(filter *contracts.TasksFilter) (v1.ListW
 		}
 	}
 
+	additionalMetadataOperator := v1.AdditionalMetadataOperatorOr
+
+	switch filter.AdditionalMetadataOperator {
+	case contracts.AdditionalMetadataOperator_ADDITIONAL_METADATA_OPERATOR_OR:
+	case contracts.AdditionalMetadataOperator_ADDITIONAL_METADATA_OPERATOR_AND:
+		additionalMetadataOperator = v1.AdditionalMetadataOperatorAnd
+	default:
+		return v1.ListWorkflowRunOpts{}, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid additional metadata operator: %s", filter.AdditionalMetadataOperator))
+	}
+
+	var idempotencyKeys *[]string
+
+	if len(filter.IdempotencyKeys) > 0 {
+		idempotencyKeys = &filter.IdempotencyKeys
+	}
+
 	return v1.ListWorkflowRunOpts{
-		CreatedAfter:       filter.Since.AsTime(),
-		FinishedBefore:     until,
-		Statuses:           statuses,
-		WorkflowIds:        workflowIds,
-		AdditionalMetadata: additionalMetadataFilters,
-		IncludePayloads:    false,
+		CreatedAfter:               filter.Since.AsTime(),
+		FinishedBefore:             until,
+		Statuses:                   statuses,
+		WorkflowIds:                workflowIds,
+		AdditionalMetadata:         additionalMetadataFilters,
+		AdditionalMetadataOperator: additionalMetadataOperator,
+		IdempotencyKeys:            idempotencyKeys,
+		IncludePayloads:            false,
 	}, nil
 }
 

@@ -106,7 +106,7 @@ func (a *cancellingRunActions) CancelRunsByExternalIds(_ context.Context, _ uuid
 }
 
 func TestFilteredActionResumesFromMemoizedPagesAndActsOnEveryRunOnce(t *testing.T) {
-	runs := make([]uuid.UUID, 2*pageSize+500)
+	runs := make([]uuid.UUID, 2*cancelPageSize+500)
 
 	for i := range runs {
 		runs[i] = uuid.New()

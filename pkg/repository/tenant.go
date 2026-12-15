@@ -94,6 +94,9 @@ type GetQueueMetricsResponse struct {
 
 const InternalTenantSlug = "internal"
 
+// InternalTenantId is the id the migration that creates the internal tenant gives it.
+var InternalTenantId = uuid.MustParse("8d420720-ef03-41dc-9c73-1c93f276db97")
+
 type TenantRepository interface {
 	RegisterCreateCallback(callback UnscopedCallback[*sqlcv1.Tenant])
 	RegisterUpdateCallback(callback UnscopedCallback[*sqlcv1.Tenant])
