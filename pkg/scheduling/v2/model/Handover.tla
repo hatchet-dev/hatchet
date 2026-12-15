@@ -73,7 +73,7 @@ Begin(w) ==
 
 \* InsertEvent into the table of the cached chunk (eventLog.Append, log.go:68; Pipeline.Chunk,
 \* pipeline.go:73): nothing reads the chunk's state. Under "check" and "lock" the statement refuses
-\* a SEALED chunk, as the trigger v2_seal_chunk puts on the chunk's table does (V2C01).
+\* a SEALED chunk, as the trigger v2_seal_chunks puts on the chunk's table does (V2C01).
 Insert(w) ==
     /\ wpc[w] = "begun"
     /\ Seal \in {"check", "lock"} => cstate[wchunk[w]] # "SEALED"
@@ -110,10 +110,10 @@ Roll ==
         /\ nextId' = nextId + 1
         /\ UNCHANGED <<nextXid, ckpt, wvars, hvars, rvars>>
 
-\* v2_seal_chunk (v2.sql): CLOSING to SEALED once the grace period has passed. "none", "check": the
+\* v2_seal_chunks (v2.sql): CLOSING to SEALED once the grace period has passed. "none", "check": the
 \* seal looks at the clock only. "grace": the model assumes what the period is for, that every
 \* writer that resolved the chunk has ended. "wait" and "lock": the seal waits for every transaction
-\* that has inserted into the chunk, as v2_seal_chunk does behind the table lock its CREATE TRIGGER
+\* that has inserted into the chunk, as v2_seal_chunks does behind the table lock its CREATE TRIGGER
 \* takes. "lock" is "check" and "wait" together: the code.
 SealChunk(c) ==
     /\ cstate[c] = "CLOSING"

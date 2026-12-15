@@ -219,21 +219,16 @@ func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUI
 	return rolled, errors.Join(errs...)
 }
 
-// sealChunks seals the partitions' closing chunks past the grace, each in its own transaction: a
-// seal waits for the inserts in flight into its chunk, and one that times out holds up no other.
-// Sealing is a state transition of closing chunks only, the same whoever runs it.
+// sealChunks seals the partitions' closing chunks past the grace with v2_seal_chunks, one partition
+// per statement: a seal waits for the inserts in flight into its chunk (bounded by the function's
+// lock timeout), and one partition's timeout holds up no other partition's seal. Sealing is a state
+// transition of closing chunks only, the same whoever runs it.
 func (r *schedulerRepository) sealChunks(ctx context.Context, partitionIDs []int16, grace time.Duration) error {
-	chunkIDs, err := r.queries.ListChunksToSeal(ctx, r.pool, sqlcv2.ListChunksToSealParams{PartitionIds: partitionIDs, Grace: interval(grace)})
-
-	if err != nil {
-		return fmt.Errorf("could not list chunks to seal: %w", err)
-	}
-
 	var errs []error
 
-	for _, chunkID := range chunkIDs {
-		if _, err := r.queries.SealChunk(ctx, r.pool, sqlcv2.SealChunkParams{ChunkID: chunkID, Grace: interval(grace)}); err != nil {
-			errs = append(errs, fmt.Errorf("could not seal chunk %d: %w", chunkID, err))
+	for _, partitionID := range partitionIDs {
+		if _, err := r.queries.SealChunks(ctx, r.pool, sqlcv2.SealChunksParams{PartitionIds: []int16{partitionID}, Grace: interval(grace)}); err != nil {
+			errs = append(errs, fmt.Errorf("could not seal chunks of partition %d: %w", partitionID, err))
 		}
 	}
 

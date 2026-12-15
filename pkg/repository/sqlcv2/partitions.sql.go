@@ -164,45 +164,6 @@ func (q *Queries) HeartbeatProcess(ctx context.Context, db DBTX, arg HeartbeatPr
 	return err
 }
 
-const listChunksToSeal = `-- name: ListChunksToSeal :many
-SELECT
-    id
-FROM
-    v2_stream_chunk
-WHERE
-    partition_id = ANY($1::smallint[])
-    AND state = 'CLOSING'
-    AND closed_at <= now() - $2::interval
-ORDER BY
-    id
-`
-
-type ListChunksToSealParams struct {
-	PartitionIds []int16         `json:"partition_ids"`
-	Grace        pgtype.Interval `json:"grace"`
-}
-
-// Closing chunks past the grace period.
-func (q *Queries) ListChunksToSeal(ctx context.Context, db DBTX, arg ListChunksToSealParams) ([]int64, error) {
-	rows, err := db.Query(ctx, listChunksToSeal, arg.PartitionIds, arg.Grace)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLiveProcesses = `-- name: ListLiveProcesses :many
 SELECT
     process_id
@@ -416,19 +377,33 @@ func (q *Queries) ReleaseSomePartitions(ctx context.Context, db DBTX, arg Releas
 	return v2_release_partitions, err
 }
 
-const sealChunk = `-- name: SealChunk :one
+const sealChunks = `-- name: SealChunks :many
 SELECT
-    v2_seal_chunk($1::bigint, $2::interval)::boolean
+    v2_seal_chunks($1::smallint[], $2::interval)::bigint
 `
 
-type SealChunkParams struct {
-	ChunkID int64           `json:"chunk_id"`
-	Grace   pgtype.Interval `json:"grace"`
+type SealChunksParams struct {
+	PartitionIds []int16         `json:"partition_ids"`
+	Grace        pgtype.Interval `json:"grace"`
 }
 
-func (q *Queries) SealChunk(ctx context.Context, db DBTX, arg SealChunkParams) (bool, error) {
-	row := db.QueryRow(ctx, sealChunk, arg.ChunkID, arg.Grace)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+// Seals the partitions' closing chunks past the grace period; returns the sealed chunk ids.
+func (q *Queries) SealChunks(ctx context.Context, db DBTX, arg SealChunksParams) ([]int64, error) {
+	rows, err := db.Query(ctx, sealChunks, arg.PartitionIds, arg.Grace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var column_1 int64
+		if err := rows.Scan(&column_1); err != nil {
+			return nil, err
+		}
+		items = append(items, column_1)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
