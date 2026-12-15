@@ -325,6 +325,9 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.models.v1_concurrency_totals import (
         V1ConcurrencyTotals,
     )
+    from hatchet_sdk.clients.rest.models.v1_create_dynamic_dag_request import (
+        V1CreateDynamicDagRequest,
+    )
     from hatchet_sdk.clients.rest.models.v1_create_filter_request import (
         V1CreateFilterRequest,
     )
@@ -361,6 +364,23 @@ if TYPE_CHECKING:
     )
     from hatchet_sdk.clients.rest.models.v1_durable_wait_condition_kind import (
         V1DurableWaitConditionKind,
+    )
+    from hatchet_sdk.clients.rest.models.v1_dynamic_dag import V1DynamicDag
+    from hatchet_sdk.clients.rest.models.v1_dynamic_dag_condition_action import (
+        V1DynamicDagConditionAction,
+    )
+    from hatchet_sdk.clients.rest.models.v1_dynamic_dag_parent_override_condition import (
+        V1DynamicDagParentOverrideCondition,
+    )
+    from hatchet_sdk.clients.rest.models.v1_dynamic_dag_sleep_condition import (
+        V1DynamicDagSleepCondition,
+    )
+    from hatchet_sdk.clients.rest.models.v1_dynamic_dag_task import V1DynamicDagTask
+    from hatchet_sdk.clients.rest.models.v1_dynamic_dag_task_conditions import (
+        V1DynamicDagTaskConditions,
+    )
+    from hatchet_sdk.clients.rest.models.v1_dynamic_dag_user_event_condition import (
+        V1DynamicDagUserEventCondition,
     )
     from hatchet_sdk.clients.rest.models.v1_event import V1Event
     from hatchet_sdk.clients.rest.models.v1_event_list import V1EventList
@@ -742,6 +762,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1ConcurrencyStrategyList": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy_list",
     "V1ConcurrencyStrategyUsage": "hatchet_sdk.clients.rest.models.v1_concurrency_strategy_usage",
     "V1ConcurrencyTotals": "hatchet_sdk.clients.rest.models.v1_concurrency_totals",
+    "V1CreateDynamicDagRequest": "hatchet_sdk.clients.rest.models.v1_create_dynamic_dag_request",
     "V1CreateFilterRequest": "hatchet_sdk.clients.rest.models.v1_create_filter_request",
     "V1CreateSandboxProviderRequest": "hatchet_sdk.clients.rest.models.v1_create_sandbox_provider_request",
     "V1CreateServerlessEndpointRequest": "hatchet_sdk.clients.rest.models.v1_create_serverless_endpoint_request",
@@ -755,6 +776,13 @@ _LAZY_IMPORTS: dict[str, str] = {
     "V1DurableEventLogKind": "hatchet_sdk.clients.rest.models.v1_durable_event_log_kind",
     "V1DurableWaitCondition": "hatchet_sdk.clients.rest.models.v1_durable_wait_condition",
     "V1DurableWaitConditionKind": "hatchet_sdk.clients.rest.models.v1_durable_wait_condition_kind",
+    "V1DynamicDag": "hatchet_sdk.clients.rest.models.v1_dynamic_dag",
+    "V1DynamicDagConditionAction": "hatchet_sdk.clients.rest.models.v1_dynamic_dag_condition_action",
+    "V1DynamicDagParentOverrideCondition": "hatchet_sdk.clients.rest.models.v1_dynamic_dag_parent_override_condition",
+    "V1DynamicDagSleepCondition": "hatchet_sdk.clients.rest.models.v1_dynamic_dag_sleep_condition",
+    "V1DynamicDagTask": "hatchet_sdk.clients.rest.models.v1_dynamic_dag_task",
+    "V1DynamicDagTaskConditions": "hatchet_sdk.clients.rest.models.v1_dynamic_dag_task_conditions",
+    "V1DynamicDagUserEventCondition": "hatchet_sdk.clients.rest.models.v1_dynamic_dag_user_event_condition",
     "V1Event": "hatchet_sdk.clients.rest.models.v1_event",
     "V1EventList": "hatchet_sdk.clients.rest.models.v1_event_list",
     "V1EventTriggeredRun": "hatchet_sdk.clients.rest.models.v1_event_triggered_run",

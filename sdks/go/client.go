@@ -31,6 +31,9 @@ type Client struct {
 
 	embeddedShutdown func(context.Context) error
 
+	engineVersionMu sync.Mutex
+	engineVersion   string
+
 	// Feature clients (lazy loaded)
 	metrics    *features.MetricsClient
 	rateLimits *features.RateLimitsClient
@@ -713,6 +716,12 @@ type StandaloneTask struct {
 // GetName returns the name of the standalone task.
 func (st *StandaloneTask) GetName() string {
 	return st.workflow.declaration.Name()
+}
+
+// GetTaskName returns the name of the standalone task's single task, which is how a dynamic DAG
+// refers to it. It differs from GetName when the client has a namespace.
+func (st *StandaloneTask) GetTaskName() string {
+	return st.task.name
 }
 
 // Dump implements the WorkflowBase interface for internal use.

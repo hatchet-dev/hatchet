@@ -221,6 +221,8 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::WorkerApi* | [**worker_update**](docs/WorkerApi.md#worker_update) | **PATCH** /api/v1/workers/{worker} | Update worker
 *HatchetSdkRest::WorkflowApi* | [**cron_workflow_list**](docs/WorkflowApi.md#cron_workflow_list) | **GET** /api/v1/tenants/{tenant}/workflows/crons | Get cron job workflows
 *HatchetSdkRest::WorkflowApi* | [**tenant_get_queue_metrics**](docs/WorkflowApi.md#tenant_get_queue_metrics) | **GET** /api/v1/tenants/{tenant}/queue-metrics | Get workflow metrics
+*HatchetSdkRest::WorkflowApi* | [**v1_dynamic_dag_create**](docs/WorkflowApi.md#v1_dynamic_dag_create) | **POST** /api/v1/stable/tenants/{tenant}/dynamic-dags | Create dynamic DAG
+*HatchetSdkRest::WorkflowApi* | [**v1_dynamic_dag_get**](docs/WorkflowApi.md#v1_dynamic_dag_get) | **GET** /api/v1/stable/tenants/{tenant}/dynamic-dags/{dynamic-dag} | Get dynamic DAG
 *HatchetSdkRest::WorkflowApi* | [**workflow_cron_delete**](docs/WorkflowApi.md#workflow_cron_delete) | **DELETE** /api/v1/tenants/{tenant}/workflows/crons/{cron-workflow} | Delete cron job workflow run
 *HatchetSdkRest::WorkflowApi* | [**workflow_cron_get**](docs/WorkflowApi.md#workflow_cron_get) | **GET** /api/v1/tenants/{tenant}/workflows/crons/{cron-workflow} | Get cron job workflow run
 *HatchetSdkRest::WorkflowApi* | [**workflow_cron_trigger**](docs/WorkflowApi.md#workflow_cron_trigger) | **POST** /api/v1/tenants/{tenant}/workflows/crons/{cron-workflow} | Trigger cron job workflow run immediately
@@ -420,6 +422,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1ConcurrencyStrategyList](docs/V1ConcurrencyStrategyList.md)
  - [HatchetSdkRest::V1ConcurrencyStrategyUsage](docs/V1ConcurrencyStrategyUsage.md)
  - [HatchetSdkRest::V1ConcurrencyTotals](docs/V1ConcurrencyTotals.md)
+ - [HatchetSdkRest::V1CreateDynamicDagRequest](docs/V1CreateDynamicDagRequest.md)
  - [HatchetSdkRest::V1CreateFilterRequest](docs/V1CreateFilterRequest.md)
  - [HatchetSdkRest::V1CreateSandboxProviderRequest](docs/V1CreateSandboxProviderRequest.md)
  - [HatchetSdkRest::V1CreateServerlessEndpointRequest](docs/V1CreateServerlessEndpointRequest.md)
@@ -433,6 +436,13 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::V1DurableEventLogKind](docs/V1DurableEventLogKind.md)
  - [HatchetSdkRest::V1DurableWaitCondition](docs/V1DurableWaitCondition.md)
  - [HatchetSdkRest::V1DurableWaitConditionKind](docs/V1DurableWaitConditionKind.md)
+ - [HatchetSdkRest::V1DynamicDag](docs/V1DynamicDag.md)
+ - [HatchetSdkRest::V1DynamicDagConditionAction](docs/V1DynamicDagConditionAction.md)
+ - [HatchetSdkRest::V1DynamicDagParentOverrideCondition](docs/V1DynamicDagParentOverrideCondition.md)
+ - [HatchetSdkRest::V1DynamicDagSleepCondition](docs/V1DynamicDagSleepCondition.md)
+ - [HatchetSdkRest::V1DynamicDagTask](docs/V1DynamicDagTask.md)
+ - [HatchetSdkRest::V1DynamicDagTaskConditions](docs/V1DynamicDagTaskConditions.md)
+ - [HatchetSdkRest::V1DynamicDagUserEventCondition](docs/V1DynamicDagUserEventCondition.md)
  - [HatchetSdkRest::V1Event](docs/V1Event.md)
  - [HatchetSdkRest::V1EventList](docs/V1EventList.md)
  - [HatchetSdkRest::V1EventTriggeredRun](docs/V1EventTriggeredRun.md)

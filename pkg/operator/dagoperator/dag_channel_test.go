@@ -17,6 +17,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc/operatorsvctest"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlchelpers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -133,9 +134,9 @@ func TestDagOverEngineChannelRegistersConditionsOneAtATime(t *testing.T) {
 
 	a := newTestTask("a", "action-a", 0)
 
-	for _, action := range []sqlcv1.V1MatchConditionAction{sqlcv1.V1MatchConditionActionSKIP, sqlcv1.V1MatchConditionActionCANCEL} {
+	for _, action := range []enums.V1MatchConditionAction{enums.V1MatchConditionActionSKIP, enums.V1MatchConditionActionCANCEL} {
 		a.stepConditions = append(a.stepConditions, &sqlcv1.V1StepMatchCondition{
-			Kind:            sqlcv1.V1StepMatchConditionKindSLEEP,
+			Kind:            enums.V1StepMatchConditionKindSLEEP,
 			Action:          action,
 			OrGroupID:       uuid.New(),
 			ReadableDataKey: string(action),
