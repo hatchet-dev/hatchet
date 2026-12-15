@@ -2957,10 +2957,10 @@ func (r *durableEventsRepository) CompleteMemoEntry(ctx context.Context, opts Co
 }
 
 func (r *durableEventsRepository) HandleBranch(ctx context.Context, tenantId uuid.UUID, nodeId, branchId int64, task *sqlcv1.FlattenExternalIdsRow) (*HandleBranchResult, error) {
-	return r.handleBranch(ctx, tenantId, nodeId, branchId, task, nil)
+	return r.handleBranch(ctx, tenantId, nodeId, branchId, task, nil, false)
 }
 
-func (r *durableEventsRepository) handleBranch(ctx context.Context, tenantId uuid.UUID, nodeId, branchId int64, task *sqlcv1.FlattenExternalIdsRow, replayChildExternalIds []uuid.UUID) (*HandleBranchResult, error) {
+func (r *durableEventsRepository) handleBranch(ctx context.Context, tenantId uuid.UUID, nodeId, branchId int64, task *sqlcv1.FlattenExternalIdsRow, replayChildExternalIds []uuid.UUID, onlyIfTaskCanBeReplayed bool) (*HandleBranchResult, error) {
 	optTx, err := r.PrepareOptimisticTx(ctx, tenantId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare tx: %w", err)
@@ -2973,6 +2973,30 @@ func (r *durableEventsRepository) handleBranch(ctx context.Context, tenantId uui
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to lock log file: %w", err)
+	}
+
+	if onlyIfTaskCanBeReplayed {
+		// the tasks controller drops the replay of a task that fails this check, so the invocation
+		// that is already running would keep appending entries to the new branch, and its next
+		// restore would re-create the earlier nodes with later satisfied orders than those entries
+		tasksThatCannotBeReplayed, err := r.queries.PreflightCheckTasksForReplay(ctx, tx, sqlcv1.PreflightCheckTasksForReplayParams{
+			Tenantid:        tenantId,
+			Taskids:         []int64{task.ID},
+			Taskinsertedats: []pgtype.Timestamptz{task.InsertedAt},
+			Mininsertedat:   task.InsertedAt,
+		})
+
+		if err != nil {
+			return nil, fmt.Errorf("failed to check whether the durable task can be replayed: %w", err)
+		}
+
+		if len(tasksThatCannotBeReplayed) > 0 {
+			return &HandleBranchResult{
+				NodeId:       nodeId,
+				BranchId:     logFile.LatestBranchID,
+				EventLogFile: logFile,
+			}, nil
+		}
 	}
 
 	newBranchId := logFile.LatestBranchID + 1
@@ -3039,7 +3063,7 @@ func (r *durableEventsRepository) HandleBranchForDAGReplay(ctx context.Context, 
 		return nil, nil
 	}
 
-	return r.handleBranch(ctx, tenantId, 0, logFiles[0].LatestBranchID, task, forcedChildExternalIds)
+	return r.handleBranch(ctx, tenantId, 0, logFiles[0].LatestBranchID, task, forcedChildExternalIds, true)
 }
 
 func (r *durableEventsRepository) GetDurableTaskInvocationCounts(ctx context.Context, tenantId uuid.UUID, tasks []IdInsertedAt) (map[IdInsertedAt]*int32, error) {
