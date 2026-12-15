@@ -50,6 +50,7 @@ type sharedRepository struct {
 
 	queueCache               *cache.Cache
 	concurrencyStrategyCache *cache.Cache
+	internalTenantIdCache    *cache.Cache
 
 	tenantIdWorkflowNameCache   *expirable.LRU[string, *sqlcv1.ListWorkflowsByNamesRow]
 	workflowIdNameCache         *expirable.LRU[uuid.UUID, string]
@@ -103,6 +104,7 @@ func newSharedRepository(
 	queries := sqlcv1.New()
 	queueCache := cache.New(5 * time.Minute)
 	concurrencyStrategyCache := cache.New(5 * time.Minute)
+	internalTenantIdCache := cache.New(24 * time.Hour)
 	payloadStore := NewPayloadStoreRepository(pool, l, queries, payloadStoreOpts)
 
 	// 5-second cache because the workflow version id can change when a new workflow is deployed
@@ -150,6 +152,7 @@ func newSharedRepository(
 		limitConfig:                 c,
 		queueCache:                  queueCache,
 		concurrencyStrategyCache:    concurrencyStrategyCache,
+		internalTenantIdCache:       internalTenantIdCache,
 		tenantIdWorkflowNameCache:   tenantIdWorkflowNameCache,
 		workflowIdNameCache:         workflowIdNameCache,
 		stepsInWorkflowVersionCache: stepsInWorkflowVersionCache,
@@ -184,6 +187,7 @@ func newSharedRepository(
 func (s *sharedRepository) cleanup() error {
 	s.queueCache.Stop()
 	s.concurrencyStrategyCache.Stop()
+	s.internalTenantIdCache.Stop()
 	s.m.Stop()
 	return nil
 }

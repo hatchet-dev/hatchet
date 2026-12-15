@@ -117,7 +117,13 @@ func upsertBulkRunActionsOperator(sc *server.ServerConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	_, err := sc.V1.Operators().UpsertOperator(ctx, repository.InternalTenantId, repository.UpsertOperatorOpts{
+	internalTenantId, err := sc.V1.Tenant().GetInternalTenantId(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	_, err = sc.V1.Operators().UpsertOperator(ctx, internalTenantId, repository.UpsertOperatorOpts{
 		Name:           bulkrunactions.OperatorName,
 		Kind:           sqlcv1.V1OperatorKindGRPC,
 		LeasingManager: sqlcv1.V1OperatorLeasingManagerDISPATCHER,

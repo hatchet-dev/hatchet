@@ -196,10 +196,6 @@ func (t *tenantLimitRepository) GetLimits(ctx context.Context, tenantId uuid.UUI
 	return limits, nil
 }
 
-func (t *tenantLimitRepository) enforcesLimitsForTenant(tenantId uuid.UUID) bool {
-	return t.enforceLimits && tenantId != InternalTenantId
-}
-
 func (t *tenantLimitRepository) CanCreate(ctx context.Context, resource enums.LimitResource, tenantId uuid.UUID, numberOfResources int32) (bool, int, error) {
 	return t.canCreate(ctx, nil, resource, tenantId, numberOfResources)
 }
@@ -207,12 +203,22 @@ func (t *tenantLimitRepository) CanCreate(ctx context.Context, resource enums.Li
 func (t *tenantLimitRepository) canCreate(ctx context.Context, dbtx sqlcv1.DBTX, resource enums.LimitResource, tenantId uuid.UUID, numberOfResources int32) (bool, int, error) {
 	db := t.pool.ForTenant(tenantId)
 
-	if !t.enforcesLimitsForTenant(tenantId) {
+	if !t.enforceLimits {
 		return true, 0, nil
 	}
 
 	if dbtx == nil {
 		dbtx = db
+	}
+
+	internalTenantId, err := t.getInternalTenantId(ctx, dbtx)
+
+	if err != nil {
+		return false, 0, err
+	}
+
+	if tenantId == internalTenantId {
+		return true, 0, nil
 	}
 
 	limit, err := t.queries.GetTenantResourceLimit(ctx, dbtx, sqlcv1.GetTenantResourceLimitParams{
@@ -422,7 +428,15 @@ func (t *tenantLimitRepository) Meter(ctx context.Context, dbtx sqlcv1.DBTX, res
 
 			return nil
 		}, func() {
-			if !t.enforcesLimitsForTenant(tenantId) || numberOfResources == 0 {
+			if !t.enforceLimits || numberOfResources == 0 {
+				return
+			}
+
+			internalTenantId, err := t.getInternalTenantId(ctx, t.pool.ForShared())
+
+			if err != nil {
+				t.l.Error().Ctx(ctx).Err(err).Msg("could not check whether to meter tenant")
+			} else if tenantId == internalTenantId {
 				return
 			}
 
