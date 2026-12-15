@@ -13,6 +13,7 @@ var valid = func() map[string]struct{} {
 	return m
 }()
 
+// Valid reports whether name is an IANA time zone name a user can choose.
 func Valid(name string) bool {
 	_, ok := valid[name]
 	return ok

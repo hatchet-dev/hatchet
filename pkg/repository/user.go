@@ -41,13 +41,14 @@ type OAuthOpts struct {
 	ExpiresAt      *time.Time // optional
 }
 
-// The defaults match the column defaults of v1_user_preference and the UpsertUserPreference query.
+// DefaultUserTheme and DefaultUserTimezone match the column defaults of v1_user_preference
+// and the UpsertUserPreference query.
 const (
 	DefaultUserTheme    = sqlcv1.V1UserThemeSystem
 	DefaultUserTimezone = "UTC"
 )
 
-// A nil preference is left unchanged.
+// UpdateUserPreferenceOpts holds the preferences to save. A nil preference is left unchanged.
 type UpdateUserPreferenceOpts struct {
 	Theme    *sqlcv1.V1UserTheme
 	Timezone *string
@@ -99,6 +100,7 @@ type UserRepository interface {
 	// GetUserPreference returns the defaults when the user has never saved a preference
 	GetUserPreference(ctx context.Context, userId uuid.UUID) (*sqlcv1.V1UserPreference, error)
 
+	// UpdateUserPreference saves the given preferences and returns the stored row.
 	UpdateUserPreference(ctx context.Context, userId uuid.UUID, opts *UpdateUserPreferenceOpts) (*sqlcv1.V1UserPreference, error)
 }
 
