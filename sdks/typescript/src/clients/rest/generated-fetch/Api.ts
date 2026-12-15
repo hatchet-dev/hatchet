@@ -106,12 +106,14 @@ import {
   V1ConcurrencyScope,
   V1ConcurrencyStrategyList,
   V1ConcurrencyTotals,
+  V1CreateDynamicDagRequest,
   V1CreateFilterRequest,
   V1CreateSandboxProviderRequest,
   V1CreateServerlessEndpointRequest,
   V1CreateWebhookRequest,
   V1DagChildren,
   V1DurableEventLogList,
+  V1DynamicDag,
   V1Event,
   V1EventList,
   V1Filter,
@@ -701,6 +703,46 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
       body: data,
       secure: true,
       type: ContentType.Json,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Create a DAG out of registered standalone tasks. The DAG can then be triggered by name like any other workflow.
+   *
+   * @tags Workflow
+   * @name V1DynamicDagCreate
+   * @summary Create dynamic DAG
+   * @request POST:/api/v1/stable/tenants/{tenant}/dynamic-dags
+   * @secure
+   */
+  v1DynamicDagCreate = (
+    tenant: string,
+    data: V1CreateDynamicDagRequest,
+    params: RequestParams = {}
+  ) =>
+    this.request<V1DynamicDag, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/dynamic-dags`,
+      method: 'POST',
+      body: data,
+      secure: true,
+      type: ContentType.Json,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Get a dynamic DAG by its workflow id
+   *
+   * @tags Workflow
+   * @name V1DynamicDagGet
+   * @summary Get dynamic DAG
+   * @request GET:/api/v1/stable/tenants/{tenant}/dynamic-dags/{dynamic-dag}
+   * @secure
+   */
+  v1DynamicDagGet = (tenant: string, dynamicDag: string, params: RequestParams = {}) =>
+    this.request<V1DynamicDag, APIErrors>({
+      path: `/api/v1/stable/tenants/${tenant}/dynamic-dags/${dynamicDag}`,
+      method: 'GET',
+      secure: true,
       format: 'json',
       ...params,
     });

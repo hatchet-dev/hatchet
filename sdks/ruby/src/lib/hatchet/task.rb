@@ -202,8 +202,7 @@ module Hatchet
         opts[:concurrency] = conc_list.map(&:to_proto)
       end
 
-      # Conditions (wait_for, skip_if)
-      conditions_proto = conditions_to_proto(config)
+      conditions_proto = ConditionConverter.build_task_conditions_proto(wait_for: @wait_for, skip_if: @skip_if, config: config)
       opts[:conditions] = conditions_proto if conditions_proto
 
       opts[:is_durable] = @durable
@@ -399,49 +398,6 @@ module Hatchet
               end
         map[k.to_s] = dwl
       end
-    end
-
-    # Convert wait_for and skip_if conditions to a TaskConditions proto
-    def conditions_to_proto(config = nil)
-      return nil if (@wait_for.nil? || @wait_for.empty?) && (@skip_if.nil? || @skip_if.empty?)
-
-      sleep_conditions = []
-      user_event_conditions = []
-      parent_override_conditions = []
-      accumulators = [sleep_conditions, user_event_conditions, parent_override_conditions]
-
-      # Process wait_for conditions (action = QUEUE)
-      (@wait_for || []).each do |cond|
-        process_condition(cond, :QUEUE, *accumulators, config)
-      end
-
-      # Process skip_if conditions (action = SKIP)
-      (@skip_if || []).each do |cond|
-        process_condition(cond, :SKIP, *accumulators, config)
-      end
-
-      return nil if accumulators.all?(&:empty?)
-
-      ::V1::TaskConditions.new(
-        sleep_conditions: sleep_conditions,
-        user_event_conditions: user_event_conditions,
-        parent_override_conditions: parent_override_conditions,
-      )
-    end
-
-    # Process a single condition into the appropriate proto list.
-    # Delegates to ConditionConverter for shared logic.
-    def process_condition(cond, action, sleep_conditions, user_event_conditions, parent_override_conditions, config = nil)
-      ConditionConverter.convert_condition(
-        cond,
-        action: action,
-        sleep_conditions: sleep_conditions,
-        user_event_conditions: user_event_conditions,
-        parent_override_conditions: parent_override_conditions,
-        proto_method: :to_proto,
-        proto_arg: action,
-        config: config,
-      )
     end
   end
 end

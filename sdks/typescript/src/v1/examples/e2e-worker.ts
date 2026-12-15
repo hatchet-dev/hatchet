@@ -21,6 +21,7 @@ import {
 } from './concurrency_shared/workflow';
 import { concurrencyWorkflowLevelWorkflow } from './concurrency_workflow_level/workflow';
 import { dag } from './dag/workflow';
+import { dynamicDagGreet, dynamicDagShout, dynamicDagSkipped } from './dynamic_dag/workflow';
 import {
   durableWorkflow,
   waitForSleepTwice,
@@ -120,6 +121,9 @@ const workflows = [
   concurrencySharedMixedWorkflow,
   concurrencyWorkflowLevelWorkflow,
   dag,
+  dynamicDagGreet,
+  dynamicDagShout,
+  dynamicDagSkipped,
   durableWorkflow,
   waitForSleepTwice,
   spawnChildTask,

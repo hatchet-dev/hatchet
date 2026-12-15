@@ -105,6 +105,17 @@
         "ruby": "cron"
       }
     },
+    "dynamic-dags": {
+      "title": "Dynamic DAGs",
+      "description": "Fetch created dynamic DAGs, or rebuild them from saved JSON",
+      "guide": null,
+      "guideTitle": null,
+      "slugs": {
+        "python": "dynamic_dags",
+        "typescript": "dynamic-dags",
+        "ruby": "dynamic_dags"
+      }
+    },
     "events": {
       "title": "Events",
       "description": "Push events and inspect event history",

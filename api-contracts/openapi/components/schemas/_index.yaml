@@ -516,3 +516,19 @@ FeatureFlagEvaluationResult:
   $ref: "./v1/feature_flags.yaml#/FeatureFlagEvaluationResult"
 FeatureFlagId:
   $ref: "./v1/feature_flags.yaml#/FeatureFlagId"
+V1DynamicDagConditionAction:
+  $ref: "./v1/dynamic_dag.yaml#/V1DynamicDagConditionAction"
+V1DynamicDagParentOverrideCondition:
+  $ref: "./v1/dynamic_dag.yaml#/V1DynamicDagParentOverrideCondition"
+V1DynamicDagSleepCondition:
+  $ref: "./v1/dynamic_dag.yaml#/V1DynamicDagSleepCondition"
+V1DynamicDagUserEventCondition:
+  $ref: "./v1/dynamic_dag.yaml#/V1DynamicDagUserEventCondition"
+V1DynamicDagTaskConditions:
+  $ref: "./v1/dynamic_dag.yaml#/V1DynamicDagTaskConditions"
+V1DynamicDagTask:
+  $ref: "./v1/dynamic_dag.yaml#/V1DynamicDagTask"
+V1CreateDynamicDagRequest:
+  $ref: "./v1/dynamic_dag.yaml#/V1CreateDynamicDagRequest"
+V1DynamicDag:
+  $ref: "./v1/dynamic_dag.yaml#/V1DynamicDag"

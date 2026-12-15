@@ -29,7 +29,8 @@ version_step_counts AS (
     SELECT
         lv.tenant_id,
         lv.version_id,
-        COUNT(*) AS step_count
+        COUNT(*) AS step_count,
+        COUNT(*) FILTER (WHERE s."isDurable") AS durable_step_count
     FROM latest_versions lv
     JOIN "Job" j ON j."workflowVersionId" = lv.version_id
     JOIN "Step" s ON s."jobId" = j."id"
@@ -43,7 +44,8 @@ workflow_kinds AS (
     SELECT
         tenant_id,
         COUNT(*) FILTER (WHERE step_count > 1) AS dag_count,
-        COUNT(*) FILTER (WHERE step_count = 1) AS standalone_task_count
+        COUNT(*) FILTER (WHERE step_count = 1) AS standalone_task_count,
+        SUM(durable_step_count) AS durable_task_count
     FROM version_step_counts
     GROUP BY tenant_id
 ),
@@ -112,10 +114,7 @@ active_workers AS (
     FROM "Worker"
     WHERE
         "tenantId" = ANY($1::uuid[])
-        AND "dispatcherId" IS NOT NULL
-        AND "lastHeartbeatAt" > NOW() - INTERVAL '5 seconds'
-        AND "isActive" = true
-        AND "isPaused" = false
+        AND "lastHeartbeatAt" >= NOW() - INTERVAL '1 day'
     GROUP BY "tenantId"
 )
 
@@ -123,6 +122,7 @@ SELECT
     t.tenant_id::uuid AS tenant_id,
     COALESCE(wk.dag_count, 0)::bigint AS dag_count,
     COALESCE(wk.standalone_task_count, 0)::bigint AS standalone_task_count,
+    COALESCE(wk.durable_task_count, 0)::bigint AS durable_task_count,
     COALESCE(wc.strategy_count, 0)::bigint AS workflow_concurrency_strategy_count,
     COALESCE(tc.strategy_count, 0)::bigint AS task_concurrency_strategy_count,
     COALESCE(tnc.strategy_count, 0)::bigint AS tenant_concurrency_strategy_count,
@@ -161,6 +161,7 @@ type CountTenantFeatureUsageRow struct {
 	TenantID                         uuid.UUID `json:"tenant_id"`
 	DagCount                         int64     `json:"dag_count"`
 	StandaloneTaskCount              int64     `json:"standalone_task_count"`
+	DurableTaskCount                 int64     `json:"durable_task_count"`
 	WorkflowConcurrencyStrategyCount int64     `json:"workflow_concurrency_strategy_count"`
 	TaskConcurrencyStrategyCount     int64     `json:"task_concurrency_strategy_count"`
 	TenantConcurrencyStrategyCount   int64     `json:"tenant_concurrency_strategy_count"`
@@ -186,6 +187,7 @@ func (q *Queries) CountTenantFeatureUsage(ctx context.Context, db DBTX, tenantid
 			&i.TenantID,
 			&i.DagCount,
 			&i.StandaloneTaskCount,
+			&i.DurableTaskCount,
 			&i.WorkflowConcurrencyStrategyCount,
 			&i.TaskConcurrencyStrategyCount,
 			&i.TenantConcurrencyStrategyCount,

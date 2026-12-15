@@ -68,3 +68,29 @@
         - aio_get_result
         - mock_run
         - aio_mock_run
+
+## DynamicDag
+
+::: runnables.dynamic_dag.DynamicDag
+    options:
+      inherited_members: true
+      members:
+        - create
+        - aio_create
+        - workflow_id
+        - to_json
+        - get_task_output
+        - run
+        - aio_run
+        - run_many
+        - aio_run_many
+        - schedule
+        - aio_schedule
+        - create_cron
+        - aio_create_cron
+        - list_runs
+        - aio_list_runs
+
+## DynamicDagTask
+
+::: runnables.dynamic_dag.DynamicDagTask

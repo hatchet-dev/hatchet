@@ -825,6 +825,7 @@ func startTestWorker(client *hatchet.Client) (*hatchet.Worker, func() error, err
 	registerAllWorkflows(client)
 	registerSharedConcurrencyWorkflows(client)
 	registerDynamicMaxRunsWorkflows(client)
+	registerDynamicDagTasks(client)
 
 	worker, err := client.NewWorker("e2e-durable-worker",
 		hatchet.WithWorkflows(
@@ -873,6 +874,9 @@ func startTestWorker(client *hatchet.Client) (*hatchet.Worker, func() error, err
 			testSharedConcB,
 			testSharedConcMixed,
 			testDynamicMaxRuns,
+			testDynamicDagGreet,
+			testDynamicDagShout,
+			testDynamicDagSkipped,
 		),
 		hatchet.WithDurableSlots(10),
 	)

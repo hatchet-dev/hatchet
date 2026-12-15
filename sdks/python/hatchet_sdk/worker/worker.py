@@ -215,7 +215,7 @@ class Worker:
             self._loop.stop()
 
     async def _get_engine_version(self) -> str:
-        version = await self._dispatcher_client.get_version()
+        version = await self._dispatcher_client.aio_get_version()
 
         if not version or semver_less_than(version, MinEngineVersion.WORKER):
             raise RuntimeError(

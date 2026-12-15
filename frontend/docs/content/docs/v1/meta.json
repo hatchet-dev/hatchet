@@ -39,6 +39,7 @@
     "durable-event-waits",
     "task-eviction",
     "directed-acyclic-graphs",
+    "dynamic-dags",
     "---Workers---",
     "docker",
     "autoscaling-workers",

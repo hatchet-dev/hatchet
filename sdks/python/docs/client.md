@@ -8,6 +8,7 @@ This is the Python SDK reference, documenting methods available for interacting 
     options:
       members:
         - crons
+        - dynamic_dags
         - events
         - logs
         - metrics
@@ -24,6 +25,7 @@ This is the Python SDK reference, documenting methods available for interacting 
         - workflow
         - task
         - durable_task
+        - dynamic_dag
         - from_embedded
         - stop_embedded
         - aio_stop_embedded

@@ -50,6 +50,7 @@ export default [
     files: [
       'src/v1/types.ts',
       'src/v1/declaration.ts',
+      'src/v1/dynamic-dag.ts',
       'src/v1/client/client.ts',
       'src/v1/task.ts',
       'src/clients/hatchet-client/client-config.ts',

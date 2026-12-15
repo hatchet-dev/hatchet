@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -860,7 +861,7 @@ func (d *dag) evaluateConditionsForParent(ctx context.Context, parent *task) err
 
 	for _, t := range d.tasks {
 		for _, cond := range t.stepConditions {
-			if cond.Kind != sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+			if cond.Kind != enums.V1StepMatchConditionKindPARENTOVERRIDE {
 				continue
 			}
 			if cond.ParentReadableID.String != parent.readableId {
@@ -1009,17 +1010,17 @@ func (d *dag) evaluateParentConditions(ctx context.Context, t *task) (skip bool,
 	defer span.End()
 
 	type groupKey struct {
-		action    sqlcv1.V1MatchConditionAction
+		action    enums.V1MatchConditionAction
 		orGroupId uuid.UUID
 	}
 	groupResults := make(map[groupKey]bool)
-	groupActions := make(map[groupKey]sqlcv1.V1MatchConditionAction)
+	groupActions := make(map[groupKey]enums.V1MatchConditionAction)
 
 	for _, cond := range t.stepConditions {
-		if cond.Kind != sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+		if cond.Kind != enums.V1StepMatchConditionKindPARENTOVERRIDE {
 			continue
 		}
-		if cond.Action != sqlcv1.V1MatchConditionActionSKIP && cond.Action != sqlcv1.V1MatchConditionActionCANCEL {
+		if cond.Action != enums.V1MatchConditionActionSKIP && cond.Action != enums.V1MatchConditionActionCANCEL {
 			continue
 		}
 
@@ -1043,17 +1044,17 @@ func (d *dag) evaluateParentConditions(ctx context.Context, t *task) (skip bool,
 
 	for key, satisfied := range groupResults {
 		switch groupActions[key] {
-		case sqlcv1.V1MatchConditionActionSKIP:
+		case enums.V1MatchConditionActionSKIP:
 			skipTotal++
 			if satisfied {
 				skipGroups[key.orGroupId] = true
 			}
-		case sqlcv1.V1MatchConditionActionCANCEL:
+		case enums.V1MatchConditionActionCANCEL:
 			cancelTotal++
 			if satisfied {
 				cancelGroups[key.orGroupId] = true
 			}
-		case sqlcv1.V1MatchConditionActionCREATE, sqlcv1.V1MatchConditionActionQUEUE, sqlcv1.V1MatchConditionActionCREATEMATCH:
+		case enums.V1MatchConditionActionCREATE, enums.V1MatchConditionActionQUEUE, enums.V1MatchConditionActionCREATEMATCH:
 		}
 	}
 
@@ -1067,17 +1068,17 @@ func (d *dag) evaluateParentConditions(ctx context.Context, t *task) (skip bool,
 	return false, false
 }
 
-func getMatchConditionActionForWatchKind(kind conditionKind) sqlcv1.V1MatchConditionAction {
+func getMatchConditionActionForWatchKind(kind conditionKind) enums.V1MatchConditionAction {
 	switch kind {
 	case conditionKindSkip:
-		return sqlcv1.V1MatchConditionActionSKIP
+		return enums.V1MatchConditionActionSKIP
 	case conditionKindCancel:
-		return sqlcv1.V1MatchConditionActionCANCEL
+		return enums.V1MatchConditionActionCANCEL
 	case conditionKindWait:
-		return sqlcv1.V1MatchConditionActionQUEUE
+		return enums.V1MatchConditionActionQUEUE
 	}
 
-	return sqlcv1.V1MatchConditionActionQUEUE
+	return enums.V1MatchConditionActionQUEUE
 }
 
 func (d *dag) hasEventOrSleepConditions(t *task, kind conditionKind) bool {
@@ -1088,7 +1089,7 @@ func (d *dag) hasEventOrSleepConditions(t *task, kind conditionKind) bool {
 			continue
 		}
 
-		if c.Kind == sqlcv1.V1StepMatchConditionKindSLEEP || c.Kind == sqlcv1.V1StepMatchConditionKindUSEREVENT {
+		if c.Kind == enums.V1StepMatchConditionKindSLEEP || c.Kind == enums.V1StepMatchConditionKindUSEREVENT {
 			return true
 		}
 	}
@@ -1103,10 +1104,10 @@ func (d *dag) evaluateWaitParentConditions(ctx context.Context, t *task) map[uui
 	satisfied := make(map[uuid.UUID]bool)
 
 	for _, c := range t.stepConditions {
-		if c.Action != sqlcv1.V1MatchConditionActionQUEUE {
+		if c.Action != enums.V1MatchConditionActionQUEUE {
 			continue
 		}
-		if c.Kind != sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE {
+		if c.Kind != enums.V1StepMatchConditionKindPARENTOVERRIDE {
 			continue
 		}
 		if satisfied[c.OrGroupID] {
@@ -1128,7 +1129,7 @@ func (d *dag) evaluateWaitParentConditions(ctx context.Context, t *task) map[uui
 
 func (d *dag) allWaitGroupsSatisfied(t *task, satisfiedGroups map[uuid.UUID]bool) bool {
 	for _, c := range t.stepConditions {
-		if c.Action != sqlcv1.V1MatchConditionActionQUEUE {
+		if c.Action != enums.V1MatchConditionActionQUEUE {
 			continue
 		}
 		if !satisfiedGroups[c.OrGroupID] {
@@ -1170,7 +1171,7 @@ func (d *dag) registerCondition(ctx context.Context, t *task, kind conditionKind
 			continue
 		}
 		switch c.Kind {
-		case sqlcv1.V1StepMatchConditionKindSLEEP:
+		case enums.V1StepMatchConditionKindSLEEP:
 			conditions.SleepConditions = append(conditions.SleepConditions, &v1contracts.SleepMatchCondition{
 				Base: &v1contracts.BaseMatchCondition{
 					ReadableDataKey: c.ReadableDataKey,
@@ -1178,7 +1179,7 @@ func (d *dag) registerCondition(ctx context.Context, t *task, kind conditionKind
 				},
 				SleepFor: c.SleepDuration.String,
 			})
-		case sqlcv1.V1StepMatchConditionKindUSEREVENT:
+		case enums.V1StepMatchConditionKindUSEREVENT:
 			conditions.UserEventConditions = append(conditions.UserEventConditions, &v1contracts.UserEventMatchCondition{
 				Base: &v1contracts.BaseMatchCondition{
 					ReadableDataKey: c.ReadableDataKey,
@@ -1187,7 +1188,7 @@ func (d *dag) registerCondition(ctx context.Context, t *task, kind conditionKind
 				},
 				UserEventKey: c.EventKey.String,
 			})
-		case sqlcv1.V1StepMatchConditionKindPARENTOVERRIDE:
+		case enums.V1StepMatchConditionKindPARENTOVERRIDE:
 		}
 	}
 

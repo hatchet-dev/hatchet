@@ -21,6 +21,7 @@ module Hatchet
   require_relative "hatchet/features/metrics"
   require_relative "hatchet/features/rate_limits"
   require_relative "hatchet/features/cron"
+  require_relative "hatchet/features/dynamic_dags"
   require_relative "hatchet/features/scheduled"
   require_relative "hatchet/features/streams"
 
@@ -41,6 +42,7 @@ module Hatchet
   require_relative "hatchet/durable_context"
   require_relative "hatchet/task"
   require_relative "hatchet/workflow"
+  require_relative "hatchet/dynamic_dag"
   require_relative "hatchet/context_vars"
   require_relative "hatchet/worker_obj"
 
@@ -195,6 +197,13 @@ module Hatchet
       @cron ||= Hatchet::Features::Cron.new(rest_client, @config)
     end
 
+    # The dynamic DAGs client is a client for fetching dynamic DAGs created with
+    # {#dynamic_dag}, or rebuilding them from saved JSON.
+    # @return [Hatchet::Features::DynamicDags]
+    def dynamic_dags
+      @dynamic_dags ||= Hatchet::Features::DynamicDags.new(client: self)
+    end
+
     # The scheduled client is a client for managing scheduled workflow runs
     # within Hatchet.
     # @return [Hatchet::Features::Scheduled]
@@ -297,6 +306,24 @@ module Hatchet
       wf.durable_task(name, eviction_policy: eviction_policy, **opts, &block)
     end
 
+    # Define a DAG of standalone tasks that are already registered by a worker. Call +create+ on
+    # the result to register it, then save its +workflow_id+ to fetch it later with
+    # {Features::DynamicDags#get}, or its +to_json+ to rebuild it later with {Features::DynamicDags#from_json}.
+    #
+    # @param name [String] The name of the DAG
+    # @param tasks [Array<DynamicDagTask>] The standalone tasks in the DAG, each with its parents and conditions. Each run's input is passed to every task
+    # @return [Hatchet::DynamicDag] The DAG, which can be created, run, scheduled, and so on
+    #
+    # @example
+    #   dag = hatchet.dynamic_dag(name: "my-dag", tasks: [
+    #     Hatchet::DynamicDagTask.new(greet),
+    #     Hatchet::DynamicDagTask.new(shout, parents: [greet]),
+    #   ])
+    #   created = dag.create
+    def dynamic_dag(name:, tasks:)
+      DynamicDag.from_tasks(name: name, tasks: tasks, client: self)
+    end
+
     # Create a Hatchet worker on which to run workflows.
     #
     # @param name [String] The name of the worker
@@ -339,6 +366,13 @@ module Hatchet
     # @return [Hatchet::Clients::Grpc::Dispatcher]
     def dispatcher_grpc
       @dispatcher_grpc ||= Clients::Grpc::Dispatcher.new(config: @config, channel: channel)
+    end
+
+    # The engine version, fetched the first time it is needed and reused afterwards.
+    #
+    # @return [String, nil] The engine version, or nil if the engine is too old to report it
+    def engine_version
+      @engine_version ||= dispatcher_grpc.get_version
     end
 
     # gRPC Admin client (lazy-initialized).
