@@ -253,3 +253,18 @@ func TestPool_RollFails_FinalizedPartitionsAreStillCreated(t *testing.T) {
 
 	assert.True(t, exists, "invariant: the roll tick creates the finalized view's daily partitions whatever happens to the roll; %s is missing after partition 0's roll failed", table)
 }
+
+// BenchmarkClaimTick times one ownership tick of a process that holds its share already, the
+// steady state: renew the lease, claim nothing new, place no tenant, keep what it owns.
+func BenchmarkClaimTick(b *testing.B) {
+	ctx := context.Background()
+	db := startPostgres(b)
+
+	a := newTestPool(b, db, time.Hour)
+	a.reconcile(ctx)
+	require.Len(b, a.Owned(), 64)
+
+	for b.Loop() {
+		a.reconcile(ctx)
+	}
+}

@@ -295,3 +295,33 @@ func TestSealChunk_WaitsForInFlightInsertsAndRefusesLaterOnes(t *testing.T) {
 	assert.True(t, errors.As(err, &pgErr) && pgErr.Code == "V2C01",
 		"invariant: no row commits into a SEALED chunk; the insert into chunk %d after its seal returned %v", chunk, err)
 }
+
+// BenchmarkFence times the ownership check a batch runs first, in a transaction of its own: by
+// process alone, and by grant, which adds the claim's generation to the check of a row it already
+// locks. Compare the two with benchstat.
+func BenchmarkFence(b *testing.B) {
+	ctx := context.Background()
+	pool := startPostgres(b)
+	processID := uuid.New()
+
+	grants, err := newTestRepository(pool).Scheduler().ClaimPartitions(ctx, processID, time.Hour)
+	require.NoError(b, err)
+
+	grant := grants[0]
+
+	for _, bc := range []struct {
+		name       string
+		generation *int64
+	}{{"process", nil}, {"grant", &grant.Generation}} {
+		b.Run(bc.name, func(b *testing.B) {
+			for b.Loop() {
+				tx, err := pool.Begin(ctx)
+				require.NoError(b, err)
+
+				_, err = tx.Exec(ctx, `SELECT v2_assert_partition_owner($1, $2, $3)`, grant.PartitionID, processID, bc.generation)
+				require.NoError(b, err)
+				require.NoError(b, tx.Commit(ctx))
+			}
+		})
+	}
+}
