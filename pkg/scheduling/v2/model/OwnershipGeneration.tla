@@ -4,7 +4,7 @@
 \* under another owner; this model adds the scheduler's memory, which the fence does not see.
 \* See README.md for how to run it and what it leaves out.
 \*
-\* Code read at 0c0e6a67f (scheduler) and aedd8549c (schema):
+\* Code read at 0c0e6a67f (scheduler) and 533b354e6 (schema, pool):
 \*   pkg/scheduling/v2/pool.go            reconcile, setOwned
 \*   pkg/scheduling/v2/namespace_manager.go pass
 \*   pkg/repository/v2/pass.go            WriteDecisions, cancel
