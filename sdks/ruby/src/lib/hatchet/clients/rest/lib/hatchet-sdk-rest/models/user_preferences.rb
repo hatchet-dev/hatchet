@@ -14,12 +14,11 @@ require 'date'
 require 'time'
 
 module HatchetSdkRest
-  # The preferences of the user. An omitted theme is unset, so the client default applies.
   class UserPreferences
-    # An IANA time zone name, for example `Europe/Paris`. Defaults to `UTC`.
-    attr_accessor :timezone
-
     attr_accessor :theme
+
+    # An IANA time zone name, for example `Europe/Paris`.
+    attr_accessor :timezone
 
     class EnumAttributeValidator
       attr_reader :datatype
@@ -46,8 +45,8 @@ module HatchetSdkRest
     # Attribute mapping from ruby-style variable name to JSON key.
     def self.attribute_map
       {
-        :'timezone' => :'timezone',
-        :'theme' => :'theme'
+        :'theme' => :'theme',
+        :'timezone' => :'timezone'
       }
     end
 
@@ -64,8 +63,8 @@ module HatchetSdkRest
     # Attribute type mapping.
     def self.openapi_types
       {
-        :'timezone' => :'String',
-        :'theme' => :'UserTheme'
+        :'theme' => :'UserTheme',
+        :'timezone' => :'String'
       }
     end
 
@@ -91,14 +90,16 @@ module HatchetSdkRest
         h[k.to_sym] = v
       }
 
+      if attributes.key?(:'theme')
+        self.theme = attributes[:'theme']
+      else
+        self.theme = nil
+      end
+
       if attributes.key?(:'timezone')
         self.timezone = attributes[:'timezone']
       else
         self.timezone = nil
-      end
-
-      if attributes.key?(:'theme')
-        self.theme = attributes[:'theme']
       end
     end
 
@@ -107,6 +108,10 @@ module HatchetSdkRest
     def list_invalid_properties
       warn '[DEPRECATED] the `list_invalid_properties` method is obsolete'
       invalid_properties = Array.new
+      if @theme.nil?
+        invalid_properties.push('invalid value for "theme", theme cannot be nil.')
+      end
+
       if @timezone.nil?
         invalid_properties.push('invalid value for "timezone", timezone cannot be nil.')
       end
@@ -118,8 +123,19 @@ module HatchetSdkRest
     # @return true if the model is valid
     def valid?
       warn '[DEPRECATED] the `valid?` method is obsolete'
+      return false if @theme.nil?
       return false if @timezone.nil?
       true
+    end
+
+    # Custom attribute writer method with validation
+    # @param [Object] theme Value to be assigned
+    def theme=(theme)
+      if theme.nil?
+        fail ArgumentError, 'theme cannot be nil'
+      end
+
+      @theme = theme
     end
 
     # Custom attribute writer method with validation
@@ -137,8 +153,8 @@ module HatchetSdkRest
     def ==(o)
       return true if self.equal?(o)
       self.class == o.class &&
-          timezone == o.timezone &&
-          theme == o.theme
+          theme == o.theme &&
+          timezone == o.timezone
     end
 
     # @see the `==` method
@@ -150,7 +166,7 @@ module HatchetSdkRest
     # Calculates hash code according to all attributes.
     # @return [Integer] Hash code
     def hash
-      [timezone, theme].hash
+      [theme, timezone].hash
     end
 
     # Builds the object from hash
