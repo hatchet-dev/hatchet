@@ -1411,13 +1411,13 @@ type UpdateTenantRequest struct {
 	Version *TenantVersion `json:"version,omitempty"`
 }
 
-// UpdateUserPreferencesRequest Omit a preference to leave it unchanged, or send null to unset it.
+// UpdateUserPreferencesRequest Omit a preference to leave it unchanged. Send a null theme to unset it.
 type UpdateUserPreferencesRequest struct {
 	// Theme The dashboard color theme. `system` follows the operating system setting.
 	Theme nullable.Nullable[UserTheme] `json:"theme,omitempty"`
 
 	// Timezone An IANA time zone name, for example `Europe/Paris`.
-	Timezone nullable.Nullable[string] `json:"timezone,omitempty"`
+	Timezone *string `json:"timezone,omitempty"`
 }
 
 // UpdateWorkerRequest defines model for UpdateWorkerRequest.
@@ -1463,13 +1463,13 @@ type UserLoginRequest struct {
 	Password string `json:"password" validate:"required,password"`
 }
 
-// UserPreferences The preferences the user has set. An omitted preference is unset, so the client default applies.
+// UserPreferences The preferences of the user. An omitted theme is unset, so the client default applies.
 type UserPreferences struct {
 	// Theme The dashboard color theme. `system` follows the operating system setting.
 	Theme *UserTheme `json:"theme,omitempty"`
 
-	// Timezone An IANA time zone name, for example `Europe/Paris`.
-	Timezone *string `json:"timezone,omitempty"`
+	// Timezone An IANA time zone name, for example `Europe/Paris`. Defaults to `UTC`.
+	Timezone string `json:"timezone"`
 }
 
 // UserRegisterRequest defines model for UserRegisterRequest.

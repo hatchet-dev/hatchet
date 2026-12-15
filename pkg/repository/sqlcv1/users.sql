@@ -215,7 +215,7 @@ INSERT INTO v1_user_preference (
 ) VALUES (
     @userId::uuid,
     sqlc.narg('theme')::v1_user_theme,
-    sqlc.narg('timezone')::text
+    @timezone::text
 )
 ON CONFLICT (user_id) DO UPDATE SET
     theme = CASE WHEN @setTheme::boolean THEN EXCLUDED.theme ELSE v1_user_preference.theme END,

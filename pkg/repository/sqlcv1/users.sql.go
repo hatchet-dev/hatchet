@@ -600,7 +600,7 @@ RETURNING
 type UpsertUserPreferenceParams struct {
 	Userid      uuid.UUID       `json:"userid"`
 	Theme       NullV1UserTheme `json:"theme"`
-	Timezone    pgtype.Text     `json:"timezone"`
+	Timezone    string          `json:"timezone"`
 	Settheme    bool            `json:"settheme"`
 	Settimezone bool            `json:"settimezone"`
 }

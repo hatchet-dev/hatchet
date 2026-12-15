@@ -2133,20 +2133,20 @@ export interface ListSlackWebhooks {
   rows: SlackWebhook[];
 }
 
-/** The preferences the user has set. An omitted preference is unset, so the client default applies. */
+/** The preferences of the user. An omitted theme is unset, so the client default applies. */
 export interface UserPreferences {
   /** The dashboard color theme. `system` follows the operating system setting. */
   theme?: UserTheme;
-  /** An IANA time zone name, for example `Europe/Paris`. */
-  timezone?: string;
+  /** An IANA time zone name, for example `Europe/Paris`. Defaults to `UTC`. */
+  timezone: string;
 }
 
-/** Omit a preference to leave it unchanged, or send null to unset it. */
+/** Omit a preference to leave it unchanged. Send a null theme to unset it. */
 export interface UpdateUserPreferencesRequest {
   /** The dashboard color theme. `system` follows the operating system setting. */
   theme?: UserTheme | null;
   /** An IANA time zone name, for example `Europe/Paris`. */
-  timezone?: string | null;
+  timezone?: string;
 }
 
 export interface UserTimezoneList {
