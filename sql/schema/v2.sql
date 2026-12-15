@@ -1051,6 +1051,9 @@ CREATE TABLE v2_task_version (
     updated_at                 timestamptz               NOT NULL DEFAULT now(),
     deleted_at                 timestamptz,
 
+    -- how many times the task may be taken off a worker that died, NULL for the server's limit
+    max_reassignments          integer,
+
     CONSTRAINT v2_task_version_pkey PRIMARY KEY (id),
     CONSTRAINT v2_task_version_action_check CHECK (kind = 'DAG' OR action_id IS NOT NULL),
     CONSTRAINT v2_task_version_on_failure_check CHECK (kind = 'DAG' OR on_failure_task_version_id IS NULL),
