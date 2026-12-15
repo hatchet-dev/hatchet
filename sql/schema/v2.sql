@@ -1,134 +1,36 @@
 -- =====================================================================================================
--- Hatchet v2 core schema: a chunked event log, offloaded to an object store, with projected views.
+-- Hatchet v2 schema: event-sourced, chunked log with projections
 -- =====================================================================================================
 --
--- Reading guide
+-- This schema is the main architecture artifact for the Hatchet v2 engine. This engine is written using
+-- a chunked event log as the primary on-disk data structure. Each chunk can live directly on disk, or
+-- can be offloaded to an external location, such as object storage.
 --
---   1. Functions (this section). Every dynamic object in v2 (per-partition sequences, per-chunk event
---      tables, per-day view partitions) is created and retired through a function defined here, so the
---      shape of a dynamic table is written exactly once in this file: either as a template table the
---      function copies with CREATE TABLE ... LIKE, or as the parent of a partitioned table.
---   2. Partitions and ownership: v2_process, v2_partition, v2_tenant_namespace, v2_namespace_consumer.
---   3. The log: v2_stream_chunk and the v2_stream_event template.
---   4. Configuration: v2_task_version, its policy child tables and its side indexes.
---   5. Views: v2_active_runs, v2_finalized_runs, v2_durable_log_view, v2_wait_condition. 5b. The OLAP
---      read table: v2_olap_run.
---   6. Durable streams as log topics: v2_stream_view, v2_stream_producer_cursor.
---   7. Triggers and tenant resources: crons, schedules, event filters, rate limits, idempotency keys.
---   8. Tenants, users and auth.  9. Tenant settings, alerting, integrations.  10. Workers.
---   11. Operators (contract, serverless, sandbox).  12. Entitlements and resource counts.  13. Misc.
---   Then the guards: the functions a write batch runs first.
+-- The current state of the Hatchet queue, durable tasks, task runtimes, streams, etc are treated as
+-- projections off the event log. Events produce UPDATEs and INSERTs into the view tables. The v2 engine
+-- is extremely careful and conservative about UPDATEs, as a primary design goal for Hatchet v2 is to
+-- reduce autovacuum pressure caused by dead tuples. Wherever possible, UPDATEs aim to be HOT (heap-only tuples).
 --
--- Status
+-- The event log is written into a set of partitions. Each (tenant, namespace) tuple is assigned to a partition.
+-- Partitions are owned by a set of processes; each v2_process_kind and partition is owned by a single process
+-- at a given time. Leasing and ownership is thus granted by tracking the heartbeat and expiration of v2_process.
 --
---   This file is the reviewable form of the v2 schema. It is not applied by any migration and nothing
---   in the engine reads it yet: pkg/repository/sqlcv2 type-checks it and generates its row types, and
---   `task v2-schema-apply` loads it into a fresh database (DATABASE_URL) for local work. Migrations are
---   added once the schema is agreed on.
+-- While events and views are currently written in the same transaction, it is critical from a architectural
+-- perspective that the event log and the views are decoupled architecturally. It should be possible for a future
+-- engine to write and consume from an event log which is stored separately from the views. Events are the source
+-- of truth, which allows us to do fancy things like live tenant migrations between different hatchet instances
+-- through event log replication.
 --
---   Changelog. 2026-12-09, Alexander's review of the event-tail DDL: topics are UUIDv7 only (checked on
---   the event template; v2_derived_topic is gone, keyed resources carry a topic_id minted at insert);
---   checkpoints are per namespace and per consumer (v2_namespace_consumer, v2_checkpoint_namespace
---   replace v2_partition.applied_event_id / applied_at / standby_process_id and
---   v2_checkpoint_partition); events carry tenant_namespace_id with a (tenant_namespace_id, id) index for the
---   per-namespace tail; every table that projects a topic begins with tenant_id, namespace,
---   last_event_id, chunk_ranges (v2_wait_condition.registered_event_id and
---   v2_idempotency_key.claimed_event_id are now last_event_id, each with chunk_ranges beside it).
---   2026-12-10, Alexander's review of 2026-12-09 applied to the event row: v2_stream_event is keyed by
---   namespace, PRIMARY KEY (tenant_namespace_id, topic_id, id), no tenant_id on the row, one secondary index
---   (tenant_namespace_id, id) for the per-namespace cursor read; v2_stream_event_id_idx is dropped (no
---   partition-wide read exists: every reader is per namespace and an owner batches its namespaces'
---   reads into one round trip per poll). Measured in the tail POC's B3 (hack/v2tail/cmd/nskey).
---
---   A tenant is served by the v2 engine when it has a v2_tenant row, which only `hatchet-admin tenant
---   opt-in-v2` creates. To flip a local tenant: `go run ./cmd/hatchet-migrate` (v0/v1 schema), then
---   `DATABASE_URL=... task v2-schema-apply`, then `go run ./cmd/hatchet-admin quickstart` (a tenant and a
---   user), `go run ./cmd/hatchet-admin token create --tenant-id <id>` (a token), then
---   `go run ./cmd/hatchet-admin tenant opt-in-v2 --tenant-id <id>`. Confirm with `SELECT id FROM
---   v2_tenant`; within seconds the engine routes the tenant's gRPC calls to the v2 path (within a
---   minute if the engine was started before the schema was applied: a missing schema is probed once
---   a minute).
---
--- Design assumptions (from the 2027 engine doc and the chunked-log research spec)
---
---   * Namespaces are first class. Every task carries (tenant_id, namespace) and the unit of partition
---     assignment and of single-threaded scheduling is the (tenant_id, namespace) pair.
---   * Task ids are UUIDv7 and double as the topic id in the log. A task's lifecycle is the sequence of
---     events on its topic; the task views are projections of that sequence.
---   * The DAG operator is always on: a DAG run is itself a task (the orchestrator), so v2_task_version
---     and its child tables replace Workflow / WorkflowVersion / Job / Step and their satellites.
---   * The scheduler is one single-threaded loop per (tenant_id, namespace) that keeps queue, slot,
---     concurrency and timer state in memory and learns about changes from its partition's event log:
---     the writer of an event publishes a pub/sub wake-up carrying the event row after commit, and the
---     consumer reads the namespace's events by (tenant_namespace_id, id) as the backstop and at startup, from
---     the position its predecessor checkpointed for that namespace (v2_namespace_consumer,
---     v2_checkpoint_namespace). Every reader is per namespace: the partition owner batches the cursor
---     reads of all the namespaces it serves into one round trip per poll; a standby runs the same read
---     for one namespace and decides nothing; a namespace may have n of them (event-sourced scheduler
---     design, rev 6). The tables here are the durable truth a consumer rebuilds from on takeover, not
---     the data structure it polls.
---   * There is no outbox in v2, private or pgoutbox: the log is the only hand-off to a scheduler, and
---     the scheduler's hand-off to a dispatcher is a pub/sub push with the ack timeout as its backstop.
---   * Every log topic is a UUIDv7, checked on the event template: a task, user event, stream, cron,
---     schedule, filter, worker or task version id. A resource with no uuid of its own (a rate limit
---     key, a shared concurrency strategy, a namespace's control topic) carries a topic_id minted at
---     insert on its row, and the keyed row IS the mapping from key to topic. There are no derived
---     (hashed) topics.
---   * Every table that is the projection of a log topic carries last_event_id and chunk_ranges, the
---     pointer the tail reader skips by, and begins with exactly tenant_id, namespace, last_event_id,
---     chunk_ranges, then its primary key column(s); child tables keep tenant_id, namespace first and
---     carry no pointer (the parent's governs them). On v2_task_version and v2_worker the pointer is
---     nullable and NULL until the writer appends its event (phase 1 writes it from branch 3 on); on
---     every other projection it has always been written with the event.
---   * View updates are performed by the application in the same transaction as the event append.
---     There are deliberately no triggers that project events onto views: the view controllers live in
---     Go, where they can be batched and reasoned about.
---   * There is no separate OLAP database for v2: every GET of the API reads the core views and the log,
---     and the LIST endpoints read the two tables of section 5b next to the log, so a list is one
---     statement over the projected rows and the not-yet-projected tail of the namespace's log.
---   * Timestamps: inserted_at appears only on v2_stream_event, the append-only log, where it means
---     "appended to the log"; every other table says created_at.
---
--- Capacity targets used in the justifications below: one hot partition sustains 1k tasks/s, which is
--- about 5k events/s, with events averaging 1 KiB.
---
--- What v2 replaces
---
---   v0: Workflow, WorkflowVersion, Job, Step, StepDesiredWorkerLabel, StepExpression, StepRateLimit,
---       WorkflowConcurrency, WorkflowTriggers, WorkflowTriggerEventRef, WorkflowTriggerCronRef,
---       WorkflowTriggerScheduledRef, RateLimit, Ticker, Lease, ControllerPartition, SchedulerPartition,
---       TenantWorkerPartition, WorkflowRun*, StepRun*, JobRun*, QueueItem, InternalQueueItem.
---   v1: v1_task, v1_task_event, v1_lookup_table, v1_task_expression_eval, v1_queue, v1_queue_item,
---       v1_rate_limited_queue_items, v1_batched_queue_item, v1_paused_workflow_queue_item,
---       v1_retry_queue_item, v1_task_runtime, v1_task_runtime_slot, v1_batch_runtime,
---       v1_step_batch_config, v1_step_slot_request, v1_workflow_concurrency, v1_step_concurrency,
---       v1_tenant_concurrency, v1_workflow_concurrency_slot, v1_concurrency_slot, v1_match,
---       v1_match_condition, v1_step_match_condition, v1_durable_sleep, v1_dag, v1_dag_to_task,
---       v1_dag_data, v1_durable_event_log_file, v1_durable_event_log_entry,
---       v1_durable_event_log_branch_point, v1_event, v1_filter, v1_log_line, v1_payload (and its
---       offload machinery), v1_idempotency_key.
---
--- Standalone
---
---   v2 reuses no v0 or v1 table. Everything the engine needs, including tenants, users, API tokens,
---   workers, operators and entitlements, has a v2_ table in this file (sections 8 and on), copied from
---   v0/v1 with v2 conventions and kept in sync by the application during the transition. It has no
---   dependency outside this file: the hand-off between the ingestion layer and the schedulers is the
---   log itself plus the engine's pub/sub, not an outbox table.
+-- This schema is standalone; it does not depend on other schema files.
 -- =====================================================================================================
-
 
 -- -----------------------------------------------------------------------------------------------------
 -- 1. Functions
 -- -----------------------------------------------------------------------------------------------------
 
--- Declared ahead of the functions because v2_heartbeat_process takes it as a parameter type.
 CREATE TYPE v2_process_kind AS ENUM ('SCHEDULER', 'INGEST', 'DISPATCHER', 'JOBS', 'OLAP');
 
--- v2_uuid7_lower_bound returns the smallest UUIDv7 whose embedded timestamp is ts: 48 bits of
--- milliseconds, version nibble 7, the lowest valid variant bits (10xx), then zeros. Used as the
--- boundary of RANGE (id) partitions on tables keyed by a UUIDv7, which is what lets a lookup by id
--- alone prune to one partition without a second timestamp column in the key.
+-- provides the daily lower bound on the input timestamptz, used for RANGE(id) partitioning
 CREATE OR REPLACE FUNCTION v2_uuid7_lower_bound(ts timestamptz) RETURNS uuid
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
@@ -143,10 +45,7 @@ $$
     SELECT get_byte(uuid_send(id), 6) >> 4 = 7;
 $$;
 
--- v2_uuid7 mints a UUIDv7 in SQL (uuidv7() is Postgres 18 only): the millisecond timestamp, the
--- version nibble, then 74 random bits taken from gen_random_uuid(), whose variant bits are already
--- set. Used where a row mints its own topic as it is inserted (v2_assign_namespace mints the
--- namespace's control topic); the application mints the same shape in Go everywhere else.
+-- v2_uuid7 creates a new UUIDv7. we can't use uuidv7() as it's Postgres 18+ only.
 CREATE OR REPLACE FUNCTION v2_uuid7() RETURNS uuid
     LANGUAGE sql VOLATILE PARALLEL SAFE AS
 $$
@@ -154,8 +53,8 @@ $$
     FROM (SELECT replace(gen_random_uuid()::text, '-', '') AS r) AS s;
 $$;
 
--- v2_uuid7_timestamp reads the millisecond timestamp out of a UUIDv7 (uuid_extract_timestamp is
--- Postgres 18 only). Task and payload creation times are not stored; they are this.
+-- v2_uuid7_timestamp reads the millisecond timestamp out of a UUIDv7. we can't use uuid_extract_timestamp at it's
+-- Postgres 18+ only.
 CREATE OR REPLACE FUNCTION v2_uuid7_timestamp(id uuid) RETURNS timestamptz
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
@@ -163,8 +62,7 @@ $$
 $$;
 
 -- create_v2_uuid7_range_partition attaches <table>_YYYYMMDD covering the UTC day of targetDate on a
--- table partitioned BY RANGE (id) where id is a UUIDv7. Mirrors create_v1_range_partition, including
--- the autovacuum settings, so the retention jobs stay shaped the same way.
+-- table partitioned BY RANGE (id) where id is a UUIDv7.
 CREATE OR REPLACE FUNCTION create_v2_uuid7_range_partition(
     targetTableName text,
     targetDate date,
@@ -223,8 +121,6 @@ BEGIN
 END;
 $$;
 
--- v2_event_sequence_name / v2_event_table_name are the two naming rules for dynamic log objects.
--- Everything else derives names through these so a rename is one edit.
 CREATE OR REPLACE FUNCTION v2_event_sequence_name(p_partition_id smallint) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
@@ -243,28 +139,26 @@ $$
     SELECT format('v2_chunk_seq_s%s', p_partition_id);
 $$;
 
--- v2_chunk_id packs (partition, per-partition chunk number) into one bigint: the partition in the
--- top 16 bits, the chunk number in the low 48. Chunk ids are therefore globally unique, sort by
--- (partition, chunk number), and CONSECUTIVE within a partition, which is what lets a view row hold
--- the chunks a topic touched as a few int8ranges instead of a growing list (see v2_append_chunk).
+-- v2_chunk_id compresses the partition and chunk sequence number into an id number: partition in the
+-- top 16 bits, the chunk number in the lower 48. this lets us use int8ranges instead of lists for tracking
+-- which chunks correspond to a topic.
+-- CLAUDE: does this mean we should have a constraint on the max p_seq?? where is this enforced?
 CREATE OR REPLACE FUNCTION v2_chunk_id(p_partition_id smallint, p_seq bigint) RETURNS bigint
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
     SELECT (p_partition_id::bigint << 48) | p_seq;
 $$;
 
+-- v2_chunk_partition gets the partition id from a chunk id.
 CREATE OR REPLACE FUNCTION v2_chunk_partition(p_chunk_id bigint) RETURNS smallint
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
     SELECT (p_chunk_id >> 48)::smallint;
 $$;
 
--- v2_append_chunk records that a topic has an event in p_chunk_id. Ranges are kept canonical and
--- ordered; because a partition's chunk ids are consecutive, a topic that writes into every chunk of
--- its partition stays at one range however long it lives, and a topic that finishes inside one chunk
--- holds one single-element range. Cases, in order: empty; already covered by the last range; adjacent
--- to the last range (extend); otherwise append. Used by the view-update statements:
---   SET chunk_ranges = v2_append_chunk(chunk_ranges, $chunk_id)
+-- v2_append_chunk adds p_chunk_id to the p_ranges array, maintaining canonical and ordered int8ranges.
+-- this is meant to be inlined into the calling query: https://wiki.postgresql.org/wiki/Inlining_of_SQL_functions
+-- CLAUDE: I think we should write some test cases for this...also is this the most efficient in all cases?
 CREATE OR REPLACE FUNCTION v2_append_chunk(p_ranges int8range[], p_chunk_id bigint) RETURNS int8range[]
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
@@ -272,9 +166,6 @@ $$
     SELECT CASE
         WHEN p_ranges IS NULL OR cardinality(p_ranges) = 0
             THEN ARRAY[int8range(p_chunk_id, p_chunk_id, '[]')]
-        -- already covered. Usually by the last range; by an earlier one for a writer that still
-        -- held the previous chunk after a roll, which must not be appended again out of order
-        -- (prototype finding)
         WHEN p_chunk_id <@ ANY (p_ranges)
             THEN p_ranges
         WHEN upper(p_ranges[cardinality(p_ranges)]) = p_chunk_id
@@ -284,30 +175,21 @@ $$
     END;
 $$;
 
--- v2_scheduler_topic names the (tenant_id, namespace) scheduler, for logs and metrics. One name per
--- namespace, not per queue or strategy: this is what collapses the v1 lease cardinality problem
--- (thousands of queue and concurrency leases) into one scheduling loop per namespace. It names no
--- transport: the scheduler's input is the partition's event log (wake-ups are published per partition).
+-- ' (do not remove: this random apostrophe fixes my formatting locally).
+
 CREATE OR REPLACE FUNCTION v2_scheduler_topic(p_tenant_id uuid, p_namespace text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE AS
 $$
+    -- CLAUDE: why is this v2_sched, why not v2_scheduler?
     SELECT format('v2_sched.%s.%s', p_tenant_id, p_namespace);
 $$;
 
--- v2_precreate_chunk allocates the next chunk of a partition and creates its event table, in state
--- 'PENDING': the table exists, nothing writes to it yet. The roller calls this as soon as a chunk
--- becomes active so the next flip never waits on DDL. The table is a copy of the v2_stream_event
--- template with its id default pointed at the partition's sequence.
---
--- Why one plain table per chunk rather than a partitioned v2_stream_event:
---   * Writers always know the active table (cached active_chunk_id), so partition routing would be
---     pure overhead on the hottest insert in the system.
---   * DROP TABLE is the cheapest possible retention: no DELETE, no dead tuples, no vacuum, and the
---     catalog cost is one row in pg_class per chunk.
---   * A partitioned parent would need the partition key in the primary key and would pin every
---     child to the same index set; each chunk table stands alone.
--- Autovacuum is disabled on chunk tables: they are insert-only and live for roughly an hour, so
--- there is nothing to vacuum and analyze would only serve the planner on a primary-key lookup.
+-- v2_precreate_chunk creates the next chunk of the event log for a given partition in a 'PENDING' state.
+-- it uses the v2_stream_event table as a template. we don't use postgres partitioning because:
+-- 1. we know exactly which chunk we want to query
+-- 2. chunks may be offloaded, so the application needs to create a plan to read chunks anyway, and
+-- 3. partitions can add unexpected overhead in both query planning and execution
+-- CLAUDE: without autovacuum, there is no autoanalyze? are we concerned about that? do we not use primary-key lookups?
 CREATE OR REPLACE FUNCTION v2_precreate_chunk(p_partition_id smallint) RETURNS bigint
     LANGUAGE plpgsql AS
 $$
@@ -330,16 +212,11 @@ BEGIN
 END;
 $$;
 
--- v2_activate_next_chunk flips a partition to its pending chunk in one transaction: the pending chunk
--- becomes 'OPEN' and active, the previous chunk becomes 'CLOSING', writers are notified, and the
--- next pending chunk is created. This is the roller's one call per roll. Writers
--- that already read the old active_chunk_id may still commit into the closing chunk, which is why
--- sealing waits a grace period (see v2_seal_chunk). Membership of an event is defined by the table it
--- was inserted into, never by its id range, so a late commit into the closing chunk is harmless.
---
--- first_event_id is sampled from the partition sequence at the flip. The roller compares the
--- sequence's current value against it to decide when to roll by row count: no COUNT(*) on the hot
--- table. Returns the newly active chunk id.
+-- v2_activate_next_chunk sets the most recent PENDING chunk to OPEN, precreates the next chunk, and
+-- closes the previous chunk.
+-- CLAUDE: is it possible that first_event_id ends up smaller than the last event id written to an earlier chunk?
+-- does that have any correctness consequences?
+-- CLAUDE: which locks are taken out on v2_stream_chunk to prevent writers to previous chunks?
 CREATE OR REPLACE FUNCTION v2_activate_next_chunk(p_partition_id smallint) RETURNS bigint
     LANGUAGE plpgsql AS
 $$
@@ -373,6 +250,8 @@ BEGIN
         UPDATE v2_stream_chunk SET state = 'CLOSING', closed_at = now() WHERE id = v_prev AND state = 'OPEN';
     END IF;
 
+    -- CLAUDE: do we want to be using pg_notify so liberally here? it might not work with things
+    -- like pgbouncer, and I wonder if we just want to hook into pub/sub. this feels bad.
     PERFORM pg_notify(format('v2_partition_%s', p_partition_id), v_next::text);
 
     -- keep one pending chunk ahead so the next flip never waits on DDL
@@ -382,11 +261,13 @@ BEGIN
 END;
 $$;
 
--- v2_seal_chunk moves a 'CLOSING' chunk to 'SEALED' once closed_at is older than the grace period.
--- After this no transaction may write to the chunk; the application enforces that with a statement
--- timeout on batch inserts that is shorter than the grace period. Row statistics are not computed
--- here: the exporter streams the whole table anyway and reports them in v2_mark_chunk_uploaded, so
--- the seal costs one row update instead of a 1M-row aggregate.
+-- v2_seal_chunk moves a chunk from CLOSING to SEALED after a writer grace period. it is meant to be polled
+-- periodically from the application for unsealed chunks.
+--
+-- CLAUDE: wouldn't "CLOSED" make more sense?
+-- CLAUDE: curious about "once closed_at is older than the grace period"? does this continue polling from somewhere?
+-- CLAUDE: does it even make sense to store a default here? should probably be entirely application-driven?
+-- CLAUDE: is there a way to reject writes on older chunks on a more elegant way?
 CREATE OR REPLACE FUNCTION v2_seal_chunk(p_chunk_id bigint, p_grace interval DEFAULT INTERVAL '30 seconds') RETURNS boolean
     LANGUAGE plpgsql AS
 $$
@@ -404,9 +285,8 @@ BEGIN
 END;
 $$;
 
--- v2_mark_chunk_uploaded records the object the exporter wrote. The object key is derived from the chunk
--- id, so a retried export overwrites the same object and this call is idempotent. block_index is the
--- footer of the file; keeping a copy here lets a replay skip the footer GET for recent chunks.
+-- v2_mark_chunk_uploaded updates a chunk to UPLOADED, adds the block_index footer file, and writes metrics for
+-- the chunk (block sizes, bytes, etc).
 CREATE OR REPLACE FUNCTION v2_mark_chunk_uploaded(
     p_chunk_id bigint,
     p_object_key text,
@@ -424,8 +304,9 @@ $$
 BEGIN
     UPDATE v2_stream_chunk
     SET state = 'UPLOADED',
-        -- clock_timestamp(): the export runs inside one transaction for minutes; the retention clock
-        -- starts when the upload finished, not when the transaction began
+        -- CLAUDE: this needs investigation. why is the export running inside a single tx? the chunk should
+        -- be sealed and rejecting writes, and we don't want any txs which are taking minutes to run on the
+        -- database.
         uploaded_at = clock_timestamp(),
         object_key = p_object_key,
         object_bytes = p_object_bytes,
@@ -441,11 +322,13 @@ BEGIN
 END;
 $$;
 
--- v2_drop_chunk_table drops the Postgres copy of a sealed or uploaded chunk. When to call it is the
--- caller's policy: after the configured hot retention following upload (replays of recent topics are
--- served from Postgres until then, an index lookup rather than an object store round trip), or at plain
--- retention when there is no object store. A chunk that was never uploaded goes straight to
--- 'EXPIRED', since nothing of it remains. Returns the number of chunks dropped (0 or 1).
+-- v2_drop_chunk_table drops the chunk table and updates the chunk metadata (v2_stream_chunk) to mark it
+-- as DROPPED or EXPIRED. it is DROPPED when it's been uploaded to a different location given by object_key,
+-- and EXPIRED when it hasn't been offloaded but we've hit the retention window. Returns the number of
+-- chunks dropped (0 or 1).
+--
+-- CLAUDE: perhaps DROPPED should be more descriptive, something like UPLOADED_AND_DROPPED since it is
+-- still UPLOADED
 CREATE OR REPLACE FUNCTION v2_drop_chunk_table(p_chunk_id bigint) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -453,6 +336,7 @@ DECLARE
     v_table text;
     v_uploaded boolean;
 BEGIN
+    -- CLAUDE: why is object_key written into v_uploaded? shouldn't we just write c.state into v_chunk_state?
     SELECT c.table_name, c.object_key IS NOT NULL INTO v_table, v_uploaded
     FROM v2_stream_chunk c
     WHERE c.id = p_chunk_id
@@ -475,15 +359,15 @@ BEGIN
 END;
 $$;
 
--- v2_expire_chunks marks dropped chunks as 'EXPIRED' after the retention job has deleted their
--- objects. Rows stay as tombstones so a replay can say "expired" instead of
--- "not found"; block_index is cleared so the chunk table stays small forever.
+-- v2_expire_chunks marks a set of chunks as EXPIRED after the retention window. we keep the rows so
+-- the application can run queries on expired chunks gracefully.
 CREATE OR REPLACE FUNCTION v2_expire_chunks(p_chunk_ids bigint[]) RETURNS integer
     LANGUAGE plpgsql AS
 $$
 DECLARE
     v_updated integer;
 BEGIN
+    -- CLAUDE: we likely need a stable ordering on v2_stream_chunk rows to prevent deadlocks?
     UPDATE v2_stream_chunk
     SET state = 'EXPIRED', expired_at = now(), block_index = NULL
     WHERE id = ANY (p_chunk_ids)
@@ -494,10 +378,8 @@ BEGIN
 END;
 $$;
 
--- v2_age_chunk_block_indexes nulls the block index copy on chunks uploaded before the cutoff. Replays
--- of those chunks read the footer from the object instead (one extra ranged GET). At 64 partitions
--- rolling every 15 minutes this is what keeps v2_stream_chunk at around 1 GB rather than growing by
--- ~160 MB a day indefinitely.
+-- v2_age_chunk_block_indexes sets the block_index to NULL when chunks are past a certain age to avoid increased
+-- disk usage on the block_index column
 CREATE OR REPLACE FUNCTION v2_age_chunk_block_indexes(p_uploaded_before timestamptz, p_limit integer DEFAULT 1000) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -508,6 +390,8 @@ BEGIN
     SET block_index = NULL
     WHERE id IN (
         SELECT id FROM v2_stream_chunk
+        -- CLAUDE: it doesn't look like we have an index here, and it indeed seems like this query will suffer
+        -- under millions of rows. we should ensure that we test this in such a scenario.
         WHERE block_index IS NOT NULL
           AND uploaded_at < p_uploaded_before
         ORDER BY id
@@ -515,23 +399,20 @@ BEGIN
         FOR UPDATE SKIP LOCKED
     );
 
+
     GET DIAGNOSTICS v_updated = ROW_COUNT;
     RETURN v_updated;
 END;
 $$;
 
--- v2_create_partition creates a partition: its event and chunk sequences, its row, its first active chunk and
--- (through the activation) a pending second chunk. Partitions are created once at install (64 of them) and never on a hot
--- path. CACHE 1000 on the sequence means a writer takes one sequence round trip per 1000 events;
--- gaps between writers are fine because nothing relies on ids being dense, only on them increasing
--- within a partition.
+-- v2_create_partition provisions a new partition: creates the partition-scoped sequences, adds a new row
+-- to v2_partition, and creates the initial chunk tables for the partition
 CREATE OR REPLACE FUNCTION v2_create_partition(p_partition_id smallint) RETURNS void
     LANGUAGE plpgsql AS
 $$
 BEGIN
-    -- CACHE 1, not CACHE 1000: a sequence cache is per SESSION, so with a connection pool each
-    -- connection would hand out ids from its own block and a topic's later event could get a
-    -- smaller id than an earlier one written on another connection (prototype finding).
+    -- CLAUDE: don't the topics use advisory locks / other locks to guarantee ordering? otherwise
+    -- we'd also be impacted by rollbacks here. anyway, cache 1 is the default so we don't need this.
     EXECUTE format('CREATE SEQUENCE %I AS bigint CACHE 1', v2_event_sequence_name(p_partition_id));
     EXECUTE format('CREATE SEQUENCE %I AS bigint', v2_chunk_sequence_name(p_partition_id));
 
@@ -544,12 +425,8 @@ BEGIN
 END;
 $$;
 
--- v2_assign_namespace registers a (tenant_id, namespace) and places it on a partition. Placement is
--- by hash so the table never needs a read to pick a partition; a hot namespace is moved by the
--- migration procedure described on v2_tenant_namespace, not by placement. The row mints the
--- namespace's control topic (control_topic_id, a UUIDv7) as it is created; its surrogate id (the
--- tenant_namespace_id every event of the namespace carries) comes from the identity column. Returns the
--- partition id.
+-- v2_assign_namespace places a (tenant_id, namespace) on a partition after upserting a row into
+-- v2_tenant_namespace and returns the partition id it was placed on.
 CREATE OR REPLACE FUNCTION v2_assign_namespace(p_tenant_id uuid, p_namespace text) RETURNS smallint
     LANGUAGE plpgsql AS
 $$
@@ -571,9 +448,7 @@ BEGIN
 END;
 $$;
 
--- v2_touch_namespace bumps last_active_at at most once per window. The partition owner uses the
--- column to decide which namespaces get a live scheduling loop; the window bounds the write rate to
--- one update per namespace per minute regardless of task rate.
+-- v2_touch_namespace bumps last_active_at for a namespace if it hasn't been updated within the specified window.
 CREATE OR REPLACE FUNCTION v2_touch_namespace(p_tenant_id uuid, p_namespace text, p_window interval DEFAULT INTERVAL '1 minute') RETURNS void
     LANGUAGE plpgsql AS
 $$
@@ -622,6 +497,7 @@ BEGIN
            OR s.expires_at < now()
         ORDER BY p.id
         LIMIT v_want
+        -- CLAUDE: can we do a FOR UPDATE...SKIP LOCKED with a LEFT JOIN? I didn't think this was possible...
         FOR UPDATE OF p SKIP LOCKED
     )
     UPDATE v2_partition p
@@ -651,14 +527,12 @@ BEGIN
 END;
 $$;
 
--- v2_checkpoint_namespace records the safe position a consumer of a namespace has applied
--- (event-sourced scheduler design, 3.3): every committed event of the namespace with id <= p_event_id
--- is reflected in that consumer's memory. The consumer's v2_namespace_consumer row must exist (the
--- consumer inserts it with its role when it starts tailing); the position only moves forward. Fenced
--- by the row's role: an OWNER row is written only by the current owner of the namespace's partition
--- (so a stale owner's late checkpoint is refused, as its decisions are by v2_assert_partition_owner);
--- a STANDBY or OLAP row only by a live v2_process. Written on the consumer's tick; a takeover starts its tail
--- read at the predecessor's position instead of at the oldest view row.
+-- v2_checkpoint_namespace updates the safe "min horizon" event id that a consumer has applied in the event log.
+--
+-- CLAUDE: I'm wondering if it's necessary to check OWNER, STANDBY, AND OLAP here, and whether these should even
+-- be enums in the database versus enums in the application. perhaps we should defer to the application to ensure
+-- it is an owner before calling the update; doing it here feels like a tight coupling to application logic which
+-- I don't love.
 CREATE OR REPLACE FUNCTION v2_checkpoint_namespace(p_tenant_id uuid, p_namespace text, p_process_id uuid, p_event_id bigint) RETURNS void
     LANGUAGE plpgsql AS
 $$
@@ -690,6 +564,7 @@ BEGIN
 END;
 $$;
 
+--
 CREATE OR REPLACE FUNCTION v2_release_partitions(p_process_id uuid, p_partition_ids smallint[] DEFAULT NULL) RETURNS integer
     LANGUAGE plpgsql AS
 $$
