@@ -14,13 +14,10 @@ import (
 func (u *UserService) UserUpdatePreferences(ctx echo.Context, request gen.UserUpdatePreferencesRequestObject) (gen.UserUpdatePreferencesResponseObject, error) {
 	user := ctx.Get("user").(*sqlcv1.User)
 
-	opts := &v1.UpdateUserPreferenceOpts{
-		SetTheme:    request.Body.Theme.IsSpecified(),
-		SetTimezone: request.Body.Timezone != nil,
-	}
+	opts := &v1.UpdateUserPreferenceOpts{Timezone: request.Body.Timezone}
 
-	if theme, err := request.Body.Theme.Get(); err == nil {
-		dbTheme := sqlcv1.V1UserTheme(theme)
+	if theme := request.Body.Theme; theme != nil {
+		dbTheme := sqlcv1.V1UserTheme(*theme)
 
 		if !dbTheme.Valid() {
 			return gen.UserUpdatePreferences400JSONResponse(
@@ -28,7 +25,7 @@ func (u *UserService) UserUpdatePreferences(ctx echo.Context, request gen.UserUp
 			), nil
 		}
 
-		opts.Theme = sqlcv1.NullV1UserTheme{V1UserTheme: dbTheme, Valid: true}
+		opts.Theme = &dbTheme
 	}
 
 	if tz := request.Body.Timezone; tz != nil {
@@ -38,7 +35,6 @@ func (u *UserService) UserUpdatePreferences(ctx echo.Context, request gen.UserUp
 			), nil
 		}
 
-		opts.Timezone = *tz
 	}
 
 	pref, err := u.config.V1.User().UpdateUserPreference(ctx.Request().Context(), user.ID, opts)

@@ -193,7 +193,6 @@ roles:
       - UserGetCurrent
       - UserGetPreferences
       - UserUpdatePreferences
-      - UserListTimezones
       - V1EventList
       - EventKeyList
       - EventGet

@@ -140,40 +140,22 @@ UserTheme:
 
 UserPreferences:
   type: object
-  description: The preferences of the user. An omitted theme is unset, so the client default applies.
   properties:
     theme:
       $ref: "#/UserTheme"
     timezone:
       type: string
-      description: An IANA time zone name, for example `Europe/Paris`. Defaults to `UTC`.
+      description: An IANA time zone name, for example `Europe/Paris`.
   required:
+    - theme
     - timezone
-
-UserTimezoneList:
-  type: object
-  properties:
-    timezones:
-      type: array
-      items:
-        type: string
-      description: The IANA time zone names a user can save as their time zone preference.
-  required:
-    - timezones
 
 UpdateUserPreferencesRequest:
   type: object
-  description: Omit a preference to leave it unchanged. Send a null theme to unset it.
+  description: Omit a preference to leave it unchanged.
   properties:
     theme:
-      anyOf:
-        - $ref: "#/UserTheme"
-        - type: "null"
-      description: The dashboard color theme. `system` follows the operating system setting.
-      x-go-type: nullable.Nullable[UserTheme]
-      x-go-type-import:
-        path: github.com/oapi-codegen/nullable
-      x-go-type-skip-optional-pointer: true
+      $ref: "#/UserTheme"
     timezone:
       type: string
       description: An IANA time zone name, for example `Europe/Paris`.

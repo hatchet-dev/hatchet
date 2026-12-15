@@ -97,7 +97,6 @@ import {
   UserPreferences,
   UserRegisterRequest,
   UserTenantMembershipsList,
-  UserTimezoneList,
   V1AdditionalMetadataOperator,
   V1BranchDurableTaskRequest,
   V1BranchDurableTaskResponse,
@@ -2459,24 +2458,6 @@ export class Api<
       body: data,
       secure: true,
       type: ContentType.Json,
-      format: "json",
-      ...params,
-      xResources: [],
-    }), { resources: new Set<string>([]) });
-  /**
-   * @description Lists the time zones a user can save as their time zone preference.
-   *
-   * @tags User
-   * @name UserListTimezones
-   * @summary List time zones
-   * @request GET:/api/v1/users/current/preferences/timezones
-   * @secure
-   */
-  userListTimezones = Object.assign((params: RequestParams = {}) =>
-    this.request<UserTimezoneList, APIErrors>({
-      path: `/api/v1/users/current/preferences/timezones`,
-      method: "GET",
-      secure: true,
       format: "json",
       ...params,
       xResources: [],

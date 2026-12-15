@@ -209,43 +209,6 @@ preferences:
     summary: Update current user preferences
     tags:
       - User
-preference-timezones:
-  get:
-    description: Lists the time zones a user can save as their time zone preference.
-    operationId: user:list:timezones
-    x-payloads: false
-    responses:
-      "200":
-        content:
-          application/json:
-            schema:
-              $ref: "../../components/schemas/_index.yaml#/UserTimezoneList"
-        description: Successfully listed the time zones
-      "400":
-        content:
-          application/json:
-            schema:
-              $ref: "../../components/schemas/_index.yaml#/APIErrors"
-        description: A malformed or bad request
-      "401":
-        content:
-          application/json:
-            schema:
-              $ref: "../../components/schemas/_index.yaml#/APIErrors"
-        description: Unauthorized
-      "405":
-        content:
-          application/json:
-            schema:
-              $ref: "../../components/schemas/_index.yaml#/APIErrors"
-        description: Method not allowed
-      "429":
-        $ref: "../../components/responses/_index.yaml#/TooManyRequests"
-    security:
-      - cookieAuth: []
-    summary: List time zones
-    tags:
-      - User
 register:
   post:
     description: Registers a user.

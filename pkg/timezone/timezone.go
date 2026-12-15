@@ -1,10 +1,6 @@
 // Package timezone lists the IANA time zone names a user can choose.
 package timezone
 
-import (
-	"slices"
-)
-
 //go:generate go run ./gen
 
 var valid = func() map[string]struct{} {
@@ -16,10 +12,6 @@ var valid = func() map[string]struct{} {
 
 	return m
 }()
-
-func Names() []string {
-	return slices.Clone(names)
-}
 
 func Valid(name string) bool {
 	_, ok := valid[name]
