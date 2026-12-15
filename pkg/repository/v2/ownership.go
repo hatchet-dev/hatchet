@@ -46,9 +46,9 @@ type SchedulerRepository interface {
 	DeleteProcess(ctx context.Context, processID uuid.UUID) error
 
 	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
-	// partitions and returns everything it owns afterwards, ordered by partition. It is a
-	// scheduler's only lease renewal: a scheduler counts toward the fair share only while its
-	// claims succeed.
+	// partitions and returns everything it owns afterwards, ordered by partition, in one
+	// statement. It is a scheduler's only lease renewal: a scheduler counts toward the fair share
+	// only while its claims succeed.
 	ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error)
 	ReleasePartitions(ctx context.Context, processID uuid.UUID) error
 	// ReleaseSomePartitions hands the given partitions back: the cooperative half of rebalancing.
@@ -92,20 +92,16 @@ func (r *schedulerRepository) DeleteProcess(ctx context.Context, processID uuid.
 }
 
 func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error) {
-	if _, err := r.queries.ClaimPartitions(ctx, r.pool, sqlcv2.ClaimPartitionsParams{ProcessID: processID, Ttl: interval(ttl)}); err != nil {
-		return nil, fmt.Errorf("could not claim partitions: %w", err)
-	}
-
-	owned, err := r.queries.ListOwnedPartitions(ctx, r.pool, processID)
+	owned, err := r.queries.ClaimPartitions(ctx, r.pool, sqlcv2.ClaimPartitionsParams{ProcessID: processID, Ttl: interval(ttl)})
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not claim partitions: %w", err)
 	}
 
 	grants := make([]Grant, len(owned))
 
 	for i, p := range owned {
-		grants[i] = Grant{PartitionID: p.ID, Generation: p.Generation}
+		grants[i] = Grant{PartitionID: p.PartitionID, Generation: p.Generation}
 	}
 
 	return grants, nil

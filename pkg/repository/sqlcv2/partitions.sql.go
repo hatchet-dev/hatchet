@@ -43,7 +43,10 @@ func (q *Queries) AssignNamespace(ctx context.Context, db DBTX, arg AssignNamesp
 
 const claimPartitions = `-- name: ClaimPartitions :many
 SELECT
-    v2_claim_partitions($1::uuid, $2::interval)::smallint AS partition_id
+    c.partition_id::smallint AS partition_id,
+    c.generation::bigint AS generation
+FROM
+    v2_claim_partitions($1::uuid, $2::interval) c
 `
 
 type ClaimPartitionsParams struct {
@@ -51,20 +54,26 @@ type ClaimPartitionsParams struct {
 	Ttl       pgtype.Interval `json:"ttl"`
 }
 
-// Renews the scheduler's lease and claims its fair share, in one transaction.
-func (q *Queries) ClaimPartitions(ctx context.Context, db DBTX, arg ClaimPartitionsParams) ([]int16, error) {
+type ClaimPartitionsRow struct {
+	PartitionID int16 `json:"partition_id"`
+	Generation  int64 `json:"generation"`
+}
+
+// Renews the scheduler's lease, claims its fair share and lists every partition it holds afterwards,
+// in one statement.
+func (q *Queries) ClaimPartitions(ctx context.Context, db DBTX, arg ClaimPartitionsParams) ([]*ClaimPartitionsRow, error) {
 	rows, err := db.Query(ctx, claimPartitions, arg.ProcessID, arg.Ttl)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []int16
+	var items []*ClaimPartitionsRow
 	for rows.Next() {
-		var partition_id int16
-		if err := rows.Scan(&partition_id); err != nil {
+		var i ClaimPartitionsRow
+		if err := rows.Scan(&i.PartitionID, &i.Generation); err != nil {
 			return nil, err
 		}
-		items = append(items, partition_id)
+		items = append(items, &i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -253,45 +262,6 @@ func (q *Queries) ListNamespacesOnPartitions(ctx context.Context, db DBTX, parti
 	for rows.Next() {
 		var i ListNamespacesOnPartitionsRow
 		if err := rows.Scan(&i.TenantID, &i.Namespace, &i.PartitionID); err != nil {
-			return nil, err
-		}
-		items = append(items, &i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOwnedPartitions = `-- name: ListOwnedPartitions :many
-SELECT
-    id,
-    active_chunk_id,
-    generation
-FROM
-    v2_partition
-WHERE
-    owner_process_id = $1::uuid
-ORDER BY
-    id
-`
-
-type ListOwnedPartitionsRow struct {
-	ID            int16 `json:"id"`
-	ActiveChunkID int64 `json:"active_chunk_id"`
-	Generation    int64 `json:"generation"`
-}
-
-func (q *Queries) ListOwnedPartitions(ctx context.Context, db DBTX, processID uuid.UUID) ([]*ListOwnedPartitionsRow, error) {
-	rows, err := db.Query(ctx, listOwnedPartitions, processID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*ListOwnedPartitionsRow
-	for rows.Next() {
-		var i ListOwnedPartitionsRow
-		if err := rows.Scan(&i.ID, &i.ActiveChunkID, &i.Generation); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)

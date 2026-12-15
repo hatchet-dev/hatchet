@@ -99,7 +99,7 @@ stateDiagram-v2
 ### What it leaves out
 
 - Several partitions: fair share, `releaseExcess` and tenant placement.
-- Separate statements within a tick: each `Tick` is one atomic step.
+- Separate steps within a tick: each `Tick` is one atomic step. In the code the renewal, the claim and the list are one statement, and `setOwned` follows it.
 - Real time: the TTL is a single "lease expired" step, and `SelfFence` is atomic. In the code, stopping the partition's loops takes time, and the margin has to cover it.
 - Chunks, sealing and the writer-side `PartitionCache`.
 - Workers, and anything the scheduler sends outside the database.
@@ -120,7 +120,7 @@ stateDiagram-v2
 
 | Step | Code |
 |---|---|
-| `Claim(s)` | `reconcile`: `v2_claim_partitions`, which renews the lease, then `ListOwnedPartitions` |
+| `Claim(s)` | `reconcile`: `v2_claim_partitions`, which renews the lease, claims and returns the grants in one statement |
 | `SetOwned(s)` | `setOwned`: the pool reports a change when a generation changed; the managers on the scheduler branch restart only when the set of owned ids changed |
 | `Poll(s)` | the tail reader applies what others committed; reads are not fenced |
 | `BuildPass(s)` | `namespaceManager.pass` decides from memory |
@@ -170,7 +170,7 @@ The ownership branch has the generation in the schema, the claim, the fence and 
 | `live[s]` | `v2_process.expires_at > now()` |
 | `owner[p]` | `v2_partition.owner_process_id` |
 | `up[s]`, `pc[s]` | the process runs, and where its tick is |
-| `seen[s]` | what `ListOwnedPartitions` returned in this tick |
+| `seen[s]` | what the claim returned in this tick |
 | `mem[s]` | `SchedulingPool.owned`: the partitions the process runs a manager for |
 
 | Step | Code |

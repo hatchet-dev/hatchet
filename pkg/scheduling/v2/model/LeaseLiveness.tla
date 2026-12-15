@@ -53,9 +53,11 @@ Heartbeat(s) ==
     /\ UNCHANGED <<up, owner, seen, mem, churn>>
 
 \* pool.go reconcile: v2_claim_partitions takes up to share - owned of the partitions with no owner
-\* or an expired owner, lowest ids first, then ListOwnedPartitions. The row locks (SKIP LOCKED) are
-\* left out. With LeaseInClaim the same statement renews the lease first, so a claim that fails
-\* renews nothing and is not a step.
+\* or an expired owner, lowest ids first, and returns what the process owns afterwards. The row
+\* locks are left out: SKIP LOCKED on the partitions, and FOR SHARE on an expired owner's process
+\* row, which makes a takeover and that owner's renewal one after the other, as this one step does.
+\* With LeaseInClaim the same statement renews the lease first, so a claim that fails renews nothing
+\* and is not a step.
 Claim(s) ==
     /\ up[s] /\ pc[s] = "claim" /\ s \notin NoClaim
     /\ LeaseInClaim => Renews(s)

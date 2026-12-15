@@ -9,9 +9,13 @@ WHERE
     process_id = @process_id::uuid;
 
 -- name: ClaimPartitions :many
--- Renews the scheduler's lease and claims its fair share, in one transaction.
+-- Renews the scheduler's lease, claims its fair share and lists every partition it holds afterwards,
+-- in one statement.
 SELECT
-    v2_claim_partitions(@process_id::uuid, @ttl::interval)::smallint AS partition_id;
+    c.partition_id::smallint AS partition_id,
+    c.generation::bigint AS generation
+FROM
+    v2_claim_partitions(@process_id::uuid, @ttl::interval) c;
 
 -- name: ReleasePartitions :one
 SELECT
@@ -30,18 +34,6 @@ FROM
 WHERE
     kind = 'SCHEDULER'
     AND expires_at > now();
-
--- name: ListOwnedPartitions :many
-SELECT
-    id,
-    active_chunk_id,
-    generation
-FROM
-    v2_partition
-WHERE
-    owner_process_id = @process_id::uuid
-ORDER BY
-    id;
 
 -- name: ListPartitions :many
 SELECT

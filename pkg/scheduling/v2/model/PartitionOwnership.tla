@@ -19,8 +19,9 @@ Init ==
 Locked == \E s \in Procs : writing[s]
 
 \* pool.go reconcile: ClaimPartitions (v2_claim_partitions with a TTL: renews or re-creates the
-\* process row, then claims when P has no owner or the owner's row expired; then
-\* ListOwnedPartitions), then setOwned.
+\* process row, claims when P has no owner or the owner's row expired, and returns what the process
+\* owns, in one statement), then setOwned. One step: a takeover holds the expired owner's process
+\* row FOR SHARE, so that owner's renewal waits for the takeover and then finds P gone.
 Tick(s) ==
     LET live2 == [live EXCEPT ![s] = TRUE]
         claim == owner # s /\ (owner = None \/ ~live2[owner]) /\ ~Locked

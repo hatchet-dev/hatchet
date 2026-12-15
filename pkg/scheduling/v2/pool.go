@@ -17,9 +17,9 @@ import (
 )
 
 type PoolOpts struct {
-	// OwnershipInterval is how often the process claims partitions, which also renews its lease.
-	// The lease is three intervals; the process stops acting for its partitions one interval before
-	// the lease it last renewed expires.
+	// OwnershipInterval is how often the process claims partitions, which also renews its lease,
+	// and how often it places new tenants. The lease is three intervals; the process stops acting
+	// for its partitions one interval before the lease it last renewed expires.
 	OwnershipInterval time.Duration
 	// RollInterval is how often the roller looks at the owned partitions.
 	RollInterval time.Duration
@@ -77,10 +77,16 @@ func (p *SchedulingPool) ProcessID() uuid.UUID {
 	return p.processID
 }
 
-// Owned returns the grants this process holds as of its last ownership tick, ordered by partition.
+// Owned returns the grants this process holds as of its last ownership tick, ordered by partition,
+// and nothing once the local deadline has passed, even while the callback that reports the drop is
+// still busy with the previous change.
 func (p *SchedulingPool) Owned() []repov2.Grant {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	if !time.Now().Before(p.deadline) {
+		return nil
+	}
 
 	return p.owned
 }
@@ -101,7 +107,7 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(3)
+	wg.Add(4)
 
 	go func() {
 		defer wg.Done()
@@ -111,6 +117,12 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 	go func() {
 		defer wg.Done()
 		p.loop(ctx, p.opts.OwnershipInterval, p.reconcile)
+	}()
+
+	// placement has a loop of its own: a tenant whose placement is slow must not hold up the lease
+	go func() {
+		defer wg.Done()
+		p.loop(ctx, p.opts.OwnershipInterval, p.place)
 	}()
 
 	go func() {
@@ -170,7 +182,7 @@ func (p *SchedulingPool) ttl() time.Duration {
 }
 
 // reconcile is the ownership tick: renew the lease and claim a fair share of partitions in one
-// statement, place new tenants, and record what this process owns.
+// statement, and record what this process owns.
 func (p *SchedulingPool) reconcile(ctx context.Context) {
 	ctx, span := telemetry.NewSpan(ctx, "v2-scheduler-reconcile-ownership")
 	defer span.End()
@@ -192,11 +204,17 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 	p.registered.Store(true)
 	p.renewed(sent)
 
-	if err := sched.PlaceTenants(ctx); err != nil {
+	p.setOwned(p.releaseExcess(ctx, owned))
+}
+
+// place is the placement tick: put the tenants no scheduler has placed yet on a partition.
+func (p *SchedulingPool) place(ctx context.Context) {
+	ctx, span := telemetry.NewSpan(ctx, "v2-scheduler-place-tenants")
+	defer span.End()
+
+	if err := p.repo.Scheduler().PlaceTenants(ctx); err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: could not place tenants")
 	}
-
-	p.setOwned(p.releaseExcess(ctx, owned))
 }
 
 // renewed moves the local deadline after a claim sent at sent renewed the lease. The database set

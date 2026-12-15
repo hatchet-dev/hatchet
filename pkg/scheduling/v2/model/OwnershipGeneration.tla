@@ -53,9 +53,9 @@ Locked == \E s \in Procs : writing[s]
 \* and the fence compares it. The pass on the scheduler branch passes none yet.
 Fence(s) == owner = s /\ (Generation => mgrGen[s] = gen)
 
-\* pool.go reconcile, database half: v2_claim_partitions renews the lease and claims (P has no owner
-\* or its owner expired, and the row is not locked; the claim bumps v2_partition.generation), then
-\* ListOwnedPartitions.
+\* pool.go reconcile, database half: v2_claim_partitions renews the lease, claims (P has no owner
+\* or its owner expired, and the row is not locked; the claim bumps v2_partition.generation) and
+\* returns the grants, in one statement.
 Claim(s) ==
     LET live2 == [live EXCEPT ![s] = TRUE]
         claim == owner # s /\ (owner = None \/ ~live2[owner]) /\ ~Locked
