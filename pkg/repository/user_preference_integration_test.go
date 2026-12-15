@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -35,14 +34,20 @@ func TestUserPreference(t *testing.T) {
 		require.NoError(t, err)
 
 		dark := sqlcv1.NullV1UserTheme{V1UserTheme: sqlcv1.V1UserThemeDark, Valid: true}
-		paris := pgtype.Text{String: "Europe/Paris", Valid: true}
+		paris := "Europe/Paris"
 
-		t.Run("a user who never saved preferences has none set", func(t *testing.T) {
+		t.Run("a user who never saved preferences gets the defaults", func(t *testing.T) {
 			pref, err := users.GetUserPreference(ctx, user.ID)
 			require.NoError(t, err)
 			assert.Equal(t, user.ID, pref.UserID)
 			assert.False(t, pref.Theme.Valid)
-			assert.False(t, pref.Timezone.Valid)
+			assert.Equal(t, "UTC", pref.Timezone)
+		})
+
+		t.Run("the first saved theme stores the default time zone", func(t *testing.T) {
+			pref, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{SetTheme: true, Theme: dark})
+			require.NoError(t, err)
+			assert.Equal(t, "UTC", pref.Timezone)
 		})
 
 		t.Run("setting one preference leaves the other unchanged", func(t *testing.T) {
@@ -60,11 +65,11 @@ func TestUserPreference(t *testing.T) {
 			assert.Equal(t, paris, stored.Timezone)
 		})
 
-		t.Run("writing a null value unsets the preference", func(t *testing.T) {
-			pref, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{SetTimezone: true})
+		t.Run("writing a null theme unsets it", func(t *testing.T) {
+			pref, err := users.UpdateUserPreference(ctx, user.ID, &v1.UpdateUserPreferenceOpts{SetTheme: true})
 			require.NoError(t, err)
-			assert.False(t, pref.Timezone.Valid)
-			assert.Equal(t, dark, pref.Theme)
+			assert.False(t, pref.Theme.Valid)
+			assert.Equal(t, paris, pref.Timezone)
 		})
 
 		return nil
