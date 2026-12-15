@@ -135,10 +135,11 @@ RunCancels(s) ==
             /\ foreignWrite' = (foreignWrite \/ owner # s)
     /\ UNCHANGED <<owner, gen, live, listed, believes, mgrGen, pass, writing, staleWrite>>
 
-\* No successful claim for the TTL: a stall, a pause, the database unreachable. Nothing stops the
-\* scheduler's loops: it goes on believing it owns P until a tick lists what it owns.
+\* No successful claim for the TTL: a stall, a pause, the database unreachable, also between a claim
+\* and its setOwned. Nothing stops the scheduler's loops: it goes on believing it owns P until a tick
+\* lists what it owns.
 LeaseExpires(s) ==
-    /\ live[s] /\ listed[s] = NoTick
+    /\ live[s]
     /\ live' = [live EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<owner, gen, listed, believes, mgrGen, memv, pass, cancels, writing, dbv,
                    staleWrite, foreignWrite>>

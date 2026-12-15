@@ -355,7 +355,8 @@ func TestDeleteExpiredProcesses_ReleasesTheirPartitions(t *testing.T) {
 
 	// A stalls past its lease, and the cleanup of expired processes deletes its row
 	mustExec(t, pool, `UPDATE v2_process SET expires_at = now() - INTERVAL '1 minute' WHERE process_id = $1`, a)
-	mustExec(t, pool, `SELECT v2_delete_expired_processes(now())`)
+	deleted := queryOne[int32](t, pool, `SELECT v2_delete_expired_processes(now())`)
+	require.EqualValues(t, 1, deleted, "precondition: the cleanup deleted A's row")
 
 	orphaned := queryOne[int64](t, pool, `
 		SELECT count(*) FROM v2_partition p

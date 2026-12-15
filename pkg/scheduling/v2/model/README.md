@@ -130,7 +130,7 @@ stateDiagram-v2
 | `today-cancel` | no | no | `OwnerOnlyWrites` **breaks** in 8 steps |
 | `today-regain` | no | yes | `FreshDecisions` **breaks** in 12 steps |
 | `generation-only` | yes | no | `OwnerOnlyWrites` **breaks**: the two changes are needed together |
-| `fixed` | yes | yes | the three rules **hold**, 21,486 states |
+| `fixed` | yes | yes | the three rules **hold**, 60,772 states |
 | `fixed-believers` | yes | yes | `OneBeliever` **breaks**: two schedulers can believe, and it does no harm |
 
 `today-cancel`: A claims P and starts its manager; A's pass commits and has cancels to run; A misses heartbeats for the TTL; B claims P; A's cancels commit. The next owner then decides from memory that lacks them.
@@ -194,6 +194,7 @@ Deleting `\/ ~live2[owner[p]]` from `claimable` breaks `healthy`: a crashed proc
 - Row locks in the claim, tenant placement and chunks.
 - The claim's snapshot: a claim can take a partition from an owner whose renewal commits meanwhile, and until that owner's next tick both run a manager for it, so `OneManager` does not hold across that window in the code. The fence refuses the old owner's writes.
 - The fence and batches in flight; `PartitionOwnership.tla` covers those.
+- The order inside `ReleaseExcess`: the pool releases, then publishes the list with `setOwned`, and a lease that lapses between the two is not a state here. `OwnershipGeneration.tla` lets a lease lapse between a claim and `setOwned`.
 - New process ids on restart: a name is reused only once nothing is left of it.
 
 
