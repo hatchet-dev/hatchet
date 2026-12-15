@@ -321,6 +321,7 @@ WITH expiring_tokens AS (
             t0."nextAlertAt" <= NOW()
         )
         AND t0."internal" = false
+        AND t0."ephemeral" = false
     FOR UPDATE SKIP LOCKED
     LIMIT 100
 )

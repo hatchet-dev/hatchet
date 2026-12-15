@@ -431,6 +431,9 @@ type CreateAPITokenRequest struct {
 	// Capabilities The capabilities that decide which REST operations and gRPC procedures the token can call, e.g. ["worker"] or ["events:push"]. Defaults to ["all"].
 	Capabilities *[]string `json:"capabilities,omitempty"`
 
+	// Ephemeral Mark the token as short-lived, such as one minted by `hatchet login`, so it does not trigger expiring-token alerts. Defaults to false.
+	Ephemeral *bool `json:"ephemeral,omitempty"`
+
 	// ExpiresIn The duration for which the token is valid.
 	ExpiresIn *string `json:"expiresIn,omitempty" validate:"omitnil,duration"`
 

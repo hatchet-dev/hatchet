@@ -17,7 +17,8 @@ INSERT INTO "APIToken" (
     "internal",
     "readOnly",
     "capabilities",
-    "runContext"
+    "runContext",
+    "ephemeral"
 ) VALUES (
     coalesce(@id::uuid, gen_random_uuid()),
     CURRENT_TIMESTAMP,
@@ -28,7 +29,8 @@ INSERT INTO "APIToken" (
     COALESCE(sqlc.narg('internal')::boolean, FALSE),
     @readOnly::boolean,
     sqlc.narg('capabilities')::text[],
-    sqlc.narg('runContext')::jsonb
+    sqlc.narg('runContext')::jsonb,
+    @ephemeral::boolean
 ) RETURNING *;
 
 -- name: PruneRunTokens :execrows

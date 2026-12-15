@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	defaultLoginHost = "https://cloud.onhatchet.run"
+	defaultLoginHost = "https://cloud.hatchet.run"
 	loginTimeout     = 5 * time.Minute
 
 	// loginTokenIdField marks a profile whose token 'hatchet login' created, so logout revokes only those.
