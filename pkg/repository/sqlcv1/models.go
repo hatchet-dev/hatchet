@@ -4226,7 +4226,7 @@ type V1UserPreference struct {
 	UserID    uuid.UUID          `json:"user_id"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-	Theme     NullV1UserTheme    `json:"theme"`
+	Theme     V1UserTheme        `json:"theme"`
 	Timezone  string             `json:"timezone"`
 }
 
