@@ -150,6 +150,8 @@ type HandleBranchResult struct {
 	EventLogFile *sqlcv1.V1DurableEventLogFile
 	NodeId       int64
 	BranchId     int64
+	// no branch was created, and the caller must not enqueue a replay of the task
+	TaskCannotBeReplayed bool
 }
 
 type IncrementDurableTaskInvocationCountsOpts struct {
@@ -2992,9 +2994,10 @@ func (r *durableEventsRepository) handleBranch(ctx context.Context, tenantId uui
 
 		if len(tasksThatCannotBeReplayed) > 0 {
 			return &HandleBranchResult{
-				NodeId:       nodeId,
-				BranchId:     logFile.LatestBranchID,
-				EventLogFile: logFile,
+				NodeId:               nodeId,
+				BranchId:             logFile.LatestBranchID,
+				EventLogFile:         logFile,
+				TaskCannotBeReplayed: true,
 			}, nil
 		}
 	}
