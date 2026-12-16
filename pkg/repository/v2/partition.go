@@ -194,7 +194,9 @@ func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namesp
 
 // ResolveID is Resolve for a row that names its namespace by surrogate (v2_tenant_namespace.id, as
 // the run-side views do): the placement and the namespace's name. A surrogate that is not one of
-// the tenant's namespaces is not found, so a run read by id alone still answers only to its tenant.
+// tenantID's namespaces is not found: the row's tenant and its namespace must agree. The caller's
+// right to the tenant is not checked here; the API's authorization does that against the tenant
+// the row names (api/v1/server/authz).
 func (c *PartitionCache) ResolveID(ctx context.Context, tenantID uuid.UUID, tenantNamespaceID int64) (Placement, string, error) {
 	key, ok := c.keyOf(tenantID, tenantNamespaceID)
 
