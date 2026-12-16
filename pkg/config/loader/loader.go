@@ -972,6 +972,10 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	v2PoolConfig.ConnConfig.Tracer = newOTelPgxTracer()
 	v2PoolConfig.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(cf.Runtime.V2StatementTimeout.Milliseconds(), 10)
 	v2PoolConfig.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(cf.Runtime.V2IdleInTransactionTimeout.Milliseconds(), 10)
+	// every statement is planned for the table as it is: pgx prepares each statement and Postgres would
+	// otherwise cache a generic plan after five runs, and a generic plan built while a hot table is one
+	// page (a drained backlog, truncated by vacuum) is a sequential scan that outlives the refill
+	v2PoolConfig.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
 
 	v2Pool, err := pgxpool.NewWithConfig(context.Background(), v2PoolConfig)
 
