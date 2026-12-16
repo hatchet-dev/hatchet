@@ -2,10 +2,7 @@ package v2
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"reflect"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -48,129 +45,6 @@ func isColdErr(err, target error) bool {
 // between the chunk list and the probe) and the object store is the place to look.
 func useCold(err error) bool {
 	return IsChunkOffloaded(err)
-}
-
-func (c *coldChunkReader) ReadUserEvents(ctx context.Context, chunk Chunk, tenantNamespaceID int64, q UserEventQuery) ([]EventRow, error) {
-	if chunk.Retained() {
-		rows, err := c.pg.ReadUserEvents(ctx, chunk, tenantNamespaceID, q)
-
-		if err == nil || !useCold(err) {
-			return rows, err
-		}
-	}
-
-	events, err := c.coldUserEvents(ctx, chunk, tenantNamespaceID, q)
-
-	if err != nil {
-		return nil, err
-	}
-
-	if q.Limit > 0 && len(events) > q.Limit {
-		events = events[:q.Limit]
-	}
-
-	return events, nil
-}
-
-func (c *coldChunkReader) CountUserEvents(ctx context.Context, chunk Chunk, tenantNamespaceID int64, q UserEventQuery) (int64, error) {
-	if chunk.Retained() {
-		n, err := c.pg.CountUserEvents(ctx, chunk, tenantNamespaceID, q)
-
-		if err == nil || !useCold(err) {
-			return n, err
-		}
-	}
-
-	events, err := c.coldUserEvents(ctx, chunk, tenantNamespaceID, q)
-
-	if err != nil {
-		return 0, err
-	}
-
-	if q.Limit > 0 && len(events) > q.Limit {
-		return int64(q.Limit), nil
-	}
-
-	return int64(len(events)), nil
-}
-
-// coldUserEvents is the user events of the namespace's topic range in the chunk's object, newest
-// first, with q's header filters applied in Go (the Postgres reader applies them in SQL).
-func (c *coldChunkReader) coldUserEvents(ctx context.Context, chunk Chunk, tenantNamespaceID int64, q UserEventQuery) ([]EventRow, error) {
-	events, err := c.cold.ReadNamespace(ctx, chunk.ID, tenantNamespaceID, q.From, q.To, []EventKind{EventKindUserEventReceived}, 0)
-
-	if err != nil {
-		return nil, offloaded(chunk, err)
-	}
-
-	var filter map[string]json.RawMessage
-
-	if len(q.Metadata) > 0 {
-		if err := json.Unmarshal(q.Metadata, &filter); err != nil {
-			return nil, err
-		}
-	}
-
-	out := make([]EventRow, 0, len(events))
-
-	for i := len(events) - 1; i >= 0; i-- {
-		ev := events[i]
-
-		if len(q.EventIDs) > 0 && !slices.Contains(q.EventIDs, ev.TopicID) {
-			continue
-		}
-
-		hdr, err := HeaderOf(ev.Payload)
-
-		if err != nil {
-			continue
-		}
-
-		if len(q.Keys) > 0 || len(filter) > 0 {
-			var h UserEventHeader
-
-			if json.Unmarshal(hdr, &h) != nil {
-				continue
-			}
-
-			if len(q.Keys) > 0 && !slices.Contains(q.Keys, h.Key) {
-				continue
-			}
-
-			if len(filter) > 0 && !jsonContains(h.AdditionalMetadata, filter) {
-				continue
-			}
-		}
-
-		out = append(out, eventRowOf(ev.ID, ev.TenantNamespaceID, ev.TopicID, int16(ev.Kind), ev.InsertedAt, hdr, chunk.ID))
-	}
-
-	return out, nil
-}
-
-// jsonContains is jsonb's @> for an object filter: every pair of the filter is in the document.
-func jsonContains(doc []byte, filter map[string]json.RawMessage) bool {
-	var have map[string]json.RawMessage
-
-	if json.Unmarshal(doc, &have) != nil {
-		return false
-	}
-
-	for k, want := range filter {
-		got, ok := have[k]
-
-		if !ok {
-			return false
-		}
-
-		var a, b any
-
-		if json.Unmarshal(got, &a) != nil || json.Unmarshal(want, &b) != nil || !reflect.DeepEqual(a, b) {
-			return false
-		}
-	}
-
-	return true
 }
 
 func (c *coldChunkReader) ReadTopic(ctx context.Context, chunk Chunk, tenantNamespaceID int64, topicID uuid.UUID) ([]LogEvent, error) {
