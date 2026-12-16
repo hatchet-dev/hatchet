@@ -10,6 +10,9 @@
 -- projections off the event log. Events produce UPDATEs and INSERTs into the view tables. The v2 engine
 -- is extremely careful and conservative about UPDATEs, as a primary design goal for Hatchet v2 is to
 -- reduce autovacuum pressure caused by dead tuples. Wherever possible, UPDATEs aim to be HOT (heap-only tuples).
+-- These projections are called "views" and you can identify a view because it contains the following fields:
+--   last_event_id  the id of the last event applied
+--   chunk_ranges   the chunks the topic has events in, as an int8multirange over chunk ids
 --
 -- The event log is written into a set of partitions. Each (tenant, namespace) tuple is assigned to a partition.
 -- Partitions are owned by a set of processes; each v2_process_kind and partition is owned by a single process
@@ -837,7 +840,6 @@ CREATE TYPE v2_task_version_wait_kind AS ENUM (
     'USER_EVENT',
     'PARENT_OVERRIDE'
 );
--- what a satisfied wait does to the task: shared by v2_task_version_wait_condition and v2_wait_condition
 CREATE TYPE v2_wait_action AS ENUM (
     'CREATE',
     'QUEUE',
@@ -845,55 +847,21 @@ CREATE TYPE v2_wait_action AS ENUM (
     'SKIP'
 );
 
--- One row per task definition, identified by (tenant_id, namespace, name): a task a worker runs,
--- with its action, timeouts, retries and policies. There is no kind: a DAG is a definition whose
--- action is the DAG operator's and whose shape is a v2_dag_version row (section 11); a DAG's steps
--- are definitions of their own that the operator runs as the DAG run's children. A task references
--- exactly one version row, so "what is the configuration of this task" is one primary-key lookup
--- plus the policy child tables below.
---
--- A definition (tenant_id, namespace, name) has one row per version string it was registered with,
--- each MUTABLE in place. Registration without a version overwrites the latest row (v0 when there
--- is none); registration with a version
--- overwrites that version's row, inserting it and making it the latest when it is new. Latest means
--- most recently registered, not highest; runs resolve the is_latest row, tasks reference their
--- version row by id for life. An overwrite is skipped
--- when the checksum is unchanged; queue and action_id are snapshotted onto the task row so an
--- overwrite never moves a queued task. A DAG's steps are definitions of their own, named
--- "<dag>/<readable id>", registered by the same call under the DAG's version; the DAG's shape
--- (which steps, their edges, the on-failure step) is the DAG operator's and lives in v2_dag_version
--- and v2_dag_step (section 11), not here. Pause is set on every version row of the definition. Deletion is a tombstone
--- (deleted_at); the unique indexes exclude tombstones so the name can be registered again.
---
--- Policies that were satellite tables (concurrency, rate limits, desired worker labels,
--- slot requests, wait conditions) are child tables keyed by task_version_id, defined after this
--- table. A registration that changes the checksum replaces a version's child rows wholesale in the
--- registration transaction (delete, then insert); they are read once per
--- task at insert time (expressions) or once per version by the scheduler (limits), never filtered on
--- in SQL. The child tables carry no foreign keys, so registration is a plain batch of inserts, and
--- nothing cascades: a version row is never deleted, only tombstoned, and its children stay with it.
--- The single-valued policies (batching, idempotency) are typed columns on the row itself.
---
--- The row and its children are the projection of TASK_VERSION_* events on the version's topic
--- (topic_id, not id: see below): the registration appends TASK_VERSION_PUT and publishes the wake-up
--- on the partition's subject, and the scheduler refreshes its cache from the event.
+-- v2_task_version stores the configuration for a single task, along with auxiliary tables. versions
+-- are mutable and are keyed by a UUID v4 id (migrated from v0). versions are incremented when the 
+-- `version` column is modified, though a `checksum` is still maintained to skip write transactions
+-- whenever possible. the `name` of a task is also uniquely identifying within a (tenant_id, namespace).
 CREATE TABLE v2_task_version (
     tenant_id                  uuid                      NOT NULL,
     namespace                  hatchet_resource_id       NOT NULL,
-    -- log pointer: the row and its children are the projection of TASK_VERSION_* events on topic_id,
-    -- written by the registration pipeline in the same batch as the event.
-    -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
     last_event_id              bigint,
     chunk_ranges               int8multirange,
-    -- UUIDv4, deliberately: v0 workflow ids are copied into this column at cutover, and tasks
-    -- reference it for life. It is therefore NOT the version's topic.
+    -- UUIDv4, deliberately: this is migrated from v0 workflow ids for backwards compatibility
     id                         uuid                      NOT NULL DEFAULT gen_random_uuid(),
-    -- the version's topic in the log, a UUIDv7 like every topic, minted by the writer that creates
-    -- the row (the row is the mapping from version id to topic, as v2_rate_limit.topic_id is for keys)
     topic_id                   uuid                      NOT NULL DEFAULT v2_uuid7(),
     -- the user-facing name; a DAG's steps are definitions of their own named "<dag name>/<readable id>"
     name                       hatchet_resource_id       NOT NULL,
-    -- semver as the API sent it, normalized to a leading v; v0 when the API sent none
+    -- semver as the API sent it, normalized to a leading v
     version                    text                      NOT NULL DEFAULT 'v0',
     -- the version runs resolve to: the most recently registered one, exactly one per root name
     is_latest                  boolean                   NOT NULL DEFAULT true,
@@ -963,22 +931,18 @@ CREATE TABLE v2_task_version (
     CONSTRAINT v2_task_version_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
--- resolve a name to the version runs use (trigger, cron, schedule, API run)
+-- query by name (trigger, cron, schedule, API run)
 CREATE UNIQUE INDEX v2_task_version_latest_idx ON v2_task_version (tenant_id, namespace, name)
     WHERE is_latest AND deleted_at IS NULL;
--- resolve a name and version to its row (registration)
+
+-- query by name and version (registration)
 CREATE UNIQUE INDEX v2_task_version_version_idx ON v2_task_version (tenant_id, namespace, name, version)
     WHERE deleted_at IS NULL;
 
 -- Registration rewrites the row in place; fillfactor leaves room for those updates to stay HOT.
 ALTER TABLE v2_task_version SET (fillfactor = 80);
 
--- The policy child tables. Every primary key starts with task_version_id, so a version's policy is one
--- index range per table; rows are replaced wholesale by registration and never updated in place.
-
--- position is the order a task holds the strategies in. shared_strategy_name names a
--- v2_concurrency_strategy of the same namespace, whose limit then applies and whose columns are not
--- copied here.
+-- `position` is the order of the concurrency strategies for a given version.
 CREATE TABLE v2_task_version_concurrency (
     task_version_id       uuid                           NOT NULL,
     position              smallint                       NOT NULL,
@@ -994,10 +958,6 @@ CREATE TABLE v2_task_version_concurrency (
     )
 );
 
--- One row per limit a task consumes. key is the limit's name as the SDK sent it; key_expression and
--- units_expression, when set, are CEL over the input and override key and units when the task is
--- inserted; likewise limit_expression and duration_expression override limit_value and duration (the
--- SDK sends all four dynamic forms on CreateTaskRateLimit).
 CREATE TABLE v2_task_version_rate_limit (
     task_version_id   uuid     NOT NULL,
     key               hatchet_key NOT NULL,
@@ -1023,7 +983,7 @@ CREATE TABLE v2_task_version_desired_worker_label (
     CONSTRAINT v2_task_version_desired_worker_label_value_check CHECK ((str_value IS NULL) <> (int_value IS NULL))
 );
 
--- the default slot is implied and never has a row
+-- important: the default slot is implied and never has a row
 CREATE TABLE v2_task_version_slot_request (
     task_version_id  uuid     NOT NULL,
     slot_type        hatchet_resource_id NOT NULL,
@@ -1031,9 +991,7 @@ CREATE TABLE v2_task_version_slot_request (
     CONSTRAINT v2_task_version_slot_request_pkey PRIMARY KEY (task_version_id, slot_type)
 );
 
--- the conditions a task of this version registers in v2_wait_condition
--- when it is created (SLEEP, USER_EVENT) or that the DAG operator evaluates against a parent's output
--- (PARENT_OVERRIDE). position orders them; or_group_id groups the alternatives of one OR.
+-- conditions, registered in v2_wait_condition on trigger
 CREATE TABLE v2_task_version_wait_condition (
     task_version_id     uuid                       NOT NULL,
     position            smallint                   NOT NULL,
@@ -1053,9 +1011,6 @@ CREATE TABLE v2_task_version_wait_condition (
     )
 );
 
--- event key -> task versions to run. Rewritten by the registration transaction, so a lookup never has
--- to consult the version row's event_triggers. Primary key order is the lookup: a user event on a
--- namespace resolves its triggers with one index range.
 CREATE TABLE v2_task_version_event_trigger (
     tenant_id        uuid  NOT NULL,
     namespace        hatchet_resource_id NOT NULL,
@@ -1066,10 +1021,7 @@ CREATE TABLE v2_task_version_event_trigger (
 
 CREATE INDEX v2_task_version_event_trigger_task_version_idx ON v2_task_version_event_trigger (task_version_id);
 
--- Shared (formerly tenant-scoped) concurrency strategies, referenced by name from
--- v2_task_version_concurrency.shared_strategy_name. Scoped to the namespace, not the tenant: a limit is
--- enforced by exactly one single-threaded scheduler, and the scheduler is per namespace. Mutable in
--- place; the scheduler reloads it from the CONCURRENCY_STRATEGY_* event on its topic.
+-- namespace-scoped concurrency strategies, shared between tasks
 CREATE TABLE v2_concurrency_strategy (
     tenant_id            uuid                           NOT NULL,
     namespace            hatchet_resource_id            NOT NULL,
@@ -1090,29 +1042,10 @@ CREATE TABLE v2_concurrency_strategy (
     CONSTRAINT v2_concurrency_strategy_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
-
 -- -----------------------------------------------------------------------------------------------------
--- 5. Views
+-- 5. Task and durable log views
 -- -----------------------------------------------------------------------------------------------------
 --
--- A view is the projection of one topic's events onto a row. Every view row carries:
---   last_event_id  the id of the last event applied; an event is applied only if its id is greater,
---                  which makes re-applying a batch after a retry a no-op
---   chunk_ranges   the chunks the topic has events in, as an int8multirange over chunk ids
---                  (v2_append_chunk). Chunk ids are consecutive within a partition and a topic lives
---                  on one partition, so a task that finishes inside one chunk holds one single-element
---                  range, a 24-hour durable task one range of ~100 chunks, and a topic that never
---                  stops (a tenant's user-event firehose) still one range. The column is bounded by
---                  the number of gaps in a topic's activity, not by its age.
--- The view row is therefore also the per-topic index into the log: replay = read the row, then one
--- range read (Postgres) or one ranged GET (object store) per chunk in the ranges. Topics that need no
--- projected state can skip the view entirely and enumerate their partition's chunks through
--- v2_stream_chunk (partition_id, id) instead.
--- The same two columns sit on every other table that projects a topic (v2_worker, v2_task_version,
--- the triggers, rate limits and strategies of section 7, and the rows that belong to another topic's
--- projection: v2_wait_condition, v2_idempotency_key): the scheduler's tail reader skips an event at or
--- before the row's pointer, which is what makes re-reading the log after a snapshot a no-op. Every such
--- table begins with tenant_id, namespace, last_event_id, chunk_ranges, then its primary key (header).
 -- The run-side tables (v2_active_runs, v2_finalized_runs, v2_durable_task, v2_wait_condition) carry
 -- tenant_namespace_id (v2_tenant_namespace.id, the key the log's chunk tables and the OLAP rows use)
 -- in place of the namespace text: 8 bytes against a text in every row and every index entry, and the
@@ -1138,25 +1071,12 @@ CREATE TYPE v2_run_final_status AS ENUM (
     'SKIPPED'
 );
 
--- One row per task that is not yet finalized. A state change is one HOT update of one row.
---
--- Not partitioned: the row count is the number of in-flight tasks (at 1k tasks/s with a 10 s median
--- lifetime that is ~10k rows, with durable tasks perhaps ~1M), rows leave on finalize, and the table
--- has no retention. Partitioning would only add a key column.
---
--- Indexes are on immutable columns only. status, worker_id, timeout_at, retry_after and the other
--- mutable columns are deliberately unindexed: the namespace scheduler holds queues, slots and timers
--- in memory and rebuilds them from a scan of its namespaces on takeover (v2_active_runs_tenant_namespace_idx),
--- so there is no poller that needs them, and leaving them unindexed means every update is HOT.
--- fillfactor 70 leaves room on the page for those HOT chains between vacuums.
---
--- Not stored here: input (in the TASK_CREATED event, located by created_event_id and lower(chunk_ranges)),
--- the task's own configuration beyond the two snapshotted fields (one lookup through task_version_id),
--- its creation time (v2_uuid7_timestamp(id)).
+-- v2_active_runs are runs which are either queued or running. this is a high-churn table, lots of inserts and
+-- deletes and thus a lot of autovacuum. payload data such as the input is stored in the corresponding TASK_CREATED 
+-- event. 
 CREATE TABLE v2_active_runs (
     tenant_id              uuid                 NOT NULL,
     tenant_namespace_id    bigint               NOT NULL,            -- v2_tenant_namespace.id (section header)
-    -- log pointer
     last_event_id          bigint               NOT NULL,
     chunk_ranges           int8multirange          NOT NULL,
     id                     uuid                 NOT NULL,            -- UUIDv7; also the topic id
@@ -1190,7 +1110,7 @@ CREATE TABLE v2_active_runs (
     created_event_id       bigint               NOT NULL,            -- the TASK_CREATED event, in the first chunk; holds or references the input
     additional_metadata    jsonb,
 
-    -- projected state
+    -- projected state; HOT updates
     retry_count            integer              NOT NULL DEFAULT 0,
     app_retry_count        integer              NOT NULL DEFAULT 0,
     internal_retry_count   integer              NOT NULL DEFAULT 0,
@@ -1223,16 +1143,9 @@ ALTER TABLE v2_active_runs SET (
     autovacuum_vacuum_cost_limit = '2000'
 );
 
--- One row per finalized task, written once when the active row is deleted. Partitioned BY RANGE on
--- the UUIDv7 id (one partition per UTC day of task creation, see create_v2_uuid7_range_partition):
---   * a lookup by id alone prunes to one partition, so the primary key is just (id) and no caller
---     has to carry an inserted_at around;
---   * retention is DROP PARTITION, no deletes;
---   * the uuid range doubles as the retention key, by creation time.
--- No secondary indexes: listing, filtering and aggregation are the OLAP database's job. The row holds
--- what the core engine needs after finalization: the pointers to the creation and final events for
--- parents and durable replays, and the chunk list for the task detail page. last_event_id is kept
--- separately from finalized_event_id because a late event (a log line after completion) moves it.
+-- v2_finalized_runs is a range-partitioned table on the UUIDv7 id. the partitioning is used for quick
+-- data deletion, but every lookup should be by the pkey which should arbitrarily prune to one partition.
+-- runs move here after v2_active_runs.
 CREATE TABLE v2_finalized_runs (
     tenant_id            uuid                   NOT NULL,
     tenant_namespace_id  bigint                 NOT NULL,          -- v2_tenant_namespace.id, copied from the active row
@@ -1575,11 +1488,7 @@ CREATE TYPE v2_trigger_method AS ENUM (
     'API'
 );
 
--- Crons. Owned by the namespace scheduler: it loads its namespaces' crons with the snapshot it takes on
--- takeover, times the next occurrence of each in memory (as the v1 ticker did), and triggers one with
--- CRON_TRIGGERED on the cron's topic plus the task's TASK_CREATED in one batch. No Ticker, no per-cron
--- lease: the partition claim is the lease. Bound to the task name, not a version, so a cron triggers
--- the latest version and survives re-registration, as v1's PollCronSchedules does.
+-- v2_cron_triggers stores crons and when they'll fire next.
 CREATE TABLE v2_cron_trigger (
     tenant_id            uuid               NOT NULL,
     namespace            hatchet_resource_id NOT NULL,
@@ -1614,10 +1523,6 @@ CREATE UNIQUE INDEX v2_cron_trigger_name_idx ON v2_cron_trigger (tenant_id, name
 -- room for the per-trigger update of next_trigger_at / last_triggered_at to stay HOT
 ALTER TABLE v2_cron_trigger SET (fillfactor = 80);
 
--- One-off schedules. Same ownership as crons (loaded with the namespace snapshot, timed in memory);
--- the row is deleted when it triggers (the task's TASK_CREATED event records the schedule id), so the
--- table holds only the future. trigger_at is written once, so nothing here needs to stay HOT. Bound
--- to the task name for the same reason as a cron: the version is resolved when it triggers.
 CREATE TABLE v2_scheduled_trigger (
     tenant_id            uuid               NOT NULL,
     namespace            hatchet_resource_id NOT NULL,
@@ -1719,11 +1624,6 @@ CREATE TABLE v2_idempotency_key (
 -- eviction runs per owned namespace (the partition's roller sweeps the pairs placed on it), so the
 -- index is keyed like the primary key
 CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, namespace, expires_at);
-
--- Sections 8 to 13 follow the v2 conventions: snake_case
--- v2_ identifiers, timestamptz, explicit constraint names, foreign keys only between low-volume
--- configuration tables, namespace next to tenant_id wherever a worker or operator is involved, and
--- process liveness always resolved through v2_process.
 
 -- -----------------------------------------------------------------------------------------------------
 -- 8. Tenants, users and auth
