@@ -331,6 +331,7 @@ func (s *scheduler) satisfiedMessage(d delivery) *repov2.DispatchMessage {
 		SatisfiedStatus:   d.status,
 		SatisfiedChunkID:  d.chunkID,
 		SatisfiedEventID:  d.eventID,
+		SatisfiedDAG:      d.DAG,
 	}
 }
 

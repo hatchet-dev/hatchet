@@ -88,6 +88,9 @@ type DispatchMessage struct {
 	SatisfiedStatus  string    `json:"satisfied_status,omitempty"`
 	SatisfiedChunkID int64     `json:"satisfied_chunk_id,omitempty"`
 	SatisfiedEventID int64     `json:"satisfied_event_id,omitempty"`
+	// SatisfiedDAG: the waiting task is a DAG run, whose operator reads a step's result as the
+	// output the step returned (the dispatcher unwraps the {name: output} body for it)
+	SatisfiedDAG bool `json:"satisfied_dag,omitempty"`
 }
 
 // SatisfiedEntry is a durable log entry whose DURABLE_ENTRY_SATISFIED event is written and that

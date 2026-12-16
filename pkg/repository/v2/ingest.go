@@ -996,7 +996,7 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 
 	for _, q := range qs {
 		e := &SatisfiedEntry{
-			Waiter:   Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID},
+			Waiter:   Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID, DAG: q.msg.SatisfiedDAG},
 			TenantID: q.msg.TenantID,
 			Status:   q.msg.SatisfiedStatus,
 			Trace:    q.msg.Trace,
