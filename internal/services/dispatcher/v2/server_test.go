@@ -65,9 +65,10 @@ func assignedDurableTask(ctx context.Context, t *testing.T) (d *Dispatcher, tena
 	noErr(repo.Partitions().Refresh(ctx))
 
 	cfg, err := repo.Configs().PutTaskConfig(ctx, tenantID, namespace, repov2.PutTaskConfigOpts{
-		Name:     "durable",
-		Checksum: uuid.NewString(),
-		Sticky:   sqlcv2.V2StickyStrategyNONE,
+		Name:            "durable",
+		Checksum:        uuid.NewString(),
+		DefaultPriority: 1,
+		Sticky:          sqlcv2.V2StickyStrategyNONE,
 		TaskConfigOpts: repov2.TaskConfigOpts{
 			ActionID:         "action:durable",
 			IsDurable:        true,

@@ -131,7 +131,7 @@ func TestFlows(t *testing.T) {
 			"last_event_id":       created[0].ID,
 		}, task)
 
-		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", nil, task)
+		expectRow(ctx, t, "v2_durable_task", "task_id = $1", nil, task)
 	})
 
 	t.Run("start_then_complete", func(t *testing.T) {
@@ -243,7 +243,7 @@ func TestFlows(t *testing.T) {
 			"parent_task_id": parent,
 		}, child)
 
-		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", row{
+		expectRow(ctx, t, "v2_durable_task", "task_id = $1", row{
 			"latest_node_id":         1,
 			"latest_satisfied_order": 0,
 			"last_event_id":          parentLog[2].ID,
@@ -280,7 +280,7 @@ func TestFlows(t *testing.T) {
 		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "parent_task_id": parent}, child)
 		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, child)
 		expectRow(ctx, t, "v2_active_runs", "id = $1", row{"status": "RUNNING"}, parent)
-		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", row{
+		expectRow(ctx, t, "v2_durable_task", "task_id = $1", row{
 			"latest_node_id":         1,
 			"latest_satisfied_order": 1,
 			"last_event_id":          parentLog[3].ID,
@@ -300,7 +300,7 @@ func TestFlows(t *testing.T) {
 
 		expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED", "finalized_event_id": parentLog[4].ID}, parent)
 		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, parent)
-		expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", nil, parent)
+		expectRow(ctx, t, "v2_durable_task", "task_id = $1", nil, parent)
 	})
 
 	t.Run("worker_registers_then_heartbeats", func(t *testing.T) {
@@ -366,7 +366,7 @@ func TestLateChild(t *testing.T) {
 
 	expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, child)
 	expectRow(ctx, t, "v2_finalized_runs", "id = $1", row{"status": "COMPLETED"}, parent)
-	expectRow(ctx, t, "v2_durable_log_view", "task_id = $1", nil, parent)
+	expectRow(ctx, t, "v2_durable_task", "task_id = $1", nil, parent)
 	expectRow(ctx, t, "v2_wait_condition", "task_id = $1", nil, parent)
 
 	expectLog(ctx, t, tenantID, parent, "parent",
@@ -1084,7 +1084,7 @@ func checkSatisfiedOrder(ctx context.Context, t *testing.T, topics map[uuid.UUID
 
 	views := map[uuid.UUID]int64{}
 
-	rows, err := pool.Query(ctx, `SELECT task_id, latest_satisfied_order FROM v2_durable_log_view WHERE task_id = ANY($1::uuid[])`, parents)
+	rows, err := pool.Query(ctx, `SELECT task_id, latest_satisfied_order FROM v2_durable_task WHERE task_id = ANY($1::uuid[])`, parents)
 
 	if err != nil {
 		t.Fatal(err)
@@ -1169,7 +1169,7 @@ func checkSatisfiedOrder(ctx context.Context, t *testing.T, topics map[uuid.UUID
 		}
 
 		if order, ok := views[parent]; ok && order != rank {
-			r.fail("parent %s: v2_durable_log_view.latest_satisfied_order is %d, the topic has %d DURABLE_ENTRY_SATISFIED events %v; topic events %s",
+			r.fail("parent %s: v2_durable_task.latest_satisfied_order is %d, the topic has %d DURABLE_ENTRY_SATISFIED events %v; topic events %s",
 				parent, order, rank, detail, describe(evs))
 		}
 
@@ -1261,7 +1261,7 @@ func checkViewsMatchLog(ctx context.Context, t *testing.T, tenantID uuid.UUID, t
 
 	noErr(t, rows.Err())
 
-	durable, err := pool.Query(ctx, `SELECT task_id FROM v2_durable_log_view WHERE tenant_id = $1`, tenantID)
+	durable, err := pool.Query(ctx, `SELECT task_id FROM v2_durable_task WHERE tenant_id = $1`, tenantID)
 	noErr(t, err)
 
 	ids, err := pgx.CollectRows(durable, pgx.RowTo[uuid.UUID])

@@ -303,22 +303,27 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 			return nil, fmt.Errorf("could not find parent task: %w", parentErr)
 		}
 
-		// v1 dedupes a spawn that names an index, by key when it has one, else by index: a spawn the
-		// parent already made is answered before anything else is required of the parent (a repeat
-		// of a spawn whose response was lost must find its child even after the parent ended)
+		// v1 dedupes a spawn that names an index, by key when it has one, else by index. The child's
+		// CreateTasks claims that identity under the parent (ChildSpawnKey), so a spawn the parent
+		// already made is answered with its child by the claim (answerSpawnedChildren); a repeat of
+		// a spawn whose response was lost is answered even after the parent ended, from the key the
+		// first spawn claimed.
 		if req.ChildIndex != nil {
 			spawnKey := repov2.SpawnKey(*req.ChildIndex, req.ChildKey)
 			t.spawnKey = &spawnKey
+			t.task.ChildSpawnKey = &spawnKey
 
-			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, spawnKey)
+			if parentErr != nil {
+				existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, spawnKey)
 
-			if err != nil {
-				return nil, fmt.Errorf("could not look up child task: %w", err)
-			}
+				if err != nil {
+					return nil, fmt.Errorf("could not look up child task: %w", err)
+				}
 
-			if found {
-				t.existing = &existing
-				return t, nil
+				if found {
+					t.existing = &existing
+					return t, nil
+				}
 			}
 		}
 
@@ -499,7 +504,7 @@ func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, tri
 			var created []repov2.IdempotencyCollision
 
 			created, err = a.repov2.Views().CreateTasks(ctx, tenantID, b.namespace, nil, b.tasks)
-			collisions = append(collisions, created...)
+			collisions = append(collisions, answerSpawnedChildren(triggers, created)...)
 		}
 
 		if err != nil {
@@ -510,17 +515,47 @@ func (a *AdminServiceImpl) createV2(ctx context.Context, tenantID uuid.UUID, tri
 	return collisions, dropped, nil
 }
 
+// answerSpawnedChildren resolves the collisions on a child's spawn key: the parent already has the
+// child (another spawn claimed the key first), so the trigger that asked for it is answered with
+// that child. The other collisions, on idempotency keys, are returned for the caller to report.
+func answerSpawnedChildren(triggers []*v2Trigger, collisions []repov2.IdempotencyCollision) []repov2.IdempotencyCollision {
+	var rest []repov2.IdempotencyCollision
+
+	for _, c := range collisions {
+		answered := false
+
+		if c.ChildSpawn {
+			for _, t := range triggers {
+				if t.task.ID == c.TaskID {
+					existing := c.ExistingTaskID
+					t.existing = &existing
+					answered = true
+				}
+			}
+		}
+
+		if !answered {
+			rest = append(rest, c)
+		}
+	}
+
+	return rest
+}
+
 // spawnDurableV2 extends a durable parent's log with one entry per child, and returns the children
 // of the spawn it sent last. The spawn is for the invocation the request read, at the end of the
-// log. When it is refused (another spawn extended the log, the parent started a new invocation, or
-// it ended), a spawn of the same child may have come first, so each child is looked up again: a
-// trigger whose child now exists is answered with it and spawns nothing. The rest are spawned
-// again only when the log moved, at its new end and for the same invocation.
+// log. A child the parent already has (its spawn key was claimed by the spawn that made it) is
+// refused by the claim, which refuses the whole spawn: that child's trigger is answered with it and
+// the spawn is sent again without it. When the spawn is refused because the log moved, it is sent
+// again at the log's new end for the same invocation; when the parent is not active or on another
+// invocation, a child a spawn that came first made is answered from the key it claimed and the
+// rest cannot be spawned.
 func (a *AdminServiceImpl) spawnDurableV2(ctx context.Context, tenantID, parentID uuid.UUID, parent *repov2.TaskInfo, triggers []*v2Trigger) ([]repov2.CreateTaskOpts, error) {
 	spawn := repov2.DurableSpawn{TaskID: parentID, InvocationCount: parent.InvocationCount}
 	latestNodeID := parent.LatestNodeID
+	moved := 0
 
-	for attempt := 0; ; attempt++ {
+	for {
 		tasks := make([]repov2.CreateTaskOpts, 0, len(triggers))
 
 		for _, t := range triggers {
@@ -536,13 +571,25 @@ func (a *AdminServiceImpl) spawnDurableV2(ctx context.Context, tenantID, parentI
 
 		err := a.repov2.Views().SpawnDurable(ctx, tenantID, parent.Namespace, spawn, tasks)
 
+		var collisionErr *repov2.IdempotencyCollisionError
+
+		if errors.As(err, &collisionErr) {
+			if rest := answerSpawnedChildren(triggers, collisionErr.Collisions); len(rest) > 0 {
+				return tasks, &repov2.IdempotencyCollisionError{Collisions: rest}
+			}
+
+			continue
+		}
+
 		if err == nil || (!repov2.IsStaleInvocation(err) && !repov2.IsTaskNotActive(err)) {
 			return tasks, err
 		}
 
-		retry := repov2.IsDurableLogMoved(err) && attempt < 2
+		retry := repov2.IsDurableLogMoved(err) && moved < 2
 
 		if retry {
+			moved++
+
 			// the log's end before the children, as newV2Trigger reads them
 			reread, readErr := a.repov2.Views().GetTaskInfo(ctx, tenantID, parentID)
 
@@ -561,7 +608,7 @@ func (a *AdminServiceImpl) spawnDurableV2(ctx context.Context, tenantID, parentI
 				continue
 			}
 
-			if t.spawnKey != nil {
+			if t.spawnKey != nil && !retry {
 				existing, found, findErr := a.repov2.Views().FindChild(ctx, tenantID, parentID, *t.spawnKey)
 
 				if findErr != nil {

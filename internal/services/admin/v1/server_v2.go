@@ -21,9 +21,9 @@ import (
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
-	"github.com/hatchet-dev/hatchet/pkg/validator"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
+	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
 
 // isV2 reports whether the tenant's calls are served by the v2 engine.
@@ -224,7 +224,7 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 			status = contracts.RunStatus_CANCELLED
 			detail.Error = run.Final.ErrorMessage
 		}
-	case run.Status == string(sqlcv2.V2RunStatusASSIGNED), run.Status == string(sqlcv2.V2RunStatusRUNNING):
+	case run.Status == string(sqlcv2.V2RunActiveStatusASSIGNED), run.Status == string(sqlcv2.V2RunActiveStatusRUNNING):
 		status = contracts.RunStatus_RUNNING
 	}
 

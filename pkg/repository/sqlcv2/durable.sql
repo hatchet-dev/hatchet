@@ -4,7 +4,7 @@
 SELECT
     v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, @latest_node_id::bigint);
 
--- name: LockDurableLogView :batchexec
+-- name: LockDurableTaskRow :batchexec
 -- Locks a durable task's log row ahead of an event on its topic, after v2_lock_task when the batch
 -- locks the active row too: every writer of the topic takes this lock (the task's own lifecycle
 -- events, a child's DURABLE_ENTRY_SATISFIED), so the topic's ids are handed out in commit order. No
@@ -12,32 +12,32 @@ SELECT
 SELECT
     task_id
 FROM
-    v2_durable_log_view
+    v2_durable_task
 WHERE
     task_id = @task_id::uuid
     AND tenant_id = @tenant_id::uuid
 FOR UPDATE;
 
--- name: InsertDurableLogView :batchexec
+-- name: InsertDurableTask :batchexec
 -- Created with the durable task, right after its TASK_CREATED event.
-INSERT INTO v2_durable_log_view (
+INSERT INTO v2_durable_task (
     task_id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     last_event_id,
     chunk_ranges
 ) VALUES (
     @task_id::uuid,
     @tenant_id::uuid,
-    @namespace::text,
+    @tenant_namespace_id::bigint,
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
--- name: UpdateDurableLogViewEntryCreated :batchexec
+-- name: UpdateDurableTaskEntryCreated :batchexec
 -- Projection of DURABLE_ENTRY_CREATED. LockDurableTask has checked the invocation and the node.
 UPDATE
-    v2_durable_log_view
+    v2_durable_task
 SET
     latest_node_id = @node_id::bigint,
     last_event_id = currval((@event_sequence::text)::regclass),
@@ -46,10 +46,10 @@ WHERE
     task_id = @task_id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
--- name: UpdateDurableLogViewEntrySatisfied :batchone
+-- name: UpdateDurableTaskEntrySatisfied :batchone
 -- Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
 UPDATE
-    v2_durable_log_view
+    v2_durable_task
 SET
     latest_satisfied_order = latest_satisfied_order + 1,
     last_event_id = currval((@event_sequence::text)::regclass),
@@ -59,9 +59,9 @@ WHERE
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
 RETURNING latest_satisfied_order, invocation_count;
 
--- name: DeleteDurableLogView :batchexec
+-- name: DeleteDurableTask :batchexec
 DELETE FROM
-    v2_durable_log_view
+    v2_durable_task
 WHERE
     task_id = @task_id::uuid;
 
@@ -70,7 +70,7 @@ WHERE
 -- waiting task's topic); the pointer is that event. The row is never updated.
 INSERT INTO v2_wait_condition (
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_id,
     durable_node_id,
     kind,
@@ -81,7 +81,7 @@ INSERT INTO v2_wait_condition (
     chunk_ranges
 ) VALUES (
     @tenant_id::uuid,
-    @namespace::text,
+    @tenant_namespace_id::bigint,
     @task_id::uuid,
     @durable_node_id::bigint,
     'TASK_COMPLETION',
@@ -112,6 +112,6 @@ SELECT
     invocation_count,
     latest_satisfied_order
 FROM
-    v2_durable_log_view
+    v2_durable_task
 WHERE
     task_id = @task_id::uuid;

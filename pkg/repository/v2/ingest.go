@@ -55,8 +55,16 @@ type CreateTaskOpts struct {
 	Priority *int32
 	// NodeID is the entry of the parent's durable log this task is (SpawnDurable only).
 	NodeID int64
+	// ChildSpawnKey is the child's identity under its parent for the trigger RPCs' dedupe
+	// (SpawnKey; v1's childSpawnKey): set for a spawn that named an index, nil otherwise.
+	// createTasks claims "<parent id>/<spawn key>" through v2_idempotency_key, in the same
+	// statement as the version's idempotency key; a task that loses the claim is not created and
+	// comes back as an IdempotencyCollision with ChildSpawn set, naming the child the parent has.
+	ChildSpawnKey *string
 	// idempotencyKey is the version's expression evaluated over the input, set by createTasks.
 	idempotencyKey *string
+	// childKey is the spawn key's claim key (childClaimKey), set by createTasks.
+	childKey *string
 }
 
 // IdempotencyCollision is a task that was not created because another run holds its idempotency
@@ -65,6 +73,10 @@ type IdempotencyCollision struct {
 	Key            string
 	TaskID         uuid.UUID
 	ExistingTaskID uuid.UUID
+	// ChildSpawn: the key was the task's spawn key under its parent (CreateTaskOpts.ChildSpawnKey),
+	// and ExistingTaskID is the child the parent already has. The trigger RPCs answer with it
+	// instead of failing.
+	ChildSpawn bool
 }
 
 // IdempotencyCollisionError is what SpawnDurable returns when a child's key is held: nothing was
@@ -363,12 +375,22 @@ func expiresLater(a, b pgtype.Timestamptz) bool {
 	return a.Time.After(b.Time)
 }
 
-// claimIdempotencyKeys claims, in tx, the keys of the tasks that carry one, as v1's preflight does
-// (pkg/repository/trigger.go): one round trip, ahead of the batch. Of the tasks of the batch that
-// share a key, the one whose claim would expire last asks for it (v1's ROW_NUMBER over
-// expires_at); the others collide with whoever holds it, that task or an earlier run. Keys go to
-// the query in sorted order, so two batches asking for the same keys lock them in one order. It
-// returns the tasks to create, in order, and the collisions.
+// childSpawnKeyTTL bounds a child's spawn key claim: the lost-response window of a spawn, in which
+// an SDK repeats a trigger it got no answer to (v1 found the child on the run tables for as long
+// as they kept it). A durable parent that spawns again days later is answered from its own log
+// (dispatcher/v2/durable.go), not from the key.
+const childSpawnKeyTTL = 24 * time.Hour
+
+// childClaimKey is the v2_idempotency_key row a child's spawn claims under its parent.
+func childClaimKey(parentID uuid.UUID, spawnKey string) string {
+	return parentID.String() + "/" + spawnKey
+}
+
+// claimIdempotencyKeys is the first round trip of a keyed batch: every task's keys, the version's
+// idempotency key and the child's spawn key (childClaimKey), in one ClaimIdempotencyKeys. It returns
+// the tasks that hold every key they asked for, and a collision for each task that lost one; a
+// task that lost one key and won another gives the won one back (ReleaseIdempotencyKeyClaims), so
+// no key names a run that is not created.
 func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	type candidate struct {
 		task      *CreateTaskOpts
@@ -378,20 +400,24 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 	candidates := make(map[string]*candidate)
 	keys := make([]string, 0)
 
+	ask := func(t *CreateTaskOpts, key string, expiresAt pgtype.Timestamptz) {
+		if c, asked := candidates[key]; !asked {
+			candidates[key] = &candidate{task: t, expiresAt: expiresAt}
+			keys = append(keys, key)
+		} else if expiresLater(expiresAt, c.expiresAt) {
+			c.task, c.expiresAt = t, expiresAt
+		}
+	}
+
 	for i := range tasks {
 		t := &tasks[i]
 
-		if t.idempotencyKey == nil {
-			continue
+		if t.idempotencyKey != nil {
+			ask(t, *t.idempotencyKey, idempotencyExpiry(t.Config.Idempotency.KeyTTL, now))
 		}
 
-		expiresAt := idempotencyExpiry(t.Config.Idempotency.KeyTTL, now)
-
-		if c, asked := candidates[*t.idempotencyKey]; !asked {
-			candidates[*t.idempotencyKey] = &candidate{task: t, expiresAt: expiresAt}
-			keys = append(keys, *t.idempotencyKey)
-		} else if expiresLater(expiresAt, c.expiresAt) {
-			c.task, c.expiresAt = t, expiresAt
+		if t.childKey != nil {
+			ask(t, *t.childKey, pgtype.Timestamptz{Time: now.Add(childSpawnKeyTTL), Valid: true})
 		}
 	}
 
@@ -422,24 +448,55 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 
 	winners := make([]CreateTaskOpts, 0, len(tasks))
 
-	var collisions []IdempotencyCollision
+	var (
+		collisions []IdempotencyCollision
+		release    sqlcv2.ReleaseIdempotencyKeyClaimsParams
+	)
 
 	for _, t := range tasks {
-		if t.idempotencyKey == nil {
-			winners = append(winners, t)
-			continue
+		var won []string
+
+		lost := false
+
+		// the spawn key first: a child the parent already has answers the trigger whatever its
+		// idempotency key says
+		for _, k := range []struct {
+			key   *string
+			child bool
+		}{{t.childKey, true}, {t.idempotencyKey, false}} {
+			if k.key == nil || lost {
+				continue
+			}
+
+			holder, ok := holders[*k.key]
+
+			if !ok {
+				return nil, nil, fmt.Errorf("idempotency key %q was neither claimed nor held", *k.key)
+			}
+
+			if holder == t.ID {
+				won = append(won, *k.key)
+				continue
+			}
+
+			lost = true
+			collisions = append(collisions, IdempotencyCollision{Key: *k.key, TaskID: t.ID, ExistingTaskID: holder, ChildSpawn: k.child})
 		}
 
-		holder, ok := holders[*t.idempotencyKey]
-
-		if !ok {
-			return nil, nil, fmt.Errorf("idempotency key %q was neither claimed nor held", *t.idempotencyKey)
-		}
-
-		if holder == t.ID {
+		switch {
+		case !lost:
 			winners = append(winners, t)
-		} else {
-			collisions = append(collisions, IdempotencyCollision{Key: *t.idempotencyKey, TaskID: t.ID, ExistingTaskID: holder})
+		case len(won) > 0:
+			release.Keys = append(release.Keys, won...)
+			release.TaskIds = append(release.TaskIds, t.ID)
+		}
+	}
+
+	if len(release.Keys) > 0 {
+		release.TenantID, release.Namespace = tenantID, namespace
+
+		if err := r.queries.ReleaseIdempotencyKeyClaims(ctx, tx, release); err != nil {
+			return nil, nil, fmt.Errorf("could not release idempotency keys: %w", err)
 		}
 	}
 
@@ -476,6 +533,12 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 	for i := range tasks {
 		t := &tasks[i]
+
+		if t.ChildSpawnKey != nil && t.ParentTaskID != nil {
+			key := childClaimKey(*t.ParentTaskID, *t.ChildSpawnKey)
+			t.childKey = &key
+			keyed++
+		}
 
 		if t.Config.Idempotency == nil {
 			continue
@@ -594,7 +657,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 				return nil, err
 			}
 
-			r.queries.UpdateDurableLogViewEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntryCreatedParams{{
+			r.queries.UpdateDurableTaskEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntryCreatedParams{{
 				NodeID:        t.NodeID,
 				EventSequence: place.EventSequence,
 				ChunkID:       place.ChunkID,
@@ -605,15 +668,15 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 			// just appended: its pointer is that event, so it goes in before the child's TASK_CREATED
 			// takes the next id
 			r.queries.InsertWaitCondition(ctx, p.DB(), []sqlcv2.InsertWaitConditionParams{{
-				TenantID:        tenantID,
-				Namespace:       namespace,
-				TaskID:          spawn.TaskID,
-				DurableNodeID:   t.NodeID,
-				OrGroupID:       t.ID,
-				ReadableDataKey: t.Config.Name,
-				WaitForTaskID:   t.ID,
-				EventSequence:   place.EventSequence,
-				ChunkID:         place.ChunkID,
+				TenantID:          tenantID,
+				TenantNamespaceID: place.TenantNamespaceID,
+				TaskID:            spawn.TaskID,
+				DurableNodeID:     t.NodeID,
+				OrGroupID:         t.ID,
+				ReadableDataKey:   t.Config.Name,
+				WaitForTaskID:     t.ID,
+				EventSequence:     place.EventSequence,
+				ChunkID:           place.ChunkID,
 			}})
 		}
 
@@ -624,7 +687,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 		r.queries.InsertActiveTask(ctx, p.DB(), []sqlcv2.InsertActiveTaskParams{{
 			ID:                  t.ID,
 			TenantID:            tenantID,
-			Namespace:           namespace,
+			TenantNamespaceID:   place.TenantNamespaceID,
 			TaskVersionID:       t.Config.ID,
 			RootTaskID:          t.RootTaskID,
 			ParentTaskID:        t.ParentTaskID,
@@ -645,25 +708,29 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 			ChunkID:             place.ChunkID,
 		}})
 
-		if t.idempotencyKey != nil {
+		for _, key := range []*string{t.idempotencyKey, t.childKey} {
+			if key == nil {
+				continue
+			}
+
 			// the key row's pointer is the TASK_CREATED that claimed it
 			r.queries.UpdateIdempotencyKeyClaimed(ctx, p.DB(), []sqlcv2.UpdateIdempotencyKeyClaimedParams{{
 				EventSequence: place.EventSequence,
 				ChunkID:       place.ChunkID,
 				TenantID:      tenantID,
 				Namespace:     namespace,
-				Key:           *t.idempotencyKey,
+				Key:           *key,
 				TaskID:        t.ID,
 			}})
 		}
 
 		if t.Config.IsDurable() {
-			r.queries.InsertDurableLogView(ctx, p.DB(), []sqlcv2.InsertDurableLogViewParams{{
-				TaskID:        t.ID,
-				TenantID:      tenantID,
-				Namespace:     namespace,
-				EventSequence: place.EventSequence,
-				ChunkID:       place.ChunkID,
+			r.queries.InsertDurableTask(ctx, p.DB(), []sqlcv2.InsertDurableTaskParams{{
+				TaskID:            t.ID,
+				TenantID:          tenantID,
+				TenantNamespaceID: place.TenantNamespaceID,
+				EventSequence:     place.EventSequence,
+				ChunkID:           place.ChunkID,
 			}})
 		}
 	}
@@ -796,7 +863,7 @@ func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, name
 	// the active row, then the durable log row (a durable task's; nothing for a plain one): the
 	// order every writer of a task's topic locks them in
 	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Statuses: workerStatuses, Attempt: nullInt4(attempt)}})
-	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: taskID, TenantID: tenantID}})
+	r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: taskID, TenantID: tenantID}})
 
 	if err := r.appendTaskStarted(ctx, p, w, taskID, attempt, time.Now()); err != nil {
 		return err
@@ -810,7 +877,7 @@ func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, name
 // workerStatuses are the statuses in which a task is assigned to a worker. A worker's report
 // applies only then: a task that is queued again, because Postgres lost its assignment in a crash,
 // refuses the report of the worker that still runs it (V2T02).
-var workerStatuses = []string{string(sqlcv2.V2RunStatusASSIGNED), string(sqlcv2.V2RunStatusRUNNING)}
+var workerStatuses = []string{string(sqlcv2.V2RunActiveStatusASSIGNED), string(sqlcv2.V2RunActiveStatusRUNNING)}
 
 // appendTaskStarted queues TASK_STARTED and its projection, for a task whose active row the batch has
 // locked. A task has one start: both apply only while the row is ASSIGNED, so a start that is
@@ -875,7 +942,7 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	}
 
 	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{lock})
-	r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.TaskID, TenantID: tenantID}})
+	r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.TaskID, TenantID: tenantID}})
 
 	if opts.StartedAt != nil {
 		// the carried start, unless the task's start is already written. The row leaves with this
@@ -910,11 +977,11 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 	if opts.IsDurable {
 		// the durable log row before its wait conditions: the order every writer locks them in
-		r.queries.DeleteDurableLogView(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+		r.queries.DeleteDurableTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
 		r.queries.DeleteWaitConditionsForTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
 	}
 
-	var satisfied *sqlcv2.UpdateDurableLogViewEntrySatisfiedBatchResults
+	var satisfied *sqlcv2.UpdateDurableTaskEntrySatisfiedBatchResults
 
 	if opts.Waiter != nil {
 		// The task's end satisfies the entry of the task that waits on it. Both events commit
@@ -924,7 +991,7 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 		// it; the body is not copied. A waiter that is already final (the dispatcher still holds
 		// the waiter from the assignment) has no row: nothing is appended to its topic, so its
 		// final event stays its last, and the update below finds no row.
-		r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
+		r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
 
 		entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
 
@@ -932,7 +999,7 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 			return nil, err
 		}
 
-		satisfied = r.queries.UpdateDurableLogViewEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntrySatisfiedParams{{
+		satisfied = r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
 			EventSequence: place.EventSequence,
 			ChunkID:       place.ChunkID,
 			TaskID:        opts.Waiter.TaskID,
@@ -955,7 +1022,7 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	readErr := w.read()
 
 	if satisfied != nil {
-		satisfied.QueryRow(func(_ int, row *sqlcv2.UpdateDurableLogViewEntrySatisfiedRow, err error) {
+		satisfied.QueryRow(func(_ int, row *sqlcv2.UpdateDurableTaskEntrySatisfiedRow, err error) {
 			if err != nil {
 				// no row: the waiting task is already final and nobody is left to tell
 				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
@@ -1038,30 +1105,21 @@ func SpawnKey(childIndex int32, childKey *string) string {
 	return strconv.Itoa(int(childIndex))
 }
 
-// uuidv7Before is the smallest UUIDv7 whose timestamp is d before id's.
-func uuidv7Before(id uuid.UUID, d time.Duration) uuid.UUID {
-	ms := int64(id[0])<<40 | int64(id[1])<<32 | int64(id[2])<<24 | int64(id[3])<<16 | int64(id[4])<<8 | int64(id[5])
-	ms -= d.Milliseconds()
+// FindChild is the child a parent that is no longer active spawned under spawnKey, read from the
+// spawn key its creation claimed (childClaimKey) in the parent's namespace, which the parent's
+// finalized row names. A live parent needs no lookup: the claim in the child's own CreateTasks
+// answers a repeated spawn with the child the parent has.
+func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
+	parents, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{parentID})
 
-	if ms < 0 {
-		ms = 0
+	if err != nil || len(parents) == 0 {
+		return uuid.Nil, false, err
 	}
 
-	var from uuid.UUID
-
-	from[0], from[1], from[2], from[3], from[4], from[5] = byte(ms>>40), byte(ms>>32), byte(ms>>24), byte(ms>>16), byte(ms>>8), byte(ms)
-	from[6] = 0x70
-	from[8] = 0x80
-
-	return from
-}
-
-func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
-	id, err := r.queries.GetChildTask(ctx, r.pool, sqlcv2.GetChildTaskParams{
-		TenantID:     tenantID,
-		ParentTaskID: parentID,
-		SpawnKey:     spawnKey,
-		IDFrom:       uuidv7Before(parentID, time.Hour),
+	holder, err := r.queries.GetIdempotencyKeyHolder(ctx, r.pool, sqlcv2.GetIdempotencyKeyHolderParams{
+		TenantID:  tenantID,
+		Namespace: parents[0].Namespace,
+		Key:       childClaimKey(parentID, spawnKey),
 	})
 
 	if err != nil {
@@ -1072,7 +1130,11 @@ func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.
 		return uuid.Nil, false, err
 	}
 
-	return id, true, nil
+	if holder == nil {
+		return uuid.Nil, false, nil
+	}
+
+	return *holder, true, nil
 }
 
 func (r *viewController) LookupRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*RunLookup, error) {

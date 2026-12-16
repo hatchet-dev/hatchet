@@ -147,7 +147,7 @@ func (d *viewControllerDriver) RegisterTask(ctx context.Context, def TaskDef) er
 	_, err := d.repo.Configs().PutTaskConfig(ctx, d.tenantID, namespace, v2.PutTaskConfigOpts{
 		Name:            def.Name,
 		Checksum:        uuid.NewString(),
-		DefaultPriority: def.Priority,
+		DefaultPriority: max(def.Priority, 1),
 		Sticky:          sqlcv2.V2StickyStrategyNONE,
 		EventTriggers:   triggers,
 		TaskConfigOpts: v2.TaskConfigOpts{

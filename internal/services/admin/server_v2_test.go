@@ -74,9 +74,10 @@ func parentOfKind(ctx context.Context, t *testing.T, durable bool) (repo repov2.
 
 	put := func(name string, durable bool) *repov2.TaskConfig {
 		cfg, err := repo.Configs().PutTaskConfig(ctx, tenantID, namespace, repov2.PutTaskConfigOpts{
-			Name:     name,
-			Checksum: uuid.NewString(),
-			Sticky:   sqlcv2.V2StickyStrategyNONE,
+			Name:            name,
+			Checksum:        uuid.NewString(),
+			DefaultPriority: 1,
+			Sticky:          sqlcv2.V2StickyStrategyNONE,
 			TaskConfigOpts: repov2.TaskConfigOpts{
 				ActionID:         "action:" + name,
 				IsDurable:        durable,
@@ -121,13 +122,13 @@ func children(ctx context.Context, t *testing.T, parentID uuid.UUID) []uuid.UUID
 func newInvocation(ctx context.Context, t *testing.T, parentID uuid.UUID) {
 	t.Helper()
 
-	_, err := pool.Exec(ctx, `UPDATE v2_durable_log_view SET invocation_count = invocation_count + 1 WHERE task_id = $1`, parentID)
+	_, err := pool.Exec(ctx, `UPDATE v2_durable_task SET invocation_count = invocation_count + 1 WHERE task_id = $1`, parentID)
 	noErr(t, err)
 }
 
 // raceHook runs each function once, at a point where another request's write can land inside
-// this request: afterLookup when the first FindChild has returned (between this request's lookup
-// of the child and its own write), afterSpawn when the first SpawnDurable has returned (between a
+// this request: afterLookup when the first GetTaskInfo has returned (between this request's read
+// of the parent and its own write), afterSpawn when the first SpawnDurable has returned (between a
 // refused write and what the request does about it).
 type raceHook struct {
 	repov2.Repository
@@ -151,12 +152,12 @@ func once(f *func()) {
 	}
 }
 
-func (v *raceHookViews) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
-	id, found, err := v.ViewController.FindChild(ctx, tenantID, parentID, spawnKey)
+func (v *raceHookViews) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*repov2.TaskInfo, error) {
+	info, err := v.ViewController.GetTaskInfo(ctx, tenantID, taskID)
 
 	once(&v.hook.afterLookup)
 
-	return id, found, err
+	return info, err
 }
 
 func (v *raceHookViews) SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, spawn repov2.DurableSpawn, tasks []repov2.CreateTaskOpts) error {

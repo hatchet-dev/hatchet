@@ -2,14 +2,14 @@
 -- First statement of a batch that writes a lifecycle event of an existing task: locks the task's
 -- active row and fails the batch when the task is not active or not in one of the statuses.
 SELECT
-    v2_lock_task(@tenant_id::uuid, @task_id::uuid, (sqlc.narg('statuses')::text[])::v2_run_status[], sqlc.narg('attempt')::integer);
+    v2_lock_task(@tenant_id::uuid, @task_id::uuid, (sqlc.narg('statuses')::text[])::v2_run_active_status[], sqlc.narg('attempt')::integer);
 
 -- name: InsertActiveTask :batchexec
 -- Projection of TASK_CREATED. Runs right after the InsertEvent for the same topic in the same batch.
 INSERT INTO v2_active_runs (
     id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_version_id,
     status,
     root_task_id,
@@ -33,7 +33,7 @@ INSERT INTO v2_active_runs (
 ) VALUES (
     @id::uuid,
     @tenant_id::uuid,
-    @namespace::text,
+    @tenant_namespace_id::bigint,
     @task_version_id::uuid,
     'QUEUED',
     @root_task_id::uuid,
@@ -88,7 +88,7 @@ WITH active AS (
 INSERT INTO v2_finalized_runs (
     id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_version_id,
     status,
     root_task_id,
@@ -109,7 +109,7 @@ INSERT INTO v2_finalized_runs (
 SELECT
     a.id,
     a.tenant_id,
-    a.namespace,
+    a.tenant_namespace_id,
     a.task_version_id,
     @status::v2_run_final_status,
     a.root_task_id,
@@ -132,9 +132,9 @@ FROM
 -- name: GetActiveTaskInfo :one
 -- What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
 -- what a child spawned through the trigger RPCs takes from its parent (its run, its metadata, the
--- durable log).
+-- durable log). The row carries the namespace's surrogate; the name comes from v2_tenant_namespace.
 SELECT
-    t.namespace,
+    ns.namespace,
     t.root_task_id,
     t.additional_metadata,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
@@ -147,8 +147,10 @@ FROM
     v2_active_runs t
 JOIN
     v2_task_version v ON v.id = t.task_version_id
+JOIN
+    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id AND ns.tenant_id = t.tenant_id
 LEFT JOIN
-    v2_durable_log_view d ON d.task_id = t.id
+    v2_durable_task d ON d.task_id = t.id
 WHERE
     t.id = @id::uuid
     AND t.tenant_id = @tenant_id::uuid;
@@ -167,40 +169,12 @@ WHERE
     AND kind = 'TASK_COMPLETION'
 LIMIT 1;
 
--- name: GetChildTask :one
--- The child a parent already spawned under a spawn key: the child's key, or its index in decimal
--- when the spawn named no key, exactly v1's identity (pkg/repository/ids.go, childSpawnKey); a spawn
--- that named no index reserved no identity. The trigger RPCs return it instead of creating a second
--- child. Live or finalized: a parent that runs again re-spawns children that have long finished.
--- The finalized view is read from id_from on, a UUIDv7 an hour before the parent's, which prunes the
--- earlier day partitions and tolerates clock skew between the engines that minted the two ids; it
--- has no index on the parent, which a tenant with many finalized runs a day will feel.
-SELECT
-    id
-FROM
-    v2_active_runs
-WHERE
-    tenant_id = @tenant_id::uuid
-    AND parent_task_id = @parent_task_id::uuid
-    AND child_index IS NOT NULL
-    AND COALESCE(child_key, child_index::text) = @spawn_key::text
-UNION ALL
-SELECT
-    id
-FROM
-    v2_finalized_runs
-WHERE
-    tenant_id = @tenant_id::uuid
-    AND id >= @id_from::uuid
-    AND parent_task_id = @parent_task_id::uuid
-    AND child_index IS NOT NULL
-    AND COALESCE(child_key, child_index::text) = @spawn_key::text
-LIMIT 1;
-
 -- name: ClaimIdempotencyKeys :many
 -- v1's ClaimIdempotencyKeys (sqlcv1/idempotency-keys.sql) on the v2 row: the first round trip of a
 -- CreateTasks transaction whose tasks carry a key, ahead of the batch that appends TASK_CREATED. A
--- key with no row, or whose row has expired, goes to the task that asks for it; a held key stays
+-- task may carry two: its version's idempotency key, and the spawn key of a child the trigger RPCs
+-- dedupe under its parent ("<parent id>/<spawn key>", v1's childSpawnKey: the child's key, else its
+-- index in decimal). A key with no row, or whose row has expired, goes to the task that asks for it; a held key stays
 -- with its holder. Every key comes back with its holder, so a task that lost learns the run that
 -- holds it. Unlike v1, expiry is read off the conflicting row itself (the version the conflict
 -- waited for, which a snapshot CTE could not see), so an expired row committed after this
@@ -272,6 +246,32 @@ WHERE
     AND claimed_by_task_id = @task_id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
+-- name: ReleaseIdempotencyKeyClaims :exec
+-- The claims ClaimIdempotencyKeys gave tasks of this transaction that are not created after all: a
+-- child spawn that won its spawn key but lost its version's idempotency key. Its spawn key must
+-- not name a run that does not exist, so the claim goes before the batch commits. Same
+-- transaction as the claim; only this transaction's own claims match.
+DELETE FROM
+    v2_idempotency_key
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND key = ANY(@keys::text[])
+    AND claimed_by_task_id = ANY(@task_ids::uuid[]);
+
+-- name: GetIdempotencyKeyHolder :one
+-- The run that holds a key: the child a parent spawned under a spawn key, for a trigger that
+-- repeats the spawn after the parent ended (FindChild). An expired key holds nothing.
+SELECT
+    claimed_by_task_id
+FROM
+    v2_idempotency_key
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND key = @key::text
+    AND expires_at > NOW();
+
 -- name: ReleaseIdempotencyKey :batchexec
 -- v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
 -- moves its active row: a key claimed under the STATUS method is released by the task's final
@@ -282,12 +282,14 @@ USING
     v2_active_runs t
 JOIN
     v2_task_version v ON v.id = t.task_version_id
+JOIN
+    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id
 WHERE
     t.id = @id::uuid
     AND t.idempotency_key IS NOT NULL
     AND v.idempotency_method = 'STATUS'
     AND k.tenant_id = t.tenant_id
-    AND k.namespace = t.namespace
+    AND k.namespace = ns.namespace
     AND k.key = t.idempotency_key
     AND k.claimed_by_task_id = t.id;
 
@@ -318,7 +320,7 @@ WHERE
 -- the TASK_CREATED header.
 SELECT
     t.id,
-    t.namespace,
+    ns.namespace,
     t.display_name,
     t.action_id,
     t.status::text AS status,
@@ -329,13 +331,15 @@ SELECT
     t.chunk_ranges
 FROM
     v2_active_runs t
+JOIN
+    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id AND ns.tenant_id = t.tenant_id
 WHERE
     t.tenant_id = @tenant_id::uuid
     AND t.id = ANY(@ids::uuid[])
 UNION ALL
 SELECT
     f.id,
-    f.namespace,
+    ns.namespace,
     f.display_name,
     NULL::text AS action_id,
     f.status::text AS status,
@@ -346,6 +350,8 @@ SELECT
     f.chunk_ranges
 FROM
     v2_finalized_runs f
+JOIN
+    v2_tenant_namespace ns ON ns.id = f.tenant_namespace_id AND ns.tenant_id = f.tenant_id
 WHERE
     f.tenant_id = @tenant_id::uuid
     AND f.id = ANY(@ids::uuid[]);

@@ -21,7 +21,7 @@ RETURNING id, inserted_at;
 
 -- name: InsertEventWhileWaiting :batchone
 -- DURABLE_ENTRY_SATISFIED on a waiting task's topic, written only while that task's durable log row
--- still exists (LockDurableLogView holds it, earlier in the batch). A child that ends after its
+-- still exists (LockDurableTaskRow holds it, earlier in the batch). A child that ends after its
 -- parent inserts nothing: the parent's final event stays the last event of its topic, and the
 -- batch goes on with no row to read back.
 INSERT INTO v2_stream_event (
@@ -37,7 +37,7 @@ SELECT
     @payload::bytea
 WHERE EXISTS (
     SELECT 1
-    FROM v2_durable_log_view
+    FROM v2_durable_task
     WHERE
         task_id = @topic_id::uuid
         AND tenant_id = @tenant_id::uuid
