@@ -16,7 +16,9 @@ import (
 // The v2 path of the worker handlers (docs/plans/v2-phase1/05b-olap-core.md, REST reads): a tenant
 // on the v2 engine has no v0 Worker rows; its workers are read from v2_worker and its children, with
 // liveness from v2_process. Each handler splits at its top, after auth; the v1 path is unchanged.
-// Pausing a worker is not served on v2 yet (the row has no pause state) and answers 400.
+// A pause goes through the view controller's worker write path, as the SDK's own pause does: the
+// WORKER_ACTIONS_PUT that withdraws (or restores) the worker's actions, with v2_worker.is_paused
+// as its projection.
 
 func (t *WorkerService) isV2(ctx context.Context, tenantID uuid.UUID) bool {
 	return t.config.V2 != nil && t.config.V2.Tenants().IsV2(ctx, tenantID)
@@ -81,4 +83,26 @@ func (t *WorkerService) getV2(w *repov2.WorkerRow) (gen.WorkerGetResponseObject,
 	resp.RecentStepRuns = &recent
 
 	return gen.WorkerGet200JSONResponse(resp), nil
+}
+
+func (t *WorkerService) updateV2(ctx echo.Context, w *repov2.WorkerRow, request gen.WorkerUpdateRequestObject) (gen.WorkerUpdateResponseObject, error) {
+	reqCtx := ctx.Request().Context()
+
+	if request.Body.IsPaused != nil {
+		if err := t.config.V2.Views().PauseWorker(reqCtx, w.TenantID, w.Namespace, w.ID, *request.Body.IsPaused); err != nil {
+			return nil, err
+		}
+	}
+
+	updated, err := t.config.V2.OLAP().GetWorker(reqCtx, w.ID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if updated == nil {
+		return gen.WorkerUpdate400JSONResponse(apierrors.NewAPIErrors("worker not found")), nil
+	}
+
+	return gen.WorkerUpdate200JSONResponse(transformersv1.V2WorkerToGen(updated)), nil
 }

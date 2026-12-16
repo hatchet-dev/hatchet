@@ -103,6 +103,8 @@ type WorkerRow struct {
 	OperatorID *uuid.UUID
 	// Active is UP on a live dispatcher process (v1's ACTIVE; everything else is INACTIVE)
 	Active bool
+	// Paused: the worker is assigned nothing more (v2_worker.is_paused; v1's PAUSED while active)
+	Paused bool
 	SDK    WorkerSDK
 	// Actions is the worker's action ids, sorted
 	Actions []string

@@ -1573,7 +1573,7 @@ func (r *olapRepository) ListWorkers(ctx context.Context, tenantID uuid.UUID, op
 		w, err := workerOf(&sqlcv2.GetWorkerForAPIRow{
 			ID: row.ID, TenantID: row.TenantID, Namespace: row.Namespace, Name: row.Name, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 			ProcessID: row.ProcessID, OperatorID: row.OperatorID, Language: row.Language, LanguageVersion: row.LanguageVersion, Os: row.Os,
-			RuntimeExtra: row.RuntimeExtra, SdkVersion: row.SdkVersion, Active: row.Active, Actions: row.Actions, Labels: row.Labels, Slots: row.Slots,
+			RuntimeExtra: row.RuntimeExtra, SdkVersion: row.SdkVersion, Active: row.Active, IsPaused: row.IsPaused, Actions: row.Actions, Labels: row.Labels, Slots: row.Slots,
 		})
 
 		if err != nil {
@@ -1611,6 +1611,7 @@ func workerOf(row *sqlcv2.GetWorkerForAPIRow) (*WorkerRow, error) {
 		ProcessID:  row.ProcessID,
 		OperatorID: row.OperatorID,
 		Active:     row.Active,
+		Paused:     row.IsPaused,
 		SDK: WorkerSDK{
 			LanguageVersion: row.LanguageVersion.String,
 			Version:         row.SdkVersion.String,

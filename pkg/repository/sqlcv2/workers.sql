@@ -285,7 +285,7 @@ WHERE
 -- name: ListWorkersForAPI :many
 -- The API's worker list (05b-olap-core.md, REST reads): the tenant's workers with their actions,
 -- labels and slot limits folded in, newest first. A worker is ACTIVE while it is UP on a live
--- dispatcher process and INACTIVE otherwise (there is no pause state on the row); a worker down for
+-- dispatcher process, PAUSED when it is up but paused, and INACTIVE otherwise; a worker down for
 -- more than a day is left out, as v1 leaves out a worker whose last heartbeat is a day old.
 SELECT
     w.id,
@@ -302,6 +302,7 @@ SELECT
     w.runtime_extra,
     w.sdk_version,
     COALESCE(w.is_active AND p.expires_at > now(), false)::boolean AS active,
+    w.is_paused,
     COALESCE((SELECT array_agg(a.action_id ORDER BY a.action_id) FROM v2_worker_action a WHERE a.worker_id = w.id), '{}')::text[] AS actions,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('key', l.key, 'str_value', l.str_value, 'int_value', l.int_value, 'created_at', l.created_at, 'updated_at', l.updated_at) ORDER BY l.id) FROM v2_worker_label l WHERE l.worker_id = w.id), '[]')::jsonb AS labels,
     COALESCE((SELECT jsonb_object_agg(s.slot_type, s.max_units) FROM v2_worker_slot_config s WHERE s.worker_id = w.id), '{}')::jsonb AS slots,
@@ -317,7 +318,7 @@ WHERE
     AND (@include_operators::boolean OR w.operator_id IS NULL)
     AND (
         sqlc.narg('statuses')::text[] IS NULL
-        OR (CASE WHEN COALESCE(w.is_active AND p.expires_at > now(), false) THEN 'ACTIVE' ELSE 'INACTIVE' END) = ANY(sqlc.narg('statuses')::text[])
+        OR (CASE WHEN NOT COALESCE(w.is_active AND p.expires_at > now(), false) THEN 'INACTIVE' WHEN w.is_paused THEN 'PAUSED' ELSE 'ACTIVE' END) = ANY(sqlc.narg('statuses')::text[])
     )
     AND (
         sqlc.narg('label_keys')::text[] IS NULL
@@ -390,6 +391,7 @@ SELECT
     w.runtime_extra,
     w.sdk_version,
     COALESCE(w.is_active AND p.expires_at > now(), false)::boolean AS active,
+    w.is_paused,
     COALESCE((SELECT array_agg(a.action_id ORDER BY a.action_id) FROM v2_worker_action a WHERE a.worker_id = w.id), '{}')::text[] AS actions,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('key', l.key, 'str_value', l.str_value, 'int_value', l.int_value, 'created_at', l.created_at, 'updated_at', l.updated_at) ORDER BY l.id) FROM v2_worker_label l WHERE l.worker_id = w.id), '[]')::jsonb AS labels,
     COALESCE((SELECT jsonb_object_agg(s.slot_type, s.max_units) FROM v2_worker_slot_config s WHERE s.worker_id = w.id), '{}')::jsonb AS slots

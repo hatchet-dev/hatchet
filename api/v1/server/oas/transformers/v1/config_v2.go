@@ -61,13 +61,15 @@ func V2TaskVersionToWorkflow(v *sqlcv2.V2TaskVersion) gen.Workflow {
 	}
 }
 
-// V2WorkerToGen renders a v2 worker as v1's Worker. ACTIVE is UP on a live dispatcher process;
-// everything else is INACTIVE (the row has no pause state). The slot config carries the limits only:
-// the units in use are the scheduler's in-memory state.
+// V2WorkerToGen renders a v2 worker as v1's Worker. ACTIVE is UP on a live dispatcher process,
+// PAUSED up but paused (as v1: a pause shows while the worker is live), everything else INACTIVE.
+// The slot config carries the limits only: the units in use are the scheduler's in-memory state.
 func V2WorkerToGen(w *repov2.WorkerRow) gen.Worker {
 	status := gen.INACTIVE
 
-	if w.Active {
+	if w.Active && w.Paused {
+		status = gen.PAUSED
+	} else if w.Active {
 		status = gen.ACTIVE
 	}
 
