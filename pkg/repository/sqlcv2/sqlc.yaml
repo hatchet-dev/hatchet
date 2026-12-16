@@ -21,6 +21,22 @@ sql:
         emit_enum_valid_method: true
         emit_all_enum_values: true
         overrides:
+          # The identifier domains of sql/schema/v2.sql (hatchet_resource_id, hatchet_key) are text;
+          # without these sqlc maps a domain column to interface{}.
+          - db_type: "hatchet_resource_id"
+            go_type: "string"
+          - db_type: "hatchet_resource_id"
+            nullable: true
+            go_type:
+              import: "github.com/jackc/pgx/v5/pgtype"
+              type: "Text"
+          - db_type: "hatchet_key"
+            go_type: "string"
+          - db_type: "hatchet_key"
+            nullable: true
+            go_type:
+              import: "github.com/jackc/pgx/v5/pgtype"
+              type: "Text"
           - db_type: "uuid"
             go_type:
               import: "github.com/google/uuid"

@@ -28,6 +28,29 @@
 -- 1. Functions
 -- -----------------------------------------------------------------------------------------------------
 
+-- hatchet_resource_id is an identifier a user chooses and the API addresses a resource by: a
+-- namespace, a task definition's name, a DAG step's readable id, a worker's name, a cron's name, a
+-- slot type, a label key, the tenant slug. It takes v1's hatchetName alphabet
+-- (pkg/validator/validator.go NameRegex: letters, digits, '.', '_' and '-', which is RFC 3986's
+-- unreserved set without '~', so a name needs no escaping in a URL path or query string), plus '/'
+-- as a segment separator only: a DAG's steps are definitions of their own named "<dag>/<readable id>"
+-- (section 11), so names of that form must pass, while a leading, trailing or doubled '/' does not;
+-- the registration API still refuses '/' in a name the user sends. 1 to 255 bytes: nothing in v0, v1
+-- or the SDKs bounded a name before, 255 is the usual web limit, and it keeps every index that
+-- carries a namespace, a name and a version under a third of the btree entry limit (2704 bytes).
+-- Case-preserving, as v1 compares names. The check is a regex over a short string on insert and
+-- update; the domain's base type is text, so parameters cast ::text compare without a cast.
+CREATE DOMAIN hatchet_resource_id AS text
+    CHECK (octet_length(VALUE) BETWEEN 1 AND 255 AND VALUE ~ '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$');
+
+-- hatchet_key is a key the engine stores as it was given and does not shape: an event key
+-- ("user:create"), an action id ("service:verb"), a spawn key, an idempotency, batch or rate limit
+-- key (CEL output), a display name, the snapshotted queue (the empty string for a task created
+-- final). Bounded in bytes only, so no key can approach the btree entry limit through
+-- v2_wait_condition_event_key_idx or v2_task_version_event_trigger_pkey.
+CREATE DOMAIN hatchet_key AS text
+    CHECK (octet_length(VALUE) <= 1024);
+
 CREATE TYPE v2_process_kind AS ENUM (
     'SCHEDULER',
     'INGEST',
@@ -664,7 +687,7 @@ CREATE TYPE v2_namespace_state AS ENUM (
 -- The id column is used as the canonical tuple id referenced by stream events (which saves on bytes).
 CREATE TABLE v2_tenant_namespace (
     tenant_id            uuid                NOT NULL,
-    namespace            text                NOT NULL,
+    namespace            hatchet_resource_id NOT NULL,
     -- surrogate id for a (tenant, namespace) pair
     id                   bigint              GENERATED ALWAYS AS IDENTITY,
     -- the control topic in the event log, used to track NAMESPACE_* events for things like migrations
@@ -676,7 +699,6 @@ CREATE TABLE v2_tenant_namespace (
     created_at           timestamptz         NOT NULL DEFAULT now(),
     CONSTRAINT v2_tenant_namespace_pkey PRIMARY KEY (tenant_id, namespace),
     CONSTRAINT v2_tenant_tenant_namespace_id_key UNIQUE (id),
-    CONSTRAINT v2_tenant_namespace_namespace_check CHECK (length(namespace) > 0),
     CONSTRAINT v2_tenant_namespace_control_topic_uuid7_check CHECK (v2_is_uuid7(control_topic_id))
 );
 
@@ -697,7 +719,7 @@ CREATE TYPE v2_consumer_role AS ENUM (
 -- any consumer of the namespace: includes the primary scheduler process, standbys, or consumers
 CREATE TABLE v2_namespace_consumer (
     tenant_id         uuid              NOT NULL,
-    namespace         text              NOT NULL,
+    namespace         hatchet_resource_id NOT NULL,
     process_id        uuid              NOT NULL,
     role              v2_consumer_role  NOT NULL,
     applied_event_id  bigint,
@@ -853,7 +875,7 @@ CREATE TYPE v2_wait_action AS ENUM (
 -- on the partition's subject, and the scheduler refreshes its cache from the event.
 CREATE TABLE v2_task_version (
     tenant_id                  uuid                      NOT NULL,
-    namespace                  text                      NOT NULL,
+    namespace                  hatchet_resource_id       NOT NULL,
     -- log pointer: the row and its children are the projection of TASK_VERSION_* events on topic_id,
     -- written by the registration pipeline in the same batch as the event.
     -- NULL until the writer appends its event (phase 1 writes it from branch 3 on)
@@ -866,7 +888,7 @@ CREATE TABLE v2_task_version (
     -- the row (the row is the mapping from version id to topic, as v2_rate_limit.topic_id is for keys)
     topic_id                   uuid                      NOT NULL DEFAULT v2_uuid7(),
     -- the user-facing name; a DAG's steps are definitions of their own named "<dag name>/<readable id>"
-    name                       text                      NOT NULL,
+    name                       hatchet_resource_id       NOT NULL,
     -- semver as the API sent it, normalized to a leading v; v0 when the API sent none
     version                    text                      NOT NULL DEFAULT 'v0',
     -- the version runs resolve to: the most recently registered one, exactly one per root name
@@ -877,11 +899,11 @@ CREATE TABLE v2_task_version (
     -- execution. A DAG's action is its orchestrator's (repository.DAGOrchestratorActionId), held
     -- by the namespace's DAG operator; a DAG is otherwise a task definition like any other, and
     -- what makes it a DAG is its v2_dag_version row (section 11).
-    action_id                  text                      NOT NULL,
+    action_id                  hatchet_key               NOT NULL,
     -- the task runs on a worker's durable slot and keeps a durable log (invocations, spawned
     -- children, waits). DAGs are durable: their log holds their steps.
     is_durable                 boolean                   NOT NULL DEFAULT false,
-    queue                      text,                                          -- NULL means action_id
+    queue                      hatchet_key,                                   -- NULL means action_id
     schedule_timeout           interval                  NOT NULL DEFAULT INTERVAL '5 minutes',
     execution_timeout          interval                  NOT NULL DEFAULT INTERVAL '60 seconds',
     retries                    integer                   NOT NULL DEFAULT 0,
@@ -934,7 +956,6 @@ CREATE TABLE v2_task_version (
         (paused_at IS NULL AND paused_cron_behavior IS NULL AND paused_scheduled_behavior IS NULL AND paused_queue_ttl IS NULL)
         OR (paused_at IS NOT NULL AND paused_cron_behavior IS NOT NULL AND paused_scheduled_behavior IS NOT NULL AND paused_queue_ttl IS NOT NULL)
     ),
-    CONSTRAINT v2_task_version_namespace_check CHECK (length(namespace) > 0),
     CONSTRAINT v2_task_version_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
@@ -975,7 +996,7 @@ CREATE TABLE v2_task_version_concurrency (
 -- SDK sends all four dynamic forms on CreateTaskRateLimit).
 CREATE TABLE v2_task_version_rate_limit (
     task_version_id   uuid     NOT NULL,
-    key               text     NOT NULL,
+    key               hatchet_key NOT NULL,
     key_expression    text,
     units             integer  NOT NULL DEFAULT 1,
     units_expression  text,
@@ -988,7 +1009,7 @@ CREATE TABLE v2_task_version_rate_limit (
 
 CREATE TABLE v2_task_version_desired_worker_label (
     task_version_id  uuid                        NOT NULL,
-    key              text                        NOT NULL,
+    key              hatchet_resource_id         NOT NULL,
     str_value        text,
     int_value        integer,
     required         boolean                     NOT NULL,
@@ -1001,7 +1022,7 @@ CREATE TABLE v2_task_version_desired_worker_label (
 -- the default slot is implied and never has a row
 CREATE TABLE v2_task_version_slot_request (
     task_version_id  uuid     NOT NULL,
-    slot_type        text     NOT NULL,
+    slot_type        hatchet_resource_id NOT NULL,
     units            integer  NOT NULL,
     CONSTRAINT v2_task_version_slot_request_pkey PRIMARY KEY (task_version_id, slot_type)
 );
@@ -1013,13 +1034,13 @@ CREATE TABLE v2_task_version_wait_condition (
     task_version_id     uuid                       NOT NULL,
     position            smallint                   NOT NULL,
     kind                v2_task_version_wait_kind  NOT NULL,
-    readable_data_key   text                       NOT NULL,
+    readable_data_key   hatchet_key                NOT NULL,
     action              v2_wait_action             NOT NULL DEFAULT 'CREATE',
     or_group_id         uuid                       NOT NULL,
     expression          text,                                                  -- CEL over the condition's data
     sleep_duration      interval,                                              -- SLEEP
-    event_key           text,                                                  -- USER_EVENT
-    parent_readable_id  text,                                                  -- PARENT_OVERRIDE
+    event_key           hatchet_key,                                           -- USER_EVENT
+    parent_readable_id  hatchet_resource_id,                                   -- PARENT_OVERRIDE
     CONSTRAINT v2_task_version_wait_condition_pkey PRIMARY KEY (task_version_id, position),
     CONSTRAINT v2_task_version_wait_condition_kind_check CHECK (
         (kind = 'SLEEP' AND sleep_duration IS NOT NULL)
@@ -1033,8 +1054,8 @@ CREATE TABLE v2_task_version_wait_condition (
 -- namespace resolves its triggers with one index range.
 CREATE TABLE v2_task_version_event_trigger (
     tenant_id        uuid  NOT NULL,
-    namespace        text  NOT NULL,
-    event_key        text  NOT NULL,
+    namespace        hatchet_resource_id NOT NULL,
+    event_key        hatchet_key NOT NULL,
     task_version_id  uuid  NOT NULL,
     CONSTRAINT v2_task_version_event_trigger_pkey PRIMARY KEY (tenant_id, namespace, event_key, task_version_id)
 );
@@ -1047,10 +1068,10 @@ CREATE INDEX v2_task_version_event_trigger_task_version_idx ON v2_task_version_e
 -- place; the scheduler reloads it from the CONCURRENCY_STRATEGY_* event on its topic.
 CREATE TABLE v2_concurrency_strategy (
     tenant_id            uuid                           NOT NULL,
-    namespace            text                           NOT NULL,
+    namespace            hatchet_resource_id            NOT NULL,
     last_event_id        bigint                         NOT NULL,
     chunk_ranges         int8multirange                    NOT NULL,
-    name                 text                           NOT NULL,
+    name                 hatchet_resource_id            NOT NULL,
     -- the topic CONCURRENCY_STRATEGY_* events are on, a UUIDv7 minted by the writer that creates the
     -- row (the same batch appends the first event on it); this row is the mapping from the name to
     -- the topic, and the row is the topic's projection
@@ -1088,8 +1109,14 @@ CREATE TABLE v2_concurrency_strategy (
 -- projection: v2_wait_condition, v2_idempotency_key): the scheduler's tail reader skips an event at or
 -- before the row's pointer, which is what makes re-reading the log after a snapshot a no-op. Every such
 -- table begins with tenant_id, namespace, last_event_id, chunk_ranges, then its primary key (header).
+-- The run-side tables (v2_active_runs, v2_finalized_runs, v2_durable_task, v2_wait_condition) carry
+-- tenant_namespace_id (v2_tenant_namespace.id, the key the log's chunk tables and the OLAP rows use)
+-- in place of the namespace text: 8 bytes against a text in every row and every index entry, and the
+-- scheduler's takeover scan is one index range on (tenant_namespace_id, id). tenant_id stays on them as
+-- the guard every id-only lookup (REST, worker reports) checks; a reader that has only the surrogate
+-- resolves the name through v2_tenant_namespace.
 
-CREATE TYPE v2_run_status AS ENUM (
+CREATE TYPE v2_run_active_status AS ENUM (
     'QUEUED',                  -- eligible for assignment
     'BLOCKED_BY_CONCURRENCY',  -- waiting on a concurrency slot
     'BLOCKED_BY_RATE_LIMIT',   -- waiting on a rate limit window
@@ -1124,26 +1151,26 @@ CREATE TYPE v2_run_final_status AS ENUM (
 -- its creation time (v2_uuid7_timestamp(id)).
 CREATE TABLE v2_active_runs (
     tenant_id              uuid                 NOT NULL,
-    namespace              text                 NOT NULL,
+    tenant_namespace_id    bigint               NOT NULL,            -- v2_tenant_namespace.id (section header)
     -- log pointer
     last_event_id          bigint               NOT NULL,
     chunk_ranges           int8multirange          NOT NULL,
     id                     uuid                 NOT NULL,            -- UUIDv7; also the topic id
     task_version_id        uuid                 NOT NULL,
-    status                 v2_run_status       NOT NULL DEFAULT 'QUEUED',
+    status                 v2_run_active_status NOT NULL DEFAULT 'QUEUED',
 
     -- place in the spawn tree. root_task_id is what the API calls the run; for a single task it is
     -- the task itself, for a DAG step it is the orchestrator (or the orchestrator's root).
     root_task_id           uuid                 NOT NULL,
     parent_task_id         uuid,
     child_index            integer,
-    child_key              text,
-    display_name           text                 NOT NULL,
+    child_key              hatchet_key,
+    display_name           hatchet_key          NOT NULL,
 
     -- scheduling inputs, evaluated at insert and immutable afterwards. action_id and queue are
     -- snapshotted from the (mutable) version row so a queued task cannot move under the in-memory queue.
-    action_id              text,
-    queue                  text,
+    action_id              hatchet_key,
+    queue                  hatchet_key,
     priority               integer              NOT NULL DEFAULT 1 CHECK (priority BETWEEN 1 AND 3),
     sticky                 v2_sticky_strategy   NOT NULL DEFAULT 'NONE',
     desired_worker_id      uuid,
@@ -1152,9 +1179,9 @@ CREATE TABLE v2_active_runs (
     concurrency_max_runs   integer[],                                -- parallel; NULL element: the row's static max_runs applies
     rate_limit_keys        text[],                                   -- evaluated v2_task_version_rate_limit rows
     rate_limit_units       integer[],                                -- parallel to rate_limit_keys
-    batch_key              text,
+    batch_key              hatchet_key,
     schedule_timeout_at    timestamptz          NOT NULL,
-    idempotency_key        text,
+    idempotency_key        hatchet_key,
     triggering_event_id    uuid,
     created_event_id       bigint               NOT NULL,            -- the TASK_CREATED event, in the first chunk; holds or references the input
     additional_metadata    jsonb,
@@ -1174,8 +1201,9 @@ CREATE TABLE v2_active_runs (
     CONSTRAINT v2_active_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 );
 
--- takeover scan: every live task of a namespace, in creation order
-CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_id, namespace, id);
+-- takeover scan: every live task of a namespace, in creation order. (bigint, uuid) entries: 72 bytes
+-- against the 108 of (uuid, text, uuid), measured at 1M rows.
+CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_namespace_id, id);
 
 -- Vacuum truncation stays on: a drained backlog returns its pages to the OS. The planner trap it would
 -- otherwise set (a generic plan cached while the table is one page is a sequential scan that outlives
@@ -1203,7 +1231,7 @@ ALTER TABLE v2_active_runs SET (
 -- separately from finalized_event_id because a late event (a log line after completion) moves it.
 CREATE TABLE v2_finalized_runs (
     tenant_id            uuid                   NOT NULL,
-    namespace            text                   NOT NULL,
+    tenant_namespace_id  bigint                 NOT NULL,          -- v2_tenant_namespace.id, copied from the active row
     last_event_id        bigint                 NOT NULL,
     chunk_ranges         int8multirange            NOT NULL,
     id                   uuid                   NOT NULL,
@@ -1212,8 +1240,8 @@ CREATE TABLE v2_finalized_runs (
     root_task_id         uuid                   NOT NULL,
     parent_task_id       uuid,
     child_index          integer,
-    child_key            text,
-    display_name         text                   NOT NULL,
+    child_key            hatchet_key,
+    display_name         hatchet_key            NOT NULL,
     retry_count          integer                NOT NULL,
     worker_id            uuid,
     started_at           timestamptz,
@@ -1234,9 +1262,9 @@ CREATE TABLE v2_finalized_runs (
 -- a replay of a durable task is a replay of its topic filtered by kind. snapshot bounds that replay:
 -- a resume reads only chunk ids at or after snapshot_event_id. Rows leave on finalize; the finalized
 -- view's chunk_ranges still locate the full history.
-CREATE TABLE v2_durable_log_view (
+CREATE TABLE v2_durable_task (
     tenant_id               uuid         NOT NULL,
-    namespace               text         NOT NULL,
+    tenant_namespace_id     bigint       NOT NULL,                 -- v2_tenant_namespace.id
     last_event_id           bigint       NOT NULL,
     chunk_ranges            int8multirange  NOT NULL,
     task_id                 uuid         NOT NULL,
@@ -1248,11 +1276,11 @@ CREATE TABLE v2_durable_log_view (
     latest_satisfied_order  bigint       NOT NULL DEFAULT 0,
     snapshot                jsonb,
     snapshot_event_id       bigint,
-    CONSTRAINT v2_durable_log_view_pkey PRIMARY KEY (task_id),
-    CONSTRAINT v2_durable_log_view_id_uuid7_check CHECK (v2_is_uuid7(task_id))
+    CONSTRAINT v2_durable_task_pkey PRIMARY KEY (task_id),
+    CONSTRAINT v2_durable_task_id_uuid7_check CHECK (v2_is_uuid7(task_id))
 );
 
-ALTER TABLE v2_durable_log_view SET (
+ALTER TABLE v2_durable_task SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
     autovacuum_analyze_scale_factor = '0.05',
@@ -1280,7 +1308,7 @@ CREATE TYPE v2_wait_kind AS ENUM (
 -- only within a namespace.
 CREATE TABLE v2_wait_condition (
     tenant_id          uuid            NOT NULL,
-    namespace          text            NOT NULL,
+    tenant_namespace_id bigint         NOT NULL,          -- v2_tenant_namespace.id
     -- log pointer: the event on the waiting task's topic that created this row (WAIT_REGISTERED once
     -- it exists; until then the event of the batch that registered the wait). The row is never
     -- updated, so this is also the id a replay of that event is a no-op at
@@ -1292,9 +1320,9 @@ CREATE TABLE v2_wait_condition (
     kind               v2_wait_kind    NOT NULL,
     or_group_id        uuid            NOT NULL,
     action             v2_wait_action  NOT NULL DEFAULT 'QUEUE',
-    readable_data_key  text            NOT NULL,
+    readable_data_key  hatchet_key     NOT NULL,
     expression         text,
-    event_key          text,                              -- USER_EVENT
+    event_key          hatchet_key,                       -- USER_EVENT
     wait_for_task_id   uuid,                              -- TASK_COMPLETION
     sleep_until        timestamptz,                       -- SLEEP
     registered_at      timestamptz     NOT NULL DEFAULT now(),
@@ -1306,11 +1334,11 @@ CREATE TABLE v2_wait_condition (
     )
 );
 
-CREATE INDEX v2_wait_condition_event_key_idx ON v2_wait_condition (tenant_id, namespace, event_key) WHERE kind = 'USER_EVENT';
-CREATE INDEX v2_wait_condition_sleep_idx ON v2_wait_condition (tenant_id, namespace, sleep_until) WHERE kind = 'SLEEP';
+CREATE INDEX v2_wait_condition_event_key_idx ON v2_wait_condition (tenant_namespace_id, event_key) WHERE kind = 'USER_EVENT';
+CREATE INDEX v2_wait_condition_sleep_idx ON v2_wait_condition (tenant_namespace_id, sleep_until) WHERE kind = 'SLEEP';
 CREATE INDEX v2_wait_condition_task_completion_idx ON v2_wait_condition (wait_for_task_id) WHERE kind = 'TASK_COMPLETION';
 -- takeover scan
-CREATE INDEX v2_wait_condition_tenant_namespace_idx ON v2_wait_condition (tenant_id, namespace, id);
+CREATE INDEX v2_wait_condition_tenant_namespace_idx ON v2_wait_condition (tenant_namespace_id, id);
 
 ALTER TABLE v2_wait_condition SET (
     autovacuum_vacuum_scale_factor = '0.05',
@@ -1364,7 +1392,7 @@ ALTER TABLE v2_wait_condition SET (
 -- creates them beside the finalized view's). The writer applies an event only when last_event_id is
 -- below it, so a batch replayed after a crash between the write and the checkpoint is a no-op.
 
--- The API's five statuses (V1TaskStatus). v2_run_status and v2_run_final_status are the engine's finer
+-- The API's five statuses (V1TaskStatus). v2_run_active_status and v2_run_final_status are the engine's finer
 -- states; the list filters on these, so they are stored as such rather than mapped on every read.
 CREATE TYPE v2_olap_run_status AS ENUM (
     'QUEUED',
@@ -1395,7 +1423,7 @@ CREATE TABLE v2_olap_run (
     triggering_event_id  uuid,                                      -- triggering_event_external_id; the events list's run summary
     created_event_id     bigint                NOT NULL,            -- the TASK_CREATED event, by primary key in created_chunk_id
     finalized_event_id   bigint,                                    -- the final lifecycle event, by primary key in finalized_chunk_id
-    idempotency_key      text,                                      -- idempotency_keys
+    idempotency_key      hatchet_key,                               -- idempotency_keys
     additional_metadata  jsonb,                                     -- additional_metadata (@>), and the document a listed row shows
     started_at           timestamptz,                               -- the first TASK_STARTED; shown, not filtered
     finished_at          timestamptz,                               -- the final event's time; shown, not filtered
@@ -1440,7 +1468,7 @@ CREATE TABLE v2_olap_event (
     last_event_id        bigint  NOT NULL,            -- the pointer (rule 10), which is the event's own log id: where its header and body are
     chunk_id             bigint  NOT NULL,            -- the chunk that holds the event
     id                   uuid    NOT NULL,            -- UUIDv7; the event id and its topic; the sort key; since / until are id bounds
-    key                  text    NOT NULL,            -- keys; the key list
+    key                  hatchet_key NOT NULL,        -- keys; the key list
     additional_metadata  jsonb,                       -- additional_metadata (@>), and the document a listed event shows
     CONSTRAINT v2_olap_event_pkey PRIMARY KEY (id),
     CONSTRAINT v2_olap_event_id_uuid7_check CHECK (v2_is_uuid7(id))
@@ -1467,7 +1495,7 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 --
 --   1. Offsets are contiguous per stream and become visible in order. Offsets are reserved from
 --      last_offset under this row's lock, held until commit: a
---      publish batch runs UPDATE v2_stream_view SET last_offset = last_offset + n ... RETURNING, then
+--      publish batch runs UPDATE v2_stream SET last_offset = last_offset + n ... RETURNING, then
 --      appends n events whose payloads carry offsets last_offset+1 .. last_offset+n. Because the row
 --      lock is held to commit, commits to one stream are serialized, so within a stream event id
 --      order, offset order and commit order are the same thing. A subscriber paging on event id (the
@@ -1490,25 +1518,25 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 --
 -- Every publish updates this row (last_offset, last_published_at, last_event_id, maybe chunk_ranges), so
 -- it is sized for HOT updates and vacuumed aggressively.
-CREATE TABLE v2_stream_view (
+CREATE TABLE v2_stream (
     tenant_id          uuid         NOT NULL,
-    namespace          text         NOT NULL,
+    namespace          hatchet_resource_id NOT NULL,
     last_event_id      bigint       NOT NULL DEFAULT 0,
     chunk_ranges       int8multirange  NOT NULL DEFAULT '{}',
     topic_id           uuid         NOT NULL,                      -- UUIDv7; the topic in the log
-    name               text         NOT NULL,                      -- the user-facing stream name
+    name               hatchet_resource_id NOT NULL,               -- the user-facing stream name
     created_at         timestamptz  NOT NULL DEFAULT now(),
     last_published_at  timestamptz  NOT NULL DEFAULT now(),
     -- the last offset reserved; writers lock this row for the duration of the publish transaction
     last_offset        bigint       NOT NULL DEFAULT 0,
     -- subscribers without a cursor start after this offset
     starting_offset    bigint       NOT NULL DEFAULT 0,
-    CONSTRAINT v2_stream_view_pkey PRIMARY KEY (topic_id),
-    CONSTRAINT v2_stream_view_name_key UNIQUE (tenant_id, namespace, name),
-    CONSTRAINT v2_stream_view_id_uuid7_check CHECK (v2_is_uuid7(topic_id))
+    CONSTRAINT v2_stream_pkey PRIMARY KEY (topic_id),
+    CONSTRAINT v2_stream_name_key UNIQUE (tenant_id, namespace, name),
+    CONSTRAINT v2_stream_id_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
-ALTER TABLE v2_stream_view SET (
+ALTER TABLE v2_stream SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
     autovacuum_analyze_scale_factor = '0.05',
@@ -1550,13 +1578,13 @@ CREATE TYPE v2_trigger_method AS ENUM (
 -- accepted; the fillfactor below leaves the page room for it to stay HOT.
 CREATE TABLE v2_cron_trigger (
     tenant_id            uuid               NOT NULL,
-    namespace            text               NOT NULL,
+    namespace            hatchet_resource_id NOT NULL,
     -- log pointer: this row is the projection of the cron id's topic (CRON_PUT, CRON_FIRED, ...)
     last_event_id        bigint             NOT NULL,
     chunk_ranges         int8multirange        NOT NULL,
     id                   uuid               NOT NULL,                -- UUIDv7
-    task_name            text               NOT NULL,
-    name                 text               NOT NULL,                -- user-visible cron name
+    task_name            hatchet_resource_id NOT NULL,
+    name                 hatchet_resource_id NOT NULL,               -- user-visible cron name
     cron                 text               NOT NULL,
     enabled              boolean            NOT NULL DEFAULT true,
     method               v2_trigger_method  NOT NULL DEFAULT 'DEFAULT',
@@ -1581,12 +1609,12 @@ ALTER TABLE v2_cron_trigger SET (fillfactor = 80);
 -- TASK_CREATED event records the schedule id), so the table holds only the future.
 CREATE TABLE v2_scheduled_trigger (
     tenant_id            uuid               NOT NULL,
-    namespace            text               NOT NULL,
+    namespace            hatchet_resource_id NOT NULL,
     -- log pointer: this row is the projection of the schedule id's topic (SCHEDULE_PUT, ...)
     last_event_id        bigint             NOT NULL,
     chunk_ranges         int8multirange        NOT NULL,
     id                   uuid               NOT NULL,                -- UUIDv7
-    task_name            text               NOT NULL,
+    task_name            hatchet_resource_id NOT NULL,
     trigger_at           timestamptz        NOT NULL,
     method               v2_trigger_method  NOT NULL DEFAULT 'DEFAULT',
     priority             integer            NOT NULL DEFAULT 1 CHECK (priority BETWEEN 1 AND 3),
@@ -1594,7 +1622,7 @@ CREATE TABLE v2_scheduled_trigger (
     additional_metadata  jsonb,
     parent_task_id       uuid,
     child_index          integer,
-    child_key            text,
+    child_key            hatchet_key,
     created_at           timestamptz        NOT NULL DEFAULT now(),
     CONSTRAINT v2_scheduled_trigger_pkey PRIMARY KEY (id),
     CONSTRAINT v2_scheduled_trigger_id_uuid7_check CHECK (v2_is_uuid7(id))
@@ -1605,12 +1633,12 @@ CREATE INDEX v2_scheduled_trigger_due_idx ON v2_scheduled_trigger (tenant_id, na
 -- Declarative event filters, keyed by task name so they survive re-registration.
 CREATE TABLE v2_event_filter (
     tenant_id       uuid         NOT NULL,
-    namespace       text         NOT NULL,
+    namespace       hatchet_resource_id NOT NULL,
     -- log pointer: this row is the projection of the filter id's topic (FILTER_PUT, FILTER_DELETED)
     last_event_id   bigint       NOT NULL,
     chunk_ranges    int8multirange  NOT NULL,
     id              uuid         NOT NULL,                           -- UUIDv7
-    task_name       text         NOT NULL,
+    task_name       hatchet_resource_id NOT NULL,
     scope           text         NOT NULL,
     expression      text         NOT NULL,
     payload         jsonb        NOT NULL DEFAULT '{}'::jsonb,
@@ -1621,7 +1649,9 @@ CREATE TABLE v2_event_filter (
     CONSTRAINT v2_event_filter_pkey PRIMARY KEY (id)
 );
 
-CREATE UNIQUE INDEX v2_event_filter_unique_idx ON v2_event_filter (tenant_id, namespace, task_name, scope, expression, payload_hash);
+-- expression is a CEL expression with no bound, the one column in the file that could carry an
+-- index entry past the btree limit (2704 bytes), so the uniqueness is on its hash
+CREATE UNIQUE INDEX v2_event_filter_unique_idx ON v2_event_filter (tenant_id, namespace, task_name, scope, md5(expression), payload_hash);
 -- the match path: filters for (task, scope) when an event with that scope arrives
 CREATE INDEX v2_event_filter_scope_idx ON v2_event_filter (tenant_id, namespace, task_name, scope);
 
@@ -1634,10 +1664,10 @@ CREATE INDEX v2_event_filter_scope_idx ON v2_event_filter (tenant_id, namespace,
 -- Scoped to the namespace for the same reason as v2_concurrency_strategy.
 CREATE TABLE v2_rate_limit (
     tenant_id     uuid         NOT NULL,
-    namespace     text         NOT NULL,
+    namespace     hatchet_resource_id NOT NULL,
     last_event_id bigint       NOT NULL,
     chunk_ranges  int8multirange  NOT NULL,
-    key           text         NOT NULL,
+    key           hatchet_key  NOT NULL,
     -- the topic RATE_LIMIT_* events are on, a UUIDv7 minted by the writer that creates the row (the
     -- same batch appends the first event on it); this row is the mapping from the key to the topic
     topic_id      uuid         NOT NULL,
@@ -1657,12 +1687,12 @@ ALTER TABLE v2_rate_limit SET (fillfactor = 70);
 -- deleted through the expires_at index.
 CREATE TABLE v2_idempotency_key (
     tenant_id           uuid         NOT NULL,
-    namespace           text         NOT NULL,
+    namespace           hatchet_resource_id NOT NULL,
     -- log pointer: the TASK_CREATED event (on the claiming task's topic) that claimed the key; a
     -- replay of that event is a no-op here
     last_event_id       bigint       NOT NULL,
     chunk_ranges        int8multirange  NOT NULL,
-    key                 text         NOT NULL,
+    key                 hatchet_key  NOT NULL,
     expires_at          timestamptz  NOT NULL,
     claimed_by_task_id  uuid,
     created_at          timestamptz  NOT NULL DEFAULT now(),
@@ -1700,7 +1730,7 @@ CREATE TABLE v2_tenant (
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at timestamptz,
     name text NOT NULL,
-    slug text NOT NULL,
+    slug hatchet_resource_id NOT NULL,
     analytics_opt_out boolean NOT NULL DEFAULT false,
     alert_member_emails boolean NOT NULL DEFAULT true,
 
@@ -1965,10 +1995,10 @@ CREATE TABLE v2_sns_integration (
 -- names are unique per (tenant, namespace)
 CREATE TABLE v2_incoming_webhook (
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
 
     -- names are unique within a tenant namespace
-    name text NOT NULL,
+    name hatchet_resource_id NOT NULL,
 
     source_name v2_incoming_webhook_source_name NOT NULL,
 
@@ -2065,7 +2095,7 @@ CREATE TYPE v2_worker_sdks AS ENUM (
 -- the event that changes them and carry no pointer of their own.
 CREATE TABLE v2_worker (
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
     -- log pointer: every WORKER_* event on the worker's topic advances it in the same batch, a
     -- WORKER_HEARTBEAT advances it and nothing else (one HOT update per heartbeat; see the fillfactor).
     last_event_id bigint NOT NULL,
@@ -2075,7 +2105,7 @@ CREATE TABLE v2_worker (
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at timestamptz,
-    name text NOT NULL,
+    name hatchet_resource_id NOT NULL,
     -- the DISPATCHER process that owns the worker's connection; liveness via v2_process
     process_id uuid,
     -- the DISPATCHER process that owns the worker's durable task stream; always written, and
@@ -2113,9 +2143,9 @@ ALTER TABLE v2_worker SET (fillfactor = 80);
 -- One row per (worker, action).
 CREATE TABLE v2_worker_action (
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
     worker_id uuid NOT NULL,
-    action_id text NOT NULL,
+    action_id hatchet_key NOT NULL,
 
     CONSTRAINT v2_worker_action_pkey PRIMARY KEY (tenant_id, namespace, worker_id, action_id),
     CONSTRAINT v2_worker_action_worker_id_fkey FOREIGN KEY (worker_id) REFERENCES v2_worker (id) ON DELETE CASCADE ON UPDATE CASCADE
@@ -2123,12 +2153,12 @@ CREATE TABLE v2_worker_action (
 
 CREATE TABLE v2_worker_label (
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
     id bigint GENERATED ALWAYS AS IDENTITY,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     worker_id uuid NOT NULL,
-    key text NOT NULL,
+    key hatchet_resource_id NOT NULL,
     str_value text,
     int_value integer,
 
@@ -2140,9 +2170,9 @@ CREATE TABLE v2_worker_label (
 -- per-worker config for arbitrary slot types.
 CREATE TABLE v2_worker_slot_config (
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
     worker_id uuid NOT NULL,
-    slot_type text NOT NULL,
+    slot_type hatchet_resource_id NOT NULL,
     max_units integer NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -2237,8 +2267,8 @@ CREATE TYPE v2_sandbox_event_kind AS ENUM (
 CREATE TABLE v2_operator (
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
-    name text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
+    name hatchet_resource_id NOT NULL,
     kind v2_operator_kind NOT NULL,
     leasing_manager v2_operator_leasing_manager NOT NULL DEFAULT 'SELF',
     config jsonb NOT NULL,
@@ -2261,7 +2291,7 @@ CREATE TABLE v2_operator (
 CREATE TABLE v2_dag_version (
     task_version_id  uuid         NOT NULL,                                   -- the DAG's own v2_task_version row
     tenant_id        uuid         NOT NULL,
-    namespace        text         NOT NULL,
+    namespace        hatchet_resource_id NOT NULL,
     created_at       timestamptz  NOT NULL DEFAULT now(),
     updated_at       timestamptz  NOT NULL DEFAULT now(),
     CONSTRAINT v2_dag_version_pkey PRIMARY KEY (task_version_id)
@@ -2274,7 +2304,7 @@ CREATE TABLE v2_dag_version (
 -- one step the operator runs when another fails, outside the parent graph.
 CREATE TABLE v2_dag_step (
     dag_task_version_id  uuid      NOT NULL,                                  -- the v2_dag_version row
-    readable_id          text      NOT NULL,                                  -- the step's name within the DAG: parents, outputs, the durable log entry
+    readable_id          hatchet_resource_id NOT NULL,                        -- the step's name within the DAG: parents, outputs, the durable log entry
     task_version_id      uuid      NOT NULL,                                  -- the step's definition
     position             smallint  NOT NULL,                                  -- the order the registration listed the steps in
     parent_readable_ids  text[]    NOT NULL DEFAULT '{}',
@@ -2295,8 +2325,8 @@ CREATE INDEX v2_dag_step_task_version_idx ON v2_dag_step (task_version_id);
 CREATE TABLE v2_serverless_endpoint (
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
-    name text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
+    name hatchet_resource_id NOT NULL,
     kind v2_serverless_endpoint_kind NOT NULL DEFAULT 'CLOUDFLARE_WORKERS',
     healthcheck_url text NOT NULL,
     trigger_url text NOT NULL,
@@ -2576,7 +2606,7 @@ CREATE INDEX v2_tenant_allocated_resource_count_delta_tenant_id_idx ON v2_tenant
 -- tenant-specific polling-based operation on the engine, like timeouts, reassigns, etc.
 CREATE TABLE v2_operation_interval_settings (
     tenant_id uuid NOT NULL,
-    namespace text NOT NULL,
+    namespace hatchet_resource_id NOT NULL,
     operation_id text NOT NULL,
     -- The interval represents a Go time.Duration, hence the nanoseconds
     interval_nanoseconds bigint NOT NULL,
@@ -2606,11 +2636,11 @@ CREATE TABLE v2_operation_interval_settings (
 -- v2_lock_task locks a task's active row for the batch and checks its status. Locking BEFORE the
 -- batch takes event ids from the partition sequence is also what gives a topic ids in commit order:
 -- two writers of one task allocate in the order they got the lock.
-CREATE OR REPLACE FUNCTION v2_lock_task(p_tenant_id uuid, p_task_id uuid, p_statuses v2_run_status[] DEFAULT NULL, p_attempt integer DEFAULT NULL) RETURNS void
+CREATE OR REPLACE FUNCTION v2_lock_task(p_tenant_id uuid, p_task_id uuid, p_statuses v2_run_active_status[] DEFAULT NULL, p_attempt integer DEFAULT NULL) RETURNS void
     LANGUAGE plpgsql AS
 $$
 DECLARE
-    v_status v2_run_status;
+    v_status v2_run_active_status;
     v_attempt integer;
 BEGIN
     SELECT status, retry_count + internal_retry_count INTO v_status, v_attempt
@@ -2663,7 +2693,7 @@ DECLARE
     v_node bigint;
 BEGIN
     SELECT invocation_count, latest_node_id INTO v_invocation, v_node
-    FROM v2_durable_log_view
+    FROM v2_durable_task
     WHERE task_id = p_task_id AND tenant_id = p_tenant_id
     FOR UPDATE;
 

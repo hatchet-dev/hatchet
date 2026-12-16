@@ -1045,6 +1045,82 @@ func AllV2ProcessKindValues() []V2ProcessKind {
 	}
 }
 
+type V2RunActiveStatus string
+
+const (
+	V2RunActiveStatusQUEUED               V2RunActiveStatus = "QUEUED"
+	V2RunActiveStatusBLOCKEDBYCONCURRENCY V2RunActiveStatus = "BLOCKED_BY_CONCURRENCY"
+	V2RunActiveStatusBLOCKEDBYRATELIMIT   V2RunActiveStatus = "BLOCKED_BY_RATE_LIMIT"
+	V2RunActiveStatusWAITINGFORRETRY      V2RunActiveStatus = "WAITING_FOR_RETRY"
+	V2RunActiveStatusWAITINGFORCONDITIONS V2RunActiveStatus = "WAITING_FOR_CONDITIONS"
+	V2RunActiveStatusPAUSED               V2RunActiveStatus = "PAUSED"
+	V2RunActiveStatusASSIGNED             V2RunActiveStatus = "ASSIGNED"
+	V2RunActiveStatusRUNNING              V2RunActiveStatus = "RUNNING"
+)
+
+func (e *V2RunActiveStatus) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2RunActiveStatus(s)
+	case string:
+		*e = V2RunActiveStatus(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2RunActiveStatus: %T", src)
+	}
+	return nil
+}
+
+type NullV2RunActiveStatus struct {
+	V2RunActiveStatus V2RunActiveStatus `json:"v2_run_active_status"`
+	Valid             bool              `json:"valid"` // Valid is true if V2RunActiveStatus is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2RunActiveStatus) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2RunActiveStatus, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2RunActiveStatus.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2RunActiveStatus) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2RunActiveStatus), nil
+}
+
+func (e V2RunActiveStatus) Valid() bool {
+	switch e {
+	case V2RunActiveStatusQUEUED,
+		V2RunActiveStatusBLOCKEDBYCONCURRENCY,
+		V2RunActiveStatusBLOCKEDBYRATELIMIT,
+		V2RunActiveStatusWAITINGFORRETRY,
+		V2RunActiveStatusWAITINGFORCONDITIONS,
+		V2RunActiveStatusPAUSED,
+		V2RunActiveStatusASSIGNED,
+		V2RunActiveStatusRUNNING:
+		return true
+	}
+	return false
+}
+
+func AllV2RunActiveStatusValues() []V2RunActiveStatus {
+	return []V2RunActiveStatus{
+		V2RunActiveStatusQUEUED,
+		V2RunActiveStatusBLOCKEDBYCONCURRENCY,
+		V2RunActiveStatusBLOCKEDBYRATELIMIT,
+		V2RunActiveStatusWAITINGFORRETRY,
+		V2RunActiveStatusWAITINGFORCONDITIONS,
+		V2RunActiveStatusPAUSED,
+		V2RunActiveStatusASSIGNED,
+		V2RunActiveStatusRUNNING,
+	}
+}
+
 type V2RunFinalStatus string
 
 const (
@@ -1106,82 +1182,6 @@ func AllV2RunFinalStatusValues() []V2RunFinalStatus {
 		V2RunFinalStatusFAILED,
 		V2RunFinalStatusCANCELLED,
 		V2RunFinalStatusSKIPPED,
-	}
-}
-
-type V2RunStatus string
-
-const (
-	V2RunStatusQUEUED               V2RunStatus = "QUEUED"
-	V2RunStatusBLOCKEDBYCONCURRENCY V2RunStatus = "BLOCKED_BY_CONCURRENCY"
-	V2RunStatusBLOCKEDBYRATELIMIT   V2RunStatus = "BLOCKED_BY_RATE_LIMIT"
-	V2RunStatusWAITINGFORRETRY      V2RunStatus = "WAITING_FOR_RETRY"
-	V2RunStatusWAITINGFORCONDITIONS V2RunStatus = "WAITING_FOR_CONDITIONS"
-	V2RunStatusPAUSED               V2RunStatus = "PAUSED"
-	V2RunStatusASSIGNED             V2RunStatus = "ASSIGNED"
-	V2RunStatusRUNNING              V2RunStatus = "RUNNING"
-)
-
-func (e *V2RunStatus) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2RunStatus(s)
-	case string:
-		*e = V2RunStatus(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2RunStatus: %T", src)
-	}
-	return nil
-}
-
-type NullV2RunStatus struct {
-	V2RunStatus V2RunStatus `json:"v2_run_status"`
-	Valid       bool        `json:"valid"` // Valid is true if V2RunStatus is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2RunStatus) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2RunStatus, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2RunStatus.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2RunStatus) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2RunStatus), nil
-}
-
-func (e V2RunStatus) Valid() bool {
-	switch e {
-	case V2RunStatusQUEUED,
-		V2RunStatusBLOCKEDBYCONCURRENCY,
-		V2RunStatusBLOCKEDBYRATELIMIT,
-		V2RunStatusWAITINGFORRETRY,
-		V2RunStatusWAITINGFORCONDITIONS,
-		V2RunStatusPAUSED,
-		V2RunStatusASSIGNED,
-		V2RunStatusRUNNING:
-		return true
-	}
-	return false
-}
-
-func AllV2RunStatusValues() []V2RunStatus {
-	return []V2RunStatus{
-		V2RunStatusQUEUED,
-		V2RunStatusBLOCKEDBYCONCURRENCY,
-		V2RunStatusBLOCKEDBYRATELIMIT,
-		V2RunStatusWAITINGFORRETRY,
-		V2RunStatusWAITINGFORCONDITIONS,
-		V2RunStatusPAUSED,
-		V2RunStatusASSIGNED,
-		V2RunStatusRUNNING,
 	}
 }
 
@@ -2083,12 +2083,12 @@ func AllV2WorkerSdksValues() []V2WorkerSdks {
 
 type V2ActiveRuns struct {
 	TenantID            uuid.UUID                                    `json:"tenant_id"`
-	Namespace           string                                       `json:"namespace"`
+	TenantNamespaceID   int64                                        `json:"tenant_namespace_id"`
 	LastEventID         int64                                        `json:"last_event_id"`
 	ChunkRanges         pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID                  uuid.UUID                                    `json:"id"`
 	TaskVersionID       uuid.UUID                                    `json:"task_version_id"`
-	Status              V2RunStatus                                  `json:"status"`
+	Status              V2RunActiveStatus                            `json:"status"`
 	RootTaskID          uuid.UUID                                    `json:"root_task_id"`
 	ParentTaskID        *uuid.UUID                                   `json:"parent_task_id"`
 	ChildIndex          pgtype.Int4                                  `json:"child_index"`
@@ -2186,9 +2186,9 @@ type V2DagVersion struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
-type V2DurableLogView struct {
+type V2DurableTask struct {
 	TenantID             uuid.UUID                                    `json:"tenant_id"`
-	Namespace            string                                       `json:"namespace"`
+	TenantNamespaceID    int64                                        `json:"tenant_namespace_id"`
 	LastEventID          int64                                        `json:"last_event_id"`
 	ChunkRanges          pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	TaskID               uuid.UUID                                    `json:"task_id"`
@@ -2218,7 +2218,7 @@ type V2EventFilter struct {
 
 type V2FinalizedRuns struct {
 	TenantID           uuid.UUID                                    `json:"tenant_id"`
-	Namespace          string                                       `json:"namespace"`
+	TenantNamespaceID  int64                                        `json:"tenant_namespace_id"`
 	LastEventID        int64                                        `json:"last_event_id"`
 	ChunkRanges        pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID                 uuid.UUID                                    `json:"id"`
@@ -2537,6 +2537,19 @@ type V2SnsIntegration struct {
 	TopicArn  string             `json:"topic_arn"`
 }
 
+type V2Stream struct {
+	TenantID        uuid.UUID                                    `json:"tenant_id"`
+	Namespace       string                                       `json:"namespace"`
+	LastEventID     int64                                        `json:"last_event_id"`
+	ChunkRanges     pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
+	TopicID         uuid.UUID                                    `json:"topic_id"`
+	Name            string                                       `json:"name"`
+	CreatedAt       pgtype.Timestamptz                           `json:"created_at"`
+	LastPublishedAt pgtype.Timestamptz                           `json:"last_published_at"`
+	LastOffset      int64                                        `json:"last_offset"`
+	StartingOffset  int64                                        `json:"starting_offset"`
+}
+
 type V2StreamChunk struct {
 	ID           int64              `json:"id"`
 	PartitionID  int16              `json:"partition_id"`
@@ -2575,19 +2588,6 @@ type V2StreamProducerCursor struct {
 	ProducerID string             `json:"producer_id"`
 	LastSeq    int64              `json:"last_seq"`
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
-}
-
-type V2StreamView struct {
-	TenantID        uuid.UUID                                    `json:"tenant_id"`
-	Namespace       string                                       `json:"namespace"`
-	LastEventID     int64                                        `json:"last_event_id"`
-	ChunkRanges     pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
-	TopicID         uuid.UUID                                    `json:"topic_id"`
-	Name            string                                       `json:"name"`
-	CreatedAt       pgtype.Timestamptz                           `json:"created_at"`
-	LastPublishedAt pgtype.Timestamptz                           `json:"last_published_at"`
-	LastOffset      int64                                        `json:"last_offset"`
-	StartingOffset  int64                                        `json:"starting_offset"`
 }
 
 type V2TaskVersion struct {
@@ -2849,22 +2849,22 @@ type V2UserSession struct {
 }
 
 type V2WaitCondition struct {
-	TenantID        uuid.UUID                                    `json:"tenant_id"`
-	Namespace       string                                       `json:"namespace"`
-	LastEventID     int64                                        `json:"last_event_id"`
-	ChunkRanges     pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
-	TaskID          uuid.UUID                                    `json:"task_id"`
-	ID              int64                                        `json:"id"`
-	DurableNodeID   pgtype.Int8                                  `json:"durable_node_id"`
-	Kind            V2WaitKind                                   `json:"kind"`
-	OrGroupID       uuid.UUID                                    `json:"or_group_id"`
-	Action          V2WaitAction                                 `json:"action"`
-	ReadableDataKey string                                       `json:"readable_data_key"`
-	Expression      pgtype.Text                                  `json:"expression"`
-	EventKey        pgtype.Text                                  `json:"event_key"`
-	WaitForTaskID   *uuid.UUID                                   `json:"wait_for_task_id"`
-	SleepUntil      pgtype.Timestamptz                           `json:"sleep_until"`
-	RegisteredAt    pgtype.Timestamptz                           `json:"registered_at"`
+	TenantID          uuid.UUID                                    `json:"tenant_id"`
+	TenantNamespaceID int64                                        `json:"tenant_namespace_id"`
+	LastEventID       int64                                        `json:"last_event_id"`
+	ChunkRanges       pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
+	TaskID            uuid.UUID                                    `json:"task_id"`
+	ID                int64                                        `json:"id"`
+	DurableNodeID     pgtype.Int8                                  `json:"durable_node_id"`
+	Kind              V2WaitKind                                   `json:"kind"`
+	OrGroupID         uuid.UUID                                    `json:"or_group_id"`
+	Action            V2WaitAction                                 `json:"action"`
+	ReadableDataKey   string                                       `json:"readable_data_key"`
+	Expression        pgtype.Text                                  `json:"expression"`
+	EventKey          pgtype.Text                                  `json:"event_key"`
+	WaitForTaskID     *uuid.UUID                                   `json:"wait_for_task_id"`
+	SleepUntil        pgtype.Timestamptz                           `json:"sleep_until"`
+	RegisteredAt      pgtype.Timestamptz                           `json:"registered_at"`
 }
 
 type V2Worker struct {
