@@ -170,12 +170,30 @@ RETURNING *;
 -- commits. A proof is present only while importing.
 
 -- name: LockShardIdentity :execrows
--- Moves standalone or importing to importing. A bound row matches nothing.
+-- A retry may resume its own attempt, never replace an uncertain import.
 UPDATE shard_identity_write_lock
 SET state = 'importing',
     enrollment_proof = @enrollmentProof::text
 WHERE id = true
-  AND state IN ('standalone', 'importing');
+  AND (state = 'standalone' OR (state = 'importing' AND enrollment_proof = @enrollmentProof::text));
+
+-- name: GetCloudInstallation :one
+SELECT state, installation_seed_enc, enrollment_proof,
+       exchange_public_keyset, exchange_issuer, exchange_audience
+FROM shard_identity_write_lock WHERE id = true;
+
+-- name: InitializeCloudInstallation :exec
+UPDATE shard_identity_write_lock SET installation_seed_enc = @seed::text
+WHERE id = true AND state = 'standalone' AND installation_seed_enc IS NULL;
+
+-- name: BindCloudInstallation :execrows
+UPDATE shard_identity_write_lock
+SET state = 'bound', enrollment_proof = NULL,
+    cloud_shard_id = @shard_id::uuid,
+    exchange_public_keyset = @public_keyset::text,
+    exchange_issuer = @issuer::text,
+    exchange_audience = @audience::text
+WHERE id = true AND state = 'importing' AND enrollment_proof = @attempt::text;
 
 -- name: UnlockShardIdentity :execrows
 -- Clears the lock only when this proof is the one importing.

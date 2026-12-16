@@ -67,6 +67,9 @@ func TestShardIdentityLock(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "first", proof)
 
+		require.ErrorIs(t, repo.LockShardIdentity(ctx, pool, "second"), ErrShardIdentityLockMismatch)
+		require.NoError(t, repo.LockShardIdentity(ctx, pool, "first"))
+		require.NoError(t, repo.UnlockShardIdentity(ctx, pool, "first"))
 		require.NoError(t, repo.LockShardIdentity(ctx, pool, "second"))
 		require.ErrorIs(t, repo.RetainShardIdentityLock(ctx, pool, "first"), ErrShardIdentityLockMismatch)
 		require.NoError(t, repo.RetainShardIdentityLock(ctx, pool, "second"))

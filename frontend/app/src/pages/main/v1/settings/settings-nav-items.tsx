@@ -16,6 +16,7 @@ export type SettingsNavGroup = {
 
 export function settingsNavGroups(opts: {
   tenantId?: string;
+  isTenantOwner?: boolean;
   orgId?: string;
   canBill?: boolean;
   isControlPlaneEnabled?: boolean;
@@ -67,6 +68,16 @@ export function settingsNavGroups(opts: {
           to: appRoutes.tenantSettingsLabsRoute.to,
           params,
         },
+        ...(!opts.isControlPlaneEnabled && opts.isTenantOwner
+          ? [
+              {
+                key: 'cloud-enrollment',
+                name: 'Connect to Hatchet Cloud',
+                to: appRoutes.tenantSettingsCloudEnrollmentRoute.to,
+                params,
+              },
+            ]
+          : []),
       ],
     });
   }

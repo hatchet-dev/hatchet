@@ -409,6 +409,10 @@ func streamClient(base *http.Client) *http.Client {
 	if base == nil {
 		base = http.DefaultClient
 	}
+	// The credential belongs only to the configured stream endpoint, even
+	// when a redirect would otherwise preserve the Authorization header.
+	client := *base
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	var transport *http.Transport
 	switch current := base.Transport.(type) {
 	case nil:
@@ -416,7 +420,7 @@ func streamClient(base *http.Client) *http.Client {
 	case *http.Transport:
 		transport = current
 	default:
-		return base
+		return &client
 	}
 	cloned := transport.Clone()
 	dial := cloned.DialContext
@@ -433,7 +437,8 @@ func streamClient(base *http.Client) *http.Client {
 		}
 		return &readDeadlineConn{Conn: conn, timeout: readIdleTimeout}, nil
 	}
-	return &http.Client{Transport: cloned, Timeout: base.Timeout}
+	client.Transport = cloned
+	return &client
 }
 
 type readDeadlineConn struct {

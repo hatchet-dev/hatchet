@@ -60,6 +60,15 @@ func (a *AuthN) authenticate(c echo.Context, r *middleware.RouteInfo) error {
 	}
 
 	if r.Security.NoAuth() {
+		if strings.HasPrefix(r.OperationID, "User") {
+			client, err := EnrollmentClient(c, a.config)
+			if err != nil {
+				return err
+			}
+			if client != nil {
+				return echo.NewHTTPError(http.StatusMethodNotAllowed, "Sign in through Hatchet Cloud")
+			}
+		}
 		return a.handleNoAuth(c)
 	}
 
@@ -158,7 +167,11 @@ func (a *AuthN) handleCookieAuth(c echo.Context) error {
 
 	// Control-plane shards authenticate the dashboard with exchange tokens.
 	// Reject the cookie before touching the session store.
-	if a.config.Auth.ConfigFile.DirectUserLoginDisabled() {
+	client, err := EnrollmentClient(c, a.config)
+	if err != nil {
+		return err
+	}
+	if client != nil || a.config.Auth.ConfigFile.DirectUserLoginDisabled() {
 		return forbidden
 	}
 
@@ -268,13 +281,25 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 	queriedTenant, isTenantScoped := c.Get("tenant").(*sqlcv1.Tenant)
 
 	if isExchangeToken {
-		if a.config.Auth.ExchangeTokenClient == nil {
+		client := a.config.Auth.ExchangeTokenClient
+		if a.config.Auth.CloudEnrollment != nil {
+			// A private installation accepts only the scoped dashboard token
+			// for a tenant resolved by the resource populator.
+			if !isTenantScoped {
+				return forbidden
+			}
+			client, err = EnrollmentClient(c, a.config)
+			if err != nil {
+				return err
+			}
+		}
+		if client == nil {
 			a.l.Error().Msgf("exchange token client is not configured")
 
 			return forbidden
 		}
 
-		tenantId, userId, validationErr := a.config.Auth.ExchangeTokenClient.ValidateExchangeToken(c.Request().Context(), token)
+		tenantId, userId, validationErr := client.ValidateExchangeToken(c.Request().Context(), token)
 
 		if validationErr != nil {
 			a.l.Error().Err(validationErr).Msg("error validating exchange token")
@@ -313,7 +338,13 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 		ctx = context.WithValue(ctx, analytics.UserIDKey, *userId)
 		ctx = context.WithValue(ctx, analytics.TenantIDKey, *tenantId)
 		ctx = context.WithValue(ctx, analytics.SourceKey, analytics.SourceAPI)
-		ctx = authz.WithPrincipal(ctx, authz.UserPrincipal{UserID: user.ID, EmailVerified: user.EmailVerified, Via: authz.ViaExchangeToken})
+		// The managed verifier requires a signed email_verified claim from
+		// Cloud. It applies to this session only, never to the stored OSS user.
+		verified := user.EmailVerified
+		if a.config.Auth.CloudEnrollment != nil {
+			verified = true
+		}
+		ctx = authz.WithPrincipal(ctx, authz.UserPrincipal{UserID: user.ID, EmailVerified: verified, Via: authz.ViaExchangeToken})
 
 		span := trace.SpanFromContext(ctx)
 		telemetry.WithAttributes(span,

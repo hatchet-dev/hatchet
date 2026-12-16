@@ -7,6 +7,11 @@ CREATE TABLE shard_identity_write_lock (
     id boolean PRIMARY KEY DEFAULT true,
     state text NOT NULL DEFAULT 'standalone',
     enrollment_proof text,
+    installation_seed_enc text,
+    cloud_shard_id uuid,
+    exchange_public_keyset text,
+    exchange_issuer text,
+    exchange_audience text,
     CONSTRAINT shard_identity_write_lock_singleton CHECK (id),
     CONSTRAINT shard_identity_write_lock_state CHECK (state IN ('standalone', 'importing', 'bound')),
     CONSTRAINT shard_identity_write_lock_proof CHECK ((state = 'importing') = (enrollment_proof IS NOT NULL))

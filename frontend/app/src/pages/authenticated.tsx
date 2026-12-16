@@ -150,6 +150,9 @@ function AuthenticatedInner() {
     matchRoute({ to: appRoutes.organizationsRoute.to, fuzzy: true }),
   );
   const isTenantsPage = Boolean(matchRoute({ to: appRoutes.tenantsRoute.to }));
+  const isCloudEnrollmentPage = Boolean(
+    matchRoute({ to: appRoutes.cloudEnrollmentRoute.to }),
+  );
   const isOnboardingVerifyEmailPage = Boolean(
     matchRoute({ to: appRoutes.onboardingVerifyRoute.to }),
   );
@@ -257,6 +260,11 @@ function AuthenticatedInner() {
       !isOnboardingVerifyEmailPage
     ) {
       navigate({ to: appRoutes.onboardingVerifyRoute.to, replace: true });
+      return;
+    }
+
+    // An organization owner can import the organization's first tenant.
+    if (isCloudEnrollmentPage && organizations?.some((org) => org.isOwner)) {
       return;
     }
 
@@ -396,6 +404,7 @@ function AuthenticatedInner() {
     location.href,
     isOrganizationsPage,
     isTenantsPage,
+    isCloudEnrollmentPage,
     isOnboardingVerifyEmailPage,
     isOnboardingInvitesPage,
     isOnboardingPage,

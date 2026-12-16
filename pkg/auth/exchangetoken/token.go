@@ -17,6 +17,9 @@ type ExchangeTokenClient interface {
 type ExchangeTokenOpts struct {
 	Issuer   string
 	Audience string
+	// RequireVerifiedEmail requires a signed Cloud assertion on managed OSS
+	// sessions. Fleet sessions continue using their own verification policy.
+	RequireVerifiedEmail bool
 }
 
 type exchangeTokenClientImpl struct {
@@ -64,6 +67,13 @@ func (j *exchangeTokenClientImpl) ValidateExchangeToken(ctx context.Context, tok
 
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to verify and decode JWT: %v", err)
+	}
+
+	if j.opts.RequireVerifiedEmail {
+		verified, err := verifiedJwt.BooleanClaim("email_verified")
+		if err != nil || !verified {
+			return nil, nil, fmt.Errorf("exchange requires a verified Cloud user")
+		}
 	}
 
 	if hasTenantId := verifiedJwt.HasStringClaim("tenant_id"); !hasTenantId {

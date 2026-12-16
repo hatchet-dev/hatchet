@@ -268,15 +268,16 @@ func hatchetIPExtractor(trustPrivateProxies bool, trustedProxies []string, logge
 	}
 }
 
-// retryableLimitErrorHandler answers 429 with a Retry-After header and an APIErrors body when a
-// request was throttled by the connection cap, and defers to next for everything else. Handlers
+// apiErrorHandler maps identity locks to 403 and connection throttling to 429. Handlers
 // that proxy to the engine see the engine's cap as a ResourceExhausted status carrying RetryInfo;
 // a ResourceExhausted status without it is a tenant quota and keeps the default handling.
-func retryableLimitErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandler {
+func apiErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 	return func(err error, c echo.Context) {
 		var limitErr *fairpool.LimitError
 
-		if errors.As(err, &limitErr) {
+		if errors.Is(err, repository.ErrShardIdentityWritesLocked) {
+			next(echo.NewHTTPError(http.StatusForbidden, "Identity changes are managed by Hatchet Cloud during and after enrollment"), c)
+		} else if errors.As(err, &limitErr) {
 			writeThrottled(limitErr.ClientMessage(), fairpool.RetryAfter, c)
 		} else if retryAfter, ok := proxy.ThrottleRetryAfter(err); ok {
 			// the engine's status does not say which bucket was full
@@ -324,7 +325,7 @@ func (t *APIServer) getCoreEchoService() (*echo.Echo, error) {
 	e.HideBanner = true
 	e.HidePort = true
 
-	e.HTTPErrorHandler = retryableLimitErrorHandler(e.DefaultHTTPErrorHandler)
+	e.HTTPErrorHandler = apiErrorHandler(e.DefaultHTTPErrorHandler)
 
 	e.IPExtractor = hatchetIPExtractor(t.config.Runtime.APITrustPrivateProxies, t.config.Runtime.APITrustedProxies, t.config.Logger)
 

@@ -141,11 +141,12 @@ func start(cf *loader.ConfigLoader, interruptCh <-chan interface{}, version stri
 
 	// api process
 	apiDone := make(chan struct{})
+	var apiErr error
 
 	go func() {
 		defer close(apiDone)
 
-		api.Start(cf, interruptCh, version, disableSecurityCheck) // nolint:errcheck
+		apiErr = api.Start(cf, interruptCh, version, disableSecurityCheck)
 	}()
 
 	// static file server
@@ -183,22 +184,7 @@ func start(cf *loader.ConfigLoader, interruptCh <-chan interface{}, version stri
 	s := &http.Server{
 		Addr:              fmt.Sprintf(":%s", runtimePort),
 		ReadHeaderTimeout: 5 * time.Second,
-		Handler: &httputil.ReverseProxy{
-			// The API rate-limits by client IP, which it reads from X-Forwarded-For. Set that header to
-			// the address of whoever connected to hatchet-lite and drop any X-Forwarded-For or X-Real-IP
-			// the client sent, so a client cannot choose its own IP. Behind a load balancer, every
-			// connection comes from the balancer, so all clients share one IP.
-			Rewrite: func(r *httputil.ProxyRequest) {
-				if strings.HasPrefix(r.In.URL.Path, "/api") {
-					r.SetURL(apiURL)
-				} else {
-					r.SetURL(feURL)
-				}
-
-				r.Out.Header.Del("X-Real-Ip")
-				r.SetXForwarded()
-			},
-		},
+		Handler:           liteProxy(apiURL, feURL),
 	}
 
 	go func() {
@@ -208,7 +194,11 @@ func start(cf *loader.ConfigLoader, interruptCh <-chan interface{}, version stri
 		}
 	}()
 
-	<-interruptCh
+	// A failed enrollment configuration must not leave Lite running without its API.
+	select {
+	case <-interruptCh:
+	case <-apiDone:
+	}
 
 	cancel()
 
@@ -233,5 +223,24 @@ func start(cf *loader.ConfigLoader, interruptCh <-chan interface{}, version stri
 		}
 	}
 
-	return nil
+	return apiErr
+}
+
+func liteProxy(apiURL, feURL *url.URL) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		// The API rate-limits by client IP, which it reads from X-Forwarded-For. Set that header to
+		// the address of whoever connected to hatchet-lite and drop any X-Forwarded-For or X-Real-IP
+		// the client sent, so a client cannot choose its own IP. Behind a load balancer, every
+		// connection comes from the balancer, so all clients share one IP.
+		Rewrite: func(r *httputil.ProxyRequest) {
+			if strings.HasPrefix(r.In.URL.Path, "/api") {
+				r.SetURL(apiURL)
+			} else {
+				r.SetURL(feURL)
+			}
+
+			r.Out.Header.Del("X-Real-Ip")
+			r.SetXForwarded()
+		},
+	}
 }

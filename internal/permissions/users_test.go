@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+var ownerOnly = []string{"TenantCloudEnrollmentGet"}
+
 var adminAndOwnerOnly = []string{
 	"TenantEntitlementsUpdate",
 	"TenantInviteList",
@@ -103,13 +105,12 @@ func TestAuthorizeTenantOperations(t *testing.T) {
 	assert.Nil(t, err)
 	allOperations := operationIdsFromSpec()
 	for _, operationId := range allOperations {
-		assert.Equal(t, r.HasPermission(string(enums.TenantMemberRoleADMIN), pkgauthz.REST(operationId, nil)), true)
-		assert.Equal(t, r.HasPermission(string(enums.TenantMemberRoleOWNER), pkgauthz.REST(operationId, nil)), true)
-		if pkgauthz.OperationIn(operationId, adminAndOwnerOnly) {
-			assert.Equal(t, r.HasPermission(string(enums.TenantMemberRoleMEMBER), pkgauthz.REST(operationId, nil)), false)
-		} else {
-			assert.Equal(t, r.HasPermission(string(enums.TenantMemberRoleMEMBER), pkgauthz.REST(operationId, nil)), true)
-		}
+		action := pkgauthz.REST(operationId, nil)
+		adminAllowed := !pkgauthz.OperationIn(operationId, ownerOnly)
+		memberAllowed := adminAllowed && !pkgauthz.OperationIn(operationId, adminAndOwnerOnly)
+		assert.True(t, r.HasPermission(string(enums.TenantMemberRoleOWNER), action), operationId)
+		assert.Equal(t, adminAllowed, r.HasPermission(string(enums.TenantMemberRoleADMIN), action), operationId)
+		assert.Equal(t, memberAllowed, r.HasPermission(string(enums.TenantMemberRoleMEMBER), action), operationId)
 	}
 }
 
@@ -118,7 +119,7 @@ func TestAuthorizeTenantOperationsViewer(t *testing.T) {
 	assert.Nil(t, err)
 	allOperations := operationIdsFromSpec()
 	for _, operationId := range allOperations {
-		expectAuthorized := !pkgauthz.OperationIn(operationId, adminAndOwnerOnly) && !pkgauthz.OperationIn(operationId, memberOnlyOps)
+		expectAuthorized := !pkgauthz.OperationIn(operationId, ownerOnly) && !pkgauthz.OperationIn(operationId, adminAndOwnerOnly) && !pkgauthz.OperationIn(operationId, memberOnlyOps)
 		assert.Equal(
 			t,
 			expectAuthorized,

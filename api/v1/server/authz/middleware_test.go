@@ -225,10 +225,13 @@ func TestTokensRevokeOnlyThemselves(t *testing.T) {
 
 func TestUsers(t *testing.T) {
 	viewer, member, outsider := uuid.New(), uuid.New(), uuid.New()
+	admin, owner := uuid.New(), uuid.New()
 	hooks := &fakeHooks{}
 	auth, tenants := newTestAuthZWithHooks(t, map[uuid.UUID]enums.TenantMemberRole{
 		viewer: enums.TenantMemberRoleVIEWER,
 		member: enums.TenantMemberRoleMEMBER,
+		admin:  enums.TenantMemberRoleADMIN,
+		owner:  enums.TenantMemberRoleOWNER,
 	}, hooks)
 	tenantID := uuid.New()
 
@@ -249,6 +252,8 @@ func TestUsers(t *testing.T) {
 		{"viewer extension write", verified(viewer), true, "WorkflowRunCreate", "Not authorized to view this resource"},
 		{"member writes", verified(member), true, "V1TaskCancel", ""},
 		{"member admin op", verified(member), true, "TenantInviteCreate", "Not authorized to view this resource"},
+		{"admin cannot pair installation", verified(admin), true, "TenantCloudEnrollmentGet", "Not authorized to view this resource"},
+		{"owner can pair installation", verified(owner), true, "TenantCloudEnrollmentGet", ""},
 		{"non-member", verified(outsider), true, "WorkflowRunList", "Not authorized to view this resource"},
 		{"no tenant only needs a login", verified(outsider), false, "TenantCreate", ""},
 		{"unverified email", pkgauthz.UserPrincipal{UserID: member, Via: pkgauthz.ViaCookie}, true, "WorkflowRunList", "Please verify your email before continuing"},

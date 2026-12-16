@@ -13,6 +13,67 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bindCloudInstallation = `-- name: BindCloudInstallation :execrows
+UPDATE shard_identity_write_lock
+SET state = 'bound', enrollment_proof = NULL,
+    cloud_shard_id = $1::uuid,
+    exchange_public_keyset = $2::text,
+    exchange_issuer = $3::text,
+    exchange_audience = $4::text
+WHERE id = true AND state = 'importing' AND enrollment_proof = $5::text
+`
+
+type BindCloudInstallationParams struct {
+	ShardID      uuid.UUID `json:"shard_id"`
+	PublicKeyset string    `json:"public_keyset"`
+	Issuer       string    `json:"issuer"`
+	Audience     string    `json:"audience"`
+	Attempt      string    `json:"attempt"`
+}
+
+func (q *Queries) BindCloudInstallation(ctx context.Context, db DBTX, arg BindCloudInstallationParams) (int64, error) {
+	result, err := db.Exec(ctx, bindCloudInstallation,
+		arg.ShardID,
+		arg.PublicKeyset,
+		arg.Issuer,
+		arg.Audience,
+		arg.Attempt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getCloudInstallation = `-- name: GetCloudInstallation :one
+SELECT state, installation_seed_enc, enrollment_proof,
+       exchange_public_keyset, exchange_issuer, exchange_audience
+FROM shard_identity_write_lock WHERE id = true
+`
+
+type GetCloudInstallationRow struct {
+	State                string      `json:"state"`
+	InstallationSeedEnc  pgtype.Text `json:"installation_seed_enc"`
+	EnrollmentProof      pgtype.Text `json:"enrollment_proof"`
+	ExchangePublicKeyset pgtype.Text `json:"exchange_public_keyset"`
+	ExchangeIssuer       pgtype.Text `json:"exchange_issuer"`
+	ExchangeAudience     pgtype.Text `json:"exchange_audience"`
+}
+
+func (q *Queries) GetCloudInstallation(ctx context.Context, db DBTX) (*GetCloudInstallationRow, error) {
+	row := db.QueryRow(ctx, getCloudInstallation)
+	var i GetCloudInstallationRow
+	err := row.Scan(
+		&i.State,
+		&i.InstallationSeedEnc,
+		&i.EnrollmentProof,
+		&i.ExchangePublicKeyset,
+		&i.ExchangeIssuer,
+		&i.ExchangeAudience,
+	)
+	return &i, err
+}
+
 const getShardEnrollmentProof = `-- name: GetShardEnrollmentProof :one
 SELECT enrollment_proof
 FROM shard_identity_write_lock
@@ -51,6 +112,16 @@ func (q *Queries) GetShardIdentityUserIDByEmail(ctx context.Context, db DBTX, em
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const initializeCloudInstallation = `-- name: InitializeCloudInstallation :exec
+UPDATE shard_identity_write_lock SET installation_seed_enc = $1::text
+WHERE id = true AND state = 'standalone' AND installation_seed_enc IS NULL
+`
+
+func (q *Queries) InitializeCloudInstallation(ctx context.Context, db DBTX, seed string) error {
+	_, err := db.Exec(ctx, initializeCloudInstallation, seed)
+	return err
 }
 
 const listShardIdentityMembers = `-- name: ListShardIdentityMembers :many
@@ -215,13 +286,13 @@ UPDATE shard_identity_write_lock
 SET state = 'importing',
     enrollment_proof = $1::text
 WHERE id = true
-  AND state IN ('standalone', 'importing')
+  AND (state = 'standalone' OR (state = 'importing' AND enrollment_proof = $1::text))
 `
 
 // The lock is one row. standalone accepts identity writes. importing holds
 // enrollment_proof and rejects them. bound keeps writes closed after the import
 // commits. A proof is present only while importing.
-// Moves standalone or importing to importing. A bound row matches nothing.
+// A retry may resume its own attempt, never replace an uncertain import.
 func (q *Queries) LockShardIdentity(ctx context.Context, db DBTX, enrollmentproof string) (int64, error) {
 	result, err := db.Exec(ctx, lockShardIdentity, enrollmentproof)
 	if err != nil {

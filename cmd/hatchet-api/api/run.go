@@ -1,12 +1,20 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/run"
+	"github.com/hatchet-dev/hatchet/pkg/auth/exchangetoken"
+	"github.com/hatchet-dev/hatchet/pkg/authmode"
 	"github.com/hatchet-dev/hatchet/pkg/config/loader"
+	"github.com/hatchet-dev/hatchet/pkg/shardenrollment"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -49,43 +57,87 @@ func init() {
 	}
 }
 
+// Start runs the standalone or Lite API until interrupted.
 func Start(
 	cf *loader.ConfigLoader,
 	interruptCh <-chan interface{},
 	version string,
 	overrides ...loader.ServerConfigFileOverride,
-) error {
+) (err error) {
 	// init the repository
 	configCleanup, server, err := cf.CreateServerFromConfig(version, overrides...)
 	if err != nil {
 		return fmt.Errorf("error loading server config: %w", err)
 	}
 
-	var teardown []func() error
+	defer func() { err = errors.Join(err, configCleanup()) }()
 
-	runner := run.NewAPIServer(server)
+	repo := server.V1.Sync()
+	resolve := managedExchange(func(ctx context.Context) (*shardenrollment.ExchangeConfig, error) {
+		return shardenrollment.ManagedConfig(ctx, repo)
+	})
+	startupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	bound, err := resolve(startupCtx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("loading Cloud enrollment: %w", err)
+	}
 
-	apiCleanup, err := runner.Run()
+	if authmode.IsDisabled || server.Auth.ConfigFile.DirectUserLoginDisabled() {
+		if bound != nil || os.Getenv("HATCHET_CLOUD_ENROLLMENT_TOKEN") != "" {
+			return errors.New("Cloud enrollment requires an authentication-enabled API without a static exchange token configuration")
+		}
+	} else {
+		server.Auth.CloudEnrollment = resolve
+	}
+
+	apiCleanup, err := run.NewAPIServer(server).Run()
 	if err != nil {
 		return fmt.Errorf("error starting API server: %w", err)
 	}
 
-	teardown = append(teardown, apiCleanup)
-	teardown = append(teardown, configCleanup)
+	ctx, stop := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+	if server.Auth.CloudEnrollment != nil {
+		workers.Go(func() {
+			shardenrollment.Run(ctx, repo, server.Encryption, server.Logger)
+		})
+	}
 
-	server.Logger.Debug().Msgf("api started successfully")
+	server.Logger.Debug().Msg("api started successfully")
 
 	<-interruptCh
 
-	server.Logger.Debug().Msgf("api is shutting down...")
+	server.Logger.Debug().Msg("api is shutting down...")
+	stop()
+	defer workers.Wait()
+	return apiCleanup()
+}
 
-	for _, teardown := range teardown {
-		if err := teardown(); err != nil {
-			return err
+// Only a committed binding is permanent. Until then, every replica must notice a
+// bind on another replica before accepting another local session.
+func managedExchange(load func(context.Context) (*shardenrollment.ExchangeConfig, error)) func(context.Context) (exchangetoken.ExchangeTokenClient, error) {
+	var bound atomic.Pointer[exchangetoken.ExchangeTokenClient]
+	return func(ctx context.Context) (exchangetoken.ExchangeTokenClient, error) {
+		if client := bound.Load(); client != nil {
+			return *client, nil
 		}
+
+		cfg, err := load(ctx)
+		// A concurrent request may have published a binding while this
+		// query was still returning its earlier standalone snapshot.
+		if client := bound.Load(); client != nil {
+			return *client, nil
+		}
+		if err != nil || cfg == nil {
+			return nil, err
+		}
+
+		client, err := cfg.Verifier()
+		if err != nil {
+			return nil, err
+		}
+		bound.CompareAndSwap(nil, &client)
+		return *bound.Load(), nil
 	}
-
-	server.Logger.Debug().Msgf("api successfully shut down")
-
-	return nil
 }

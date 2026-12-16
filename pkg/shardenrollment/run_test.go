@@ -1,0 +1,206 @@
+package shardenrollment
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/hatchet-dev/hatchet/cmd/hatchet-migrate/migrate"
+	"github.com/hatchet-dev/hatchet/pkg/encryption"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
+	"github.com/hatchet-dev/hatchet/pkg/shardpair"
+)
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func reply(status int, body any) (*http.Response, error) {
+	raw, err := json.Marshal(body)
+	return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(raw)), Header: make(http.Header)}, err
+}
+
+func randomValue() string {
+	var buf [32]byte
+	rand.Read(buf[:])
+	return base64.RawURLEncoding.EncodeToString(buf[:])
+}
+
+func TestBootstrapHandoff(t *testing.T) {
+	ctx := t.Context()
+	db, err := postgres.Run(ctx, "postgres:17",
+		postgres.WithDatabase("enrollment"), postgres.WithUsername("test"), postgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2)))
+	require.NoError(t, err)
+	testcontainers.CleanupContainer(t, db)
+	dsn, err := db.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	require.NoError(t, migrate.RunMigrations(ctx, migrate.WithDatabaseURL(dsn)))
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	log := zerolog.Nop()
+	repo := repository.NewSyncRepository(fairpool.Ungated(pool), &log)
+	master, _, _, public, err := encryption.GenerateLocalKeys()
+	require.NoError(t, err)
+	enc, err := encryption.NewLocalDataEncryption(master)
+	require.NoError(t, err)
+	repository.ConfigureSyncEncryption(repo, enc)
+	installed, err := Info(ctx, repo, enc)
+	require.NoError(t, err)
+	again, err := Info(ctx, repo, enc)
+	require.NoError(t, err)
+	require.Equal(t, installed, again)
+	pub, err := base64.RawURLEncoding.DecodeString(installed.PublicKey)
+	require.NoError(t, err)
+	require.Len(t, installed.Fingerprint, 16)
+	locked := func(want bool) {
+		got, err := repo.ShardIdentityWritesLocked(ctx, pool)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	token := "hse_" + randomValue()
+	check := func(token string, transport roundTrip, wantBound bool, wantErr error) {
+		t.Helper()
+		bound, err := bootstrap(ctx, repo, enc, token, transport)
+		require.ErrorIs(t, err, wantErr)
+		require.Equal(t, wantBound, bound)
+	}
+	noHTTP := func(*http.Request) (*http.Response, error) { t.Fatal("unexpected outbound request"); return nil, nil }
+	check("", noHTTP, false, nil)
+	check(token, func(req *http.Request) (*http.Response, error) {
+		locked(false)
+		return reply(http.StatusForbidden, nil)
+	}, false, errRejected)
+	locked(false)
+	check(token, func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, cloudOrigin+"/api/v1/control-plane/shard-enrollment/challenge", req.URL.String())
+		res, err := reply(http.StatusFound, nil)
+		res.Header.Set("Location", "https://elsewhere.invalid/")
+		return res, err
+	}, false, errUncertain)
+	locked(false)
+
+	tenant, owner, member := uuid.New(), uuid.New(), uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO "Tenant" (id, name, slug, "updatedAt") VALUES ($1, 'Example', 'example', now())`, tenant)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	access := map[string]any{
+		"users":   []any{map[string]any{"id": owner, "email": "owner@example.test", "created_at": now, "updated_at": now}},
+		"members": []any{map[string]any{"id": member, "user_id": owner, "tenant_id": tenant, "role": "OWNER", "can_view_payloads": true, "created_at": now, "updated_at": now}},
+	}
+	c := challenge{OrganizationID: uuid.New(), ShardID: uuid.New(), StreamURL: streamURL,
+		ExchangeConfig: ExchangeConfig{PublicKeyset: string(public), Issuer: cloudOrigin}}
+	c.Audience = shardpair.Audience(cloudOrigin, c.ShardID)
+	var digest string
+	var attemptID uuid.UUID
+	imports := 0
+	cloud := func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "Bearer "+token, req.Header.Get("Authorization"))
+		require.Equal(t, cloudOrigin, req.URL.Scheme+"://"+req.URL.Host)
+		var request struct {
+			AttemptID                                     uuid.UUID `json:"attemptId"`
+			PublicKey, Challenge, Signature, StreamDigest string
+			Snapshot                                      json.RawMessage
+		}
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&request))
+		if attemptID == uuid.Nil {
+			attemptID = request.AttemptID
+		}
+		require.Equal(t, attemptID, request.AttemptID)
+		if strings.HasSuffix(req.URL.Path, "/challenge") {
+			require.Equal(t, installed.PublicKey, request.PublicKey)
+			c.Challenge = randomValue()
+			return reply(http.StatusOK, c)
+		}
+		locked(true)
+		require.Equal(t, c.Challenge, request.Challenge)
+		sig, err := base64.RawURLEncoding.DecodeString(request.Signature)
+		require.NoError(t, err)
+		require.True(t, ed25519.Verify(pub, shardpair.Message(c.OrganizationID, c.ShardID, attemptID, c.Challenge, request.StreamDigest, request.Snapshot), sig))
+		imports++
+		switch imports {
+		case 1:
+			return reply(http.StatusOK, map[string]any{"shardId": c.ShardID, "status": "aborted"})
+		case 2:
+			// Another replica starts while this import is still in flight.
+			check(token, noHTTP, false, errBusy)
+			digest = request.StreamDigest
+			return nil, io.ErrUnexpectedEOF
+		default:
+			require.Equal(t, digest, request.StreamDigest)
+			return reply(http.StatusOK, map[string]any{"shardId": c.ShardID, "status": "already_imported", "ownerAccess": access})
+		}
+	}
+	check(token, cloud, false, errConflict)
+	locked(false)
+	check(token, cloud, false, errUncertain)
+	locked(true)
+	check("", func(*http.Request) (*http.Response, error) {
+		return reply(http.StatusUnauthorized, nil)
+	}, false, errUncertain)
+	locked(true)
+	check("", func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/challenge") {
+			return cloud(req)
+		}
+		return reply(http.StatusConflict, nil)
+	}, false, errUncertain)
+	locked(true)
+	proof, err := repo.GetShardEnrollmentProof(ctx, pool)
+	require.NoError(t, err)
+	require.NotEmpty(t, proof)
+	require.NotContains(t, proof, token)
+	// A local credential write failure must roll back the verifier and binding.
+	_, err = pool.Exec(ctx, `ALTER TABLE shard_stream_credential ADD CONSTRAINT fail_write CHECK (false)`)
+	require.NoError(t, err)
+	_, err = bootstrap(ctx, repo, enc, "", roundTrip(cloud))
+	require.Error(t, err)
+	cfg, err := ManagedConfig(ctx, repo)
+	require.NoError(t, err)
+	require.Nil(t, cfg)
+	var granted bool
+	checkGrant := func(want bool) {
+		t.Helper()
+		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM "TenantMember" m JOIN "User" u ON u.id=m."userId"
+			WHERE m.id=$1 AND m."tenantId"=$2 AND u.id=$3 AND m.role='OWNER' AND NOT u."emailVerified"
+		)`, member, tenant, owner).Scan(&granted))
+		require.Equal(t, want, granted)
+	}
+	checkGrant(false)
+	locked(true)
+	_, err = pool.Exec(ctx, `ALTER TABLE shard_stream_credential DROP CONSTRAINT fail_write`)
+	require.NoError(t, err)
+	check("", cloud, true, nil)
+	checkGrant(true)
+	check(token, noHTTP, true, nil)
+	check("", noHTTP, true, nil)
+	cfg, err = ManagedConfig(ctx, repo)
+	require.NoError(t, err)
+	require.Equal(t, &c.ExchangeConfig, cfg)
+	credential, url, ok, err := repo.GetShardStreamCredential(ctx, pool)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, streamURL, url)
+	sum := sha256.Sum256([]byte(credential))
+	require.Equal(t, digest, base64.RawURLEncoding.EncodeToString(sum[:]))
+	require.Equal(t, 4, imports)
+}

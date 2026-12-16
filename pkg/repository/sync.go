@@ -56,7 +56,7 @@ type SyncRepository interface {
 	SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error)
 
 	// LockShardIdentity moves the lock to importing and stores this proof.
-	// It returns ErrShardIdentityImported once an import has committed.
+	// Another attempt cannot replace the lock, even on restart.
 	LockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
 	// UnlockShardIdentity clears the lock when enrollmentProof is the one importing.
 	UnlockShardIdentity(ctx context.Context, db sqlcv1.DBTX, enrollmentProof string) error
@@ -185,6 +185,13 @@ func (r *syncRepository) LockShardIdentity(ctx context.Context, db sqlcv1.DBTX, 
 		return err
 	}
 	if n != 1 {
+		proof, err := r.GetShardEnrollmentProof(ctx, db)
+		if err != nil {
+			return err
+		}
+		if proof != "" {
+			return ErrShardIdentityLockMismatch
+		}
 		return ErrShardIdentityImported
 	}
 	return nil
