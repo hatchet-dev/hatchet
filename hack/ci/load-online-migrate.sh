@@ -29,9 +29,9 @@
 #   CONFIG_DIR    engine config directory (default ./generated)
 #   LOG_DIR       where engine and load test logs go (default /tmp)
 #   GRPC_PORT     engine gRPC port to wait on (default $SERVER_GRPC_PORT or 7077)
-#   LOAD_EVENTS   events per second (default 10)
-#   LOAD_DURATION emit window per phase (default 240s)
-#   LOAD_WAIT     time to wait for stragglers after emitting (default 60s)
+#   LOAD_EVENTS   events per second (default 40)
+#   LOAD_COUNT    events per phase (default 2400)
+#   LOAD_WAIT     time to watch for duplicates after draining (default 30s)
 #   WARMUP_SLEEP  seconds of load on the base schema before migrating (default 30)
 
 set -euo pipefail
@@ -44,9 +44,9 @@ set -euo pipefail
 CONFIG_DIR="${CONFIG_DIR:-./generated}"
 LOG_DIR="${LOG_DIR:-/tmp}"
 GRPC_PORT="${GRPC_PORT:-${SERVER_GRPC_PORT:-7077}}"
-LOAD_EVENTS="${LOAD_EVENTS:-10}"
-LOAD_DURATION="${LOAD_DURATION:-240s}"
-LOAD_WAIT="${LOAD_WAIT:-60s}"
+LOAD_EVENTS="${LOAD_EVENTS:-40}"
+LOAD_COUNT="${LOAD_COUNT:-2400}"
+LOAD_WAIT="${LOAD_WAIT:-30s}"
 # Keep this above the load test's 20s registration timeout so PutWorkflow has
 # to succeed before the branch migrations are applied.
 WARMUP_SLEEP="${WARMUP_SLEEP:-30}"
@@ -134,11 +134,11 @@ stop_engine() {
 start_load() {
   local phase="$1"
 
-  echo "Starting load test ($phase): $LOAD_EVENTS events/s for $LOAD_DURATION, then waiting $LOAD_WAIT"
+  echo "Starting load test ($phase): $LOAD_COUNT events at $LOAD_EVENTS events/s, then waiting $LOAD_WAIT"
   HATCHET_CLIENT_TOKEN="$HATCHET_CLIENT_TOKEN" \
   HATCHET_CLIENT_TLS_STRATEGY=none \
   HATCHET_CLIENT_HOST_PORT="localhost:$GRPC_PORT" \
-  "$PR_BIN/hatchet-loadtest" loadtest -e "$LOAD_EVENTS" -d "$LOAD_DURATION" -w "$LOAD_WAIT" -s 100 \
+  "$PR_BIN/hatchet-loadtest" loadtest -e "$LOAD_EVENTS" --eventCount "$LOAD_COUNT" -w "$LOAD_WAIT" -s 100 \
     --registrationTimeout 20s > "$LOG_DIR/loadtest-$phase.log" 2>&1 &
   LOADTEST_PID=$!
   echo "$LOADTEST_PID" > "$LOG_DIR/loadtest.pid"
@@ -183,6 +183,7 @@ wait_load() {
     exit "$rc"
   fi
 
+  grep -E 'pushed [0-9]+, executed ' "$LOG_DIR/loadtest-$phase.log"
   echo "Load test ($phase) passed"
 }
 

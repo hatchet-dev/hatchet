@@ -24,6 +24,7 @@ var l zerolog.Logger
 type LoadTestConfig struct {
 	Namespace                string
 	Events                   int
+	EventCount               int
 	EmitWorkers              int
 	Concurrency              int
 	Duration                 time.Duration
@@ -99,6 +100,7 @@ func main() {
 
 	eventKeyNames := eventkeys.Names(eventkeys.All)
 
+	loadtest.Flags().IntVar(&config.EventCount, "eventCount", 0, "emit exactly this many events per key instead of stopping after --duration")
 	loadtest.Flags().IntVarP(&config.Events, "events", "e", 10, "events per second")
 	loadtest.Flags().IntVar(&config.EmitWorkers, "emitWorkers", 0, "emitWorkers specifies how many concurrent goroutines push events to the engine; each push is a blocking call, so this bounds sustained throughput regardless of --events. 0 auto-scales from --events (see emit.go's defaultEmitWorkers)")
 	loadtest.Flags().IntVarP(&config.Concurrency, "concurrency", "c", 0, "concurrency specifies the maximum events to run at the same time")
