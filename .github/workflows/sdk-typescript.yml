@@ -201,12 +201,15 @@ jobs:
       - name: Install dependencies
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" ${{ matrix.install-cmd }}
 
+      # Jest defaults to running in-process on two CPUs, which leaves open
+      # handles in the main process after the unit suite finishes.
       - name: Unit tests
-        run: ${{ matrix.unit-test-cmd }}
+        run: ${{ matrix.unit-test-cmd }} --maxWorkers=2
 
   test-e2e:
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    # The two shortest Jest groups can absorb slower engine and worker startup.
+    runs-on: ${{ (matrix.shard == 'durable' || matrix.shard == 'concurrency') && 'ubicloud-standard-2' || 'ubicloud-standard-4' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -500,7 +503,7 @@ jobs:
     # Sessions against a real engine: a fake sandbox provider serves the sandbox task from folders on the runner, and
     # pi-ai's faux provider stands in for the model, so the job needs neither brickie nor a model API key.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     timeout-minutes: 20
     steps:
       - name: Checkout

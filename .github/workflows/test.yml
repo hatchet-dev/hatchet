@@ -135,7 +135,7 @@ jobs:
         run: bash hack/ci/go-unit.sh
 
   integration:
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     env:
       DATABASE_URL: postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet?sslmode=disable
 
@@ -176,7 +176,8 @@ jobs:
         run: docker compose down
 
   e2e:
-    runs-on: ubicloud-standard-4
+    # The long eviction and durable suites need more startup headroom.
+    runs-on: ${{ (matrix.shard == 'sdk-other' || matrix.shard == 'remaining') && 'ubicloud-standard-2' || 'ubicloud-standard-4' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -312,7 +313,7 @@ jobs:
 
   # Each of these packages starts an isolated engine and database via the Go harness.
   e2e-harness:
-    runs-on: ubicloud-standard-4
+    runs-on: ${{ matrix.shard == 'serverless-other' && 'ubicloud-standard-4' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
