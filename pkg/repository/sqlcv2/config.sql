@@ -205,7 +205,6 @@ SET
     idempotency_method = sqlc.narg('idempotency_method')::v2_idempotency_method,
     event_triggers = @event_triggers::text[],
     input_schema = sqlc.narg('input_schema')::jsonb,
-    revision = revision + 1,
     updated_at = now()
 WHERE
     id = @id::uuid

@@ -100,6 +100,10 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 	}
 
 	if req.DefaultPriority != nil {
+		if *req.DefaultPriority < 1 || *req.DefaultPriority > 3 {
+			return nil, fmt.Errorf("default priority must be between 1 and 3, got %d", *req.DefaultPriority)
+		}
+
 		opts.DefaultPriority = *req.DefaultPriority
 	}
 
