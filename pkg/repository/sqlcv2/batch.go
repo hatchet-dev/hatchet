@@ -299,7 +299,7 @@ SELECT
 FROM
     v2_active_runs t
 LEFT JOIN
-    v2_durable_log_view d ON d.task_id = t.id
+    v2_durable_task d ON d.task_id = t.id
 WHERE
     t.id = $1::uuid
 `

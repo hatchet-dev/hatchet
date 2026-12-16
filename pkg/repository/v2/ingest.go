@@ -261,7 +261,7 @@ type RunLookup struct {
 	// snapshot while the run is live, empty once it is final (the finalized row does not copy it;
 	// read the TASK_CREATED header)
 	ActionID string
-	// Status is the row's status as the view spells it (v2_run_status while live, v2_run_final_status
+	// Status is the row's status as the view spells it (v2_run_active_status while live, v2_run_final_status
 	// once final).
 	Status string
 	// CreatedEventID is the TASK_CREATED event, in the first of Chunks; its header carries the
