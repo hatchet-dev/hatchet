@@ -303,27 +303,31 @@ func (a *AdminServiceImpl) newV2Trigger(ctx context.Context, tenantID uuid.UUID,
 			return nil, fmt.Errorf("could not find parent task: %w", parentErr)
 		}
 
-		// v1 dedupes a spawn that names an index, by key when it has one, else by index. The child's
-		// CreateTasks claims that identity under the parent (ChildSpawnKey), so a spawn the parent
-		// already made is answered with its child by the claim (answerSpawnedChildren); a repeat of
-		// a spawn whose response was lost is answered even after the parent ended, from the key the
-		// first spawn claimed.
+		// v1 dedupes a spawn that names an index, by key when it has one, else by index. A spawn the
+		// parent already made is answered from the key its creation claimed (FindChild), before
+		// anything else is required of the request: the parent may have ended, the version may have
+		// changed since. The child's CreateTasks claims that identity itself (ChildSpawnKey), which
+		// is what makes two concurrent repeats one child (answerSpawnedChildren).
 		if req.ChildIndex != nil {
 			spawnKey := repov2.SpawnKey(*req.ChildIndex, req.ChildKey)
 			t.spawnKey = &spawnKey
 			t.task.ChildSpawnKey = &spawnKey
 
-			if parentErr != nil {
-				existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, spawnKey)
+			namespace := ""
 
-				if err != nil {
-					return nil, fmt.Errorf("could not look up child task: %w", err)
-				}
+			if parentErr == nil {
+				namespace = parent.Namespace
+			}
 
-				if found {
-					t.existing = &existing
-					return t, nil
-				}
+			existing, found, err := a.repov2.Views().FindChild(ctx, tenantID, t.parentID, spawnKey, namespace)
+
+			if err != nil {
+				return nil, fmt.Errorf("could not look up child task: %w", err)
+			}
+
+			if found {
+				t.existing = &existing
+				return t, nil
 			}
 		}
 
@@ -609,7 +613,7 @@ func (a *AdminServiceImpl) spawnDurableV2(ctx context.Context, tenantID, parentI
 			}
 
 			if t.spawnKey != nil && !retry {
-				existing, found, findErr := a.repov2.Views().FindChild(ctx, tenantID, parentID, *t.spawnKey)
+				existing, found, findErr := a.repov2.Views().FindChild(ctx, tenantID, parentID, *t.spawnKey, parent.Namespace)
 
 				if findErr != nil {
 					return tasks, fmt.Errorf("could not look up child task: %w", findErr)

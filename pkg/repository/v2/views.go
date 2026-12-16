@@ -48,10 +48,10 @@ type ViewController interface {
 	// is not found.
 	GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error)
 
-	// FindChild reads the child a parent that is no longer active spawned under spawnKey
-	// (SpawnKey), from the spawn key its creation claimed: the trigger RPCs return it instead of
-	// refusing the spawn. While the parent is active the claim in CreateTasks answers instead.
-	FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error)
+	// FindChild reads the child a parent spawned under spawnKey (SpawnKey), from the spawn key its
+	// creation claimed, in namespace (the parent's; empty resolves it from the parent's own row):
+	// the trigger RPCs return it instead of spawning again.
+	FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey, namespace string) (uuid.UUID, bool, error)
 
 	// ReadInput reads a task's input from the log, for an assignment whose message did not carry
 	// it: the TASK_CREATED event by primary key, (tenant_namespace_id, task id, created_event_id), in the

@@ -2,9 +2,12 @@ package v2
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -378,20 +381,110 @@ func expiresLater(a, b pgtype.Timestamptz) bool {
 // childSpawnKeyTTL bounds a child's spawn key claim: the lost-response window of a spawn, in which
 // an SDK repeats a trigger it got no answer to (v1 found the child on the run tables for as long
 // as they kept it). A durable parent that spawns again days later is answered from its own log
-// (dispatcher/v2/durable.go), not from the key.
+// (dispatcher/v2/durable.go), not from the key. Past the TTL a repeated indexed spawn under a
+// still-active parent creates a second child, as the run-views review accepted.
 const childSpawnKeyTTL = 24 * time.Hour
 
-// childClaimKey is the v2_idempotency_key row a child's spawn claims under its parent.
+// childClaimKey is the v2_idempotency_key row a child's spawn claims under its parent. It lives in
+// the reserved internal key space (internalIdempotencyKeyPrefix, which evalIdempotencyKey refuses to
+// a user expression), so a user's key can never answer a spawn; a spawn key too long for the claim
+// column (hatchet_key, 1024 bytes) is replaced by its SHA-256.
 func childClaimKey(parentID uuid.UUID, spawnKey string) string {
-	return parentID.String() + "/" + spawnKey
+	key := internalIdempotencyKeyPrefix + "spawn/" + parentID.String() + "/" + spawnKey
+
+	if len(key) > 1024 {
+		sum := sha256.Sum256([]byte(spawnKey))
+		key = internalIdempotencyKeyPrefix + "spawn/" + parentID.String() + "/sha256:" + hex.EncodeToString(sum[:])
+	}
+
+	return key
 }
 
-// claimIdempotencyKeys is the first round trip of a keyed batch: every task's keys, the version's
-// idempotency key and the child's spawn key (childClaimKey), in one ClaimIdempotencyKeys. It returns
-// the tasks that hold every key they asked for, and a collision for each task that lost one; a
-// task that lost one key and won another gives the won one back (ReleaseIdempotencyKeyClaims), so
-// no key names a run that is not created.
+// claimIdempotencyKeys is the first round trip of a keyed batch. The spawn keys (childClaimKey) go
+// first: a child the parent already has is answered whatever its version's idempotency key says,
+// and never competes for that key. The versions' idempotency keys are then claimed by the
+// survivors alone, so a collision never names a task of the batch that is not created; a survivor
+// that loses its idempotency key is not created and gives its spawn key back
+// (ReleaseIdempotencyKeyClaims), so no key names a run that does not exist. Two statements only
+// when a batch carries both kinds of key.
 func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+	winners := tasks
+
+	var collisions []IdempotencyCollision
+
+	if slices.ContainsFunc(winners, func(t CreateTaskOpts) bool { return t.childKey != nil }) {
+		var (
+			cs  []IdempotencyCollision
+			err error
+		)
+
+		winners, cs, err = r.claimKeys(ctx, tx, tenantID, namespace, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
+			if t.childKey == nil {
+				return "", pgtype.Timestamptz{}, false
+			}
+
+			return *t.childKey, pgtype.Timestamptz{Time: now.Add(childSpawnKeyTTL), Valid: true}, true
+		}, true)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		collisions = append(collisions, cs...)
+	}
+
+	if slices.ContainsFunc(winners, func(t CreateTaskOpts) bool { return t.idempotencyKey != nil }) {
+		before := winners
+
+		var (
+			cs  []IdempotencyCollision
+			err error
+		)
+
+		winners, cs, err = r.claimKeys(ctx, tx, tenantID, namespace, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
+			if t.idempotencyKey == nil {
+				return "", pgtype.Timestamptz{}, false
+			}
+
+			return *t.idempotencyKey, idempotencyExpiry(t.Config.Idempotency.KeyTTL, now), true
+		}, false)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		collisions = append(collisions, cs...)
+
+		created := make(map[uuid.UUID]bool, len(winners))
+
+		for _, t := range winners {
+			created[t.ID] = true
+		}
+
+		release := sqlcv2.ReleaseIdempotencyKeyClaimsParams{TenantID: tenantID, Namespace: namespace}
+
+		for _, t := range before {
+			if !created[t.ID] && t.childKey != nil {
+				release.Keys = append(release.Keys, *t.childKey)
+				release.TaskIds = append(release.TaskIds, t.ID)
+			}
+		}
+
+		if len(release.Keys) > 0 {
+			if err := r.queries.ReleaseIdempotencyKeyClaims(ctx, tx, release); err != nil {
+				return nil, nil, fmt.Errorf("could not release idempotency keys: %w", err)
+			}
+		}
+	}
+
+	return winners, collisions, nil
+}
+
+// claimKeys claims one key per task (keyOf; a task without one passes) in one ClaimIdempotencyKeys
+// and returns the tasks that hold theirs and a collision for each task that lost (child marks a
+// spawn key's). Two tasks of the batch asking for one key are one claim, for the one whose claim
+// expires later; the other collides with it.
+func (r *viewController) claimKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, keyOf func(*CreateTaskOpts) (string, pgtype.Timestamptz, bool), child bool) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	type candidate struct {
 		task      *CreateTaskOpts
 		expiresAt pgtype.Timestamptz
@@ -400,24 +493,19 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 	candidates := make(map[string]*candidate)
 	keys := make([]string, 0)
 
-	ask := func(t *CreateTaskOpts, key string, expiresAt pgtype.Timestamptz) {
+	for i := range tasks {
+		t := &tasks[i]
+		key, expiresAt, ok := keyOf(t)
+
+		if !ok {
+			continue
+		}
+
 		if c, asked := candidates[key]; !asked {
 			candidates[key] = &candidate{task: t, expiresAt: expiresAt}
 			keys = append(keys, key)
 		} else if expiresLater(expiresAt, c.expiresAt) {
 			c.task, c.expiresAt = t, expiresAt
-		}
-	}
-
-	for i := range tasks {
-		t := &tasks[i]
-
-		if t.idempotencyKey != nil {
-			ask(t, *t.idempotencyKey, idempotencyExpiry(t.Config.Idempotency.KeyTTL, now))
-		}
-
-		if t.childKey != nil {
-			ask(t, *t.childKey, pgtype.Timestamptz{Time: now.Add(childSpawnKeyTTL), Valid: true})
 		}
 	}
 
@@ -448,55 +536,27 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 
 	winners := make([]CreateTaskOpts, 0, len(tasks))
 
-	var (
-		collisions []IdempotencyCollision
-		release    sqlcv2.ReleaseIdempotencyKeyClaimsParams
-	)
+	var collisions []IdempotencyCollision
 
-	for _, t := range tasks {
-		var won []string
+	for i := range tasks {
+		t := &tasks[i]
+		key, _, ok := keyOf(t)
 
-		lost := false
-
-		// the spawn key first: a child the parent already has answers the trigger whatever its
-		// idempotency key says
-		for _, k := range []struct {
-			key   *string
-			child bool
-		}{{t.childKey, true}, {t.idempotencyKey, false}} {
-			if k.key == nil || lost {
-				continue
-			}
-
-			holder, ok := holders[*k.key]
-
-			if !ok {
-				return nil, nil, fmt.Errorf("idempotency key %q was neither claimed nor held", *k.key)
-			}
-
-			if holder == t.ID {
-				won = append(won, *k.key)
-				continue
-			}
-
-			lost = true
-			collisions = append(collisions, IdempotencyCollision{Key: *k.key, TaskID: t.ID, ExistingTaskID: holder, ChildSpawn: k.child})
+		if !ok {
+			winners = append(winners, *t)
+			continue
 		}
 
-		switch {
-		case !lost:
-			winners = append(winners, t)
-		case len(won) > 0:
-			release.Keys = append(release.Keys, won...)
-			release.TaskIds = append(release.TaskIds, t.ID)
+		holder, ok := holders[key]
+
+		if !ok {
+			return nil, nil, fmt.Errorf("idempotency key %q was neither claimed nor held", key)
 		}
-	}
 
-	if len(release.Keys) > 0 {
-		release.TenantID, release.Namespace = tenantID, namespace
-
-		if err := r.queries.ReleaseIdempotencyKeyClaims(ctx, tx, release); err != nil {
-			return nil, nil, fmt.Errorf("could not release idempotency keys: %w", err)
+		if holder == t.ID {
+			winners = append(winners, *t)
+		} else {
+			collisions = append(collisions, IdempotencyCollision{Key: key, TaskID: t.ID, ExistingTaskID: holder, ChildSpawn: child})
 		}
 	}
 
@@ -1105,20 +1165,25 @@ func SpawnKey(childIndex int32, childKey *string) string {
 	return strconv.Itoa(int(childIndex))
 }
 
-// FindChild is the child a parent that is no longer active spawned under spawnKey, read from the
-// spawn key its creation claimed (childClaimKey) in the parent's namespace, which the parent's
-// finalized row names. A live parent needs no lookup: the claim in the child's own CreateTasks
-// answers a repeated spawn with the child the parent has.
-func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey string) (uuid.UUID, bool, error) {
-	parents, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{parentID})
+// FindChild is the child a parent spawned under spawnKey, read from the spawn key its creation
+// claimed (childClaimKey) in the parent's namespace: the caller's when it has the parent's row,
+// else the one the parent's own row names (a parent that has ended is on the finalized view).
+// The trigger RPCs answer a repeated spawn from it before anything else is required of the
+// request; two concurrent repeats are made one child by the claim in CreateTasks itself.
+func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey, namespace string) (uuid.UUID, bool, error) {
+	if namespace == "" {
+		parents, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{parentID})
 
-	if err != nil || len(parents) == 0 {
-		return uuid.Nil, false, err
+		if err != nil || len(parents) == 0 {
+			return uuid.Nil, false, err
+		}
+
+		namespace = parents[0].Namespace
 	}
 
 	holder, err := r.queries.GetIdempotencyKeyHolder(ctx, r.pool, sqlcv2.GetIdempotencyKeyHolderParams{
 		TenantID:  tenantID,
-		Namespace: parents[0].Namespace,
+		Namespace: namespace,
 		Key:       childClaimKey(parentID, spawnKey),
 	})
 
