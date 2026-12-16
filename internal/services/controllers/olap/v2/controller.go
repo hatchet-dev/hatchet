@@ -1,9 +1,8 @@
 // Package v2 is the OLAP writer of the v2 engine (docs/plans/v2-phase1/05b-olap-core.md). It is the
 // v2 counterpart of internal/services/controllers/olap: where v1's controller consumes the OLAP
 // message queue, this one follows every v2 namespace's event log (pkg/scheduling/v2.Follower, the
-// scheduler's reader with decide off) and projects each batch into v2_olap_run through the v2 OLAP
-// repository, which the API's run LIST endpoints read for v2 tenants (user events are read from the
-// log itself).
+// scheduler's reader with decide off) and projects each batch into v2_olap_run and v2_olap_event
+// through the v2 OLAP repository, which the API's LIST endpoints read for v2 tenants.
 package v2
 
 import (

@@ -1609,6 +1609,83 @@ func (b *InsertEventWhileWaitingBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const insertOLAPEvent = `-- name: InsertOLAPEvent :batchexec
+INSERT INTO v2_olap_event (
+    tenant_id,
+    tenant_namespace_id,
+    last_event_id,
+    chunk_id,
+    id,
+    key,
+    additional_metadata
+) VALUES (
+    $1::uuid,
+    $2::bigint,
+    $3::bigint,
+    $4::bigint,
+    $5::uuid,
+    $6::text,
+    $7::jsonb
+) ON CONFLICT (id) DO NOTHING
+`
+
+type InsertOLAPEventBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertOLAPEventParams struct {
+	TenantID           uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID  int64     `json:"tenant_namespace_id"`
+	EventID            int64     `json:"event_id"`
+	ChunkID            int64     `json:"chunk_id"`
+	ID                 uuid.UUID `json:"id"`
+	Key                string    `json:"key"`
+	AdditionalMetadata []byte    `json:"additional_metadata"`
+}
+
+// Projection of USER_EVENT_RECEIVED: the event is a topic of one event, so the row's pointer is the
+// event's own log id and, with chunk_id, the primary key of its header and body. The conflict is a replay.
+func (q *Queries) InsertOLAPEvent(ctx context.Context, db DBTX, arg []InsertOLAPEventParams) *InsertOLAPEventBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.TenantNamespaceID,
+			a.EventID,
+			a.ChunkID,
+			a.ID,
+			a.Key,
+			a.AdditionalMetadata,
+		}
+		batch.Queue(insertOLAPEvent, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertOLAPEventBatchResults{br, len(arg), false}
+}
+
+func (b *InsertOLAPEventBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertOLAPEventBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertOLAPRun = `-- name: InsertOLAPRun :batchexec
 
 INSERT INTO v2_olap_run (
@@ -1665,15 +1742,16 @@ type InsertOLAPRunParams struct {
 	AdditionalMetadata []byte            `json:"additional_metadata"`
 }
 
-// The OLAP read table of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
+// The OLAP read tables of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
 // controllers' OLAP process, one pipelined batch per namespace batch of the follower, and the reads
 // of the GET and LIST endpoints. Every write is guarded by the row's pointer (last_event_id below the
-// event applied), so a batch replayed after a crash is a no-op. The not-yet-projected tail of the log
-// is read with tail.sql's cursor read on the chunk tables and merged in Go (pkg/repository/v2/olap_read.go).
-// The row holds the search columns and the two timestamps: the display name, error, attempt and
-// root a listed row shows are joined from v2_task_version and the task's lifecycle headers in the
-// log (ReadTopicLifecycle), one pipelined batch per page. User events have no table: the per-chunk
-// reads at the end of this file serve them from the log (pkg/repository/v2/olap_events.go).
+// event applied; an event row's insert by its primary key), so a batch replayed after a crash is a
+// no-op. The not-yet-projected tail of the log is read with tail.sql's cursor read on the chunk
+// tables and merged in Go (pkg/repository/v2/olap_read.go, olap_events.go). The run row holds the
+// search columns and the two timestamps: the display name, error, attempt and root a listed row
+// shows are joined from v2_task_version and the task's lifecycle headers in the log
+// (ReadTopicLifecycle), one pipelined batch per page. The event row holds the search columns and the
+// locator of its one log row, whose header (webhook name, scope) and body are read by primary key.
 // Projection of TASK_CREATED. The conflict is a replay.
 func (q *Queries) InsertOLAPRun(ctx context.Context, db DBTX, arg []InsertOLAPRunParams) *InsertOLAPRunBatchResults {
 	batch := &pgx.Batch{}
@@ -3338,6 +3416,100 @@ func (b *ProjectRateLimitPutBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *ProjectRateLimitPutBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const readEventRows = `-- name: ReadEventRows :batchmany
+SELECT
+    e.topic_id,
+    e.id,
+    substring(e.payload FROM 5 FOR (get_byte(e.payload, 0) << 24) | (get_byte(e.payload, 1) << 16) | (get_byte(e.payload, 2) << 8) | get_byte(e.payload, 3))::bytea AS header,
+    (CASE WHEN $1::boolean THEN substring(e.payload FROM 5 + ((get_byte(e.payload, 0) << 24) | (get_byte(e.payload, 1) << 16) | (get_byte(e.payload, 2) << 8) | get_byte(e.payload, 3))) END)::bytea AS body
+FROM
+    v2_stream_event e
+WHERE
+    e.tenant_namespace_id = $2::bigint
+    AND e.topic_id = ANY($3::uuid[])
+    AND e.id = ANY($4::bigint[])
+`
+
+type ReadEventRowsBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReadEventRowsParams struct {
+	WithBody          bool        `json:"with_body"`
+	TenantNamespaceID int64       `json:"tenant_namespace_id"`
+	TopicIds          []uuid.UUID `json:"topic_ids"`
+	Ids               []int64     `json:"ids"`
+}
+
+type ReadEventRowsRow struct {
+	TopicID uuid.UUID `json:"topic_id"`
+	ID      int64     `json:"id"`
+	Header  []byte    `json:"header"`
+	Body    []byte    `json:"body"`
+}
+
+// The log rows of the given events of one namespace in one chunk, by primary key in one statement
+// (the events a page lists: their headers, and their bodies when with_body): a page of 100 is one
+// statement per chunk instead of 100 probes. A user event is the one event of its topic, so the
+// topic ids name the rows; the ids keep the probe on the primary key.
+func (q *Queries) ReadEventRows(ctx context.Context, db DBTX, arg []ReadEventRowsParams) *ReadEventRowsBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.WithBody,
+			a.TenantNamespaceID,
+			a.TopicIds,
+			a.Ids,
+		}
+		batch.Queue(readEventRows, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReadEventRowsBatchResults{br, len(arg), false}
+}
+
+func (b *ReadEventRowsBatchResults) Query(f func(int, []*ReadEventRowsRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*ReadEventRowsRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i ReadEventRowsRow
+				if err := rows.Scan(
+					&i.TopicID,
+					&i.ID,
+					&i.Header,
+					&i.Body,
+				); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *ReadEventRowsBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

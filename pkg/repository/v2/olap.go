@@ -17,13 +17,13 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// The OLAP side of v2 (docs/plans/v2-phase1/05b-olap-core.md). One table, v2_olap_run, serves the
-// run LIST endpoints of the API; every GET reads the core views and the log (olap_read.go), and the
-// user events are read from the log alone (olap_events.go, through the ChunkReader of olap_chunks.go).
-// This file is the writer: Apply projects one namespace batch of the follower
-// (pkg/scheduling/v2.Follower) into the run table in one pipelined batch, idempotently through the
-// rows' pointers, and the tail reader the run lists merge with: the namespace's events above the
-// writer's checkpoint, read through the cursor index exactly as the follower reads them.
+// The OLAP side of v2 (docs/plans/v2-phase1/05b-olap-core.md). Two tables: v2_olap_run serves the
+// run LIST endpoints of the API and v2_olap_event the user events list (olap_events.go); every GET
+// reads the core views and the log (olap_read.go, through the ChunkReader of olap_chunks.go). This
+// file is the writer: Apply projects one namespace batch of the follower (pkg/scheduling/v2.Follower)
+// into the two tables in one pipelined batch, idempotently through the rows' pointers, and the tail
+// reader the lists merge with: the namespace's events above the writer's checkpoint, read through the
+// cursor index exactly as the follower reads them.
 
 // OLAPRepository is the API's read model of a v2 tenant and the writer that keeps it.
 type OLAPRepository interface {
@@ -33,7 +33,7 @@ type OLAPRepository interface {
 	// Hold is the follower's Hold: the lowest event id of the namespace waiting for its task's
 	// TASK_CREATED, zero when none.
 	Hold(tenantNamespaceID int64) int64
-	// EnsurePartitions creates the run table's day partitions around today.
+	// EnsurePartitions creates the OLAP tables' day partitions around today.
 	EnsurePartitions(ctx context.Context) error
 
 	// GetRun is a run by id from the core views, nil when there is none. Its input, output and (for a
@@ -64,13 +64,13 @@ type OLAPRepository interface {
 	// PointMetrics is finished runs per bucket by outcome over a window.
 	PointMetrics(ctx context.Context, tenantID uuid.UUID, since, until time.Time, bucket time.Duration) ([]*Point, error)
 
-	// GetEvent is a user event by id from the log (the chunks around the id's time), nil when there
-	// is none; its body comes along when asked.
+	// GetEvent is a user event by id (its OLAP row, else the tail), nil when there is none; its
+	// header and, when asked, its body come from the log by primary key.
 	GetEvent(ctx context.Context, tenantID, id uuid.UUID, payload bool) (*Event, error)
-	// ListEvents is the user events list from the log, newest first, with the runs each event
-	// triggered and the capped total.
+	// ListEvents is the user events list with v1's filters: the event rows and the tail merged,
+	// newest first, with the runs each event triggered and the capped total.
 	ListEvents(ctx context.Context, tenantID uuid.UUID, opts ListEventsOpts) ([]*Event, int64, error)
-	// ListEventKeys is the distinct keys of the tenant's newest user events.
+	// ListEventKeys is the distinct keys of the tenant's last day of user events.
 	ListEventKeys(ctx context.Context, tenantID uuid.UUID) ([]string, error)
 
 	// ListWorkers is the API's worker list from the core worker tables (v2_worker and its children,
@@ -204,8 +204,9 @@ type Point struct {
 	Failed    int64
 }
 
-// Event is one user event as the API reads it: the USER_EVENT_RECEIVED row of the log, located by
-// LogID in ChunkID, whose header carries the key, the metadata, the webhook name and the scope.
+// Event is one user event as the API reads it: an OLAP row (the search columns and the locator of
+// its USER_EVENT_RECEIVED row in the log, LogID in ChunkID) or a tail projection; the webhook name
+// and the scope are the header's and are read from the log (readEventHeaders).
 type Event struct {
 	ID                    uuid.UUID
 	TenantID              uuid.UUID
@@ -218,8 +219,12 @@ type Event struct {
 	Scope                 *string
 	// Payload is the body, filled when asked
 	Payload []byte
-	// Runs are the runs the event triggered (id and status), from the run table
+	// Runs are the runs the event triggered (id and status), from the run table and the tail
 	Runs []TriggeredRun
+
+	// header says the header's fields (the webhook name, the scope) are on the event: a tail
+	// projection has them, an OLAP row reads them
+	header bool
 }
 
 func (e *Event) SeenAt() time.Time { return uuidv7Time(e.ID) }
@@ -275,7 +280,8 @@ type ListEventsOpts struct {
 	EventIDs []uuid.UUID
 	// AdditionalMetadata is the key:value pairs, every one of which must match
 	AdditionalMetadata map[string]string
-	// RunTaskVersionIDs and RunStatuses keep the events one of whose triggered runs matches both
+	// RunTaskVersionIDs and RunStatuses keep the events one of whose triggered runs matches the
+	// workflow filter and one of whose runs matches the status filter (two independent filters, as v1)
 	RunTaskVersionIDs []uuid.UUID
 	RunStatuses       []sqlcv2.V2OlapRunStatus
 	Limit, Offset     int64
@@ -352,10 +358,10 @@ var lifecycleStatus = map[EventKind]sqlcv2.V2OlapRunStatus{
 	EventKindTaskRequeued:  sqlcv2.V2OlapRunStatusQUEUED,
 }
 
-// Apply projects one namespace batch: the task creations as inserts, the lifecycle events as
-// guarded updates, all in one pipelined batch (one round trip, one implicit transaction); a user
-// event (USER_EVENT_RECEIVED) has no row and is skipped, the list reads it from the log. A lifecycle
-// event of a task that has no row and is not created in this batch waits in pending.
+// Apply projects one namespace batch: the task creations and the user events as inserts, the
+// lifecycle events as guarded updates, all in one pipelined batch (one round trip, one implicit
+// transaction). A lifecycle event of a task that has no row and is not created in this batch waits
+// in pending.
 func (r *olapRepository) Apply(ctx context.Context, ns Namespace, rows []EventRow) error {
 	p := NewPipeline()
 
@@ -378,11 +384,14 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 	var (
 		created   []EventRow
 		lifecycle []EventRow
+		events    []EventRow
 	)
 
 	for _, row := range rows {
 		if row.Kind == EventKindTaskCreated {
 			created = append(created, row)
+		} else if row.Kind == EventKindUserEventReceived {
+			events = append(events, row)
 		} else if _, ok := lifecycleStatus[row.Kind]; ok {
 			lifecycle = append(lifecycle, row)
 		}
@@ -394,8 +403,27 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 		lifecycle = append(r.takePending(ns.ID, created), lifecycle...)
 	}
 
-	if len(created) == 0 && len(lifecycle) == 0 {
+	if len(created) == 0 && len(lifecycle) == 0 && len(events) == 0 {
 		return nil
+	}
+
+	// the user events: one insert each, the row's key the insert's conflict (a replay)
+	for _, row := range events {
+		var h UserEventHeader
+
+		if err := json.Unmarshal(row.Header, &h); err != nil {
+			return fmt.Errorf("event %d: bad USER_EVENT_RECEIVED header: %w", row.ID, err)
+		}
+
+		r.queries.InsertOLAPEvent(ctx, p.DB(), []sqlcv2.InsertOLAPEventParams{{
+			TenantID:           ns.TenantID,
+			TenantNamespaceID:  ns.ID,
+			EventID:            row.ID,
+			ChunkID:            row.ChunkID,
+			ID:                 row.TopicID,
+			Key:                h.Key,
+			AdditionalMetadata: h.AdditionalMetadata,
+		}})
 	}
 
 	headers := make(map[int64]*TaskCreatedHeader, len(created))
@@ -748,14 +776,15 @@ type tailTopic struct {
 	chunks     []int64
 }
 
-// tail is a namespace's events above the OLAP writer's checkpoint, projected in memory (the task
-// topics; user events have no projection).
+// tail is a namespace's events above the OLAP writer's checkpoint, projected in memory: the task
+// topics, and the user events as the rows the writer would insert.
 type tail struct {
 	ns     Namespace
 	cursor int64
 	// rows is the tail itself, in id order
 	rows   []EventRow
 	topics map[uuid.UUID]*tailTopic
+	events map[uuid.UUID]*Event
 }
 
 // ids is every task topic the tail touches.
@@ -785,7 +814,7 @@ func (r *olapRepository) readTail(ctx context.Context, tx pgx.Tx, ns Namespace) 
 		return nil, fmt.Errorf("could not list the chunks of partition %d: %w", ns.PartitionID, err)
 	}
 
-	t := &tail{ns: ns, cursor: cursor, topics: make(map[uuid.UUID]*tailTopic)}
+	t := &tail{ns: ns, cursor: cursor, topics: make(map[uuid.UUID]*tailTopic), events: make(map[uuid.UUID]*Event)}
 
 	if len(chunks) == 0 {
 		return t, nil
@@ -894,6 +923,18 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 	}
 
 	for _, row := range rows {
+		if row.Kind == EventKindUserEventReceived {
+			ev, err := tailEventOf(row, t.ns.TenantID)
+
+			if err != nil {
+				return err
+			}
+
+			t.events[row.TopicID] = ev
+
+			continue
+		}
+
 		if row.Kind != EventKindTaskCreated {
 			if err := t.topic(row.TopicID).lifecycle(row); err != nil {
 				return err

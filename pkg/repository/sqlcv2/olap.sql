@@ -1,12 +1,13 @@
--- The OLAP read table of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
+-- The OLAP read tables of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
 -- controllers' OLAP process, one pipelined batch per namespace batch of the follower, and the reads
 -- of the GET and LIST endpoints. Every write is guarded by the row's pointer (last_event_id below the
--- event applied), so a batch replayed after a crash is a no-op. The not-yet-projected tail of the log
--- is read with tail.sql's cursor read on the chunk tables and merged in Go (pkg/repository/v2/olap_read.go).
--- The row holds the search columns and the two timestamps: the display name, error, attempt and
--- root a listed row shows are joined from v2_task_version and the task's lifecycle headers in the
--- log (ReadTopicLifecycle), one pipelined batch per page. User events have no table: the per-chunk
--- reads at the end of this file serve them from the log (pkg/repository/v2/olap_events.go).
+-- event applied; an event row's insert by its primary key), so a batch replayed after a crash is a
+-- no-op. The not-yet-projected tail of the log is read with tail.sql's cursor read on the chunk
+-- tables and merged in Go (pkg/repository/v2/olap_read.go, olap_events.go). The run row holds the
+-- search columns and the two timestamps: the display name, error, attempt and root a listed row
+-- shows are joined from v2_task_version and the task's lifecycle headers in the log
+-- (ReadTopicLifecycle), one pipelined batch per page. The event row holds the search columns and the
+-- locator of its one log row, whose header (webhook name, scope) and body are read by primary key.
 
 -- name: InsertOLAPRun :batchexec
 -- Projection of TASK_CREATED. The conflict is a replay.
@@ -96,6 +97,27 @@ SET
 WHERE
     id = @id::uuid;
 
+-- name: InsertOLAPEvent :batchexec
+-- Projection of USER_EVENT_RECEIVED: the event is a topic of one event, so the row's pointer is the
+-- event's own log id and, with chunk_id, the primary key of its header and body. The conflict is a replay.
+INSERT INTO v2_olap_event (
+    tenant_id,
+    tenant_namespace_id,
+    last_event_id,
+    chunk_id,
+    id,
+    key,
+    additional_metadata
+) VALUES (
+    @tenant_id::uuid,
+    @tenant_namespace_id::bigint,
+    @event_id::bigint,
+    @chunk_id::bigint,
+    @id::uuid,
+    @key::text,
+    sqlc.narg('additional_metadata')::jsonb
+) ON CONFLICT (id) DO NOTHING;
+
 -- name: ListExistingOLAPRuns :many
 -- Which of a batch's tasks already have a row: a lifecycle event of a task without one waits for its
 -- TASK_CREATED (or predates this writer's start and is dropped).
@@ -107,10 +129,11 @@ WHERE
     id = ANY(@ids::uuid[]);
 
 -- name: CreateOLAPPartitions :exec
--- The day partition of the run table, beside the finalized view's; the rows are updated a few times
--- each, so the partitions keep room for the updates.
+-- The day partitions of the two OLAP tables, beside the finalized view's; the run rows are updated a
+-- few times each, so their partitions keep room for the updates; an event row never is.
 SELECT
-    create_v2_uuid7_range_partition('v2_olap_run', @target_date::date, 70);
+    create_v2_uuid7_range_partition('v2_olap_run', @target_date::date, 70),
+    create_v2_uuid7_range_partition('v2_olap_event', @target_date::date);
 
 -- name: ListTenantNamespaces :many
 -- The namespaces of a tenant: a list over the tenant unions each namespace's tail.
@@ -123,18 +146,6 @@ FROM
 WHERE
     tenant_id = @tenant_id::uuid
     AND state = 'ACTIVE';
-
--- name: ListAllTenantNamespaces :many
--- Every namespace of a tenant whatever its state: a paused or migrating namespace's log is still
--- readable, and the user events list, GET and keys read the log of every one.
-SELECT
-    id,
-    namespace,
-    partition_id
-FROM
-    v2_tenant_namespace
-WHERE
-    tenant_id = @tenant_id::uuid;
 
 -- name: GetOLAPCursor :one
 -- The OLAP writer's position for a namespace: every committed event at or below it is in the OLAP
@@ -465,9 +476,10 @@ WHERE
 ORDER BY
     s.created_at;
 
--- Per-chunk reads of the log for the API (pkg/repository/v2/olap_events.go, ChunkReader): written
--- against the v2_stream_event template and rewritten to one chunk's table, one query per chunk, the
--- chunks of a range read in parallel and merged in Go.
+-- The log reads behind the API's GET paths (pkg/repository/v2/olap_chunks.go, ChunkReader): a task's
+-- activity is its topic read in each chunk of its span, an event's header and body are one primary
+-- key probe in the chunk its row names. Written against the v2_stream_event template and rewritten
+-- to one chunk's table.
 
 -- name: ListChunksOfPartitionsFrom :many
 -- The chunks of the given partitions from a chunk on, oldest first, with the window of time their
@@ -492,9 +504,26 @@ WHERE
 ORDER BY
     id;
 
--- name: ListChunksOfPartitionsSince :many
--- The chunks of the given partitions that may hold an event written since a time: the open ones and
--- those closed after it, newest first. The events list reads the ones whose window overlaps its range.
+-- name: ReadEventRows :batchmany
+-- The log rows of the given events of one namespace in one chunk, by primary key in one statement
+-- (the events a page lists: their headers, and their bodies when with_body): a page of 100 is one
+-- statement per chunk instead of 100 probes. A user event is the one event of its topic, so the
+-- topic ids name the rows; the ids keep the probe on the primary key.
+SELECT
+    e.topic_id,
+    e.id,
+    substring(e.payload FROM 5 FOR (get_byte(e.payload, 0) << 24) | (get_byte(e.payload, 1) << 16) | (get_byte(e.payload, 2) << 8) | get_byte(e.payload, 3))::bytea AS header,
+    (CASE WHEN @with_body::boolean THEN substring(e.payload FROM 5 + ((get_byte(e.payload, 0) << 24) | (get_byte(e.payload, 1) << 16) | (get_byte(e.payload, 2) << 8) | get_byte(e.payload, 3))) END)::bytea AS body
+FROM
+    v2_stream_event e
+WHERE
+    e.tenant_namespace_id = @tenant_namespace_id::bigint
+    AND e.topic_id = ANY(@topic_ids::uuid[])
+    AND e.id = ANY(@ids::bigint[]);
+
+-- name: ListChunks :many
+-- The chunk rows of the given ids: where their rows are (the state) for the reader of the events a
+-- page lists.
 SELECT
     id,
     partition_id,
@@ -504,93 +533,142 @@ SELECT
 FROM
     v2_stream_chunk
 WHERE
-    partition_id = ANY(@partition_ids::smallint[])
-    AND state <> 'PENDING'
-    AND (closed_at IS NULL OR closed_at >= @since::timestamptz)
+    id = ANY(@ids::bigint[])
 ORDER BY
-    id DESC;
+    id;
 
--- name: ListTriggeringEventIDs :many
--- The events one of whose triggered runs matches one run filter of the events list (workflow_ids or
--- workflow_run_statuses; v1 applies the two independently, so the caller asks once per filter and
--- intersects): the runs of the window through the run table's indexes, as the runs list filters
--- them, the newest events first and capped as the list's total is (a match past the cap is older
--- than any page the cap lets a pager reach). The ids then bound the log read (ReadUserEvents).
-SELECT DISTINCT
-    r.triggering_event_id
+-- The user events (05b-olap-core.md, the event table; pkg/repository/v2/olap_events.go): the list,
+-- its total and the key list over v2_olap_event, the tail's events merged by the caller as the runs
+-- list merges its tail.
+
+-- name: GetOLAPEvent :one
+-- An event's row by id, the locator of its header and body in the log; the tenant's own only.
+SELECT
+    *
 FROM
-    v2_olap_run r
+    v2_olap_event
 WHERE
-    r.tenant_id = @tenant_id::uuid
-    AND r.id >= @id_from::uuid
-    AND r.id < @id_to::uuid
-    AND r.triggering_event_id IS NOT NULL
-    AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
-    AND (sqlc.narg('statuses')::text[] IS NULL OR r.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
+    id = @id::uuid
+    AND tenant_id = @tenant_id::uuid;
+
+-- name: ListOLAPEvents :many
+-- The events list, newest first: since / until are id bounds, keys and event_ids are optional
+-- filters, metadata is one document every pair of which must be in the event's (@>, through the
+-- GIN), the two run filters are independent EXISTS over the run table as v1 applies them (an event
+-- is kept when one of its runs matches the workflow filter and one, not necessarily the same, the
+-- status filter), the tail's events are excluded here and merged by the caller, which is why the
+-- page is offset + limit rows deep. The total is CountOLAPEvents.
+SELECT
+    e.*
+FROM
+    v2_olap_event e
+WHERE
+    e.tenant_id = @tenant_id::uuid
+    AND e.id >= @id_from::uuid
+    AND e.id < @id_to::uuid
+    AND (sqlc.narg('keys')::text[] IS NULL OR e.key = ANY(sqlc.narg('keys')::text[]))
+    AND (sqlc.narg('event_ids')::uuid[] IS NULL OR e.id = ANY(sqlc.narg('event_ids')::uuid[]))
+    AND (sqlc.narg('metadata')::jsonb IS NULL OR e.additional_metadata @> sqlc.narg('metadata')::jsonb)
+    AND (
+        sqlc.narg('run_task_version_ids')::uuid[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY(sqlc.narg('run_task_version_ids')::uuid[])
+        )
+    )
+    AND (
+        sqlc.narg('run_statuses')::text[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY((sqlc.narg('run_statuses')::text[])::v2_olap_run_status[])
+        )
+    )
+    AND NOT (e.id = ANY(@exclude_ids::uuid[]))
 ORDER BY
-    r.triggering_event_id DESC
+    e.id DESC
 LIMIT
     @row_limit::bigint;
 
--- name: ReadUserEvents :many
--- A namespace's user events in one chunk whose id (= topic id, a UUIDv7) lies in [topic_from,
--- topic_to), newest first, at most row_limit, headers only. kind is USER_EVENT_RECEIVED; the key and
--- metadata filters read the header, which is JSON (cast to json, not jsonb: jsonb rejects an escaped
--- NUL anywhere in the document, and only the metadata, which ingestion validates, is compared as
--- jsonb). The primary key (tenant_namespace_id, topic_id, id) walked backwards is the access path;
--- the other rows of the range (the namespace's tasks) are filtered out by kind.
-SELECT
-    e.id,
-    e.topic_id,
-    e.inserted_at,
-    e.header
-FROM (
-    SELECT
-        id,
-        topic_id,
-        inserted_at,
-        substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
-    FROM
-        v2_stream_event
-    WHERE
-        tenant_namespace_id = @tenant_namespace_id::bigint
-        AND topic_id >= @topic_from::uuid
-        AND topic_id < @topic_to::uuid
-        AND kind = @kind::smallint
-        AND (sqlc.narg('event_ids')::uuid[] IS NULL OR topic_id = ANY(sqlc.narg('event_ids')::uuid[]))
-) e
-WHERE
-    (sqlc.narg('keys')::text[] IS NULL OR convert_from(e.header, 'UTF8')::json ->> 'key' = ANY(sqlc.narg('keys')::text[]))
-    AND (sqlc.narg('metadata')::jsonb IS NULL OR (convert_from(e.header, 'UTF8')::json -> 'additional_metadata')::jsonb @> sqlc.narg('metadata')::jsonb)
-ORDER BY
-    e.topic_id DESC
-LIMIT
-    @row_limit::integer;
-
--- name: CountUserEvents :one
--- How many of the above there are, counting at most row_limit (the events list's total is capped as
--- v1's is).
+-- name: CountOLAPEvents :one
+-- The total of the list above (include_num_pages), counting at most 20,000 as v1's events count does
+-- (sqlcv1 olap.sql, LIMIT 20000) and as CountOLAPRuns does.
 SELECT
     count(*)
 FROM (
-    SELECT
-        1
-    FROM (
-        SELECT
-            topic_id,
-            substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
-        FROM
-            v2_stream_event
-        WHERE
-            tenant_namespace_id = @tenant_namespace_id::bigint
-            AND topic_id >= @topic_from::uuid
-            AND topic_id < @topic_to::uuid
-            AND kind = @kind::smallint
-            AND (sqlc.narg('event_ids')::uuid[] IS NULL OR topic_id = ANY(sqlc.narg('event_ids')::uuid[]))
-    ) e
-    WHERE
-        (sqlc.narg('keys')::text[] IS NULL OR convert_from(e.header, 'UTF8')::json ->> 'key' = ANY(sqlc.narg('keys')::text[]))
-        AND (sqlc.narg('metadata')::jsonb IS NULL OR (convert_from(e.header, 'UTF8')::json -> 'additional_metadata')::jsonb @> sqlc.narg('metadata')::jsonb)
-    LIMIT
-        @row_limit::integer
+SELECT
+    1
+FROM
+    v2_olap_event e
+WHERE
+    e.tenant_id = @tenant_id::uuid
+    AND e.id >= @id_from::uuid
+    AND e.id < @id_to::uuid
+    AND (sqlc.narg('keys')::text[] IS NULL OR e.key = ANY(sqlc.narg('keys')::text[]))
+    AND (sqlc.narg('event_ids')::uuid[] IS NULL OR e.id = ANY(sqlc.narg('event_ids')::uuid[]))
+    AND (sqlc.narg('metadata')::jsonb IS NULL OR e.additional_metadata @> sqlc.narg('metadata')::jsonb)
+    AND (
+        sqlc.narg('run_task_version_ids')::uuid[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY(sqlc.narg('run_task_version_ids')::uuid[])
+        )
+    )
+    AND (
+        sqlc.narg('run_statuses')::text[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY((sqlc.narg('run_statuses')::text[])::v2_olap_run_status[])
+        )
+    )
+    AND NOT (e.id = ANY(@exclude_ids::uuid[]))
+LIMIT
+    20000
 ) capped;
+
+-- name: ListOLAPEventKeys :many
+-- The distinct keys of the tenant's events from an id on (v1 lists the last day's: id_from is the
+-- lower bound of now() - 1 day): a skip scan of the key index, one probe per distinct key (a
+-- DISTINCT over the window walks every entry of the day: 11 ms at 200k events against 0.3 ms).
+WITH RECURSIVE keys AS (
+    (
+        SELECT
+            e.key
+        FROM
+            v2_olap_event e
+        WHERE
+            e.tenant_id = @tenant_id::uuid
+            AND e.id >= @id_from::uuid
+        ORDER BY
+            e.key
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT
+        (
+            SELECT
+                e.key
+            FROM
+                v2_olap_event e
+            WHERE
+                e.tenant_id = @tenant_id::uuid
+                AND e.id >= @id_from::uuid
+                AND e.key > k.key
+            ORDER BY
+                e.key
+            LIMIT 1
+        )
+    FROM
+        keys k
+    WHERE
+        k.key IS NOT NULL
+)
+SELECT
+    key::text AS key
+FROM
+    keys
+WHERE
+    key IS NOT NULL;

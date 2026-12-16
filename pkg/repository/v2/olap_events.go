@@ -3,199 +3,36 @@ package v2
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// User events from the log (05b-olap-core.md, events from the log; Alexander, 2026-12-14). A user
-// event is one USER_EVENT_RECEIVED row whose topic is the event's own UUIDv7 id, so a namespace's user
-// events are in time order along the chunk tables' primary key (tenant_namespace_id, topic_id, id),
-// and since / until are bounds on topic_id. The list walks the chunks whose time window overlaps the
-// request, newest first, a few at a time in parallel (one backward range scan per namespace and
-// chunk, the key and metadata filters applied to the header in SQL), merges by id in Go and stops
-// fetching older chunks once the page is full; the total walks on, counting, until the window's end
-// or the cap. A chunk the reader cannot serve (ErrChunkOffloaded) is the boundary: the page is
-// truncated there, which the v1 response shape cannot say, so it is logged once. The GET names its
-// candidate chunks from the id's time and probes them in parallel. The runs an event triggered come
-// from v2_olap_run.triggering_event_id.
+// User events (05b-olap-core.md, the event table; Alexander, 2026-12-16). The writer projects every
+// USER_EVENT_RECEIVED into v2_olap_event (olap.go, queueBatch): the search columns (key, metadata)
+// and the locator of the event's one log row. The list is the runs list's shape: the table's page
+// without the tail's events, the tail's events (the namespace's USER_EVENT_RECEIVED rows above the
+// writer's checkpoint, projected by readTail) laid in, filtered, sorted and paged in Go, inside the
+// one REPEATABLE READ snapshot withTails opens. The header's fields the row does not carry (the
+// webhook name, the scope) and the body are read from the log by primary key, one pipelined probe
+// per listed event in the chunks still in Postgres, through the ChunkReader for the others. The
+// runs an event triggered come from v2_olap_run.triggering_event_id, the tail laid over them.
 
-// userEventWork is one read of the walk: one namespace's range in one chunk.
-type userEventWork struct {
-	ns    Namespace
-	chunk Chunk
+// eventOf is an event's OLAP row as the API reads it; the header's fields come with readEventHeaders.
+func eventOf(e *sqlcv2.V2OlapEvent) *Event {
+	return &Event{ID: e.ID, TenantID: e.TenantID, TenantNamespaceID: e.TenantNamespaceID, Key: e.Key, LogID: e.LastEventID, ChunkID: e.ChunkID, AdditionalMetadata: e.AdditionalMetadata}
 }
 
-// tenantWork is the (namespace, chunk) pairs of a tenant whose chunk may hold an event written since
-// a time, newest first: the open chunks, then by the time they closed. Every namespace of the tenant,
-// whatever its state: a paused namespace's log is still its history.
-func (r *olapRepository) tenantWork(ctx context.Context, tenantID uuid.UUID, since time.Time) ([]Namespace, []userEventWork, error) {
-	rows, err := r.queries.ListAllTenantNamespaces(ctx, r.pool, tenantID)
-
-	if err != nil {
-		return nil, nil, fmt.Errorf("could not list the tenant's namespaces: %w", err)
-	}
-
-	namespaces := make([]Namespace, 0, len(rows))
-	var partitions []int16
-
-	for _, row := range rows {
-		namespaces = append(namespaces, Namespace{ID: row.ID.Int64, TenantID: tenantID, Namespace: row.Namespace, PartitionID: row.PartitionID})
-
-		if !slices.Contains(partitions, row.PartitionID) {
-			partitions = append(partitions, row.PartitionID)
-		}
-	}
-
-	if len(partitions) == 0 {
-		return namespaces, nil, nil
-	}
-
-	chunks, err := r.queries.ListChunksOfPartitionsSince(ctx, r.pool, sqlcv2.ListChunksOfPartitionsSinceParams{PartitionIds: partitions, Since: pgtype.Timestamptz{Time: since.Add(-chunkSlack), Valid: true}})
-
-	if err != nil {
-		return nil, nil, fmt.Errorf("could not list the tenant's chunks: %w", err)
-	}
-
-	var work []userEventWork
-
-	for _, c := range chunks {
-		chunk := chunkOf(c.ID, c.PartitionID, c.State, c.OpenedAt, c.ClosedAt)
-
-		for _, ns := range namespaces {
-			if ns.PartitionID == chunk.PartitionID {
-				work = append(work, userEventWork{ns: ns, chunk: chunk})
-			}
-		}
-	}
-
-	sortWorkNewestFirst(work)
-
-	return namespaces, work, nil
-}
-
-// sortWorkNewestFirst orders the reads by the time their chunk stopped taking writes (open chunks
-// first), then by chunk id, so a walk meets the newest events first and the retention boundary last.
-func sortWorkNewestFirst(work []userEventWork) {
-	sort.SliceStable(work, func(i, j int) bool {
-		a, b := work[i].chunk, work[j].chunk
-
-		switch {
-		case a.ClosedAt == nil && b.ClosedAt != nil:
-			return true
-		case a.ClosedAt != nil && b.ClosedAt == nil:
-			return false
-		case a.ClosedAt != nil && b.ClosedAt != nil && !a.ClosedAt.Equal(*b.ClosedAt):
-			return a.ClosedAt.After(*b.ClosedAt)
-		}
-
-		return a.ID > b.ID
-	})
-}
-
-// walkUserEvents is the optimistic fetch: the reads newest first, parallelism at a time, each a
-// range read of at most need rows (while the page can still change) and, when counting, a capped
-// count. The page is full once need events are in hand and the next unread chunk closed before the
-// need-th event's time (no older chunk can interleave above it). The first read the reader refuses
-// (ErrChunkOffloaded) truncates the walk: nothing older is served, and truncated says so.
-func (r *olapRepository) walkUserEvents(ctx context.Context, reader ChunkReader, work []userEventWork, q UserEventQuery, need int, count bool) (events []EventRow, total int64, truncated bool, err error) {
-	now := time.Now()
-	n := max(r.chunkParallelism, 1)
-	pageFull := need <= 0
-
-	for start := 0; start < len(work); start += n {
-		batch := work[start:min(start+n, len(work))]
-		rows := make([][]EventRow, len(batch))
-		counts := make([]int64, len(batch))
-		errs := make([]error, len(batch))
-		readPage, remaining := !pageFull, countCap-total
-
-		err := r.parallel(ctx, len(batch), func(ctx context.Context, i int) error {
-			w := batch[i]
-
-			if readPage {
-				pq := q
-				pq.Limit = need
-				rows[i], errs[i] = reader.ReadUserEvents(ctx, w.chunk, w.ns.ID, pq)
-
-				if errs[i] != nil {
-					return nil
-				}
-			}
-
-			if count && remaining > 0 {
-				cq := q
-				cq.Limit = int(remaining)
-				counts[i], errs[i] = reader.CountUserEvents(ctx, w.chunk, w.ns.ID, cq)
-			}
-
-			return nil
-		})
-
-		if err != nil {
-			return nil, 0, false, err
-		}
-
-		for i := range batch {
-			if errs[i] != nil {
-				if IsChunkOffloaded(errs[i]) {
-					truncated = true
-					break
-				}
-
-				return nil, 0, false, errs[i]
-			}
-
-			events = append(events, rows[i]...)
-			total += counts[i]
-		}
-
-		total = min(total, countCap)
-
-		if truncated {
-			break
-		}
-
-		if !pageFull && len(events) >= need {
-			sortEventsNewestFirst(events)
-			at := uuidv7Time(events[need-1].TopicID)
-
-			if next := start + len(batch); next >= len(work) {
-				pageFull = true
-			} else if _, to, known := work[next].chunk.window(now); known && to.Before(at) {
-				pageFull = true
-			}
-		}
-
-		if pageFull && (!count || total >= countCap) {
-			break
-		}
-	}
-
-	sortEventsNewestFirst(events)
-
-	return events, total, truncated, nil
-}
-
-func sortEventsNewestFirst(events []EventRow) {
-	sort.Slice(events, func(i, j int) bool { return compareUUID(events[i].TopicID, events[j].TopicID) > 0 })
-}
-
-// parallel runs fn(i) for i in [0, n), chunkParallelism at a time; the first error cancels the rest.
-func (r *olapRepository) parallel(ctx context.Context, n int, fn func(ctx context.Context, i int) error) error {
-	chunks := make([]Chunk, n)
-
-	return r.eachChunk(ctx, chunks, func(ctx context.Context, i int, _ Chunk) error { return fn(ctx, i) })
-}
-
-// eventOf is a USER_EVENT_RECEIVED row as the API reads it, from its header.
-func eventOf(row EventRow, tenantID uuid.UUID) (*Event, error) {
+// tailEventOf is a USER_EVENT_RECEIVED row of the tail as the API reads it, from its header (which
+// is the whole of what the row would hold, plus the webhook name and the scope).
+func tailEventOf(row EventRow, tenantID uuid.UUID) (*Event, error) {
 	var h UserEventHeader
 
 	if err := json.Unmarshal(row.Header, &h); err != nil {
@@ -212,10 +49,77 @@ func eventOf(row EventRow, tenantID uuid.UUID) (*Event, error) {
 		AdditionalMetadata:    h.AdditionalMetadata,
 		TriggeringWebhookName: h.TriggeringWebhookName,
 		Scope:                 h.Scope,
+		header:                true,
 	}, nil
 }
 
+// tailEventIDs is every user event any tail holds.
+func tailEventIDs(tails []*tail) []uuid.UUID {
+	ids := []uuid.UUID{}
+
+	for _, t := range tails {
+		for id := range t.events {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
+}
+
+// matches is the events filter in Go, for the tail's events (the SQL applies the same to the
+// table's); the run filters look at the runs the tail created for the event, independently as v1.
+func (o ListEventsOpts) matches(ev *Event, tails []*tail) bool {
+	from, to := bounds(o.Since, o.Until)
+
+	if compareUUID(ev.ID, from) < 0 || compareUUID(ev.ID, to) >= 0 {
+		return false
+	}
+
+	if len(o.Keys) > 0 && !slices.Contains(o.Keys, ev.Key) {
+		return false
+	}
+
+	if len(o.EventIDs) > 0 && !slices.Contains(o.EventIDs, ev.ID) {
+		return false
+	}
+
+	if !metadataMatches(ev.AdditionalMetadata, o.AdditionalMetadata, false) {
+		return false
+	}
+
+	if len(o.RunTaskVersionIDs) == 0 && len(o.RunStatuses) == 0 {
+		return true
+	}
+
+	versionOK, statusOK := len(o.RunTaskVersionIDs) == 0, len(o.RunStatuses) == 0
+
+	for _, t := range tails {
+		for _, tt := range t.topics {
+			if tt.created == nil || tt.created.TriggeringEventID == nil || *tt.created.TriggeringEventID != ev.ID {
+				continue
+			}
+
+			row := tt.apply(nil)
+
+			if slices.Contains(o.RunTaskVersionIDs, row.TaskVersionID) {
+				versionOK = true
+			}
+
+			if slices.Contains(o.RunStatuses, row.Status) {
+				statusOK = true
+			}
+		}
+	}
+
+	return versionOK && statusOK
+}
+
 func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opts ListEventsOpts) ([]*Event, int64, error) {
+	var (
+		out   []*Event
+		total int64
+	)
+
 	if opts.Offset < 0 {
 		opts.Offset = 0
 	}
@@ -224,254 +128,164 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 		opts.Limit = 50
 	}
 
-	from, to := bounds(opts.Since, opts.Until)
-	q := UserEventQuery{From: from, To: to, EventIDs: opts.EventIDs, Keys: opts.Keys}
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		from, to := bounds(opts.Since, opts.Until)
+		var metadata []byte
 
-	if len(opts.AdditionalMetadata) > 0 {
-		q.Metadata, _ = json.Marshal(opts.AdditionalMetadata)
-	}
-
-	// the run filters: the events whose triggered runs match, from the run table, one id set per
-	// filter as v1 applies them (independently), intersected with each other and with event_ids. A
-	// run's id is above its event's; the window's end is widened for a run created just after it.
-	if len(opts.RunTaskVersionIDs) > 0 || len(opts.RunStatuses) > 0 {
-		runTo := to
-
-		if opts.Until != nil {
-			runTo = uuidv7LowerBound(opts.Until.Add(chunkSlack))
+		if len(opts.AdditionalMetadata) > 0 {
+			metadata, _ = json.Marshal(opts.AdditionalMetadata)
 		}
 
-		filters := []sqlcv2.ListTriggeringEventIDsParams{}
-
-		if len(opts.RunTaskVersionIDs) > 0 {
-			filters = append(filters, sqlcv2.ListTriggeringEventIDsParams{TaskVersionIds: opts.RunTaskVersionIDs})
+		// the table's page, offset + limit deep because the tail's events interleave anywhere above
+		// it; the tail's events are excluded here (a row the writer committed after the cursor's
+		// checkpoint is in both) and merged below
+		params := sqlcv2.ListOLAPEventsParams{
+			TenantID:          tenantID,
+			IDFrom:            from,
+			IDTo:              to,
+			Keys:              nullStrings(opts.Keys),
+			EventIds:          nullUUIDs(opts.EventIDs),
+			Metadata:          metadata,
+			RunTaskVersionIds: nullUUIDs(opts.RunTaskVersionIDs),
+			RunStatuses:       nullStatuses(opts.RunStatuses),
+			ExcludeIds:        tailEventIDs(tails),
+			RowLimit:          opts.Offset + opts.Limit,
 		}
 
-		if len(opts.RunStatuses) > 0 {
-			filters = append(filters, sqlcv2.ListTriggeringEventIDsParams{Statuses: nullStatuses(opts.RunStatuses)})
-		}
-
-		for _, f := range filters {
-			f.TenantID, f.IDFrom, f.IDTo, f.RowLimit = tenantID, from, runTo, countCap
-			ids, err := r.queries.ListTriggeringEventIDs(ctx, r.pool, f)
-
-			if err != nil {
-				return nil, 0, fmt.Errorf("could not list the events' runs: %w", err)
-			}
-
-			set := make([]uuid.UUID, 0, len(ids))
-
-			for _, id := range ids {
-				if id != nil && (len(q.EventIDs) == 0 || slices.Contains(q.EventIDs, *id)) {
-					set = append(set, *id)
-				}
-			}
-
-			if len(set) == 0 {
-				return []*Event{}, 0, nil
-			}
-
-			q.EventIDs = set
-		}
-	}
-
-	_, work, err := r.tenantWork(ctx, tenantID, opts.Since)
-
-	if err != nil {
-		return nil, 0, err
-	}
-
-	work = slices.DeleteFunc(work, func(w userEventWork) bool { return !w.chunk.overlaps(uuidv7Time(from), uuidv7Time(to), time.Now()) })
-
-	reader := r.chunkReader(r.pool)
-	rows, total, truncated, err := r.walkUserEvents(ctx, reader, work, q, int(opts.Offset+opts.Limit), true)
-
-	if err != nil {
-		return nil, 0, err
-	}
-
-	if truncated {
-		r.noteOffloaded(0, "the events list")
-	}
-
-	out := make([]*Event, 0, opts.Limit)
-
-	for _, row := range page(rows, opts.Offset, opts.Limit) {
-		ev, err := eventOf(row, tenantID)
+		rows, err := r.queries.ListOLAPEvents(ctx, tx, params)
 
 		if err != nil {
-			return nil, 0, err
+			return fmt.Errorf("could not list events: %w", err)
 		}
 
-		out = append(out, ev)
-	}
-
-	if err := r.fillRuns(ctx, tenantID, out); err != nil {
-		return nil, 0, err
-	}
-
-	if opts.Payloads {
-		if err := r.readBodies(ctx, reader, work, out); err != nil {
-			return nil, 0, err
+		// the total (capped as v1's): the same filters, the tail's events excluded too, which the cap
+		// keeps cheap, so each tail event the filter keeps is one more
+		if total, err = r.queries.CountOLAPEvents(ctx, tx, sqlcv2.CountOLAPEventsParams{
+			TenantID:          params.TenantID,
+			IDFrom:            params.IDFrom,
+			IDTo:              params.IDTo,
+			Keys:              params.Keys,
+			EventIds:          params.EventIds,
+			Metadata:          params.Metadata,
+			RunTaskVersionIds: params.RunTaskVersionIds,
+			RunStatuses:       params.RunStatuses,
+			ExcludeIds:        params.ExcludeIds,
+		}); err != nil {
+			return fmt.Errorf("could not count events: %w", err)
 		}
+
+		merged := make([]*Event, 0, len(rows))
+
+		for _, row := range rows {
+			merged = append(merged, eventOf(row))
+		}
+
+		for _, t := range tails {
+			for _, ev := range t.events {
+				if opts.matches(ev, tails) {
+					merged = append(merged, ev)
+					total++
+				}
+			}
+		}
+
+		total = min(total, countCap)
+
+		sort.Slice(merged, func(i, j int) bool { return compareUUID(merged[i].ID, merged[j].ID) > 0 })
+		out = page(merged, opts.Offset, opts.Limit)
+
+		// the page's runs, headers and bodies, last: a chunk gone meanwhile ends the transaction,
+		// with the rows in hand
+		return r.fillEvents(ctx, tx, tenantID, tails, out, opts.Payloads)
+	})
+
+	if out == nil {
+		out = []*Event{}
 	}
 
-	return out, total, nil
+	return out, total, err
 }
 
+// GetEvent is the event's row by primary key, filled from the log; an event the writer has not
+// projected yet (listed from the tail a moment ago) is looked for in the tail.
 func (r *olapRepository) GetEvent(ctx context.Context, tenantID, id uuid.UUID, payload bool) (*Event, error) {
-	at := uuidv7Time(id)
-	// the chunks of the tenant's partitions around the id's time: those whose window holds it,
-	// widened by one chunk either side within each partition
-	_, work, err := r.tenantWork(ctx, tenantID, at.Add(-time.Hour))
+	row, err := r.queries.GetOLAPEvent(ctx, r.pool, sqlcv2.GetOLAPEventParams{ID: id, TenantID: tenantID})
 
-	if err != nil {
-		return nil, err
-	}
+	if err == nil {
+		ev := eventOf(row)
 
-	now := time.Now()
-	keep := make(map[int64]bool)
-	var chunks []Chunk
-
-	for _, w := range work {
-		if len(chunks) == 0 || chunks[len(chunks)-1].ID != w.chunk.ID {
-			chunks = append(chunks, w.chunk)
-		}
-	}
-
-	// by partition, newest first: the neighbours of a candidate are the partition's own
-	byPartition := make(map[int16][]Chunk)
-
-	for _, c := range chunks {
-		byPartition[c.PartitionID] = append(byPartition[c.PartitionID], c)
-	}
-
-	for _, pc := range byPartition {
-		for i, c := range pc {
-			if !c.overlaps(at, at.Add(time.Millisecond), now) {
-				continue
-			}
-
-			keep[c.ID] = true
-
-			for _, j := range []int{i - 1, i + 1} {
-				if j >= 0 && j < len(pc) {
-					keep[pc[j].ID] = true
-				}
-			}
-		}
-	}
-
-	work = slices.DeleteFunc(work, func(w userEventWork) bool { return !keep[w.chunk.ID] })
-
-	found := make([]*LogEvent, len(work))
-	errs := make([]error, len(work))
-	reader := r.chunkReader(r.pool)
-
-	if err := r.parallel(ctx, len(work), func(ctx context.Context, i int) error {
-		events, err := reader.ReadTopic(ctx, work[i].chunk, work[i].ns.ID, id)
-
-		if err != nil {
-			errs[i] = err
-			return nil
-		}
-
-		for _, ev := range events {
-			if ev.Kind == EventKindUserEventReceived {
-				e := ev
-				found[i] = &e
-			}
-		}
-
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	for i := range work {
-		if errs[i] != nil {
-			if IsChunkOffloaded(errs[i]) {
-				r.noteOffloaded(work[i].chunk.ID, "the event GET")
-				continue
-			}
-
-			return nil, errs[i]
-		}
-
-		if found[i] == nil {
-			continue
-		}
-
-		hdr, err := HeaderOf(found[i].Payload)
-
-		if err != nil {
-			return nil, fmt.Errorf("event %d: %w", found[i].ID, err)
-		}
-
-		ev, err := eventOf(EventRow{ID: found[i].ID, TenantNamespaceID: work[i].ns.ID, TopicID: id, Kind: found[i].Kind, InsertedAt: found[i].InsertedAt, Header: hdr, ChunkID: found[i].ChunkID}, tenantID)
-
-		if err != nil {
-			return nil, err
-		}
-
-		if payload {
-			ev.Payload, _ = BodyOf(found[i].Payload)
-		}
-
-		if err := r.fillRuns(ctx, tenantID, []*Event{ev}); err != nil {
+		if err := r.fillEvents(ctx, r.pool, tenantID, nil, []*Event{ev}, payload); err != nil {
 			return nil, err
 		}
 
 		return ev, nil
 	}
 
-	return nil, nil
-}
-
-// ListEventKeys is the distinct keys of the tenant's newest user events, at most countCap of them
-// (the dropdown's list; bounded as the list's total is).
-func (r *olapRepository) ListEventKeys(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
-	_, work, err := r.tenantWork(ctx, tenantID, time.Time{})
-
-	if err != nil {
-		return nil, err
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("could not read event %s: %w", id, err)
 	}
 
-	rows, _, truncated, err := r.walkUserEvents(ctx, r.chunkReader(r.pool), work, UserEventQuery{To: uuid.Max}, countCap, false)
+	var ev *Event
 
-	if err != nil {
-		return nil, err
-	}
-
-	if truncated {
-		r.noteOffloaded(0, "the event keys")
-	}
-
-	// the walk reads a page per chunk: the newest countCap of them are the ones that count
-	rows = page(rows, 0, countCap)
-	keys := make(map[string]bool)
-
-	for _, row := range rows {
-		var h UserEventHeader
-
-		if json.Unmarshal(row.Header, &h) == nil && h.Key != "" {
-			keys[h.Key] = true
+	err = r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		for _, t := range tails {
+			if te, ok := t.events[id]; ok {
+				ev = te
+			}
 		}
+
+		if ev == nil {
+			return nil
+		}
+
+		return r.fillEvents(ctx, tx, tenantID, tails, []*Event{ev}, payload)
+	})
+
+	if err != nil {
+		return nil, err
 	}
 
-	out := make([]string, 0, len(keys))
-
-	for k := range keys {
-		out = append(out, k)
-	}
-
-	sort.Strings(out)
-
-	return out, nil
+	return ev, nil
 }
 
-// fillRuns adds the runs each event triggered (id and status), from the run table.
-func (r *olapRepository) fillRuns(ctx context.Context, tenantID uuid.UUID, events []*Event) error {
+// ListEventKeys is the distinct keys of the tenant's last day of user events (v1's window), from the
+// table through the key index and from the tail.
+func (r *olapRepository) ListEventKeys(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
+	from := uuidv7LowerBound(time.Now().Add(-24 * time.Hour))
+	var out []string
+
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+		keys, err := r.queries.ListOLAPEventKeys(ctx, tx, sqlcv2.ListOLAPEventKeysParams{TenantID: tenantID, IDFrom: from})
+
+		if err != nil {
+			return fmt.Errorf("could not list the event keys: %w", err)
+		}
+
+		for _, t := range tails {
+			for _, ev := range t.events {
+				if ev.Key != "" && compareUUID(ev.ID, from) >= 0 && !slices.Contains(keys, ev.Key) {
+					keys = append(keys, ev.Key)
+				}
+			}
+		}
+
+		sort.Strings(keys)
+		out = keys
+
+		return nil
+	})
+
+	if out == nil {
+		out = []string{}
+	}
+
+	return out, err
+}
+
+// fillEvents adds the runs each event triggered (id and status) from the run table with the tail
+// laid over (a run created in the tail, a status the tail moved), then the header's fields and, when
+// asked, the body from the log.
+func (r *olapRepository) fillEvents(ctx context.Context, db sqlcv2.DBTX, tenantID uuid.UUID, tails []*tail, events []*Event, payload bool) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -485,35 +299,197 @@ func (r *olapRepository) fillRuns(ctx context.Context, tenantID uuid.UUID, event
 		ev.Runs = []TriggeredRun{}
 	}
 
-	rows, err := r.queries.ListOLAPRunsByTriggeringEvents(ctx, r.pool, sqlcv2.ListOLAPRunsByTriggeringEventsParams{EventIds: ids, TenantID: tenantID})
+	rows, err := r.queries.ListOLAPRunsByTriggeringEvents(ctx, db, sqlcv2.ListOLAPRunsByTriggeringEventsParams{EventIds: ids, TenantID: tenantID})
 
 	if err != nil {
 		return fmt.Errorf("could not list the events' runs: %w", err)
 	}
 
+	runs := make(map[uuid.UUID]*RunRow, len(rows))
+
 	for _, row := range rows {
-		if ev, ok := byID[*row.TriggeringEventID]; ok {
-			ev.Runs = append(ev.Runs, TriggeredRun{ID: row.ID, Status: row.Status})
+		runs[row.ID] = &RunRow{ID: row.ID, TriggeringEventID: row.TriggeringEventID, Status: row.Status, LastEventID: row.LastEventID}
+	}
+
+	// the tail: the rows above with the tail laid over by the pointer rule, and the runs created in
+	// the tail with one of the events as trigger
+	for _, t := range tails {
+		for id, tt := range t.topics {
+			if row, ok := runs[id]; ok {
+				runs[id] = tt.apply(row)
+			} else if tt.created != nil && tt.created.TriggeringEventID != nil {
+				if _, ok := byID[*tt.created.TriggeringEventID]; ok {
+					runs[id] = tt.apply(nil)
+				}
+			}
 		}
 	}
 
-	return nil
-}
+	runIDs := make([]uuid.UUID, 0, len(runs))
 
-// readBodies fills the events' bodies: one ReadEvent by primary key per event through the reader, in
-// parallel; an event whose chunk the reader cannot serve keeps none.
-func (r *olapRepository) readBodies(ctx context.Context, reader ChunkReader, work []userEventWork, events []*Event) error {
-	chunks := make(map[int64]Chunk, len(work))
-
-	for _, w := range work {
-		chunks[w.chunk.ID] = w.chunk
+	for id := range runs {
+		runIDs = append(runIDs, id)
 	}
 
-	errs := make([]error, len(events))
+	sort.Slice(runIDs, func(i, j int) bool { return compareUUID(runIDs[i], runIDs[j]) < 0 })
 
-	if err := r.parallel(ctx, len(events), func(ctx context.Context, i int) error {
-		ev := events[i]
-		row, err := reader.ReadEvent(ctx, chunks[ev.ChunkID], ev.TenantNamespaceID, ev.ID, ev.LogID)
+	for _, id := range runIDs {
+		row := runs[id]
+		byID[*row.TriggeringEventID].Runs = append(byID[*row.TriggeringEventID].Runs, TriggeredRun{ID: row.ID, Status: row.Status})
+	}
+
+	return r.readEventHeaders(ctx, db, events, payload)
+}
+
+// readEventHeaders reads each event's log row by primary key: the header's fields an OLAP row does
+// not carry (the webhook name, the scope), and the body when asked. The chunks still in Postgres
+// are read in one pipelined batch on db, one statement per chunk and namespace (the header alone
+// when no body is asked for; a tail event has its header already); the others go through the
+// ChunkReader, which on this base answers ErrChunkOffloaded, so such an event lists with what its
+// row holds.
+func (r *olapRepository) readEventHeaders(ctx context.Context, db sqlcv2.DBTX, events []*Event, payload bool) error {
+	var chunkIDs []int64
+
+	for _, ev := range events {
+		if payload || !ev.header {
+			chunkIDs = append(chunkIDs, ev.ChunkID)
+		}
+	}
+
+	if len(chunkIDs) == 0 {
+		return nil
+	}
+
+	slices.Sort(chunkIDs)
+	chunkRows, err := r.queries.ListChunks(ctx, db, slices.Compact(chunkIDs))
+
+	if err != nil {
+		return fmt.Errorf("could not list the events' chunks: %w", err)
+	}
+
+	chunks := make(map[int64]Chunk, len(chunkRows))
+
+	for _, c := range chunkRows {
+		chunks[c.ID] = chunkOf(c.ID, c.PartitionID, c.State, c.OpenedAt, c.ClosedAt)
+	}
+
+	fill := func(ev *Event, hdr, body []byte) {
+		var h UserEventHeader
+
+		if json.Unmarshal(hdr, &h) == nil {
+			ev.AdditionalMetadata = h.AdditionalMetadata
+			ev.TriggeringWebhookName = h.TriggeringWebhookName
+			ev.Scope = h.Scope
+			ev.header = true
+		}
+
+		if payload {
+			ev.Payload = body
+		}
+	}
+
+	// the retained chunks: one statement per (chunk, namespace) with every event of the page in it
+	type group struct {
+		chunk, ns int64
+	}
+
+	groups := make(map[group][]*Event)
+	var order []group
+	var cold []*Event
+
+	for _, ev := range events {
+		if !payload && ev.header {
+			continue
+		}
+
+		if chunk, ok := chunks[ev.ChunkID]; !ok || !chunk.Retained() {
+			cold = append(cold, ev)
+			continue
+		}
+
+		g := group{ev.ChunkID, ev.TenantNamespaceID}
+
+		if _, ok := groups[g]; !ok {
+			order = append(order, g)
+		}
+
+		groups[g] = append(groups[g], ev)
+	}
+
+	if len(order) > 0 {
+		p := NewPipeline()
+		results := make([]*sqlcv2.ReadEventRowsBatchResults, len(order))
+
+		for i, g := range order {
+			evs := groups[g]
+			topics := make([]uuid.UUID, len(evs))
+			ids := make([]int64, len(evs))
+
+			for k, ev := range evs {
+				topics[k], ids[k] = ev.ID, ev.LogID
+			}
+
+			results[i] = r.queries.ReadEventRows(ctx, p.Chunk(g.chunk), []sqlcv2.ReadEventRowsParams{{WithBody: payload, TenantNamespaceID: g.ns, TopicIds: topics, Ids: ids}})
+		}
+
+		if err := p.Send(ctx, db); err != nil {
+			return err
+		}
+
+		var readErr error
+
+		for i, g := range order {
+			byTopic := make(map[uuid.UUID]*Event, len(groups[g]))
+
+			for _, ev := range groups[g] {
+				byTopic[ev.ID] = ev
+			}
+
+			results[i].Query(func(_ int, rows []*sqlcv2.ReadEventRowsRow, err error) {
+				if err != nil {
+					// a chunk dropped since the chunk list was read: its events' log rows are not retained
+					if !isChunkGone(err) && readErr == nil {
+						readErr = err
+					}
+
+					return
+				}
+
+				for _, row := range rows {
+					if ev, ok := byTopic[row.TopicID]; ok {
+						fill(ev, row.Header, row.Body)
+					}
+				}
+			})
+		}
+
+		if err := p.Close(); err != nil && !isChunkGone(err) && readErr == nil {
+			readErr = err
+		}
+
+		if readErr != nil {
+			return readErr
+		}
+	}
+
+	if len(cold) == 0 {
+		return nil
+	}
+
+	// the chunks not in Postgres: through the reader (a chunk unknown to the chunk table is treated
+	// as gone), in parallel; the reader touches no connection of db
+	reader := r.chunkReader(r.pool)
+	errs := make([]error, len(cold))
+
+	if err := r.parallel(ctx, len(cold), func(ctx context.Context, i int) error {
+		ev := cold[i]
+		chunk, ok := chunks[ev.ChunkID]
+
+		if !ok {
+			chunk = Chunk{ID: ev.ChunkID, PartitionID: chunkPartition(ev.ChunkID), State: sqlcv2.V2ChunkStateEXPIRED}
+		}
+
+		row, err := reader.ReadEvent(ctx, chunk, ev.TenantNamespaceID, ev.ID, ev.LogID)
 
 		if err != nil {
 			errs[i] = err
@@ -521,7 +497,9 @@ func (r *olapRepository) readBodies(ctx context.Context, reader ChunkReader, wor
 		}
 
 		if row != nil {
-			ev.Payload, _ = BodyOf(row.Payload)
+			hdr, _ := HeaderOf(row.Payload)
+			body, _ := BodyOf(row.Payload)
+			fill(ev, hdr, body)
 		}
 
 		return nil
@@ -533,9 +511,16 @@ func (r *olapRepository) readBodies(ctx context.Context, reader ChunkReader, wor
 		if err != nil && !IsChunkOffloaded(err) {
 			return err
 		} else if err != nil {
-			r.noteOffloaded(events[i].ChunkID, "the events' bodies")
+			r.noteOffloaded(cold[i].ChunkID, "the events' headers and bodies")
 		}
 	}
 
 	return nil
+}
+
+// parallel runs fn(i) for i in [0, n), chunkParallelism at a time; the first error cancels the rest.
+func (r *olapRepository) parallel(ctx context.Context, n int, fn func(ctx context.Context, i int) error) error {
+	chunks := make([]Chunk, n)
+
+	return r.eachChunk(ctx, chunks, func(ctx context.Context, i int, _ Chunk) error { return fn(ctx, i) })
 }

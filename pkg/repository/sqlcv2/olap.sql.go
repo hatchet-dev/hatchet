@@ -58,6 +58,74 @@ func (q *Queries) CountOLAPChildren(ctx context.Context, db DBTX, arg CountOLAPC
 	return items, nil
 }
 
+const countOLAPEvents = `-- name: CountOLAPEvents :one
+SELECT
+    count(*)
+FROM (
+SELECT
+    1
+FROM
+    v2_olap_event e
+WHERE
+    e.tenant_id = $1::uuid
+    AND e.id >= $2::uuid
+    AND e.id < $3::uuid
+    AND ($4::text[] IS NULL OR e.key = ANY($4::text[]))
+    AND ($5::uuid[] IS NULL OR e.id = ANY($5::uuid[]))
+    AND ($6::jsonb IS NULL OR e.additional_metadata @> $6::jsonb)
+    AND (
+        $7::uuid[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY($7::uuid[])
+        )
+    )
+    AND (
+        $8::text[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY(($8::text[])::v2_olap_run_status[])
+        )
+    )
+    AND NOT (e.id = ANY($9::uuid[]))
+LIMIT
+    20000
+) capped
+`
+
+type CountOLAPEventsParams struct {
+	TenantID          uuid.UUID   `json:"tenant_id"`
+	IDFrom            uuid.UUID   `json:"id_from"`
+	IDTo              uuid.UUID   `json:"id_to"`
+	Keys              []string    `json:"keys"`
+	EventIds          []uuid.UUID `json:"event_ids"`
+	Metadata          []byte      `json:"metadata"`
+	RunTaskVersionIds []uuid.UUID `json:"run_task_version_ids"`
+	RunStatuses       []string    `json:"run_statuses"`
+	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+}
+
+// The total of the list above (include_num_pages), counting at most 20,000 as v1's events count does
+// (sqlcv1 olap.sql, LIMIT 20000) and as CountOLAPRuns does.
+func (q *Queries) CountOLAPEvents(ctx context.Context, db DBTX, arg CountOLAPEventsParams) (int64, error) {
+	row := db.QueryRow(ctx, countOLAPEvents,
+		arg.TenantID,
+		arg.IDFrom,
+		arg.IDTo,
+		arg.Keys,
+		arg.EventIds,
+		arg.Metadata,
+		arg.RunTaskVersionIds,
+		arg.RunStatuses,
+		arg.ExcludeIds,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOLAPRunPoints = `-- name: CountOLAPRunPoints :many
 SELECT
     b.bucket::timestamptz AS bucket,
@@ -264,69 +332,14 @@ func (q *Queries) CountOLAPRunsByStatus(ctx context.Context, db DBTX, arg CountO
 	return items, nil
 }
 
-const countUserEvents = `-- name: CountUserEvents :one
-SELECT
-    count(*)
-FROM (
-    SELECT
-        1
-    FROM (
-        SELECT
-            topic_id,
-            substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
-        FROM
-            v2_stream_event
-        WHERE
-            tenant_namespace_id = $1::bigint
-            AND topic_id >= $2::uuid
-            AND topic_id < $3::uuid
-            AND kind = $4::smallint
-            AND ($5::uuid[] IS NULL OR topic_id = ANY($5::uuid[]))
-    ) e
-    WHERE
-        ($6::text[] IS NULL OR convert_from(e.header, 'UTF8')::json ->> 'key' = ANY($6::text[]))
-        AND ($7::jsonb IS NULL OR (convert_from(e.header, 'UTF8')::json -> 'additional_metadata')::jsonb @> $7::jsonb)
-    LIMIT
-        $8::integer
-) capped
-`
-
-type CountUserEventsParams struct {
-	TenantNamespaceID int64       `json:"tenant_namespace_id"`
-	TopicFrom         uuid.UUID   `json:"topic_from"`
-	TopicTo           uuid.UUID   `json:"topic_to"`
-	Kind              int16       `json:"kind"`
-	EventIds          []uuid.UUID `json:"event_ids"`
-	Keys              []string    `json:"keys"`
-	Metadata          []byte      `json:"metadata"`
-	RowLimit          int32       `json:"row_limit"`
-}
-
-// How many of the above there are, counting at most row_limit (the events list's total is capped as
-// v1's is).
-func (q *Queries) CountUserEvents(ctx context.Context, db DBTX, arg CountUserEventsParams) (int64, error) {
-	row := db.QueryRow(ctx, countUserEvents,
-		arg.TenantNamespaceID,
-		arg.TopicFrom,
-		arg.TopicTo,
-		arg.Kind,
-		arg.EventIds,
-		arg.Keys,
-		arg.Metadata,
-		arg.RowLimit,
-	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createOLAPPartitions = `-- name: CreateOLAPPartitions :exec
 SELECT
-    create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70)
+    create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70),
+    create_v2_uuid7_range_partition('v2_olap_event', $1::date)
 `
 
-// The day partition of the run table, beside the finalized view's; the rows are updated a few times
-// each, so the partitions keep room for the updates.
+// The day partitions of the two OLAP tables, beside the finalized view's; the run rows are updated a
+// few times each, so their partitions keep room for the updates; an event row never is.
 func (q *Queries) CreateOLAPPartitions(ctx context.Context, db DBTX, targetDate pgtype.Date) error {
 	_, err := db.Exec(ctx, createOLAPPartitions, targetDate)
 	return err
@@ -356,6 +369,41 @@ func (q *Queries) GetOLAPCursor(ctx context.Context, db DBTX, arg GetOLAPCursorP
 	var cursor int64
 	err := row.Scan(&cursor)
 	return cursor, err
+}
+
+const getOLAPEvent = `-- name: GetOLAPEvent :one
+
+SELECT
+    tenant_id, tenant_namespace_id, last_event_id, chunk_id, id, key, additional_metadata
+FROM
+    v2_olap_event
+WHERE
+    id = $1::uuid
+    AND tenant_id = $2::uuid
+`
+
+type GetOLAPEventParams struct {
+	ID       uuid.UUID `json:"id"`
+	TenantID uuid.UUID `json:"tenant_id"`
+}
+
+// The user events (05b-olap-core.md, the event table; pkg/repository/v2/olap_events.go): the list,
+// its total and the key list over v2_olap_event, the tail's events merged by the caller as the runs
+// list merges its tail.
+// An event's row by id, the locator of its header and body in the log; the tenant's own only.
+func (q *Queries) GetOLAPEvent(ctx context.Context, db DBTX, arg GetOLAPEventParams) (*V2OlapEvent, error) {
+	row := db.QueryRow(ctx, getOLAPEvent, arg.ID, arg.TenantID)
+	var i V2OlapEvent
+	err := row.Scan(
+		&i.TenantID,
+		&i.TenantNamespaceID,
+		&i.LastEventID,
+		&i.ChunkID,
+		&i.ID,
+		&i.Key,
+		&i.AdditionalMetadata,
+	)
+	return &i, err
 }
 
 const getRun = `-- name: GetRun :one
@@ -462,35 +510,47 @@ func (q *Queries) GetRun(ctx context.Context, db DBTX, id uuid.UUID) (*GetRunRow
 	return &i, err
 }
 
-const listAllTenantNamespaces = `-- name: ListAllTenantNamespaces :many
+const listChunks = `-- name: ListChunks :many
 SELECT
     id,
-    namespace,
-    partition_id
+    partition_id,
+    state,
+    opened_at,
+    closed_at
 FROM
-    v2_tenant_namespace
+    v2_stream_chunk
 WHERE
-    tenant_id = $1::uuid
+    id = ANY($1::bigint[])
+ORDER BY
+    id
 `
 
-type ListAllTenantNamespacesRow struct {
-	ID          pgtype.Int8 `json:"id"`
-	Namespace   string      `json:"namespace"`
-	PartitionID int16       `json:"partition_id"`
+type ListChunksRow struct {
+	ID          int64              `json:"id"`
+	PartitionID int16              `json:"partition_id"`
+	State       V2ChunkState       `json:"state"`
+	OpenedAt    pgtype.Timestamptz `json:"opened_at"`
+	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
 }
 
-// Every namespace of a tenant whatever its state: a paused or migrating namespace's log is still
-// readable, and the user events list, GET and keys read the log of every one.
-func (q *Queries) ListAllTenantNamespaces(ctx context.Context, db DBTX, tenantID uuid.UUID) ([]*ListAllTenantNamespacesRow, error) {
-	rows, err := db.Query(ctx, listAllTenantNamespaces, tenantID)
+// The chunk rows of the given ids: where their rows are (the state) for the reader of the events a
+// page lists.
+func (q *Queries) ListChunks(ctx context.Context, db DBTX, ids []int64) ([]*ListChunksRow, error) {
+	rows, err := db.Query(ctx, listChunks, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*ListAllTenantNamespacesRow
+	var items []*ListChunksRow
 	for rows.Next() {
-		var i ListAllTenantNamespacesRow
-		if err := rows.Scan(&i.ID, &i.Namespace, &i.PartitionID); err != nil {
+		var i ListChunksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PartitionID,
+			&i.State,
+			&i.OpenedAt,
+			&i.ClosedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
@@ -532,9 +592,10 @@ type ListChunksOfPartitionsFromRow struct {
 	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
 }
 
-// Per-chunk reads of the log for the API (pkg/repository/v2/olap_events.go, ChunkReader): written
-// against the v2_stream_event template and rewritten to one chunk's table, one query per chunk, the
-// chunks of a range read in parallel and merged in Go.
+// The log reads behind the API's GET paths (pkg/repository/v2/olap_chunks.go, ChunkReader): a task's
+// activity is its topic read in each chunk of its span, an event's header and body are one primary
+// key probe in the chunk its row names. Written against the v2_stream_event template and rewritten
+// to one chunk's table.
 // The chunks of the given partitions from a chunk on, oldest first, with the window of time their
 // events were written in (opened_at to closed_at, NULL while open; a writer behind a roll still
 // writes to the previous chunk through the seal grace) and where their rows are: in Postgres (OPEN,
@@ -551,64 +612,6 @@ func (q *Queries) ListChunksOfPartitionsFrom(ctx context.Context, db DBTX, arg L
 	var items []*ListChunksOfPartitionsFromRow
 	for rows.Next() {
 		var i ListChunksOfPartitionsFromRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.PartitionID,
-			&i.State,
-			&i.OpenedAt,
-			&i.ClosedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, &i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listChunksOfPartitionsSince = `-- name: ListChunksOfPartitionsSince :many
-SELECT
-    id,
-    partition_id,
-    state,
-    opened_at,
-    closed_at
-FROM
-    v2_stream_chunk
-WHERE
-    partition_id = ANY($1::smallint[])
-    AND state <> 'PENDING'
-    AND (closed_at IS NULL OR closed_at >= $2::timestamptz)
-ORDER BY
-    id DESC
-`
-
-type ListChunksOfPartitionsSinceParams struct {
-	PartitionIds []int16            `json:"partition_ids"`
-	Since        pgtype.Timestamptz `json:"since"`
-}
-
-type ListChunksOfPartitionsSinceRow struct {
-	ID          int64              `json:"id"`
-	PartitionID int16              `json:"partition_id"`
-	State       V2ChunkState       `json:"state"`
-	OpenedAt    pgtype.Timestamptz `json:"opened_at"`
-	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
-}
-
-// The chunks of the given partitions that may hold an event written since a time: the open ones and
-// those closed after it, newest first. The events list reads the ones whose window overlaps its range.
-func (q *Queries) ListChunksOfPartitionsSince(ctx context.Context, db DBTX, arg ListChunksOfPartitionsSinceParams) ([]*ListChunksOfPartitionsSinceRow, error) {
-	rows, err := db.Query(ctx, listChunksOfPartitionsSince, arg.PartitionIds, arg.Since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*ListChunksOfPartitionsSinceRow
-	for rows.Next() {
-		var i ListChunksOfPartitionsSinceRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.PartitionID,
@@ -708,6 +711,169 @@ func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChi
 			&i.AdditionalMetadata,
 			&i.StartedAt,
 			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOLAPEventKeys = `-- name: ListOLAPEventKeys :many
+WITH RECURSIVE keys AS (
+    (
+        SELECT
+            e.key
+        FROM
+            v2_olap_event e
+        WHERE
+            e.tenant_id = $1::uuid
+            AND e.id >= $2::uuid
+        ORDER BY
+            e.key
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT
+        (
+            SELECT
+                e.key
+            FROM
+                v2_olap_event e
+            WHERE
+                e.tenant_id = $1::uuid
+                AND e.id >= $2::uuid
+                AND e.key > k.key
+            ORDER BY
+                e.key
+            LIMIT 1
+        )
+    FROM
+        keys k
+    WHERE
+        k.key IS NOT NULL
+)
+SELECT
+    key::text AS key
+FROM
+    keys
+WHERE
+    key IS NOT NULL
+`
+
+type ListOLAPEventKeysParams struct {
+	TenantID uuid.UUID `json:"tenant_id"`
+	IDFrom   uuid.UUID `json:"id_from"`
+}
+
+// The distinct keys of the tenant's events from an id on (v1 lists the last day's: id_from is the
+// lower bound of now() - 1 day): a skip scan of the key index, one probe per distinct key (a
+// DISTINCT over the window walks every entry of the day: 11 ms at 200k events against 0.3 ms).
+func (q *Queries) ListOLAPEventKeys(ctx context.Context, db DBTX, arg ListOLAPEventKeysParams) ([]string, error) {
+	rows, err := db.Query(ctx, listOLAPEventKeys, arg.TenantID, arg.IDFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		items = append(items, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOLAPEvents = `-- name: ListOLAPEvents :many
+SELECT
+    e.tenant_id, e.tenant_namespace_id, e.last_event_id, e.chunk_id, e.id, e.key, e.additional_metadata
+FROM
+    v2_olap_event e
+WHERE
+    e.tenant_id = $1::uuid
+    AND e.id >= $2::uuid
+    AND e.id < $3::uuid
+    AND ($4::text[] IS NULL OR e.key = ANY($4::text[]))
+    AND ($5::uuid[] IS NULL OR e.id = ANY($5::uuid[]))
+    AND ($6::jsonb IS NULL OR e.additional_metadata @> $6::jsonb)
+    AND (
+        $7::uuid[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY($7::uuid[])
+        )
+    )
+    AND (
+        $8::text[] IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM v2_olap_run r
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY(($8::text[])::v2_olap_run_status[])
+        )
+    )
+    AND NOT (e.id = ANY($9::uuid[]))
+ORDER BY
+    e.id DESC
+LIMIT
+    $10::bigint
+`
+
+type ListOLAPEventsParams struct {
+	TenantID          uuid.UUID   `json:"tenant_id"`
+	IDFrom            uuid.UUID   `json:"id_from"`
+	IDTo              uuid.UUID   `json:"id_to"`
+	Keys              []string    `json:"keys"`
+	EventIds          []uuid.UUID `json:"event_ids"`
+	Metadata          []byte      `json:"metadata"`
+	RunTaskVersionIds []uuid.UUID `json:"run_task_version_ids"`
+	RunStatuses       []string    `json:"run_statuses"`
+	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+	RowLimit          int64       `json:"row_limit"`
+}
+
+// The events list, newest first: since / until are id bounds, keys and event_ids are optional
+// filters, metadata is one document every pair of which must be in the event's (@>, through the
+// GIN), the two run filters are independent EXISTS over the run table as v1 applies them (an event
+// is kept when one of its runs matches the workflow filter and one, not necessarily the same, the
+// status filter), the tail's events are excluded here and merged by the caller, which is why the
+// page is offset + limit rows deep. The total is CountOLAPEvents.
+func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEventsParams) ([]*V2OlapEvent, error) {
+	rows, err := db.Query(ctx, listOLAPEvents,
+		arg.TenantID,
+		arg.IDFrom,
+		arg.IDTo,
+		arg.Keys,
+		arg.EventIds,
+		arg.Metadata,
+		arg.RunTaskVersionIds,
+		arg.RunStatuses,
+		arg.ExcludeIds,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2OlapEvent
+	for rows.Next() {
+		var i V2OlapEvent
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.TenantNamespaceID,
+			&i.LastEventID,
+			&i.ChunkID,
+			&i.ID,
+			&i.Key,
+			&i.AdditionalMetadata,
 		); err != nil {
 			return nil, err
 		}
@@ -1120,65 +1286,6 @@ func (q *Queries) ListTenantNamespaces(ctx context.Context, db DBTX, tenantID uu
 	return items, nil
 }
 
-const listTriggeringEventIDs = `-- name: ListTriggeringEventIDs :many
-SELECT DISTINCT
-    r.triggering_event_id
-FROM
-    v2_olap_run r
-WHERE
-    r.tenant_id = $1::uuid
-    AND r.id >= $2::uuid
-    AND r.id < $3::uuid
-    AND r.triggering_event_id IS NOT NULL
-    AND ($4::uuid[] IS NULL OR r.task_version_id = ANY($4::uuid[]))
-    AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
-ORDER BY
-    r.triggering_event_id DESC
-LIMIT
-    $6::bigint
-`
-
-type ListTriggeringEventIDsParams struct {
-	TenantID       uuid.UUID   `json:"tenant_id"`
-	IDFrom         uuid.UUID   `json:"id_from"`
-	IDTo           uuid.UUID   `json:"id_to"`
-	TaskVersionIds []uuid.UUID `json:"task_version_ids"`
-	Statuses       []string    `json:"statuses"`
-	RowLimit       int64       `json:"row_limit"`
-}
-
-// The events one of whose triggered runs matches one run filter of the events list (workflow_ids or
-// workflow_run_statuses; v1 applies the two independently, so the caller asks once per filter and
-// intersects): the runs of the window through the run table's indexes, as the runs list filters
-// them, the newest events first and capped as the list's total is (a match past the cap is older
-// than any page the cap lets a pager reach). The ids then bound the log read (ReadUserEvents).
-func (q *Queries) ListTriggeringEventIDs(ctx context.Context, db DBTX, arg ListTriggeringEventIDsParams) ([]*uuid.UUID, error) {
-	rows, err := db.Query(ctx, listTriggeringEventIDs,
-		arg.TenantID,
-		arg.IDFrom,
-		arg.IDTo,
-		arg.TaskVersionIds,
-		arg.Statuses,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*uuid.UUID
-	for rows.Next() {
-		var triggering_event_id *uuid.UUID
-		if err := rows.Scan(&triggering_event_id); err != nil {
-			return nil, err
-		}
-		items = append(items, triggering_event_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const readTopicEvents = `-- name: ReadTopicEvents :many
 SELECT
     id,
@@ -1222,94 +1329,6 @@ func (q *Queries) ReadTopicEvents(ctx context.Context, db DBTX, arg ReadTopicEve
 			&i.Kind,
 			&i.InsertedAt,
 			&i.Payload,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, &i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const readUserEvents = `-- name: ReadUserEvents :many
-SELECT
-    e.id,
-    e.topic_id,
-    e.inserted_at,
-    e.header
-FROM (
-    SELECT
-        id,
-        topic_id,
-        inserted_at,
-        substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
-    FROM
-        v2_stream_event
-    WHERE
-        tenant_namespace_id = $1::bigint
-        AND topic_id >= $2::uuid
-        AND topic_id < $3::uuid
-        AND kind = $4::smallint
-        AND ($5::uuid[] IS NULL OR topic_id = ANY($5::uuid[]))
-) e
-WHERE
-    ($6::text[] IS NULL OR convert_from(e.header, 'UTF8')::json ->> 'key' = ANY($6::text[]))
-    AND ($7::jsonb IS NULL OR (convert_from(e.header, 'UTF8')::json -> 'additional_metadata')::jsonb @> $7::jsonb)
-ORDER BY
-    e.topic_id DESC
-LIMIT
-    $8::integer
-`
-
-type ReadUserEventsParams struct {
-	TenantNamespaceID int64       `json:"tenant_namespace_id"`
-	TopicFrom         uuid.UUID   `json:"topic_from"`
-	TopicTo           uuid.UUID   `json:"topic_to"`
-	Kind              int16       `json:"kind"`
-	EventIds          []uuid.UUID `json:"event_ids"`
-	Keys              []string    `json:"keys"`
-	Metadata          []byte      `json:"metadata"`
-	RowLimit          int32       `json:"row_limit"`
-}
-
-type ReadUserEventsRow struct {
-	ID         int64              `json:"id"`
-	TopicID    uuid.UUID          `json:"topic_id"`
-	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
-	Header     []byte             `json:"header"`
-}
-
-// A namespace's user events in one chunk whose id (= topic id, a UUIDv7) lies in [topic_from,
-// topic_to), newest first, at most row_limit, headers only. kind is USER_EVENT_RECEIVED; the key and
-// metadata filters read the header, which is JSON (cast to json, not jsonb: jsonb rejects an escaped
-// NUL anywhere in the document, and only the metadata, which ingestion validates, is compared as
-// jsonb). The primary key (tenant_namespace_id, topic_id, id) walked backwards is the access path;
-// the other rows of the range (the namespace's tasks) are filtered out by kind.
-func (q *Queries) ReadUserEvents(ctx context.Context, db DBTX, arg ReadUserEventsParams) ([]*ReadUserEventsRow, error) {
-	rows, err := db.Query(ctx, readUserEvents,
-		arg.TenantNamespaceID,
-		arg.TopicFrom,
-		arg.TopicTo,
-		arg.Kind,
-		arg.EventIds,
-		arg.Keys,
-		arg.Metadata,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*ReadUserEventsRow
-	for rows.Next() {
-		var i ReadUserEventsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.TopicID,
-			&i.InsertedAt,
-			&i.Header,
 		); err != nil {
 			return nil, err
 		}
