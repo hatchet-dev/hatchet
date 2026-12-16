@@ -31,9 +31,7 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go-test
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
@@ -98,9 +96,7 @@ jobs:
       - name: Warm testcontainers image cache
         run: bash hack/ci/pull-test-images.sh
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go-test
 
       - name: Go deps
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
@@ -121,9 +117,9 @@ jobs:
       - name: Warm testcontainers image cache
         run: bash hack/ci/pull-test-images.sh
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: ./.github/actions/setup-go-test
         with:
-          go-version-file: go.mod
+          variant: fips
 
       - name: Go deps
         run: go mod download
@@ -147,9 +143,7 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go-test
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
@@ -201,9 +195,7 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go-test
 
       - name: Go deps
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
@@ -327,9 +319,7 @@ jobs:
       - name: Warm testcontainers image cache
         run: bash hack/ci/pull-test-images.sh
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
+        uses: ./.github/actions/setup-go-test
 
       # pkg/testing/e2e/tscore builds the TypeScript SDK and runs its core client under Node.
       - name: Setup Node
@@ -373,20 +363,9 @@ jobs:
       - name: Warm testcontainers image cache
         run: bash hack/ci/pull-test-images.sh
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: ./.github/actions/setup-go-test
         with:
-          go-version-file: go.mod
-          cache: ${{ matrix.suite == 'latency' }}
-
-      # Race instrumentation and the mutex patch produce different build
-      # outputs. Fetch modules with go mod download instead of archiving both
-      # the source tree and the module zip files with these objects.
-      - name: Cache race builds
-        if: matrix.suite != 'latency'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/go-build
-          key: go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'hack/ci/go-load.sh') }}
+          variant: ${{ matrix.suite == 'latency' && 'latency' || 'race' }}
 
       - name: Go deps
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
