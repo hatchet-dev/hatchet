@@ -207,7 +207,9 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 }
 
 // GetEvent is the event's row by primary key, filled from the log; an event the writer has not
-// projected yet (listed from the tail a moment ago) is looked for in the tail.
+// projected yet (listed from the tail a moment ago) is looked for in the tail, the row read again
+// in the tail's snapshot (the writer can insert the row and move its checkpoint between the two
+// reads, Codex 2026-12-16).
 func (r *olapRepository) GetEvent(ctx context.Context, tenantID, id uuid.UUID, payload bool) (*Event, error) {
 	row, err := r.queries.GetOLAPEvent(ctx, r.pool, sqlcv2.GetOLAPEventParams{ID: id, TenantID: tenantID})
 
@@ -235,7 +237,17 @@ func (r *olapRepository) GetEvent(ctx context.Context, tenantID, id uuid.UUID, p
 		}
 
 		if ev == nil {
-			return nil
+			row, err := r.queries.GetOLAPEvent(ctx, tx, sqlcv2.GetOLAPEventParams{ID: id, TenantID: tenantID})
+
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+
+			if err != nil {
+				return fmt.Errorf("could not read event %s: %w", id, err)
+			}
+
+			ev = eventOf(row)
 		}
 
 		return r.fillEvents(ctx, tx, tenantID, tails, []*Event{ev}, payload)
