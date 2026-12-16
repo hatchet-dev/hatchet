@@ -54,17 +54,17 @@ func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UU
 
 	for _, c := range entry.Conditions {
 		row := sqlcv2.InsertWaitConditionOfParams{
-			TenantID:        tenantID,
-			Namespace:       namespace,
-			TaskID:          parent.TaskID,
-			DurableNodeID:   entry.NodeID,
-			Kind:            c.Kind,
-			Action:          sqlcv2.V2WaitAction(cmp.Or(c.Action, string(sqlcv2.V2WaitActionCREATE))),
-			OrGroupID:       c.OrGroupID,
-			ReadableDataKey: c.ReadableDataKey,
-			RegisteredAt:    pgtype.Timestamptz{Time: at, Valid: true},
-			EventSequence:   place.EventSequence,
-			ChunkID:         place.ChunkID,
+			TenantID:          tenantID,
+			TenantNamespaceID: place.TenantNamespaceID,
+			TaskID:            parent.TaskID,
+			DurableNodeID:     entry.NodeID,
+			Kind:              c.Kind,
+			Action:            sqlcv2.V2WaitAction(cmp.Or(c.Action, string(sqlcv2.V2WaitActionCREATE))),
+			OrGroupID:         c.OrGroupID,
+			ReadableDataKey:   c.ReadableDataKey,
+			RegisteredAt:      pgtype.Timestamptz{Time: at, Valid: true},
+			EventSequence:     place.EventSequence,
+			ChunkID:           place.ChunkID,
 		}
 
 		if c.Expression != "" {
@@ -119,7 +119,7 @@ func (r *viewController) appendEntry(ctx context.Context, p *Pipeline, w *wakeup
 		return err
 	}
 
-	r.queries.UpdateDurableLogViewEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableLogViewEntryCreatedParams{{
+	r.queries.UpdateDurableTaskEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntryCreatedParams{{
 		NodeID:        max(entry.NodeID, latestNode),
 		EventSequence: place.EventSequence,
 		ChunkID:       place.ChunkID,

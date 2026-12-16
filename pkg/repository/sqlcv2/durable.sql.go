@@ -19,22 +19,22 @@ FROM
     v2_wait_condition
 WHERE
     tenant_id = $1::uuid
-    AND namespace = $2::text
+    AND tenant_namespace_id = $2::bigint
     AND kind = 'USER_EVENT'
     AND event_key = ANY($3::text[])
     AND expression IS NOT NULL
 `
 
 type ListEventKeysWithExpressionWaitsParams struct {
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Namespace string    `json:"namespace"`
-	EventKeys []string  `json:"event_keys"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	EventKeys         []string  `json:"event_keys"`
 }
 
 // The keys among event_keys that a wait has a condition with an expression on: an event of one of
 // them carries its payload to the scheduler, which evaluates the expression over it.
 func (q *Queries) ListEventKeysWithExpressionWaits(ctx context.Context, db DBTX, arg ListEventKeysWithExpressionWaitsParams) ([]string, error) {
-	rows, err := db.Query(ctx, listEventKeysWithExpressionWaits, arg.TenantID, arg.Namespace, arg.EventKeys)
+	rows, err := db.Query(ctx, listEventKeysWithExpressionWaits, arg.TenantID, arg.TenantNamespaceID, arg.EventKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ WITH held AS (
         v2_wait_condition
     WHERE
         tenant_id = $1::uuid
-        AND namespace = $2::text
+        AND tenant_namespace_id = $2::bigint
         AND (kind = 'USER_EVENT' OR (kind = 'SLEEP' AND sleep_until < $3::timestamptz))
 )
 SELECT
@@ -89,16 +89,16 @@ LEFT JOIN
     held h ON h.task_id = w.task_id AND h.durable_node_id = w.durable_node_id
 WHERE
     w.tenant_id = $1::uuid
-    AND w.namespace = $2::text
+    AND w.tenant_namespace_id = $2::bigint
     AND (w.kind = 'TASK_COMPLETION' OR h.task_id IS NOT NULL)
 ORDER BY
     w.id
 `
 
 type ListWaitConditionsByNamespaceParams struct {
-	TenantID  uuid.UUID          `json:"tenant_id"`
-	Namespace string             `json:"namespace"`
-	LoadUntil pgtype.Timestamptz `json:"load_until"`
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	LoadUntil         pgtype.Timestamptz `json:"load_until"`
 }
 
 type ListWaitConditionsByNamespaceRow struct {
@@ -121,7 +121,7 @@ type ListWaitConditionsByNamespaceRow struct {
 // it holds in memory: those with an event condition, or a sleep due before load_until. A wait whose
 // sleeps are all later is loaded when the scheduler's horizon reaches it (ListWaitsDue).
 func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, arg ListWaitConditionsByNamespaceParams) ([]*ListWaitConditionsByNamespaceRow, error) {
-	rows, err := db.Query(ctx, listWaitConditionsByNamespace, arg.TenantID, arg.Namespace, arg.LoadUntil)
+	rows, err := db.Query(ctx, listWaitConditionsByNamespace, arg.TenantID, arg.TenantNamespaceID, arg.LoadUntil)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ WITH due AS (
         v2_wait_condition
     WHERE
         tenant_id = $1::uuid
-        AND namespace = $2::text
+        AND tenant_namespace_id = $2::bigint
         AND kind = 'SLEEP'
         AND sleep_until >= $3::timestamptz
         AND sleep_until < $4::timestamptz
@@ -195,10 +195,10 @@ ORDER BY
 `
 
 type ListWaitsDueParams struct {
-	TenantID  uuid.UUID          `json:"tenant_id"`
-	Namespace string             `json:"namespace"`
-	DueFrom   pgtype.Timestamptz `json:"due_from"`
-	DueUntil  pgtype.Timestamptz `json:"due_until"`
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	DueFrom           pgtype.Timestamptz `json:"due_from"`
+	DueUntil          pgtype.Timestamptz `json:"due_until"`
 }
 
 type ListWaitsDueRow struct {
@@ -222,7 +222,7 @@ type ListWaitsDueRow struct {
 func (q *Queries) ListWaitsDue(ctx context.Context, db DBTX, arg ListWaitsDueParams) ([]*ListWaitsDueRow, error) {
 	rows, err := db.Query(ctx, listWaitsDue,
 		arg.TenantID,
-		arg.Namespace,
+		arg.TenantNamespaceID,
 		arg.DueFrom,
 		arg.DueUntil,
 	)

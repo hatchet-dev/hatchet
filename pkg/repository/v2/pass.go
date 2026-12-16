@@ -474,10 +474,10 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) {
 
 	// an unacknowledged assignment is given up on only while no worker has reported on it; a dead
 	// worker's, whatever it reported
-	statuses := []string{string(sqlcv2.V2RunStatusASSIGNED)}
+	statuses := []string{string(sqlcv2.V2RunActiveStatusASSIGNED)}
 
 	if q.Reason == RequeueWorkerDown {
-		statuses = append(statuses, string(sqlcv2.V2RunStatusRUNNING))
+		statuses = append(statuses, string(sqlcv2.V2RunActiveStatusRUNNING))
 	}
 
 	res := ps.r.queries.RequeueTaskGuarded(ctx, ps.p.Chunk(ps.Placement.ChunkID), []sqlcv2.RequeueTaskGuardedParams{{

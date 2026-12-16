@@ -103,7 +103,7 @@ WITH locked AS (
     RETURNING id, inserted_at
 ), invocation AS (
     UPDATE
-        v2_durable_log_view d
+        v2_durable_task d
     SET
         invocation_count = d.invocation_count + 1,
         last_event_id = e.id,
@@ -230,7 +230,7 @@ SELECT
 FROM
     v2_active_runs t
 LEFT JOIN
-    v2_durable_log_view d ON d.task_id = t.id
+    v2_durable_task d ON d.task_id = t.id
 LEFT JOIN
     v2_stream_event e ON e.tenant_namespace_id = @tenant_namespace_id::bigint
         AND e.topic_id = t.id
@@ -404,21 +404,20 @@ FROM
 JOIN
     v2_task_version v ON v.id = t.task_version_id
 LEFT JOIN
-    v2_durable_log_view d ON d.task_id = t.id
+    v2_durable_task d ON d.task_id = t.id
 WHERE
     t.tenant_id = @tenant_id::uuid
-    AND t.namespace = @namespace::text
+    AND t.tenant_namespace_id = @tenant_namespace_id::bigint
 ORDER BY
     t.id;
 
 -- name: ListActiveRunConcurrency :many
 -- The concurrency keys of the namespace's live runs, one row per position, with the strategy each
--- is a group of.
+-- is a group of. The shared strategies are keyed by the namespace's name, which the caller has.
 WITH keys AS (
     SELECT
         t.id,
         t.tenant_id,
-        t.namespace,
         t.task_version_id,
         unnest(t.concurrency_keys) AS key,
         unnest(t.concurrency_max_runs) AS max_runs,
@@ -427,7 +426,7 @@ WITH keys AS (
         v2_active_runs t
     WHERE
         t.tenant_id = @tenant_id::uuid
-        AND t.namespace = @namespace::text
+        AND t.tenant_namespace_id = @tenant_namespace_id::bigint
         AND t.concurrency_keys IS NOT NULL
 )
 SELECT
@@ -443,7 +442,7 @@ FROM
 JOIN
     v2_task_version_concurrency c ON c.task_version_id = k.task_version_id AND c.position = k.position
 LEFT JOIN
-    v2_concurrency_strategy s ON s.tenant_id = k.tenant_id AND s.namespace = k.namespace AND s.name = c.shared_strategy_name
+    v2_concurrency_strategy s ON s.tenant_id = k.tenant_id AND s.namespace = @namespace::text AND s.name = c.shared_strategy_name
 WHERE
     c.shared_strategy_name IS NULL OR s.name IS NOT NULL
 ORDER BY
@@ -474,7 +473,7 @@ JOIN
 JOIN
     v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id AND ns.tenant_id = t.tenant_id
 LEFT JOIN
-    v2_durable_log_view d ON d.task_id = t.id
+    v2_durable_task d ON d.task_id = t.id
 LEFT JOIN
     v2_worker w ON w.id = t.worker_id
 WHERE

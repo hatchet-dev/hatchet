@@ -202,7 +202,7 @@ func (r *viewController) runTask(ctx context.Context, place Placement, run *RunL
 	}
 
 	if run.Final == nil {
-		if run.Status == string(sqlcv2.V2RunStatusASSIGNED) || run.Status == string(sqlcv2.V2RunStatusRUNNING) {
+		if run.Status == string(sqlcv2.V2RunActiveStatusASSIGNED) || run.Status == string(sqlcv2.V2RunActiveStatusRUNNING) {
 			task.Status = "RUNNING"
 		}
 

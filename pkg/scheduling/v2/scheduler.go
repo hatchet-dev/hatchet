@@ -206,7 +206,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 
 	s.add(t)
 
-	if row.Status != sqlcv2.V2RunStatusASSIGNED && row.Status != sqlcv2.V2RunStatusRUNNING {
+	if row.Status != sqlcv2.V2RunActiveStatusASSIGNED && row.Status != sqlcv2.V2RunActiveStatusRUNNING {
 		t.bump = true
 
 		if row.RetryAfter.Valid {
@@ -219,7 +219,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 	}
 
 	t.state = taskAssigned
-	t.acked = row.Status == sqlcv2.V2RunStatusRUNNING
+	t.acked = row.Status == sqlcv2.V2RunActiveStatusRUNNING
 	s.holdSlots(t)
 
 	if row.WorkerID != nil {

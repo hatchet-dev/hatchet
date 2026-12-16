@@ -31,7 +31,7 @@ func (r *viewController) RefreshTimeout(ctx context.Context, tenantID uuid.UUID,
 	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{
 		TenantID: tenantID,
 		TaskID:   taskID,
-		Statuses: []string{string(sqlcv2.V2RunStatusASSIGNED), string(sqlcv2.V2RunStatusRUNNING)},
+		Statuses: []string{string(sqlcv2.V2RunActiveStatusASSIGNED), string(sqlcv2.V2RunActiveStatusRUNNING)},
 		Attempt:  pgtype.Int4{Int32: attempt, Valid: true},
 	}})
 

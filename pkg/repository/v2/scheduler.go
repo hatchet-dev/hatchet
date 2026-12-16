@@ -102,13 +102,13 @@ func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int1
 }
 
 func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns Namespace, waitsUntil time.Time) (*NamespaceSnapshot, error) {
-	runs, err := r.queries.ListActiveRunsByNamespace(ctx, tx, sqlcv2.ListActiveRunsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+	runs, err := r.queries.ListActiveRunsByNamespace(ctx, tx, sqlcv2.ListActiveRunsByNamespaceParams{TenantID: ns.TenantID, TenantNamespaceID: ns.ID})
 
 	if err != nil {
 		return nil, fmt.Errorf("could not list active runs: %w", err)
 	}
 
-	concurrency, err := r.queries.ListActiveRunConcurrency(ctx, tx, sqlcv2.ListActiveRunConcurrencyParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+	concurrency, err := r.queries.ListActiveRunConcurrency(ctx, tx, sqlcv2.ListActiveRunConcurrencyParams{TenantID: ns.TenantID, TenantNamespaceID: ns.ID, Namespace: ns.Namespace})
 
 	if err != nil {
 		return nil, fmt.Errorf("could not list concurrency keys: %w", err)
@@ -120,7 +120,7 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		return nil, fmt.Errorf("could not list rate limits: %w", err)
 	}
 
-	waits, err := r.queries.ListWaitConditionsByNamespace(ctx, tx, sqlcv2.ListWaitConditionsByNamespaceParams{TenantID: ns.TenantID, Namespace: ns.Namespace, LoadUntil: pgtype.Timestamptz{Time: waitsUntil, Valid: true}})
+	waits, err := r.queries.ListWaitConditionsByNamespace(ctx, tx, sqlcv2.ListWaitConditionsByNamespaceParams{TenantID: ns.TenantID, TenantNamespaceID: ns.ID, LoadUntil: pgtype.Timestamptz{Time: waitsUntil, Valid: true}})
 
 	if err != nil {
 		return nil, fmt.Errorf("could not list wait conditions: %w", err)
@@ -389,10 +389,10 @@ func eventRowOf(id int64, tenantNamespaceID int64, topicID uuid.UUID, kind int16
 
 func (r *schedulerRepository) ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error) {
 	return r.queries.ListWaitsDue(ctx, r.pool, sqlcv2.ListWaitsDueParams{
-		TenantID:  ns.TenantID,
-		Namespace: ns.Namespace,
-		DueFrom:   pgtype.Timestamptz{Time: from, Valid: true},
-		DueUntil:  pgtype.Timestamptz{Time: until, Valid: true},
+		TenantID:          ns.TenantID,
+		TenantNamespaceID: ns.ID,
+		DueFrom:           pgtype.Timestamptz{Time: from, Valid: true},
+		DueUntil:          pgtype.Timestamptz{Time: until, Valid: true},
 	})
 }
 

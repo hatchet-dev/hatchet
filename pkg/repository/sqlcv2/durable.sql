@@ -10,7 +10,7 @@ SELECT
 SELECT
     v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, NULL::bigint);
 
--- name: LockDurableLogView :batchexec
+-- name: LockDurableTaskRow :batchexec
 -- Locks a durable task's log row ahead of an event on its topic, after v2_lock_task when the batch
 -- locks the active row too: every writer of the topic takes this lock (the task's own lifecycle
 -- events, a child's DURABLE_ENTRY_SATISFIED), so the topic's ids are handed out in commit order. No
@@ -40,13 +40,13 @@ INSERT INTO v2_durable_task (
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
--- name: ReopenDurableLogView :batchexec
+-- name: ReopenDurableTask :batchexec
 -- A replayed run's log row, right after its TASK_CREATED: the log goes on from where the run left
 -- it, at its last invocation and node.
-INSERT INTO v2_durable_log_view (
+INSERT INTO v2_durable_task (
     task_id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     last_event_id,
     chunk_ranges,
     invocation_count,
@@ -54,7 +54,7 @@ INSERT INTO v2_durable_log_view (
 ) VALUES (
     @task_id::uuid,
     @tenant_id::uuid,
-    @namespace::text,
+    @tenant_namespace_id::bigint,
     currval((@event_sequence::text)::regclass),
     COALESCE((SELECT range_agg(int8range(c, c, '[]')) FROM unnest(@chunk_ids::bigint[]) AS c), '{}'::int8multirange),
     @invocation_count::integer,
@@ -65,7 +65,7 @@ INSERT INTO v2_durable_log_view (
     invocation_count = EXCLUDED.invocation_count,
     latest_node_id = EXCLUDED.latest_node_id;
 
--- name: UpdateDurableLogViewEntryCreated :batchexec
+-- name: UpdateDurableTaskEntryCreated :batchexec
 -- Projection of DURABLE_ENTRY_CREATED. LockDurableTask has checked the invocation and the node.
 UPDATE
     v2_durable_task
@@ -149,7 +149,7 @@ WITH held AS (
         v2_wait_condition
     WHERE
         tenant_id = @tenant_id::uuid
-        AND namespace = @namespace::text
+        AND tenant_namespace_id = @tenant_namespace_id::bigint
         AND (kind = 'USER_EVENT' OR (kind = 'SLEEP' AND sleep_until < @load_until::timestamptz))
 )
 SELECT
@@ -176,7 +176,7 @@ LEFT JOIN
     held h ON h.task_id = w.task_id AND h.durable_node_id = w.durable_node_id
 WHERE
     w.tenant_id = @tenant_id::uuid
-    AND w.namespace = @namespace::text
+    AND w.tenant_namespace_id = @tenant_namespace_id::bigint
     AND (w.kind = 'TASK_COMPLETION' OR h.task_id IS NOT NULL)
 ORDER BY
     w.id;
@@ -192,7 +192,7 @@ WITH due AS (
         v2_wait_condition
     WHERE
         tenant_id = @tenant_id::uuid
-        AND namespace = @namespace::text
+        AND tenant_namespace_id = @tenant_namespace_id::bigint
         AND kind = 'SLEEP'
         AND sleep_until >= @due_from::timestamptz
         AND sleep_until < @due_until::timestamptz
@@ -227,7 +227,7 @@ ORDER BY
 -- DURABLE_ENTRY_CREATED registering it; the pointer is that event.
 INSERT INTO v2_wait_condition (
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_id,
     durable_node_id,
     kind,
@@ -242,7 +242,7 @@ INSERT INTO v2_wait_condition (
     chunk_ranges
 ) VALUES (
     @tenant_id::uuid,
-    @namespace::text,
+    @tenant_namespace_id::bigint,
     @task_id::uuid,
     @durable_node_id::bigint,
     @kind::v2_wait_kind,
@@ -266,7 +266,7 @@ WITH locked AS (
     SELECT
         task_id
     FROM
-        v2_durable_log_view
+        v2_durable_task
     WHERE
         task_id = @task_id::uuid
         AND tenant_id = @tenant_id::uuid
@@ -297,7 +297,7 @@ WITH locked AS (
     RETURNING id, inserted_at
 )
 UPDATE
-    v2_durable_log_view d
+    v2_durable_task d
 SET
     latest_satisfied_order = d.latest_satisfied_order + 1,
     last_event_id = e.id,
@@ -327,7 +327,7 @@ FROM
     v2_wait_condition
 WHERE
     tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
+    AND tenant_namespace_id = @tenant_namespace_id::bigint
     AND kind = 'USER_EVENT'
     AND event_key = ANY(@event_keys::text[])
     AND expression IS NOT NULL;

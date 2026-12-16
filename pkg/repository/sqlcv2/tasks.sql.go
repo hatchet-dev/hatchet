@@ -156,7 +156,7 @@ JOIN
 JOIN
     v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id AND ns.tenant_id = t.tenant_id
 LEFT JOIN
-    v2_durable_log_view d ON d.task_id = t.id
+    v2_durable_task d ON d.task_id = t.id
 LEFT JOIN
     v2_worker w ON w.id = t.worker_id
 WHERE
@@ -321,7 +321,6 @@ WITH keys AS (
     SELECT
         t.id,
         t.tenant_id,
-        t.namespace,
         t.task_version_id,
         unnest(t.concurrency_keys) AS key,
         unnest(t.concurrency_max_runs) AS max_runs,
@@ -329,8 +328,8 @@ WITH keys AS (
     FROM
         v2_active_runs t
     WHERE
-        t.tenant_id = $1::uuid
-        AND t.namespace = $2::text
+        t.tenant_id = $2::uuid
+        AND t.tenant_namespace_id = $3::bigint
         AND t.concurrency_keys IS NOT NULL
 )
 SELECT
@@ -346,7 +345,7 @@ FROM
 JOIN
     v2_task_version_concurrency c ON c.task_version_id = k.task_version_id AND c.position = k.position
 LEFT JOIN
-    v2_concurrency_strategy s ON s.tenant_id = k.tenant_id AND s.namespace = k.namespace AND s.name = c.shared_strategy_name
+    v2_concurrency_strategy s ON s.tenant_id = k.tenant_id AND s.namespace = $1::text AND s.name = c.shared_strategy_name
 WHERE
     c.shared_strategy_name IS NULL OR s.name IS NOT NULL
 ORDER BY
@@ -355,8 +354,9 @@ ORDER BY
 `
 
 type ListActiveRunConcurrencyParams struct {
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Namespace string    `json:"namespace"`
+	Namespace         string    `json:"namespace"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
 }
 
 type ListActiveRunConcurrencyRow struct {
@@ -370,9 +370,9 @@ type ListActiveRunConcurrencyRow struct {
 }
 
 // The concurrency keys of the namespace's live runs, one row per position, with the strategy each
-// is a group of.
+// is a group of. The shared strategies are keyed by the namespace's name, which the caller has.
 func (q *Queries) ListActiveRunConcurrency(ctx context.Context, db DBTX, arg ListActiveRunConcurrencyParams) ([]*ListActiveRunConcurrencyRow, error) {
-	rows, err := db.Query(ctx, listActiveRunConcurrency, arg.TenantID, arg.Namespace)
+	rows, err := db.Query(ctx, listActiveRunConcurrency, arg.Namespace, arg.TenantID, arg.TenantNamespaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -427,22 +427,22 @@ FROM
 JOIN
     v2_task_version v ON v.id = t.task_version_id
 LEFT JOIN
-    v2_durable_log_view d ON d.task_id = t.id
+    v2_durable_task d ON d.task_id = t.id
 WHERE
     t.tenant_id = $1::uuid
-    AND t.namespace = $2::text
+    AND t.tenant_namespace_id = $2::bigint
 ORDER BY
     t.id
 `
 
 type ListActiveRunsByNamespaceParams struct {
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Namespace string    `json:"namespace"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
 }
 
 type ListActiveRunsByNamespaceRow struct {
 	ID                  uuid.UUID          `json:"id"`
-	Status              V2RunStatus        `json:"status"`
+	Status              V2RunActiveStatus  `json:"status"`
 	ActionID            pgtype.Text        `json:"action_id"`
 	Priority            int32              `json:"priority"`
 	WorkerID            *uuid.UUID         `json:"worker_id"`
@@ -466,7 +466,7 @@ type ListActiveRunsByNamespaceRow struct {
 
 // The scheduler's snapshot of a namespace: every live run, in creation order.
 func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg ListActiveRunsByNamespaceParams) ([]*ListActiveRunsByNamespaceRow, error) {
-	rows, err := db.Query(ctx, listActiveRunsByNamespace, arg.TenantID, arg.Namespace)
+	rows, err := db.Query(ctx, listActiveRunsByNamespace, arg.TenantID, arg.TenantNamespaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -662,7 +662,7 @@ func (q *Queries) ListRunIDs(ctx context.Context, db DBTX, arg ListRunIDsParams)
 const listRuns = `-- name: ListRuns :many
 SELECT
     t.id,
-    t.namespace,
+    ns.namespace,
     t.display_name,
     t.action_id,
     t.status::text AS status,
@@ -676,13 +676,15 @@ SELECT
     NULL::timestamptz AS finished_at
 FROM
     v2_active_runs t
+JOIN
+    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id AND ns.tenant_id = t.tenant_id
 WHERE
     t.tenant_id = $1::uuid
     AND t.id = ANY($2::uuid[])
 UNION ALL
 SELECT
     f.id,
-    f.namespace,
+    ns.namespace,
     f.display_name,
     NULL::text AS action_id,
     f.status::text AS status,
@@ -696,6 +698,8 @@ SELECT
     f.finalized_at AS finished_at
 FROM
     v2_finalized_runs f
+JOIN
+    v2_tenant_namespace ns ON ns.id = f.tenant_namespace_id AND ns.tenant_id = f.tenant_id
 WHERE
     f.tenant_id = $1::uuid
     AND f.id = ANY($2::uuid[])
@@ -765,4 +769,35 @@ func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const releaseIdempotencyKeyClaims = `-- name: ReleaseIdempotencyKeyClaims :exec
+DELETE FROM
+    v2_idempotency_key
+WHERE
+    tenant_id = $1::uuid
+    AND namespace = $2::text
+    AND key = ANY($3::text[])
+    AND claimed_by_task_id = ANY($4::uuid[])
+`
+
+type ReleaseIdempotencyKeyClaimsParams struct {
+	TenantID  uuid.UUID   `json:"tenant_id"`
+	Namespace string      `json:"namespace"`
+	Keys      []string    `json:"keys"`
+	TaskIds   []uuid.UUID `json:"task_ids"`
+}
+
+// The claims ClaimIdempotencyKeys gave tasks of this transaction that are not created after all: a
+// child spawn that won its spawn key but lost its version's idempotency key. Its spawn key must
+// not name a run that does not exist, so the claim goes before the batch commits. Same
+// transaction as the claim; only this transaction's own claims match.
+func (q *Queries) ReleaseIdempotencyKeyClaims(ctx context.Context, db DBTX, arg ReleaseIdempotencyKeyClaimsParams) error {
+	_, err := db.Exec(ctx, releaseIdempotencyKeyClaims,
+		arg.TenantID,
+		arg.Namespace,
+		arg.Keys,
+		arg.TaskIds,
+	)
+	return err
 }

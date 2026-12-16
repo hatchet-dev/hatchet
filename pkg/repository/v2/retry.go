@@ -113,7 +113,7 @@ func (r *viewController) retry(ctx context.Context, tenantID uuid.UUID, namespac
 	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: opts.TaskID, Attempt: pgtype.Int4{Int32: attempt, Valid: true}}})
 
 	if opts.IsDurable {
-		r.queries.LockDurableLogView(ctx, p.DB(), []sqlcv2.LockDurableLogViewParams{{TaskID: opts.TaskID, TenantID: tenantID}})
+		r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.TaskID, TenantID: tenantID}})
 	}
 
 	if opts.StartedAt != nil {
