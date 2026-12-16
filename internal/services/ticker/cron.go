@@ -201,7 +201,7 @@ func getCronKey(cron *sqlcv1.PollCronSchedulesRow) string {
 
 	switch cron.Method {
 	case enums.WorkflowTriggerCronRefMethodsAPI:
-		return fmt.Sprintf("API-%s-%s-%s", workflowVersionId, cron.Cron, cron.Name.String)
+		return fmt.Sprintf("API-%s-%s-%s-%s", workflowVersionId, cron.Cron, cron.Name.String, cron.ID)
 	case enums.WorkflowTriggerCronRefMethodsDEFAULT:
 		return fmt.Sprintf("DEFAULT-%s-%s", workflowVersionId, cron.Cron)
 	default:

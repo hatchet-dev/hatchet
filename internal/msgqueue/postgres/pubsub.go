@@ -182,7 +182,7 @@ func (p *PubSub) Sub(topic msgqueue.Topic, handler msgqueue.MsgHandler) (func() 
 			case <-ticker.C:
 				err := p.repo.UpdateQueueLastActive(subscribeCtx, topic.Name())
 
-				if err != nil {
+				if err != nil && subscribeCtx.Err() == nil {
 					p.l.Error().Err(err).Msg("error updating lastActive time")
 				}
 			}
@@ -220,6 +220,10 @@ func (p *PubSub) Sub(topic msgqueue.Topic, handler msgqueue.MsgHandler) (func() 
 		messages, err := p.repo.ReadMessages(subscribeCtx, topic.Name(), fallbackPollBatchSize)
 
 		if err != nil {
+			if subscribeCtx.Err() != nil {
+				return false, nil
+			}
+
 			p.l.Error().Err(err).Msg("error reading fallback messages")
 			return false, err
 		}

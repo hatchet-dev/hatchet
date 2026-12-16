@@ -24,6 +24,8 @@ import (
 	"github.com/sethvargo/go-retry"
 
 	_ "github.com/hatchet-dev/hatchet/cmd/hatchet-migrate/migrate/migrations" // register go migrations
+	"github.com/hatchet-dev/hatchet/pkg/config/database"
+	"github.com/hatchet-dev/hatchet/pkg/config/loader/loaderutils"
 	"github.com/hatchet-dev/hatchet/pkg/config/shared"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/migratediag"
@@ -98,6 +100,16 @@ func WithLogger(l *zerolog.Logger) RunMigrationsOpt {
 	}
 }
 
+func postgresURLFromDatabaseConfigEnv() (string, error) {
+	databaseConfig := &database.ConfigFile{}
+
+	if _, err := loaderutils.LoadConfigFromViper(database.BindAllEnv, databaseConfig); err != nil {
+		return "", err
+	}
+
+	return databaseConfig.PostgresURL(), nil
+}
+
 func RunMigrations(ctx context.Context, opts ...RunMigrationsOpt) error {
 	// Set default options
 	options := &runMigrationsOpt{}
@@ -115,6 +127,13 @@ func RunMigrations(ctx context.Context, opts ...RunMigrationsOpt) error {
 	rawURL := options.databaseURL
 	if rawURL == "" {
 		rawURL = os.Getenv(databaseEnvVar)
+	}
+	if rawURL == "" && databaseEnvVar == "DATABASE_URL" {
+		postgresURL, err := postgresURLFromDatabaseConfigEnv()
+		if err != nil {
+			return fmt.Errorf("hatchet-migrate[%s %s]: could not load DATABASE_POSTGRES_* settings: %w", databaseEnvVar, phaseName, err)
+		}
+		rawURL = postgresURL
 	}
 	if rawURL == "" {
 		return migratediag.MissingEnvError(databaseEnvVar, phaseName)
@@ -522,6 +541,13 @@ func runDownMigrationImpl(ctx context.Context, targetVersion string, options *ru
 	rawURL := options.databaseURL
 	if rawURL == "" {
 		rawURL = os.Getenv(databaseEnvVar)
+	}
+	if rawURL == "" && databaseEnvVar == "DATABASE_URL" {
+		postgresURL, err := postgresURLFromDatabaseConfigEnv()
+		if err != nil {
+			return fmt.Errorf("hatchet-migrate[%s %s]: could not load DATABASE_POSTGRES_* settings: %w", databaseEnvVar, phaseName, err)
+		}
+		rawURL = postgresURL
 	}
 	if rawURL == "" {
 		return migratediag.MissingEnvError(databaseEnvVar, phaseName)

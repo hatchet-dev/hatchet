@@ -190,15 +190,7 @@ func (c *ConfigLoader) InitDataLayer() (res *database.Layer, err error) {
 	databaseUrl := os.Getenv("DATABASE_URL")
 
 	if databaseUrl == "" {
-		databaseUrl = fmt.Sprintf(
-			"postgresql://%s:%s@%s:%d/%s?sslmode=%s",
-			cf.PostgresUsername,
-			cf.PostgresPassword,
-			cf.PostgresHost,
-			cf.PostgresPort,
-			cf.PostgresDbName,
-			cf.PostgresSSLMode,
-		)
+		databaseUrl = cf.PostgresURL()
 
 		_ = os.Setenv("DATABASE_URL", databaseUrl)
 	}

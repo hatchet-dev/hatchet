@@ -29,8 +29,9 @@ const MAX_RETRY_COUNT = 15
 const RETRY_INTERVAL = 2 * time.Second
 const RETRY_RESET_INTERVAL = 30 * time.Second
 
-// consumerTimeout is the x-consumer-timeout applied to declared queues: the
-// broker requeues a delivery if it isn't acked within this window.
+// consumerTimeout is the x-consumer-timeout applied to declared non-exclusive
+// queues: the broker requeues a delivery if it isn't acked within this window.
+// RabbitMQ 4.4 rejects the argument on exclusive classic queues.
 const consumerTimeout = 5 * time.Minute
 
 // MessageQueueImpl implements MessageQueue interface using AMQP.
@@ -558,8 +559,11 @@ func (t *MessageQueueImpl) initQueue(ch *amqp.Channel, q msgqueue.Queue) (string
 	}
 
 	args := make(amqp.Table)
-	args["x-consumer-timeout"] = consumerTimeout.Milliseconds()
 	name := q.Name()
+
+	if !q.Exclusive() {
+		args["x-consumer-timeout"] = consumerTimeout.Milliseconds()
+	}
 
 	if !q.IsDLQ() && q.DLQ() != nil && q.DLQ().IsAutoDLQ() {
 		dlx1 := getTmpDLQName(q.DLQ().Name())

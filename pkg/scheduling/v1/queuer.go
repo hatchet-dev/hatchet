@@ -1132,6 +1132,12 @@ func (q *Queuer) flushToDatabaseOptimistic(
 	if err != nil {
 		q.l.Error().Ctx(ctx).Err(err).Msg("error marking queue items processed")
 
+		for _, batchedItem := range r.batched {
+			if batchedItem != nil && batchedItem.rateLimitNack != nil {
+				batchedItem.rateLimitNack()
+			}
+		}
+
 		nackIds := make([]int, 0, len(r.assigned))
 
 		for _, assignedItem := range r.assigned {
@@ -1141,6 +1147,12 @@ func (q *Queuer) flushToDatabaseOptimistic(
 		q.s.nack(nackIds)
 
 		return nil, nil, err
+	}
+
+	for _, batchedItem := range r.batched {
+		if batchedItem != nil && batchedItem.rateLimitAck != nil {
+			batchedItem.rateLimitAck()
+		}
 	}
 
 	writeDuration := time.Since(begin)

@@ -695,3 +695,42 @@ func TestQueuer_ForgetsUnassignedItemsThatLeftTheQueue(t *testing.T) {
 	assert.Contains(t, pass(), newTask.ID,
 		"the pass after an enqueue should pick up the new task, not only retry the items already held")
 }
+
+type succeedingOptimisticRepo struct {
+	v1repo.OptimisticSchedulingRepository
+}
+
+func (succeedingOptimisticRepo) MarkQueueItemsProcessed(context.Context, *v1repo.OptimisticTx, uuid.UUID, *v1repo.AssignResults) ([]*v1repo.AssignedItem, []*v1repo.AssignedItem, error) {
+	return nil, nil, nil
+}
+
+func TestQueuer_OptimisticFlushOfBatchTasksRespectsAndSettlesRateLimits(t *testing.T) {
+	ctx, l, tenantId := context.Background(), zerolog.Nop(), uuid.New()
+	s := newTestScheduler(t, tenantId, &mockAssignmentRepo{})
+	s.rl = &rateLimiter{
+		l: &l, unacked: map[int64]rateLimitSet{}, unflushed: rateLimitSet{},
+		dbRateLimits: rateLimitSet{"k": {key: "k", val: 1}},
+	}
+
+	var qis []*sqlcv1.V1QueueItem
+	taskIdsToRateLimits, stepIdsToBatchConfig := map[int64]map[string]int32{}, map[string]bool{}
+	for id := int64(1); id <= 5; id++ {
+		qi := testQI(tenantId, "A", id)
+		qis = append(qis, qi)
+		taskIdsToRateLimits[id] = map[string]int32{"k": 1}
+		stepIdsToBatchConfig[qi.StepID.String()] = true
+	}
+
+	q := &Queuer{l: &l, s: s, optimistic: succeedingOptimisticRepo{}}
+	batched, rateLimited := 0, 0
+	for r := range s.tryAssign(ctx, qis, nil, nil, taskIdsToRateLimits, nil, stepIdsToBatchConfig) {
+		batched += len(r.batched)
+		rateLimited += len(r.rateLimited) + len(r.rateLimitedToMove)
+		_, _, err := q.flushToDatabaseOptimistic(ctx, r, nil, nil)
+		require.NoError(t, err)
+	}
+
+	require.Equal(t, 1, batched, "only one unit of the rate limit is available")
+	require.Equal(t, 4, rateLimited)
+	require.Empty(t, s.rl.unacked, "the optimistic flush must settle the units reserved for batched tasks")
+}
