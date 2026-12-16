@@ -359,7 +359,7 @@ jobs:
       fail-fast: false
       matrix:
         optimistic-scheduling: ["true", "false"]
-        race: ["true", "false"]
+        suite: [latency, race-concurrency, race-backlog]
     env:
       TESTING_MATRIX_MIGRATE: latest
       TESTING_MATRIX_RABBITMQ_ENABLED: "true"
@@ -439,31 +439,18 @@ jobs:
           # Disable gzip compression for load tests to reduce CPU overhead
           # Compression adds overhead without benefit for 0kb payloads
           export HATCHET_CLIENT_DISABLE_GZIP_COMPRESSION=true
-          # The load test package runs verbose so its per-subtest results are
-          # in the log on a green run too; go test only shows a passing
-          # package's output with -v, and -v cannot be given per package in
-          # one invocation. The other load-tagged packages run concurrently
-          # with it and stay quiet. The shell exits on error by default, so
-          # the foreground status is captured explicitly and the background
-          # load test is always waited for before the step reports.
-          go test -tags load -v ./cmd/hatchet-loadtest/ ${{ matrix.race == 'true' && '-race' || '' }} -failfast -timeout 20m &
-          loadtest=$!
-          others=0
-          go test -tags load $(go list -tags load ./... | grep -v '/cmd/hatchet-loadtest$') -p 4 ${{ matrix.race == 'true' && '-race' || '' }} -failfast -timeout 20m || others=$?
-          loadtest_status=0
-          wait "$loadtest" || loadtest_status=$?
-          exit $(( others || loadtest_status ))
+          bash hack/ci/go-load.sh "${{ matrix.suite }}"
         env:
           # Race jobs stress correctness. Keep headroom for the global concurrency
           # key on latency-gated jobs while the delayed worker drains its backlog.
-          HATCHET_LOADTEST_EVENTS_PER_SECOND: ${{ matrix.race == 'true' && '40' || '25' }}
+          HATCHET_LOADTEST_EVENTS_PER_SECOND: ${{ matrix.suite != 'latency' && '40' || '25' }}
           HATCHET_LOADTEST_STARTUP_SLEEP: 120s
           HATCHET_LOADTEST_PPROF_ADDR: localhost:6060
           # With the race detector the run checks correctness only, so the
           # latency gate is effectively off. Without it, runners have still
           # measured 4x to 6x slower than the 40ms to 65ms baseline on steal
           # alone, so the gate stays at 1s until that settles.
-          HATCHET_LOADTEST_AVERAGE_DURATION_THRESHOLD: ${{ matrix.race == 'true' && '1h' || '1s' }}
+          HATCHET_LOADTEST_AVERAGE_DURATION_THRESHOLD: ${{ matrix.suite != 'latency' && '1h' || '1s' }}
 
       - name: CPU sampler summary
         if: always()
@@ -485,13 +472,13 @@ jobs:
 
       - name: Record the failure for the report job
         if: failure() && steps.run-tests.outcome == 'failure'
-        run: echo "load (optimistic ${{ matrix.optimistic-scheduling }}, race ${{ matrix.race }})" > "$RUNNER_TEMP/failed-leg.txt"
+        run: echo "load (optimistic ${{ matrix.optimistic-scheduling }}, ${{ matrix.suite }})" > "$RUNNER_TEMP/failed-leg.txt"
 
       - name: Upload CPU samples and profiles
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: load-samples-optimistic-${{ matrix.optimistic-scheduling }}-race-${{ matrix.race }}
+          name: load-samples-optimistic-${{ matrix.optimistic-scheduling }}-${{ matrix.suite }}
           path: |
             ${{ runner.temp }}/cpu-samples.log
             ${{ runner.temp }}/pprof/
