@@ -54,8 +54,10 @@ func V2TaskVersionToWorkflow(v *sqlcv2.V2TaskVersion) gen.Workflow {
 		Versions: &[]gen.WorkflowVersionMeta{{
 			Metadata:   meta,
 			WorkflowId: v.ID.String(),
-			Order:      int32(v.Revision), // nolint: gosec
-			Version:    v.Version,
+			// the version row is rewritten in place by a registration (v1 appended a new version per
+			// change): the one listed version is always the first
+			Order:   1,
+			Version: v.Version,
 		}},
 		Triggers: &gen.WorkflowTriggers{Events: &events, Crons: &crons},
 	}

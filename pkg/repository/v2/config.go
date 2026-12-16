@@ -278,10 +278,8 @@ type ConfigRepository interface {
 
 // TaskVersionInfo is the part of a v2_task_version row the OLAP projection needs.
 type TaskVersionInfo struct {
-	ID uuid.UUID
-	// Revision is the row's at the read; a registration that changes the row bumps it
-	Revision int64
-	Name     string
+	ID   uuid.UUID
+	Name string
 	// IsDAG: the version has a v2_dag_version row
 	IsDAG            bool
 	IsDurable        bool
@@ -1205,7 +1203,6 @@ func (r *configRepository) DescribeVersions(ctx context.Context, ids []uuid.UUID
 func taskVersionInfoOf(row *sqlcv2.ListTaskVersionsByIDsRow) *TaskVersionInfo {
 	return &TaskVersionInfo{
 		ID:               row.ID,
-		Revision:         row.Revision,
 		Name:             row.Name,
 		IsDAG:            row.IsDag,
 		IsDurable:        row.IsDurable,

@@ -208,7 +208,6 @@ SET
     idempotency_method = sqlc.narg('idempotency_method')::v2_idempotency_method,
     event_triggers = @event_triggers::text[],
     input_schema = sqlc.narg('input_schema')::jsonb,
-    revision = revision + 1,
     updated_at = now()
 WHERE
     id = @id::uuid
@@ -540,7 +539,6 @@ ORDER BY
 -- many steps a DAG has.
 SELECT
     v.id,
-    v.revision,
     v.name,
     v.is_durable,
     EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id)::boolean AS is_dag,
