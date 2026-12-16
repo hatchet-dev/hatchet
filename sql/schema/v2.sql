@@ -764,7 +764,6 @@ CREATE INDEX v2_stream_event_tenant_namespace_idx ON v2_stream_event (tenant_nam
 -- 4. Configuration
 -- -----------------------------------------------------------------------------------------------------
 
-CREATE TYPE v2_task_version_kind AS ENUM ('TASK', 'DURABLE_TASK', 'DAG');
 CREATE TYPE v2_sticky_strategy AS ENUM ('NONE', 'SOFT', 'HARD');
 CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
 -- from v0 idempotency_method
@@ -787,12 +786,12 @@ CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 -- StepMatchCondition + WorkflowConcurrency + v1_workflow_concurrency + v1_step_concurrency +
 -- WorkflowTriggerEventRef.
 --
--- One row per task definition. Roots are identified by (tenant_id, namespace, name); DAG steps are
--- child rows identified by (parent_task_version_id, step_readable_id). A DAG is a version row of kind
--- 'DAG' whose step rows are its children; the DAG operator runs the DAG row as a task and spawns one
--- task per step row. A task references exactly one version row, so "what is the configuration of this
--- task" is one primary-key lookup plus the policy child tables below. In v1 the same question is a
--- six-table join per task.
+-- One row per task definition, identified by (tenant_id, namespace, name): a task a worker runs,
+-- with its action, timeouts, retries and policies. There is no kind: a DAG is a definition whose
+-- action is the DAG operator's and whose shape is a v2_dag_version row (section 11); a DAG's steps
+-- are definitions of their own that the operator runs as the DAG run's children. A task references
+-- exactly one version row, so "what is the configuration of this task" is one primary-key lookup
+-- plus the policy child tables below. In v1 the same question is a six-table join per task.
 --
 -- A definition (tenant_id, namespace, name) has one row per version string it was registered with,
 -- each MUTABLE in place. Registration without a version overwrites the latest row (v0 when there
@@ -801,12 +800,13 @@ CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 -- most recently registered, not highest; runs resolve the is_latest row, tasks reference their
 -- version row by id for life. An overwrite bumps revision (the scheduler's cache key) and is skipped
 -- when the checksum is unchanged; queue and action_id are snapshotted onto the task row so an
--- overwrite never moves a queued task. Steps are child rows of their version row, upserted by
--- step_readable_id and tombstoned when they disappear from the DAG, never deleted: active tasks
--- reference them. Pause is set on every version row of the definition. Deletion is a tombstone
+-- overwrite never moves a queued task. A DAG's steps are definitions of their own, named
+-- "<dag>/<readable id>", registered by the same call under the DAG's version; the DAG's shape
+-- (which steps, their edges, the on-failure step) is the DAG operator's and lives in v2_dag_version
+-- and v2_dag_step (section 11), not here. Pause is set on every version row of the definition. Deletion is a tombstone
 -- (deleted_at); the unique indexes exclude tombstones so the name can be registered again.
 --
--- Policies that were satellite tables (DAG edges, concurrency, rate limits, desired worker labels,
+-- Policies that were satellite tables (concurrency, rate limits, desired worker labels,
 -- slot requests, wait conditions) are child tables keyed by task_version_id, one per v0/v1 table they
 -- replace, defined after this table. A registration that changes the checksum replaces a version's
 -- child rows wholesale in the registration transaction (delete, then insert); they are read once per
@@ -832,11 +832,8 @@ CREATE TABLE v2_task_version (
     -- the version's topic in the log, a UUIDv7 like every topic, minted by the writer that creates
     -- the row (the row is the mapping from version id to topic, as v2_rate_limit.topic_id is for keys)
     topic_id                   uuid                      NOT NULL DEFAULT v2_uuid7(),
-    -- roots: the user-facing task or DAG name. steps: "<dag name>/<step_readable_id>"
+    -- the user-facing name; a DAG's steps are definitions of their own named "<dag name>/<readable id>"
     name                       text                      NOT NULL,
-    kind                       v2_task_version_kind      NOT NULL,
-    parent_task_version_id     uuid,                                          -- steps only: the DAG row
-    step_readable_id           text,                                          -- steps only
     -- semver as the API sent it, normalized to a leading v; v0 when the API sent none
     version                    text                      NOT NULL DEFAULT 'v0',
     -- the version runs resolve to: the most recently registered one, exactly one per root name
@@ -845,8 +842,13 @@ CREATE TABLE v2_task_version (
     revision                   bigint                    NOT NULL DEFAULT 1,
     checksum                   text                      NOT NULL,            -- of the registration request; an unchanged checksum skips the write
 
-    -- execution
-    action_id                  text,                                          -- NULL for DAG: the orchestrator runs in the engine
+    -- execution. A DAG's action is its orchestrator's (repository.DAGOrchestratorActionId), held
+    -- by the namespace's DAG operator; a DAG is otherwise a task definition like any other, and
+    -- what makes it a DAG is its v2_dag_version row (section 11).
+    action_id                  text                      NOT NULL,
+    -- the task runs on a worker's durable slot and keeps a durable log (invocations, spawned
+    -- children, waits). DAGs are durable: their log holds their steps.
+    is_durable                 boolean                   NOT NULL DEFAULT false,
     queue                      text,                                          -- NULL means action_id
     schedule_timeout           interval                  NOT NULL DEFAULT INTERVAL '5 minutes',
     execution_timeout          interval                  NOT NULL DEFAULT INTERVAL '60 seconds',
@@ -869,8 +871,7 @@ CREATE TABLE v2_task_version (
     idempotency_method         v2_idempotency_method,
 
     -- DAG only: the step row the DAG operator runs when a step fails (the v0 on-failure Job)
-    on_failure_task_version_id uuid,
-    -- roots only: event keys that trigger a run; mirrored into v2_task_version_event_trigger for the lookup path
+    -- event keys that trigger a run; mirrored into v2_task_version_event_trigger for the lookup path
     event_triggers             text[],
     -- opaque user data, never read by the engine
     input_schema               jsonb,
@@ -890,9 +891,6 @@ CREATE TABLE v2_task_version (
     max_reassignments          integer,
 
     CONSTRAINT v2_task_version_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_task_version_action_check CHECK (kind = 'DAG' OR action_id IS NOT NULL),
-    CONSTRAINT v2_task_version_on_failure_check CHECK (kind = 'DAG' OR on_failure_task_version_id IS NULL),
-    CONSTRAINT v2_task_version_step_check CHECK ((parent_task_version_id IS NULL) = (step_readable_id IS NULL)),
     CONSTRAINT v2_task_version_batch_check CHECK (
         batch_max_size IS NOT NULL
         OR (batch_max_interval IS NULL AND batch_group_key IS NULL AND batch_group_max_runs IS NULL AND NOT batch_broadcast_output)
@@ -909,30 +907,18 @@ CREATE TABLE v2_task_version (
     CONSTRAINT v2_task_version_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
--- resolve a root name to the version runs use (trigger, cron, schedule, API run)
+-- resolve a name to the version runs use (trigger, cron, schedule, API run)
 CREATE UNIQUE INDEX v2_task_version_latest_idx ON v2_task_version (tenant_id, namespace, name)
-    WHERE is_latest AND parent_task_version_id IS NULL AND deleted_at IS NULL;
--- resolve a root name and version to its row (registration)
+    WHERE is_latest AND deleted_at IS NULL;
+-- resolve a name and version to its row (registration)
 CREATE UNIQUE INDEX v2_task_version_version_idx ON v2_task_version (tenant_id, namespace, name, version)
-    WHERE parent_task_version_id IS NULL AND deleted_at IS NULL;
--- resolve a step within its DAG (registration upsert, orchestrator spawn)
-CREATE UNIQUE INDEX v2_task_version_step_idx ON v2_task_version (parent_task_version_id, step_readable_id)
-    WHERE parent_task_version_id IS NOT NULL AND deleted_at IS NULL;
+    WHERE deleted_at IS NULL;
 
 -- Registration rewrites the row in place; fillfactor leaves room for those updates to stay HOT.
 ALTER TABLE v2_task_version SET (fillfactor = 80);
 
 -- The policy child tables. Every primary key starts with task_version_id, so a version's policy is one
 -- index range per table; rows are replaced wholesale by registration and never updated in place.
-
--- from v0 "_StepOrder" ("A" = parent Step, "B" = child Step): the edges of a DAG, one row per
--- (step, parent) pair, keyed by the DAG's version row so the whole shape is one range read.
-CREATE TABLE v2_task_version_step_parent (
-    task_version_id              uuid  NOT NULL,                              -- the DAG row
-    step_task_version_id         uuid  NOT NULL,                              -- a step row of that DAG
-    parent_step_task_version_id  uuid  NOT NULL,                              -- another step row of that DAG
-    CONSTRAINT v2_task_version_step_parent_pkey PRIMARY KEY (task_version_id, step_task_version_id, parent_step_task_version_id)
-);
 
 -- from v1_step_concurrency and "WorkflowConcurrency". position is the order a task holds the
 -- strategies in, as v1 peels next_strategy_ids. shared_strategy_name names a v2_concurrency_strategy of
@@ -1363,7 +1349,8 @@ CREATE TABLE v2_olap_run (
     finalized_chunk_id   bigint,                                    -- the chunk of the final event: the output, the error; NULL while the run is live
     id                   uuid                  NOT NULL,            -- UUIDv7; the task id and topic; the sort key; since / until are id bounds
     task_version_id      uuid                  NOT NULL,            -- workflow_ids; the display name through v2_task_version
-    kind                 v2_task_version_kind  NOT NULL,            -- only_tasks hides the DAG rows; the API's type and isDurable
+    is_dag               boolean               NOT NULL,            -- only_tasks hides the DAG rows; the API's type
+    is_durable           boolean               NOT NULL,            -- the API's isDurable
     is_root              boolean               NOT NULL,            -- the default list shows the roots of the spawn tree (root_task_id = id in the header): a task, a DAG run, a spawned child; not a DAG's steps
     status               v2_olap_run_status    NOT NULL DEFAULT 'QUEUED',  -- statuses; the status and point metrics
     parent_task_id       uuid,                                      -- parent_task_external_id; a DAG run's tasks; the children v1 nests
@@ -1386,8 +1373,8 @@ CREATE TABLE v2_olap_run (
 -- columns the list's root / task predicate reads ride along so the page total (include_num_pages) and
 -- the metrics are index-only walks of the window. status is the one mutable indexed column, hence the
 -- partitions' fillfactor (CreateOLAPPartitions).
-CREATE INDEX v2_olap_run_tenant_idx ON v2_olap_run (tenant_id, id) INCLUDE (kind, is_root);
-CREATE INDEX v2_olap_run_tenant_status_idx ON v2_olap_run (tenant_id, status, id) INCLUDE (kind, is_root);
+CREATE INDEX v2_olap_run_tenant_idx ON v2_olap_run (tenant_id, id) INCLUDE (is_dag, is_root);
+CREATE INDEX v2_olap_run_tenant_status_idx ON v2_olap_run (tenant_id, status, id) INCLUDE (is_dag, is_root);
 -- workflow_ids: a run's version row is its workflow (v2_task_version.id is the v0 workflow id at cutover)
 CREATE INDEX v2_olap_run_tenant_version_idx ON v2_olap_run (tenant_id, task_version_id, id);
 -- a parent's children: a DAG run's tasks, parent_task_external_id, the children v1 nests under a
@@ -2181,6 +2168,45 @@ CREATE TABLE v2_operator (
     CONSTRAINT v2_operator_pkey PRIMARY KEY (id),
     CONSTRAINT v2_operator_dag_leasing_manager_check CHECK (kind <> 'DAG' OR leasing_manager = 'DISPATCHER')
 );
+
+-- The DAG operator's configuration. A DAG is a v2_task_version row like any other (its action is the
+-- orchestrator's, it is durable, its policies are the workflow-level ones: concurrency, idempotency,
+-- priority, triggers); this row marks the version as a DAG the namespace's operator runs, and its
+-- v2_dag_step rows are the shape: which task definitions it runs as steps, under which readable id,
+-- after which others. Written by the registration transaction, read by the operator once per version
+-- per config-cache TTL (ListStepsByWorkflowVersionId) and by the run details' shape; nothing filters
+-- on an edge, so the edges are an array of readable ids, the key the proto, the durable log and the
+-- PARENT_OVERRIDE conditions already use. Replaced wholesale with the version's other child rows.
+CREATE TABLE v2_dag_version (
+    task_version_id  uuid         NOT NULL,                                   -- the DAG's own v2_task_version row
+    tenant_id        uuid         NOT NULL,
+    namespace        text         NOT NULL,
+    created_at       timestamptz  NOT NULL DEFAULT now(),
+    updated_at       timestamptz  NOT NULL DEFAULT now(),
+    CONSTRAINT v2_dag_version_pkey PRIMARY KEY (task_version_id)
+);
+
+-- from v0 "Step" + "_StepOrder" + "Job".kind: one row per step of a DAG version. task_version_id pins
+-- the step's definition (a v2_task_version row, today one registered by the same call as
+-- "<dag>/<readable_id>"; a later proto may name an existing definition instead, which is how a step
+-- is shared between DAGs). parent_readable_ids are the steps it waits for; is_on_failure marks the
+-- one step the operator runs when another fails (v0 JobKind ON_FAILURE), outside the parent graph.
+CREATE TABLE v2_dag_step (
+    dag_task_version_id  uuid      NOT NULL,                                  -- the v2_dag_version row
+    readable_id          text      NOT NULL,                                  -- the step's name within the DAG: parents, outputs, the durable log entry
+    task_version_id      uuid      NOT NULL,                                  -- the step's definition
+    position             smallint  NOT NULL,                                  -- the order the registration listed the steps in
+    parent_readable_ids  text[]    NOT NULL DEFAULT '{}',
+    is_on_failure        boolean   NOT NULL DEFAULT false,
+    CONSTRAINT v2_dag_step_pkey PRIMARY KEY (dag_task_version_id, readable_id),
+    CONSTRAINT v2_dag_step_on_failure_check CHECK (NOT is_on_failure OR parent_readable_ids = '{}')
+);
+
+-- at most one on-failure step per DAG version
+CREATE UNIQUE INDEX v2_dag_step_on_failure_idx ON v2_dag_step (dag_task_version_id) WHERE is_on_failure;
+-- the DAGs a definition is a step of: the workflow list hides step definitions, a run list filtered
+-- by workflow matches a step's run through its DAG, pause and tombstone follow the DAG to its steps
+CREATE INDEX v2_dag_step_task_version_idx ON v2_dag_step (task_version_id);
 
 -- from v1_serverless_endpoint; namespace added because registered_actions are namespaced
 -- action ids in v2.

@@ -155,9 +155,9 @@ func AllV2ConcurrencyLimitStrategyValues() []V2ConcurrencyLimitStrategy {
 type V2ConsumerRole string
 
 const (
-	V2ConsumerRoleOWNER   V2ConsumerRole = "OWNER"
-	V2ConsumerRoleSTANDBY V2ConsumerRole = "STANDBY"
-	V2ConsumerRoleOLAP    V2ConsumerRole = "OLAP"
+	V2ConsumerRolePRIMARY  V2ConsumerRole = "PRIMARY"
+	V2ConsumerRoleSTANDBY  V2ConsumerRole = "STANDBY"
+	V2ConsumerRoleCONSUMER V2ConsumerRole = "CONSUMER"
 )
 
 func (e *V2ConsumerRole) Scan(src interface{}) error {
@@ -197,9 +197,9 @@ func (ns NullV2ConsumerRole) Value() (driver.Value, error) {
 
 func (e V2ConsumerRole) Valid() bool {
 	switch e {
-	case V2ConsumerRoleOWNER,
+	case V2ConsumerRolePRIMARY,
 		V2ConsumerRoleSTANDBY,
-		V2ConsumerRoleOLAP:
+		V2ConsumerRoleCONSUMER:
 		return true
 	}
 	return false
@@ -207,9 +207,9 @@ func (e V2ConsumerRole) Valid() bool {
 
 func AllV2ConsumerRoleValues() []V2ConsumerRole {
 	return []V2ConsumerRole{
-		V2ConsumerRoleOWNER,
+		V2ConsumerRolePRIMARY,
 		V2ConsumerRoleSTANDBY,
-		V2ConsumerRoleOLAP,
+		V2ConsumerRoleCONSUMER,
 	}
 }
 
@@ -1581,67 +1581,6 @@ func AllV2StickyStrategyValues() []V2StickyStrategy {
 	}
 }
 
-type V2TaskVersionKind string
-
-const (
-	V2TaskVersionKindTASK        V2TaskVersionKind = "TASK"
-	V2TaskVersionKindDURABLETASK V2TaskVersionKind = "DURABLE_TASK"
-	V2TaskVersionKindDAG         V2TaskVersionKind = "DAG"
-)
-
-func (e *V2TaskVersionKind) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2TaskVersionKind(s)
-	case string:
-		*e = V2TaskVersionKind(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2TaskVersionKind: %T", src)
-	}
-	return nil
-}
-
-type NullV2TaskVersionKind struct {
-	V2TaskVersionKind V2TaskVersionKind `json:"v2_task_version_kind"`
-	Valid             bool              `json:"valid"` // Valid is true if V2TaskVersionKind is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2TaskVersionKind) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2TaskVersionKind, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2TaskVersionKind.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2TaskVersionKind) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2TaskVersionKind), nil
-}
-
-func (e V2TaskVersionKind) Valid() bool {
-	switch e {
-	case V2TaskVersionKindTASK,
-		V2TaskVersionKindDURABLETASK,
-		V2TaskVersionKindDAG:
-		return true
-	}
-	return false
-}
-
-func AllV2TaskVersionKindValues() []V2TaskVersionKind {
-	return []V2TaskVersionKind{
-		V2TaskVersionKindTASK,
-		V2TaskVersionKindDURABLETASK,
-		V2TaskVersionKindDAG,
-	}
-}
-
 type V2TaskVersionWaitKind string
 
 const (
@@ -2230,6 +2169,23 @@ type V2CronTrigger struct {
 	DeletedAt          pgtype.Timestamptz                           `json:"deleted_at"`
 }
 
+type V2DagStep struct {
+	DagTaskVersionID  uuid.UUID `json:"dag_task_version_id"`
+	ReadableID        string    `json:"readable_id"`
+	TaskVersionID     uuid.UUID `json:"task_version_id"`
+	Position          int16     `json:"position"`
+	ParentReadableIds []string  `json:"parent_readable_ids"`
+	IsOnFailure       bool      `json:"is_on_failure"`
+}
+
+type V2DagVersion struct {
+	TaskVersionID uuid.UUID          `json:"task_version_id"`
+	TenantID      uuid.UUID          `json:"tenant_id"`
+	Namespace     string             `json:"namespace"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type V2DurableLogView struct {
 	TenantID             uuid.UUID                                    `json:"tenant_id"`
 	Namespace            string                                       `json:"namespace"`
@@ -2335,7 +2291,8 @@ type V2OlapRun struct {
 	FinalizedChunkID   pgtype.Int8        `json:"finalized_chunk_id"`
 	ID                 uuid.UUID          `json:"id"`
 	TaskVersionID      uuid.UUID          `json:"task_version_id"`
-	Kind               V2TaskVersionKind  `json:"kind"`
+	IsDag              bool               `json:"is_dag"`
+	IsDurable          bool               `json:"is_durable"`
 	IsRoot             bool               `json:"is_root"`
 	Status             V2OlapRunStatus    `json:"status"`
 	ParentTaskID       *uuid.UUID         `json:"parent_task_id"`
@@ -2631,14 +2588,12 @@ type V2TaskVersion struct {
 	ID                       uuid.UUID                                    `json:"id"`
 	TopicID                  uuid.UUID                                    `json:"topic_id"`
 	Name                     string                                       `json:"name"`
-	Kind                     V2TaskVersionKind                            `json:"kind"`
-	ParentTaskVersionID      *uuid.UUID                                   `json:"parent_task_version_id"`
-	StepReadableID           pgtype.Text                                  `json:"step_readable_id"`
 	Version                  string                                       `json:"version"`
 	IsLatest                 bool                                         `json:"is_latest"`
 	Revision                 int64                                        `json:"revision"`
 	Checksum                 string                                       `json:"checksum"`
-	ActionID                 pgtype.Text                                  `json:"action_id"`
+	ActionID                 string                                       `json:"action_id"`
+	IsDurable                bool                                         `json:"is_durable"`
 	Queue                    pgtype.Text                                  `json:"queue"`
 	ScheduleTimeout          pgtype.Interval                              `json:"schedule_timeout"`
 	ExecutionTimeout         pgtype.Interval                              `json:"execution_timeout"`
@@ -2655,7 +2610,6 @@ type V2TaskVersion struct {
 	IdempotencyKeyExpression pgtype.Text                                  `json:"idempotency_key_expression"`
 	IdempotencyKeyTtl        pgtype.Interval                              `json:"idempotency_key_ttl"`
 	IdempotencyMethod        NullV2IdempotencyMethod                      `json:"idempotency_method"`
-	OnFailureTaskVersionID   *uuid.UUID                                   `json:"on_failure_task_version_id"`
 	EventTriggers            []string                                     `json:"event_triggers"`
 	InputSchema              []byte                                       `json:"input_schema"`
 	CustomUserData           []byte                                       `json:"custom_user_data"`
@@ -2712,12 +2666,6 @@ type V2TaskVersionSlotRequest struct {
 	TaskVersionID uuid.UUID `json:"task_version_id"`
 	SlotType      string    `json:"slot_type"`
 	Units         int32     `json:"units"`
-}
-
-type V2TaskVersionStepParent struct {
-	TaskVersionID           uuid.UUID `json:"task_version_id"`
-	StepTaskVersionID       uuid.UUID `json:"step_task_version_id"`
-	ParentStepTaskVersionID uuid.UUID `json:"parent_step_task_version_id"`
 }
 
 type V2TaskVersionWaitCondition struct {
@@ -2913,7 +2861,7 @@ type V2WaitCondition struct {
 type V2Worker struct {
 	TenantID            uuid.UUID                                    `json:"tenant_id"`
 	Namespace           string                                       `json:"namespace"`
-	LastEventID         pgtype.Int8                                  `json:"last_event_id"`
+	LastEventID         int64                                        `json:"last_event_id"`
 	ChunkRanges         pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID                  uuid.UUID                                    `json:"id"`
 	CreatedAt           pgtype.Timestamptz                           `json:"created_at"`
@@ -2933,6 +2881,7 @@ type V2Worker struct {
 	ActionHash          []byte                                       `json:"action_hash"`
 	OperatorActionCount int32                                        `json:"operator_action_count"`
 	IsExemptFromLimits  bool                                         `json:"is_exempt_from_limits"`
+	IsPaused            bool                                         `json:"is_paused"`
 }
 
 type V2WorkerAction struct {
