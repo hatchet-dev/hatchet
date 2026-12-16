@@ -56,10 +56,10 @@ func noErr(t *testing.T, err error) {
 func durableParent(ctx context.Context, t *testing.T) (repo repov2.Repository, tenantID, parentID uuid.UUID) {
 	t.Helper()
 
-	return parentOfKind(ctx, t, sqlcv2.V2TaskVersionKindDURABLETASK)
+	return parentOfKind(ctx, t, true)
 }
 
-func parentOfKind(ctx context.Context, t *testing.T, kind sqlcv2.V2TaskVersionKind) (repo repov2.Repository, tenantID, parentID uuid.UUID) {
+func parentOfKind(ctx context.Context, t *testing.T, durable bool) (repo repov2.Repository, tenantID, parentID uuid.UUID) {
 	t.Helper()
 
 	l := zerolog.Nop()
@@ -72,14 +72,14 @@ func parentOfKind(ctx context.Context, t *testing.T, kind sqlcv2.V2TaskVersionKi
 	noErr(t, err)
 	noErr(t, repo.Partitions().Refresh(ctx))
 
-	put := func(name string, kind sqlcv2.V2TaskVersionKind) *repov2.TaskConfig {
+	put := func(name string, durable bool) *repov2.TaskConfig {
 		cfg, err := repo.Configs().PutTaskConfig(ctx, tenantID, namespace, repov2.PutTaskConfigOpts{
 			Name:     name,
-			Kind:     kind,
 			Checksum: uuid.NewString(),
 			Sticky:   sqlcv2.V2StickyStrategyNONE,
 			TaskConfigOpts: repov2.TaskConfigOpts{
 				ActionID:         "action:" + name,
+				IsDurable:        durable,
 				ScheduleTimeout:  5 * time.Minute,
 				ExecutionTimeout: time.Minute,
 			},
@@ -89,8 +89,8 @@ func parentOfKind(ctx context.Context, t *testing.T, kind sqlcv2.V2TaskVersionKi
 		return cfg
 	}
 
-	parent := put("parent", kind)
-	put("child", sqlcv2.V2TaskVersionKindTASK)
+	parent := put("parent", durable)
+	put("child", false)
 
 	_, err = repo.Views().CreateTasks(ctx, tenantID, namespace, nil, []repov2.CreateTaskOpts{{ID: parentID, Config: parent, Input: []byte(`{}`), RootTaskID: parentID}})
 	noErr(t, err)
@@ -279,7 +279,7 @@ func TestBulkTriggerOfOneChildTwice(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
-		repo, tenantID, parentID := parentOfKind(ctx, t, sqlcv2.V2TaskVersionKindTASK)
+		repo, tenantID, parentID := parentOfKind(ctx, t, false)
 
 		var other *v2Trigger
 

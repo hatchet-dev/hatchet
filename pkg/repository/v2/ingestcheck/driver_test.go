@@ -138,12 +138,6 @@ func newViewControllerDriver(ctx context.Context, pool *pgxpool.Pool, tenantID u
 }
 
 func (d *viewControllerDriver) RegisterTask(ctx context.Context, def TaskDef) error {
-	kind := sqlcv2.V2TaskVersionKindTASK
-
-	if def.Durable {
-		kind = sqlcv2.V2TaskVersionKindDURABLETASK
-	}
-
 	var triggers []string
 
 	if def.EventKey != "" {
@@ -152,13 +146,13 @@ func (d *viewControllerDriver) RegisterTask(ctx context.Context, def TaskDef) er
 
 	_, err := d.repo.Configs().PutTaskConfig(ctx, d.tenantID, namespace, v2.PutTaskConfigOpts{
 		Name:            def.Name,
-		Kind:            kind,
 		Checksum:        uuid.NewString(),
 		DefaultPriority: def.Priority,
 		Sticky:          sqlcv2.V2StickyStrategyNONE,
 		EventTriggers:   triggers,
 		TaskConfigOpts: v2.TaskConfigOpts{
 			ActionID:         "action:" + def.Name,
+			IsDurable:        def.Durable,
 			ScheduleTimeout:  5 * time.Minute,
 			ExecutionTimeout: time.Minute,
 		},

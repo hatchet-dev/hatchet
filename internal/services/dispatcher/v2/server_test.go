@@ -66,11 +66,11 @@ func assignedDurableTask(ctx context.Context, t *testing.T) (d *Dispatcher, tena
 
 	cfg, err := repo.Configs().PutTaskConfig(ctx, tenantID, namespace, repov2.PutTaskConfigOpts{
 		Name:     "durable",
-		Kind:     sqlcv2.V2TaskVersionKindDURABLETASK,
 		Checksum: uuid.NewString(),
 		Sticky:   sqlcv2.V2StickyStrategyNONE,
 		TaskConfigOpts: repov2.TaskConfigOpts{
 			ActionID:         "action:durable",
+			IsDurable:        true,
 			ScheduleTimeout:  5 * time.Minute,
 			ExecutionTimeout: time.Minute,
 		},

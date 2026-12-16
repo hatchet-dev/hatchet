@@ -138,7 +138,7 @@ SELECT
     t.root_task_id,
     t.additional_metadata,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
-    (v.kind = 'DURABLE_TASK')::boolean AS is_durable,
+    v.is_durable,
     v.name AS version_name,
     t.action_id,
     d.invocation_count,
