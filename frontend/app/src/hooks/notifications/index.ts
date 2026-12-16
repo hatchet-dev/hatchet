@@ -3,6 +3,7 @@ import {
   isLimitNotificationDismissed,
   useDismissedLimitNotifications,
 } from './dismissed';
+import { useIncidentNotifications } from './incidents';
 import { useInviteNotifications } from './invites';
 import { useOnboardingNotifications } from './onboarding';
 import { useResourceLimitNotifications } from './resource-limits';
@@ -13,6 +14,7 @@ export type { Notification, NotificationColor } from './types';
 export const useNotifications = () => {
   const resourceLimits = useResourceLimitNotifications();
   const billingUsage = useBillingUsageNotifications();
+  const incidents = useIncidentNotifications();
   const invites = useInviteNotifications();
   const onboarding = useOnboardingNotifications();
   const { dismissed, dismiss } = useDismissedLimitNotifications();
@@ -20,6 +22,7 @@ export const useNotifications = () => {
   const notifications = useMemo(
     () =>
       [
+        ...incidents.notifications,
         ...resourceLimits.notifications,
         ...billingUsage.notifications,
         ...invites.notifications,
@@ -28,6 +31,7 @@ export const useNotifications = () => {
         .filter((n) => !isLimitNotificationDismissed(dismissed, n.dismissKey))
         .sort((a, b) => (b.timestamp > a.timestamp ? 1 : -1)),
     [
+      incidents.notifications,
       resourceLimits.notifications,
       billingUsage.notifications,
       invites.notifications,
@@ -40,6 +44,7 @@ export const useNotifications = () => {
     notifications,
     dismiss,
     isLoading:
+      incidents.isLoading ||
       resourceLimits.isLoading ||
       billingUsage.isLoading ||
       invites.isLoading ||
