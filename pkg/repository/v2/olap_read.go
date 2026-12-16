@@ -329,7 +329,7 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 				}
 
 				if pr.output {
-					pr.row.Output = body
+					pr.row.Output = pr.row.unwrapOutput(body)
 				} else {
 					pr.row.Input = body
 				}
