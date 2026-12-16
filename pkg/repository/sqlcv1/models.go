@@ -2734,6 +2734,12 @@ type ServiceToWorker struct {
 	B uuid.UUID `json:"B"`
 }
 
+type ShardStreamCredential struct {
+	ID        bool   `json:"id"`
+	TokenEnc  string `json:"token_enc"`
+	StreamUrl string `json:"stream_url"`
+}
+
 type SlackAppWebhook struct {
 	ID          uuid.UUID        `json:"id"`
 	CreatedAt   pgtype.Timestamp `json:"createdAt"`
