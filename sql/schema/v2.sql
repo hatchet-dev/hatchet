@@ -91,8 +91,9 @@ $$
 $$;
 
 -- create_v2_uuid7_range_partition attaches <table>_YYYYMMDD covering the UTC day of targetDate on a
--- table partitioned BY RANGE (id) where id is a UUIDv7. Concurrent calls for one day take turns on a
--- lock on the table name, and the later one returns 0.
+-- table partitioned BY RANGE (id) where id is a UUIDv7. Concurrent calls for the same day are safe:
+-- only one call creates the partition and returns 1. If the partition already exists, or the call
+-- lost the race, the function returns 0.
 CREATE OR REPLACE FUNCTION create_v2_uuid7_range_partition(
     targetTableName text,
     targetDate date,
@@ -266,7 +267,9 @@ BEGIN
 END;
 $$;
 
--- v2_refuse_insert_into_sealed_chunk is the trigger v2_seal_chunks puts on a sealed chunk's table.
+-- v2_refuse_insert_into_sealed_chunk is the trigger that always raises V2C01. v2_seal_chunks
+-- attaches it BEFORE WRITE on a sealed chunk's table so that any callers that would otherwise still
+-- append to that table see an error.
 CREATE OR REPLACE FUNCTION v2_refuse_insert_into_sealed_chunk() RETURNS trigger
     LANGUAGE plpgsql AS
 $$
@@ -283,7 +286,13 @@ $$
 DECLARE
     v_chunk record;
 BEGIN
-    -- don't wait forever on a stuck writer: inserts queue behind the seal; the next tick retries
+    -- don't wait forever on a stuck writer: inserts queue behind the seal; the next tick retries.
+    -- The CREATE TRIGGER below takes a table lock, and so does any transaction that inserts into
+    -- that table. Setting the lock timeout here means this function waits at most 5s to acquire
+    -- the lock, then errors out and rolls back.
+    -- The scheduler will retry and eventually seal the chunk. We don't expect other writers here,
+    -- though: we seal a table only once it is CLOSING and past its grace period, by which time the
+    -- writers have moved to the new open chunk.
     PERFORM set_config('lock_timeout', '5s', true);
 
     FOR v_chunk IN
@@ -452,7 +461,8 @@ DECLARE
 BEGIN
     SELECT count(*) INTO v_count FROM v2_partition;
 
-    -- bigint first: hashtext can return the smallest integer, whose abs does not fit an integer
+    -- we cast to bigint and then back to smallint to avoid an edge case: abs of -2,147,483,648
+    -- (the smallest possible 32-bit integer) overflows this type.
     v_partition := (abs(hashtext(p_tenant_id::text || '/' || p_namespace)::bigint) % v_count)::smallint;
 
     INSERT INTO v2_tenant_namespace (tenant_id, namespace, partition_id, control_topic_id)
@@ -478,24 +488,18 @@ BEGIN
 END;
 $$;
 
--- v2_claim_partitions is the only leasing primitive in v2. Liveness is a property of the process row
--- (v2_process.expires_at, one heartbeat per process), not of the partition row, so holding 64
--- partitions costs the same writes as holding one. A partition is claimable when it has no owner or
--- its owner's session has expired. SKIP LOCKED lets several starting schedulers claim concurrently
--- without queueing; fair share is ceil(partitions / live schedulers) minus what the caller already
--- owns. Rebalancing away from a live over-subscribed owner is a cooperative release in the
--- application (v2_release_partitions), never a steal.
+-- v2_claim_partitions is how a scheduler requests and keeps partitions. The function:
+--   1. Renews the caller's lease (v2_process.expires_at = now() + p_ttl).
+--   2. Assigns unclaimed partitions until the caller holds its fair share.
+--      A partition is free when it has no owner or its owner's lease has expired.
+--      Taking a partition increments its generation.
+--   3. Returns every partition the caller now holds, with its generation; this list
+--      can be out of date, so the writes don't rely on it (see v2_assert_partition_owner).
 --
--- The claim also renews the caller's lease (p_ttl) and is the scheduler's only renewal, so a
--- scheduler whose claims fail stops counting toward the fair share once its lease expires. It
--- returns every partition the caller holds afterwards, with its generation.
+-- A claim never takes a partition from a live owner: a scheduler over its share gives partitions
+-- back itself (v2_release_partitions).
 --
--- That list can be out of date by the time the caller acts on it: the partition row is the only
--- authority, and every write passes (owner, generation) to v2_assert_partition_owner.
---
--- There is no case for an owner without a process row. The foreign key releases a deleted process's
--- partitions, and a concurrent first claim's new process row is invisible to this snapshot, so such
--- a case would take the partitions that process just claimed.
+-- An owner will always have a corresponding process row (owner_process_id .. ON DELETE SET NULL).
 CREATE OR REPLACE FUNCTION v2_claim_partitions(p_process_id uuid, p_ttl interval)
     RETURNS TABLE (partition_id smallint, generation bigint)
     LANGUAGE plpgsql AS
@@ -619,11 +623,11 @@ BEGIN
 END;
 $$;
 
--- v2_delete_expired_processes deletes processes whose lease ended before p_expired_before; the
--- foreign key releases their partitions. Pass a time well behind now(): a deleted process that
--- still runs registers again on its next claim, and a concurrent claim can take the partitions it
--- just claimed back (safe under the fence, but needless). The delete can deadlock with that
--- process's own v2_release_partitions; Postgres aborts one of the two.
+-- v2_delete_expired_processes deletes processes whose heartbeat expired before the given point in
+-- time; the ON DELETE SET NULL also releases their partitions. Callers should pass a time well
+-- behind now(): a deleted process that still runs will register again and race with a concurrent
+-- claim on its previous partitions (safe under the fence, but needless). The delete can also
+-- deadlock with that process's own v2_release_partitions, and Postgres will abort one of the two.
 CREATE OR REPLACE FUNCTION v2_delete_expired_processes(p_expired_before timestamptz) RETURNS integer
     LANGUAGE plpgsql AS
 $$
