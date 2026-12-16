@@ -288,6 +288,8 @@ type TaskVersionInfo struct {
 	ExecutionTimeout time.Duration
 	// Steps is how many step versions a DAG has
 	Steps int32
+	// readAt is when the OLAP writer's cache read the row (olapRepository.describeVersions)
+	readAt time.Time
 }
 
 // configCacheTTL bounds how stale a cached task version can be on the hot path. A registration

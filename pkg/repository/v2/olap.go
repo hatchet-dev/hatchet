@@ -391,8 +391,11 @@ const (
 	// the hole re-read brings a late one within seconds; past the grace the task predates this
 	// writer's start and the event is dropped, as v1 drops an event whose task meta is gone
 	pendingGrace = 30 * time.Second
-	// versionCacheSize bounds the versions remembered for the tasks created under them
+	// versionCacheSize bounds the versions remembered for the tasks created under them; an entry is
+	// re-read after versionCacheTTL, which bounds how long a registration that rewrote the version row
+	// in place (is_durable, the DAG shape) is projected from the row as it was
 	versionCacheSize = 10_000
+	versionCacheTTL  = time.Minute
 	// tailPage is one read of a namespace's tail; a chunk is read page after page to its end. tailMax
 	// bounds the whole tail a list folds in: the tail is the writer's lag (wake-ups plus a 1 s
 	// backstop, checkpointed every tick), and past this the list is refused rather than served short.
@@ -832,7 +835,7 @@ func (r *olapRepository) describeVersions(ctx context.Context, db sqlcv2.DBTX, i
 	var miss []uuid.UUID
 
 	for _, id := range ids {
-		if v, ok := r.versions.Get(id); ok {
+		if v, ok := r.versions.Get(id); ok && time.Since(v.readAt) < versionCacheTTL {
 			out[id] = v
 		} else {
 			miss = append(miss, id)
@@ -851,6 +854,7 @@ func (r *olapRepository) describeVersions(ctx context.Context, db sqlcv2.DBTX, i
 
 	for _, row := range rows {
 		v := taskVersionInfoOf(row)
+		v.readAt = time.Now()
 		r.versions.Add(v.ID, v)
 		out[v.ID] = v
 	}
