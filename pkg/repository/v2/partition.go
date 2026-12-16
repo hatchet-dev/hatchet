@@ -48,7 +48,9 @@ type PartitionCache struct {
 
 	mu         sync.RWMutex
 	namespaces map[namespaceKey]namespacePlacement
-	active     map[int16]int64
+	// byID is the reverse of namespaces: the surrogate a run-side row carries to its key
+	byID   map[int64]namespaceKey
+	active map[int16]int64
 
 	refreshMu   sync.Mutex
 	lastRefresh time.Time
@@ -138,18 +140,22 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 	}
 
 	namespaces := make(map[namespaceKey]namespacePlacement, len(placements))
+	byID := make(map[int64]namespaceKey, len(placements))
 
 	for _, p := range placements {
 		if p.State != sqlcv2.V2NamespaceStateACTIVE {
 			continue
 		}
 
-		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID.Int64}
+		key := namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}
+		namespaces[key] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID.Int64}
+		byID[p.ID.Int64] = key
 	}
 
 	c.mu.Lock()
 	c.active = active
 	c.namespaces = namespaces
+	c.byID = byID
 	c.lastRefresh = time.Now()
 	c.mu.Unlock()
 
@@ -184,6 +190,41 @@ func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namesp
 	}
 
 	return Placement{}, fmt.Errorf("%w: tenant %s namespace %s", ErrNamespaceNotPlaced, tenantID, namespace)
+}
+
+// ResolveID is Resolve for a row that names its namespace by surrogate (v2_tenant_namespace.id, as
+// the run-side views do): the placement and the namespace's name. A surrogate that is not one of
+// the tenant's namespaces is not found, so a run read by id alone still answers only to its tenant.
+func (c *PartitionCache) ResolveID(ctx context.Context, tenantID uuid.UUID, tenantNamespaceID int64) (Placement, string, error) {
+	key, ok := c.keyOf(tenantID, tenantNamespaceID)
+
+	if !ok {
+		if err := c.refreshIfOlder(ctx, 200*time.Millisecond); err != nil {
+			return Placement{}, "", err
+		}
+
+		if key, ok = c.keyOf(tenantID, tenantNamespaceID); !ok {
+			return Placement{}, "", fmt.Errorf("%w: tenant %s namespace id %d", ErrNamespaceNotPlaced, tenantID, tenantNamespaceID)
+		}
+	}
+
+	p, err := c.Resolve(ctx, key.tenantID, key.namespace)
+
+	return p, key.namespace, err
+}
+
+// keyOf is the (tenant, namespace) a surrogate stands for, when it is one of the tenant's.
+func (c *PartitionCache) keyOf(tenantID uuid.UUID, tenantNamespaceID int64) (namespaceKey, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	key, ok := c.byID[tenantNamespaceID]
+
+	if !ok || key.tenantID != tenantID {
+		return namespaceKey{}, false
+	}
+
+	return key, true
 }
 
 // lookup returns the namespace's placement and when the copy it came from was read.

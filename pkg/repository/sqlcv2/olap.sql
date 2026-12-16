@@ -164,11 +164,12 @@ WHERE
 
 -- name: GetRun :one
 -- A run by id from the core views: the active row, else the finalized one (one day partition).
--- status is the view's own enum as text; the caller maps it to the API's.
+-- status is the view's own enum as text; the caller maps it to the API's. The row names its namespace by
+-- surrogate (tenant_namespace_id); the caller resolves the partition and the name through PartitionCache.
 SELECT
     id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_version_id,
     status::text AS status,
     root_task_id,
@@ -193,7 +194,7 @@ UNION ALL
 SELECT
     id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_version_id,
     status::text AS status,
     root_task_id,

@@ -689,6 +689,12 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 			}
 		}
 
+		if t.ChildSpawnKey != nil && t.ParentTaskID != nil {
+			key := childClaimKey(*t.ParentTaskID, *t.ChildSpawnKey)
+			t.childKey = &key
+			keyed++
+		}
+
 		if t.Config.Idempotency == nil {
 			continue
 		}

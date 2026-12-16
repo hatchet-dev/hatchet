@@ -33,7 +33,9 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		return nil, fmt.Errorf("could not read run %s: %w", id, err)
 	}
 
-	place, err := r.partitions.Resolve(ctx, row.TenantID, row.Namespace)
+	// the row names its namespace by surrogate: the placement and the name come from the cache,
+	// which also checks the namespace is the tenant's
+	place, namespace, err := r.partitions.ResolveID(ctx, row.TenantID, row.TenantNamespaceID)
 
 	if err != nil {
 		return nil, err
@@ -69,7 +71,7 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		FinalizedEventID:   int8Ptr(row.FinalizedEventID),
 		LastEventID:        row.LastEventID,
 		Chunks:             chunksOf(row.ChunkRanges),
-		Namespace:          row.Namespace,
+		Namespace:          namespace,
 		RootTaskID:         row.RootTaskID,
 		RetryCount:         row.RetryCount,
 		AdditionalMetadata: row.AdditionalMetadata,
@@ -152,7 +154,7 @@ func coreStatus(status string, finalized bool) sqlcv2.V2OlapRunStatus {
 		return sqlcv2.V2OlapRunStatus(status)
 	}
 
-	if s := sqlcv2.V2RunStatus(status); s == sqlcv2.V2RunStatusASSIGNED || s == sqlcv2.V2RunStatusRUNNING {
+	if s := sqlcv2.V2RunActiveStatus(status); s == sqlcv2.V2RunActiveStatusASSIGNED || s == sqlcv2.V2RunActiveStatusRUNNING {
 		return sqlcv2.V2OlapRunStatusRUNNING
 	}
 

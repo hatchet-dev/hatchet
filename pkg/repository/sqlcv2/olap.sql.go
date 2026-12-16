@@ -410,7 +410,7 @@ const getRun = `-- name: GetRun :one
 SELECT
     id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_version_id,
     status::text AS status,
     root_task_id,
@@ -435,7 +435,7 @@ UNION ALL
 SELECT
     id,
     tenant_id,
-    namespace,
+    tenant_namespace_id,
     task_version_id,
     status::text AS status,
     root_task_id,
@@ -462,7 +462,7 @@ LIMIT 1
 type GetRunRow struct {
 	ID                 uuid.UUID                                    `json:"id"`
 	TenantID           uuid.UUID                                    `json:"tenant_id"`
-	Namespace          string                                       `json:"namespace"`
+	TenantNamespaceID  int64                                        `json:"tenant_namespace_id"`
 	TaskVersionID      uuid.UUID                                    `json:"task_version_id"`
 	Status             string                                       `json:"status"`
 	RootTaskID         uuid.UUID                                    `json:"root_task_id"`
@@ -482,14 +482,15 @@ type GetRunRow struct {
 }
 
 // A run by id from the core views: the active row, else the finalized one (one day partition).
-// status is the view's own enum as text; the caller maps it to the API's.
+// status is the view's own enum as text; the caller maps it to the API's. The row names its namespace by
+// surrogate (tenant_namespace_id); the caller resolves the partition and the name through PartitionCache.
 func (q *Queries) GetRun(ctx context.Context, db DBTX, id uuid.UUID) (*GetRunRow, error) {
 	row := db.QueryRow(ctx, getRun, id)
 	var i GetRunRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantID,
-		&i.Namespace,
+		&i.TenantNamespaceID,
 		&i.TaskVersionID,
 		&i.Status,
 		&i.RootTaskID,
