@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -49,16 +48,10 @@ func (r *operatorRepository) ListDAGOperators(ctx context.Context) ([]*sqlcv2.V2
 }
 
 func (r *operatorRepository) ListDAGOrchestrationActions(ctx context.Context, tenantID uuid.UUID, namespace string) ([]string, error) {
-	names, err := r.queries.ListDAGNames(ctx, r.pool, sqlcv2.ListDAGNamesParams{TenantID: tenantID, Namespace: namespace})
+	actions, err := r.queries.ListDAGActions(ctx, r.pool, sqlcv2.ListDAGActionsParams{TenantID: tenantID, Namespace: namespace})
 
 	if err != nil {
 		return nil, err
-	}
-
-	actions := make([]string, 0, len(names))
-
-	for _, name := range names {
-		actions = append(actions, repository.DAGOrchestratorActionId(name))
 	}
 
 	// names that differ in case only share an action

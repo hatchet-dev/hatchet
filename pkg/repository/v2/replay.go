@@ -162,7 +162,7 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 
 	var kept []*keptStep
 
-	if cfg.isDAG() {
+	if cfg.IsDAG() {
 		// a step of an earlier run of it is replayed as the whole run
 		for _, step := range steps {
 			if step.entry.TaskID == fromStep {

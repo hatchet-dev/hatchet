@@ -99,39 +99,39 @@ func (q *Queries) GetOperator(ctx context.Context, db DBTX, id uuid.UUID) (*V2Op
 	return &i, err
 }
 
-const listDAGNames = `-- name: ListDAGNames :many
+const listDAGActions = `-- name: ListDAGActions :many
 SELECT DISTINCT
-    name
+    v.action_id
 FROM
-    v2_task_version
+    v2_dag_version d
+JOIN
+    v2_task_version v ON v.id = d.task_version_id
 WHERE
-    tenant_id = $1::uuid
-    AND namespace = $2::text
-    AND kind = 'DAG'
-    AND parent_task_version_id IS NULL
-    AND is_latest
-    AND deleted_at IS NULL
+    d.tenant_id = $1::uuid
+    AND d.namespace = $2::text
+    AND v.deleted_at IS NULL
 `
 
-type ListDAGNamesParams struct {
+type ListDAGActionsParams struct {
 	TenantID  uuid.UUID `json:"tenant_id"`
 	Namespace string    `json:"namespace"`
 }
 
-// The names of the namespace's DAGs, whose runs the DAG operator runs.
-func (q *Queries) ListDAGNames(ctx context.Context, db DBTX, arg ListDAGNamesParams) ([]string, error) {
-	rows, err := db.Query(ctx, listDAGNames, arg.TenantID, arg.Namespace)
+// The orchestrator actions of the namespace's DAGs, whose runs the DAG operator runs: every live
+// version's, since runs of an older version are still the operator's.
+func (q *Queries) ListDAGActions(ctx context.Context, db DBTX, arg ListDAGActionsParams) ([]string, error) {
+	rows, err := db.Query(ctx, listDAGActions, arg.TenantID, arg.Namespace)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var action_id string
+		if err := rows.Scan(&action_id); err != nil {
 			return nil, err
 		}
-		items = append(items, name)
+		items = append(items, action_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -39,19 +39,19 @@ WHERE
 ORDER BY
     o.id;
 
--- name: ListDAGNames :many
--- The names of the namespace's DAGs, whose runs the DAG operator runs.
+-- name: ListDAGActions :many
+-- The orchestrator actions of the namespace's DAGs, whose runs the DAG operator runs: every live
+-- version's, since runs of an older version are still the operator's.
 SELECT DISTINCT
-    name
+    v.action_id
 FROM
-    v2_task_version
+    v2_dag_version d
+JOIN
+    v2_task_version v ON v.id = d.task_version_id
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
-    AND kind = 'DAG'
-    AND parent_task_version_id IS NULL
-    AND is_latest
-    AND deleted_at IS NULL;
+    d.tenant_id = @tenant_id::uuid
+    AND d.namespace = @namespace::text
+    AND v.deleted_at IS NULL;
 
 -- name: CountOperatorActions :one
 SELECT

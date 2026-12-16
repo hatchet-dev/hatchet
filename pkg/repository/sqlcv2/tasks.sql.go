@@ -141,8 +141,8 @@ SELECT
     t.root_task_id,
     t.additional_metadata,
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
-    (v.kind = 'DURABLE_TASK' OR (v.kind = 'DAG' AND v.parent_task_version_id IS NULL))::boolean AS is_durable,
-    (v.kind = 'DAG' AND v.parent_task_version_id IS NULL)::boolean AS is_dag,
+    v.is_durable,
+    EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id)::boolean AS is_dag,
     v.name AS version_name,
     t.action_id,
     d.invocation_count,
@@ -282,7 +282,7 @@ const getTaskWaiter = `-- name: GetTaskWaiter :one
 SELECT
     w.task_id,
     w.durable_node_id,
-    COALESCE(v.kind = 'DAG', false)::boolean AS waiter_is_dag
+    COALESCE(EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id), false)::boolean AS waiter_is_dag
 FROM
     v2_wait_condition w
 LEFT JOIN
@@ -412,7 +412,7 @@ SELECT
     (t.retry_count + t.internal_retry_count)::integer AS attempt,
     t.internal_retry_count,
     v.max_reassignments,
-    (v.kind = 'DURABLE_TASK' OR (v.kind = 'DAG' AND v.parent_task_version_id IS NULL))::boolean AS is_durable,
+    v.is_durable,
     d.invocation_count,
     t.rate_limit_keys,
     t.rate_limit_units,
@@ -550,6 +550,7 @@ WITH candidates AS (
     SELECT
         a.id,
         a.task_version_id,
+        a.root_task_id,
         CASE WHEN a.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING' ELSE 'QUEUED' END AS status,
         a.parent_task_id,
         a.triggering_event_id,
@@ -565,6 +566,7 @@ WITH candidates AS (
     SELECT
         f.id,
         f.task_version_id,
+        f.root_task_id,
         CASE WHEN f.status = 'SKIPPED' THEN 'COMPLETED' ELSE f.status::text END,
         f.parent_task_id,
         f.triggering_event_id,
@@ -584,9 +586,11 @@ FROM
 JOIN
     v2_task_version v ON v.id = c.task_version_id
 LEFT JOIN
-    v2_task_version pv ON pv.id = v.parent_task_version_id
+    v2_dag_step ds ON ds.task_version_id = v.id
+LEFT JOIN
+    v2_task_version pv ON pv.id = ds.dag_task_version_id
 WHERE
-    (CASE WHEN $1::boolean THEN v.kind <> 'DAG' ELSE v.parent_task_version_id IS NULL END)
+    (CASE WHEN $1::boolean THEN NOT EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id) ELSE c.root_task_id = c.id END)
     AND ($2::text[] IS NULL OR c.status = ANY($2::text[]))
     AND ($3::jsonb IS NULL OR c.additional_metadata @> $3::jsonb)
     AND ($4::uuid IS NULL OR c.parent_task_id = $4::uuid)
