@@ -91,6 +91,10 @@ var ErrIdempotencyKeyExpression = errors.New("could not evaluate idempotency key
 // writes nothing when a child is refused, so the second child would name a run that does not exist.
 var ErrIdempotencyKeyShared = errors.New("children of one durable spawn share an idempotency key")
 
+// ErrInvalidPriority: a trigger named a priority outside 1..3 (the run tables CHECK the range; the
+// handlers refuse it before the write).
+var ErrInvalidPriority = errors.New("priority must be between 1 and 3")
+
 func (t *CreateTaskOpts) priority() int32 {
 	if t.Priority != nil {
 		return *t.Priority
@@ -187,7 +191,6 @@ var finalEventKinds = map[TaskFinalStatus]EventKind{
 type TaskCreatedHeader struct {
 	Namespace           string                  `json:"namespace"`
 	TaskVersionID       uuid.UUID               `json:"task_version_id"`
-	Revision            int64                   `json:"revision"`
 	ActionID            string                  `json:"action_id"`
 	Queue               string                  `json:"queue"`
 	Priority            int32                   `json:"priority"`
@@ -444,6 +447,12 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 }
 
 func (r *viewController) createTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, spawn *DurableSpawn, tasks []CreateTaskOpts) (collisions []IdempotencyCollision, err error) {
+	for i := range tasks {
+		if p := tasks[i].Priority; p != nil && (*p < 1 || *p > 3) {
+			return nil, fmt.Errorf("%w, got %d", ErrInvalidPriority, *p)
+		}
+	}
+
 	err = r.retryOnSealedChunk(ctx, func() error {
 		collisions, err = r.createTasksInChunk(ctx, tenantID, namespace, events, spawn, tasks)
 		return err
@@ -557,7 +566,6 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 		header := TaskCreatedHeader{
 			Namespace:           namespace,
 			TaskVersionID:       t.Config.ID,
-			Revision:            t.Config.Revision,
 			ActionID:            t.Config.ActionID,
 			Queue:               t.Config.ActionID,
 			Priority:            t.priority(),

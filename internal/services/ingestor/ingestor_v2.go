@@ -167,7 +167,7 @@ func v2WriteError(err error) error {
 		return connect.NewError(connect.CodeUnavailable, err)
 	}
 
-	if errors.Is(err, repov2.ErrIdempotencyKeyExpression) {
+	if errors.Is(err, repov2.ErrIdempotencyKeyExpression) || errors.Is(err, repov2.ErrInvalidPriority) {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
 

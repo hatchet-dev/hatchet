@@ -593,7 +593,7 @@ func (a *AdminServiceImpl) v2WriteError(err error) error {
 		return connect.NewError(connect.CodeUnavailable, err)
 	}
 
-	if errors.Is(err, repov2.ErrIdempotencyKeyExpression) || errors.Is(err, repov2.ErrIdempotencyKeyShared) {
+	if errors.Is(err, repov2.ErrIdempotencyKeyExpression) || errors.Is(err, repov2.ErrIdempotencyKeyShared) || errors.Is(err, repov2.ErrInvalidPriority) {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
