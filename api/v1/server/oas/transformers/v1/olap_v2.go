@@ -65,7 +65,7 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 	isDurable := run.IsDurable
 	stepID := run.TaskVersionID
 	versionID := run.TaskVersionID
-	displayName := run.DisplayName
+	workflowName := run.WorkflowName()
 	additionalMetadata := jsonToMap(run.AdditionalMetadata)
 
 	input := jsonToMap(run.Input)
@@ -88,7 +88,7 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 		Output:                output,
 		Type:                  v2Kind(run.IsDAG),
 		CreatedAt:             createdAt,
-		DisplayName:           run.DisplayName,
+		DisplayName:           run.APIDisplayName(),
 		Duration:              v2Duration(run),
 		StartedAt:             run.StartedAt,
 		FinishedAt:            run.FinishedAt,
@@ -97,7 +97,7 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 		Status:                v2Status(run.Status),
 		TenantId:              run.TenantID,
 		WorkflowId:            run.TaskVersionID,
-		WorkflowName:          &displayName,
+		WorkflowName:          &workflowName,
 		TaskId:                v2TaskID(run.ID),
 		TaskInsertedAt:        createdAt,
 		TaskExternalId:        run.ID,
@@ -112,6 +112,11 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 		PayloadsRestricted:    payloadsRestricted,
 		NumSpawnedChildren:    max(spawned, len(children)),
 		IdempotencyKey:        run.IdempotencyKey,
+	}
+
+	if run.ActionID != "" {
+		actionID := run.ActionID
+		summary.ActionId = &actionID
 	}
 
 	if children != nil {
@@ -144,7 +149,7 @@ func V2RunToWorkflowRun(run *repov2.RunRow, opts ...PayloadOption) gen.V1Workflo
 	return gen.V1WorkflowRun{
 		AdditionalMetadata:   &additionalMetadata,
 		CreatedAt:            &createdAt,
-		DisplayName:          run.DisplayName,
+		DisplayName:          run.APIDisplayName(),
 		Duration:             v2Duration(run),
 		ErrorMessage:         v2ErrorMessage(run),
 		FinishedAt:           run.FinishedAt,
@@ -179,8 +184,9 @@ var v2TaskEventTypes = map[repov2.EventKind]enums.V1EventTypeOlap{
 }
 
 // V2TaskEventsToGen is ToTaskRunEventMany / ToWorkflowRunTaskRunEventsMany for a v2 task's topic.
-func V2TaskEventsToGen(events []*repov2.TaskEvent, displayName string, opts ...PayloadOption) []gen.V1TaskEvent {
+func V2TaskEventsToGen(events []*repov2.TaskEvent, task *repov2.RunRow, opts ...PayloadOption) []gen.V1TaskEvent {
 	o := applyPayloadOptions(opts)
+	displayName := task.APIDisplayName()
 	out := make([]gen.V1TaskEvent, 0, len(events))
 	// a report without an attempt is on the task's current one: the last attempt seen
 	current := 0
@@ -326,7 +332,7 @@ func V2RunToTaskTiming(run *repov2.RunRow, depth int) gen.V1TaskTiming {
 		StartedAt:            run.StartedAt,
 		FinishedAt:           run.FinishedAt,
 		Status:               v2Status(run.Status),
-		TaskDisplayName:      run.DisplayName,
+		TaskDisplayName:      run.APIDisplayName(),
 		TaskExternalId:       run.ID,
 		TaskId:               v2TaskID(run.ID),
 		TaskInsertedAt:       createdAt,

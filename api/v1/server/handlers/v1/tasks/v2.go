@@ -56,7 +56,7 @@ func (t *TasksService) eventsV2(ctx echo.Context, run *repov2.RunRow, limit, off
 		return nil, err
 	}
 
-	rows := transformers.V2TaskEventsToGen(events, run.DisplayName)
+	rows := transformers.V2TaskEventsToGen(events, run)
 
 	// v1 orders the timeline newest first and pages it
 	slices.Reverse(rows)

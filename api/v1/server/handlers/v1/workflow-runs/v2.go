@@ -1,6 +1,7 @@
 package workflowruns
 
 import (
+	"cmp"
 	"context"
 	"sort"
 	"strings"
@@ -137,8 +138,10 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 		}
 	}
 
-	// a DAG run's tasks ride along as its children, as the v1 run list nests them
+	// a DAG run's tasks ride along as its children, as the v1 run list nests them, and roll its
+	// status up
 	children := make(map[uuid.UUID][]gen.V1TaskSummary)
+	steps := make(map[uuid.UUID][]*repov2.RunRow)
 
 	if !request.Params.OnlyTasks {
 		var dagIDs []uuid.UUID
@@ -163,8 +166,13 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 			}
 
 			for _, row := range rows {
+				steps[*row.ParentTaskID] = append(steps[*row.ParentTaskID], row)
 				children[*row.ParentTaskID] = append(children[*row.ParentTaskID], transformers.V2RunToTaskSummary(row, nil, 0, transformers.WithPayloads(canViewPayloads)))
 			}
+		}
+
+		for _, run := range runs {
+			repov2.RollupDAGStatus(run, steps[run.ID])
 		}
 	}
 
@@ -224,7 +232,7 @@ func (t *V1WorkflowRunsService) displayNamesV2(ctx context.Context, tenantID uui
 	for _, run := range runs {
 		createdAt := run.CreatedAt()
 		rows = append(rows, gen.V1WorkflowRunDisplayName{
-			DisplayName: run.DisplayName,
+			DisplayName: run.APIDisplayName(),
 			Metadata:    gen.APIResourceMeta{Id: run.ID.String(), CreatedAt: createdAt, UpdatedAt: createdAt},
 		})
 	}
@@ -279,7 +287,7 @@ func v2Run(ctx echo.Context) *repov2.RunRow {
 }
 
 // tasksOf is the tasks of a run as the details list them: the run itself for a task, the children
-// for a DAG; with the payloads when asked.
+// for a DAG (whose status they roll up); with the payloads when asked.
 func (t *V1WorkflowRunsService) tasksOf(ctx context.Context, run *repov2.RunRow, payloads bool) ([]*repov2.RunRow, error) {
 	olap := t.config.V2.OLAP()
 	tasks := []*repov2.RunRow{run}
@@ -292,6 +300,7 @@ func (t *V1WorkflowRunsService) tasksOf(ctx context.Context, run *repov2.RunRow,
 		}
 
 		tasks = children
+		repov2.RollupDAGStatus(run, children)
 	}
 
 	if payloads {
@@ -320,7 +329,7 @@ func (t *V1WorkflowRunsService) taskEventsOf(ctx context.Context, run *repov2.Ru
 			return nil, err
 		}
 
-		out = append(out, transformers.V2TaskEventsToGen(events, task.DisplayName, transformers.WithPayloads(payloads))...)
+		out = append(out, transformers.V2TaskEventsToGen(events, task, transformers.WithPayloads(payloads))...)
 	}
 
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Id < out[j].Id })
@@ -339,7 +348,7 @@ func (t *V1WorkflowRunsService) shapeOf(ctx context.Context, run *repov2.RunRow,
 		return []gen.WorkflowRunShapeItemForWorkflowRunDetails{{
 			StepId:          run.TaskVersionID,
 			TaskExternalId:  run.ID,
-			TaskName:        run.DisplayName,
+			TaskName:        cmp.Or(run.TaskName, run.DisplayName),
 			ChildrenStepIds: []uuid.UUID{},
 		}}, nil
 	}
@@ -465,8 +474,16 @@ func (t *V1WorkflowRunsService) taskEventsV2(ctx echo.Context, run *repov2.RunRo
 
 func (t *V1WorkflowRunsService) timingsV2(ctx echo.Context, run *repov2.RunRow, depth int32) (gen.V1WorkflowRunGetTimingsResponseObject, error) {
 	reqCtx := ctx.Request().Context()
-	rows := []gen.V1TaskTiming{transformers.V2RunToTaskTiming(run, 0)}
+
+	type level struct {
+		depth int
+		row   *repov2.RunRow
+	}
+
+	all := []level{{0, run}}
+	byParent := make(map[uuid.UUID][]*repov2.RunRow)
 	parents := []uuid.UUID{run.ID}
+	listed := 0
 
 	// the spawn tree, one level per depth, through the children index
 	for d := 1; d <= int(depth) && len(parents) > 0; d++ {
@@ -476,12 +493,43 @@ func (t *V1WorkflowRunsService) timingsV2(ctx echo.Context, run *repov2.RunRow, 
 			return nil, err
 		}
 
+		listed = d
 		parents = parents[:0]
 
 		for _, child := range children {
-			rows = append(rows, transformers.V2RunToTaskTiming(child, d))
+			all = append(all, level{d, child})
+			byParent[*child.ParentTaskID] = append(byParent[*child.ParentTaskID], child)
 			parents = append(parents, child.ID)
 		}
+	}
+
+	// a DAG's status is its steps' (RollupDAGStatus): the level below it, listed for the status alone
+	// when the tree stops at the DAG
+	var boundary []uuid.UUID
+
+	for _, l := range all {
+		if l.depth == listed && l.row.IsDAG {
+			boundary = append(boundary, l.row.ID)
+		}
+	}
+
+	if len(boundary) > 0 {
+		steps, err := t.config.V2.OLAP().ListChildren(reqCtx, run.TenantID, boundary)
+
+		if err != nil {
+			return nil, err
+		}
+
+		for _, step := range steps {
+			byParent[*step.ParentTaskID] = append(byParent[*step.ParentTaskID], step)
+		}
+	}
+
+	rows := make([]gen.V1TaskTiming, 0, len(all))
+
+	for _, l := range all {
+		repov2.RollupDAGStatus(l.row, byParent[l.row.ID])
+		rows = append(rows, transformers.V2RunToTaskTiming(l.row, l.depth))
 	}
 
 	return gen.V1WorkflowRunGetTimings200JSONResponse(gen.V1TaskTimingList{Rows: DFSOrder(rows)}), nil

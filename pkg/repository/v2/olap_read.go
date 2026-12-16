@@ -45,10 +45,11 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		return nil, err
 	}
 
-	var isDAG, isDurable bool
+	// the version row: the kind, and the task's name (the view's display name is the version's)
+	v, ok := versions[row.TaskVersionID]
 
-	if v, ok := versions[row.TaskVersionID]; ok {
-		isDAG, isDurable = v.IsDAG, v.IsDurable
+	if !ok {
+		v = &TaskVersionInfo{ID: row.TaskVersionID, Name: row.DisplayName}
 	}
 
 	// the view row carries every display field but the trigger (and a finalized run's metadata);
@@ -58,8 +59,8 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		TenantID:           row.TenantID,
 		TenantNamespaceID:  place.TenantNamespaceID,
 		TaskVersionID:      row.TaskVersionID,
-		IsDAG:              isDAG,
-		IsDurable:          isDurable,
+		IsDAG:              v.IsDAG,
+		IsDurable:          v.IsDurable,
 		IsRoot:             row.RootTaskID == row.ID,
 		Status:             coreStatus(row.Status, row.Finalized),
 		ParentTaskID:       row.ParentTaskID,
@@ -70,7 +71,6 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		Chunks:             chunksOf(row.ChunkRanges),
 		Namespace:          row.Namespace,
 		RootTaskID:         row.RootTaskID,
-		DisplayName:        row.DisplayName,
 		RetryCount:         row.RetryCount,
 		AdditionalMetadata: row.AdditionalMetadata,
 		StartedAt:          timePtr(row.StartedAt),
@@ -78,6 +78,8 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		ErrorMessage:       textPtr(row.ErrorMessage),
 		joined:             true,
 	}
+
+	run.setVersion(v)
 
 	if len(run.Chunks) > 0 {
 		run.CreatedChunkID = run.Chunks[0]
@@ -107,6 +109,8 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		var h TaskCreatedHeader
 
 		if hb, err := HeaderOf(created.Payload); err == nil && json.Unmarshal(hb, &h) == nil {
+			run.setAction(h.ActionID)
+
 			if h.Trigger != nil {
 				run.TriggeringEventID = &h.Trigger.EventID
 			}
@@ -129,7 +133,9 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		}
 
 		if final != nil {
-			run.Output, _ = BodyOf(final.Payload)
+			if body, err := BodyOf(final.Payload); err == nil {
+				run.Output = run.unwrapOutput(body)
+			}
 		}
 	}
 
@@ -283,7 +289,7 @@ func (r *olapRepository) ReadPayloads(ctx context.Context, rows []*RunRow, input
 			}
 
 			if pr.output {
-				pr.row.Output = body
+				pr.row.Output = pr.row.unwrapOutput(body)
 			} else {
 				pr.row.Input = body
 			}
@@ -331,7 +337,7 @@ func (r *olapRepository) ListTaskEvents(ctx context.Context, run *RunRow, payloa
 		}
 
 		for _, ev := range found[i] {
-			out = append(out, taskEventsOf(run.ID, ev, payloads)...)
+			out = append(out, taskEventsOf(run, ev, payloads)...)
 		}
 	}
 
@@ -349,8 +355,8 @@ var timelineKinds = []EventKind{
 // taskEventsOf is one log row of a task's topic as activity events; none for the kinds the activity
 // does not show. A retry's TASK_REQUEUED is two events, as v1 shows a retried attempt: the attempt's
 // FAILED, then RETRYING.
-func taskEventsOf(taskID uuid.UUID, row LogEvent, payloads bool) []*TaskEvent {
-	kind := row.Kind
+func taskEventsOf(run *RunRow, row LogEvent, payloads bool) []*TaskEvent {
+	taskID, kind := run.ID, row.Kind
 
 	if !slices.Contains(timelineKinds, kind) {
 		return nil
@@ -430,7 +436,9 @@ func taskEventsOf(taskID uuid.UUID, row LogEvent, payloads bool) []*TaskEvent {
 		}
 
 		if kind == EventKindTaskCompleted && payloads {
-			ev.Output, _ = BodyOf(row.Payload)
+			if body, err := BodyOf(row.Payload); err == nil {
+				ev.Output = run.unwrapOutput(body)
+			}
 		}
 	}
 
@@ -607,12 +615,14 @@ func (r *olapRepository) fillVersions(ctx context.Context, db sqlcv2.DBTX, rows 
 			continue
 		}
 
-		if v, ok := versions[row.TaskVersionID]; ok {
-			row.DisplayName = v.Name
-		} else {
+		v, ok := versions[row.TaskVersionID]
+
+		if !ok {
 			// the version row is gone: the id as the name, as the writer projects it
-			row.DisplayName = row.TaskVersionID.String()
+			v = &TaskVersionInfo{ID: row.TaskVersionID, Name: row.TaskVersionID.String(), IsDAG: row.IsDAG}
 		}
+
+		row.setVersion(v)
 	}
 
 	return nil
@@ -739,6 +749,7 @@ func (r *RunRow) fillFrom(rows []EventRow) error {
 			}
 
 			r.RootTaskID = h.RootTaskID
+			r.setAction(h.ActionID)
 
 			continue
 		}

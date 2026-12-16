@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -159,9 +161,16 @@ type RunRow struct {
 	FinishedAt         *time.Time
 
 	// Namespace is the core view row's; empty on an OLAP row (the namespace is the tenant_namespace_id's)
-	Namespace    string
-	RootTaskID   uuid.UUID
-	DisplayName  string
+	Namespace  string
+	RootTaskID uuid.UUID
+	// DisplayName is the version's name: the workflow's for a DAG run or a standalone task, the
+	// "<dag>/<step>" of a step version. APIDisplayName is what the API shows.
+	DisplayName string
+	// TaskName is the task's name as the SDKs know it (v1's step readable id): the key of the run's
+	// result and of the task's TASK_COMPLETED body; empty for a DAG run
+	TaskName string
+	// ActionID is the version's action id; empty for a DAG run
+	ActionID     string
 	RetryCount   int32
 	ErrorMessage *string
 	// Input and Output are filled by ReadPayloads (nil otherwise)
@@ -174,6 +183,91 @@ type RunRow struct {
 
 // CreatedAt is the creation time the UUIDv7 carries.
 func (r *RunRow) CreatedAt() time.Time { return uuidv7Time(r.ID) }
+
+// setVersion sets what the row shows of its version: the display name, and the task's name and
+// action until setAction reads the run's own.
+func (r *RunRow) setVersion(v *TaskVersionInfo) {
+	r.DisplayName = v.Name
+	r.setAction(v.ActionID)
+}
+
+// setAction sets the task's name and action from an action id: the run's own (TASK_CREATED, which a
+// re-registration of the version cannot change) when the header was read, the version's before. The
+// DAG orchestrator's action makes the row a DAG run (the version row can be gone).
+func (r *RunRow) setAction(actionID string) {
+	if actionID == "" {
+		return
+	}
+
+	if repository.IsDAGOrchestratorActionId(actionID) {
+		r.IsDAG, r.TaskName, r.ActionID = true, "", ""
+		return
+	}
+
+	r.TaskName, r.ActionID = TaskName(r.DisplayName, actionID), actionID
+}
+
+// WorkflowName is the name of the run's workflow: the DAG's for a step (whose version is named
+// "<dag>/<step>"), the version's otherwise.
+func (r *RunRow) WorkflowName() string {
+	if r.TaskName != "" {
+		if name, ok := strings.CutSuffix(r.DisplayName, "/"+r.TaskName); ok {
+			return name
+		}
+	}
+
+	return r.DisplayName
+}
+
+// APIDisplayName is the display name as v1 shows a run: "<name>-<created at, unix ms>", the name a
+// task's (v1's step readable id) or a DAG run's workflow's. The SDKs' test helpers find a task by it.
+func (r *RunRow) APIDisplayName() string {
+	name := r.TaskName
+
+	if name == "" {
+		name = r.DisplayName
+	}
+
+	return fmt.Sprintf("%s-%d", name, r.CreatedAt().UnixMilli())
+}
+
+// unwrapOutput is a task's output as the worker returned it: the dispatcher stores a TASK_COMPLETED
+// body as {name: output} (output.go); a DAG run's body is its result, {step: output} by step, and
+// is kept.
+func (r *RunRow) unwrapOutput(body []byte) []byte {
+	if r.IsDAG {
+		return body
+	}
+
+	return UnwrapOutput(body, r.TaskName, r.DisplayName)
+}
+
+// RollupDAGStatus sets a live DAG run's status as v1 rolls it up from its steps: QUEUED while every
+// step created so far is queued and none has run (or none is yet), RUNNING otherwise (v1 keeps the
+// status it had when every task is queued, so steps all waiting on a retry leave it RUNNING). A
+// finalized run keeps its final status. The DAG run's own lifecycle (the operator takes and starts
+// the orchestrator at once) says nothing of its progress: a DAG whose first step waits on a
+// condition is QUEUED, as on v1.
+func RollupDAGStatus(run *RunRow, steps []*RunRow) {
+	if !run.IsDAG {
+		return
+	}
+
+	switch run.Status {
+	case sqlcv2.V2OlapRunStatusCOMPLETED, sqlcv2.V2OlapRunStatusFAILED, sqlcv2.V2OlapRunStatusCANCELLED:
+		return
+	case sqlcv2.V2OlapRunStatusQUEUED, sqlcv2.V2OlapRunStatusRUNNING:
+	}
+
+	run.Status = sqlcv2.V2OlapRunStatusQUEUED
+
+	for _, step := range steps {
+		if step.Status != sqlcv2.V2OlapRunStatusQUEUED || step.StartedAt != nil || step.RetryCount > 0 {
+			run.Status = sqlcv2.V2OlapRunStatusRUNNING
+			return
+		}
+	}
+}
 
 // TaskEvent is one event of a task's activity, from its topic.
 type TaskEvent struct {
@@ -982,10 +1076,11 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 				Chunks:             []int64{row.ChunkID},
 				Namespace:          t.ns.Namespace,
 				RootTaskID:         h.RootTaskID,
-				DisplayName:        v.Name,
 				AdditionalMetadata: h.AdditionalMetadata,
 				joined:             true,
 			}
+			tt.created.setVersion(v)
+			tt.created.setAction(h.ActionID)
 			tt.lastID = row.ID
 		}
 	}
