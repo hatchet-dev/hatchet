@@ -10,10 +10,12 @@ import (
 )
 
 type OptimisticTx struct {
-	tx         sqlcv1.DBTX
-	commit     func(ctx context.Context) error
-	rollback   func()
-	postCommit []func()
+	tx           sqlcv1.DBTX
+	commit       func(ctx context.Context) error
+	rollback     func()
+	postCommit   []func()
+	postRollback []func()
+	committed    bool
 }
 
 func (s *sharedRepository) PrepareOptimisticTx(ctx context.Context, tenantId uuid.UUID) (*OptimisticTx, error) {
@@ -35,12 +37,19 @@ func (o *OptimisticTx) AddPostCommit(f func()) {
 	o.postCommit = append(o.postCommit, f)
 }
 
+// AddPostRollback registers f to run if the transaction is rolled back instead of committed.
+func (o *OptimisticTx) AddPostRollback(f func()) {
+	o.postRollback = append(o.postRollback, f)
+}
+
 func (o *OptimisticTx) Commit(ctx context.Context) error {
 	err := o.commit(ctx)
 
 	if err != nil {
 		return err
 	}
+
+	o.committed = true
 
 	for _, f := range o.postCommit {
 		doCallback(f)
@@ -51,6 +60,16 @@ func (o *OptimisticTx) Commit(ctx context.Context) error {
 
 func (o *OptimisticTx) Rollback() {
 	o.rollback()
+
+	if o.committed {
+		return
+	}
+
+	for _, f := range o.postRollback {
+		f()
+	}
+
+	o.postRollback = nil
 }
 
 func doCallback(f func()) {

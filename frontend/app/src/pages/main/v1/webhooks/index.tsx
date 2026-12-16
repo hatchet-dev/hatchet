@@ -42,6 +42,7 @@ import {
   V1WebhookHMACEncoding,
   V1WebhookSourceName,
 } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { docsPages } from '@/lib/generated/docs';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AlertTriangle, Check, Copy, Lightbulb, Webhook } from 'lucide-react';
@@ -454,7 +455,7 @@ const CreateWebhookModal = () => {
   const copyToClipboard = useCallback(async () => {
     if (webhookName) {
       try {
-        await navigator.clipboard.writeText(createWebhookURL(webhookName));
+        await copyTextToClipboard(createWebhookURL(webhookName));
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
       } catch (error) {

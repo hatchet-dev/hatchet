@@ -1,4 +1,5 @@
 import { Button } from '../ui/button';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { CheckIcon, CopyIcon } from 'lucide-react';
 import { useState } from 'react';
 
@@ -14,9 +15,7 @@ export function CopyWorkflowConfigButton({
       variant="outline"
       size="sm"
       onClick={() => {
-        void navigator.clipboard.writeText(
-          JSON.stringify(workflowConfig ?? {}),
-        );
+        void copyTextToClipboard(JSON.stringify(workflowConfig ?? {}));
         setCopySuccess(true);
         setTimeout(() => setCopySuccess(false), 2000);
       }}

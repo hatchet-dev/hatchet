@@ -18,6 +18,7 @@ import {
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
 import type { V1TaskStatus, V1TaskSummary } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { cn } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { ChevronDownIcon, ChevronRightIcon } from '@heroicons/react/24/outline';
@@ -75,7 +76,7 @@ function IdempotencyKeyCell({
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    void navigator.clipboard.writeText(value);
+    void copyTextToClipboard(value);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -469,7 +470,7 @@ export const columns: (
             {
               label: 'Copy Run Id',
               onClick: () => {
-                void navigator.clipboard.writeText(row.original.metadata.id);
+                void copyTextToClipboard(row.original.metadata.id);
               },
             },
             ...(onReplayAsNew
