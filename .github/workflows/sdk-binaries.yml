@@ -11,8 +11,8 @@ on:
 
 jobs:
   build:
-    # Build against the same Ubuntu release as the SDK runners.
-    runs-on: ubuntu-24.04
+    # Publish from the same Ubicloud cache backend as the SDK runners.
+    runs-on: ubicloud-standard-8
     permissions:
       contents: read
     outputs:
@@ -44,9 +44,9 @@ jobs:
           printf 'python=%s\nruby=%s\ntypescript=%s\n' "$python" "$ruby" "$typescript" >> "$GITHUB_OUTPUT"
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: ./.github/actions/setup-go-test
         with:
-          go-version-file: go.mod
+          variant: sdk-servers
 
       - name: Build and pack servers
         shell: bash
@@ -65,3 +65,11 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+
+      # Keep the artifact available for cache outages and partial reruns.
+      - name: Cache test servers for this run
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/sdk-servers.tar.zst
+          key: sdk-servers-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
