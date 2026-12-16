@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -65,7 +66,15 @@ func TestLoadCLI(t *testing.T) {
 	}
 
 	// Leave headroom for the global concurrency key while the backlog drains.
-	const eventsPerSecond = 25
+	eventsPerSecond := 25
+	if v := os.Getenv("HATCHET_LOADTEST_EVENTS_PER_SECOND"); v != "" {
+		rate, err := strconv.Atoi(v)
+		if err != nil || rate <= 0 {
+			t.Fatalf("invalid HATCHET_LOADTEST_EVENTS_PER_SECOND=%q", v)
+		}
+		eventsPerSecond = rate
+	}
+
 	tests := []struct {
 		name    string
 		config  LoadTestConfig
@@ -145,7 +154,7 @@ func TestLoadCLI(t *testing.T) {
 			name: "test for many queued events and little worker throughput",
 			config: LoadTestConfig{
 				Delay:                    0 * time.Second,
-				WorkerDelay:              10*time.Second + 1100*time.Second/eventsPerSecond, // registration pause plus ~1100 queued events
+				WorkerDelay:              10*time.Second + 1100*time.Second/time.Duration(eventsPerSecond), // registration pause plus ~1100 queued events
 				Concurrency:              0,
 				Slots:                    100,
 				FailureRate:              0.0,

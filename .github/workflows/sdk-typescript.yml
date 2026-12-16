@@ -4,8 +4,9 @@ on:
   pull_request:
     paths:
       - ".github/**"
-      - "hack/ci/typescript-e2e.sh"
+      - "hack/ci/compose.sh"
       - "hack/ci/wait-for-http.sh"
+      - "hack/ci/typescript-e2e.sh"
       - "api/**"
       - "api-contracts/**"
       - "internal/**"

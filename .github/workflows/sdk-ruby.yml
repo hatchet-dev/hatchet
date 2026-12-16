@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "hack/ci/compose.sh"
+      - "hack/ci/wait-for-http.sh"
       - "api/**"
       - "api-contracts/**"
       - "internal/**"
