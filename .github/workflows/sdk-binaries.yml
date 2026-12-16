@@ -1,0 +1,66 @@
+name: Build SDK test servers
+on:
+  workflow_call:
+    outputs:
+      python:
+        value: ${{ jobs.build.outputs.python }}
+      ruby:
+        value: ${{ jobs.build.outputs.ruby }}
+      typescript:
+        value: ${{ jobs.build.outputs.typescript }}
+
+jobs:
+  build:
+    runs-on: ubicloud-standard-8
+    permissions:
+      contents: read
+    outputs:
+      python: ${{ steps.suites.outputs.python }}
+      ruby: ${{ steps.suites.outputs.ruby }}
+      typescript: ${{ steps.suites.outputs.typescript }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Select SDK suites from the PR merge diff
+        id: suites
+        if: github.event_name == 'pull_request'
+        run: |
+          # Compare the tested merge tree with its base parent. Include both
+          # sides of renames and fail the job on a diff error.
+          git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/sdk-paths"
+          python=false ruby=false typescript=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              sdks/python/*|hack/ci/pytest_shard.py) python=true ;;
+              sdks/ruby/*) ruby=true ;;
+              sdks/typescript/*|sdks/typescript-serverless/*|sdks/typescript-sandbox/*|sdks/typescript-pi-durable/*|examples/serverless/cloudflare-workers/*|hack/ci/typescript-e2e.sh) typescript=true ;;
+              .github/*|api/*|api-contracts/*|internal/*|pkg/*|hack/ci/compose.sh|hack/ci/wait-for-http.sh)
+                python=true ruby=true typescript=true ;;
+            esac
+          done < "$RUNNER_TEMP/sdk-paths"
+          printf 'python=%s\nruby=%s\ntypescript=%s\n' "$python" "$ruby" "$typescript" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build and pack servers
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/sdk-servers"
+          go build -ldflags="-s -w" -o "$RUNNER_TEMP/sdk-servers/" \
+            ./cmd/hatchet-engine ./cmd/hatchet-api ./cmd/hatchet-admin ./cmd/hatchet-migrate
+          # Preserve executable permissions and avoid recompressing the archive on upload.
+          tar -C "$RUNNER_TEMP/sdk-servers" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/sdk-servers.tar.zst"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-servers-${{ github.sha }}
+          path: ${{ runner.temp }}/sdk-servers.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
