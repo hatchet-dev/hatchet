@@ -15,6 +15,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+	"github.com/hatchet-dev/hatchet/pkg/validator"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -67,9 +68,32 @@ func (a *AdminServiceImpl) putWorkflowV2(ctx context.Context, tenant *sqlcv1.Ten
 	}, nil
 }
 
+// validateResourceName is the rule of the hatchet_resource_id domain (sql/schema/v2.sql) applied to a
+// name the request sends, so a bad name is an InvalidArgument and not a constraint error: v1's
+// hatchetName alphabet, at most 255 bytes. '/' is the engine's separator in a DAG step's definition
+// name ("<dag>/<readable id>") and is refused in a name the user sends.
+func validateResourceName(what, name string) error {
+	if name == "" || len(name) > 255 || !validator.NameRegex.MatchString(name) {
+		return fmt.Errorf("%s %q must be 1 to 255 characters of letters, digits, '.', '-' and '_'", what, name)
+	}
+
+	return nil
+}
+
 func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.PutTaskConfigOpts, error) {
 	if len(req.Tasks) == 0 {
 		return nil, errors.New("a workflow needs at least one task")
+	}
+
+	if err := validateResourceName("workflow name", req.Name); err != nil {
+		return nil, err
+	}
+
+	// a step's definition is named "<dag>/<readable id>" and takes the same domain
+	for _, task := range req.Tasks {
+		if len(req.Name)+1+len(task.ReadableId) > 255 {
+			return nil, fmt.Errorf("workflow name %q and task readable id %q are too long together: at most 254 characters", req.Name, task.ReadableId)
+		}
 	}
 
 	// the checksum is of the request as sent; an unchanged registration writes nothing
@@ -181,8 +205,8 @@ func validateTasks(tasks []*contracts.CreateTaskOpts) (map[string]bool, error) {
 	readableIDs := make(map[string]bool, len(tasks))
 
 	for _, task := range tasks {
-		if task.ReadableId == "" {
-			return nil, fmt.Errorf("task %q is missing a readable id", task.Action)
+		if err := validateResourceName("task readable id", task.ReadableId); err != nil {
+			return nil, err
 		}
 
 		if readableIDs[task.ReadableId] {
