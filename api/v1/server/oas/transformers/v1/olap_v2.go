@@ -27,8 +27,8 @@ func v2Status(status sqlcv2.V2OlapRunStatus) gen.V1TaskStatus {
 	return enums.V1TaskStatus(status)
 }
 
-func v2Kind(kind sqlcv2.V2TaskVersionKind) enums.V1RunKind {
-	if kind == sqlcv2.V2TaskVersionKindDAG {
+func v2Kind(isDAG bool) enums.V1RunKind {
+	if isDAG {
 		return enums.V1RunKindDAG
 	}
 
@@ -62,7 +62,7 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 	retryCount := int(run.RetryCount)
 	attempt := retryCount + 1
 	isEvicted := false
-	isDurable := run.Kind == sqlcv2.V2TaskVersionKindDURABLETASK
+	isDurable := run.IsDurable
 	stepID := run.TaskVersionID
 	versionID := run.TaskVersionID
 	displayName := run.DisplayName
@@ -86,7 +86,7 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 		},
 		Input:                 input,
 		Output:                output,
-		Type:                  v2Kind(run.Kind),
+		Type:                  v2Kind(run.IsDAG),
 		CreatedAt:             createdAt,
 		DisplayName:           run.DisplayName,
 		Duration:              v2Duration(run),

@@ -1695,7 +1695,8 @@ INSERT INTO v2_olap_run (
     created_chunk_id,
     id,
     task_version_id,
-    kind,
+    is_dag,
+    is_durable,
     is_root,
     status,
     parent_task_id,
@@ -1710,14 +1711,15 @@ INSERT INTO v2_olap_run (
     $4::bigint,
     $5::uuid,
     $6::uuid,
-    $7::v2_task_version_kind,
+    $7::boolean,
     $8::boolean,
+    $9::boolean,
     'QUEUED',
-    $9::uuid,
     $10::uuid,
+    $11::uuid,
     $3::bigint,
-    $11::text,
-    $12::jsonb
+    $12::text,
+    $13::jsonb
 ) ON CONFLICT (id) DO NOTHING
 `
 
@@ -1728,18 +1730,19 @@ type InsertOLAPRunBatchResults struct {
 }
 
 type InsertOLAPRunParams struct {
-	TenantID           uuid.UUID         `json:"tenant_id"`
-	TenantNamespaceID  int64             `json:"tenant_namespace_id"`
-	EventID            int64             `json:"event_id"`
-	ChunkID            int64             `json:"chunk_id"`
-	ID                 uuid.UUID         `json:"id"`
-	TaskVersionID      uuid.UUID         `json:"task_version_id"`
-	Kind               V2TaskVersionKind `json:"kind"`
-	IsRoot             bool              `json:"is_root"`
-	ParentTaskID       *uuid.UUID        `json:"parent_task_id"`
-	TriggeringEventID  *uuid.UUID        `json:"triggering_event_id"`
-	IdempotencyKey     pgtype.Text       `json:"idempotency_key"`
-	AdditionalMetadata []byte            `json:"additional_metadata"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	TenantNamespaceID  int64       `json:"tenant_namespace_id"`
+	EventID            int64       `json:"event_id"`
+	ChunkID            int64       `json:"chunk_id"`
+	ID                 uuid.UUID   `json:"id"`
+	TaskVersionID      uuid.UUID   `json:"task_version_id"`
+	IsDag              bool        `json:"is_dag"`
+	IsDurable          bool        `json:"is_durable"`
+	IsRoot             bool        `json:"is_root"`
+	ParentTaskID       *uuid.UUID  `json:"parent_task_id"`
+	TriggeringEventID  *uuid.UUID  `json:"triggering_event_id"`
+	IdempotencyKey     pgtype.Text `json:"idempotency_key"`
+	AdditionalMetadata []byte      `json:"additional_metadata"`
 }
 
 // The OLAP read tables of section 5b (docs/plans/v2-phase1/05b-olap-core.md): the writes of the
@@ -1763,7 +1766,8 @@ func (q *Queries) InsertOLAPRun(ctx context.Context, db DBTX, arg []InsertOLAPRu
 			a.ChunkID,
 			a.ID,
 			a.TaskVersionID,
-			a.Kind,
+			a.IsDag,
+			a.IsDurable,
 			a.IsRoot,
 			a.ParentTaskID,
 			a.TriggeringEventID,

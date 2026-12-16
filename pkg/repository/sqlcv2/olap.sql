@@ -18,7 +18,8 @@ INSERT INTO v2_olap_run (
     created_chunk_id,
     id,
     task_version_id,
-    kind,
+    is_dag,
+    is_durable,
     is_root,
     status,
     parent_task_id,
@@ -33,7 +34,8 @@ INSERT INTO v2_olap_run (
     @chunk_id::bigint,
     @id::uuid,
     @task_version_id::uuid,
-    @kind::v2_task_version_kind,
+    @is_dag::boolean,
+    @is_durable::boolean,
     @is_root::boolean,
     'QUEUED',
     sqlc.narg('parent_task_id')::uuid,
@@ -274,7 +276,7 @@ WHERE
     AND r.id >= @id_from::uuid
     AND r.id < @id_to::uuid
     AND (
-        (@only_tasks::boolean AND r.kind <> 'DAG')
+        (@only_tasks::boolean AND NOT r.is_dag)
         OR (NOT @only_tasks::boolean AND r.is_root)
     )
     AND (sqlc.narg('statuses')::text[] IS NULL OR r.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
@@ -310,7 +312,7 @@ WHERE
     AND r.id >= @id_from::uuid
     AND r.id < @id_to::uuid
     AND (
-        (@only_tasks::boolean AND r.kind <> 'DAG')
+        (@only_tasks::boolean AND NOT r.is_dag)
         OR (NOT @only_tasks::boolean AND r.is_root)
     )
     AND (sqlc.narg('statuses')::text[] IS NULL OR r.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
@@ -355,7 +357,7 @@ WHERE
     r.tenant_id = @tenant_id::uuid
     AND r.id >= @id_from::uuid
     AND r.id < @id_to::uuid
-    AND r.kind <> 'DAG'
+    AND NOT r.is_dag
     AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
     AND NOT (r.id = ANY(@exclude_ids::uuid[]))
 GROUP BY
@@ -377,7 +379,7 @@ SELECT
             AND r.status = 'COMPLETED'
             AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, @since::timestamptz))
             AND r.id < v2_uuid7_lower_bound(least(b.bucket + @bucket_width::interval, @until::timestamptz))
-            AND r.kind <> 'DAG'
+            AND NOT r.is_dag
     ) AS succeeded,
     (
         SELECT count(*)
@@ -387,7 +389,7 @@ SELECT
             AND r.status = 'FAILED'
             AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, @since::timestamptz))
             AND r.id < v2_uuid7_lower_bound(least(b.bucket + @bucket_width::interval, @until::timestamptz))
-            AND r.kind <> 'DAG'
+            AND NOT r.is_dag
     ) AS failed
 FROM
     generate_series(
@@ -457,24 +459,22 @@ WHERE
 ORDER BY
     id;
 
--- name: ListStepParents :many
--- The shape of a DAG version: every step row and its parents, for the run details' shape.
+-- name: ListDAGShape :many
+-- The shape of a DAG version: every step, its definition and its parents, for the run details' shape.
 SELECT
-    s.id AS step_task_version_id,
-    s.step_readable_id,
-    s.name,
-    (
-        SELECT array_remove(array_agg(sp.parent_step_task_version_id), NULL)
-        FROM v2_task_version_step_parent sp
-        WHERE sp.task_version_id = @task_version_id::uuid AND sp.step_task_version_id = s.id
-    )::uuid[] AS parent_step_task_version_ids
+    s.readable_id,
+    s.task_version_id,
+    s.parent_readable_ids,
+    s.is_on_failure,
+    v.name
 FROM
-    v2_task_version s
+    v2_dag_step s
+JOIN
+    v2_task_version v ON v.id = s.task_version_id
 WHERE
-    s.parent_task_version_id = @task_version_id::uuid
-    AND s.deleted_at IS NULL
+    s.dag_task_version_id = @dag_task_version_id::uuid
 ORDER BY
-    s.created_at;
+    s.position;
 
 -- The log reads behind the API's GET paths (pkg/repository/v2/olap_chunks.go, ChunkReader): a task's
 -- activity is its topic read in each chunk of its span, an event's header and body are one primary

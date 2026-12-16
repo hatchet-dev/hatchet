@@ -137,7 +137,7 @@ SELECT
             AND r.status = 'COMPLETED'
             AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $2::timestamptz))
             AND r.id < v2_uuid7_lower_bound(least(b.bucket + $3::interval, $4::timestamptz))
-            AND r.kind <> 'DAG'
+            AND NOT r.is_dag
     ) AS succeeded,
     (
         SELECT count(*)
@@ -147,7 +147,7 @@ SELECT
             AND r.status = 'FAILED'
             AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $2::timestamptz))
             AND r.id < v2_uuid7_lower_bound(least(b.bucket + $3::interval, $4::timestamptz))
-            AND r.kind <> 'DAG'
+            AND NOT r.is_dag
     ) AS failed
 FROM
     generate_series(
@@ -217,7 +217,7 @@ WHERE
     AND r.id >= $2::uuid
     AND r.id < $3::uuid
     AND (
-        ($4::boolean AND r.kind <> 'DAG')
+        ($4::boolean AND NOT r.is_dag)
         OR (NOT $4::boolean AND r.is_root)
     )
     AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
@@ -285,7 +285,7 @@ WHERE
     r.tenant_id = $1::uuid
     AND r.id >= $2::uuid
     AND r.id < $3::uuid
-    AND r.kind <> 'DAG'
+    AND NOT r.is_dag
     AND ($4::uuid[] IS NULL OR r.task_version_id = ANY($4::uuid[]))
     AND NOT (r.id = ANY($5::uuid[]))
 GROUP BY
@@ -629,6 +629,58 @@ func (q *Queries) ListChunksOfPartitionsFrom(ctx context.Context, db DBTX, arg L
 	return items, nil
 }
 
+const listDAGShape = `-- name: ListDAGShape :many
+SELECT
+    s.readable_id,
+    s.task_version_id,
+    s.parent_readable_ids,
+    s.is_on_failure,
+    v.name
+FROM
+    v2_dag_step s
+JOIN
+    v2_task_version v ON v.id = s.task_version_id
+WHERE
+    s.dag_task_version_id = $1::uuid
+ORDER BY
+    s.position
+`
+
+type ListDAGShapeRow struct {
+	ReadableID        string    `json:"readable_id"`
+	TaskVersionID     uuid.UUID `json:"task_version_id"`
+	ParentReadableIds []string  `json:"parent_readable_ids"`
+	IsOnFailure       bool      `json:"is_on_failure"`
+	Name              string    `json:"name"`
+}
+
+// The shape of a DAG version: every step, its definition and its parents, for the run details' shape.
+func (q *Queries) ListDAGShape(ctx context.Context, db DBTX, dagTaskVersionID uuid.UUID) ([]*ListDAGShapeRow, error) {
+	rows, err := db.Query(ctx, listDAGShape, dagTaskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListDAGShapeRow
+	for rows.Next() {
+		var i ListDAGShapeRow
+		if err := rows.Scan(
+			&i.ReadableID,
+			&i.TaskVersionID,
+			&i.ParentReadableIds,
+			&i.IsOnFailure,
+			&i.Name,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExistingOLAPRuns = `-- name: ListExistingOLAPRuns :many
 SELECT
     id
@@ -662,7 +714,7 @@ func (q *Queries) ListExistingOLAPRuns(ctx context.Context, db DBTX, ids []uuid.
 
 const listOLAPChildren = `-- name: ListOLAPChildren :many
 SELECT
-    tenant_id, tenant_namespace_id, last_event_id, created_chunk_id, finalized_chunk_id, id, task_version_id, kind, is_root, status, parent_task_id, worker_id, triggering_event_id, created_event_id, finalized_event_id, idempotency_key, additional_metadata, started_at, finished_at
+    tenant_id, tenant_namespace_id, last_event_id, created_chunk_id, finalized_chunk_id, id, task_version_id, is_dag, is_durable, is_root, status, parent_task_id, worker_id, triggering_event_id, created_event_id, finalized_event_id, idempotency_key, additional_metadata, started_at, finished_at
 FROM
     v2_olap_run
 WHERE
@@ -699,7 +751,8 @@ func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChi
 			&i.FinalizedChunkID,
 			&i.ID,
 			&i.TaskVersionID,
-			&i.Kind,
+			&i.IsDag,
+			&i.IsDurable,
 			&i.IsRoot,
 			&i.Status,
 			&i.ParentTaskID,
@@ -944,7 +997,7 @@ func (q *Queries) ListOLAPRunIDs(ctx context.Context, db DBTX, arg ListOLAPRunID
 
 const listOLAPRuns = `-- name: ListOLAPRuns :many
 SELECT
-    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.kind, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
 WHERE
@@ -952,7 +1005,7 @@ WHERE
     AND r.id >= $2::uuid
     AND r.id < $3::uuid
     AND (
-        ($4::boolean AND r.kind <> 'DAG')
+        ($4::boolean AND NOT r.is_dag)
         OR (NOT $4::boolean AND r.is_root)
     )
     AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
@@ -1029,7 +1082,8 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 			&i.FinalizedChunkID,
 			&i.ID,
 			&i.TaskVersionID,
-			&i.Kind,
+			&i.IsDag,
+			&i.IsDurable,
 			&i.IsRoot,
 			&i.Status,
 			&i.ParentTaskID,
@@ -1054,7 +1108,7 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 
 const listOLAPRunsByIDs = `-- name: ListOLAPRunsByIDs :many
 SELECT
-    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.kind, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
 WHERE
@@ -1085,7 +1139,8 @@ func (q *Queries) ListOLAPRunsByIDs(ctx context.Context, db DBTX, arg ListOLAPRu
 			&i.FinalizedChunkID,
 			&i.ID,
 			&i.TaskVersionID,
-			&i.Kind,
+			&i.IsDag,
+			&i.IsDurable,
 			&i.IsRoot,
 			&i.Status,
 			&i.ParentTaskID,
@@ -1188,58 +1243,6 @@ func (q *Queries) ListRetainedChunkIDs(ctx context.Context, db DBTX, ids []int64
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listStepParents = `-- name: ListStepParents :many
-SELECT
-    s.id AS step_task_version_id,
-    s.step_readable_id,
-    s.name,
-    (
-        SELECT array_remove(array_agg(sp.parent_step_task_version_id), NULL)
-        FROM v2_task_version_step_parent sp
-        WHERE sp.task_version_id = $1::uuid AND sp.step_task_version_id = s.id
-    )::uuid[] AS parent_step_task_version_ids
-FROM
-    v2_task_version s
-WHERE
-    s.parent_task_version_id = $1::uuid
-    AND s.deleted_at IS NULL
-ORDER BY
-    s.created_at
-`
-
-type ListStepParentsRow struct {
-	StepTaskVersionID        uuid.UUID   `json:"step_task_version_id"`
-	StepReadableID           pgtype.Text `json:"step_readable_id"`
-	Name                     string      `json:"name"`
-	ParentStepTaskVersionIds []uuid.UUID `json:"parent_step_task_version_ids"`
-}
-
-// The shape of a DAG version: every step row and its parents, for the run details' shape.
-func (q *Queries) ListStepParents(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListStepParentsRow, error) {
-	rows, err := db.Query(ctx, listStepParents, taskVersionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*ListStepParentsRow
-	for rows.Next() {
-		var i ListStepParentsRow
-		if err := rows.Scan(
-			&i.StepTaskVersionID,
-			&i.StepReadableID,
-			&i.Name,
-			&i.ParentStepTaskVersionIds,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, &i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -280,11 +280,11 @@ type ConfigRepository interface {
 type TaskVersionInfo struct {
 	ID uuid.UUID
 	// Revision is the row's at the read; a registration that changes the row bumps it
-	Revision         int64
-	Name             string
-	Kind             sqlcv2.V2TaskVersionKind
-	ParentID         *uuid.UUID
-	StepReadableID   *string
+	Revision int64
+	Name     string
+	// IsDAG: the version has a v2_dag_version row
+	IsDAG            bool
+	IsDurable        bool
 	ActionID         string
 	ScheduleTimeout  time.Duration
 	ExecutionTimeout time.Duration
@@ -1207,10 +1207,9 @@ func taskVersionInfoOf(row *sqlcv2.ListTaskVersionsByIDsRow) *TaskVersionInfo {
 		ID:               row.ID,
 		Revision:         row.Revision,
 		Name:             row.Name,
-		Kind:             row.Kind,
-		ParentID:         row.ParentTaskVersionID,
-		StepReadableID:   textPtr(row.StepReadableID),
-		ActionID:         row.ActionID.String,
+		IsDAG:            row.IsDag,
+		IsDurable:        row.IsDurable,
+		ActionID:         row.ActionID,
 		ScheduleTimeout:  fromInterval(row.ScheduleTimeout),
 		ExecutionTimeout: fromInterval(row.ExecutionTimeout),
 		Steps:            row.Steps,

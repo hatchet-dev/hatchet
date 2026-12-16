@@ -130,7 +130,9 @@ type RunRow struct {
 	TenantID          uuid.UUID
 	TenantNamespaceID int64
 	TaskVersionID     uuid.UUID
-	Kind              sqlcv2.V2TaskVersionKind
+	// IsDAG: a DAG run (the version has a DAG shape); IsDurable: the API's isDurable
+	IsDAG     bool
+	IsDurable bool
 	// IsRoot is a root of the spawn tree (root_task_id = id in the header): what the default run
 	// list shows; a DAG's steps are not roots
 	IsRoot            bool
@@ -480,7 +482,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 
 		if !ok {
 			// the version row is gone: project what the header says, under the id as the name
-			v = &TaskVersionInfo{ID: h.TaskVersionID, Name: h.TaskVersionID.String(), Kind: sqlcv2.V2TaskVersionKindTASK}
+			v = &TaskVersionInfo{ID: h.TaskVersionID, Name: h.TaskVersionID.String()}
 		}
 
 		var trigger *uuid.UUID
@@ -496,7 +498,8 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 			ChunkID:            row.ChunkID,
 			ID:                 row.TopicID,
 			TaskVersionID:      h.TaskVersionID,
-			Kind:               v.Kind,
+			IsDag:              v.IsDAG,
+			IsDurable:          v.IsDurable,
 			IsRoot:             h.RootTaskID == row.TopicID,
 			ParentTaskID:       h.ParentTaskID,
 			TriggeringEventID:  trigger,
@@ -534,7 +537,8 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 				ChunkID:            run.CreatedChunkID,
 				ID:                 run.ID,
 				TaskVersionID:      run.TaskVersionID,
-				Kind:               run.Kind,
+				IsDag:              run.IsDAG,
+				IsDurable:          run.IsDurable,
 				IsRoot:             run.IsRoot,
 				ParentTaskID:       run.ParentTaskID,
 				TriggeringEventID:  run.TriggeringEventID,
@@ -948,7 +952,7 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 			v, ok := versions[h.TaskVersionID]
 
 			if !ok {
-				v = &TaskVersionInfo{ID: h.TaskVersionID, Name: h.TaskVersionID.String(), Kind: sqlcv2.V2TaskVersionKindTASK}
+				v = &TaskVersionInfo{ID: h.TaskVersionID, Name: h.TaskVersionID.String()}
 			}
 
 			var trigger *uuid.UUID
@@ -963,7 +967,8 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 				TenantID:           t.ns.TenantID,
 				TenantNamespaceID:  t.ns.ID,
 				TaskVersionID:      h.TaskVersionID,
-				Kind:               v.Kind,
+				IsDAG:              v.IsDAG,
+				IsDurable:          v.IsDurable,
 				IsRoot:             h.RootTaskID == row.TopicID,
 				Status:             sqlcv2.V2OlapRunStatusQUEUED,
 				ParentTaskID:       h.ParentTaskID,
@@ -1152,7 +1157,8 @@ func rowOf(r *sqlcv2.V2OlapRun) *RunRow {
 		TenantID:           r.TenantID,
 		TenantNamespaceID:  r.TenantNamespaceID,
 		TaskVersionID:      r.TaskVersionID,
-		Kind:               r.Kind,
+		IsDAG:              r.IsDag,
+		IsDurable:          r.IsDurable,
 		IsRoot:             r.IsRoot,
 		Status:             r.Status,
 		ParentTaskID:       r.ParentTaskID,

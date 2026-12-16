@@ -45,10 +45,10 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		return nil, err
 	}
 
-	kind := sqlcv2.V2TaskVersionKindTASK
+	var isDAG, isDurable bool
 
 	if v, ok := versions[row.TaskVersionID]; ok {
-		kind = v.Kind
+		isDAG, isDurable = v.IsDAG, v.IsDurable
 	}
 
 	// the view row carries every display field but the trigger (and a finalized run's metadata);
@@ -58,7 +58,8 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		TenantID:           row.TenantID,
 		TenantNamespaceID:  place.TenantNamespaceID,
 		TaskVersionID:      row.TaskVersionID,
-		Kind:               kind,
+		IsDAG:              isDAG,
+		IsDurable:          isDurable,
 		IsRoot:             row.RootTaskID == row.ID,
 		Status:             coreStatus(row.Status, row.Finalized),
 		ParentTaskID:       row.ParentTaskID,
@@ -453,17 +454,32 @@ func retryMessage(h TaskRequeuedHeader, at time.Time) string {
 	return fmt.Sprintf("%s Retrying in %s (%s).", msg, delay, h.RetryAt.Format(time.RFC3339))
 }
 
+// GetShape is the DAG version's steps with their parents resolved to the parents' definitions.
 func (r *olapRepository) GetShape(ctx context.Context, taskVersionID uuid.UUID) ([]*ShapeStep, error) {
-	rows, err := r.queries.ListStepParents(ctx, r.pool, taskVersionID)
+	rows, err := r.queries.ListDAGShape(ctx, r.pool, taskVersionID)
 
 	if err != nil {
 		return nil, err
 	}
 
+	byReadableID := make(map[string]uuid.UUID, len(rows))
+
+	for _, row := range rows {
+		byReadableID[row.ReadableID] = row.TaskVersionID
+	}
+
 	out := make([]*ShapeStep, 0, len(rows))
 
 	for _, row := range rows {
-		out = append(out, &ShapeStep{TaskVersionID: row.StepTaskVersionID, ReadableID: row.StepReadableID.String, Name: row.Name, ParentIDs: row.ParentStepTaskVersionIds})
+		step := &ShapeStep{TaskVersionID: row.TaskVersionID, ReadableID: row.ReadableID, Name: row.Name, ParentIDs: []uuid.UUID{}}
+
+		for _, parent := range row.ParentReadableIds {
+			if id, ok := byReadableID[parent]; ok {
+				step.ParentIDs = append(step.ParentIDs, id)
+			}
+		}
+
+		out = append(out, step)
 	}
 
 	return out, nil
@@ -833,7 +849,7 @@ func (o ListRunsOpts) matches(row *RunRow) bool {
 	}
 
 	if o.OnlyTasks {
-		if row.Kind == sqlcv2.V2TaskVersionKindDAG {
+		if row.IsDAG {
 			return false
 		}
 	} else if !row.IsRoot {

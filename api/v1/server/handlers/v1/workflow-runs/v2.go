@@ -144,7 +144,7 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 		var dagIDs []uuid.UUID
 
 		for _, run := range runs {
-			if run.Kind == sqlcv2.V2TaskVersionKindDAG {
+			if run.IsDAG {
 				dagIDs = append(dagIDs, run.ID)
 			}
 		}
@@ -284,7 +284,7 @@ func (t *V1WorkflowRunsService) tasksOf(ctx context.Context, run *repov2.RunRow,
 	olap := t.config.V2.OLAP()
 	tasks := []*repov2.RunRow{run}
 
-	if run.Kind == sqlcv2.V2TaskVersionKindDAG {
+	if run.IsDAG {
 		children, err := olap.ListChildren(ctx, run.TenantID, []uuid.UUID{run.ID})
 
 		if err != nil {
@@ -309,7 +309,7 @@ func (t *V1WorkflowRunsService) tasksOf(ctx context.Context, run *repov2.RunRow,
 func (t *V1WorkflowRunsService) taskEventsOf(ctx context.Context, run *repov2.RunRow, tasks []*repov2.RunRow, payloads bool) ([]gen.V1TaskEvent, error) {
 	var out []gen.V1TaskEvent
 
-	if run.Kind == sqlcv2.V2TaskVersionKindDAG {
+	if run.IsDAG {
 		tasks = append([]*repov2.RunRow{run}, tasks...)
 	}
 
@@ -335,7 +335,7 @@ func (t *V1WorkflowRunsService) taskEventsOf(ctx context.Context, run *repov2.Ru
 // shapeOf is the run's shape: its DAG version's steps bound to its tasks, or the one item of a
 // single task.
 func (t *V1WorkflowRunsService) shapeOf(ctx context.Context, run *repov2.RunRow, tasks []*repov2.RunRow) ([]gen.WorkflowRunShapeItemForWorkflowRunDetails, error) {
-	if run.Kind != sqlcv2.V2TaskVersionKindDAG {
+	if !run.IsDAG {
 		return []gen.WorkflowRunShapeItemForWorkflowRunDetails{{
 			StepId:          run.TaskVersionID,
 			TaskExternalId:  run.ID,

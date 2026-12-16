@@ -13,7 +13,6 @@ WHERE
     AND namespace = @namespace::text
     AND name = @name::text
     AND is_latest
-    AND parent_task_version_id IS NULL
     AND deleted_at IS NULL;
 
 -- name: GetTaskVersion :one
@@ -26,7 +25,6 @@ WHERE
     AND namespace = @namespace::text
     AND name = @name::text
     AND version = @version::text
-    AND parent_task_version_id IS NULL
     AND deleted_at IS NULL;
 
 -- name: GetTaskVersionByID :one
@@ -37,26 +35,74 @@ FROM
 WHERE
     id = @id::uuid;
 
--- name: ListStepVersions :many
--- The live step rows of a DAG version.
+-- name: ListDAGSteps :many
+-- The steps of a DAG version in registration order, the on-failure step among them.
 SELECT
     *
 FROM
-    v2_task_version
+    v2_dag_step
 WHERE
-    parent_task_version_id = @parent_task_version_id::uuid
-    AND deleted_at IS NULL
+    dag_task_version_id = @dag_task_version_id::uuid
 ORDER BY
-    step_readable_id;
+    position;
 
--- name: ListTaskVersionStepParents :many
-SELECT
-    step_task_version_id,
-    parent_step_task_version_id
-FROM
-    v2_task_version_step_parent
+-- name: UpsertDAGVersion :exec
+INSERT INTO v2_dag_version (
+    task_version_id,
+    tenant_id,
+    namespace
+) VALUES (
+    @task_version_id::uuid,
+    @tenant_id::uuid,
+    @namespace::text
+) ON CONFLICT (task_version_id) DO UPDATE SET
+    updated_at = now();
+
+-- name: DeleteDAGVersion :exec
+-- A definition re-registered as a single task is no DAG any more.
+DELETE FROM
+    v2_dag_version
 WHERE
     task_version_id = @task_version_id::uuid;
+
+-- name: TombstoneDAGStepDefinitions :exec
+-- Tombstones the definitions of the steps of a DAG version that are not among readable_ids: the
+-- steps a re-registration dropped. Never deleted: active tasks reference them.
+UPDATE
+    v2_task_version
+SET
+    deleted_at = now()
+WHERE
+    id IN (
+        SELECT task_version_id
+        FROM v2_dag_step
+        WHERE dag_task_version_id = @dag_task_version_id::uuid
+            AND NOT (readable_id = ANY(@readable_ids::text[]))
+    )
+    AND deleted_at IS NULL;
+
+-- name: DeleteDAGSteps :exec
+DELETE FROM
+    v2_dag_step
+WHERE
+    dag_task_version_id = @dag_task_version_id::uuid;
+
+-- name: InsertDAGStep :batchexec
+INSERT INTO v2_dag_step (
+    dag_task_version_id,
+    readable_id,
+    task_version_id,
+    position,
+    parent_readable_ids,
+    is_on_failure
+) VALUES (
+    @dag_task_version_id::uuid,
+    @readable_id::text,
+    @task_version_id::uuid,
+    @position::smallint,
+    @parent_readable_ids::text[],
+    @is_on_failure::boolean
+);
 
 -- name: ClearTaskVersionLatest :exec
 -- Run before a new version is inserted: the latest index is checked per row, so the old latest
@@ -70,7 +116,6 @@ WHERE
     AND namespace = @namespace::text
     AND name = @name::text
     AND is_latest
-    AND parent_task_version_id IS NULL
     AND deleted_at IS NULL;
 
 -- name: InsertTaskVersion :one
@@ -79,7 +124,7 @@ INSERT INTO v2_task_version (
     tenant_id,
     namespace,
     name,
-    kind,
+    is_durable,
     version,
     checksum,
     action_id,
@@ -99,7 +144,6 @@ INSERT INTO v2_task_version (
     idempotency_key_expression,
     idempotency_key_ttl,
     idempotency_method,
-    on_failure_task_version_id,
     event_triggers,
     input_schema,
     paused_at,
@@ -111,105 +155,7 @@ INSERT INTO v2_task_version (
     @tenant_id::uuid,
     @namespace::text,
     @name::text,
-    @kind::v2_task_version_kind,
-    @version::text,
-    @checksum::text,
-    sqlc.narg('action_id')::text,
-    @schedule_timeout::interval,
-    @execution_timeout::interval,
-    @retries::integer,
-    sqlc.narg('max_reassignments')::integer,
-    sqlc.narg('retry_backoff_factor')::double precision,
-    sqlc.narg('retry_max_backoff')::interval,
-    @default_priority::integer,
-    @sticky::v2_sticky_strategy,
-    sqlc.narg('batch_max_size')::integer,
-    sqlc.narg('batch_max_interval')::interval,
-    sqlc.narg('batch_group_key')::text,
-    sqlc.narg('batch_group_max_runs')::integer,
-    @batch_broadcast_output::boolean,
-    sqlc.narg('idempotency_key_expression')::text,
-    sqlc.narg('idempotency_key_ttl')::interval,
-    sqlc.narg('idempotency_method')::v2_idempotency_method,
-    sqlc.narg('on_failure_task_version_id')::uuid,
-    @event_triggers::text[],
-    sqlc.narg('input_schema')::jsonb,
-    sqlc.narg('paused_at')::timestamptz,
-    sqlc.narg('paused_cron_behavior')::v2_paused_queue_behavior,
-    sqlc.narg('paused_scheduled_behavior')::v2_paused_queue_behavior,
-    sqlc.narg('paused_queue_ttl')::interval
-) RETURNING *;
-
--- name: UpdateTaskVersion :one
-UPDATE
-    v2_task_version
-SET
-    kind = @kind::v2_task_version_kind,
-    checksum = @checksum::text,
-    action_id = sqlc.narg('action_id')::text,
-    schedule_timeout = @schedule_timeout::interval,
-    execution_timeout = @execution_timeout::interval,
-    retries = @retries::integer,
-    max_reassignments = sqlc.narg('max_reassignments')::integer,
-    retry_backoff_factor = sqlc.narg('retry_backoff_factor')::double precision,
-    retry_max_backoff = sqlc.narg('retry_max_backoff')::interval,
-    default_priority = @default_priority::integer,
-    sticky = @sticky::v2_sticky_strategy,
-    batch_max_size = sqlc.narg('batch_max_size')::integer,
-    batch_max_interval = sqlc.narg('batch_max_interval')::interval,
-    batch_group_key = sqlc.narg('batch_group_key')::text,
-    batch_group_max_runs = sqlc.narg('batch_group_max_runs')::integer,
-    batch_broadcast_output = @batch_broadcast_output::boolean,
-    idempotency_key_expression = sqlc.narg('idempotency_key_expression')::text,
-    idempotency_key_ttl = sqlc.narg('idempotency_key_ttl')::interval,
-    idempotency_method = sqlc.narg('idempotency_method')::v2_idempotency_method,
-    on_failure_task_version_id = sqlc.narg('on_failure_task_version_id')::uuid,
-    event_triggers = @event_triggers::text[],
-    input_schema = sqlc.narg('input_schema')::jsonb,
-    updated_at = now()
-WHERE
-    id = @id::uuid
-RETURNING *;
-
--- name: UpsertStepVersion :one
--- A new step takes the pause state passed in, the definition's; an existing step keeps its own,
--- which PauseTaskVersion set together with every other row of the definition.
-INSERT INTO v2_task_version (
-    id,
-    tenant_id,
-    namespace,
-    name,
-    kind,
-    parent_task_version_id,
-    step_readable_id,
-    version,
-    checksum,
-    action_id,
-    schedule_timeout,
-    execution_timeout,
-    retries,
-    max_reassignments,
-    retry_backoff_factor,
-    retry_max_backoff,
-    default_priority,
-    sticky,
-    batch_max_size,
-    batch_max_interval,
-    batch_group_key,
-    batch_group_max_runs,
-    batch_broadcast_output,
-    paused_at,
-    paused_cron_behavior,
-    paused_scheduled_behavior,
-    paused_queue_ttl
-) VALUES (
-    @id::uuid,
-    @tenant_id::uuid,
-    @namespace::text,
-    @name::text,
-    @kind::v2_task_version_kind,
-    @parent_task_version_id::uuid,
-    @step_readable_id::text,
+    @is_durable::boolean,
     @version::text,
     @checksum::text,
     @action_id::text,
@@ -226,59 +172,47 @@ INSERT INTO v2_task_version (
     sqlc.narg('batch_group_key')::text,
     sqlc.narg('batch_group_max_runs')::integer,
     @batch_broadcast_output::boolean,
+    sqlc.narg('idempotency_key_expression')::text,
+    sqlc.narg('idempotency_key_ttl')::interval,
+    sqlc.narg('idempotency_method')::v2_idempotency_method,
+    @event_triggers::text[],
+    sqlc.narg('input_schema')::jsonb,
     sqlc.narg('paused_at')::timestamptz,
     sqlc.narg('paused_cron_behavior')::v2_paused_queue_behavior,
     sqlc.narg('paused_scheduled_behavior')::v2_paused_queue_behavior,
     sqlc.narg('paused_queue_ttl')::interval
-)
-ON CONFLICT (parent_task_version_id, step_readable_id) WHERE parent_task_version_id IS NOT NULL AND deleted_at IS NULL
-DO UPDATE SET
-    kind = EXCLUDED.kind,
-    checksum = EXCLUDED.checksum,
-    action_id = EXCLUDED.action_id,
-    schedule_timeout = EXCLUDED.schedule_timeout,
-    execution_timeout = EXCLUDED.execution_timeout,
-    retries = EXCLUDED.retries,
-    max_reassignments = EXCLUDED.max_reassignments,
-    retry_backoff_factor = EXCLUDED.retry_backoff_factor,
-    retry_max_backoff = EXCLUDED.retry_max_backoff,
-    default_priority = EXCLUDED.default_priority,
-    sticky = EXCLUDED.sticky,
-    batch_max_size = EXCLUDED.batch_max_size,
-    batch_max_interval = EXCLUDED.batch_max_interval,
-    batch_group_key = EXCLUDED.batch_group_key,
-    batch_group_max_runs = EXCLUDED.batch_group_max_runs,
-    batch_broadcast_output = EXCLUDED.batch_broadcast_output,
-    revision = v2_task_version.revision + 1,
-    updated_at = now()
-RETURNING id;
+) RETURNING *;
 
--- name: TombstoneMissingSteps :exec
+-- name: UpdateTaskVersion :one
 UPDATE
     v2_task_version
 SET
-    deleted_at = now()
+    is_durable = @is_durable::boolean,
+    checksum = @checksum::text,
+    action_id = @action_id::text,
+    schedule_timeout = @schedule_timeout::interval,
+    execution_timeout = @execution_timeout::interval,
+    retries = @retries::integer,
+    max_reassignments = sqlc.narg('max_reassignments')::integer,
+    retry_backoff_factor = sqlc.narg('retry_backoff_factor')::double precision,
+    retry_max_backoff = sqlc.narg('retry_max_backoff')::interval,
+    default_priority = @default_priority::integer,
+    sticky = @sticky::v2_sticky_strategy,
+    batch_max_size = sqlc.narg('batch_max_size')::integer,
+    batch_max_interval = sqlc.narg('batch_max_interval')::interval,
+    batch_group_key = sqlc.narg('batch_group_key')::text,
+    batch_group_max_runs = sqlc.narg('batch_group_max_runs')::integer,
+    batch_broadcast_output = @batch_broadcast_output::boolean,
+    idempotency_key_expression = sqlc.narg('idempotency_key_expression')::text,
+    idempotency_key_ttl = sqlc.narg('idempotency_key_ttl')::interval,
+    idempotency_method = sqlc.narg('idempotency_method')::v2_idempotency_method,
+    event_triggers = @event_triggers::text[],
+    input_schema = sqlc.narg('input_schema')::jsonb,
+    revision = revision + 1,
+    updated_at = now()
 WHERE
-    parent_task_version_id = @parent_task_version_id::uuid
-    AND deleted_at IS NULL
-    AND NOT (step_readable_id = ANY(@step_readable_ids::text[]));
-
--- name: DeleteTaskVersionStepParents :exec
-DELETE FROM
-    v2_task_version_step_parent
-WHERE
-    task_version_id = @task_version_id::uuid;
-
--- name: InsertTaskVersionStepParent :batchexec
-INSERT INTO v2_task_version_step_parent (
-    task_version_id,
-    step_task_version_id,
-    parent_step_task_version_id
-) VALUES (
-    @task_version_id::uuid,
-    @step_task_version_id::uuid,
-    @parent_step_task_version_id::uuid
-);
+    id = @id::uuid
+RETURNING *;
 
 -- name: DeleteTaskVersionConcurrency :exec
 DELETE FROM
@@ -434,7 +368,6 @@ WITH deleted AS (
         AND c.tenant_id = @tenant_id::uuid
         AND c.namespace = @namespace::text
         AND c.name = @name::text
-        AND c.parent_task_version_id IS NULL
         AND NOT (t.task_version_id = @task_version_id::uuid AND t.event_key = ANY(@event_keys::text[]))
 )
 INSERT INTO v2_task_version_event_trigger (
@@ -451,7 +384,7 @@ SELECT
 ON CONFLICT DO NOTHING;
 
 -- name: PauseTaskVersion :exec
--- Pause is state of the definition: every version row of the name and their step rows. Run under
+-- Pause is state of the definition: every version row of the name and the definitions of their steps. Run under
 -- LockTaskVersionName in the same transaction, so a registration cannot add rows it misses.
 WITH roots AS (
     SELECT
@@ -462,7 +395,6 @@ WITH roots AS (
         tenant_id = @tenant_id::uuid
         AND namespace = @namespace::text
         AND name = @name::text
-        AND parent_task_version_id IS NULL
         AND deleted_at IS NULL
 )
 UPDATE
@@ -474,7 +406,7 @@ SET
     paused_queue_ttl = @paused_queue_ttl::interval
 WHERE
     id IN (SELECT id FROM roots)
-    OR parent_task_version_id IN (SELECT id FROM roots);
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots));
 
 -- name: UnpauseTaskVersion :exec
 -- Run under LockTaskVersionName in the same transaction, as PauseTaskVersion.
@@ -487,7 +419,6 @@ WITH roots AS (
         tenant_id = @tenant_id::uuid
         AND namespace = @namespace::text
         AND name = @name::text
-        AND parent_task_version_id IS NULL
         AND deleted_at IS NULL
 )
 UPDATE
@@ -499,7 +430,7 @@ SET
     paused_queue_ttl = NULL
 WHERE
     id IN (SELECT id FROM roots)
-    OR parent_task_version_id IN (SELECT id FROM roots);
+    OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots));
 
 -- name: UpsertConcurrencyStrategy :exec
 -- A shared strategy is declared by the registrations that reference it; the latest declaration wins,
@@ -605,22 +536,21 @@ ORDER BY
     key;
 
 -- name: ListTaskVersionsByIDs :many
--- What the OLAP writer projects of a version: its name, kind and place in a DAG, and how many
--- steps a DAG has.
+-- What the OLAP writer projects of a version: its name, whether it is a DAG or durable, and how
+-- many steps a DAG has.
 SELECT
     v.id,
     v.revision,
     v.name,
-    v.kind,
-    v.parent_task_version_id,
-    v.step_readable_id,
+    v.is_durable,
+    EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id)::boolean AS is_dag,
     v.action_id,
     v.schedule_timeout,
     v.execution_timeout,
     (
         SELECT count(*)
-        FROM v2_task_version s
-        WHERE s.parent_task_version_id = v.id AND s.deleted_at IS NULL
+        FROM v2_dag_step s
+        WHERE s.dag_task_version_id = v.id
     )::integer AS steps
 FROM
     v2_task_version v
@@ -628,8 +558,8 @@ WHERE
     v.id = ANY(@ids::uuid[]);
 
 -- name: ListLatestTaskVersions :many
--- The API's workflow list (05b-olap-core.md, REST reads): the tenant's root definitions, each as
--- its latest version, newest first. name is v1's substring search (ListWorkflows: iLIKE).
+-- The API's workflow list (05b-olap-core.md, REST reads): the tenant's definitions other than the
+-- steps of a DAG, each as its latest version, newest first. name is v1's substring search (ListWorkflows: iLIKE).
 SELECT
     sqlc.embed(v),
     count(*) OVER () AS total
@@ -637,9 +567,9 @@ FROM
     v2_task_version v
 WHERE
     v.tenant_id = @tenant_id::uuid
-    AND v.parent_task_version_id IS NULL
     AND v.is_latest
     AND v.deleted_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v.id)
     AND (sqlc.narg('name')::text IS NULL OR v.name ILIKE concat('%', sqlc.narg('name')::text, '%'))
 ORDER BY
     v.created_at DESC, v.id
