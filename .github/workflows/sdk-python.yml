@@ -23,7 +23,7 @@ defaults:
 
 jobs:
   lint:
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
@@ -87,7 +87,7 @@ jobs:
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" pip install -e .
 
   test:
-    runs-on: ubicloud-standard-8
+    runs-on: ubicloud-standard-4
     strategy:
       fail-fast: false
       matrix:

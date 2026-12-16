@@ -31,7 +31,7 @@ defaults:
 jobs:
   lint:
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     strategy:
       matrix:
         include:
@@ -149,7 +149,7 @@ jobs:
 
   test-unit:
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     strategy:
       matrix:
         include:
@@ -206,7 +206,7 @@ jobs:
 
   test-e2e:
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-8
+    runs-on: ubicloud-standard-4
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -334,7 +334,7 @@ jobs:
   serverless:
     # @hatchet-dev/serverless links the SDK from its build output, so the SDK is built first.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     defaults:
       run:
         working-directory: ./sdks/typescript-serverless
@@ -390,7 +390,7 @@ jobs:
   sandbox:
     # @hatchet-dev/sandbox links the SDK from its build output, so the SDK is built first.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     defaults:
       run:
         working-directory: ./sdks/typescript-sandbox
@@ -440,7 +440,7 @@ jobs:
     # @hatchet-dev/pi-durable links the SDK and @hatchet-dev/sandbox from their build output, so both
     # are built first.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     defaults:
       run:
         working-directory: ./sdks/typescript-pi-durable
