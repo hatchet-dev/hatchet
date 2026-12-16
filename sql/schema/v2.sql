@@ -1147,8 +1147,10 @@ CREATE TABLE v2_active_runs (
 -- takeover scan: every live task of a namespace, in creation order
 CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_id, namespace, id);
 
--- vacuum_truncate off: vacuuming the table empty would truncate it to zero pages, the planner would
--- then cache a sequential scan for its primary key lookups, and keep it while the table refills
+-- Vacuum truncation stays on: a drained backlog returns its pages to the OS. The planner trap it would
+-- otherwise set (a generic plan cached while the table is one page is a sequential scan that outlives
+-- the refill) is closed on the engine side: the v2 pool's connections run with
+-- plan_cache_mode = force_custom_plan, so every statement is planned for the table as it is.
 ALTER TABLE v2_active_runs SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
@@ -1156,8 +1158,7 @@ ALTER TABLE v2_active_runs SET (
     autovacuum_vacuum_threshold = '50',
     autovacuum_analyze_threshold = '50',
     autovacuum_vacuum_cost_delay = '2',
-    autovacuum_vacuum_cost_limit = '2000',
-    vacuum_truncate = false
+    autovacuum_vacuum_cost_limit = '2000'
 );
 
 -- One row per finalized task, written once when the active row is deleted. Partitioned BY RANGE on
@@ -1221,7 +1222,6 @@ CREATE TABLE v2_durable_log_view (
     CONSTRAINT v2_durable_log_view_id_uuid7_check CHECK (v2_is_uuid7(task_id))
 );
 
--- vacuum_truncate off: see v2_active_runs
 ALTER TABLE v2_durable_log_view SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
@@ -1229,8 +1229,7 @@ ALTER TABLE v2_durable_log_view SET (
     autovacuum_vacuum_threshold = '50',
     autovacuum_analyze_threshold = '50',
     autovacuum_vacuum_cost_delay = '2',
-    autovacuum_vacuum_cost_limit = '2000',
-    vacuum_truncate = false
+    autovacuum_vacuum_cost_limit = '2000'
 );
 
 CREATE TYPE v2_wait_kind AS ENUM ('USER_EVENT', 'SLEEP', 'TASK_COMPLETION');
@@ -1279,15 +1278,13 @@ CREATE INDEX v2_wait_condition_task_completion_idx ON v2_wait_condition (wait_fo
 -- takeover scan
 CREATE INDEX v2_wait_condition_tenant_namespace_idx ON v2_wait_condition (tenant_id, namespace, id);
 
--- vacuum_truncate off: see v2_active_runs
 ALTER TABLE v2_wait_condition SET (
     autovacuum_vacuum_scale_factor = '0.05',
     autovacuum_analyze_scale_factor = '0.05',
     autovacuum_vacuum_threshold = '50',
     autovacuum_analyze_threshold = '50',
     autovacuum_vacuum_cost_delay = '2',
-    autovacuum_vacuum_cost_limit = '2000',
-    vacuum_truncate = false
+    autovacuum_vacuum_cost_limit = '2000'
 );
 
 -- -----------------------------------------------------------------------------------------------------
@@ -1634,9 +1631,6 @@ CREATE TABLE v2_idempotency_key (
 );
 
 CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, expires_at);
-
--- vacuum_truncate off: see v2_active_runs
-ALTER TABLE v2_idempotency_key SET (vacuum_truncate = false);
 
 -- Sections 8 to 13 are the v0 and v1 tables v2 carries over, translated to v2 conventions: snake_case
 -- v2_ identifiers, timestamptz, explicit constraint names, foreign keys only between low-volume
