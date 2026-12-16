@@ -115,6 +115,10 @@ func run(reset, bootstrap bool, schemaPath string) error {
 		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_finalized_runs', $1::date)`, day); err != nil {
 			return fmt.Errorf("could not create the finalized view partition for %s: %w", day, err)
 		}
+
+		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70), create_v2_uuid7_range_partition('v2_olap_event', $1::date)`, day); err != nil {
+			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day, err)
+		}
 	}
 
 	fmt.Printf("bootstrapped %d partitions and the finalized view partitions for yesterday through the day after tomorrow\n", partitionCount)
