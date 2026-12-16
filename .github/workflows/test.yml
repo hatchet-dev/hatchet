@@ -167,7 +167,7 @@ jobs:
       fail-fast: false
       matrix:
         queue: [rabbitmq, postgres]
-        shard: [sdk, serverless, remaining]
+        shard: [sdk-eviction, sdk-durable, sdk-other, remaining]
     env:
       # Suites using the in-process harness choose their own queue independently of .env.
       TESTING_MATRIX_RABBITMQ_ENABLED: ${{ matrix.queue == 'rabbitmq' }}
@@ -175,6 +175,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Start services before restoring Go's cache so RabbitMQ can boot in parallel.
+      - name: Start dependencies
+        run: docker compose up -d postgres ${{ matrix.queue == 'rabbitmq' && 'rabbitmq' || '' }}
 
       - name: Install Task
         uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
@@ -185,21 +189,6 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-
-      # pkg/testing/e2e/tscore builds the TypeScript SDK and runs its core client under Node.
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22.x"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
-        with:
-          version: 10.34.9
-          run_install: false
-
-      - name: Compose
-        run: docker compose up -d --wait
 
       - name: Go deps
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
@@ -240,6 +229,7 @@ jobs:
 
       - name: Generate
         run: |
+          docker compose up -d --wait --wait-timeout 90 postgres ${{ matrix.queue == 'rabbitmq' && 'rabbitmq' || '' }}
           go run ./cmd/hatchet-migrate
           task generate-certs
           task generate-local-encryption-keys
@@ -301,30 +291,48 @@ jobs:
           echo "HATCHET_CLIENT_TLS_STRATEGY=none" >> $GITHUB_ENV
 
       - name: Test
-        shell: bash
-        run: |
-          # Keep packages serial within a runner. Each slow suite gets its own
-          # engine, and every other package (including new ones) runs in remaining.
-          packages=$(go list -tags e2e ./...)
-          selected=()
-          for pkg in $packages; do
-            case "$pkg" in
-              github.com/hatchet-dev/hatchet/sdks/go/e2e) shard=sdk ;;
-              github.com/hatchet-dev/hatchet/pkg/serverlessoperator/e2e) shard=serverless ;;
-              *) shard=remaining ;;
-            esac
-            if [[ "$shard" == "${{ matrix.shard }}" ]]; then
-              selected+=("$pkg")
-            fi
-          done
-          if (( ${#selected[@]} == 0 )); then
-            echo "No packages found for ${{ matrix.shard }}" >&2
-            exit 1
-          fi
-          go test -tags e2e -p 1 -failfast "${selected[@]}"
+        run: bash hack/ci/go-e2e.sh "${{ matrix.shard }}"
 
       - name: Teardown
         run: docker compose down
+
+  # Each of these packages starts an isolated engine and database via the Go harness.
+  e2e-harness:
+    runs-on: ubicloud-standard-8
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        queue: [rabbitmq, postgres]
+        shard: [serverless-routing, serverless-other, clients]
+    env:
+      TESTING_MATRIX_RABBITMQ_ENABLED: ${{ matrix.queue == 'rabbitmq' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      # pkg/testing/e2e/tscore builds the TypeScript SDK and runs its core client under Node.
+      - name: Setup Node
+        if: matrix.shard == 'clients'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.x"
+
+      - name: Setup pnpm
+        if: matrix.shard == 'clients'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 10.34.9
+          run_install: false
+
+      - name: Go deps
+        run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
+
+      - name: Test
+        run: bash hack/ci/go-e2e.sh "${{ matrix.shard }}"
 
   load:
     runs-on: ubicloud-standard-8
@@ -345,21 +353,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
-        with:
-          version: 10.34.9
-          run_install: false
 
       - name: Go deps
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
@@ -412,14 +409,11 @@ jobs:
           echo "Changed Go files (after patch):"
           git diff --name-only -- '*.go' || true
 
-      - name: Start CPU sampler
-        run: hack/ci/cpu-sampler.sh start "$RUNNER_TEMP/cpu-samples.log"
-
-      - name: Start pprof sampler
-        run: hack/ci/pprof-sampler.sh start "$RUNNER_TEMP/pprof" localhost:6060
-
-      - name: Start pg_stat sampler
-        run: hack/ci/pgstat-sampler.sh start "$RUNNER_TEMP/pgstat" "postgres:$TESTING_MATRIX_PG_VERSION"
+      - name: Start load test samplers
+        run: |
+          hack/ci/cpu-sampler.sh start "$RUNNER_TEMP/cpu-samples.log"
+          hack/ci/pprof-sampler.sh start "$RUNNER_TEMP/pprof" localhost:6060
+          hack/ci/pgstat-sampler.sh start "$RUNNER_TEMP/pgstat" "postgres:$TESTING_MATRIX_PG_VERSION"
 
       - name: Test
         id: run-tests

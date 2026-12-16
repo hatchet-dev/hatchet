@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "hack/ci/typescript-e2e.sh"
+      - "hack/ci/wait-for-http.sh"
       - "api/**"
       - "api-contracts/**"
       - "internal/**"
@@ -209,7 +211,7 @@ jobs:
       fail-fast: false
       matrix:
         package-manager: [pnpm, bun]
-        shard: [eviction, durable-events, remaining]
+        shard: [eviction-waits, eviction-other, durable, events, concurrency, remaining]
         include:
           - package-manager: pnpm
             install-cmd: pnpm install
@@ -224,16 +226,9 @@ jobs:
         shell: bash
         run: |
           ./branch-sync.sh
-      - name: Install Protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "25.1"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start dependencies
+        working-directory: .
+        run: docker compose up -d postgres rabbitmq
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -266,10 +261,6 @@ jobs:
           bun-version: latest
           cache: true
           cache-dependency-path: sdks/typescript/pnpm-lock.yaml
-
-      - name: Compose
-        working-directory: .
-        run: docker compose up -d
 
       - name: Install dependencies
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" ${{ matrix.install-cmd }}
@@ -309,7 +300,9 @@ jobs:
           go run ./cmd/hatchet-engine --config ./generated/ 2>&1 | tee $GITHUB_WORKSPACE/engine.log &
           go run ./cmd/hatchet-api --config ./generated/ 2>&1 | tee $GITHUB_WORKSPACE/api.log &
 
-          sleep 30
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8733/ready 120
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8080/api/ready 120
+
       - name: E2E tests
         run: |
           cd ../..
@@ -320,17 +313,7 @@ jobs:
           export HATCHET_CLIENT_TLS_SERVER_NAME=cluster
           export NODE_TLS_REJECT_UNAUTHORIZED=0
 
-          # Balance wall time, not file count. Jest still runs serially against
-          # the shard's own shared worker. New suites default to remaining.
-          eviction='/examples/durable_eviction/'
-          durable_events='/examples/(durable|durable_callback_ordering|events|on_event)/'
-          case "${{ matrix.shard }}" in
-            eviction) pattern="$eviction" ;;
-            durable-events) pattern="$durable_events" ;;
-            remaining) pattern="^(?!.*($eviction|$durable_events))" ;;
-            *) exit 1 ;;
-          esac
-          ${{ matrix.e2e-test-cmd }} --testPathPattern="$pattern"
+          bash ../../hack/ci/typescript-e2e.sh "${{ matrix.shard }}" ${{ matrix.e2e-test-cmd }}
 
       - name: Upload engine logs
         if: always()

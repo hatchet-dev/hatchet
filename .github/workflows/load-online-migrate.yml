@@ -85,7 +85,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Compose
-        run: docker compose up -d
+        run: docker compose up -d postgres
 
       # The base migrator and admin set the database up the way production had
       # it before this change; the base engine is what runs while the branch
