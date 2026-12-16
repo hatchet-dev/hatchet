@@ -28,7 +28,13 @@
 -- 1. Functions
 -- -----------------------------------------------------------------------------------------------------
 
-CREATE TYPE v2_process_kind AS ENUM ('SCHEDULER', 'INGEST', 'DISPATCHER', 'JOBS', 'OLAP');
+CREATE TYPE v2_process_kind AS ENUM (
+    'SCHEDULER',
+    'INGEST',
+    'DISPATCHER',
+    'JOBS',
+    'OLAP'
+);
 
 -- provides the daily lower bound on the input timestamptz, used for RANGE(id) partitioning
 CREATE OR REPLACE FUNCTION v2_uuid7_lower_bound(ts timestamptz) RETURNS uuid
@@ -648,7 +654,11 @@ CREATE TABLE v2_partition (
     CONSTRAINT v2_partition_pkey PRIMARY KEY (id)
 );
 
-CREATE TYPE v2_namespace_state AS ENUM ('ACTIVE', 'MIGRATING', 'PAUSED');
+CREATE TYPE v2_namespace_state AS ENUM (
+    'ACTIVE',
+    'MIGRATING',
+    'PAUSED'
+);
 
 -- A row represents a (tenant, namespace) tuple. This table tracks placement of namespaces on partitions.
 -- The id column is used as the canonical tuple id referenced by stream events (which saves on bytes).
@@ -678,7 +688,11 @@ ALTER TABLE v2_tenant_namespace SET (fillfactor = 80);
 -- PRIMARY   the scheduler process that owns the namespace's partition
 -- STANDBY   the scheduler process that follows the event log but doesn't actively schedule
 -- CONSUMER  any other reader of the event log
-CREATE TYPE v2_consumer_role AS ENUM ('PRIMARY', 'STANDBY', 'CONSUMER');
+CREATE TYPE v2_consumer_role AS ENUM (
+    'PRIMARY',
+    'STANDBY',
+    'CONSUMER'
+);
 
 -- any consumer of the namespace: includes the primary scheduler process, standbys, or consumers
 CREATE TABLE v2_namespace_consumer (
@@ -701,7 +715,15 @@ ALTER TABLE v2_namespace_consumer SET (fillfactor = 50);
 -- 3. The log
 -- -----------------------------------------------------------------------------------------------------
 
-CREATE TYPE v2_chunk_state AS ENUM ('PENDING', 'OPEN', 'CLOSING', 'SEALED', 'UPLOADED', 'COLD_STORAGE', 'EXPIRED');
+CREATE TYPE v2_chunk_state AS ENUM (
+    'PENDING',
+    'OPEN',
+    'CLOSING',
+    'SEALED',
+    'UPLOADED',
+    'COLD_STORAGE',
+    'EXPIRED'
+);
 
 -- each row represents a chunk of events in the log, assigned to a single partition. when the chunks are
 -- active or within the retention, the rows have corresponding tables (table_name). chunks are flexible
@@ -764,10 +786,21 @@ CREATE INDEX v2_stream_event_tenant_namespace_idx ON v2_stream_event (tenant_nam
 -- 4. Configuration
 -- -----------------------------------------------------------------------------------------------------
 
-CREATE TYPE v2_sticky_strategy AS ENUM ('NONE', 'SOFT', 'HARD');
-CREATE TYPE v2_paused_queue_behavior AS ENUM ('QUEUE', 'CANCEL', 'SKIP');
+CREATE TYPE v2_sticky_strategy AS ENUM (
+    'NONE',
+    'SOFT',
+    'HARD'
+);
+CREATE TYPE v2_paused_queue_behavior AS ENUM (
+    'QUEUE',
+    'CANCEL',
+    'SKIP'
+);
 -- from v0 idempotency_method
-CREATE TYPE v2_idempotency_method AS ENUM ('TTL', 'STATUS');
+CREATE TYPE v2_idempotency_method AS ENUM (
+    'TTL',
+    'STATUS'
+);
 CREATE TYPE v2_concurrency_limit_strategy AS ENUM (
     'GROUP_ROUND_ROBIN', 'CANCEL_IN_PROGRESS', 'CANCEL_NEWEST', 'CANCEL_QUEUED_EXCEPT_NEWEST', 'CANCEL_QUEUED_EXCEPT_OLDEST'
 );
@@ -777,9 +810,18 @@ CREATE TYPE v2_worker_label_comparator AS ENUM (
 );
 -- from v1_step_match_condition_kind; v2_wait_kind (section 5) is the kinds of an OPEN wait, which a
 -- registered PARENT_OVERRIDE never becomes
-CREATE TYPE v2_task_version_wait_kind AS ENUM ('SLEEP', 'USER_EVENT', 'PARENT_OVERRIDE');
+CREATE TYPE v2_task_version_wait_kind AS ENUM (
+    'SLEEP',
+    'USER_EVENT',
+    'PARENT_OVERRIDE'
+);
 -- what a satisfied wait does to the task: shared by v2_task_version_wait_condition and v2_wait_condition
-CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
+CREATE TYPE v2_wait_action AS ENUM (
+    'CREATE',
+    'QUEUE',
+    'CANCEL',
+    'SKIP'
+);
 
 -- v2_task_version and its child tables are the whole of Workflow + WorkflowVersion + Job + Step +
 -- StepDesiredWorkerLabel + StepExpression + StepRateLimit + StepBatchConfig + StepSlotRequest +
@@ -798,7 +840,7 @@ CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 -- is none); registration with a version
 -- overwrites that version's row, inserting it and making it the latest when it is new. Latest means
 -- most recently registered, not highest; runs resolve the is_latest row, tasks reference their
--- version row by id for life. An overwrite bumps revision (the scheduler's cache key) and is skipped
+-- version row by id for life. An overwrite is skipped
 -- when the checksum is unchanged; queue and action_id are snapshotted onto the task row so an
 -- overwrite never moves a queued task. A DAG's steps are definitions of their own, named
 -- "<dag>/<readable id>", registered by the same call under the DAG's version; the DAG's shape
@@ -810,7 +852,7 @@ CREATE TYPE v2_wait_action AS ENUM ('CREATE', 'QUEUE', 'CANCEL', 'SKIP');
 -- slot requests, wait conditions) are child tables keyed by task_version_id, one per v0/v1 table they
 -- replace, defined after this table. A registration that changes the checksum replaces a version's
 -- child rows wholesale in the registration transaction (delete, then insert); they are read once per
--- task at insert time (expressions) or once per revision by the scheduler (limits), never filtered on
+-- task at insert time (expressions) or once per version by the scheduler (limits), never filtered on
 -- in SQL. The child tables carry no foreign keys, so registration is a plain batch of inserts, and
 -- nothing cascades: a version row is never deleted, only tombstoned, and its children stay with it.
 -- The single-valued policies (batching, idempotency) are typed columns on the row itself.
@@ -839,7 +881,6 @@ CREATE TABLE v2_task_version (
     -- the version runs resolve to: the most recently registered one, exactly one per root name
     is_latest                  boolean                   NOT NULL DEFAULT true,
     -- bumped on every registration that changes the row; cache key for the scheduler
-    revision                   bigint                    NOT NULL DEFAULT 1,
     checksum                   text                      NOT NULL,            -- of the registration request; an unchanged checksum skips the write
 
     -- execution. A DAG's action is its orchestrator's (repository.DAGOrchestratorActionId), held
@@ -855,7 +896,7 @@ CREATE TABLE v2_task_version (
     retries                    integer                   NOT NULL DEFAULT 0,
     retry_backoff_factor       double precision,
     retry_max_backoff          interval,
-    default_priority           integer                   NOT NULL DEFAULT 1,
+    default_priority           integer                   NOT NULL DEFAULT 1 CHECK (default_priority BETWEEN 1 AND 3),
     sticky                     v2_sticky_strategy        NOT NULL DEFAULT 'NONE',
 
     -- batching (v1_step_batch_config); batch_max_size IS NULL means the task is not batched
@@ -1071,7 +1112,12 @@ CREATE TYPE v2_run_status AS ENUM (
     'RUNNING'                  -- acked by the worker
 );
 
-CREATE TYPE v2_run_final_status AS ENUM ('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED');
+CREATE TYPE v2_run_final_status AS ENUM (
+    'COMPLETED',
+    'FAILED',
+    'CANCELLED',
+    'SKIPPED'
+);
 
 -- One row per task that is not yet finalized. This single table replaces v1_task (for live rows),
 -- v1_queue_item, v1_rate_limited_queue_items, v1_batched_queue_item, v1_paused_workflow_queue_item,
@@ -1114,7 +1160,7 @@ CREATE TABLE v2_active_runs (
     -- snapshotted from the (mutable) version row so a queued task cannot move under the in-memory queue.
     action_id              text,
     queue                  text,
-    priority               integer              NOT NULL DEFAULT 1,
+    priority               integer              NOT NULL DEFAULT 1 CHECK (priority BETWEEN 1 AND 3),
     sticky                 v2_sticky_strategy   NOT NULL DEFAULT 'NONE',
     desired_worker_id      uuid,
     desired_worker_labels  jsonb,
@@ -1232,7 +1278,11 @@ ALTER TABLE v2_durable_log_view SET (
     autovacuum_vacuum_cost_limit = '2000'
 );
 
-CREATE TYPE v2_wait_kind AS ENUM ('USER_EVENT', 'SLEEP', 'TASK_COMPLETION');
+CREATE TYPE v2_wait_kind AS ENUM (
+    'USER_EVENT',
+    'SLEEP',
+    'TASK_COMPLETION'
+);
 
 -- Open wait conditions: what a task is waiting for. Replaces v1_match, v1_match_condition and
 -- v1_durable_sleep. Insert on register, delete on satisfy or cancel, never update: the data a
@@ -1332,7 +1382,13 @@ ALTER TABLE v2_wait_condition SET (
 
 -- The API's five statuses (V1TaskStatus). v2_run_status and v2_run_final_status are the engine's finer
 -- states; the list filters on these, so they are stored as such rather than mapped on every read.
-CREATE TYPE v2_olap_run_status AS ENUM ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED');
+CREATE TYPE v2_olap_run_status AS ENUM (
+    'QUEUED',
+    'RUNNING',
+    'COMPLETED',
+    'FAILED',
+    'CANCELLED'
+);
 
 -- One row per task run of every kind: a task, a durable task, a DAG orchestrator, a step. Replaces
 -- v1_runs_olap, v1_tasks_olap, v1_dags_olap, v1_lookup_table_olap, v1_statuses_olap, v1_dag_to_task_olap,
@@ -1501,7 +1557,10 @@ ALTER TABLE v2_stream_producer_cursor SET (fillfactor = 70);
 -- 7. Triggers and tenant resources
 -- -----------------------------------------------------------------------------------------------------
 
-CREATE TYPE v2_trigger_method AS ENUM ('DEFAULT', 'API');
+CREATE TYPE v2_trigger_method AS ENUM (
+    'DEFAULT',
+    'API'
+);
 
 -- Crons. Owned by the namespace scheduler, which fires every row with next_fire_at <= now() on its
 -- tick and advances next_fire_at in the same transaction as the TASK_CREATED append. No Ticker, no
@@ -1520,7 +1579,7 @@ CREATE TABLE v2_cron_trigger (
     cron                 text               NOT NULL,
     enabled              boolean            NOT NULL DEFAULT true,
     method               v2_trigger_method  NOT NULL DEFAULT 'DEFAULT',
-    priority             integer            NOT NULL DEFAULT 1,
+    priority             integer            NOT NULL DEFAULT 1 CHECK (priority BETWEEN 1 AND 3),
     input                jsonb,
     additional_metadata  jsonb,
     next_fire_at         timestamptz        NOT NULL,
@@ -1549,7 +1608,7 @@ CREATE TABLE v2_scheduled_trigger (
     task_name            text               NOT NULL,
     trigger_at           timestamptz        NOT NULL,
     method               v2_trigger_method  NOT NULL DEFAULT 'DEFAULT',
-    priority             integer            NOT NULL DEFAULT 1,
+    priority             integer            NOT NULL DEFAULT 1 CHECK (priority BETWEEN 1 AND 3),
     input                jsonb,
     additional_metadata  jsonb,
     parent_task_id       uuid,
@@ -1642,10 +1701,19 @@ CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id,
 -- -----------------------------------------------------------------------------------------------------
 
 -- from v0 "TenantMemberRole"
-CREATE TYPE v2_tenant_member_role AS ENUM ('OWNER', 'ADMIN', 'MEMBER', 'VIEWER');
+CREATE TYPE v2_tenant_member_role AS ENUM (
+    'OWNER',
+    'ADMIN',
+    'MEMBER',
+    'VIEWER'
+);
 
 -- from v0 "InviteLinkStatus"
-CREATE TYPE v2_invite_link_status AS ENUM ('PENDING', 'ACCEPTED', 'REJECTED');
+CREATE TYPE v2_invite_link_status AS ENUM (
+    'PENDING',
+    'ACCEPTED',
+    'REJECTED'
+);
 
 -- from v0 "Tenant". Dropped: controllerPartitionId, workerPartitionId, schedulerPartitionId
 -- (partition assignment is v2_tenant_namespace + v2_process); canUpgradeV1 (v0 -> v1 upgrade flag);
@@ -1808,19 +1876,42 @@ CREATE TYPE v2_limit_resource AS ENUM (
 );
 
 -- from v0 "TenantResourceLimitAlertType"
-CREATE TYPE v2_tenant_resource_limit_alert_type AS ENUM ('Alarm', 'Exhausted');
+CREATE TYPE v2_tenant_resource_limit_alert_type AS ENUM (
+    'Alarm',
+    'Exhausted'
+);
 
 -- from v1_incoming_webhook_auth_type
-CREATE TYPE v2_incoming_webhook_auth_type AS ENUM ('BASIC', 'API_KEY', 'HMAC');
+CREATE TYPE v2_incoming_webhook_auth_type AS ENUM (
+    'BASIC',
+    'API_KEY',
+    'HMAC'
+);
 
 -- from v1_incoming_webhook_hmac_algorithm
-CREATE TYPE v2_incoming_webhook_hmac_algorithm AS ENUM ('SHA1', 'SHA256', 'SHA512', 'MD5');
+CREATE TYPE v2_incoming_webhook_hmac_algorithm AS ENUM (
+    'SHA1',
+    'SHA256',
+    'SHA512',
+    'MD5'
+);
 
 -- from v1_incoming_webhook_hmac_encoding
-CREATE TYPE v2_incoming_webhook_hmac_encoding AS ENUM ('HEX', 'BASE64', 'BASE64URL');
+CREATE TYPE v2_incoming_webhook_hmac_encoding AS ENUM (
+    'HEX',
+    'BASE64',
+    'BASE64URL'
+);
 
 -- from v1_incoming_webhook_source_name. Can add more sources in the future.
-CREATE TYPE v2_incoming_webhook_source_name AS ENUM ('GENERIC', 'GITHUB', 'STRIPE', 'SLACK', 'LINEAR', 'SVIX');
+CREATE TYPE v2_incoming_webhook_source_name AS ENUM (
+    'GENERIC',
+    'GITHUB',
+    'STRIPE',
+    'SLACK',
+    'LINEAR',
+    'SVIX'
+);
 
 -- from v0 "TenantAlertingSettings". Dropped tickerId: the Ticker is replaced by v2_process
 -- and alert scheduling no longer pins a row to one ticker.
@@ -2004,7 +2095,12 @@ CREATE UNIQUE INDEX v2_sns_integration_tenant_id_topic_arn_key ON v2_sns_integra
 -- -----------------------------------------------------------------------------------------------------
 
 -- from v0 "WorkerSDKS" without UNKNOWN: v2_worker.language is NULL when the SDK is unknown
-CREATE TYPE v2_worker_sdks AS ENUM ('GO', 'PYTHON', 'TYPESCRIPT', 'RUBY');
+CREATE TYPE v2_worker_sdks AS ENUM (
+    'GO',
+    'PYTHON',
+    'TYPESCRIPT',
+    'RUBY'
+);
 
 -- from v0 "Worker". Workers register per namespace. Dropped: dispatcherId (-> process_id),
 -- lastListenerEstablished and lastListenerSessionId (listener-session bookkeeping of the v0
@@ -2136,17 +2232,28 @@ CREATE INDEX v2_worker_slot_config_worker_id_idx ON v2_worker_slot_config (worke
 -- written against pkg/operator, hostable in process or out of process. HTTP_API is retained
 -- only because Postgres cannot drop enum values; the engine never instantiates operators of
 -- that kind.
-CREATE TYPE v2_operator_kind AS ENUM ('HTTP_API', 'DAG', 'GRPC');
+CREATE TYPE v2_operator_kind AS ENUM (
+    'HTTP_API',
+    'DAG',
+    'GRPC'
+);
 
 -- from v1_operator_leasing_manager.
 -- Who keeps an operator alive: for a DISPATCHER row the dispatcher claims the row through
 -- ClaimOperators and builds the operator from a factory inside the engine; SELF rows keep
 -- themselves alive, through a Listen stream out of process or their own leaser in process, and
 -- are never claimed. Wire registration requires SELF.
-CREATE TYPE v2_operator_leasing_manager AS ENUM ('SELF', 'DISPATCHER');
+CREATE TYPE v2_operator_leasing_manager AS ENUM (
+    'SELF',
+    'DISPATCHER'
+);
 
 -- from v1_serverless_endpoint_kind
-CREATE TYPE v2_serverless_endpoint_kind AS ENUM ('GENERIC_HTTP', 'CLOUDFLARE_WORKERS', 'VERCEL');
+CREATE TYPE v2_serverless_endpoint_kind AS ENUM (
+    'GENERIC_HTTP',
+    'CLOUDFLARE_WORKERS',
+    'VERCEL'
+);
 
 -- from v1_serverless_endpoint_event_kind
 CREATE TYPE v2_serverless_endpoint_event_kind AS ENUM (
@@ -2159,10 +2266,20 @@ CREATE TYPE v2_serverless_endpoint_event_kind AS ENUM (
 );
 
 -- from v1_sandbox_provider_kind
-CREATE TYPE v2_sandbox_provider_kind AS ENUM ('DAYTONA', 'E2B', 'ARCHIL', 'FREESTYLE');
+CREATE TYPE v2_sandbox_provider_kind AS ENUM (
+    'DAYTONA',
+    'E2B',
+    'ARCHIL',
+    'FREESTYLE'
+);
 
 -- from v1_sandbox_status
-CREATE TYPE v2_sandbox_status AS ENUM ('CREATING', 'RUNNING', 'DESTROYED', 'FAILED');
+CREATE TYPE v2_sandbox_status AS ENUM (
+    'CREATING',
+    'RUNNING',
+    'DESTROYED',
+    'FAILED'
+);
 
 -- from v1_sandbox_event_kind
 CREATE TYPE v2_sandbox_event_kind AS ENUM (

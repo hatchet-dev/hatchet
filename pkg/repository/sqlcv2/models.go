@@ -2600,7 +2600,6 @@ type V2TaskVersion struct {
 	Name                     string                                       `json:"name"`
 	Version                  string                                       `json:"version"`
 	IsLatest                 bool                                         `json:"is_latest"`
-	Revision                 int64                                        `json:"revision"`
 	Checksum                 string                                       `json:"checksum"`
 	ActionID                 string                                       `json:"action_id"`
 	IsDurable                bool                                         `json:"is_durable"`
