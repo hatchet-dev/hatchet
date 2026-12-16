@@ -303,9 +303,15 @@ func (t *V1WorkflowRunsService) tasksOf(ctx context.Context, run *repov2.RunRow,
 	return tasks, nil
 }
 
-// taskEventsOf is the timelines of the tasks, merged by log id.
-func (t *V1WorkflowRunsService) taskEventsOf(ctx context.Context, tasks []*repov2.RunRow, payloads bool) ([]gen.V1TaskEvent, error) {
+// taskEventsOf is the run's activity: the timelines of its tasks merged by log id, and for a DAG
+// run its own topic too (the run is a task whose steps are its children; the union of their topics
+// is what the run did, in the order the log has it).
+func (t *V1WorkflowRunsService) taskEventsOf(ctx context.Context, run *repov2.RunRow, tasks []*repov2.RunRow, payloads bool) ([]gen.V1TaskEvent, error) {
 	var out []gen.V1TaskEvent
+
+	if run.Kind == sqlcv2.V2TaskVersionKindDAG {
+		tasks = append([]*repov2.RunRow{run}, tasks...)
+	}
 
 	for _, task := range tasks {
 		events, err := t.config.V2.OLAP().ListTaskEvents(ctx, task, payloads)
@@ -394,7 +400,7 @@ func (t *V1WorkflowRunsService) getV2(ctx echo.Context, run *repov2.RunRow) (gen
 		return nil, err
 	}
 
-	taskEvents, err := t.taskEventsOf(reqCtx, tasks, payloads)
+	taskEvents, err := t.taskEventsOf(reqCtx, run, tasks, payloads)
 
 	if err != nil {
 		return nil, err
@@ -445,7 +451,7 @@ func (t *V1WorkflowRunsService) taskEventsV2(ctx echo.Context, run *repov2.RunRo
 		return nil, err
 	}
 
-	events, err := t.taskEventsOf(reqCtx, tasks, payloads)
+	events, err := t.taskEventsOf(reqCtx, run, tasks, payloads)
 
 	if err != nil {
 		return nil, err

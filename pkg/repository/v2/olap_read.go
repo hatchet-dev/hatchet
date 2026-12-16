@@ -489,15 +489,16 @@ func chunkPartition(chunkID int64) int16 {
 	return int16(chunkID >> 48) // nolint:gosec
 }
 
-// resolveChunks sets Chunks on the rows that have none (OLAP rows): the retained chunks of the row's
+// resolveChunks sets Chunks on the rows that have none (OLAP rows): the chunks of the row's
 // partition from the one before created_chunk_id through the one after finalized_chunk_id, or every
-// later one while the run is live. One chunk either side because a writer whose placement cache has
-// not seen a roll keeps writing to the previous chunk through the seal grace: a task created in the
-// new chunk can have its start in the old one, a task created in the old one its start in the new
-// one and its final event in the old one (Codex, 2026-12-14). One query over the chunk table for
-// all the rows' partitions. Retained only: the pipelined probes of fill would abort on a dropped
-// chunk's table (spanChunks is the every-state form, for the reader).
-func (r *olapRepository) resolveChunks(ctx context.Context, db sqlcv2.DBTX, rows []*RunRow) error {
+// later one while the run is live, whatever their state (the reader of a run's activity decides
+// what it can serve, offloaded chunks included on the offload branch). One chunk either side because
+// a writer whose placement cache has not seen a roll keeps writing to the previous chunk through the
+// seal grace: a task created in the new chunk can have its start in the old one, a task created in
+// the old one its start in the new one and its final event in the old one (Codex, 2026-12-14). One
+// query over the chunk table for all the rows' partitions. It returns the ids still in Postgres:
+// the pipelined probes of fill would abort on a dropped chunk's table.
+func (r *olapRepository) resolveChunks(ctx context.Context, db sqlcv2.DBTX, rows []*RunRow) (map[int64]bool, error) {
 	var (
 		pending    []*RunRow
 		partitions []int16
@@ -520,14 +521,22 @@ func (r *olapRepository) resolveChunks(ctx context.Context, db sqlcv2.DBTX, rows
 		}
 	}
 
+	retained := make(map[int64]bool)
+
 	if len(pending) == 0 {
-		return nil
+		return retained, nil
 	}
 
 	chunks, err := r.queries.ListChunksOfPartitionsFrom(ctx, db, sqlcv2.ListChunksOfPartitionsFromParams{PartitionIds: partitions, FromChunkID: from})
 
 	if err != nil {
-		return fmt.Errorf("could not list the rows' chunks: %w", err)
+		return nil, fmt.Errorf("could not list the rows' chunks: %w", err)
+	}
+
+	for _, c := range chunks {
+		if chunkOf(c.ID, c.PartitionID, c.State, c.OpenedAt, c.ClosedAt).Retained() {
+			retained[c.ID] = true
+		}
 	}
 
 	for _, row := range pending {
@@ -535,7 +544,7 @@ func (r *olapRepository) resolveChunks(ctx context.Context, db sqlcv2.DBTX, rows
 		row.Chunks = []int64{}
 
 		for _, c := range chunks {
-			if c.PartitionID != chunkPartition(row.CreatedChunkID) || c.ID < row.CreatedChunkID-1 || !chunkOf(c.ID, c.PartitionID, c.State, c.OpenedAt, c.ClosedAt).Retained() {
+			if c.PartitionID != chunkPartition(row.CreatedChunkID) || c.ID < row.CreatedChunkID-1 {
 				continue
 			}
 
@@ -547,7 +556,7 @@ func (r *olapRepository) resolveChunks(ctx context.Context, db sqlcv2.DBTX, rows
 		}
 	}
 
-	return nil
+	return retained, nil
 }
 
 // lifecycleKinds are the kinds fill reads from a task's topic: TASK_CREATED and the lifecycle events.
@@ -615,7 +624,9 @@ func (r *olapRepository) fill(ctx context.Context, db sqlcv2.DBTX, rows []*RunRo
 		return nil
 	}
 
-	if err := r.resolveChunks(ctx, db, pending); err != nil {
+	retained, err := r.resolveChunks(ctx, db, pending)
+
+	if err != nil {
 		return err
 	}
 
@@ -630,6 +641,10 @@ func (r *olapRepository) fill(ctx context.Context, db sqlcv2.DBTX, rows []*RunRo
 
 	for _, row := range pending {
 		for _, c := range row.Chunks {
+			if !retained[c] {
+				continue
+			}
+
 			probes = append(probes, probe{row: row, chunk: c, res: r.queries.ReadTopicLifecycle(ctx, p.Chunk(c), []sqlcv2.ReadTopicLifecycleParams{{TenantNamespaceID: row.TenantNamespaceID, TopicID: row.ID, Kinds: lifecycleKinds}})})
 		}
 	}
