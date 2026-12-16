@@ -723,7 +723,7 @@ CREATE TABLE v2_stream_chunk (
     expired_at      timestamptz,
     -- sequence value sampled at activation
     first_event_id  bigint,
-    -- note: id ranges of neighbouring chunks may overlap slightly because of the sealing grace period, 
+    -- note: id ranges of neighbouring chunks may overlap slightly because of the sealing grace period,
     -- and nothing should depend on them not to
     min_event_id    bigint,
     max_event_id    bigint,
@@ -1304,13 +1304,15 @@ ALTER TABLE v2_wait_condition SET (
 -- follows every namespace's log with the scheduler's reader (pkg/scheduling/v2.Follower); never by the
 -- hot path.
 --
--- There is no table of user events (Alexander, 2026-12-14): a user event is one USER_EVENT_RECEIVED row
--- of the log whose topic is its own UUIDv7 id, so within a namespace the chunk tables' primary key
--- (tenant_namespace_id, topic_id, id) already orders user events by time, and the events list, the
--- event GET and the key / metadata filters read the log directly: the chunks whose time window
--- overlaps the requested range, newest first, a few at a time in parallel, merged by topic id in Go
--- (pkg/repository/v2/olap_events.go). The runs an event triggered are the rows below with its id in
--- triggering_event_id.
+-- User events have a table of their own, v2_olap_event below (Alexander, 2026-12-16; it was dropped on
+-- 2026-12-14 and the list read the log: a user event is one USER_EVENT_RECEIVED row whose topic is its
+-- own UUIDv7 id, so the chunk tables' primary key orders a namespace's user events by time, but every
+-- other topic of the namespace shares that key range, a page cost 5 to 30 ms of task rows filtered out
+-- per 100 events and nothing past retention was reachable). The event row is written by the same OLAP
+-- process from USER_EVENT_RECEIVED as the run row is from TASK_CREATED, and the events list is the
+-- same shape as the runs list: one statement over these rows plus the namespace's user events above the
+-- checkpoint, merged in Go (pkg/repository/v2/olap_events.go). The runs an event triggered are the run
+-- rows with its id in triggering_event_id.
 --
 -- The row holds the SEARCH columns and the two timestamps a listed row shows (Alexander, 2026-12-14):
 -- a column is here because a v1 list filter, sort or metric reads it
@@ -1387,6 +1389,35 @@ CREATE INDEX v2_olap_run_idempotency_key_idx ON v2_olap_run (tenant_id, idempote
 -- additional_metadata @> filters, as v1_runs_olap; jsonb_path_ops is the smaller operator class and @>
 -- is the only operator the filters use
 CREATE INDEX v2_olap_run_additional_metadata_idx ON v2_olap_run USING gin (additional_metadata jsonb_path_ops);
+
+-- One row per user event (USER_EVENT_RECEIVED). The table is the events list's index: the list, the
+-- keys and additional_metadata filters, the key list and the total are SQL over these rows; the event's
+-- header (its webhook name and scope) and its body stay in the log and are read by primary key through
+-- the locator the row carries (the event is a topic of one event, so the pointer is also the event).
+-- Replaces v1_events_olap and v1_event_lookup_table_olap: no payload copy, no lookup table (the UUIDv7
+-- is the id and the time). Partitioned by UTC day of the id as v2_olap_run, created by the same call
+-- (CreateOLAPPartitions). A row is never updated after its insert, so the partitions keep the default
+-- fillfactor. The triggered runs and the status summary of a listed event are the v2_olap_run rows with
+-- its id in triggering_event_id (v2_olap_run_triggering_event_idx).
+CREATE TABLE v2_olap_event (
+    tenant_id            uuid    NOT NULL,            -- every list is one tenant's; the first column of every list index
+    tenant_namespace_id  bigint  NOT NULL,            -- the chunk tables' key: with chunk_id and last_event_id, the primary key of the event's row in the log
+    last_event_id        bigint  NOT NULL,            -- the pointer (rule 10), which is the event's own log id: where its header and body are
+    chunk_id             bigint  NOT NULL,            -- the chunk that holds the event
+    id                   uuid    NOT NULL,            -- UUIDv7; the event id and its topic; the sort key; since / until are id bounds
+    key                  text    NOT NULL,            -- keys; the key list
+    additional_metadata  jsonb,                       -- additional_metadata (@>, as v1_events_olap), and the document a listed event shows
+    CONSTRAINT v2_olap_event_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_olap_event_id_uuid7_check CHECK (v2_is_uuid7(id))
+) PARTITION BY RANGE (id);
+
+-- the tenant's events newest first; since / until as id bounds prune the day partitions
+CREATE INDEX v2_olap_event_tenant_idx ON v2_olap_event (tenant_id, id);
+-- the keys filter (a window of one key is one range per partition) and the tenant's distinct keys
+CREATE INDEX v2_olap_event_tenant_key_idx ON v2_olap_event (tenant_id, key, id);
+-- additional_metadata @> filters, as v1_events_olap; jsonb_path_ops, @> being the only operator the
+-- filter uses (jsonb with a GIN rather than hashed pairs, the decision taken for the run table)
+CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (additional_metadata jsonb_path_ops);
 
 
 -- -----------------------------------------------------------------------------------------------------

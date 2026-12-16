@@ -2283,6 +2283,16 @@ type V2NamespaceConsumer struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
+type V2OlapEvent struct {
+	TenantID           uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID  int64     `json:"tenant_namespace_id"`
+	LastEventID        int64     `json:"last_event_id"`
+	ChunkID            int64     `json:"chunk_id"`
+	ID                 uuid.UUID `json:"id"`
+	Key                string    `json:"key"`
+	AdditionalMetadata []byte    `json:"additional_metadata"`
+}
+
 type V2OlapRun struct {
 	TenantID           uuid.UUID          `json:"tenant_id"`
 	TenantNamespaceID  int64              `json:"tenant_namespace_id"`
