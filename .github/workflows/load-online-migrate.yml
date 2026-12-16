@@ -22,7 +22,7 @@ on:
 # migrated schema. See hack/ci/load-online-migrate.sh for the phases.
 jobs:
   load-online-migrate:
-    runs-on: ubicloud-standard-4
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
       contents: read

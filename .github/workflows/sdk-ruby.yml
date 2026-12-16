@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "hack/oas/bundle.sh"
       - "hack/ci/compose.sh"
       - "hack/ci/wait-for-http.sh"
       - "api/**"
@@ -41,11 +42,6 @@ jobs:
       - name: Run RBS validate
         run: rbs -I sig validate
 
-      - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
 
@@ -61,7 +57,7 @@ jobs:
 
       - name: Generate OpenAPI spec
         working-directory: .
-        run: sh hack/oas/generate-server.sh
+        run: sh hack/oas/bundle.sh
 
       - name: Generate protobuf & REST client bindings
         run: bundle exec bash ../generate.sh

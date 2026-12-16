@@ -11,7 +11,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubicloud-standard-8
+    # Build against the same Ubuntu release as the SDK runners.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:

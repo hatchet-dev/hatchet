@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "hack/oas/bundle.sh"
       - "hack/ci/compose.sh"
       - "hack/ci/wait-for-http.sh"
       - "hack/ci/typescript-e2e.sh"
@@ -101,12 +102,6 @@ jobs:
         if: matrix.package-manager == 'pnpm'
         run: pnpm check:exports
 
-      - name: Setup Go
-        if: matrix.package-manager == 'pnpm'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
       - name: Install Protoc
         if: matrix.package-manager == 'pnpm'
         uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
@@ -128,7 +123,7 @@ jobs:
       - name: Generate OpenAPI spec
         if: matrix.package-manager == 'pnpm'
         working-directory: .
-        run: sh hack/oas/generate-server.sh
+        run: sh hack/oas/bundle.sh
 
       - name: Generate protobuf & REST client bindings
         if: matrix.package-manager == 'pnpm'

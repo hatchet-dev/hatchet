@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "hack/oas/bundle.sh"
       - "hack/ci/compose.sh"
       - "hack/ci/wait-for-http.sh"
       - "hack/ci/pytest_shard.py"
@@ -63,12 +64,6 @@ jobs:
 
       - name: Run Pydoclint
         run: poetry run pydoclint .
-
-      - name: Setup Go
-        if: matrix.python-version == '3.14'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
 
       - name: Generate protobuf & REST client bindings
         if: matrix.python-version == '3.14'

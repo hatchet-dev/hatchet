@@ -135,7 +135,7 @@ jobs:
         run: bash hack/ci/go-unit.sh
 
   integration:
-    runs-on: ubicloud-standard-4
+    runs-on: ubuntu-24.04
     env:
       DATABASE_URL: postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet?sslmode=disable
 
@@ -177,7 +177,7 @@ jobs:
 
   e2e:
     # The long eviction and durable suites need more startup headroom.
-    runs-on: ${{ (matrix.shard == 'sdk-other' || matrix.shard == 'remaining') && 'ubicloud-standard-2' || 'ubicloud-standard-4' }}
+    runs-on: ${{ (matrix.shard == 'sdk-other' || matrix.shard == 'remaining') && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -313,7 +313,7 @@ jobs:
 
   # Each of these packages starts an isolated engine and database via the Go harness.
   e2e-harness:
-    runs-on: ${{ matrix.shard == 'serverless-other' && 'ubicloud-standard-4' || 'ubicloud-standard-2' }}
+    runs-on: ${{ matrix.shard == 'serverless-other' && 'ubuntu-24.04' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -376,6 +376,17 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+          cache: ${{ matrix.suite == 'latency' }}
+
+      # Race instrumentation and the mutex patch produce different build
+      # outputs. Fetch modules with go mod download instead of archiving both
+      # the source tree and the module zip files with these objects.
+      - name: Cache race builds
+        if: matrix.suite != 'latency'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', 'hack/ci/go-load.sh') }}
 
       - name: Go deps
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" go mod download
