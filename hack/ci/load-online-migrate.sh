@@ -31,7 +31,7 @@
 #   GRPC_PORT     engine gRPC port to wait on (default $SERVER_GRPC_PORT or 7077)
 #   LOAD_EVENTS   events per second (default 40)
 #   LOAD_COUNT    events per phase (default 2400)
-#   LOAD_WAIT     time to wait for stragglers after emitting (default 15s)
+#   LOAD_WAIT     time to watch for duplicates after draining (default 30s)
 #   WARMUP_SLEEP  seconds of load on the base schema before migrating (default 30)
 
 set -euo pipefail
@@ -46,7 +46,7 @@ LOG_DIR="${LOG_DIR:-/tmp}"
 GRPC_PORT="${GRPC_PORT:-${SERVER_GRPC_PORT:-7077}}"
 LOAD_EVENTS="${LOAD_EVENTS:-40}"
 LOAD_COUNT="${LOAD_COUNT:-2400}"
-LOAD_WAIT="${LOAD_WAIT:-15s}"
+LOAD_WAIT="${LOAD_WAIT:-30s}"
 # Keep this above the load test's 20s registration timeout so PutWorkflow has
 # to succeed before the branch migrations are applied.
 WARMUP_SLEEP="${WARMUP_SLEEP:-30}"

@@ -205,7 +205,7 @@ func TestLoadCLI(t *testing.T) {
 			// Preserve the original four minutes at ten events/s in each scenario.
 			testConfig.EventCount = 2400
 			testConfig.Events = eventsPerSecond
-			testConfig.Wait = 15 * time.Second
+			testConfig.Wait = 30 * time.Second
 
 			if err := do(testConfig); (err != nil) != tt.wantErr {
 				t.Errorf("do() error = %v, wantErr %v", err, tt.wantErr)
