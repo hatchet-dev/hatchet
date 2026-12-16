@@ -165,6 +165,186 @@ SET
 WHERE "id" = @id::uuid
 RETURNING *;
 
+-- The lock is one row. standalone accepts identity writes. importing holds
+-- enrollment_proof and rejects them. bound keeps writes closed after the import
+-- commits. A proof is present only while importing.
+
+-- name: LockShardIdentity :execrows
+-- Moves standalone or importing to importing. A bound row matches nothing.
+UPDATE shard_identity_write_lock
+SET state = 'importing',
+    enrollment_proof = @enrollmentProof::text
+WHERE id = true
+  AND state IN ('standalone', 'importing');
+
+-- name: UnlockShardIdentity :execrows
+-- Clears the lock only when this proof is the one importing.
+UPDATE shard_identity_write_lock
+SET state = 'standalone',
+    enrollment_proof = NULL
+WHERE id = true
+  AND state = 'importing'
+  AND enrollment_proof = @enrollmentProof::text;
+
+-- name: RetainShardIdentityLock :execrows
+-- Commits this import. A row that is already bound stays bound.
+UPDATE shard_identity_write_lock
+SET state = 'bound',
+    enrollment_proof = NULL
+WHERE id = true
+  AND (
+    (state = 'importing' AND enrollment_proof = @enrollmentProof::text)
+    OR state = 'bound'
+  );
+
+-- name: GetShardEnrollmentProof :one
+SELECT enrollment_proof
+FROM shard_identity_write_lock
+WHERE id = true
+  AND state = 'importing';
+
+-- name: ShardIdentityWritesLocked :one
+SELECT state <> 'standalone' AS locked
+FROM shard_identity_write_lock
+WHERE id = true;
+
+-- name: ShardIdentityWriteLockForShare :one
+-- Held to the end of the caller's transaction so LockShardIdentity waits for
+-- an identity write that has already started.
+SELECT state <> 'standalone' AS locked
+FROM shard_identity_write_lock
+WHERE id = true
+FOR SHARE;
+
+-- name: ListShardIdentityUsers :many
+SELECT
+    "id",
+    "email",
+    "name",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+FROM
+    "User"
+ORDER BY "id";
+
+-- name: ListShardIdentityTenants :many
+SELECT
+    "id",
+    "name",
+    "slug",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+FROM
+    "Tenant"
+WHERE
+    slug <> 'internal'
+ORDER BY "id";
+
+-- name: ListShardIdentityMembers :many
+SELECT
+    m."id",
+    m."tenantId",
+    m."userId",
+    m."role",
+    m."canViewPayloads",
+    m."createdAt",
+    m."updatedAt"
+FROM
+    "TenantMember" m
+JOIN
+    "Tenant" t ON t."id" = m."tenantId"
+WHERE
+    t.slug <> 'internal'
+ORDER BY m."id";
+
+-- name: GetShardIdentityUserIDByEmail :one
+SELECT id
+FROM "User"
+WHERE email = @email::text;
+
+-- name: GetShardIdentityUserEmail :one
+SELECT email
+FROM "User"
+WHERE id = @id::uuid;
+
+-- emailVerified starts false. An apply keeps a verification when the email
+-- stays, and clears it when the email changes.
+-- name: UpsertShardIdentityUser :exec
+INSERT INTO "User" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "email",
+    "emailVerified",
+    "name"
+) VALUES (
+    @id::uuid,
+    @createdAt::timestamp,
+    @updatedAt::timestamp,
+    sqlc.narg('deletedAt')::timestamp,
+    @email::text,
+    false,
+    sqlc.narg('name')::text
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "deletedAt" = EXCLUDED."deletedAt",
+    "email" = EXCLUDED."email",
+    "emailVerified" = "User"."emailVerified" AND "User"."email" = EXCLUDED."email",
+    "name" = EXCLUDED."name";
+
+-- name: UpsertShardIdentityTenant :exec
+INSERT INTO "Tenant" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "name",
+    "slug"
+) VALUES (
+    @id::uuid,
+    @createdAt::timestamp,
+    @updatedAt::timestamp,
+    sqlc.narg('deletedAt')::timestamp,
+    @name::text,
+    @slug::text
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "deletedAt" = EXCLUDED."deletedAt",
+    "name" = EXCLUDED."name",
+    "slug" = EXCLUDED."slug";
+
+-- tenantId and userId stay as inserted. A member id that moves to another
+-- tenant or user is a conflict and never an update.
+-- name: UpsertShardIdentityMember :execrows
+INSERT INTO "TenantMember" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "tenantId",
+    "userId",
+    "role",
+    "canViewPayloads"
+) VALUES (
+    @id::uuid,
+    @createdAt::timestamp,
+    @updatedAt::timestamp,
+    @tenantId::uuid,
+    @userId::uuid,
+    @role::"TenantMemberRole",
+    @canViewPayloads::boolean
+) ON CONFLICT ("id") DO UPDATE SET
+    "createdAt" = EXCLUDED."createdAt",
+    "updatedAt" = EXCLUDED."updatedAt",
+    "role" = EXCLUDED."role",
+    "canViewPayloads" = EXCLUDED."canViewPayloads"
+WHERE "TenantMember"."tenantId" = EXCLUDED."tenantId"
+  AND "TenantMember"."userId" = EXCLUDED."userId";
+
 -- name: SyncUpsertTenantAlertingSettings :one
 INSERT INTO "TenantAlertingSettings" ("id", "tenantId")
 VALUES (@id::uuid, @tenantId::uuid)
