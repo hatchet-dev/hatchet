@@ -1709,8 +1709,8 @@ func AllV2TenantMemberRoleValues() []V2TenantMemberRole {
 type V2TenantResourceLimitAlertType string
 
 const (
-	V2TenantResourceLimitAlertTypeAlarm     V2TenantResourceLimitAlertType = "Alarm"
-	V2TenantResourceLimitAlertTypeExhausted V2TenantResourceLimitAlertType = "Exhausted"
+	V2TenantResourceLimitAlertTypeALARM     V2TenantResourceLimitAlertType = "ALARM"
+	V2TenantResourceLimitAlertTypeEXHAUSTED V2TenantResourceLimitAlertType = "EXHAUSTED"
 )
 
 func (e *V2TenantResourceLimitAlertType) Scan(src interface{}) error {
@@ -1750,8 +1750,8 @@ func (ns NullV2TenantResourceLimitAlertType) Value() (driver.Value, error) {
 
 func (e V2TenantResourceLimitAlertType) Valid() bool {
 	switch e {
-	case V2TenantResourceLimitAlertTypeAlarm,
-		V2TenantResourceLimitAlertTypeExhausted:
+	case V2TenantResourceLimitAlertTypeALARM,
+		V2TenantResourceLimitAlertTypeEXHAUSTED:
 		return true
 	}
 	return false
@@ -1759,8 +1759,8 @@ func (e V2TenantResourceLimitAlertType) Valid() bool {
 
 func AllV2TenantResourceLimitAlertTypeValues() []V2TenantResourceLimitAlertType {
 	return []V2TenantResourceLimitAlertType{
-		V2TenantResourceLimitAlertTypeAlarm,
-		V2TenantResourceLimitAlertTypeExhausted,
+		V2TenantResourceLimitAlertTypeALARM,
+		V2TenantResourceLimitAlertTypeEXHAUSTED,
 	}
 }
 
@@ -2155,6 +2155,7 @@ type V2CronTrigger struct {
 	LastEventID        int64                                        `json:"last_event_id"`
 	ChunkRanges        pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID                 uuid.UUID                                    `json:"id"`
+	TopicID            uuid.UUID                                    `json:"topic_id"`
 	TaskName           string                                       `json:"task_name"`
 	Name               string                                       `json:"name"`
 	Cron               string                                       `json:"cron"`
@@ -2163,8 +2164,8 @@ type V2CronTrigger struct {
 	Priority           int32                                        `json:"priority"`
 	Input              []byte                                       `json:"input"`
 	AdditionalMetadata []byte                                       `json:"additional_metadata"`
-	NextFireAt         pgtype.Timestamptz                           `json:"next_fire_at"`
-	LastFiredAt        pgtype.Timestamptz                           `json:"last_fired_at"`
+	NextTriggerAt      pgtype.Timestamptz                           `json:"next_trigger_at"`
+	LastTriggeredAt    pgtype.Timestamptz                           `json:"last_triggered_at"`
 	CreatedAt          pgtype.Timestamptz                           `json:"created_at"`
 	DeletedAt          pgtype.Timestamptz                           `json:"deleted_at"`
 }
@@ -2206,6 +2207,7 @@ type V2EventFilter struct {
 	LastEventID   int64                                        `json:"last_event_id"`
 	ChunkRanges   pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID            uuid.UUID                                    `json:"id"`
+	TopicID       uuid.UUID                                    `json:"topic_id"`
 	TaskName      string                                       `json:"task_name"`
 	Scope         string                                       `json:"scope"`
 	Expression    string                                       `json:"expression"`
@@ -2451,6 +2453,7 @@ type V2ScheduledTrigger struct {
 	LastEventID        int64                                        `json:"last_event_id"`
 	ChunkRanges        pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID                 uuid.UUID                                    `json:"id"`
+	TopicID            uuid.UUID                                    `json:"topic_id"`
 	TaskName           string                                       `json:"task_name"`
 	TriggerAt          pgtype.Timestamptz                           `json:"trigger_at"`
 	Method             V2TriggerMethod                              `json:"method"`

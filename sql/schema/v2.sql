@@ -982,7 +982,7 @@ CREATE TABLE v2_task_version_concurrency (
     expression            text,                                                -- CEL over the input: the group key
     max_runs              integer,
     max_runs_expression   text,                                                -- CEL over the input; NULL means max_runs applies
-    shared_strategy_name  text,
+    shared_strategy_name  hatchet_resource_id,
     CONSTRAINT v2_task_version_concurrency_pkey PRIMARY KEY (task_version_id, position),
     CONSTRAINT v2_task_version_concurrency_check CHECK (
         shared_strategy_name IS NOT NULL
@@ -1571,18 +1571,20 @@ CREATE TYPE v2_trigger_method AS ENUM (
     'API'
 );
 
--- Crons. Owned by the namespace scheduler, which fires every row with next_fire_at <= now() on its
--- tick and advances next_fire_at in the same transaction as the TASK_CREATED append. No Ticker, no
--- per-cron lease: the partition claim is the lease. Bound to a task name so a cron always fires the
--- latest version. next_fire_at is rewritten on every fire: one update per fire per cron, which is
--- accepted; the fillfactor below leaves the page room for it to stay HOT.
+-- Crons. Owned by the namespace scheduler: it loads its namespaces' crons with the snapshot it takes on
+-- takeover, times the next occurrence of each in memory (as the v1 ticker did), and triggers one with
+-- CRON_TRIGGERED on the cron's topic plus the task's TASK_CREATED in one batch. No Ticker, no per-cron
+-- lease: the partition claim is the lease. Bound to the task name, not a version, so a cron triggers
+-- the latest version and survives re-registration, as v1's PollCronSchedules does.
 CREATE TABLE v2_cron_trigger (
     tenant_id            uuid               NOT NULL,
     namespace            hatchet_resource_id NOT NULL,
-    -- log pointer: this row is the projection of the cron id's topic (CRON_PUT, CRON_FIRED, ...)
+    -- log pointer: this row is the projection of topic_id's topic (CRON_PUT, CRON_TRIGGERED, ...)
     last_event_id        bigint             NOT NULL,
     chunk_ranges         int8multirange        NOT NULL,
-    id                   uuid               NOT NULL,                -- UUIDv7
+    id                   uuid               NOT NULL,                -- UUIDv4: copied from v1 at cutover, the public handle
+    -- the cron's topic in the log, a UUIDv7 like every topic, minted by the writer that creates the row
+    topic_id             uuid               NOT NULL DEFAULT v2_uuid7(),
     task_name            hatchet_resource_id NOT NULL,
     name                 hatchet_resource_id NOT NULL,               -- user-visible cron name
     cron                 text               NOT NULL,
@@ -1591,29 +1593,36 @@ CREATE TABLE v2_cron_trigger (
     priority             integer            NOT NULL DEFAULT 1 CHECK (priority BETWEEN 1 AND 3),
     input                jsonb,
     additional_metadata  jsonb,
-    next_fire_at         timestamptz        NOT NULL,
-    last_fired_at        timestamptz,
+    -- next_trigger_at is the guard of a trigger (UPDATE ... WHERE next_trigger_at = the occurrence being
+    -- triggered: zero rows refuses the batch, so a takeover cannot trigger an occurrence twice) and the
+    -- dashboard's "next run"; not a scan key: no index covers it, so the per-trigger update stays HOT
+    next_trigger_at      timestamptz        NOT NULL,
+    last_triggered_at    timestamptz,
     created_at           timestamptz        NOT NULL DEFAULT now(),
     deleted_at           timestamptz,
     CONSTRAINT v2_cron_trigger_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_cron_trigger_id_uuid7_check CHECK (v2_is_uuid7(id))
+    CONSTRAINT v2_cron_trigger_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
+-- also the snapshot loader's read of a namespace's crons (leading columns tenant_id, namespace)
 CREATE UNIQUE INDEX v2_cron_trigger_name_idx ON v2_cron_trigger (tenant_id, namespace, task_name, name) WHERE deleted_at IS NULL;
--- the scheduler's tick: due crons of my namespaces
-CREATE INDEX v2_cron_trigger_due_idx ON v2_cron_trigger (tenant_id, namespace, next_fire_at) WHERE enabled AND deleted_at IS NULL;
 
+-- room for the per-trigger update of next_trigger_at / last_triggered_at to stay HOT
 ALTER TABLE v2_cron_trigger SET (fillfactor = 80);
 
--- One-off schedules. Same ownership as crons; the row is deleted when it fires (the task's
--- TASK_CREATED event records the schedule id), so the table holds only the future.
+-- One-off schedules. Same ownership as crons (loaded with the namespace snapshot, timed in memory);
+-- the row is deleted when it triggers (the task's TASK_CREATED event records the schedule id), so the
+-- table holds only the future. trigger_at is written once, so nothing here needs to stay HOT. Bound
+-- to the task name for the same reason as a cron: the version is resolved when it triggers.
 CREATE TABLE v2_scheduled_trigger (
     tenant_id            uuid               NOT NULL,
     namespace            hatchet_resource_id NOT NULL,
-    -- log pointer: this row is the projection of the schedule id's topic (SCHEDULE_PUT, ...)
+    -- log pointer: this row is the projection of topic_id's topic (SCHEDULE_PUT, SCHEDULE_TRIGGERED, ...)
     last_event_id        bigint             NOT NULL,
     chunk_ranges         int8multirange        NOT NULL,
-    id                   uuid               NOT NULL,                -- UUIDv7
+    id                   uuid               NOT NULL,                -- UUIDv4: copied from v1 at cutover, the public handle
+    -- the schedule's topic in the log, a UUIDv7 like every topic, minted by the writer that creates the row
+    topic_id             uuid               NOT NULL DEFAULT v2_uuid7(),
     task_name            hatchet_resource_id NOT NULL,
     trigger_at           timestamptz        NOT NULL,
     method               v2_trigger_method  NOT NULL DEFAULT 'DEFAULT',
@@ -1625,19 +1634,22 @@ CREATE TABLE v2_scheduled_trigger (
     child_key            hatchet_key,
     created_at           timestamptz        NOT NULL DEFAULT now(),
     CONSTRAINT v2_scheduled_trigger_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_scheduled_trigger_id_uuid7_check CHECK (v2_is_uuid7(id))
+    CONSTRAINT v2_scheduled_trigger_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
-CREATE INDEX v2_scheduled_trigger_due_idx ON v2_scheduled_trigger (tenant_id, namespace, trigger_at);
+-- the snapshot loader's read of a namespace's pending schedules
+CREATE INDEX v2_scheduled_trigger_tenant_namespace_idx ON v2_scheduled_trigger (tenant_id, namespace, id);
 
 -- Declarative event filters, keyed by task name so they survive re-registration.
 CREATE TABLE v2_event_filter (
     tenant_id       uuid         NOT NULL,
     namespace       hatchet_resource_id NOT NULL,
-    -- log pointer: this row is the projection of the filter id's topic (FILTER_PUT, FILTER_DELETED)
+    -- log pointer: this row is the projection of topic_id's topic (FILTER_PUT, FILTER_DELETED)
     last_event_id   bigint       NOT NULL,
     chunk_ranges    int8multirange  NOT NULL,
-    id              uuid         NOT NULL,                           -- UUIDv7
+    id              uuid         NOT NULL,                           -- UUIDv4: copied from v1 at cutover, the public handle
+    -- the filter's topic in the log, a UUIDv7 like every topic, minted by the writer that creates the row
+    topic_id        uuid         NOT NULL DEFAULT v2_uuid7(),
     task_name       hatchet_resource_id NOT NULL,
     scope           text         NOT NULL,
     expression      text         NOT NULL,
@@ -1646,7 +1658,8 @@ CREATE TABLE v2_event_filter (
     is_declarative  boolean      NOT NULL DEFAULT false,
     created_at      timestamptz  NOT NULL DEFAULT now(),
     updated_at      timestamptz  NOT NULL DEFAULT now(),
-    CONSTRAINT v2_event_filter_pkey PRIMARY KEY (id)
+    CONSTRAINT v2_event_filter_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_event_filter_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
 -- expression is a CEL expression with no bound, the one column in the file that could carry an
@@ -1699,7 +1712,9 @@ CREATE TABLE v2_idempotency_key (
     CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_id, namespace, key)
 );
 
-CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, expires_at);
+-- eviction runs per owned namespace (the partition's roller sweeps the pairs placed on it), so the
+-- index is keyed like the primary key
+CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, namespace, expires_at);
 
 -- Sections 8 to 13 follow the v2 conventions: snake_case
 -- v2_ identifiers, timestamptz, explicit constraint names, foreign keys only between low-volume
@@ -1871,8 +1886,8 @@ CREATE TYPE v2_limit_resource AS ENUM (
 );
 
 CREATE TYPE v2_tenant_resource_limit_alert_type AS ENUM (
-    'Alarm',
-    'Exhausted'
+    'ALARM',
+    'EXHAUSTED'
 );
 
 CREATE TYPE v2_incoming_webhook_auth_type AS ENUM (
