@@ -64,6 +64,8 @@ func TestLoadCLI(t *testing.T) {
 		}
 	}
 
+	// Leave headroom for the global concurrency key while the backlog drains.
+	const eventsPerSecond = 25
 	tests := []struct {
 		name    string
 		config  LoadTestConfig
@@ -143,7 +145,7 @@ func TestLoadCLI(t *testing.T) {
 			name: "test for many queued events and little worker throughput",
 			config: LoadTestConfig{
 				Delay:                    0 * time.Second,
-				WorkerDelay:              10*time.Second + 1100*time.Second/40, // registration pause plus ~1100 queued events
+				WorkerDelay:              10*time.Second + 1100*time.Second/eventsPerSecond, // registration pause plus ~1100 queued events
 				Concurrency:              0,
 				Slots:                    100,
 				FailureRate:              0.0,
@@ -193,7 +195,7 @@ func TestLoadCLI(t *testing.T) {
 			testConfig.Namespace = namespace
 			// Preserve the original four minutes at ten events/s in each scenario.
 			testConfig.EventCount = 2400
-			testConfig.Events = 40
+			testConfig.Events = eventsPerSecond
 			testConfig.Wait = 15 * time.Second
 
 			if err := do(testConfig); (err != nil) != tt.wantErr {

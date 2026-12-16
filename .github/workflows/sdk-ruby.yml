@@ -87,9 +87,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Start Docker dependencies
+      - name: Start dependencies during Go setup
         working-directory: .
-        run: docker compose up -d postgres rabbitmq
+        run: bash hack/ci/compose.sh start postgres rabbitmq
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -100,6 +100,7 @@ jobs:
         working-directory: .
         run: |
           export DATABASE_URL="postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet"
+          bash hack/ci/compose.sh wait
           go run ./cmd/hatchet-migrate
 
       - name: Setup
@@ -234,7 +235,8 @@ jobs:
             if [[ "$shard" == "${{ matrix.shard }}" ]]; then selected+=("$spec"); fi
           done
           (("${#selected[@]}" > 0))
-          bundle exec rspec -f d --fail-fast "${selected[@]}"
+          # The .rspec pattern adds all specs even with explicit file arguments.
+          bundle exec rspec --options /dev/null -f d --fail-fast "${selected[@]}"
 
       - name: Upload worker logs
         if: always()

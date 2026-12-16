@@ -205,7 +205,7 @@ jobs:
 
   test-e2e:
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-8
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -226,9 +226,9 @@ jobs:
         shell: bash
         run: |
           ./branch-sync.sh
-      - name: Start dependencies
+      - name: Start dependencies during Go setup
         working-directory: .
-        run: docker compose up -d postgres rabbitmq
+        run: bash hack/ci/compose.sh start postgres rabbitmq
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -269,6 +269,7 @@ jobs:
         working-directory: .
         run: |
           export DATABASE_URL="postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet"
+          bash hack/ci/compose.sh wait
           go run ./cmd/hatchet-migrate
 
       - name: Setup
@@ -504,6 +505,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Start dependencies during Go setup
+        working-directory: .
+        run: bash hack/ci/compose.sh start postgres rabbitmq
+
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -528,10 +533,6 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('sdks/typescript/pnpm-lock.yaml', 'sdks/typescript-sandbox/pnpm-lock.yaml', 'sdks/typescript-pi-durable/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-
-      - name: Compose
-        working-directory: .
-        run: docker compose up -d
 
       - name: Build the SDK dist the package links
         run: |
@@ -566,6 +567,7 @@ jobs:
           # The quickstart certificate is for "cluster": the API cancels runs (an aborted command) over gRPC.
           export SERVER_INTERNAL_CLIENT_TLS_SERVER_NAME=cluster
 
+          bash hack/ci/compose.sh wait
           go run ./cmd/hatchet-migrate
           go run ./cmd/hatchet-admin quickstart
 
@@ -580,7 +582,8 @@ jobs:
           go run ./cmd/hatchet-engine --config ./generated/ 2>&1 | tee $GITHUB_WORKSPACE/engine.log &
           go run ./cmd/hatchet-api --config ./generated/ 2>&1 | tee $GITHUB_WORKSPACE/api.log &
 
-          sleep 30
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8733/ready 120
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8080/api/ready 120
 
       - name: E2E tests
         working-directory: ./sdks/typescript-pi-durable
