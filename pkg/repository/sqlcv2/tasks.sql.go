@@ -116,18 +116,20 @@ func (q *Queries) ClaimIdempotencyKeys(ctx context.Context, db DBTX, arg ClaimId
 
 const evictExpiredIdempotencyKeys = `-- name: EvictExpiredIdempotencyKeys :exec
 DELETE FROM
-    v2_idempotency_key
+    v2_idempotency_key k
+USING
+    v2_tenant_namespace n
 WHERE
-    tenant_id IN (
-        SELECT tenant_id
-        FROM v2_tenant_namespace
-        WHERE partition_id = ANY($1::smallint[])
-    )
-    AND expires_at < NOW()
+    n.partition_id = ANY($1::smallint[])
+    AND k.tenant_id = n.tenant_id
+    AND k.namespace = n.namespace
+    AND k.expires_at < NOW()
 `
 
-// v1's CleanUpExpiredIdempotencyKeys, for the tenants whose namespaces sit on the partitions a
-// roller tick owns, through v2_idempotency_key_expires_at_idx.
+// v1's CleanUpExpiredIdempotencyKeys, for the (tenant, namespace) pairs placed on the partitions a
+// roller tick owns, through v2_idempotency_key_expires_at_idx (tenant_id, namespace, expires_at): a
+// roller touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept
+// once per namespace.
 func (q *Queries) EvictExpiredIdempotencyKeys(ctx context.Context, db DBTX, partitionIds []int16) error {
 	_, err := db.Exec(ctx, evictExpiredIdempotencyKeys, partitionIds)
 	return err
