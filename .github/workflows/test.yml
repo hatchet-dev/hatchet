@@ -135,7 +135,7 @@ jobs:
         run: bash hack/ci/go-unit.sh
 
   integration:
-    runs-on: ubicloud-standard-2
+    runs-on: ubicloud-standard-4
     env:
       DATABASE_URL: postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet?sslmode=disable
 

@@ -208,8 +208,8 @@ jobs:
 
   test-e2e:
     if: github.event_name != 'workflow_dispatch'
-    # The two shortest Jest groups can absorb slower engine and worker startup.
-    runs-on: ${{ (matrix.shard == 'durable' || matrix.shard == 'concurrency') && 'ubicloud-standard-2' || 'ubicloud-standard-4' }}
+    # The concurrency shard also exercises large payloads in batch assignment.
+    runs-on: ${{ matrix.shard == 'durable' && 'ubicloud-standard-2' || 'ubicloud-standard-4' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false

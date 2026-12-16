@@ -87,7 +87,8 @@ jobs:
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" pip install -e .
 
   test:
-    runs-on: ubicloud-standard-4
+    # Shard 0 runs the wheel check and has the longest pytest tail.
+    runs-on: ${{ matrix.shard == 0 && 'ubicloud-standard-8' || 'ubicloud-standard-4' }}
     strategy:
       fail-fast: false
       matrix:
