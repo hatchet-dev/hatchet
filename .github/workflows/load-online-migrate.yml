@@ -22,7 +22,7 @@ on:
 # migrated schema. See hack/ci/load-online-migrate.sh for the phases.
 jobs:
   load-online-migrate:
-    runs-on: ubuntu-24.04
+    runs-on: ubicloud-standard-4
     timeout-minutes: 40
     permissions:
       contents: read
@@ -80,9 +80,10 @@ jobs:
           echo "BASE_MIGRATION_VERSION=$BASE_MIGRATION_VERSION" >> $GITHUB_ENV
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        # Reuse the SDK builder’s compiled engine, migrator and admin packages.
+        uses: ./.github/actions/setup-go-test
         with:
-          go-version-file: go.mod
+          variant: sdk-servers
 
       - name: Compose
         run: docker compose up -d postgres
