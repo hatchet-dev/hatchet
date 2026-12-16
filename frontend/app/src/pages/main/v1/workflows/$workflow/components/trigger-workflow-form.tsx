@@ -80,7 +80,9 @@ export function TriggerWorkflowForm({
   const [inputMode, setInputMode] = useState<InputMode>('editor');
   // the form only reads its value on mount, so snapshot the input on switch
   const [formInitialValue, setFormInitialValue] = useState<unknown>({});
-  const [formInputMatchesSchema, setFormInputMatchesSchema] = useState(true);
+  const [formInputMatchesSchema, setFormInputMatchesSchema] = useState<
+    boolean | undefined
+  >(undefined);
 
   const [timingOption, setTimingOption] =
     useState<TimingOption>(defaultTimingOption);
@@ -186,6 +188,7 @@ export function TriggerWorkflowForm({
     if (mode === 'form') {
       try {
         setFormInitialValue(JSON.parse(input || '{}'));
+        setFormInputMatchesSchema(undefined);
       } catch {
         setErrors(['Input must be valid JSON to switch to the form.']);
         return;
@@ -333,9 +336,16 @@ export function TriggerWorkflowForm({
       return;
     }
 
-    if (hasJsonSchema && inputMode === 'form' && !formInputMatchesSchema) {
-      setErrors(['Input does not match the workflow input schema.']);
-      return;
+    if (hasJsonSchema && inputMode === 'form') {
+      if (formInputMatchesSchema === undefined) {
+        setErrors(['The form is still loading.']);
+        return;
+      }
+
+      if (!formInputMatchesSchema) {
+        setErrors(['Input does not match the workflow input schema.']);
+        return;
+      }
     }
 
     let inputObj: object;

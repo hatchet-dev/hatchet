@@ -704,7 +704,7 @@ func (succeedingOptimisticRepo) MarkQueueItemsProcessed(context.Context, *v1repo
 	return nil, nil, nil
 }
 
-func TestQueuer_OptimisticFlushOfBatchTasksRespectsAndSettlesRateLimits(t *testing.T) {
+func TestQueuer_OptimisticFlushOfBatchTasksRespectsRateLimitsAndDefersSettlingToTx(t *testing.T) {
 	ctx, l, tenantId := context.Background(), zerolog.Nop(), uuid.New()
 	s := newTestScheduler(t, tenantId, &mockAssignmentRepo{})
 	s.rl = &rateLimiter{
@@ -726,11 +726,11 @@ func TestQueuer_OptimisticFlushOfBatchTasksRespectsAndSettlesRateLimits(t *testi
 	for r := range s.tryAssign(ctx, qis, nil, nil, taskIdsToRateLimits, nil, stepIdsToBatchConfig) {
 		batched += len(r.batched)
 		rateLimited += len(r.rateLimited) + len(r.rateLimitedToMove)
-		_, _, err := q.flushToDatabaseOptimistic(ctx, r, nil, nil)
+		_, _, err := q.flushToDatabaseOptimistic(ctx, r, &v1repo.OptimisticTx{}, nil)
 		require.NoError(t, err)
 	}
 
 	require.Equal(t, 1, batched, "only one unit of the rate limit is available")
 	require.Equal(t, 4, rateLimited)
-	require.Empty(t, s.rl.unacked, "the optimistic flush must settle the units reserved for batched tasks")
+	require.Len(t, s.rl.unacked, 1, "the batched task's units stay reserved until the transaction commits or rolls back")
 }

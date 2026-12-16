@@ -24,8 +24,6 @@ import (
 	"github.com/sethvargo/go-retry"
 
 	_ "github.com/hatchet-dev/hatchet/cmd/hatchet-migrate/migrate/migrations" // register go migrations
-	"github.com/hatchet-dev/hatchet/pkg/config/database"
-	"github.com/hatchet-dev/hatchet/pkg/config/loader/loaderutils"
 	"github.com/hatchet-dev/hatchet/pkg/config/shared"
 	"github.com/hatchet-dev/hatchet/pkg/logger"
 	"github.com/hatchet-dev/hatchet/pkg/migratediag"
@@ -100,14 +98,17 @@ func WithLogger(l *zerolog.Logger) RunMigrationsOpt {
 	}
 }
 
-func postgresURLFromDatabaseConfigEnv() (string, error) {
-	databaseConfig := &database.ConfigFile{}
-
-	if _, err := loaderutils.LoadConfigFromViper(database.BindAllEnv, databaseConfig); err != nil {
-		return "", err
-	}
-
-	return databaseConfig.PostgresURL(), nil
+// postgresURLFromDatabasePostgresEnv matches the DSN the engine's config loader builds when DATABASE_URL is unset.
+func postgresURLFromDatabasePostgresEnv() string {
+	return fmt.Sprintf(
+		"postgresql://%s:%s@%s:%s/%s?sslmode=%s",
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_USERNAME"), "hatchet"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_PASSWORD"), "hatchet"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_HOST"), "127.0.0.1"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_PORT"), "5431"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_DB_NAME"), "hatchet"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_SSL_MODE"), "disable"),
+	)
 }
 
 func RunMigrations(ctx context.Context, opts ...RunMigrationsOpt) error {
@@ -129,11 +130,7 @@ func RunMigrations(ctx context.Context, opts ...RunMigrationsOpt) error {
 		rawURL = os.Getenv(databaseEnvVar)
 	}
 	if rawURL == "" && databaseEnvVar == "DATABASE_URL" {
-		postgresURL, err := postgresURLFromDatabaseConfigEnv()
-		if err != nil {
-			return fmt.Errorf("hatchet-migrate[%s %s]: could not load DATABASE_POSTGRES_* settings: %w", databaseEnvVar, phaseName, err)
-		}
-		rawURL = postgresURL
+		rawURL = postgresURLFromDatabasePostgresEnv()
 	}
 	if rawURL == "" {
 		return migratediag.MissingEnvError(databaseEnvVar, phaseName)
@@ -543,11 +540,7 @@ func runDownMigrationImpl(ctx context.Context, targetVersion string, options *ru
 		rawURL = os.Getenv(databaseEnvVar)
 	}
 	if rawURL == "" && databaseEnvVar == "DATABASE_URL" {
-		postgresURL, err := postgresURLFromDatabaseConfigEnv()
-		if err != nil {
-			return fmt.Errorf("hatchet-migrate[%s %s]: could not load DATABASE_POSTGRES_* settings: %w", databaseEnvVar, phaseName, err)
-		}
-		rawURL = postgresURL
+		rawURL = postgresURLFromDatabasePostgresEnv()
 	}
 	if rawURL == "" {
 		return migratediag.MissingEnvError(databaseEnvVar, phaseName)

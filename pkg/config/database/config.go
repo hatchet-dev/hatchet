@@ -1,9 +1,6 @@
 package database
 
 import (
-	"net"
-	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -150,19 +147,6 @@ type Layer struct {
 	// GetLogger, which falls back to a disabled logger when the layer was
 	// constructed without one.
 	Logger *zerolog.Logger
-}
-
-// PostgresURL builds the connection URL from the DATABASE_POSTGRES_* settings, used when DATABASE_URL is not set.
-func (c *ConfigFile) PostgresURL() string {
-	postgresURL := url.URL{
-		Scheme:   "postgresql",
-		User:     url.UserPassword(c.PostgresUsername, c.PostgresPassword),
-		Host:     net.JoinHostPort(c.PostgresHost, strconv.Itoa(c.PostgresPort)),
-		Path:     "/" + c.PostgresDbName,
-		RawQuery: url.Values{"sslmode": {c.PostgresSSLMode}}.Encode(),
-	}
-
-	return postgresURL.String()
 }
 
 // GetLogger returns the layer's configured logger, or a disabled logger if the
