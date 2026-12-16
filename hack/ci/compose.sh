@@ -9,7 +9,8 @@ case "$1" in
     shift
     (
       status=0
-      docker compose up -d --wait --wait-timeout 90 "$@" || status=$?
+      docker compose -f docker-compose.yml -f .github/compose.ci.yml \
+        up -d --wait --wait-timeout 90 "$@" || status=$?
       echo "$status" > "$dir/compose.status.tmp"
       mv "$dir/compose.status.tmp" "$dir/compose.status"
     ) > "$dir/compose.log" 2>&1 &
