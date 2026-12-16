@@ -514,6 +514,12 @@ func putTaskConfigOpts(req *contracts.CreateWorkflowVersionRequest) (*repov2.Put
 
 	concurrency = append(concurrency, req.ConcurrencyArr...)
 
+	// "/" separates a DAG's name from its steps' in the definitions a registration writes, so a
+	// name holding one could name another DAG's step outside that DAG's lock
+	if strings.Contains(req.Name, "/") {
+		return nil, fmt.Errorf("the workflow name %q cannot contain '/'", req.Name)
+	}
+
 	readableIDs, err := validateTasks(req.Tasks)
 
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -643,7 +644,7 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 
 		r.invalidate()
 
-		return fromRow(existing), nil
+		return r.load(ctx, r.pool, existing)
 	}
 
 	version := defaultVersion
@@ -704,13 +705,7 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 
 	r.invalidate()
 
-	cfg := fromRow(row)
-
-	if err := r.policies(ctx, r.pool, cfg); err != nil {
-		return nil, err
-	}
-
-	return cfg, nil
+	return r.load(ctx, r.pool, row)
 }
 
 // versionColumns are the columns of one v2_task_version row a registration writes: a single
@@ -831,6 +826,11 @@ func (r *configRepository) putDAG(ctx context.Context, tx pgx.Tx, tenantID uuid.
 
 	if opts.OnFailure != nil {
 		steps = append(slices.Clone(steps), *opts.OnFailure)
+	}
+
+	// position is a smallint
+	if len(steps) > math.MaxInt16+1 {
+		return fmt.Errorf("a DAG has at most %d steps (got %d)", math.MaxInt16+1, len(steps))
 	}
 
 	readableIDs := make([]string, 0, len(steps))
