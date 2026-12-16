@@ -12,7 +12,7 @@ on:
 
 jobs:
   generate:
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-8
     env:
       DATABASE_URL: postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet?sslmode=disable
 
@@ -56,7 +56,13 @@ jobs:
           ruby-version: "3.2"
 
       - name: Compose
-        run: docker compose up -d
+        run: docker compose up -d --wait postgres
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pre-commit
+          key: generate-hooks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pre-commit-config.yaml', 'go.mod') }}
 
       # The shared runners intermittently hit GitHub's unauthenticated git-over-https
       # limits, which breaks pre-commit's hook-repo clones ("could not read Username for
@@ -67,12 +73,17 @@ jobs:
       - name: Generate
         run: |
           go run ./cmd/hatchet-migrate
+          # Install the Go lint hook while dependencies and generators run.
+          sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" task pre-commit-install
+          .venv/bin/pre-commit install-hooks &
+          hooks=$!
           # generate-all installs its own dependencies part way through, so
           # warm every install it performs first, with retries; the installs it
           # then runs find everything present and fetch nothing.
-          sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" task install-dependencies pre-commit-install
+          sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" task install-dependencies
           sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" sh -c 'cd sdks/typescript && pnpm install --frozen-lockfile'
           task generate-all
+          wait "$hooks"
 
       - name: Check for diff
         run: git diff --exit-code
@@ -96,7 +107,7 @@ jobs:
         run: go generate ./...
 
       - name: Test
-        run: go test $(go list ./... | grep -v "quickstart") -failfast
+        run: bash hack/ci/go-unit.sh
 
   unit-fips:
     runs-on: ubicloud-standard-8
@@ -117,7 +128,7 @@ jobs:
         run: go generate ./...
 
       - name: Test
-        run: go test $(go list ./... | grep -v -E "quickstart|pkg/testing/harness|pkg/operator/dagoperator/e2e|pkg/client/operatore2e|internal/services/scheduler/v1/e2e|cmd/hatchet-loadtest") -failfast
+        run: bash hack/ci/go-unit.sh
 
   integration:
     runs-on: ubicloud-standard-8

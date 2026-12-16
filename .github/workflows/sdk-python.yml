@@ -90,29 +90,19 @@ jobs:
       matrix:
         python-version: ${{ github.event_name == 'pull_request' && fromJSON('["3.14"]') || fromJSON('["3.11", "3.12", "3.13", "3.14"]') }}
         concurrency-in-memory-index: ["true", "false"]
+        shard: [0, 1, 2]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "25.1"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start Docker dependencies
+        working-directory: .
+        run: docker compose up -d postgres rabbitmq
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-
-      - name: Start Docker dependencies
-        working-directory: .
-        run: docker compose up -d
 
       - name: Generate
         working-directory: .
@@ -150,8 +140,6 @@ jobs:
           go run ./cmd/hatchet-engine --config ./generated/ > engine.log 2>&1 &
           go run ./cmd/hatchet-api --config ./generated/ > api.log 2>&1 &
 
-          sleep 30
-
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -170,6 +158,12 @@ jobs:
       - name: Install dependencies
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" poetry install --no-interaction --all-extras
 
+      - name: Wait for engine and API
+        working-directory: .
+        run: |
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8733/ready 120
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8080/api/ready 120
+
       - name: Generate Env File
         working-directory: .
         run: |
@@ -184,12 +178,17 @@ jobs:
           echo "HATCHET_CLIENT_NAMESPACE=${PYTHON_VERSION}-${SHORT_SHA}" >> $GITHUB_ENV
 
       - name: Run pytest
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_COUNT: 3
         run: |
           echo "Using HATCHET_CLIENT_NAMESPACE: $HATCHET_CLIENT_NAMESPACE"
           export HATCHET_CLIENT_SERVER_URL=http://localhost:8080
-          poetry run pytest -s -vvv --maxfail=5 --capture=no --retries 3 --retry-delay 2 -n 12 --timeout 180 -o timeout_func_only=true
+          export PYTHONPATH="$GITHUB_WORKSPACE/hack/ci${PYTHONPATH:+:$PYTHONPATH}"
+          poetry run pytest -p pytest_shard -s -vvv --maxfail=5 --capture=no --retries 3 --retry-delay 2 -n 12 --timeout 180 -o timeout_func_only=true
 
       - name: Test with wheel
+        if: matrix.shard == 0
         run: |
           poetry build
           poetry run pip uninstall hatchet_sdk -y
@@ -200,14 +199,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-cimi-${{ matrix.concurrency-in-memory-index }}-engine-logs
+          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-${{ matrix.shard }}-cimi-${{ matrix.concurrency-in-memory-index }}-engine-logs
           path: engine.log
 
       - name: Upload API logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-cimi-${{ matrix.concurrency-in-memory-index }}-api-logs
+          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-${{ matrix.shard }}-cimi-${{ matrix.concurrency-in-memory-index }}-api-logs
           path: api.log
 
   publish:

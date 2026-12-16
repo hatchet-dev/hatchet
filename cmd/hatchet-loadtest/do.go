@@ -240,6 +240,13 @@ func accumulatePhases(samples <-chan PhaseSample) <-chan phasesByKey {
 }
 
 func do(config LoadTestConfig) error {
+	if config.EventCount < 0 || config.Events <= 0 || config.Events > int(time.Second) {
+		return fmt.Errorf("invalid event count %d or rate %d", config.EventCount, config.Events)
+	}
+	if config.EventCount > 0 {
+		config.Duration = time.Duration(config.EventCount) * (time.Second / time.Duration(config.Events))
+	}
+
 	if len(config.EventKeys) == 0 {
 		config.EventKeys = []eventkeys.EventKey{eventkeys.EventKeyDefault}
 	}
@@ -404,7 +411,7 @@ func do(config LoadTestConfig) error {
 		}()
 	}
 
-	pushedByKey := emit(ctx, config.Namespace, config.Events, config.Duration, scheduled, config.PayloadSize, config.EmitWorkers, config.EventKeys)
+	pushedByKey := emit(ctx, config, scheduled)
 	close(scheduled)
 
 	pbkj, err := json.MarshalIndent(pushedByKey, "", "  ")
@@ -465,6 +472,14 @@ func do(config LoadTestConfig) error {
 
 		cancelTiming()
 		phases = <-phaseResultCh
+	}
+
+	if config.EventCount > 0 {
+		for _, key := range config.EventKeys {
+			if pushedByKey[key] != int64(config.EventCount) {
+				return fmt.Errorf("pushed %d events for %q, expected %d", pushedByKey[key], key, config.EventCount)
+			}
+		}
 	}
 
 	benchPhases := phases.byKey[eventkeys.EventKeyDefault]

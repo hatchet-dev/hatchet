@@ -82,29 +82,19 @@ jobs:
     strategy:
       matrix:
         ruby-version: ${{ github.event_name == 'pull_request' && fromJSON('["3.2"]') || fromJSON('["3.2", "3.3"]') }}
+        shard: [batch, workflows, remaining]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "25.1"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start Docker dependencies
+        working-directory: .
+        run: docker compose up -d postgres rabbitmq
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-
-      - name: Start Docker dependencies
-        working-directory: .
-        run: docker compose up -d
 
       - name: Generate
         working-directory: .
@@ -137,8 +127,6 @@ jobs:
           go run ./cmd/hatchet-engine --config ./generated/ > engine.log 2>&1 &
           go run ./cmd/hatchet-api --config ./generated/ > api.log 2>&1 &
 
-          sleep 30
-
       - name: Set up Ruby ${{ matrix.ruby-version }}
         uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
         with:
@@ -148,6 +136,12 @@ jobs:
 
       - name: Display Ruby version
         run: ruby -v
+
+      - name: Wait for engine and API
+        working-directory: .
+        run: |
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8733/ready 120
+          bash hack/ci/wait-for-http.sh http://127.0.0.1:8080/api/ready 120
 
       - name: Generate Env File
         working-directory: .
@@ -163,11 +157,13 @@ jobs:
           echo "HATCHET_CLIENT_NAMESPACE=${RUBY_VER}-${SHORT_SHA}" >> $GITHUB_ENV
 
       - name: Run unit tests
+        if: matrix.shard == 'batch'
         run: |
           echo "Using HATCHET_CLIENT_NAMESPACE: $HATCHET_CLIENT_NAMESPACE"
           bundle exec rspec --format documentation --tag ~integration
 
       - name: Run integration tests
+        if: matrix.shard == 'batch'
         run: bundle exec rspec spec/integration/ --format documentation --tag integration
 
       - name: Set up Ruby for examples
@@ -176,25 +172,6 @@ jobs:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: true
           working-directory: ./sdks/ruby/examples
-
-      - name: Wait for API readiness
-        working-directory: .
-        run: |
-          echo "Waiting for API at http://localhost:8080/api/ready..."
-          for i in $(seq 1 60); do
-            if curl -sf http://localhost:8080/api/ready > /dev/null 2>&1; then
-              echo "API ready after ${i}s"
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "API did not become ready within 60s"
-              tail -n 50 engine.log 2>/dev/null || true
-              tail -n 50 api.log 2>/dev/null || true
-              exit 1
-            fi
-            sleep 1
-          done
-          sleep 5
 
       - name: Start example worker and wait for health
         working-directory: ./sdks/ruby/examples
@@ -206,8 +183,6 @@ jobs:
 
           MAX_WAIT=45
           POLL_INTERVAL=1
-          echo "Waiting 5s for worker to initialize..."
-          sleep 5
 
           for i in $(seq 1 $MAX_WAIT); do
             if ! kill -0 "$WORKER_PID" 2>/dev/null; then
@@ -247,27 +222,39 @@ jobs:
 
       - name: Run e2e tests
         working-directory: ./sdks/ruby/examples
-        run: bundle exec rspec -f d --fail-fast
+        run: |
+          # Partition the same glob as examples/.rspec, including new specs.
+          selected=()
+          for spec in */*_spec.rb; do
+            case "$spec" in
+              batch_assign/*|streaming/*|timeout/*) shard=batch ;;
+              conditions/*|priority/*|durable/*) shard=workflows ;;
+              *) shard=remaining ;;
+            esac
+            if [[ "$shard" == "${{ matrix.shard }}" ]]; then selected+=("$spec"); fi
+          done
+          (("${#selected[@]}" > 0))
+          bundle exec rspec -f d --fail-fast "${selected[@]}"
 
       - name: Upload worker logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-worker-logs
+          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-${{ matrix.shard }}-worker-logs
           path: ./sdks/ruby/examples/worker.log
 
       - name: Upload engine logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-engine-logs
+          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-${{ matrix.shard }}-engine-logs
           path: engine.log
 
       - name: Upload API logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-api-logs
+          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-${{ matrix.shard }}-api-logs
           path: api.log
 
   publish:
