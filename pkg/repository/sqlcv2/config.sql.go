@@ -529,6 +529,46 @@ func (q *Queries) ListDAGSteps(ctx context.Context, db DBTX, dagTaskVersionID uu
 	return items, nil
 }
 
+const listTaskVersionSlotRequests = `-- name: ListTaskVersionSlotRequests :many
+SELECT
+    slot_type,
+    units
+FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    slot_type
+`
+
+type ListTaskVersionSlotRequestsRow struct {
+	SlotType string `json:"slot_type"`
+	Units    int32  `json:"units"`
+}
+
+// The slot types a version needs free on its worker, with the units of each. Every registered
+// version has at least one row: the SDKs send {default: 1} or {durable: 1} when the user declares
+// nothing, and registration writes the same when a client sends none.
+func (q *Queries) ListTaskVersionSlotRequests(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionSlotRequestsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionSlotRequests, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionSlotRequestsRow
+	for rows.Next() {
+		var i ListTaskVersionSlotRequestsRow
+		if err := rows.Scan(&i.SlotType, &i.Units); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionsForEventKey = `-- name: ListTaskVersionsForEventKey :many
 SELECT
     c.tenant_id, c.namespace, c.last_event_id, c.chunk_ranges, c.id, c.topic_id, c.name, c.version, c.is_latest, c.checksum, c.action_id, c.is_durable, c.queue, c.schedule_timeout, c.execution_timeout, c.retries, c.retry_backoff_factor, c.retry_max_backoff, c.default_priority, c.sticky, c.batch_max_size, c.batch_max_interval, c.batch_group_key, c.batch_group_max_runs, c.batch_broadcast_output, c.idempotency_key_expression, c.idempotency_key_ttl, c.idempotency_method, c.event_triggers, c.input_schema, c.custom_user_data, c.paused_at, c.paused_cron_behavior, c.paused_scheduled_behavior, c.paused_queue_ttl, c.created_at, c.updated_at, c.deleted_at, c.max_reassignments
