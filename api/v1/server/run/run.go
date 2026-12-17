@@ -272,11 +272,16 @@ func hatchetIPExtractor(trustPrivateProxies bool, trustedProxies []string, logge
 // request was throttled by the connection cap, and defers to next for everything else. Handlers
 // that proxy to the engine see the engine's cap as a ResourceExhausted status carrying RetryInfo;
 // a ResourceExhausted status without it is a tenant quota and keeps the default handling.
+// If the client has already disconnected, it answers 499 so the failure isn't logged as a 500.
 func retryableLimitErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandler {
 	return func(err error, c echo.Context) {
 		var limitErr *fairpool.LimitError
 
-		if errors.As(err, &limitErr) {
+		if c.Request().Context().Err() != nil {
+			if !c.Response().Committed {
+				c.Response().WriteHeader(hatchetmiddleware.StatusClientClosedRequest)
+			}
+		} else if errors.As(err, &limitErr) {
 			writeThrottled(limitErr.ClientMessage(), fairpool.RetryAfter, c)
 		} else if retryAfter, ok := proxy.ThrottleRetryAfter(err); ok {
 			// the engine's status does not say which bucket was full

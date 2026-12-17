@@ -1,3 +1,4 @@
+import path from 'path';
 import { ChannelCredentials } from 'nice-grpc';
 import { ConfigLoader } from './config-loader';
 import { HatchetClient } from '@hatchet/v1';
@@ -72,7 +73,7 @@ describe('ConfigLoader', () => {
       ConfigLoader.loadClientConfig(
         {},
         {
-          path: './fixtures/not-found.yaml',
+          path: path.join(__dirname, 'fixtures/not-found.yaml'),
         }
       )
     ).toThrow();
@@ -84,7 +85,7 @@ describe('ConfigLoader', () => {
       ConfigLoader.loadClientConfig(
         {},
         {
-          path: './fixtures/.hatchet-invalid.yaml',
+          path: path.join(__dirname, 'fixtures/.hatchet-invalid.yaml'),
         }
       )
     ).toThrow();
@@ -94,7 +95,7 @@ describe('ConfigLoader', () => {
     const config = ConfigLoader.loadClientConfig(
       {},
       {
-        path: './fixtures/.hatchet.yaml',
+        path: path.join(__dirname, 'fixtures/.hatchet.yaml'),
       }
     );
     expect(config).toEqual({
@@ -145,7 +146,7 @@ describe('ConfigLoader', () => {
     const config = ConfigLoader.loadClientConfig(
       {},
       {
-        path: './fixtures/.hatchet.yaml',
+        path: path.join(__dirname, 'fixtures/.hatchet.yaml'),
       }
     );
     expect(config).toEqual({

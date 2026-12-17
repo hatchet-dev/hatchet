@@ -68,13 +68,17 @@ function includesAny(haystack: string, needles: string[]): boolean {
   return needles.some((n) => haystack.includes(n));
 }
 
+type ExplainableFailureId = {
+  [Id in FailureId]: `failure.${Id}.detail` extends CopyKey ? Id : never;
+}[FailureId];
+
 const explain = (
-  id: FailureId,
+  id: ExplainableFailureId,
   steps: CopyRef[],
   params?: CopyParams,
 ): FailureExplanation => ({
   title: ref(`failure.${id}.title`, params),
-  detail: ref(`failure.${id}.detail` as CopyKey, params),
+  detail: ref(`failure.${id}.detail`, params),
   steps,
 });
 

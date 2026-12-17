@@ -36,7 +36,6 @@ import {
 import type { V1ServerlessEndpoint, V1ServerlessEndpointKind } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
-import type { AxiosError } from 'axios';
 import { useEffect, useState } from 'react';
 import type { UseFormRegister } from 'react-hook-form';
 import { useForm } from 'react-hook-form';
@@ -102,7 +101,7 @@ export const EditEndpointDialog = ({
       },
       {
         onSuccess: () => onOpenChange(false),
-        onError: (error) => handleApiError(error as AxiosError),
+        onError: (error) => handleApiError(error),
       },
     );
   };
@@ -205,7 +204,7 @@ export const EditEndpointDialog = ({
 
           <AdvancedFields
             register={
-              // oxlint-disable-next-line quality/no-chained-type-assertions -- register is invariant in the form type, so a subset form can't accept it
+              // oxlint-disable-next-line quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- register is invariant in the form type, so a subset form can't accept it
               register as unknown as UseFormRegister<AdvancedFormFields>
             }
             errors={errors}

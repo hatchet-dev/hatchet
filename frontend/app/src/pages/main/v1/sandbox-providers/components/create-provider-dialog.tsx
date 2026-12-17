@@ -31,7 +31,6 @@ import { useApiError } from '@/lib/hooks';
 import { appRoutes } from '@/router';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useNavigate } from '@tanstack/react-router';
-import type { AxiosError } from 'axios';
 import { ArrowLeft, Box } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import type { UseFormRegister } from 'react-hook-form';
@@ -88,7 +87,7 @@ export const CreateProviderDialog = ({
           params: { tenant: tenantId, sandboxProvider: provider.metadata.id },
         });
       },
-      onError: (error) => handleApiError(error as AxiosError),
+      onError: (error) => handleApiError(error),
     });
   };
 
@@ -175,7 +174,7 @@ export const CreateProviderDialog = ({
             <ProviderFields
               kind={kind}
               register={
-                // oxlint-disable-next-line quality/no-chained-type-assertions -- register is invariant in the form type, so a subset form can't accept it
+                // oxlint-disable-next-line quality/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- register is invariant in the form type, so a subset form can't accept it
                 register as unknown as UseFormRegister<SharedFormFields>
               }
               errors={errors}

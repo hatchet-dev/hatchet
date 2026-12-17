@@ -2,13 +2,21 @@ package repository
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/encryption"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
+
+// shardStreamCredentialDataID binds the ciphertext to this column. A value
+// copied from another encrypted field does not decrypt as a stream credential.
+const shardStreamCredentialDataID = "shard_stream_credential" //nolint:gosec // associated-data label for envelope encryption, not a credential
 
 // SyncRepository provides database access for syncing tenants, users,
 // tenant memberships, and invites from an external source.
@@ -46,12 +54,31 @@ type SyncRepository interface {
 	SyncDeleteTenantMember(ctx context.Context, db sqlcv1.DBTX, id uuid.UUID) error
 
 	SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error)
+
+	// SetShardStreamCredential stores the credential the API uses to dial the control plane.
+	// The plaintext is encrypted before it is written.
+	SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error
+	// GetShardStreamCredential returns false when this shard has not stored a credential.
+	// The stored value is decrypted before it is returned.
+	GetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX) (token, streamURL string, ok bool, err error)
 }
 
 type syncRepository struct {
 	pool    *fairpool.Pool
 	queries *sqlcv1.Queries
 	l       *zerolog.Logger
+	enc     encryption.EncryptionService
+}
+
+// ConfigureSyncEncryption installs the service that encrypts the shard stream
+// credential before it is written. Without it the credential methods fail closed
+// instead of storing the bearer in plaintext.
+func ConfigureSyncEncryption(repo SyncRepository, enc encryption.EncryptionService) {
+	syncRepo, ok := repo.(*syncRepository)
+	if !ok || enc == nil {
+		return
+	}
+	syncRepo.enc = enc
 }
 
 func NewSyncRepository(pool *fairpool.Pool, l *zerolog.Logger) SyncRepository {
@@ -112,4 +139,42 @@ func (r *syncRepository) SyncDeleteTenantMember(ctx context.Context, db sqlcv1.D
 
 func (r *syncRepository) SyncUpsertTenantAlertingSettings(ctx context.Context, db sqlcv1.DBTX, arg sqlcv1.SyncUpsertTenantAlertingSettingsParams) (*sqlcv1.TenantAlertingSettings, error) {
 	return r.queries.SyncUpsertTenantAlertingSettings(ctx, db, arg)
+}
+
+func (r *syncRepository) SetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX, token, streamURL string) error {
+	if r.enc == nil {
+		return fmt.Errorf("shard stream credential encryption is not configured")
+	}
+	tokenEnc, err := r.enc.EncryptString(token, shardStreamCredentialDataID)
+	if err != nil {
+		return fmt.Errorf("encrypt shard stream credential: %w", err)
+	}
+	return r.queries.SetShardStreamCredential(ctx, db, sqlcv1.SetShardStreamCredentialParams{
+		Tokenenc:  tokenEnc,
+		Streamurl: streamURL,
+	})
+}
+
+func (r *syncRepository) GetShardStreamCredential(ctx context.Context, db sqlcv1.DBTX) (string, string, bool, error) {
+	if r.enc == nil {
+		return "", "", false, fmt.Errorf("shard stream credential encryption is not configured")
+	}
+	row, err := r.queries.GetShardStreamCredential(ctx, db)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if row == nil || row.TokenEnc == "" || row.StreamUrl == "" {
+		return "", "", false, nil
+	}
+	token, err := r.enc.DecryptString(row.TokenEnc, shardStreamCredentialDataID)
+	if err != nil {
+		return "", "", false, fmt.Errorf("decrypt shard stream credential: %w", err)
+	}
+	if token == "" {
+		return "", "", false, nil
+	}
+	return token, row.StreamUrl, true, nil
 }

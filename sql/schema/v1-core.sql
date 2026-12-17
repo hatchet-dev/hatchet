@@ -3778,3 +3778,26 @@ AFTER INSERT ON "WorkflowRunTriggeredBy"
 FOR EACH ROW
 WHEN (NEW."scheduledId" IS NOT NULL)
 EXECUTE FUNCTION tenant_allocated_resource_count_on_schedule_fire();
+
+-- sqlc does not read goose migrations. The table is created by
+-- 20261215150000_shard_stream_credential.sql.
+-- token_enc is envelope ciphertext. The associated data is shard_stream_credential,
+-- so a value copied from another encrypted column does not decrypt as this bearer.
+CREATE TABLE shard_stream_credential (
+    id boolean PRIMARY KEY DEFAULT true,
+    token_enc TEXT NOT NULL,
+    stream_url TEXT NOT NULL,
+    CONSTRAINT shard_stream_credential_singleton CHECK (id)
+);
+
+CREATE TYPE v1_user_theme AS ENUM ('light', 'dark', 'system');
+
+CREATE TABLE v1_user_preference (
+    user_id UUID NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    theme v1_user_theme NOT NULL DEFAULT 'system',
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    CONSTRAINT v1_user_preference_pkey PRIMARY KEY (user_id),
+    CONSTRAINT v1_user_preference_user_id_fkey FOREIGN KEY (user_id) REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);

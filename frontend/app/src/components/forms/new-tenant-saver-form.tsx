@@ -111,7 +111,7 @@ const useSaveTenant = ({
         onLimitReached?.();
         return;
       }
-      handleApiError(error as AxiosError);
+      handleApiError(error);
     },
   });
 };

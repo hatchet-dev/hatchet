@@ -254,7 +254,7 @@ export function useOrganizations() {
             if (onError) {
               onError(error);
             } else {
-              handleApiError(error as Parameters<typeof handleApiError>[0]);
+              handleApiError(error);
             }
           },
         },

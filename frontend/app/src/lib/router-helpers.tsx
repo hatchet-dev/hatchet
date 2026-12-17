@@ -22,6 +22,7 @@ export function OutletWithContext({ context }: { context?: unknown }) {
 }
 
 export function useOutletContext<T>() {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the parent route's OutletWithContext sets the value; callers name its type, as with react-router's useOutletContext
   return useContext(OutletContext) as T;
 }
 
@@ -116,6 +117,6 @@ export function getOptionalStringParam(
   }
 
   // oxlint-disable-next-line quality/no-reflect-get -- route params have no type to index with
-  const value = Reflect.get(params, key);
+  const value: unknown = Reflect.get(params, key);
   return typeof value === 'string' ? value : undefined;
 }

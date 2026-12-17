@@ -186,6 +186,50 @@ func TestRankWorkerIds(t *testing.T) {
 			candidates: []uuid.UUID{stableWorkerId1, stableWorkerId2},
 			expected:   []uuid.UUID{stableWorkerId1},
 		},
+		{
+			name: "HARD sticky strategy without a desired worker drops workers missing required labels",
+			qi:   &sqlcv1.V1QueueItem{Sticky: sqlcv1.V1StickyStrategyHARD},
+			labels: []*sqlcv1.GetDesiredLabelsRow{
+				{
+					Key:        "key1",
+					Weight:     1,
+					Required:   true,
+					Comparator: sqlcv1.WorkerLabelComparatorEQUAL,
+					IntValue:   pgtype.Int4{Int32: 1, Valid: true},
+				},
+			},
+			workers: []*v1.ListActiveWorkersResult{
+				{ID: stableWorkerId1, Labels: []*sqlcv1.ListManyWorkerLabelsRow{
+					{Key: "key1", IntValue: pgtype.Int4{Int32: 1, Valid: true}},
+				}},
+				{ID: stableWorkerId2},
+			},
+			candidates: []uuid.UUID{stableWorkerId2, stableWorkerId1},
+			expected:   []uuid.UUID{stableWorkerId1},
+		},
+		{
+			name: "SOFT sticky strategy prefers the desired worker over a higher label weight",
+			qi: &sqlcv1.V1QueueItem{
+				Sticky:          sqlcv1.V1StickyStrategySOFT,
+				DesiredWorkerID: &stableWorkerId2,
+			},
+			labels: []*sqlcv1.GetDesiredLabelsRow{
+				{
+					Key:        "key1",
+					Weight:     100,
+					Comparator: sqlcv1.WorkerLabelComparatorEQUAL,
+					IntValue:   pgtype.Int4{Int32: 1, Valid: true},
+				},
+			},
+			workers: []*v1.ListActiveWorkersResult{
+				{ID: stableWorkerId1, Labels: []*sqlcv1.ListManyWorkerLabelsRow{
+					{Key: "key1", IntValue: pgtype.Int4{Int32: 1, Valid: true}},
+				}},
+				{ID: stableWorkerId2},
+			},
+			candidates: []uuid.UUID{stableWorkerId1, stableWorkerId2},
+			expected:   []uuid.UUID{stableWorkerId2, stableWorkerId1},
+		},
 	}
 
 	for _, tt := range tests {

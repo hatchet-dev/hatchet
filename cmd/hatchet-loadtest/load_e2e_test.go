@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -64,6 +65,16 @@ func TestLoadCLI(t *testing.T) {
 		}
 	}
 
+	// Leave headroom for the global concurrency key while the backlog drains.
+	eventsPerSecond := 25
+	if v := os.Getenv("HATCHET_LOADTEST_EVENTS_PER_SECOND"); v != "" {
+		rate, err := strconv.Atoi(v)
+		if err != nil || rate <= 0 {
+			t.Fatalf("invalid HATCHET_LOADTEST_EVENTS_PER_SECOND=%q", v)
+		}
+		eventsPerSecond = rate
+	}
+
 	tests := []struct {
 		name    string
 		config  LoadTestConfig
@@ -77,10 +88,7 @@ func TestLoadCLI(t *testing.T) {
 		{
 			name: "test simple workflow",
 			config: LoadTestConfig{
-				Duration:                 240 * time.Second,
-				Events:                   10,
 				Delay:                    0 * time.Second,
-				Wait:                     60 * time.Second,
 				Concurrency:              0,
 				Slots:                    100,
 				FailureRate:              0.0,
@@ -97,10 +105,7 @@ func TestLoadCLI(t *testing.T) {
 			name:        "test with DAG",
 			dagOperator: true,
 			config: LoadTestConfig{
-				Duration:                 240 * time.Second,
-				Events:                   10,
 				Delay:                    0 * time.Second,
-				Wait:                     60 * time.Second,
 				Concurrency:              0,
 				Slots:                    100,
 				FailureRate:              0.0,
@@ -116,10 +121,7 @@ func TestLoadCLI(t *testing.T) {
 		{
 			name: "test with event fanout",
 			config: LoadTestConfig{
-				Duration:                 240 * time.Second,
-				Events:                   10,
 				Delay:                    0 * time.Second,
-				Wait:                     60 * time.Second,
 				Concurrency:              0,
 				Slots:                    100,
 				FailureRate:              0.0,
@@ -135,10 +137,7 @@ func TestLoadCLI(t *testing.T) {
 		{
 			name: "test with global concurrency key",
 			config: LoadTestConfig{
-				Duration:                 240 * time.Second,
-				Events:                   10,
 				Delay:                    0 * time.Second,
-				Wait:                     60 * time.Second,
 				Concurrency:              10,
 				Slots:                    100,
 				FailureRate:              0.0,
@@ -154,11 +153,8 @@ func TestLoadCLI(t *testing.T) {
 		{
 			name: "test for many queued events and little worker throughput",
 			config: LoadTestConfig{
-				Duration:                 240 * time.Second,
-				Events:                   10,
 				Delay:                    0 * time.Second,
-				WorkerDelay:              120 * time.Second, // will write about 1100 events before the worker is ready
-				Wait:                     120 * time.Second,
+				WorkerDelay:              10*time.Second + 1100*time.Second/time.Duration(eventsPerSecond), // registration pause plus ~1100 queued events
 				Concurrency:              0,
 				Slots:                    100,
 				FailureRate:              0.0,
@@ -174,10 +170,7 @@ func TestLoadCLI(t *testing.T) {
 		{
 			name: "test with rate limits",
 			config: LoadTestConfig{
-				Duration:                 240 * time.Second,
-				Events:                   10,
 				Delay:                    0 * time.Second,
-				Wait:                     60 * time.Second,
 				Concurrency:              0,
 				Slots:                    100,
 				FailureRate:              0.0,
@@ -209,6 +202,10 @@ func TestLoadCLI(t *testing.T) {
 
 			testConfig := tt.config
 			testConfig.Namespace = namespace
+			// Preserve the original four minutes at ten events/s in each scenario.
+			testConfig.EventCount = 2400
+			testConfig.Events = eventsPerSecond
+			testConfig.Wait = 30 * time.Second
 
 			if err := do(testConfig); (err != nil) != tt.wantErr {
 				t.Errorf("do() error = %v, wantErr %v", err, tt.wantErr)

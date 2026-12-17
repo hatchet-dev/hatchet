@@ -1122,6 +1122,14 @@ func (q *Queuer) flushToDatabaseOptimistic(
 			continue
 		}
 		opts.Batched = append(opts.Batched, batchedItem.qi)
+
+		if batchedItem.rateLimitAck != nil {
+			tx.AddPostCommit(batchedItem.rateLimitAck)
+		}
+
+		if batchedItem.rateLimitNack != nil {
+			tx.AddPostRollback(batchedItem.rateLimitNack)
+		}
 	}
 	var succeeded []*v1.AssignedItem
 	var failed []*v1.AssignedItem

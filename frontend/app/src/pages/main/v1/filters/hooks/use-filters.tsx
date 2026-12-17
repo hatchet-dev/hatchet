@@ -6,19 +6,23 @@ import { useCurrentTenantId } from '@/hooks/use-tenant';
 import type { V1CreateFilterRequest, V1UpdateFilterRequest } from '@/lib/api';
 import api, { queries } from '@/lib/api';
 import { useSearchParams } from '@/lib/router-helpers';
+import { toStringArray } from '@/lib/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnFiltersState, Updater } from '@tanstack/react-table';
 import { useCallback, useMemo } from 'react';
+import { z } from 'zod';
 
 type UseFiltersProps = {
   key: string;
   scopeOverrides?: string[];
 };
 
-type FilterQueryShape = {
-  w: string[]; // workflow ids
-  s: string[]; // scopes
-};
+const filterQuerySchema = z.object({
+  w: z.array(z.string()), // workflow ids
+  s: z.array(z.string()), // scopes
+});
+
+type FilterQueryShape = z.infer<typeof filterQuerySchema>;
 
 const parseFilterParam = (searchParams: URLSearchParams, key: string) => {
   const rawFilterParamValue = searchParams.get(key);
@@ -30,25 +34,20 @@ const parseFilterParam = (searchParams: URLSearchParams, key: string) => {
     };
   }
 
-  const parsedFilterState = JSON.parse(rawFilterParamValue);
+  const parsed = filterQuerySchema.safeParse(JSON.parse(rawFilterParamValue));
 
-  if (
-    !parsedFilterState ||
-    typeof parsedFilterState !== 'object' ||
-    !('w' in parsedFilterState) ||
-    !('s' in parsedFilterState)
-  ) {
+  if (!parsed.success) {
     return {
       w: [],
       s: [],
     };
   }
 
-  const { w, s }: FilterQueryShape = parsedFilterState;
+  const { w, s } = parsed.data;
 
   return {
-    w: Array.isArray(w) && w.length > 0 ? w : undefined,
-    s: Array.isArray(s) && s.length > 0 ? s : undefined,
+    w: w.length > 0 ? w : undefined,
+    s: s.length > 0 ? s : undefined,
   };
 };
 
@@ -111,16 +110,8 @@ export const useFilters = ({ key, scopeOverrides }: UseFiltersProps) => {
         );
         const scopeFilter = newColumnFilters.find((f) => f.id === scopeKey);
 
-        const workflowIds = workflowFilter?.value
-          ? Array.isArray(workflowFilter.value)
-            ? (workflowFilter.value as string[])
-            : [workflowFilter.value as string]
-          : [];
-        const scopes = scopeFilter?.value
-          ? Array.isArray(scopeFilter.value)
-            ? (scopeFilter.value as string[])
-            : [scopeFilter.value as string]
-          : [];
+        const workflowIds = toStringArray(workflowFilter?.value);
+        const scopes = toStringArray(scopeFilter?.value);
 
         const filterState: FilterQueryShape = {
           w: workflowIds,
