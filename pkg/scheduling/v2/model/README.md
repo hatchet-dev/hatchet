@@ -1,6 +1,6 @@
 # V2 partition models
 
-Each model checks the code at the commits below. **Holds** means TLC found no violation within the config's bounds. **Breaks** identifies an open bug. A green `check.sh` means all nine verdicts match `expected.txt`, including the four bugs.
+Each model checks the code at the commits below. **Holds** means TLC found no violation within the config's bounds. **Breaks** identifies an open bug or an accepted trade-off, as marked. A green `check.sh` means all nine verdicts match `expected.txt`, including the four that break.
 
 ## PartitionOwnership
 
@@ -22,7 +22,7 @@ At `a2a22bef8`, `pkg/scheduling/v2/pool.go` restarts the manager when the grant 
 
 At `535ff2cdf`, `v2_claim_partitions` in `sql/schema/v2.sql` renews the lease in the claim itself. A process whose claims always fail never counts toward `FairShare` in `pkg/repository/v2/ownership.go`. The model checks `reconcile` and `releaseExcess` in `pkg/scheduling/v2/pool.go` with bounded churn, fair ticks and lease expiry. Its `OneManager` check assumes claims read current leases atomically.
 
-**Open liveness gap in #5777 and #5779.** C claims partitions but its managers never poll. The ownership tick keeps renewing C's lease independently of the partition loops in `pkg/scheduling/v2/partition_manager.go` at `a2a22bef8`. Healthy peers cannot take C's share, so those partitions stay idle indefinitely.
+**Accepted liveness trade-off in #5777 and #5779.** C claims partitions but its managers never poll. The ownership tick keeps renewing C's lease independently of the partition loops in `pkg/scheduling/v2/partition_manager.go` at `a2a22bef8`. Healthy peers cannot take C's share, so those partitions stay idle until C restarts. Nothing is lost or duplicated. A stalled partition is left to monitoring: whatever stalled C's loop may stall a new owner too, so handing the partition over is not a fix.
 
 ## TailReader
 

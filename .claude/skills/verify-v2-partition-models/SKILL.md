@@ -14,4 +14,4 @@ Read the relevant section of `pkg/scheduling/v2/model/README.md`. Compare the ch
 
 Keep each model aligned with the code. Run `pkg/scheduling/v2/model/check.sh` with Java 11+ and `TLA2TOOLS_JAR` pointing to tla2tools.jar 1.7.4. An optional config substring selects a subset.
 
-A matching verdict can reproduce an open bug. If a verdict changes, replay the TLC trace against the code before editing `expected.txt`. Update the model, verdict and README together when the code changes. When a fix closes a counterexample, expect `holds` for that config.
+A matching verdict can reproduce an open bug or an accepted trade-off (see the README). If a verdict changes, replay the TLC trace against the code before editing `expected.txt`. Update the model, verdict and README together when the code changes. When a fix closes a counterexample, expect `holds` for that config.
