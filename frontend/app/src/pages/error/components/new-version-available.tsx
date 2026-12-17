@@ -11,15 +11,13 @@ export function NewVersionAvailable() {
   const location = useLocation();
 
   useEffect(() => {
-    const queryParams = new URLSearchParams(
-      location.search as Record<string, string>,
-    );
+    const queryParams = new URLSearchParams(location.searchStr);
 
     if (!queryParams.has('updated')) {
       queryParams.set('updated', 'true');
       window.location.href = `${location.pathname}?${queryParams.toString()}`;
     }
-  }, [location.pathname, location.search]);
+  }, [location.pathname, location.searchStr]);
 
   return (
     <ErrorPageLayout

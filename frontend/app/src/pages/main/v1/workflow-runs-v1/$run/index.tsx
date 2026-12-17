@@ -409,7 +409,6 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
     return null;
   }
 
-  const inputData = JSON.stringify(workflowRun.input || {});
   const additionalMetadata = workflowRun.additionalMetadata;
 
   const displayedStatus =
@@ -521,7 +520,7 @@ function ExpandedWorkflowRun({ id }: { id: string }) {
                 {workflowRun.payloadsRestricted ? (
                   <RestrictedPayloads />
                 ) : (
-                  <WorkflowRunInputDialog input={JSON.parse(inputData)} />
+                  <WorkflowRunInputDialog input={workflowRun.input || {}} />
                 )}
               </TabsContent>
               <TabsContent

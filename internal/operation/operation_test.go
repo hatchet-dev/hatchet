@@ -123,3 +123,48 @@ func TestSerialOperation_RunOrContinue_ShouldRunOnContinues(t *testing.T) {
 	assert.Equal(t, 5, runCount, "The method should run five times on continue")
 	mu.Unlock()
 }
+
+func TestSerialOperation_RunOrContinue_DoesNotLoseWakeupWhileFinishing(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	operation := &SerialOperation{
+		id:          "1234",
+		description: "Test operation",
+		timeout:     2 * time.Second,
+		runningCtx:  context.Background(),
+		method: func(ctx context.Context, id string) (bool, error) {
+			entered <- struct{}{}
+			<-release
+			return false, nil
+		},
+	}
+
+	const iterations = 200000
+
+	operation.RunOrContinue(&l)
+
+	for i := 0; i < iterations; i++ {
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatalf("wake-up lost on iteration %d of %d: RunOrContinue returned without a later run", i, iterations)
+		}
+
+		release <- struct{}{}
+		busyLoopToVaryRunOrContinueTiming(i % 4096)
+		operation.RunOrContinue(&l)
+	}
+
+	<-entered
+	release <- struct{}{}
+}
+
+//go:noinline
+func busyLoopToVaryRunOrContinueTiming(n int) int {
+	x := 0
+	for j := 0; j < n; j++ {
+		x += j
+	}
+	return x
+}

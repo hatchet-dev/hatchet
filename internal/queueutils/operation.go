@@ -42,10 +42,6 @@ func (o *SerialOperation) Run(ql *zerolog.Logger) {
 	maxJitter := o.maxJitter
 
 	go func() {
-		defer func() {
-			o.setRunning(false, ql)
-		}()
-
 		f := func() {
 			o.setContinue(false)
 
@@ -65,17 +61,17 @@ func (o *SerialOperation) Run(ql *zerolog.Logger) {
 				return
 			}
 
-			// if a continue was set during execution of the scheduler, we'd like to continue no matter what.
-			// if a continue was not set, we'd like to set it to the value returned by the scheduler.
-			if !o.getContinue() {
-				o.setContinue(shouldContinue)
+			if shouldContinue {
+				o.setContinue(true)
 			}
 		}
 
-		f()
-
-		for o.getContinue() {
+		for {
 			f()
+
+			if o.stopRunningUnlessContinueRequested() {
+				return
+			}
 		}
 	}()
 }
@@ -118,9 +114,15 @@ func (o *SerialOperation) setContinue(shouldContinue bool) {
 	o.shouldContinue = shouldContinue
 }
 
-func (o *SerialOperation) getContinue() bool {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
+func (o *SerialOperation) stopRunningUnlessContinueRequested() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 
-	return o.shouldContinue
+	if o.shouldContinue {
+		return false
+	}
+
+	o.isRunning = false
+
+	return true
 }

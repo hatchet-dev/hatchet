@@ -1,0 +1,13 @@
+# Fast server downloads can finish before the first regular RabbitMQ check.
+# Poll during startup, then return to the normal health check intervals.
+services:
+  rabbitmq:
+    healthcheck:
+      start_period: 30s
+      start_interval: 2s
+  postgres:
+    healthcheck:
+      # The temporary server used during initialization only accepts sockets.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "hatchet", "-d", "hatchet"]
+      start_period: 30s
+      start_interval: 2s

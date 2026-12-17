@@ -39,6 +39,7 @@ import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-con
 import { OFFICE_HOURS_URL } from '@/lib/external-links';
 import { useApiError } from '@/lib/hooks';
 import { useQuery } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import React, { useMemo, useState } from 'react';
 
 interface SubscriptionProps {
@@ -156,7 +157,10 @@ export const Subscription: React.FC<SubscriptionProps> = ({
       const link = await controlPlaneApi.billingPortalLinkGet(organizationId);
       window.open(link.data.url, '_blank');
     } catch (error) {
-      handleApiError(error as any);
+      if (!isAxiosError(error)) {
+        throw error;
+      }
+      handleApiError(error);
     } finally {
       setPortalLoading(false);
     }

@@ -49,10 +49,10 @@ export class ScheduleClient {
   workflows: WorkflowsClient;
   namespace: string | undefined;
 
-  constructor(client: RestClientDeps) {
+  constructor(client: RestClientDeps & { workflows?: WorkflowsClient }) {
     this.api = client.api;
     this.tenantId = client.tenantId;
-    this.workflows = new WorkflowsClient(client);
+    this.workflows = client.workflows ?? new WorkflowsClient(client);
     this.namespace = client.config?.namespace;
   }
 
@@ -82,7 +82,7 @@ export class ScheduleClient {
    * Keep the signature in sync with the instrumentor wrapper.
    */
   async create(
-    workflow: string | Workflow,
+    workflow: string | BaseWorkflowDeclaration<any, any> | Workflow,
     cron: CreateScheduledRunInput
   ): Promise<ScheduledWorkflows> {
     const workflowId = applyNamespace(workflowNameString(workflow), this.namespace).toLowerCase();
@@ -157,8 +157,11 @@ export class ScheduleClient {
     const { workflow, ...rest } = query;
 
     if (workflow) {
+      const workflowName = workflowNameString(workflow);
       const workflowId = await this.workflows.getWorkflowIdFromName(
-        applyNamespace(workflowNameString(workflow), this.namespace).toLowerCase()
+        isValidUUID(workflowName)
+          ? workflowName
+          : applyNamespace(workflowName, this.namespace).toLowerCase()
       );
       rest.workflowId = workflowId;
     }

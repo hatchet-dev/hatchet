@@ -74,19 +74,7 @@ export class WorkflowsClient {
   async getWorkflowIdFromName(
     workflow: string | WorkflowDefinition | BaseWorkflowDeclaration<any, any> | LegacyWorkflow
   ): Promise<string> {
-    const str = (() => {
-      if (typeof workflow === 'string') {
-        return workflow;
-      }
-
-      if (typeof workflow === 'object' && 'name' in workflow) {
-        return workflow.name;
-      }
-
-      throw new Error(
-        'Invalid workflow: must be a string, Workflow object, or WorkflowDefinition object'
-      );
-    })();
+    const str = workflowNameString(workflow);
 
     if (!isValidUUID(str)) {
       const wf = await this.get(str);
@@ -222,14 +210,15 @@ export class WorkflowsClient {
   ) {
     const name = workflowNameString(workflow);
     const workflowId = await this.getWorkflowIdFromName(name);
+    const cacheKey = applyNamespace(name, this.namespace);
 
     try {
       const { data } = await this.api.workflowUpdate(workflowId, request);
-      this.workflowCache.delete(name);
+      this.workflowCache.delete(cacheKey);
       this.workflowCache.delete(data.name);
       return data;
     } catch (error) {
-      this.workflowCache.delete(name);
+      this.workflowCache.delete(cacheKey);
       throw error;
     }
   }

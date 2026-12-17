@@ -19,7 +19,6 @@ import {
   usePendingInvites,
 } from '@/hooks/use-pending-invites.ts';
 import { useTenantDetails } from '@/hooks/use-tenant';
-import type { User } from '@/lib/api';
 import api, { queries } from '@/lib/api';
 import {
   CONTROL_PLANE_TENANT_STORAGE_KEY,
@@ -53,7 +52,7 @@ import {
   useMatchRoute,
   useNavigate,
 } from '@tanstack/react-router';
-import type { AxiosError } from 'axios';
+import { isAxiosError } from 'axios';
 import { useAtom } from 'jotai';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
@@ -220,7 +219,9 @@ function AuthenticatedInner() {
   });
 
   useEffect(() => {
-    const userQueryError = userError as AxiosError<User> | null | undefined;
+    const userErrorStatus = isAxiosError(userError)
+      ? userError.status
+      : undefined;
 
     const storeRedirectPath = () => {
       if (
@@ -245,7 +246,7 @@ function AuthenticatedInner() {
       return;
     }
 
-    if (userQueryError?.status === 401 || userQueryError?.status === 403) {
+    if (userErrorStatus === 401 || userErrorStatus === 403) {
       storeRedirectPath();
       navigate({ to: appRoutes.authLoginRoute.to, replace: true });
       return;
@@ -472,11 +473,11 @@ function AuthenticatedInner() {
       return;
     }
 
-    const billingStateError =
-      welcomeBillingState.error as AxiosError<unknown> | null;
+    const billingStateError = welcomeBillingState.error;
     const billingStateNotFound =
-      billingStateError?.status === 404 ||
-      billingStateError?.response?.status === 404;
+      isAxiosError(billingStateError) &&
+      (billingStateError.status === 404 ||
+        billingStateError.response?.status === 404);
 
     if (welcomeBillingState.isError && !billingStateNotFound) {
       return;

@@ -98,6 +98,19 @@ func WithLogger(l *zerolog.Logger) RunMigrationsOpt {
 	}
 }
 
+// postgresURLFromDatabasePostgresEnv matches the DSN the engine's config loader builds when DATABASE_URL is unset.
+func postgresURLFromDatabasePostgresEnv() string {
+	return fmt.Sprintf(
+		"postgresql://%s:%s@%s:%s/%s?sslmode=%s",
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_USERNAME"), "hatchet"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_PASSWORD"), "hatchet"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_HOST"), "127.0.0.1"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_PORT"), "5431"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_DB_NAME"), "hatchet"),
+		cmp.Or(os.Getenv("DATABASE_POSTGRES_SSL_MODE"), "disable"),
+	)
+}
+
 func RunMigrations(ctx context.Context, opts ...RunMigrationsOpt) error {
 	// Set default options
 	options := &runMigrationsOpt{}
@@ -115,6 +128,9 @@ func RunMigrations(ctx context.Context, opts ...RunMigrationsOpt) error {
 	rawURL := options.databaseURL
 	if rawURL == "" {
 		rawURL = os.Getenv(databaseEnvVar)
+	}
+	if rawURL == "" && databaseEnvVar == "DATABASE_URL" {
+		rawURL = postgresURLFromDatabasePostgresEnv()
 	}
 	if rawURL == "" {
 		return migratediag.MissingEnvError(databaseEnvVar, phaseName)
@@ -522,6 +538,9 @@ func runDownMigrationImpl(ctx context.Context, targetVersion string, options *ru
 	rawURL := options.databaseURL
 	if rawURL == "" {
 		rawURL = os.Getenv(databaseEnvVar)
+	}
+	if rawURL == "" && databaseEnvVar == "DATABASE_URL" {
+		rawURL = postgresURLFromDatabasePostgresEnv()
 	}
 	if rawURL == "" {
 		return migratediag.MissingEnvError(databaseEnvVar, phaseName)
