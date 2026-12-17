@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -61,7 +62,7 @@ func (s *scheduler) pass(now time.Time) decisions {
 // applied: those written were settled by their events, and the rest were not written, so the next
 // pass decides on their resources afresh. A pass that failed releases them all.
 func (s *scheduler) releaseUnwritten() {
-	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending.unwritten() }) {
+	for _, t := range inOrder(s.pendingTasks, func(t *task) bool { return t.pending.unwritten() }) {
 		if t.pending.is(pendingAssign) {
 			s.enqueue(t)
 		}
@@ -104,13 +105,13 @@ func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
 // the worker. A decision on an assignment the worker has in fact reported on, in an event not read
 // yet, is a no-op at the writer.
 func (s *scheduler) timeouts(now time.Time, given *givenUp) (lost []repov2.Assignment) {
-	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.overdue(now) }) {
+	for _, t := range inOrder(s.assigned, func(t *task) bool { return t.overdue(now) }) {
 		if s.shouldRequeue(t, now) {
 			s.giveUp(t, repov2.RequeueUnacknowledged, now, given)
 			continue
 		}
 
-		t.markPending(pendingLost)
+		s.markPending(t, pendingLost)
 		lost = append(lost, t.current())
 	}
 
@@ -126,7 +127,7 @@ func (s *scheduler) orphaned(now time.Time, given *givenUp) {
 		return t.state == taskAssigned && t.acked && t.pending == nil && !up
 	}
 
-	for _, t := range inOrder(s.tasks, dead) {
+	for _, t := range inOrder(s.assigned, dead) {
 		s.giveUp(t, repov2.RequeueWorkerDown, now, given)
 	}
 }
@@ -147,13 +148,13 @@ func (s *scheduler) giveUp(t *task, reason repov2.RequeueReason, now time.Time, 
 	}
 
 	if t.reassigns >= limit {
-		t.markPending(pendingFail)
+		s.markPending(t, pendingFail)
 		given.fails = append(given.fails, repov2.Fail{Assignment: t.current(), Message: repository.ReachedMaxReassignmentsErrorMessage, Reason: "max_reassignments"})
 
 		return
 	}
 
-	t.markPending(pendingRequeue)
+	s.markPending(t, pendingRequeue)
 	given.requeues = append(given.requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: reason})
 }
 
@@ -165,8 +166,8 @@ func (s *scheduler) timedOut(now time.Time) []repov2.Fail {
 		return (t.state == taskAssigned || t.state == taskEvicted) && t.pending == nil && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
 	}
 
-	for _, t := range inOrder(s.tasks, overrun) {
-		t.markPending(pendingFail)
+	for _, t := range inOrder(s.assigned, overrun) {
+		s.markPending(t, pendingFail)
 		out = append(out, repov2.Fail{Assignment: t.current(), Message: "Task exceeded timeout of " + t.execTimeout.String(), Reason: "timeout", Retryable: true})
 	}
 
@@ -190,8 +191,35 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 
 	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
 
+	// no reachable worker has a free slot of any type: nothing can be assigned, and
+	// walking the queued tasks would be O(backlog) for nothing
+	free := 0
+
+	for _, w := range workers {
+		for slotType, n := range w.max {
+			free += int(max(n-w.used[slotType], 0))
+		}
+	}
+
+	// once an unconstrained task (no affinity) of an action found no worker with a
+	// free slot of its type, every later unconstrained task of that action and type finds none
+	// either in this pass
+	exhausted := make(map[[2]string]bool)
+
 	for t := range s.queued() {
+		if free <= 0 {
+			break
+		}
+
 		if !a.allows(t) || s.held(t) {
+			continue
+		}
+
+		unconstrained := t.affinity.sticky == "" || t.affinity.sticky == sqlcv2.V2StickyStrategyNONE
+		unconstrained = unconstrained && len(t.affinity.labels) == 0 && t.affinity.desiredWorker == nil
+		key := [2]string{t.actionID, t.slotType}
+
+		if unconstrained && exhausted[key] {
 			continue
 		}
 
@@ -199,8 +227,14 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 		w := pick(workers, t)
 
 		if w == nil {
+			if unconstrained {
+				exhausted[key] = true
+			}
+
 			continue
 		}
+
+		free--
 
 		if until, limited := s.rateLimited(t, now); limited {
 			wakeAt = earliest(wakeAt, until)
@@ -244,7 +278,7 @@ func (s *scheduler) reserve(t *task, w *worker, now time.Time) repov2.Assignment
 	s.hold(t, w.id)
 	s.holdSlots(t)
 	units := s.consume(t, now)
-	t.markPending(pendingAssign)
+	s.markPending(t, pendingAssign)
 
 	a := t.next(w)
 	a.ConcurrencyHeld, a.RateLimits = t.heldSlots(), units

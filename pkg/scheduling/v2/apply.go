@@ -136,6 +136,7 @@ func (s *scheduler) settle(t *task) {
 	}
 
 	t.pending = nil
+	delete(s.pendingTasks, t.id)
 }
 
 func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader) {
@@ -217,6 +218,7 @@ func (s *scheduler) taskAssigned(t *task, h repov2.TaskAssignedHeader) {
 
 	s.dequeue(t)
 	t.state = taskAssigned
+	s.assigned[t.id] = t
 	t.workerID, t.processID = h.WorkerID, h.ProcessID
 	t.attempt, t.invocation = h.Attempt, h.InvocationCount
 	t.acked, t.suspect = false, false

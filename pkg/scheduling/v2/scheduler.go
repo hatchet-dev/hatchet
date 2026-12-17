@@ -25,6 +25,11 @@ type scheduler struct {
 
 	tasks  map[uuid.UUID]*task
 	queues map[string]*list.List // action id -> queued tasks, by priority then age
+	// assigned are the tasks in state taskAssigned or taskEvicted (the only ones the per-pass
+	// timeout, orphan and overrun scans can act on); pendingTasks are the tasks with a decision
+	// pending. Both make the pass O(decisions + assigned) instead of O(tasks in memory).
+	assigned     map[uuid.UUID]*task
+	pendingTasks map[uuid.UUID]*task
 	// backoff are the retried tasks waiting for their retryAt, out of their queues
 	backoff map[uuid.UUID]*task
 	workers map[uuid.UUID]*worker
@@ -85,6 +90,8 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		maxReassignments:  opts.MaxReassignments,
 		tasks:             make(map[uuid.UUID]*task),
 		queues:            make(map[string]*list.List),
+		assigned:          make(map[uuid.UUID]*task),
+		pendingTasks:      make(map[uuid.UUID]*task),
 		backoff:           make(map[uuid.UUID]*task),
 		workers:           make(map[uuid.UUID]*worker),
 		gone:              make(map[uuid.UUID]int64),
@@ -230,6 +237,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 	}
 
 	t.state = taskAssigned
+	s.assigned[t.id] = t
 	t.acked = row.Status == sqlcv2.V2RunActiveStatusRUNNING
 	s.holdSlots(t)
 
@@ -307,10 +315,13 @@ func (s *scheduler) forget(t *task) {
 	s.unconsume(t)
 	delete(s.bySlot, t.createdEventID)
 	delete(s.tasks, t.id)
+	delete(s.assigned, t.id)
+	delete(s.pendingTasks, t.id)
 }
 
 func (s *scheduler) enqueue(t *task) {
 	t.state = taskQueued
+	delete(s.assigned, t.id)
 	s.queueSlots(t)
 	t.elem = insertInOrder(s.queue(t.actionID), t)
 }
@@ -323,6 +334,7 @@ func (s *scheduler) requeue(t *task) {
 	}
 
 	t.state = taskQueued
+	delete(s.assigned, t.id)
 	s.backoff[t.id] = t
 }
 
@@ -481,4 +493,10 @@ func (s *scheduler) durableProcessFor(taskID uuid.UUID) (uuid.UUID, bool) {
 	}
 
 	return w.durableProcess(), true
+}
+
+// markPending records a decision pending on the task and indexes it.
+func (s *scheduler) markPending(t *task, kind pendingKind) {
+	t.markPending(kind)
+	s.pendingTasks[t.id] = t
 }

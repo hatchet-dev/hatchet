@@ -246,7 +246,7 @@ func (s *scheduler) cancelFor(t *task, reason string) repov2.Cancel {
 
 	s.dropSlots(t)
 	s.dequeue(t)
-	t.markPending(pendingCancel)
+	s.markPending(t, pendingCancel)
 
 	c := repov2.Cancel{
 		TaskID:    t.id,

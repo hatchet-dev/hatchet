@@ -14,6 +14,7 @@ func (s *scheduler) taskEvicted(t *task, h repov2.TaskEvictedHeader) {
 	s.release(t)
 	s.dequeue(t)
 	t.state = taskEvicted
+	// stays in s.assigned: the execution deadline still runs (TestEvictedTaskStillTimesOut)
 	t.workerID, t.processID = uuid.Nil, uuid.Nil
 	t.acked, t.suspect = false, false
 	// the execution deadline still runs: an evicted task that would not finish in time fails then
@@ -49,7 +50,7 @@ func (s *scheduler) restored() []repov2.Requeue {
 			continue
 		}
 
-		t.markPending(pendingRequeue)
+		s.markPending(t, pendingRequeue)
 		out = append(out, repov2.Requeue{TaskID: id, Attempt: t.attempt, Reason: repov2.RequeueEvicted})
 	}
 
