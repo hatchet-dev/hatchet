@@ -116,6 +116,6 @@ export function getOptionalStringParam(
   }
 
   // oxlint-disable-next-line quality/no-reflect-get -- route params have no type to index with
-  const value = Reflect.get(params, key);
+  const value: unknown = Reflect.get(params, key);
   return typeof value === 'string' ? value : undefined;
 }

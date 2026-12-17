@@ -49,9 +49,16 @@ import type { ColumnFiltersState, Table } from '@tanstack/react-table';
 import type { Column } from '@tanstack/react-table';
 import { Fragment, startTransition, useMemo, useRef, useState } from 'react';
 
+function toStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((v): v is string => typeof v === 'string');
+  }
+  return typeof value === 'string' && value ? [value] : [];
+}
+
 interface FilterControlProps<TData> {
   table: Table<TData>;
-  column?: Column<TData, any>;
+  column?: Column<TData, unknown>;
   filter: {
     columnId: string;
     title: string;
@@ -175,11 +182,7 @@ function FilterControl<TData>({
         </div>
       );
     case ToolbarType.KeyValue: {
-      const currentKVPairs = Array.isArray(value)
-        ? value
-        : value
-          ? [value]
-          : [];
+      const currentKVPairs = toStringArray(value);
 
       const addKeyValue = () => {
         if (newKey.trim() && newValue.trim()) {
@@ -300,11 +303,7 @@ function FilterControl<TData>({
       );
     }
     case ToolbarType.Array: {
-      const currentArrayValues = Array.isArray(value)
-        ? value
-        : value
-          ? [value]
-          : [];
+      const currentArrayValues = toStringArray(value);
 
       const addArrayValue = () => {
         if (newArrayValue.trim()) {
@@ -378,11 +377,7 @@ function FilterControl<TData>({
         return null;
       }
 
-      const selectedValues = Array.isArray(value)
-        ? value
-        : value
-          ? [value]
-          : [];
+      const selectedValues = toStringArray(value);
 
       const filteredOptions = filter.searchConfig
         ? filter.options
