@@ -280,8 +280,11 @@ type ConfigRepository interface {
 type TaskVersionInfo struct {
 	ID   uuid.UUID
 	Name string
-	// IsDAG: the version has a v2_dag_version row
+	// IsDAG: the version has a v2_dag_version row. IsStep: the version is a step definition of a
+	// DAG (a v2_dag_step row names it); a run's own step flag is its TASK_CREATED header's
+	// (TaskCreatedHeader.isStep), this is the fallback when the header is gone
 	IsDAG            bool
+	IsStep           bool
 	IsDurable        bool
 	ActionID         string
 	ScheduleTimeout  time.Duration
@@ -1207,6 +1210,7 @@ func taskVersionInfoOf(row *sqlcv2.ListTaskVersionsByIDsRow) *TaskVersionInfo {
 		ID:               row.ID,
 		Name:             row.Name,
 		IsDAG:            row.IsDag,
+		IsStep:           row.IsStep,
 		IsDurable:        row.IsDurable,
 		ActionID:         row.ActionID,
 		ScheduleTimeout:  fromInterval(row.ScheduleTimeout),

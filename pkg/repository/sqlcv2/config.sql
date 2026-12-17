@@ -535,13 +535,14 @@ ORDER BY
     key;
 
 -- name: ListTaskVersionsByIDs :many
--- What the OLAP writer projects of a version: its name, whether it is a DAG or durable, and how
--- many steps a DAG has.
+-- What the OLAP writer projects of a version: its name, whether it is a DAG, a DAG's step or
+-- durable, and how many steps a DAG has.
 SELECT
     v.id,
     v.name,
     v.is_durable,
     EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id)::boolean AS is_dag,
+    EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v.id)::boolean AS is_step,
     v.action_id,
     v.schedule_timeout,
     v.execution_timeout,
