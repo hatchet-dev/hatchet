@@ -26,7 +26,9 @@ type RollPolicy struct {
 	MaxRows int64
 	// MaxAge rolls a non-empty chunk older than this; zero disables it.
 	MaxAge time.Duration
-	// SealGrace is how long a closing chunk may still receive late commits.
+	// SealGrace is how long a rolled chunk stays open to late inserts, counted from the start of the
+	// roll's transaction: a roll that waited on a lock leaves writers that much less. An insert
+	// after the seal fails with V2C01.
 	SealGrace time.Duration
 }
 
@@ -225,10 +227,8 @@ func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUI
 	return rolled, errors.Join(errs...)
 }
 
-// sealChunks seals the partitions' closing chunks past the grace with v2_seal_chunks, one partition
-// per statement: a seal waits for the inserts in flight into its chunk (bounded by the function's
-// lock timeout), and one partition's timeout holds up no other partition's seal. Sealing is a state
-// transition of closing chunks only, the same whoever runs it.
+// sealChunks calls v2_seal_chunks once per partition. A lock timeout rolls back the seals
+// for that partition. Later partitions wait for the timeout, then get their own transaction.
 func (r *schedulerRepository) sealChunks(ctx context.Context, partitionIDs []int16, grace time.Duration) error {
 	var errs []error
 
