@@ -36,6 +36,10 @@ type namespaceManager struct {
 	repo      repov2.Repository
 	l         *zerolog.Logger
 	opts      PoolOpts
+	// writer writes the passes of the partition's namespaces together
+	writer *passWriter
+	// stats counts the loop's own writes, when it has no writer
+	stats *writeStats
 
 	sched *scheduler
 	// horizon is the snapshot's last_value: no decision before the namespace's applied position
@@ -51,7 +55,7 @@ type namespaceManager struct {
 	// it is idle, to have them handed over
 	turnedAway atomic.Bool
 	onIdle     func()
-	// registered is set once the process's OWNER consumer row for the namespace exists
+	// registered is set once a checkpoint has written the process's PRIMARY consumer row for the namespace
 	registered bool
 	// applied is the reader's confirmed position as of the last batch this loop has applied: what
 	// the checkpoint writes into the consumer row (every event at or below it is in memory)
@@ -61,8 +65,9 @@ type namespaceManager struct {
 	done   chan struct{}
 }
 
-func newNamespaceManager(ns repov2.Namespace, grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, l *zerolog.Logger, opts PoolOpts, onIdle func()) *namespaceManager {
+func newNamespaceManager(ns repov2.Namespace, grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, l *zerolog.Logger, opts PoolOpts, writer *passWriter, onIdle func()) *namespaceManager {
 	return &namespaceManager{
+		writer:    writer,
 		ns:        ns,
 		grant:     grant,
 		processID: processID,
@@ -235,7 +240,7 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 			m.l.Warn().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: pass failed, its decisions are decided again")
 		}
 
-		m.sched.releaseUnwritten(nil)
+		m.sched.releaseUnwritten()
 
 		return d.wakeAt
 	}
@@ -248,7 +253,7 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 		m.sched.apply(e)
 	}
 
-	m.sched.releaseUnwritten(written.Committed)
+	m.sched.releaseUnwritten()
 	m.warn(written.Events)
 
 	return d.wakeAt
@@ -313,5 +318,19 @@ func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.De
 		return repov2.Written{}, err
 	}
 
-	return m.repo.Scheduler().WriteDecisions(ctx, repov2.PassContext{Placement: place, Namespace: m.ns, ProcessID: m.processID, Grant: m.grant, Now: now}, d)
+	pc := repov2.PassContext{Placement: place, Namespace: m.ns, ProcessID: m.processID, Grant: m.grant, Now: now}
+	m.opts.WritePath.Configure(&pc)
+
+	if m.writer == nil {
+		start := time.Now()
+		written, err := m.repo.Scheduler().WriteDecisions(ctx, pc, d)
+
+		if m.stats != nil {
+			m.stats.wrote(1, d.Len(), time.Since(start))
+		}
+
+		return written, err
+	}
+
+	return m.writer.write(ctx, repov2.PassWrite{Pass: pc, Decisions: d})
 }

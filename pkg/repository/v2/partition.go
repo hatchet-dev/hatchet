@@ -26,10 +26,11 @@ type namespaceKey struct {
 	namespace string
 }
 
-// maxCacheAge bounds the age of the copy a writer resolves a chunk from. A writer may keep inserting
-// into a rolled chunk for as long as its copy predates the roll, and the roller seals that chunk one
-// grace period (30 s by default) after the roll, so the bound stays well under the grace. Run
-// refreshes the copy far more often; the bound applies when the refresher has stopped or is failing.
+// maxCacheAge is how long after a refresh finishes a writer may keep resolving chunks from its copy.
+// The copy's reads happen before that, so it can be older by however long the refresh took. A writer
+// that resolves a rolled chunk from an old copy gets V2C01 once the chunk is sealed and refreshes;
+// the age decides how often that happens, not whether an event is lost. Run refreshes the copy far
+// more often; the bound applies when the refresher has stopped or is failing.
 const maxCacheAge = 5 * time.Second
 
 // namespacePlacement is what the cache keeps per namespace: its partition and its surrogate.
@@ -165,7 +166,8 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 // ErrNamespaceNotPlaced means no scheduler has placed the namespace on a partition yet.
 var ErrNamespaceNotPlaced = fmt.Errorf("namespace is not placed on a partition yet")
 
-// Resolve returns where to write an event of the namespace, from a copy at most maxCacheAge old.
+// Resolve returns where to write an event of the namespace, from a copy refreshed at most
+// maxCacheAge ago.
 func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namespace string) (Placement, error) {
 	p, refreshed, ok := c.lookup(tenantID, namespace)
 

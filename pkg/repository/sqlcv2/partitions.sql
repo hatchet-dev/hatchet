@@ -87,9 +87,9 @@ WHERE
 GROUP BY
     tp.id;
 
--- name: UpsertNamespaceConsumer :exec
--- The consumer's row, inserted when it starts tailing the namespace; its position moves through
--- CheckpointNamespace.
+-- name: UpsertNamespaceConsumer :batchexec
+-- The consumer's row, inserted at its first checkpoint, in the batch that writes it; its position
+-- moves through CheckpointNamespace.
 INSERT INTO v2_namespace_consumer (
     tenant_id,
     namespace,
@@ -239,12 +239,6 @@ SELECT
 -- generation its claim gave it.
 SELECT
     v2_assert_partition_owner(@partition_id::smallint, @process_id::uuid, @generation::bigint);
-
--- name: SetSynchronousCommit :batchexec
--- First statement of a decision batch that may commit without waiting for its WAL flush
--- (event-sourced scheduler design 3.4).
-SELECT
-    set_config('synchronous_commit', @value::text, true);
 
 -- name: ListRetainedChunksFrom :many
 -- The partition's chunks whose Postgres copy may hold an event with id above @after_id: the last

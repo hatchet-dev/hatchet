@@ -295,7 +295,7 @@ func TestCancelNotWrittenPutsTheTaskBackInItsGroup(t *testing.T) {
 	require.Len(t, s.pass(t0).Cancels, 1)
 
 	// the cancel wrote nothing; meanwhile the running task completed
-	s.releaseUnwritten(nil)
+	s.releaseUnwritten()
 	s.apply(completed(13, taskID(1)))
 	require.Equal(t, []uuid.UUID{taskID(2)}, assignedTasks(s.pass(t0)))
 }
@@ -336,7 +336,7 @@ func TestAssignmentNotWrittenGivesItsSlotBack(t *testing.T) {
 	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0)))
 
 	// the oldest is decided on again, not the one behind it
-	s.releaseUnwritten(nil)
+	s.releaseUnwritten()
 	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0)))
 }
 
@@ -429,7 +429,7 @@ func TestRateLimitUnitsOfAnAssignmentNotWrittenAreGivenBack(t *testing.T) {
 
 	require.Len(t, s.pass(t0).Assignments, 1)
 
-	s.releaseUnwritten(nil)
+	s.releaseUnwritten()
 	require.Equal(t, []uuid.UUID{taskID(1)}, assignedTasks(s.pass(t0)))
 }
 

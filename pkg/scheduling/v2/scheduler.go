@@ -207,8 +207,6 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 	s.add(t)
 
 	if row.Status != sqlcv2.V2RunActiveStatusASSIGNED && row.Status != sqlcv2.V2RunActiveStatusRUNNING {
-		t.bump = true
-
 		if row.RetryAfter.Valid {
 			t.retryAt = row.RetryAfter.Time
 		}

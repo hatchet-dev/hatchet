@@ -199,7 +199,15 @@ func (r *viewController) runTask(ctx context.Context, place Placement, run *RunL
 	}
 
 	if run.Final == nil {
-		if run.Status == string(sqlcv2.V2RunActiveStatusASSIGNED) || run.Status == string(sqlcv2.V2RunActiveStatusRUNNING) {
+		switch {
+		case task.IsDAG:
+			// the DAG operator holds the run from its assignment on: it is queued until a step starts
+			task.StartedAt = run.FirstStepStartedAt
+
+			if run.FirstStepStartedAt != nil {
+				task.Status = "RUNNING"
+			}
+		case run.Status == string(sqlcv2.V2RunActiveStatusASSIGNED) || run.Status == string(sqlcv2.V2RunActiveStatusRUNNING):
 			task.Status = "RUNNING"
 		}
 

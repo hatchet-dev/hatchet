@@ -13,7 +13,6 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/queueutils"
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -36,6 +35,14 @@ type partitionManager struct {
 	pubsub    msgqueue.PubSub
 	l         *zerolog.Logger
 	opts      PoolOpts
+	// writer writes the passes of the partition's namespaces, under the partition write path
+	writer *passWriter
+	stats  *writeStats
+
+	// tendMu keeps an upkeep pass and stop apart: stop deletes the process's consumer rows, which a
+	// checkpoint finishing after it would write back
+	tendMu  sync.Mutex
+	stopped bool
 
 	mu    sync.Mutex
 	loops map[int64]*namespaceManager // by v2_tenant_namespace.id
@@ -53,8 +60,10 @@ type partitionManager struct {
 	done   chan struct{}
 }
 
-func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts) *partitionManager {
+func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts, stats *writeStats, slots chan struct{}) *partitionManager {
 	return &partitionManager{
+		writer:    newPassWriterFor(opts.WritePath, repo, stats, slots),
+		stats:     stats,
 		id:        grant.PartitionID,
 		grant:     grant,
 		processID: processID,
@@ -72,6 +81,10 @@ func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Re
 func (p *partitionManager) start(ctx context.Context) {
 	ctx, p.cancel = context.WithCancel(ctx)
 
+	if p.writer != nil {
+		go p.writer.run(ctx)
+	}
+
 	go func() {
 		defer close(p.done)
 		p.run(ctx)
@@ -82,6 +95,11 @@ func (p *partitionManager) start(ctx context.Context) {
 // consumer rows on the partition. The caller releases the partition afterwards.
 func (p *partitionManager) stop() {
 	p.cancel()
+
+	p.tendMu.Lock()
+	p.stopped = true
+	p.tendMu.Unlock()
+
 	<-p.done
 	p.stopLoops()
 
@@ -148,6 +166,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 
 	// the loops exist before the snapshot, so a row committed after it has somewhere to queue
 	loops := p.register(namespaces)
+	snapshotStart := time.Now()
 
 	snap, err := p.repo.Scheduler().LoadSnapshot(ctx, p.id, namespaces, p.waitsUntil())
 
@@ -182,7 +201,8 @@ func (p *partitionManager) tail(ctx context.Context) error {
 
 	defer unsubscribe() // nolint:errcheck
 
-	p.l.Info().Int16("partition_id", p.id).Int64("horizon", snap.Horizon).Int("namespaces", len(namespaces)).Msg("v2 scheduler: partition claimed, catching up")
+	caughtUpFrom := time.Now()
+	p.l.Info().Int16("partition_id", p.id).Int64("horizon", snap.Horizon).Int("namespaces", len(namespaces)).Dur("snapshot", caughtUpFrom.Sub(snapshotStart)).Msg("v2 scheduler: partition claimed, catching up")
 
 	ticker := time.NewTicker(p.opts.TailInterval)
 	defer ticker.Stop()
@@ -221,7 +241,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 
 		if !live {
 			live = true
-			p.l.Info().Int16("partition_id", p.id).Msg("v2 scheduler: partition live")
+			p.l.Info().Int16("partition_id", p.id).Dur("catch_up", time.Since(caughtUpFrom)).Msg("v2 scheduler: partition live")
 		}
 
 		select {
@@ -367,7 +387,8 @@ func (p *partitionManager) register(namespaces []repov2.Namespace) []*namespaceM
 			continue
 		}
 
-		m := newNamespaceManager(ns, p.grant, p.processID, p.repo, p.l, p.opts, p.wake.signal)
+		m := newNamespaceManager(ns, p.grant, p.processID, p.repo, p.l, p.opts, p.writer, p.wake.signal)
+		m.stats = p.stats
 		p.loops[ns.ID] = m
 		created = append(created, m)
 	}
@@ -395,7 +416,7 @@ func (p *partitionManager) unregister(loops []*namespaceManager) {
 // PRIMARY rows are inserted once the lock is released.
 func (p *partitionManager) startLoops(ctx context.Context, r *reader, loops []*namespaceManager, snap *repov2.PartitionSnapshot) {
 	p.mu.Lock()
-	started := make([]*namespaceManager, 0, len(loops))
+	defer p.mu.Unlock()
 
 	for _, m := range loops {
 		if p.loops[m.ns.ID] != m {
@@ -410,15 +431,24 @@ func (p *partitionManager) startLoops(ctx context.Context, r *reader, loops []*n
 
 		r.add(m.ns.ID, start, snap.Horizon)
 		m.start(ctx, snap.Namespaces[m.ns.ID], snap.Horizon)
-		started = append(started, m)
 
 		p.l.Info().Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Int16("partition_id", p.id).Int64("start", start).Int64("horizon", snap.Horizon).Msg("v2 scheduler: started namespace loop")
 	}
-	p.mu.Unlock()
+}
 
-	for _, m := range started {
-		p.registerConsumer(ctx, m)
+// tend is the manager's upkeep pass, once its snapshot is taken: loops for the namespaces placed
+// on the partition since, then a checkpoint. ok: the snapshot is taken and the manager runs.
+func (p *partitionManager) tend(ctx context.Context, namespaces []repov2.Namespace) (ok bool, err error) {
+	p.tendMu.Lock()
+	defer p.tendMu.Unlock()
+
+	if p.stopped || !p.ready.Load() {
+		return false, nil
 	}
+
+	p.addNamespaces(ctx, namespaces)
+
+	return true, p.checkpoint(ctx)
 }
 
 // addNamespaces starts loops for namespaces placed on the partition since it was claimed: each
@@ -464,17 +494,6 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 	p.kickTail()
 }
 
-// registerConsumer inserts the process's PRIMARY row for the loop's namespace; a failure is retried
-// at the checkpoint, which needs the row.
-func (p *partitionManager) registerConsumer(ctx context.Context, m *namespaceManager) {
-	if err := p.repo.Scheduler().RegisterConsumer(ctx, m.ns, p.processID, sqlcv2.V2ConsumerRolePRIMARY); err != nil {
-		p.l.Error().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: could not register as the namespace's consumer")
-		return
-	}
-
-	m.registered = true
-}
-
 // checkpoint writes each namespace's applied position into the process's PRIMARY row for it (design
 // 3.3): the namespace's own position, not a partition-wide one.
 func (p *partitionManager) checkpoint(ctx context.Context) error {
@@ -487,6 +506,7 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 	p.mu.Unlock()
 
 	positions := make([]repov2.NamespacePosition, 0, len(loops))
+	var added []*namespaceManager
 
 	for _, m := range loops {
 		applied := m.applied.Load()
@@ -495,12 +515,10 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 			continue
 		}
 
-		if !m.registered {
-			p.registerConsumer(ctx, m)
-		}
+		positions = append(positions, repov2.NamespacePosition{Namespace: m.ns, Applied: applied, New: !m.registered})
 
-		if m.registered {
-			positions = append(positions, repov2.NamespacePosition{Namespace: m.ns, Applied: applied})
+		if !m.registered {
+			added = append(added, m)
 		}
 	}
 
@@ -508,7 +526,16 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 		return nil
 	}
 
-	return p.repo.Scheduler().Checkpoint(ctx, p.grant, positions, p.processID)
+	// the rows of new namespaces go in with the batch: one round trip however many tenants came up
+	if err := p.repo.Scheduler().Checkpoint(ctx, p.grant, positions, p.processID); err != nil {
+		return err
+	}
+
+	for _, m := range added {
+		m.registered = true
+	}
+
+	return nil
 }
 
 // waitsUntil is the horizon of the waits a snapshot loads.

@@ -19,8 +19,7 @@ import (
 )
 
 // Start runs a Postgres container, loads the v2 schema as `go run ./hack/v2-schema` does on an empty
-// database, and returns a pool with the engine's v2 pool settings. stop closes the pool and removes
-// the container.
+// database, and returns a pool. stop closes the pool and removes the container.
 //
 // With checkTransactionIDs, every event insert fails unless its transaction already has its
 // transaction id: the rule the scheduler's tail reader depends on (a writer takes its transaction
@@ -67,7 +66,6 @@ func Start(ctx context.Context, checkTransactionIDs bool) (pool *pgxpool.Pool, s
 	}
 
 	config.MaxConns = 64
-	// the engine's v2 pool settings (pkg/config/loader: V2StatementTimeout, V2IdleInTransactionTimeout)
 	config.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
 	config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "10000"
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {

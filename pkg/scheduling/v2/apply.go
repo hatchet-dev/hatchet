@@ -213,7 +213,7 @@ func (s *scheduler) taskAssigned(t *task, h repov2.TaskAssignedHeader) {
 	t.state = taskAssigned
 	t.workerID, t.processID = h.WorkerID, h.ProcessID
 	t.attempt, t.invocation = h.Attempt, h.InvocationCount
-	t.acked, t.suspect, t.bump = false, false, false
+	t.acked, t.suspect = false, false
 	t.ackBy = h.At.Add(s.ackTimeout)
 	t.timeoutAt = time.Time{}
 

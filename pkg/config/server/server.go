@@ -355,8 +355,8 @@ type ConfigFileRuntime struct {
 	V2ChunkMaxAge time.Duration `mapstructure:"v2ChunkMaxAge" json:"v2ChunkMaxAge,omitempty" default:"0s"`
 
 	// V2ChunkSealGrace is how long a chunk that is no longer active may still receive commits
-	// from writers that had it cached. It must exceed the partition cache's refresh interval
-	// plus the longest write.
+	// from writers that had it cached, counted from the start of the roll's transaction. It must
+	// exceed the partition cache's refresh interval plus the longest write.
 	V2ChunkSealGrace time.Duration `mapstructure:"v2ChunkSealGrace" json:"v2ChunkSealGrace,omitempty" default:"30s"`
 
 	// V2RollInterval is how often a scheduler's roller looks at the partitions it owns.
@@ -405,6 +405,10 @@ type ConfigFileRuntime struct {
 	// V2OLAPChunkParallelism is how many chunks of the v2 log an API read (the user events list, a
 	// task's activity) reads at once.
 	V2OLAPChunkParallelism int `mapstructure:"v2OLAPChunkParallelism" json:"v2OLAPChunkParallelism,omitempty" default:"10"`
+
+	// V2SchedulerWriter is how the v2 scheduler writes its passes: namespace (the default),
+	// partition, slots or sqlguard. All but namespace are experiments (repov2.WritePath).
+	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"namespace"`
 
 	// V2IdleInTransactionTimeout is the idle_in_transaction_session_timeout of the v2 engine's
 	// database connections.
@@ -1218,6 +1222,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2ExportBlockSize", "SERVER_V2_EXPORT_BLOCK_SIZE")
 	_ = v.BindEnv("runtime.v2ExportConcurrency", "SERVER_V2_EXPORT_CONCURRENCY")
 	_ = v.BindEnv("runtime.v2ColdCacheBytes", "SERVER_V2_COLD_CACHE_BYTES")
+	_ = v.BindEnv("runtime.v2SchedulerWriter", "SERVER_V2_SCHEDULER_WRITER")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")

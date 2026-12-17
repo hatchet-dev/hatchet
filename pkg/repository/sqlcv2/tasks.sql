@@ -1,9 +1,3 @@
--- name: LockTask :batchexec
--- First statement of a batch that writes a lifecycle event of an existing task: locks the task's
--- active row and fails the batch when the task is not active or not in one of the statuses.
-SELECT
-    v2_lock_task(@tenant_id::uuid, @task_id::uuid, (sqlc.narg('statuses')::text[])::v2_run_active_status[], sqlc.narg('attempt')::integer);
-
 -- name: InsertActiveTask :batchexec
 -- Projection of TASK_CREATED. Runs right after the InsertEvent for the same topic in the same batch.
 INSERT INTO v2_active_runs (
@@ -66,157 +60,6 @@ INSERT INTO v2_active_runs (
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
--- name: AssignTaskGuarded :batchone
--- The scheduler's TASK_ASSIGNED as one statement: the task's row is locked first (the topic's ids are
--- handed out in commit order), then the event is appended and the row projected, and for a durable
--- task its invocation is started, all of it only while the task is still QUEUED on the attempt the
--- decision was made for. No row: the decision is stale and nothing is written; the scheduler learns
--- the task's real state from the log. bump is one for the first assignment of a task a scheduler
--- found QUEUED when it loaded its snapshot: an earlier assignment of it may have committed
--- asynchronously and been lost after its worker received it, and that worker's attempt number must
--- not be handed out again.
-WITH locked AS (
-    SELECT
-        id
-    FROM
-        v2_active_runs
-    WHERE
-        id = @id::uuid
-        AND tenant_id = @tenant_id::uuid
-        AND status = 'QUEUED'
-        AND retry_count + internal_retry_count = @attempt::integer
-    FOR UPDATE
-), e AS (
-    INSERT INTO v2_stream_event (
-        tenant_namespace_id,
-        topic_id,
-        kind,
-        payload
-    )
-    SELECT
-        @tenant_namespace_id::bigint,
-        locked.id,
-        @kind::smallint,
-        @payload::bytea
-    FROM
-        locked
-    RETURNING id, inserted_at
-), invocation AS (
-    UPDATE
-        v2_durable_task d
-    SET
-        invocation_count = d.invocation_count + 1,
-        last_event_id = e.id,
-        chunk_ranges = v2_append_chunk(d.chunk_ranges, @chunk_id::bigint)
-    FROM
-        e
-    WHERE
-        d.task_id = @id::uuid
-        AND @is_durable::boolean
-)
-UPDATE
-    v2_active_runs t
-SET
-    status = 'ASSIGNED',
-    worker_id = @worker_id::uuid,
-    assigned_at = e.inserted_at,
-    timeout_at = sqlc.narg('timeout_at')::timestamptz,
-    internal_retry_count = t.internal_retry_count + @bump::integer,
-    last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
-FROM
-    e
-WHERE
-    t.id = @id::uuid
-RETURNING e.id, e.inserted_at;
-
--- name: RequeueTaskGuarded :batchone
--- The scheduler's TASK_REQUEUED as one statement, written only while the task is still in one of
--- the statuses on the attempt it gives up on; otherwise nothing is written. The attempt number
--- moves on, so a late report from the abandoned attempt is refused by LockTask.
-WITH locked AS (
-    SELECT
-        id
-    FROM
-        v2_active_runs
-    WHERE
-        id = @id::uuid
-        AND tenant_id = @tenant_id::uuid
-        AND status::text = ANY(@statuses::text[])
-        AND retry_count + internal_retry_count = @attempt::integer
-    FOR UPDATE
-), e AS (
-    INSERT INTO v2_stream_event (
-        tenant_namespace_id,
-        topic_id,
-        kind,
-        payload
-    )
-    SELECT
-        @tenant_namespace_id::bigint,
-        locked.id,
-        @kind::smallint,
-        @payload::bytea
-    FROM
-        locked
-    RETURNING id, inserted_at
-)
-UPDATE
-    v2_active_runs t
-SET
-    status = 'QUEUED',
-    worker_id = NULL,
-    assigned_at = NULL,
-    internal_retry_count = t.internal_retry_count + 1,
-    last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
-FROM
-    e
-WHERE
-    t.id = @id::uuid
-RETURNING e.id, e.inserted_at;
-
--- name: MarkAssignmentLostGuarded :batchone
--- The scheduler's TASK_ASSIGNMENT_LOST as one statement, written only while the task is still
--- ASSIGNED on the attempt; otherwise nothing is written. The projection moves the pointer only.
-WITH locked AS (
-    SELECT
-        id
-    FROM
-        v2_active_runs
-    WHERE
-        id = @id::uuid
-        AND tenant_id = @tenant_id::uuid
-        AND status = 'ASSIGNED'
-        AND retry_count + internal_retry_count = @attempt::integer
-    FOR UPDATE
-), e AS (
-    INSERT INTO v2_stream_event (
-        tenant_namespace_id,
-        topic_id,
-        kind,
-        payload
-    )
-    SELECT
-        @tenant_namespace_id::bigint,
-        locked.id,
-        @kind::smallint,
-        @payload::bytea
-    FROM
-        locked
-    RETURNING id, inserted_at
-)
-UPDATE
-    v2_active_runs t
-SET
-    last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
-FROM
-    e
-WHERE
-    t.id = @id::uuid
-RETURNING e.id, e.inserted_at;
-
 -- name: BuildDispatchMessage :batchone
 -- What the scheduler pushes to the dispatcher for an assignment it has just written (TASK_ASSIGNED
 -- is earlier in the same batch): the run row as the batch left it, the task's input when it is small
@@ -255,10 +98,7 @@ WHERE
     t.id = @task_id::uuid;
 
 -- name: UpdateActiveTaskStarted :batchexec
--- Projection of TASK_STARTED, right after InsertEventWhileAssigned in the same batch: it applies
--- exactly when that insert did, to the row that is still ASSIGNED. started_at is the time in the
--- event's header. The CASE keeps currval from being evaluated when nothing was inserted: the
--- session may not have taken an id from the sequence yet.
+-- Projection of TASK_STARTED; started_at is the time in the event's header.
 UPDATE
     v2_active_runs
 SET
@@ -267,31 +107,38 @@ SET
     last_event_id = currval((@event_sequence::text)::regclass),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
-    id = @id::uuid
-    AND CASE
-        WHEN status = 'ASSIGNED' THEN last_event_id < currval((@event_sequence::text)::regclass)
-        ELSE false
-    END;
+    id = @id::uuid;
 
--- name: UpdateActiveDAGRunStarted :batchexec
--- Projection of a DAG run's TASK_STARTED, which the scheduler appends (plainly, after LockTask on
--- the run) when it creates the run's first steps: a DAG run is held by no worker and is QUEUED
--- until then, so the worker's ASSIGNED guard above does not apply to it.
+-- name: MarkDAGRunStepStarted :batchexec
+-- A DAG step's start, on its DAG run's row: the first one sets first_step_started_at. Runs after
+-- UpdateActiveTaskStarted; a task that is no DAG step matches no run. The run's log pointer stays:
+-- the start is an event of the step's topic.
+UPDATE
+    v2_active_runs r
+SET
+    first_step_started_at = @started_at::timestamptz
+FROM
+    v2_active_runs s
+WHERE
+    s.id = @id::uuid
+    AND s.started_at = @started_at::timestamptz
+    AND EXISTS (SELECT 1 FROM v2_dag_step ds WHERE ds.task_version_id = s.task_version_id)
+    AND r.id = s.parent_task_id
+    AND r.first_step_started_at IS NULL;
+
+-- name: MarkDAGRunStepEnded :batchexec
+-- A DAG step's end, on its DAG run's row, for a step that ended without starting (skipped, cancelled,
+-- or kept by a replay).
 UPDATE
     v2_active_runs
 SET
-    status = 'RUNNING',
-    started_at = @started_at::timestamptz,
-    last_event_id = currval((@event_sequence::text)::regclass),
-    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+    first_step_started_at = @at::timestamptz
 WHERE
     id = @id::uuid
-    AND status = 'QUEUED'
-    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+    AND first_step_started_at IS NULL;
 
 -- name: UpdateActiveTaskTimeoutRefreshed :batchone
--- Projection of TASK_TIMEOUT_REFRESHED: the attempt's deadline moves by the increment. Runs after
--- LockTask, which holds the task to the attempt.
+-- Projection of TASK_TIMEOUT_REFRESHED: the attempt's deadline moves by the increment.
 UPDATE
     v2_active_runs
 SET
@@ -378,7 +225,7 @@ SELECT
     a.display_name,
     a.retry_count,
     a.worker_id,
-    COALESCE(a.started_at, sqlc.narg('started_at')::timestamptz),
+    COALESCE(a.first_step_started_at, a.started_at, sqlc.narg('started_at')::timestamptz),
     now(),
     sqlc.narg('error_message')::text,
     a.created_event_id,
@@ -678,7 +525,8 @@ SELECT
     t.chunk_ranges,
     t.retry_count,
     t.started_at,
-    NULL::timestamptz AS finished_at
+    NULL::timestamptz AS finished_at,
+    t.first_step_started_at
 FROM
     v2_active_runs t
 JOIN
@@ -700,7 +548,8 @@ SELECT
     f.chunk_ranges,
     f.retry_count,
     f.started_at,
-    f.finalized_at AS finished_at
+    f.finalized_at AS finished_at,
+    NULL::timestamptz AS first_step_started_at
 FROM
     v2_finalized_runs f
 JOIN
@@ -727,7 +576,9 @@ WITH candidates AS (
         a.id,
         a.task_version_id,
         a.root_task_id,
-        CASE WHEN a.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING' ELSE 'QUEUED' END AS status,
+        a.status::text AS status,
+        false AS is_final,
+        a.first_step_started_at,
         a.parent_task_id,
         a.triggering_event_id,
         a.additional_metadata,
@@ -744,6 +595,8 @@ WITH candidates AS (
         f.task_version_id,
         f.root_task_id,
         CASE WHEN f.status = 'SKIPPED' THEN 'COMPLETED' ELSE f.status::text END,
+        true,
+        NULL::timestamptz,
         f.parent_task_id,
         f.triggering_event_id,
         f.additional_metadata,
@@ -767,7 +620,16 @@ LEFT JOIN
     v2_task_version pv ON pv.id = ds.dag_task_version_id
 WHERE
     (CASE WHEN @only_tasks::boolean THEN NOT EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id) ELSE c.root_task_id = c.id END)
-    AND (sqlc.narg('statuses')::text[] IS NULL OR c.status = ANY(sqlc.narg('statuses')::text[]))
+    AND (
+        sqlc.narg('statuses')::text[] IS NULL
+        OR CASE
+            WHEN c.is_final THEN c.status
+            -- a DAG run is held by its operator from its assignment on, and queued until a step starts
+            WHEN c.root_task_id = c.id AND EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id) THEN CASE WHEN c.first_step_started_at IS NULL THEN 'QUEUED' ELSE 'RUNNING' END
+            WHEN c.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING'
+            ELSE 'QUEUED'
+        END = ANY(sqlc.narg('statuses')::text[])
+    )
     AND (sqlc.narg('additional_metadata')::jsonb IS NULL OR c.additional_metadata @> sqlc.narg('additional_metadata')::jsonb)
     AND (sqlc.narg('parent_task_id')::uuid IS NULL OR c.parent_task_id = sqlc.narg('parent_task_id')::uuid)
     AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR c.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
@@ -792,12 +654,6 @@ WHERE
     AND parent_task_id = @parent_task_id::uuid
 ORDER BY
     id;
-
--- name: LockFinalRun :batchexec
--- First statement of a batch that replays a run: locks its finalized row and fails the batch when
--- the run is not final.
-SELECT
-    v2_lock_final_run(@tenant_id::uuid, @task_id::uuid);
 
 -- name: MoveFinalRun :batchexec
 -- Runs right after the InsertActiveTask of a replayed run's TASK_CREATED: the finalized row goes,

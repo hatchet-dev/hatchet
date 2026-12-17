@@ -43,88 +43,59 @@ func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UU
 		return err
 	}
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
+	op := &writeOp{locks: extendLocks(parent)}
 
-	if err := r.appendEntry(ctx, p, w, place, tenantID, parent, latestNode, entry); err != nil {
+	var started bool
+
+	op.guard = func(s *lockedRows) error {
+		var err error
+		started, err = s.extend(parent, latestNode, entry.NodeID)
+
 		return err
 	}
 
-	rows := make([]sqlcv2.InsertWaitConditionOfParams, 0, len(entry.Conditions))
-
-	for _, c := range entry.Conditions {
-		row := sqlcv2.InsertWaitConditionOfParams{
-			TenantID:          tenantID,
-			TenantNamespaceID: place.TenantNamespaceID,
-			TaskID:            parent.TaskID,
-			DurableNodeID:     entry.NodeID,
-			Kind:              c.Kind,
-			Action:            sqlcv2.V2WaitAction(cmp.Or(c.Action, string(sqlcv2.V2WaitActionCREATE))),
-			OrGroupID:         c.OrGroupID,
-			ReadableDataKey:   c.ReadableDataKey,
-			RegisteredAt:      pgtype.Timestamptz{Time: at, Valid: true},
-			EventSequence:     place.EventSequence,
-			ChunkID:           place.ChunkID,
-		}
-
-		if c.Expression != "" {
-			row.Expression = pgtype.Text{String: c.Expression, Valid: true}
-		}
-
-		if c.EventKey != "" {
-			row.EventKey = pgtype.Text{String: c.EventKey, Valid: true}
-		}
-
-		if c.SleepUntil != nil {
-			row.SleepUntil = pgtype.Timestamptz{Time: *c.SleepUntil, Valid: true}
-		}
-
-		rows = append(rows, row)
-	}
-
-	r.queries.InsertWaitConditionOf(ctx, p.DB(), rows)
-
-	// a refused lock (another invocation, or a log extended since) comes back as is: IsStaleInvocation
-	return r.run(ctx, p, w, nil)
-}
-
-// appendEntry appends a DURABLE_ENTRY_CREATED to a durable task's log, which the current
-// invocation extends at latestNode, and the task's start report when the request carries it.
-func (r *viewController) appendEntry(ctx context.Context, p *Pipeline, w *wakeup, place Placement, tenantID uuid.UUID, parent DurableSpawn, latestNode int64, entry DurableEntryHeader) error {
-	if parent.StartedAt != nil {
-		// the active row before the durable log row: the order every writer locks them in
-		r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: parent.TaskID, Attempt: nullInt4(parent.Attempt)}})
-	}
-
-	r.queries.LockDurableTask(ctx, p.DB(), []sqlcv2.LockDurableTaskParams{{
-		TenantID:        tenantID,
-		TaskID:          parent.TaskID,
-		InvocationCount: parent.InvocationCount,
-		LatestNodeID:    latestNode,
-	}})
-
-	if parent.StartedAt != nil {
-		if err := w.append(ctx, r.log, p, parent.TaskID, EventKindTaskStarted, ReportHeader{Attempt: parent.Attempt, At: *parent.StartedAt}, nil); err != nil {
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if err := r.queueEntry(ctx, p, w, place, parent, latestNode, entry, started); err != nil {
 			return err
 		}
 
-		r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
-			EventSequence: place.EventSequence,
-			ChunkID:       place.ChunkID,
-			ID:            parent.TaskID,
-		}})
+		rows := make([]sqlcv2.InsertWaitConditionOfParams, 0, len(entry.Conditions))
+
+		for _, c := range entry.Conditions {
+			row := sqlcv2.InsertWaitConditionOfParams{
+				TenantID:          tenantID,
+				TenantNamespaceID: place.TenantNamespaceID,
+				TaskID:            parent.TaskID,
+				DurableNodeID:     entry.NodeID,
+				Kind:              c.Kind,
+				Action:            sqlcv2.V2WaitAction(cmp.Or(c.Action, string(sqlcv2.V2WaitActionCREATE))),
+				OrGroupID:         c.OrGroupID,
+				ReadableDataKey:   c.ReadableDataKey,
+				RegisteredAt:      pgtype.Timestamptz{Time: at, Valid: true},
+				EventSequence:     place.EventSequence,
+				ChunkID:           place.ChunkID,
+			}
+
+			if c.Expression != "" {
+				row.Expression = pgtype.Text{String: c.Expression, Valid: true}
+			}
+
+			if c.EventKey != "" {
+				row.EventKey = pgtype.Text{String: c.EventKey, Valid: true}
+			}
+
+			if c.SleepUntil != nil {
+				row.SleepUntil = pgtype.Timestamptz{Time: *c.SleepUntil, Valid: true}
+			}
+
+			rows = append(rows, row)
+		}
+
+		r.queries.InsertWaitConditionOf(ctx, p.DB(), rows)
+
+		return nil
 	}
 
-	if err := w.append(ctx, r.log, p, parent.TaskID, EventKindDurableEntryCreated, entry, nil); err != nil {
-		return err
-	}
-
-	r.queries.UpdateDurableTaskEntryCreated(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntryCreatedParams{{
-		NodeID:        max(entry.NodeID, latestNode),
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-		TaskID:        parent.TaskID,
-	}})
-
-	return nil
+	// a refusal (another invocation, or a log extended since) comes back as is: IsStaleInvocation
+	return r.one(ctx, tenantID, place, op)
 }

@@ -29,6 +29,8 @@ type Repository interface {
 	Offload() OffloadRepository
 	Chunks() ColdChunkReader
 	SetObjectStore(store ObjectStore, cacheBytes int64)
+	// MaxConns is the size of the repository's connection pool.
+	MaxConns() int32
 }
 
 type sharedRepository struct {
@@ -63,6 +65,7 @@ type repositoryImpl struct {
 	offload    OffloadRepository
 	chunks     *chunkReader
 	shared     *sharedRepository
+	pool       *pgxpool.Pool
 }
 
 // RepositoryOpt tunes the repository.
@@ -107,6 +110,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
 		partitions: partitions,
 		views:      views,
+		pool:       pool,
 		operators:  newOperatorRepository(shared),
 		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism),
 		offload:    newOffloadRepository(shared),
@@ -135,3 +139,4 @@ func (r *repositoryImpl) SetObjectStore(store ObjectStore, cacheBytes int64) {
 
 	r.shared.store.Store(&store)
 }
+func (r *repositoryImpl) MaxConns() int32 { return r.pool.Config().MaxConns }

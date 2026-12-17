@@ -30,7 +30,9 @@ type RollPolicy struct {
 	MaxRows int64
 	// MaxAge rolls a non-empty chunk older than this; zero disables it.
 	MaxAge time.Duration
-	// SealGrace is how long a closing chunk may still receive late commits.
+	// SealGrace is how long a rolled chunk stays open to late inserts, counted from the start of the
+	// roll's transaction: a roll that waited on a lock leaves writers that much less. An insert
+	// after the seal fails with V2C01.
 	SealGrace time.Duration
 }
 
@@ -78,11 +80,13 @@ type SchedulerRepository interface {
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
 
-	// RegisterConsumer inserts the process's row of the given role for the namespace; Checkpoint
-	// moves each namespace's row to its own applied position, in one batch fenced on the grant
-	// (ErrNotOwner when the fence or the function refuses); DeleteDeadConsumers removes the PRIMARY
-	// and STANDBY rows of expired processes on the partitions, and DeleteConsumers the process's
-	// own rows on the partitions it releases.
+	// RegisterConsumer inserts the process's row of the given role for the namespace (the OLAP
+	// writer's CONSUMER row; the scheduler's PRIMARY rows go in with its first checkpoint).
+	// Checkpoint moves each namespace's PRIMARY row of the process to its own applied position,
+	// inserting the rows of the new ones first, in one batch fenced on the grant (ErrNotOwner when
+	// the fence or the function refuses); DeleteDeadConsumers removes the PRIMARY and STANDBY rows
+	// of expired processes on the partitions, and DeleteConsumers the process's own rows on the
+	// partitions it releases.
 	RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID, role sqlcv2.V2ConsumerRole) error
 	Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error
 	// CheckpointFollower moves a STANDBY or OLAP consumer's rows: plain updates, the process is the
@@ -107,6 +111,9 @@ type SchedulerRepository interface {
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
 	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
 	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) (Written, error)
+	// WriteDecisionsMany writes the passes of several namespaces of one partition as one fenced
+	// write and returns what each wrote, in order; an error means none of them wrote anything.
+	WriteDecisionsMany(ctx context.Context, writes []PassWrite) ([]Written, error)
 	Push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage)
 
 	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no
@@ -319,10 +326,8 @@ func (r *schedulerRepository) RollChunks(ctx context.Context, processID uuid.UUI
 	return rolled, errors.Join(errs...)
 }
 
-// sealChunks seals the partitions' closing chunks past the grace with v2_seal_chunks, one partition
-// per statement: a seal waits for the inserts in flight into its chunk (bounded by the function's
-// lock timeout), and one partition's timeout holds up no other partition's seal. Sealing is a state
-// transition of closing chunks only, the same whoever runs it.
+// sealChunks calls v2_seal_chunks once per partition. A lock timeout rolls back the seals
+// for that partition. Later partitions wait for the timeout, then get their own transaction.
 func (r *schedulerRepository) sealChunks(ctx context.Context, partitionIDs []int16, grace time.Duration) error {
 	var errs []error
 
