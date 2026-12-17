@@ -135,6 +135,10 @@ type ViewController interface {
 	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
 	// and labels.
 	RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error)
+	// ImportWorker is the cutover's copy of a live v1 worker under its v1 id: the row, down and
+	// without a process, with its actions, slots and labels, and WORKER_REGISTERED on a topic
+	// minted here, which it returns. ErrWorkerExists when the id has a row.
+	ImportWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts ImportWorkerOpts) (uuid.UUID, error)
 	GetWorker(ctx context.Context, tenantID, workerID uuid.UUID) (*Worker, error)
 
 	// ListenerConnected appends WORKER_UP: the process holds the worker's action stream.

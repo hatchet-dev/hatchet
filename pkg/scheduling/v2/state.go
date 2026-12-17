@@ -141,7 +141,11 @@ func (t *task) next(w *worker) repov2.Assignment {
 }
 
 type worker struct {
-	id uuid.UUID
+	// id is the worker's public handle (v2_worker.id): what assignments, the views and the
+	// dispatcher name. topic is its topic in the log (v2_worker.topic_id): what its events arrive
+	// under. The scheduler keeps the worker under both (scheduler.workers, scheduler.byID).
+	id    uuid.UUID
+	topic uuid.UUID
 	// processID is the process holding the action stream, Nil while only the durable stream is up
 	processID        uuid.UUID
 	durableProcessID *uuid.UUID

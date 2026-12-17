@@ -27,6 +27,19 @@ type CreateWorkerOpts struct {
 	ExemptFromLimits bool
 }
 
+// ImportWorkerOpts is a v1 worker row the cutover copies into v2: its id (the v4 its SDK reconnects
+// with), what it registered with, and what the row carried that a registration does not set. The
+// row is created down, with no process: the reconnecting stream's WORKER_UP brings it up.
+type ImportWorkerOpts struct {
+	CreateWorkerOpts
+	ID        uuid.UUID
+	CreatedAt time.Time
+	Paused    bool
+}
+
+// ErrWorkerExists: ImportWorker found a row under the id already.
+var ErrWorkerExists = errors.New("a worker with this id exists")
+
 // WorkerLabel is one v2_worker_label row: exactly one of the values is set.
 type WorkerLabel struct {
 	Key      string  `json:"key"`
@@ -54,7 +67,9 @@ type WorkerSDK struct {
 }
 
 type Worker struct {
-	ID               uuid.UUID
+	ID uuid.UUID
+	// TopicID is the worker's topic in the log, distinct from its id (the public handle)
+	TopicID          uuid.UUID
 	Namespace        string
 	Name             string
 	ProcessID        *uuid.UUID
@@ -73,8 +88,50 @@ func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID,
 }
 
 func (r *viewController) registerWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (uuid.UUID, error) {
-	// the topic id: the chunk tables take UUIDv7 topics
-	id, err := uuid.NewV7()
+	// the public handle is a v4, as the ids v1 minted and the cutover copies (ImportWorker)
+	id := uuid.New()
+
+	imported := ImportWorkerOpts{CreateWorkerOpts: opts, ID: id}
+	processID := opts.ProcessID
+
+	if _, err := r.createWorker(ctx, tenantID, namespace, imported, &processID); err != nil {
+		return uuid.Nil, fmt.Errorf("could not register worker: %w", err)
+	}
+
+	return id, nil
+}
+
+// ImportWorker is the cutover's copy of a live v1 worker: the row under its v1 id, down and
+// without a process, its actions, slot configs and labels, and WORKER_REGISTERED on a topic minted
+// here, so the row's pointer and chunk ranges are set like a registration's. ErrWorkerExists when
+// a row has the id already, and nothing is written then.
+func (r *viewController) ImportWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts ImportWorkerOpts) (topicID uuid.UUID, err error) {
+	if opts.ID == uuid.Nil {
+		return uuid.Nil, errors.New("the worker's id is required")
+	}
+
+	err = r.retryOnSealedChunk(ctx, func() error {
+		topicID, err = r.createWorker(ctx, tenantID, namespace, opts, nil)
+		return err
+	})
+
+	if guardCode(err) == codeUniqueViolation {
+		return uuid.Nil, ErrWorkerExists
+	}
+
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("could not import worker: %w", err)
+	}
+
+	return topicID, nil
+}
+
+// createWorker is one write: WORKER_REGISTERED on a freshly minted topic (a v7, as every topic),
+// the row under opts.ID with its pointer, then its children. processID is the registering
+// dispatcher's, nil for an imported row. A row under the id already fails the write on the
+// primary key, so nothing of it commits.
+func (r *viewController) createWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts ImportWorkerOpts, processID *uuid.UUID) (uuid.UUID, error) {
+	topicID, err := uuid.NewV7()
 
 	if err != nil {
 		return uuid.Nil, err
@@ -86,34 +143,45 @@ func (r *viewController) registerWorker(ctx context.Context, tenantID uuid.UUID,
 		return uuid.Nil, err
 	}
 
-	header := WorkerHeader{Namespace: namespace, Name: opts.Name, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
+	id := opts.ID
+	header := WorkerHeader{Namespace: namespace, Name: opts.Name, WorkerID: &id, Actions: opts.Actions, Slots: opts.Slots, Labels: opts.Labels, SDK: opts.SDK}
 
 	// a new worker: no row to lock or check
 	op := &writeOp{queue: func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		return r.queueRegister(ctx, p, w, tenantID, namespace, place, id, opts, header)
+		return r.queueRegister(ctx, p, w, tenantID, namespace, place, topicID, opts, processID, header)
 	}}
 
 	if err := r.one(ctx, tenantID, place, op); err != nil {
-		return uuid.Nil, fmt.Errorf("could not register worker: %w", err)
+		return uuid.Nil, err
 	}
 
-	return id, nil
+	return topicID, nil
 }
 
-func (r *viewController) queueRegister(ctx context.Context, p *Pipeline, w *wakeup, tenantID uuid.UUID, namespace string, place Placement, id uuid.UUID, opts CreateWorkerOpts, header WorkerHeader) error {
-	if err := w.append(ctx, r.log, p, id, EventKindWorkerRegistered, header, nil); err != nil {
+func (r *viewController) queueRegister(ctx context.Context, p *Pipeline, w *wakeup, tenantID uuid.UUID, namespace string, place Placement, topicID uuid.UUID, opts ImportWorkerOpts, processID *uuid.UUID, header WorkerHeader) error {
+	if err := w.append(ctx, r.log, p, topicID, EventKindWorkerRegistered, header, nil); err != nil {
 		return err
+	}
+
+	id := opts.ID
+
+	var createdAt *time.Time
+
+	if !opts.CreatedAt.IsZero() {
+		createdAt = &opts.CreatedAt
 	}
 
 	r.queries.InsertWorker(ctx, p.DB(), []sqlcv2.InsertWorkerParams{{
 		ID:                 id,
+		TopicID:            topicID,
 		TenantID:           tenantID,
 		Namespace:          namespace,
 		Name:               opts.Name,
-		ProcessID:          opts.ProcessID,
-		MaxRuns:            opts.Slots[SlotTypeDefault],
+		ProcessID:          processID,
 		OperatorID:         opts.OperatorID,
 		IsExemptFromLimits: opts.ExemptFromLimits,
+		IsPaused:           opts.Paused,
+		CreatedAt:          nullTimestamptz(createdAt),
 		EventSequence:      place.EventSequence,
 		ChunkID:            place.ChunkID,
 	}})
@@ -197,12 +265,13 @@ func (r *viewController) GetWorker(ctx context.Context, tenantID, workerID uuid.
 		return nil, err
 	}
 
-	return &Worker{ID: row.ID, Namespace: row.Namespace, Name: row.Name, ProcessID: row.ProcessID, DurableProcessID: row.DurableProcessID, OperatorID: row.OperatorID, Paused: row.IsPaused}, nil
+	return &Worker{ID: row.ID, TopicID: row.TopicID, Namespace: row.Namespace, Name: row.Name, ProcessID: row.ProcessID, DurableProcessID: row.DurableProcessID, OperatorID: row.OperatorID, Paused: row.IsPaused}, nil
 }
 
-// Heartbeat is one batch on any process: the worker's row is locked first (the topic's ids are
-// handed out in commit order), the event is appended and the row's pointer moves. Nothing else on the row changes, and no heartbeat is ever
-// skipped: the scheduler's liveness verdict is computed from these events alone.
+// Heartbeat is one batch on any process: the worker's row is locked and read first (the topic's
+// ids are handed out in commit order, and the append needs the row's topic), the event is appended
+// and the row's pointer moves. Nothing else on the row changes, and no heartbeat is ever skipped:
+// the scheduler's liveness verdict is computed from these events alone.
 func (r *viewController) Heartbeat(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID) error {
 	return r.retryOnSealedChunk(ctx, func() error { return r.heartbeat(ctx, tenantID, namespace, workerID) })
 }
@@ -216,8 +285,14 @@ func (r *viewController) heartbeat(ctx context.Context, tenantID uuid.UUID, name
 
 	op := &writeOp{locks: locks{workers: []uuid.UUID{workerID}}}
 
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerHeartbeat, WorkerHeader{At: time.Now()}, nil); err != nil {
+	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
+		locked, ok := s.workers[workerID]
+
+		if !ok {
+			return pgx.ErrNoRows
+		}
+
+		if err := w.append(ctx, r.log, p, locked.TopicID, EventKindWorkerHeartbeat, WorkerHeader{At: time.Now()}, nil); err != nil {
 			return err
 		}
 
@@ -298,11 +373,11 @@ func (r *viewController) listLabels(ctx context.Context, tx sqlcv2.DBTX, tenantI
 	return labels, nil
 }
 
-// upHeader is the WORKER_UP header: the worker's full current set of actions, slots and labels,
-// so that applying it needs no read. A paused worker advertises no actions.
+// upHeader is the WORKER_UP header: the worker's id and its full current set of actions, slots and
+// labels, so that applying it needs no read. A paused worker advertises no actions.
 func (r *viewController) upHeader(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, namespace string, workerID uuid.UUID, processID, durableProcessID *uuid.UUID, paused bool) (WorkerHeader, error) {
 	ids := []uuid.UUID{workerID}
-	header := WorkerHeader{At: time.Now(), ProcessID: processID, DurableProcessID: durableProcessID, Slots: map[string]int32{}}
+	header := WorkerHeader{At: time.Now(), WorkerID: &workerID, ProcessID: processID, DurableProcessID: durableProcessID, Slots: map[string]int32{}}
 
 	actions, err := r.queries.ListWorkerActions(ctx, tx, sqlcv2.ListWorkerActionsParams{TenantID: tenantID, Namespace: namespace, WorkerIds: ids})
 
@@ -339,7 +414,7 @@ func (r *viewController) ListenerConnected(ctx context.Context, tenantID uuid.UU
 			return err
 		}
 
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerUp, header, nil); err != nil {
+		if err := w.append(ctx, r.log, p, locked.TopicID, EventKindWorkerUp, header, nil); err != nil {
 			return err
 		}
 
@@ -362,7 +437,7 @@ func (r *viewController) DurableListenerConnected(ctx context.Context, tenantID 
 			return err
 		}
 
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerUp, header, nil); err != nil {
+		if err := w.append(ctx, r.log, p, locked.TopicID, EventKindWorkerUp, header, nil); err != nil {
 			return err
 		}
 
@@ -406,8 +481,8 @@ func (r *viewController) workerDownOp(ctx context.Context, place Placement, work
 		return s.workerDown(workerID, *header.ProcessID)
 	}
 
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerDown, header, nil); err != nil {
+	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
+		if err := w.append(ctx, r.log, p, s.workers[workerID].TopicID, EventKindWorkerDown, header, nil); err != nil {
 			return err
 		}
 
@@ -430,7 +505,7 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 		return errors.New("no labels")
 	}
 
-	return r.inTx(ctx, tenantID, namespace, workerID, func(tx sqlcv2.DBTX, p *Pipeline, w *wakeup, _ *sqlcv2.LockWorkersForWriteRow) error {
+	return r.inTx(ctx, tenantID, namespace, workerID, func(tx sqlcv2.DBTX, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkersForWriteRow) error {
 		current, err := r.listLabels(ctx, tx, tenantID, namespace, workerID)
 
 		if err != nil {
@@ -447,7 +522,7 @@ func (r *viewController) UpsertWorkerLabels(ctx context.Context, tenantID uuid.U
 
 		labels = current
 
-		if err := w.append(ctx, r.log, p, workerID, EventKindWorkerLabelsPut, WorkerHeader{Labels: labels}, nil); err != nil {
+		if err := w.append(ctx, r.log, p, locked.TopicID, EventKindWorkerLabelsPut, WorkerHeader{Labels: labels}, nil); err != nil {
 			return err
 		}
 

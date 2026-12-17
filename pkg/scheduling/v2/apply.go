@@ -291,7 +291,14 @@ func (s *scheduler) workerUp(row repov2.EventRow, h repov2.WorkerHeader) {
 		processID = *h.ProcessID
 	}
 
-	w := s.up(row.TopicID, processID, h.DurableProcessID, h.Actions, h.Slots)
+	// the header names the worker's public id (v2_worker.id); the topic is the event's
+	id := row.TopicID
+
+	if h.WorkerID != nil {
+		id = *h.WorkerID
+	}
+
+	w := s.up(row.TopicID, id, processID, h.DurableProcessID, h.Actions, h.Slots)
 	w.setLabels(h.Labels)
 	w.lastEventID = row.ID
 	w.downing = nil

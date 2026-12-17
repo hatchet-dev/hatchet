@@ -2029,28 +2029,32 @@ func (b *InsertWaitConditionOfBatchResults) Close() error {
 const insertWorker = `-- name: InsertWorker :batchexec
 INSERT INTO v2_worker (
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
     process_id,
-    max_runs,
     is_active,
     operator_id,
     is_exempt_from_limits,
+    is_paused,
+    created_at,
     last_event_id,
     chunk_ranges
 ) VALUES (
     $1::uuid,
     $2::uuid,
-    $3::text,
+    $3::uuid,
     $4::text,
-    $5::uuid,
-    $6::integer,
+    $5::text,
+    $6::uuid,
     false,
     $7::uuid,
     $8::boolean,
-    currval(($9::text)::regclass),
-    int8multirange(int8range($10::bigint, $10::bigint, '[]'))
+    $9::boolean,
+    COALESCE($10::timestamptz, now()),
+    currval(($11::text)::regclass),
+    int8multirange(int8range($12::bigint, $12::bigint, '[]'))
 )
 `
 
@@ -2061,32 +2065,40 @@ type InsertWorkerBatchResults struct {
 }
 
 type InsertWorkerParams struct {
-	ID                 uuid.UUID  `json:"id"`
-	TenantID           uuid.UUID  `json:"tenant_id"`
-	Namespace          string     `json:"namespace"`
-	Name               string     `json:"name"`
-	ProcessID          uuid.UUID  `json:"process_id"`
-	MaxRuns            int32      `json:"max_runs"`
-	OperatorID         *uuid.UUID `json:"operator_id"`
-	IsExemptFromLimits bool       `json:"is_exempt_from_limits"`
-	EventSequence      string     `json:"event_sequence"`
-	ChunkID            int64      `json:"chunk_id"`
+	ID                 uuid.UUID          `json:"id"`
+	TopicID            uuid.UUID          `json:"topic_id"`
+	TenantID           uuid.UUID          `json:"tenant_id"`
+	Namespace          string             `json:"namespace"`
+	Name               string             `json:"name"`
+	ProcessID          *uuid.UUID         `json:"process_id"`
+	OperatorID         *uuid.UUID         `json:"operator_id"`
+	IsExemptFromLimits bool               `json:"is_exempt_from_limits"`
+	IsPaused           bool               `json:"is_paused"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	EventSequence      string             `json:"event_sequence"`
+	ChunkID            int64              `json:"chunk_id"`
 }
 
 // Projection of WORKER_REGISTERED. Runs right after the InsertEvent for the worker's topic in the
-// same batch; the actions, slot configs and labels follow it.
+// same batch; the actions, slot configs and labels follow it. id is the public handle (a v4), topic_id
+// the topic the event went to (a v7 the writer minted). A worker imported from v1 (ImportWorker) has
+// no process yet and keeps its v1 created_at and pause; a registration has the registering process
+// and neither. A second row for the same id fails the batch on the primary key, so nothing of it is
+// written.
 func (q *Queries) InsertWorker(ctx context.Context, db DBTX, arg []InsertWorkerParams) *InsertWorkerBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
 			a.ID,
+			a.TopicID,
 			a.TenantID,
 			a.Namespace,
 			a.Name,
 			a.ProcessID,
-			a.MaxRuns,
 			a.OperatorID,
 			a.IsExemptFromLimits,
+			a.IsPaused,
+			a.CreatedAt,
 			a.EventSequence,
 			a.ChunkID,
 		}
@@ -2668,6 +2680,7 @@ const lockWorkersForWrite = `-- name: LockWorkersForWrite :batchmany
 
 SELECT
     id,
+    topic_id,
     process_id,
     durable_process_id,
     is_active,
@@ -2696,6 +2709,7 @@ type LockWorkersForWriteParams struct {
 
 type LockWorkersForWriteRow struct {
 	ID               uuid.UUID  `json:"id"`
+	TopicID          uuid.UUID  `json:"topic_id"`
 	ProcessID        *uuid.UUID `json:"process_id"`
 	DurableProcessID *uuid.UUID `json:"durable_process_id"`
 	IsActive         bool       `json:"is_active"`
@@ -2708,6 +2722,7 @@ type LockWorkersForWriteRow struct {
 // within each) and read for the ops' guards. Every writer locks in this order, so two writes never
 // wait on each other in a cycle. Locking a row before the write takes event ids from the partition
 // sequence is also what gives a topic its ids in commit order.
+// topic_id is what the ops append on: every worker event names the topic, never the id.
 func (q *Queries) LockWorkersForWrite(ctx context.Context, db DBTX, arg []LockWorkersForWriteParams) *LockWorkersForWriteBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
@@ -2741,6 +2756,7 @@ func (b *LockWorkersForWriteBatchResults) Query(f func(int, []*LockWorkersForWri
 				var i LockWorkersForWriteRow
 				if err := rows.Scan(
 					&i.ID,
+					&i.TopicID,
 					&i.ProcessID,
 					&i.DurableProcessID,
 					&i.IsActive,

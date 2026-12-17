@@ -15,6 +15,7 @@ import (
 const getWorker = `-- name: GetWorker :one
 SELECT
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
@@ -37,6 +38,7 @@ type GetWorkerParams struct {
 
 type GetWorkerRow struct {
 	ID               uuid.UUID  `json:"id"`
+	TopicID          uuid.UUID  `json:"topic_id"`
 	TenantID         uuid.UUID  `json:"tenant_id"`
 	Namespace        string     `json:"namespace"`
 	Name             string     `json:"name"`
@@ -52,6 +54,7 @@ func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (
 	var i GetWorkerRow
 	err := row.Scan(
 		&i.ID,
+		&i.TopicID,
 		&i.TenantID,
 		&i.Namespace,
 		&i.Name,
@@ -79,6 +82,7 @@ func (q *Queries) GetWorkerTenant(ctx context.Context, db DBTX, id uuid.UUID) (u
 const listActiveWorkersByNamespace = `-- name: ListActiveWorkersByNamespace :many
 SELECT
     w.id,
+    w.topic_id,
     w.process_id,
     w.durable_process_id,
     w.last_event_id,
@@ -101,13 +105,15 @@ type ListActiveWorkersByNamespaceParams struct {
 
 type ListActiveWorkersByNamespaceRow struct {
 	ID               uuid.UUID  `json:"id"`
+	TopicID          uuid.UUID  `json:"topic_id"`
 	ProcessID        *uuid.UUID `json:"process_id"`
 	DurableProcessID *uuid.UUID `json:"durable_process_id"`
 	LastEventID      int64      `json:"last_event_id"`
 	IsPaused         bool       `json:"is_paused"`
 }
 
-// The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.
+// The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live, each
+// with its topic, the key its events arrive under.
 func (q *Queries) ListActiveWorkersByNamespace(ctx context.Context, db DBTX, arg ListActiveWorkersByNamespaceParams) ([]*ListActiveWorkersByNamespaceRow, error) {
 	rows, err := db.Query(ctx, listActiveWorkersByNamespace, arg.TenantID, arg.Namespace)
 	if err != nil {
@@ -119,6 +125,7 @@ func (q *Queries) ListActiveWorkersByNamespace(ctx context.Context, db DBTX, arg
 		var i ListActiveWorkersByNamespaceRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.TopicID,
 			&i.ProcessID,
 			&i.DurableProcessID,
 			&i.LastEventID,

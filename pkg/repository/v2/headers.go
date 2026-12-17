@@ -180,10 +180,14 @@ const (
 	WorkerDownHeartbeatTimeout WorkerDownReason = "heartbeat_timeout"
 )
 
-// WorkerHeader is the header of every WORKER_* event (design 2.2).
+// WorkerHeader is the header of every WORKER_* event (design 2.2). The events are on the worker's
+// topic (v2_worker.topic_id), not its id: WORKER_REGISTERED and WORKER_UP carry WorkerID, the
+// public handle, so a reader of the log names the worker as everything outside the log does
+// (assignments, v2_active_runs.worker_id, the OLAP rows, the dispatcher's streams).
 type WorkerHeader struct {
 	Namespace        string           `json:"namespace,omitempty"`
 	Name             string           `json:"name,omitempty"`
+	WorkerID         *uuid.UUID       `json:"worker_id,omitempty"`
 	At               time.Time        `json:"at,omitzero"`
 	ProcessID        *uuid.UUID       `json:"process_id,omitempty"`
 	DurableProcessID *uuid.UUID       `json:"durable_process_id,omitempty"`

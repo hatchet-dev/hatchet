@@ -18,6 +18,8 @@ const (
 	codeDurableLogMoved  = "V2D02"
 	codeSealedChunk      = "V2C01"
 	codeNotConsumer      = "V2P02"
+	// Postgres's own unique_violation, the primary key of a row created twice
+	codeUniqueViolation = "23505"
 )
 
 func guardCode(err error) string {

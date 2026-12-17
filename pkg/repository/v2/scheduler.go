@@ -25,9 +25,11 @@ import (
 // batched cursor read of its namespaces' logs and the per-namespace checkpoint (event-sourced
 // scheduler design 3.3, 4.4; from the prototype's LoadNamespace). Decisions are written by pass.go.
 
-// NamespaceWorker is an UP worker as the scheduler rebuilds it from the views.
+// NamespaceWorker is an UP worker as the scheduler rebuilds it from the views: ID is its public
+// handle, TopicID its topic in the log (its events arrive under it).
 type NamespaceWorker struct {
 	ID               uuid.UUID
+	TopicID          uuid.UUID
 	ProcessID        uuid.UUID
 	DurableProcessID *uuid.UUID
 	Actions          []string
@@ -139,7 +141,7 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 	for _, row := range workerRows {
 		paused[row.ID] = row.IsPaused
 
-		workers[row.ID] = &NamespaceWorker{ID: row.ID, ProcessID: *row.ProcessID, DurableProcessID: row.DurableProcessID, Slots: make(map[string]int32), LastEventID: row.LastEventID}
+		workers[row.ID] = &NamespaceWorker{ID: row.ID, TopicID: row.TopicID, ProcessID: *row.ProcessID, DurableProcessID: row.DurableProcessID, Slots: make(map[string]int32), LastEventID: row.LastEventID}
 		ids = append(ids, row.ID)
 	}
 
