@@ -2,11 +2,12 @@ import { useSearchParams } from '@/lib/router-helpers';
 import type { PaginationState, Updater } from '@tanstack/react-table';
 import type { DependencyList } from 'react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { z } from 'zod';
 
-type PaginationQueryShape = {
-  i: number; // index
-  s: number; // size
-};
+const paginationQuerySchema = z.object({
+  i: z.number(), // index
+  s: z.number(), // size
+});
 
 type UsePaginationProps = {
   key: string;
@@ -25,21 +26,18 @@ const parsePaginationParam = (searchParams: URLSearchParams, key: string) => {
     };
   }
 
-  const parsedPaginationState = JSON.parse(rawPaginationParamValue);
+  const parsed = paginationQuerySchema.safeParse(
+    JSON.parse(rawPaginationParamValue),
+  );
 
-  if (
-    !parsedPaginationState ||
-    typeof parsedPaginationState !== 'object' ||
-    !('i' in parsedPaginationState) ||
-    !('s' in parsedPaginationState)
-  ) {
+  if (!parsed.success) {
     return {
       pageIndex: 0,
       pageSize: 50,
     };
   }
 
-  const { i, s }: PaginationQueryShape = parsedPaginationState;
+  const { i, s } = parsed.data;
 
   return {
     pageIndex: i,

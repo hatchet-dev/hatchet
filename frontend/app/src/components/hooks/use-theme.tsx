@@ -1,3 +1,4 @@
+import { isOneOf } from '@/lib/utils';
 import {
   createContext,
   useContext,
@@ -7,7 +8,8 @@ import {
 } from 'react';
 
 type DisplayableTheme = 'dark' | 'light';
-type SelectableTheme = DisplayableTheme | 'system';
+const SELECTABLE_THEMES = ['dark', 'light', 'system'] as const;
+type SelectableTheme = (typeof SELECTABLE_THEMES)[number];
 
 type ThemeProviderProps = {
   children: React.ReactNode;
@@ -48,9 +50,10 @@ export function ThemeProvider({
   storageKey = 'vite-ui-theme',
   ...props
 }: ThemeProviderProps) {
-  const [theme, setTheme] = useState<SelectableTheme>(
-    () => (localStorage.getItem(storageKey) as SelectableTheme) || defaultTheme,
-  );
+  const [theme, setTheme] = useState<SelectableTheme>(() => {
+    const stored = localStorage.getItem(storageKey);
+    return stored && isOneOf(SELECTABLE_THEMES, stored) ? stored : defaultTheme;
+  });
 
   const systemTheme = useSyncExternalStore(
     subscribeToSystemTheme,

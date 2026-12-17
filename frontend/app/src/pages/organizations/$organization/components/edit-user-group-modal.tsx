@@ -24,6 +24,7 @@ import type {
 import { TenantMemberRoleType } from '@/lib/api/generated/control-plane/data-contracts';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
+import { isOneOf } from '@/lib/utils';
 import { payloadsLockedForRole } from '@/pages/main/v1/tenant-settings/components/member-primitives';
 import { TrashIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -220,7 +221,11 @@ export function EditUserGroupModal({
               <Label htmlFor="edit-group-role">Tenant role</Label>
               <Select
                 value={role}
-                onValueChange={(v) => setRole(v as TenantMemberRoleType)}
+                onValueChange={(v) => {
+                  if (isOneOf(Object.values(TenantMemberRoleType), v)) {
+                    setRole(v);
+                  }
+                }}
                 disabled={isPending}
               >
                 <SelectTrigger id="edit-group-role">

@@ -7,8 +7,11 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import { useRefetchInterval } from '@/contexts/refetch-interval-context';
-import type { RefetchIntervalOption } from '@/lib/api/refetch-interval';
-import { RefetchInterval } from '@/lib/api/refetch-interval';
+import {
+  REFETCH_INTERVAL_OPTIONS,
+  RefetchInterval,
+} from '@/lib/api/refetch-interval';
+import { isOneOf } from '@/lib/utils';
 import { RefreshCw } from 'lucide-react';
 import { useMemo } from 'react';
 
@@ -26,17 +29,17 @@ export const RefetchIntervalDropdown = ({
 
   const intervalOptions = useMemo(
     () =>
-      Object.entries(RefetchInterval).map(([key, labeledInterval]) => ({
-        key: key as RefetchIntervalOption,
-        ...labeledInterval,
+      REFETCH_INTERVAL_OPTIONS.map((key) => ({
+        key,
+        ...RefetchInterval[key],
       })),
     [],
   );
 
   const handleValueChange = (selectedKey: string) => {
-    const selectedOption = selectedKey as RefetchIntervalOption;
-    const selectedInterval = RefetchInterval[selectedOption];
-    setRefetchInterval(selectedInterval);
+    if (isOneOf(REFETCH_INTERVAL_OPTIONS, selectedKey)) {
+      setRefetchInterval(RefetchInterval[selectedKey]);
+    }
   };
 
   const value = useMemo(() => {

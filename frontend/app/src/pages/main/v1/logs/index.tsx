@@ -2,7 +2,6 @@ import { RunsEmptyGraphic } from '../workflow-runs-v1/components/runs-empty-grap
 import { RequestTimeoutCloudCTAEmptyState } from '../workflow-runs-v1/components/runs-timeout-empty-state';
 import { LogsChart } from './components/logs-chart';
 import { useTenantLogs } from './hooks/use-tenant-logs';
-import type { TimeWindow } from './hooks/use-tenant-logs';
 import { RefetchIntervalDropdown } from '@/components/refetch-interval-dropdown';
 import {
   getAutocomplete,
@@ -20,7 +19,7 @@ import { RetentionUpgradeDialog } from '@/components/v1/retention-upgrade-dialog
 import { Button } from '@/components/v1/ui/button';
 import { useSidePanel } from '@/hooks/use-side-panel';
 import { docsPages } from '@/lib/generated/docs';
-import { timeWindowLabel } from '@/lib/utils/retention';
+import { isTimeWindowPreset, timeWindowLabel } from '@/lib/utils/retention';
 import { XCircleIcon } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 
@@ -168,8 +167,8 @@ function TenantLogs() {
             onChange={(value) => {
               if (value === 'custom') {
                 setCustomTimeRange(chartSince, new Date().toISOString());
-              } else {
-                setTimeWindow(value as TimeWindow);
+              } else if (isTimeWindowPreset(value)) {
+                setTimeWindow(value);
               }
             }}
             retentionPeriod={retentionPeriod}

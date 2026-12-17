@@ -291,6 +291,7 @@ export class DurableListenerClient {
 
     this._receiveAbort?.abort();
 
+    const requestsQueuedBeforeConnect = this._requestQueue;
     this._requestQueue = [];
     this._receiveAbort = new AbortController();
 
@@ -299,6 +300,8 @@ export class DurableListenerClient {
     });
 
     this._enqueueFullWorkerStatus();
+
+    this._requestQueue.push(...requestsQueuedBeforeConnect);
 
     void this._streamLoop();
 

@@ -671,6 +671,7 @@ If the run is a task, lists spawned child workflow runs.`,
 			taskExternalID := taskResp.JSON200.TaskExternalId
 			childRunsResp, childErr := hatchetClient.API().V1WorkflowRunListWithResponse(ctx, tenantUUID, &rest.V1WorkflowRunListParams{
 				ParentTaskExternalId: &taskExternalID,
+				Since:                taskResp.JSON200.CreatedAt,
 				Limit:                &limit,
 				Offset:               &offset,
 			})

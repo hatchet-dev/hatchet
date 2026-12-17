@@ -380,6 +380,8 @@ func (t *DurableTaskDeclaration[I]) Dump(workflowName string, taskDefaults *crea
 	}
 	base.Parents = make([]string, len(t.Parents))
 	copy(base.Parents, t.Parents)
+	base.Conditions = BuildTaskConditionsProto(t.WaitFor, t.SkipIf, t.CancelIf)
+
 	return base
 }
 

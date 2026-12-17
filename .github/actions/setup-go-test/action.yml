@@ -1,0 +1,29 @@
+name: Set up Go for tests
+description: Use the native combined cache on GitHub and cache only compiler output on self-hosted runners.
+inputs:
+  variant:
+    description: Build configuration sharing a compiler cache
+    default: standard
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      id: go
+      with:
+        go-version-file: go.mod
+        cache: ${{ runner.environment == 'github-hosted' }}
+
+    # On Ubicloud, fetching modules through the Go proxy takes a fraction of
+    # the time to restore their sources and zip files from the combined cache.
+    - name: Cache compiled packages
+      if: runner.environment == 'self-hosted'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: go-${{ inputs.variant }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+        restore-keys: |
+          go-${{ inputs.variant }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+
+    # GOCACHE also stores test results. Exercise every selected test on this runner.
+    - shell: bash
+      run: go clean -testcache

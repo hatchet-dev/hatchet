@@ -617,7 +617,7 @@ export function RunsFilterSidebar() {
     const ids = new Set(
       toolbarFilters
         .map((f) => f.columnId)
-        .filter((id) => !hiddenFilters.includes(id as never)),
+        .filter((id) => !hiddenFilters.some((hidden) => hidden === id)),
     );
     return (id: string) => ids.has(id);
   }, [toolbarFilters, hiddenFilters]);
