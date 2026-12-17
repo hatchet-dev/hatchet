@@ -16,14 +16,6 @@ import (
 // TaskCreatedHeader carries every column of the task's active row that is not derived from its
 // version, so the views can be rebuilt from the log (the finalized row does not copy
 // additional_metadata: it is read from here through created_event_id).
-// isStep says the task is a DAG's step: its creation names a waiter that is a DAG run (the DAG
-// operator spawned it as one of its steps; Waiter.DAG). It is a fact of the invocation, written once:
-// what the version is now (a step definition or not) does not enter. The OLAP metrics leave a step
-// out of their counts (5c of sql/schema/v2.sql).
-func (h *TaskCreatedHeader) isStep() bool {
-	return h.Waiter != nil && h.Waiter.DAG
-}
-
 type TaskCreatedHeader struct {
 	Namespace           string                  `json:"namespace"`
 	TaskVersionID       uuid.UUID               `json:"task_version_id"`
@@ -57,6 +49,14 @@ type TaskCreatedHeader struct {
 	// MaxReassignments is how many times the task may be taken off a worker that died, nil for the
 	// server's limit
 	MaxReassignments *int32 `json:"max_reassignments,omitempty"`
+}
+
+// isStep says the task is a DAG's step: its creation names a waiter that is a DAG run (the DAG
+// operator spawned it as one of its steps; Waiter.DAG). It is a fact of the invocation, written once:
+// what the version is now (a step definition or not) does not enter. The OLAP metrics leave a step
+// out of their counts (5c of sql/schema/v2.sql).
+func (h *TaskCreatedHeader) isStep() bool {
+	return h.Waiter != nil && h.Waiter.DAG
 }
 
 // ReplayPoint is on a replayed run's TASK_CREATED: the generation of the log the replay goes on

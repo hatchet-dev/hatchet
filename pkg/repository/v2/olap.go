@@ -410,7 +410,8 @@ const (
 	versionCacheSize = 10_000
 	versionCacheTTL  = time.Minute
 	// retainedTTL is how long a batch trusts the run table's first retained day it last read; a
-	// day dropped meanwhile fails at most the batches of that long with 23514, and the next read sees it
+	// day dropped meanwhile fails the batches of that long with 23514 (or of a detach's pending
+	// phase, during which the partition is still listed), and the next read sees it
 	retainedTTL = 30 * time.Second
 	// tailPage is one read of a namespace's tail; a chunk is read page after page to its end. tailMax
 	// bounds the whole tail a list folds in: the tail is the writer's lag (wake-ups plus a 1 s
@@ -1034,6 +1035,18 @@ func (r *olapRepository) readTail(ctx context.Context, tx pgx.Tx, ns Namespace) 
 func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, rows []EventRow) error {
 	var versionIDs []uuid.UUID
 	created := make(map[int64]*TaskCreatedHeader)
+
+	// what the writer skips, the tail leaves out too: the events of runs and user events created
+	// before the run table's first retained day (a log reaching back past a dropped day)
+	retainedFrom, err := r.retained(ctx, db)
+
+	if err != nil {
+		return err
+	}
+
+	if !retainedFrom.IsZero() {
+		rows = slices.DeleteFunc(slices.Clone(rows), func(row EventRow) bool { return uuidv7Time(row.TopicID).Before(retainedFrom) })
+	}
 
 	for _, row := range rows {
 		if row.Kind != EventKindTaskCreated {

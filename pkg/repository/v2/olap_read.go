@@ -1501,6 +1501,10 @@ func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, o
 	}
 
 	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
+		if err := window.clampToRetained(ctx, r.queries, tx); err != nil {
+			return err
+		}
+
 		since, until := window.bounds()
 
 		sums, err := r.queries.SumOLAPRunMinutes(ctx, tx, sqlcv2.SumOLAPRunMinutesParams{
@@ -1578,6 +1582,10 @@ func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, s
 	}
 
 	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
+		if err := window.clampToRetained(ctx, r.queries, tx); err != nil {
+			return err
+		}
+
 		from, to := window.bounds()
 
 		rows, err := r.queries.SumOLAPRunMinutePoints(ctx, tx, sqlcv2.SumOLAPRunMinutePointsParams{
