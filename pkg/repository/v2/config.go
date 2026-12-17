@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -36,7 +37,7 @@ type TaskConfig struct {
 	// ActionID is the worker action the task runs as; a DAG's is its orchestrator's, which the
 	// namespace's DAG operator holds (repository.DAGOrchestratorActionId)
 	ActionID string
-	// Durable: the task takes a worker's durable slot and keeps a durable log; DAGs are durable
+	// Durable: the task keeps a durable log; DAGs are durable. Which slot it takes is Slots.
 	Durable         bool
 	Priority        int32
 	ScheduleTimeout time.Duration
@@ -69,6 +70,10 @@ type TaskConfig struct {
 	// steps only: the step's name within its DAG, and the readable ids of the steps it waits for
 	StepReadableID string
 	Parents        []string
+	// Slots is what the task needs free on its worker to run: units by slot type, the version's
+	// v2_task_version_slot_request rows. Never empty for a registered version (DefaultSlots fills
+	// it when a client sends none).
+	Slots map[string]int32
 }
 
 // ConcurrencyConfig is one concurrency strategy of a version as a task is created under it.
@@ -113,8 +118,7 @@ func RateLimitWindow(name string) (time.Duration, error) {
 	return 0, fmt.Errorf("unknown rate limit duration %q", name)
 }
 
-// IsDurable: the task runs on a durable slot and keeps a durable log; a DAG run is one, its log
-// holds its steps.
+// IsDurable: the task keeps a durable log; a DAG run is one, its log holds its steps.
 func (c *TaskConfig) IsDurable() bool {
 	return c.Durable
 }
@@ -124,12 +128,45 @@ func (c *TaskConfig) IsDAG() bool {
 	return len(c.Steps) > 0 || c.OnFailure != nil
 }
 
+// SlotType is the slot type a task takes by convention when it requests none: durable for a
+// durable task, default otherwise.
 func (c *TaskConfig) SlotType() string {
 	if c.IsDurable() {
 		return SlotTypeDurable
 	}
 
 	return SlotTypeDefault
+}
+
+// DefaultSlots is the slot request of a task that declares none: one unit of the durable slot type
+// for a durable task, one of the default type otherwise, which is what every SDK sends in that case.
+func DefaultSlots(durable bool) map[string]int32 {
+	if durable {
+		return map[string]int32{SlotTypeDurable: 1}
+	}
+
+	return map[string]int32{SlotTypeDefault: 1}
+}
+
+// effectiveSlotRequests is the slot rows a registration writes for a task: what it requested, or
+// DefaultSlots when it requested nothing. A request of no units is refused here and by the
+// table's CHECK.
+func effectiveSlotRequests(opts TaskConfigOpts) (map[string]int32, error) {
+	if len(opts.SlotRequests) == 0 {
+		return DefaultSlots(opts.IsDurable), nil
+	}
+
+	for slotType, units := range opts.SlotRequests {
+		if slotType == "" {
+			return nil, errors.New("a slot request has no slot type")
+		}
+
+		if units <= 0 {
+			return nil, fmt.Errorf("slot request %q must be a positive number of units, got %d", slotType, units)
+		}
+	}
+
+	return opts.SlotRequests, nil
 }
 
 // ConcurrencyOpts is one v2_task_version_concurrency row. SharedStrategyName names a
@@ -483,8 +520,13 @@ func execBatch(br batchResults) error {
 	return err
 }
 
-// policies reads the version's concurrency strategies and rate limits onto the config.
+// policies reads the version's slot requests, concurrency strategies, conditions, desired labels
+// and rate limits onto the config.
 func (r *configRepository) policies(ctx context.Context, db sqlcv2.DBTX, cfg *TaskConfig) error {
+	if err := r.slotRequests(ctx, db, cfg); err != nil {
+		return err
+	}
+
 	concurrency, err := r.queries.ListTaskVersionConcurrency(ctx, db, cfg.ID)
 
 	if err != nil {
@@ -586,6 +628,23 @@ func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
 	}
 
 	return cfg
+}
+
+// slotRequests reads the version's slot rows onto the config.
+func (r *configRepository) slotRequests(ctx context.Context, db sqlcv2.DBTX, cfg *TaskConfig) error {
+	rows, err := r.queries.ListTaskVersionSlotRequests(ctx, db, cfg.ID)
+
+	if err != nil {
+		return fmt.Errorf("could not read the slot requests of %s: %w", cfg.Name, err)
+	}
+
+	cfg.Slots = make(map[string]int32, len(rows))
+
+	for _, row := range rows {
+		cfg.Slots[row.SlotType] = row.Units
+	}
+
+	return nil
 }
 
 func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error) {
@@ -1020,10 +1079,16 @@ func (r *configRepository) putPolicies(ctx context.Context, tx pgx.Tx, id uuid.U
 		return err
 	}
 
-	slots := make([]sqlcv2.InsertTaskVersionSlotRequestParams, 0, len(opts.SlotRequests))
+	requested, err := effectiveSlotRequests(opts)
 
-	for slotType, units := range opts.SlotRequests {
-		slots = append(slots, sqlcv2.InsertTaskVersionSlotRequestParams{TaskVersionID: id, SlotType: slotType, Units: units})
+	if err != nil {
+		return err
+	}
+
+	slots := make([]sqlcv2.InsertTaskVersionSlotRequestParams, 0, len(requested))
+
+	for _, slotType := range slices.Sorted(maps.Keys(requested)) {
+		slots = append(slots, sqlcv2.InsertTaskVersionSlotRequestParams{TaskVersionID: id, SlotType: slotType, Units: requested[slotType]})
 	}
 
 	if err := execBatch(r.queries.InsertTaskVersionSlotRequest(ctx, tx, slots)); err != nil {
