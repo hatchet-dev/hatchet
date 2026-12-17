@@ -1,0 +1,163 @@
+//go:build !e2e && !load && !rampup && !integration
+
+package v2
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
+	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
+)
+
+// The tests in this file run the ownership side of the repository (claims, rolling, sealing,
+// placement) against Postgres with the v2 schema. Each test starts its own database, so the
+// owners of the 64 partitions in one test cannot leak into another.
+
+func startPostgres(t testing.TB) *pgxpool.Pool {
+	t.Helper()
+
+	pool, stop, err := v2test.Start(context.Background(), false)
+	require.NoError(t, err)
+	t.Cleanup(stop)
+
+	return pool
+}
+
+func newTestRepository(pool *pgxpool.Pool) Repository {
+	l := zerolog.Nop()
+	return NewRepository(pool, &l)
+}
+
+func mustExec(t testing.TB, db sqlcv2.DBTX, sql string, args ...any) {
+	t.Helper()
+
+	_, err := db.Exec(context.Background(), sql, args...)
+	require.NoError(t, err)
+}
+
+func queryOne[T any](t testing.TB, db sqlcv2.DBTX, sql string, args ...any) T {
+	t.Helper()
+
+	var v T
+	require.NoError(t, db.QueryRow(context.Background(), sql, args...).Scan(&v))
+
+	return v
+}
+
+// claimRaw runs one claim for process on conn and returns the partitions it holds afterwards.
+func claimRaw(ctx context.Context, conn sqlcv2.DBTX, process uuid.UUID) ([]int16, error) {
+	rows, err := conn.Query(ctx, `SELECT partition_id FROM v2_claim_partitions($1, INTERVAL '1 hour')`, process)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, pgx.RowTo[int16])
+}
+
+// Two schedulers whose first claims run at the same time: the later claim's snapshot predates the
+// first claimer's process row, and must not read an owner it cannot see as gone, or it takes the
+// partitions from a live owner.
+func TestClaimPartitions_ConcurrentFirstClaims_DoNotTakeFromALiveOwner(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+
+	// B's claim pauses after it has taken its snapshot and before it locks a partition row, for as
+	// long as the test holds advisory lock 42
+	mustExec(t, pool, `
+		CREATE FUNCTION test_pause_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_setting('test.pause_claim', true) = 'on' THEN
+				PERFORM pg_advisory_lock(42);
+				PERFORM pg_advisory_unlock(42);
+			END IF;
+			RETURN NULL;
+		END;
+		$$`)
+	mustExec(t, pool, `CREATE TRIGGER test_pause_claim BEFORE UPDATE ON v2_partition FOR EACH STATEMENT EXECUTE FUNCTION test_pause_claim()`)
+
+	gate, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer gate.Release()
+
+	mustExec(t, gate, `SELECT pg_advisory_lock(42)`)
+
+	// A claims every partition and has not committed yet
+	a := uuid.New()
+
+	first, err := pool.Begin(ctx)
+	require.NoError(t, err)
+
+	defer first.Rollback(ctx) // nolint: errcheck
+
+	heldByA, err := claimRaw(ctx, first, a)
+	require.NoError(t, err)
+	require.Len(t, heldByA, 64)
+
+	// B's claim starts and pauses
+	b := uuid.New()
+
+	conn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+
+	mustExec(t, conn, `SET test.pause_claim = 'on'`)
+
+	type result struct {
+		held []int16
+		err  error
+	}
+
+	claimed := make(chan result, 1)
+
+	go func() {
+		held, err := claimRaw(ctx, conn, b)
+		claimed <- result{held, err}
+	}()
+
+	require.Eventually(t, func() bool {
+		return queryOne[int64](t, pool, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`) > 0
+	}, 10*time.Second, 10*time.Millisecond, "precondition: B's claim pauses")
+
+	// A commits, then B goes on with its earlier snapshot
+	require.NoError(t, first.Commit(ctx))
+	mustExec(t, gate, `SELECT pg_advisory_unlock(42)`)
+
+	got := <-claimed
+	require.NoError(t, got.err)
+
+	assert.Empty(t, got.held,
+		"invariant: a claim never takes a partition from a live owner; B came away with %d of the 64 partitions A had claimed and committed", len(got.held))
+}
+
+// BenchmarkFence times the ownership check a batch runs first, in a transaction of its own.
+func BenchmarkFence(b *testing.B) {
+	ctx := context.Background()
+	pool := startPostgres(b)
+	processID := uuid.New()
+
+	grants, err := newTestRepository(pool).Scheduler().ClaimPartitions(ctx, processID, time.Hour)
+	require.NoError(b, err)
+
+	grant := grants[0]
+
+	for b.Loop() {
+		tx, err := pool.Begin(ctx)
+		require.NoError(b, err)
+
+		_, err = tx.Exec(ctx, `SELECT v2_assert_partition_owner($1, $2, $3)`, grant.PartitionID, processID, grant.Generation)
+		require.NoError(b, err)
+		require.NoError(b, tx.Commit(ctx))
+	}
+}

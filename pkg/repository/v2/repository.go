@@ -12,6 +12,7 @@ import (
 type Repository interface {
 	Tenants() TenantRepository
 	Configs() ConfigRepository
+	Scheduler() SchedulerRepository
 }
 
 type sharedRepository struct {
@@ -21,18 +22,21 @@ type sharedRepository struct {
 }
 
 type repositoryImpl struct {
-	tenants TenantRepository
-	configs ConfigRepository
+	tenants   TenantRepository
+	configs   ConfigRepository
+	scheduler SchedulerRepository
 }
 
 func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
 
 	return &repositoryImpl{
-		tenants: newTenantRepository(shared),
-		configs: newConfigRepository(shared),
+		tenants:   newTenantRepository(shared),
+		configs:   newConfigRepository(shared),
+		scheduler: newSchedulerRepository(shared),
 	}
 }
 
-func (r *repositoryImpl) Tenants() TenantRepository { return r.tenants }
-func (r *repositoryImpl) Configs() ConfigRepository { return r.configs }
+func (r *repositoryImpl) Tenants() TenantRepository      { return r.tenants }
+func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
+func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
