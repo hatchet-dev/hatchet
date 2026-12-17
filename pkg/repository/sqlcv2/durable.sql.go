@@ -12,6 +12,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getDurableTaskChunks = `-- name: GetDurableTaskChunks :one
+SELECT
+    chunk_ranges
+FROM
+    v2_durable_task
+WHERE
+    task_id = $1::uuid
+`
+
+// The chunks a live durable task's log entries were written to: what a replaying invocation reads
+// (ReadDurableLog), tighter than the run's row, which does not track them.
+func (q *Queries) GetDurableTaskChunks(ctx context.Context, db DBTX, taskID uuid.UUID) (pgtype.Multirange[pgtype.Range[pgtype.Int8]], error) {
+	row := db.QueryRow(ctx, getDurableTaskChunks, taskID)
+	var chunk_ranges pgtype.Multirange[pgtype.Range[pgtype.Int8]]
+	err := row.Scan(&chunk_ranges)
+	return chunk_ranges, err
+}
+
 const listEventKeysWithExpressionWaits = `-- name: ListEventKeysWithExpressionWaits :many
 SELECT DISTINCT
     event_key::text AS event_key

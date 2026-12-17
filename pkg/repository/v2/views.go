@@ -116,6 +116,12 @@ type ViewController interface {
 	// ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
 	// those it replayed.
 	ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
+	// BranchDurableTask replays a finalized durable task from the entry at position (counted from
+	// 1) of generation's log (0: the current generation): the entries before it are kept, it and
+	// those after it are done again. It returns the new generation. A live task comes back as an
+	// error IsTaskNotFinal accepts; a run that is no durable task as ErrNotDurableTask; a position
+	// or generation the log has not as ErrNoSuchBranch.
+	BranchDurableTask(ctx context.Context, tenantID, taskID uuid.UUID, generation int32, position int64) (int32, error)
 
 	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
 	// and labels.
