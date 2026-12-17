@@ -1,19 +1,13 @@
-// Package v2 is the scheduling layer of the v2 engine.
+// Package v2 is the scheduling layer of the v2 engine. The event log in Postgres is the truth; each
+// owned partition reads its namespaces' logs into one in-memory scheduler per namespace
+// (scheduler.go), which decides, writes its decisions as fenced events and pushes assignments to
+// the gRPC processes.
 //
-// It follows the pattern of the v1 in-memory concurrency index (pkg/scheduling/v1/concurrency):
-// the durable truth is in Postgres, the data structure decisions are made on is in memory, and the
-// two are connected by a stream that is replayed into memory by a single consumer. Here the stream
-// is the event log itself, read per namespace: the owner of a partition reads the logs of the
-// namespaces placed on it, by (tenant_namespace_id, id) in one batch per poll (the wake-ups the writers
-// publish carrying the event rows as the fast path, the cursor read as the backstop, the startup
-// and the takeover), and runs one goroutine and one in-memory scheduler per (tenant, namespace)
-// placed on it (event-sourced scheduler design, rev 6, as validated by the tail POC).
-//
-// The scheduling layer owns all partitioning logic (process heartbeat, partition claims, namespace
-// placement, chunk rolling, the per-namespace checkpoints) and writes the events of its own
-// decisions (TASK_ASSIGNED, TASK_REQUEUED, TASK_ASSIGNMENT_LOST, its WORKER_DOWN verdicts) in fenced
-// batches, then pushes each assignment to the gRPC process holding the worker's stream. Everything
-// a user or a worker causes is written by the gRPC layer.
+// The layers, outermost first:
+//   - SchedulingPool (pool.go): claims partitions, places tenants, rolls chunks.
+//   - partitionManager (partition_manager.go): snapshot, reader and wake-ups of one partition.
+//   - namespaceManager (namespace_manager.go): the loop of one namespace.
+//   - scheduler (scheduler.go): the state and its decisions.
 package v2
 
 import (
@@ -136,11 +130,8 @@ func (p *SchedulingPool) Owned() []repov2.Grant {
 	return p.owned
 }
 
-// OnOwnershipChange registers f, called with the grants this process holds whenever they change. A
-// partition this process gives up is reported gone before it changes hands, so a namespace loop on
-// it can be stopped first. A partition that changed hands and came back between two ticks is
-// reported under its new generation: what ran for it under the old grant must start over. Set
-// before Start.
+// OnOwnershipChange registers f, called with the held grants whenever they change, before a
+// partition changes hands. Set before Start.
 func (p *SchedulingPool) OnOwnershipChange(f func(owned []repov2.Grant)) {
 	p.onChange = f
 }
@@ -334,13 +325,7 @@ func (p *SchedulingPool) startManagers(ctx context.Context, owned []repov2.Grant
 // claimed, and checkpoints its position. It returns the partitions whose manager has taken its
 // snapshot.
 func (p *SchedulingPool) tendPartitions(ctx context.Context) []int16 {
-	p.mu.Lock()
-	managers := make([]*partitionManager, 0, len(p.partitions))
-
-	for _, pm := range p.partitions {
-		managers = append(managers, pm)
-	}
-	p.mu.Unlock()
+	managers := valuesOf(&p.mu, p.partitions)
 
 	if len(managers) == 0 {
 		return nil

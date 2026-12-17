@@ -88,10 +88,7 @@ func (w *wakeups) take(accepting func(tenantNamespaceID int64) bool) (rows []rep
 
 // signal asks the input loop to take what is held, as when a namespace starts accepting again.
 func (w *wakeups) signal() {
-	select {
-	case w.ready <- struct{}{}:
-	default:
-	}
+	notify(w.ready)
 }
 
 func (w *wakeups) slot(tenantNamespaceID int64) *heldWakeups {

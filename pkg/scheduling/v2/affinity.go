@@ -11,13 +11,8 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// affinity is where a task wants to run: its sticky strategy toward a desired worker, else its
-// desired labels. v1 reads labels only when the task is not sticky.
-type affinity struct {
-	sticky        sqlcv2.V2StickyStrategy
-	desiredWorker *uuid.UUID
-	labels        []repov2.DesiredLabel
-}
+// Affinity: a sticky task wants its desired worker; otherwise, as in v1, its desired labels rank
+// the workers.
 
 func newAffinity(sticky sqlcv2.V2StickyStrategy, desiredWorker *uuid.UUID, labels []byte) affinity {
 	a := affinity{sticky: sticky, desiredWorker: desiredWorker}

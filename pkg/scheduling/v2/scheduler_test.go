@@ -79,7 +79,7 @@ func TestAssignmentIsPendingUntilItsEventIsRead(t *testing.T) {
 
 	// the scheduler's own event, read back from the log, takes the slot over without counting twice
 	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
-	require.Nil(t, s.tasks[taskID(1)].pending)
+	require.Equal(t, pendingNone, s.tasks[taskID(1)].pending)
 	require.Equal(t, int32(1), s.workers[workerID(1)].used[repov2.SlotTypeDefault])
 
 	// and read twice, it is a no-op

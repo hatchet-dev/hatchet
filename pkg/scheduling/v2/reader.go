@@ -9,19 +9,12 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// nsState is one namespace's cursor bookkeeping under the safe rule of the event-sourced scheduler
-// design (3.3, rev 6), ported from the tail POC's cmd/nskey (nsState, validated in B3). There is no
-// dense fast path: a namespace's ids are sparse (its rows interleave with every other namespace's
-// on the partition sequence), so applied passes readPos only through the snapshot rule.
-//
-// Positions:
-//   - readPos: the largest id any read, or any wake-up, of the namespace has returned. New-row
-//     reads start here.
-//   - applied: every committed event of the namespace with id <= applied has been returned. It
-//     advances once a snapshot taken before a re-read of (applied, readPos] has xmin >= the xid the
-//     reader assigned itself after the read that produced readPos: every transaction that could
-//     hold an id in the window had a lower xid and has ended, so whatever it committed was visible
-//     to the re-read, and the rest of the window is rolled-back ids or other namespaces' rows.
+// nsState is one namespace's cursor.
+//   - readPos: the largest id any read or wake-up has returned; new-row reads start here.
+//   - applied: every committed event at or below it has been returned. It moves up to readPos
+//     once a snapshot taken before a re-read of (applied, readPos] has an xmin at or past the xid
+//     taken after the read that set readPos: every transaction that could hold an id in the
+//     window has ended by then, so the re-read saw what it committed.
 type nsState struct {
 	applied int64
 	readPos int64
@@ -42,6 +35,18 @@ type pendingRead struct {
 
 // live reports whether the namespace has confirmed every committed event up to its horizon.
 func (st *nsState) live() bool { return st.horizon == 0 }
+
+// firstSeen records the row as returned, and reports whether no read or wake-up returned it
+// before.
+func (st *nsState) firstSeen(id int64) bool {
+	if _, ok := st.seen[id]; ok {
+		return false
+	}
+
+	st.seen[id] = struct{}{}
+
+	return true
+}
 
 // advance clears pending bounds in order under the clearing snapshot taken BEFORE this poll's
 // re-read (the POC's nsState.advance): xmin >= bound means every transaction in flight at the read
@@ -76,11 +81,9 @@ func (st *nsState) advance(xmin uint64) {
 	}
 }
 
-// reader is the owner's reader over the namespaces it serves on one partition (the POC's nsReader):
-// one batched poll for all of them, each with its own cursor. The rows a wake-up carries go through
-// observe: they count as read, so the backstop does not return them again, and a lost wake-up shows
-// as a window the next poll re-reads. The partition's input goroutine polls and observes; the
-// ownership tick adds namespaces placed since the claim and reads the positions, hence the lock.
+// reader reads the logs of a partition's namespaces in one batched poll, each with its own cursor.
+// A wake-up's rows count as read, so a lost wake-up shows as a window the next poll re-reads. The
+// lock is for the ownership tick, which adds namespaces and reads positions.
 type reader struct {
 	mu sync.Mutex
 
@@ -138,13 +141,9 @@ func (r *reader) positions() map[int64]int64 {
 	return out
 }
 
-// observe takes the rows a wake-up delivered and returns, by namespace, the ones no read has
-// returned yet. A row of a namespace this reader does not serve is another owner's (or one placed
-// since the last tick, which the next tick adds and the cursor read then covers) and is dropped; so
-// is a row of a namespace still catching up, which its cursor read returns in order (a wake-up
-// above the horizon would turn the pages below it into one wide re-read). A wake-up row moves
-// readPos but appends no pending bound (no xid was taken): the next poll re-reads (applied, readPos]
-// and its bound covers it.
+// observe returns, by namespace, the wake-up's rows no read has returned yet. A namespace not
+// served, or still catching up, gets them from its cursor read instead, in order. A wake-up moves
+// readPos but adds no bound: the next poll's re-read covers it.
 func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -154,20 +153,12 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 	for _, row := range rows {
 		st, ok := r.ns[row.TenantNamespaceID]
 
-		if !ok || !st.live() || row.ID <= st.applied {
+		if !ok || !st.live() || row.ID <= st.applied || !st.firstSeen(row.ID) {
 			continue
 		}
 
-		if _, ok := st.seen[row.ID]; ok {
-			continue
-		}
-
-		st.seen[row.ID] = struct{}{}
 		out[row.TenantNamespaceID] = append(out[row.TenantNamespaceID], row)
-
-		if row.ID > st.readPos {
-			st.readPos = row.ID
-		}
+		st.readPos = max(st.readPos, row.ID)
 	}
 
 	return out
@@ -222,26 +213,14 @@ func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, part
 		var got []repov2.EventRow
 
 		if rows != nil {
-			for _, row := range rows.Range {
-				if _, ok := st.seen[row.ID]; ok {
-					continue
-				}
-
-				st.seen[row.ID] = struct{}{}
-				got = append(got, row)
+			for _, row := range rows.New {
+				st.readPos = max(st.readPos, row.ID)
 			}
 
-			for _, row := range rows.New {
-				if row.ID > st.readPos {
-					st.readPos = row.ID
+			for _, row := range slices.Concat(rows.Range, rows.New) {
+				if st.firstSeen(row.ID) {
+					got = append(got, row)
 				}
-
-				if _, ok := st.seen[row.ID]; ok {
-					continue
-				}
-
-				st.seen[row.ID] = struct{}{}
-				got = append(got, row)
 			}
 		}
 
@@ -285,21 +264,15 @@ func (r *reader) retain(res *repov2.PollResult) {
 			continue
 		}
 
+		inChunk := func(row repov2.EventRow) bool { return row.ChunkID == old }
 		keep := false
 
 		for _, nr := range res.Rows {
-			if slices.ContainsFunc(nr.New, func(row repov2.EventRow) bool { return row.ChunkID == old }) ||
-				slices.ContainsFunc(nr.Range, func(row repov2.EventRow) bool { return row.ChunkID == old }) {
-				keep = true
-				break
-			}
+			keep = keep || slices.ContainsFunc(nr.New, inChunk) || slices.ContainsFunc(nr.Range, inChunk)
 		}
 
 		for _, st := range r.ns {
-			if st.applied < st.readPos {
-				keep = true
-				break
-			}
+			keep = keep || st.applied < st.readPos
 		}
 
 		if keep {

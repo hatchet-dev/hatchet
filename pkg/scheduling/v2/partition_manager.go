@@ -21,10 +21,8 @@ import (
 // margin (design 4.4, step 5).
 const catchUpWindow = 1 << 17
 
-// partitionManager is the input side of one owned partition (design 4.4, 5.1, rev 6): the snapshot
-// its namespaces start from, the reader that polls every namespace's cursor in one batch, the
-// subscription to the partition's wake-ups, and the routing of every row to its namespace's loop by
-// tenant_namespace_id. It runs from the claim of the partition until its release.
+// partitionManager is the input side of one owned partition, from its claim to its release: the
+// snapshot, the reader, the wake-up subscription, and the routing of rows to namespace loops.
 type partitionManager struct {
 	id int16
 	// grant is the claim this manager runs under; a partition that changed hands and came back
@@ -128,10 +126,7 @@ func (p *partitionManager) stopLoops() {
 
 // kickTail asks for a poll now.
 func (p *partitionManager) kickTail() {
-	select {
-	case p.kick <- struct{}{}:
-	default:
-	}
+	notify(p.kick)
 }
 
 // run is the partition's input loop: startup (snapshot, catch-up of every namespace to the
@@ -355,15 +350,7 @@ func (p *partitionManager) accepting() func(tenantNamespaceID int64) bool {
 func (p *partitionManager) dispatch(r *reader, rows map[int64][]repov2.EventRow) {
 	positions := r.positions()
 
-	p.mu.Lock()
-	loops := make([]*namespaceManager, 0, len(p.loops))
-
-	for _, m := range p.loops {
-		loops = append(loops, m)
-	}
-	p.mu.Unlock()
-
-	for _, m := range loops {
+	for _, m := range valuesOf(&p.mu, p.loops) {
 		applied, ok := positions[m.ns.ID]
 
 		if !ok {
@@ -409,11 +396,9 @@ func (p *partitionManager) unregister(loops []*namespaceManager) {
 	}
 }
 
-// startLoops starts registered loops from the snapshot, under the lock: each gets its cursor in
-// the reader (the predecessor's OWNER position, else a bounded distance below the horizon; design
-// 4.4) and its goroutine. A loop a rebuild of the partition has replaced since it was registered
-// is skipped (the replacement runs; two loops of one namespace would each account the slots). The
-// PRIMARY rows are inserted once the lock is released.
+// startLoops gives each registered loop its cursor (the predecessor's position, else a bounded
+// distance below the horizon) and starts it. A loop a rebuild has replaced since it was registered
+// is skipped: two loops of one namespace would each count the slots.
 func (p *partitionManager) startLoops(ctx context.Context, r *reader, loops []*namespaceManager, snap *repov2.PartitionSnapshot) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -497,18 +482,10 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 // checkpoint writes each namespace's applied position into the process's PRIMARY row for it (design
 // 3.3): the namespace's own position, not a partition-wide one.
 func (p *partitionManager) checkpoint(ctx context.Context) error {
-	p.mu.Lock()
-	loops := make([]*namespaceManager, 0, len(p.loops))
-
-	for _, m := range p.loops {
-		loops = append(loops, m)
-	}
-	p.mu.Unlock()
-
-	positions := make([]repov2.NamespacePosition, 0, len(loops))
+	var positions []repov2.NamespacePosition
 	var added []*namespaceManager
 
-	for _, m := range loops {
+	for _, m := range valuesOf(&p.mu, p.loops) {
 		applied := m.applied.Load()
 
 		if applied <= 0 {

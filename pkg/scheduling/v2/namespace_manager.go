@@ -15,19 +15,9 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
-// inbound is what the partition manager has handed a namespace loop since the loop last took it:
-// the namespace's rows, at most one handing's while the loop is busy, and the latest applied
-// position.
-type inbound struct {
-	rows    []repov2.EventRow
-	applied int64
-}
-
-// namespaceManager runs the single-threaded scheduling loop of one (tenant, namespace): it applies
-// the namespace's events to the in-memory scheduler, from the snapshot it was started with onward,
-// and once the partition's reader has confirmed everything up to that snapshot's horizon it decides
-// and writes its decisions in fenced passes, for as long as this process owns the partition. From
-// the prototype's namespaceManager.
+// namespaceManager runs the scheduling loop of one namespace: it applies the rows its partition
+// hands it to the scheduler and, once the reader has confirmed every event up to the snapshot's
+// horizon, runs fenced passes for as long as this process owns the partition.
 type namespaceManager struct {
 	ns repov2.Namespace
 	// grant is the claim of the namespace's partition every pass is fenced on
@@ -36,29 +26,26 @@ type namespaceManager struct {
 	repo      repov2.Repository
 	l         *zerolog.Logger
 	opts      PoolOpts
-	// writer writes the passes of the partition's namespaces together
+	// writer is the partition's pass writer, nil when the loop writes its own passes
 	writer *passWriter
-	// stats counts the loop's own writes, when it has no writer
-	stats *writeStats
+	stats  *writeStats
 
 	sched *scheduler
-	// horizon is the snapshot's last_value: no decision before the namespace's applied position
-	// has reached it (design 3.3)
+	// horizon is the snapshot's position: the loop decides nothing before it has applied it
 	horizon int64
 	live    bool
 
 	in *mailbox[inbound]
-	// busy is set from a push of rows until the pass that follows them ends: a busy loop is handed
-	// no rows, they stay held or in the log, so what waits for a loop is bounded
+	// busy is set from a push of rows until the pass after them ends; a busy loop is handed no
+	// rows, so what waits for it is bounded
 	busy atomic.Bool
-	// turnedAway is set when rows were kept from the loop while it was busy; it calls onIdle once
-	// it is idle, to have them handed over
+	// turnedAway: rows were kept from the loop while busy, so it calls onIdle once idle
 	turnedAway atomic.Bool
 	onIdle     func()
-	// registered is set once a checkpoint has written the process's PRIMARY consumer row for the namespace
+	// registered: a checkpoint has written this process's consumer row for the namespace
 	registered bool
-	// applied is the reader's confirmed position as of the last batch this loop has applied: what
-	// the checkpoint writes into the consumer row (every event at or below it is in memory)
+	// applied is the reader's confirmed position as of the last batch applied, which the
+	// checkpoint writes
 	applied atomic.Int64
 
 	cancel context.CancelFunc
@@ -81,8 +68,8 @@ func newNamespaceManager(ns repov2.Namespace, grant repov2.Grant, processID uuid
 	}
 }
 
-// start loads the snapshot's state and runs the loop. Rows queued on the manager before this were
-// committed after the snapshot, or are covered by the rows' pointers.
+// start loads the snapshot and runs the loop. Rows queued before it were committed after the
+// snapshot, or are covered by the pointers.
 func (m *namespaceManager) start(ctx context.Context, snap *repov2.NamespaceSnapshot, horizon int64) {
 	m.sched.load(snap)
 	m.horizon = horizon
@@ -100,8 +87,8 @@ func (m *namespaceManager) stop() {
 	<-m.done
 }
 
-// accepting reports whether the loop takes rows now; when it does not, the loop calls onIdle once
-// it is idle. Called from the partition's input loop, the only caller that sets busy.
+// accepting reports whether the loop takes rows now; when it does not, it calls onIdle once idle.
+// Only the partition's input loop calls it.
 func (m *namespaceManager) accepting() bool {
 	// turnedAway before busy, against the loop's busy before turnedAway: one side sees the other
 	m.turnedAway.Store(true)
@@ -115,8 +102,8 @@ func (m *namespaceManager) accepting() bool {
 	return true
 }
 
-// push hands rows and the applied position to the loop without waiting for it: a slow namespace
-// must not hold up the partition's other namespaces. Rows are pushed only while it is accepting.
+// push hands the loop rows and the applied position without waiting, so a slow namespace does not
+// hold up the partition's others.
 func (m *namespaceManager) push(b inbound) {
 	m.in.put(func(waiting *inbound) {
 		waiting.rows = append(waiting.rows, b.rows...)
@@ -128,8 +115,7 @@ func (m *namespaceManager) push(b inbound) {
 	}
 }
 
-// idle clears busy once the loop has caught up with what it was handed, and asks for the rows
-// kept from it meanwhile.
+// idle clears busy once the loop has caught up, and asks for the rows kept from it meanwhile.
 func (m *namespaceManager) idle() {
 	m.busy.Store(false)
 
@@ -145,7 +131,7 @@ func (m *namespaceManager) idle() {
 }
 
 func (m *namespaceManager) run(ctx context.Context) {
-	// time drives the acknowledgement timeouts and the liveness verdicts
+	// the ack timeouts and heartbeat verdicts are driven by time alone
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -182,8 +168,7 @@ func (m *namespaceManager) run(ctx context.Context) {
 	}
 }
 
-// applyInbound applies what the loop was handed and reports whether a pass is due: the loop has
-// just gone live, or it is live and has something new to decide on.
+// applyInbound applies what the loop was handed and reports whether a pass is due.
 func (m *namespaceManager) applyInbound() bool {
 	b := m.in.take()
 
@@ -205,15 +190,16 @@ func (m *namespaceManager) applyInbound() bool {
 func (m *namespaceManager) goLive() {
 	m.live = true
 	m.sched.goLive(time.Now())
-	m.l.Info().Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Int64("horizon", m.horizon).Int("tasks", len(m.sched.tasks)).Int("workers", len(m.sched.workers)).Msg("v2 scheduler: namespace live")
+	m.log(m.l.Info()).Int64("horizon", m.horizon).Int("tasks", len(m.sched.tasks)).Int("workers", len(m.sched.workers)).Msg("v2 scheduler: namespace live")
 }
 
-// pass is one decision cycle (design 3.1): the decisions are made from memory and the instant
-// alone, written in one fenced batch of guarded statements, and pushed once it has committed.
-// What the write returns are the log's rows of the decisions whose guards held, applied like any
-// other row; a decision whose guard did not hold, or whose pass failed, wrote nothing and is
-// released for the next pass to decide again. Satisfied entries are routed first: their events
-// are committed already.
+// log tags an event with the loop's namespace.
+func (m *namespaceManager) log(e *zerolog.Event) *zerolog.Event {
+	return e.Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace)
+}
+
+// pass decides, writes the decisions, and applies the events the write returns. It returns when
+// the next pass is due, zero for the next tick.
 func (m *namespaceManager) pass(ctx context.Context) time.Time {
 	ctx, span := telemetry.NewSpan(ctx, "v2-schedule-namespace")
 	defer span.End()
@@ -237,7 +223,7 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 
 	if err != nil {
 		if ctx.Err() == nil {
-			m.l.Warn().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: pass failed, its decisions are decided again")
+			m.log(m.l.Warn()).Err(err).Msg("v2 scheduler: pass failed, its decisions are decided again")
 		}
 
 		m.sched.releaseUnwritten()
@@ -259,8 +245,7 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 	return d.wakeAt
 }
 
-// extendWaits reads the waits the horizon has reached since it was last moved. On failure the
-// horizon stays where it is and the next pass reads again.
+// extendWaits reads the waits the horizon has reached; on failure the next pass reads again.
 func (m *namespaceManager) extendWaits(ctx context.Context, now time.Time) {
 	from, until, due := m.sched.waitsDue(now)
 
@@ -272,7 +257,7 @@ func (m *namespaceManager) extendWaits(ctx context.Context, now time.Time) {
 
 	if err != nil {
 		if ctx.Err() == nil {
-			m.l.Warn().Err(err).Str("tenant_id", m.ns.TenantID.String()).Str("namespace", m.ns.Namespace).Msg("v2 scheduler: could not read the waits due")
+			m.log(m.l.Warn()).Err(err).Msg("v2 scheduler: could not read the waits due")
 		}
 
 		return
@@ -300,7 +285,7 @@ func (m *namespaceManager) annotate(span trace.Span, d decisions) {
 func (m *namespaceManager) warn(written []repov2.EventRow) {
 	for _, e := range written {
 		if msg, ok := warnWritten[e.Kind]; ok {
-			m.l.Warn().Str("tenant_id", m.ns.TenantID.String()).Str("topic_id", e.TopicID.String()).Msg(msg)
+			m.log(m.l.Warn()).Str("topic_id", e.TopicID.String()).Msg(msg)
 		}
 	}
 }
