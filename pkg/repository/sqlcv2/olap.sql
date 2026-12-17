@@ -265,36 +265,62 @@ WHERE
 -- The runs list (05b-olap-core.md, LIST paths). since / until are id bounds; every optional filter is
 -- a nullable argument (metadata_all is one document every pair of which must match, metadata_any one
 -- document per pair, any of which may); the ids of the tail's topics are excluded here and merged by the
--- caller, which is why the page is offset + limit rows deep. The page walks (tenant_id, id) or (tenant_id, status,
--- id) backwards and stops at the limit; the total is CountOLAPRuns, asked for separately (a window
--- count here would walk the whole window: 800 ms at 1M rows against 0.5 ms for the page).
+-- caller, which is why the page is offset + limit rows deep. The list indexes lead with the namespace
+-- surrogate (open-blocks review block 7), so the page is one backward walk of (tenant_namespace_id, id)
+-- or (tenant_namespace_id, status, id) per namespace of the tenant, each stopping at offset + limit
+-- (the LATERAL), merged and paged, then the page's rows by primary key; a single = ANY(namespaces)
+-- ORDER BY id would sort the whole window. Nearly every tenant has one namespace, for which this is
+-- the one walk it was. page_depth is row_limit + row_offset (sqlc cannot rewrite two named arguments
+-- in one expression). The total is CountOLAPRuns, asked for separately (a window count here would
+-- walk the whole window: 800 ms at 1M rows against 0.5 ms for the page).
 SELECT
     r.*
 FROM
     v2_olap_run r
+JOIN (
+    SELECT
+        page.id
+    FROM
+        unnest(@tenant_namespace_ids::bigint[]) AS ns(id)
+    CROSS JOIN LATERAL (
+        SELECT
+            o.id
+        FROM
+            v2_olap_run o
+        WHERE
+            o.tenant_namespace_id = ns.id
+            AND o.tenant_id = @tenant_id::uuid
+            AND o.id >= @id_from::uuid
+            AND o.id < @id_to::uuid
+            AND (
+                (@only_tasks::boolean AND NOT o.is_dag)
+                OR (NOT @only_tasks::boolean AND o.is_root)
+            )
+            AND (sqlc.narg('statuses')::text[] IS NULL OR o.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
+            AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR o.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
+            AND (sqlc.narg('worker_id')::uuid IS NULL OR o.worker_id = sqlc.narg('worker_id')::uuid)
+            AND (sqlc.narg('parent_task_id')::uuid IS NULL OR o.parent_task_id = sqlc.narg('parent_task_id')::uuid)
+            AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR o.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
+            AND (sqlc.narg('metadata_all')::jsonb IS NULL OR o.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
+            AND (sqlc.narg('metadata_any')::jsonb[] IS NULL OR o.additional_metadata @> ANY(sqlc.narg('metadata_any')::jsonb[]))
+            AND (sqlc.narg('idempotency_keys')::text[] IS NULL OR o.idempotency_key = ANY(sqlc.narg('idempotency_keys')::text[]))
+            AND NOT (o.id = ANY(@exclude_ids::uuid[]))
+        ORDER BY
+            o.id DESC
+        LIMIT
+            @page_depth::bigint
+    ) page
+    ORDER BY
+        page.id DESC
+    LIMIT
+        @row_limit::bigint
+    OFFSET
+        @row_offset::bigint
+) page ON page.id = r.id
 WHERE
     r.tenant_id = @tenant_id::uuid
-    AND r.id >= @id_from::uuid
-    AND r.id < @id_to::uuid
-    AND (
-        (@only_tasks::boolean AND NOT r.is_dag)
-        OR (NOT @only_tasks::boolean AND r.is_root)
-    )
-    AND (sqlc.narg('statuses')::text[] IS NULL OR r.status = ANY((sqlc.narg('statuses')::text[])::v2_olap_run_status[]))
-    AND (sqlc.narg('task_version_ids')::uuid[] IS NULL OR r.task_version_id = ANY(sqlc.narg('task_version_ids')::uuid[]))
-    AND (sqlc.narg('worker_id')::uuid IS NULL OR r.worker_id = sqlc.narg('worker_id')::uuid)
-    AND (sqlc.narg('parent_task_id')::uuid IS NULL OR r.parent_task_id = sqlc.narg('parent_task_id')::uuid)
-    AND (sqlc.narg('triggering_event_id')::uuid IS NULL OR r.triggering_event_id = sqlc.narg('triggering_event_id')::uuid)
-    AND (sqlc.narg('metadata_all')::jsonb IS NULL OR r.additional_metadata @> sqlc.narg('metadata_all')::jsonb)
-    AND (sqlc.narg('metadata_any')::jsonb[] IS NULL OR r.additional_metadata @> ANY(sqlc.narg('metadata_any')::jsonb[]))
-    AND (sqlc.narg('idempotency_keys')::text[] IS NULL OR r.idempotency_key = ANY(sqlc.narg('idempotency_keys')::text[]))
-    AND NOT (r.id = ANY(@exclude_ids::uuid[]))
 ORDER BY
-    r.id DESC
-LIMIT
-    @row_limit::bigint
-OFFSET
-    @row_offset::bigint;
+    r.id DESC;
 
 -- name: CountOLAPRuns :one
 -- The total of the list above (include_num_pages): an index-only walk of the window that stops at
@@ -309,7 +335,8 @@ SELECT
 FROM
     v2_olap_run r
 WHERE
-    r.tenant_id = @tenant_id::uuid
+    r.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND r.tenant_id = @tenant_id::uuid
     AND r.id >= @id_from::uuid
     AND r.id < @id_to::uuid
     AND (
@@ -330,13 +357,15 @@ LIMIT
 ) capped;
 
 -- name: ListOLAPRunIDs :many
--- The external ids list: the same filters, every id, newest first (v1 has no limit here either).
+-- The external ids list: the same filters, every id, newest first (v1 has no limit here either; the
+-- whole result is returned, so the sort over the namespaces' ranges costs what the list does).
 SELECT
     r.id
 FROM
     v2_olap_run r
 WHERE
-    r.tenant_id = @tenant_id::uuid
+    r.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND r.tenant_id = @tenant_id::uuid
     AND r.id >= @id_from::uuid
     AND r.id < @id_to::uuid
     AND r.is_root
@@ -348,14 +377,16 @@ ORDER BY
     r.id DESC;
 
 -- name: CountOLAPRunsByStatus :many
--- The status metrics: counts by status over a window, the tail's topics excluded and merged by the caller.
+-- The status metrics: counts by status over a window, the tail's topics excluded and merged by the
+-- caller; index-only range counts on (tenant_namespace_id, status, id), one range per namespace.
 SELECT
     r.status,
     count(*) AS count
 FROM
     v2_olap_run r
 WHERE
-    r.tenant_id = @tenant_id::uuid
+    r.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND r.tenant_id = @tenant_id::uuid
     AND r.id >= @id_from::uuid
     AND r.id < @id_to::uuid
     AND NOT r.is_dag
@@ -367,16 +398,18 @@ GROUP BY
 -- name: CountOLAPRunPoints :many
 -- The point metrics: finished runs per bucket by outcome, bucketed on the creation time the id
 -- carries (v1 buckets on inserted_at too). One bucket is one id range, so each bucket is two
--- index-only range counts on (tenant_id, status, id) instead of a scan of the window that computes
--- the bucket per row and sorts (170 ms against 830 ms for 24 h of 1M rows; the same at 1 h). The
--- series is aligned to the bucket grid as v1's DATE_BIN, and clipped to [since, until).
+-- index-only range counts on (tenant_namespace_id, status, id), one range per namespace, instead of
+-- a scan of the window that computes the bucket per row and sorts (170 ms against 830 ms for 24 h of
+-- 1M rows; the same at 1 h). The series is aligned to the bucket grid as v1's DATE_BIN, and clipped
+-- to [since, until).
 SELECT
     b.bucket::timestamptz AS bucket,
     (
         SELECT count(*)
         FROM v2_olap_run r
         WHERE
-            r.tenant_id = @tenant_id::uuid
+            r.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+            AND r.tenant_id = @tenant_id::uuid
             AND r.status = 'COMPLETED'
             AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, @since::timestamptz))
             AND r.id < v2_uuid7_lower_bound(least(b.bucket + @bucket_width::interval, @until::timestamptz))
@@ -386,7 +419,8 @@ SELECT
         SELECT count(*)
         FROM v2_olap_run r
         WHERE
-            r.tenant_id = @tenant_id::uuid
+            r.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+            AND r.tenant_id = @tenant_id::uuid
             AND r.status = 'FAILED'
             AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, @since::timestamptz))
             AND r.id < v2_uuid7_lower_bound(least(b.bucket + @bucket_width::interval, @until::timestamptz))
@@ -558,39 +592,62 @@ WHERE
 -- GIN), the two run filters are independent EXISTS over the run table as v1 applies them (an event
 -- is kept when one of its runs matches the workflow filter and one, not necessarily the same, the
 -- status filter), the tail's events are excluded here and merged by the caller, which is why the
--- page is offset + limit rows deep. The total is CountOLAPEvents.
+-- page is offset + limit rows deep. As ListOLAPRuns, the page is one backward walk of
+-- (tenant_namespace_id, id) or (tenant_namespace_id, key, id) per namespace of the tenant, merged,
+-- then the page's rows by primary key. The total is CountOLAPEvents.
 SELECT
     e.*
 FROM
     v2_olap_event e
+JOIN (
+    SELECT
+        page.id
+    FROM
+        unnest(@tenant_namespace_ids::bigint[]) AS ns(id)
+    CROSS JOIN LATERAL (
+        SELECT
+            o.id
+        FROM
+            v2_olap_event o
+        WHERE
+            o.tenant_namespace_id = ns.id
+            AND o.tenant_id = @tenant_id::uuid
+            AND o.id >= @id_from::uuid
+            AND o.id < @id_to::uuid
+            AND (sqlc.narg('keys')::text[] IS NULL OR o.key = ANY(sqlc.narg('keys')::text[]))
+            AND (sqlc.narg('event_ids')::uuid[] IS NULL OR o.id = ANY(sqlc.narg('event_ids')::uuid[]))
+            AND (sqlc.narg('metadata')::jsonb IS NULL OR o.additional_metadata @> sqlc.narg('metadata')::jsonb)
+            AND (
+                sqlc.narg('run_task_version_ids')::uuid[] IS NULL
+                OR EXISTS (
+                    SELECT 1
+                    FROM v2_olap_run r
+                    WHERE r.triggering_event_id = o.id AND r.tenant_id = o.tenant_id AND r.task_version_id = ANY(sqlc.narg('run_task_version_ids')::uuid[])
+                )
+            )
+            AND (
+                sqlc.narg('run_statuses')::text[] IS NULL
+                OR EXISTS (
+                    SELECT 1
+                    FROM v2_olap_run r
+                    WHERE r.triggering_event_id = o.id AND r.tenant_id = o.tenant_id AND r.status = ANY((sqlc.narg('run_statuses')::text[])::v2_olap_run_status[])
+                )
+            )
+            AND NOT (o.id = ANY(@exclude_ids::uuid[]))
+        ORDER BY
+            o.id DESC
+        LIMIT
+            @row_limit::bigint
+    ) page
+    ORDER BY
+        page.id DESC
+    LIMIT
+        @row_limit::bigint
+) page ON page.id = e.id
 WHERE
     e.tenant_id = @tenant_id::uuid
-    AND e.id >= @id_from::uuid
-    AND e.id < @id_to::uuid
-    AND (sqlc.narg('keys')::text[] IS NULL OR e.key = ANY(sqlc.narg('keys')::text[]))
-    AND (sqlc.narg('event_ids')::uuid[] IS NULL OR e.id = ANY(sqlc.narg('event_ids')::uuid[]))
-    AND (sqlc.narg('metadata')::jsonb IS NULL OR e.additional_metadata @> sqlc.narg('metadata')::jsonb)
-    AND (
-        sqlc.narg('run_task_version_ids')::uuid[] IS NULL
-        OR EXISTS (
-            SELECT 1
-            FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY(sqlc.narg('run_task_version_ids')::uuid[])
-        )
-    )
-    AND (
-        sqlc.narg('run_statuses')::text[] IS NULL
-        OR EXISTS (
-            SELECT 1
-            FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY((sqlc.narg('run_statuses')::text[])::v2_olap_run_status[])
-        )
-    )
-    AND NOT (e.id = ANY(@exclude_ids::uuid[]))
 ORDER BY
-    e.id DESC
-LIMIT
-    @row_limit::bigint;
+    e.id DESC;
 
 -- name: CountOLAPEvents :one
 -- The total of the list above (include_num_pages), counting at most 20,000 as v1's events count does
@@ -603,7 +660,8 @@ SELECT
 FROM
     v2_olap_event e
 WHERE
-    e.tenant_id = @tenant_id::uuid
+    e.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND e.tenant_id = @tenant_id::uuid
     AND e.id >= @id_from::uuid
     AND e.id < @id_to::uuid
     AND (sqlc.narg('keys')::text[] IS NULL OR e.key = ANY(sqlc.narg('keys')::text[]))
@@ -631,9 +689,10 @@ LIMIT
 ) capped;
 
 -- name: ListOLAPEventKeys :many
--- The distinct keys of the tenant's events from an id on (v1 lists the last day's: id_from is the
--- lower bound of now() - 1 day): a skip scan of the key index, one probe per distinct key (a
--- DISTINCT over the window walks every entry of the day: 11 ms at 200k events against 0.3 ms).
+-- The distinct keys of one namespace's events from an id on (v1 lists the last day's: id_from is the
+-- lower bound of now() - 1 day): a skip scan of (tenant_namespace_id, key, id), one probe per distinct
+-- key (a DISTINCT over the window walks every entry of the day: 11 ms at 200k events against 0.3 ms).
+-- The caller runs it once per namespace of the tenant and unions the results.
 WITH RECURSIVE keys AS (
     (
         SELECT
@@ -641,7 +700,8 @@ WITH RECURSIVE keys AS (
         FROM
             v2_olap_event e
         WHERE
-            e.tenant_id = @tenant_id::uuid
+            e.tenant_namespace_id = @tenant_namespace_id::bigint
+            AND e.tenant_id = @tenant_id::uuid
             AND e.id >= @id_from::uuid
         ORDER BY
             e.key
@@ -655,7 +715,8 @@ WITH RECURSIVE keys AS (
             FROM
                 v2_olap_event e
             WHERE
-                e.tenant_id = @tenant_id::uuid
+                e.tenant_namespace_id = @tenant_namespace_id::bigint
+                AND e.tenant_id = @tenant_id::uuid
                 AND e.id >= @id_from::uuid
                 AND e.key > k.key
             ORDER BY

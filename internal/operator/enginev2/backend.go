@@ -64,15 +64,24 @@ func (b *Backend) workerOf(ctx context.Context, tenantID, workerID uuid.UUID) (w
 	return w, nil
 }
 
+// v1Operator adapts a v2 operator row to the v1 struct the shared operatorsvc reads. v2 has one
+// column where v1 has two: an INTERNAL row is v1's DAG operator leased by the DISPATCHER (every
+// engine process hosts it), an EXTERNAL row v1's GRPC operator that leases itSELF. A v2 row carries
+// no config and no worker id.
 func v1Operator(op *sqlcv2.V2Operator) *sqlcv1.V1Operator {
+	kind, leasing := sqlcv1.V1OperatorKindGRPC, sqlcv1.V1OperatorLeasingManagerSELF
+
+	if op.Kind == sqlcv2.V2OperatorKindINTERNAL {
+		kind, leasing = sqlcv1.V1OperatorKindDAG, sqlcv1.V1OperatorLeasingManagerDISPATCHER
+	}
+
 	return &sqlcv1.V1Operator{
 		ID:             op.ID,
 		TenantID:       op.TenantID,
 		Name:           op.Name,
-		Kind:           sqlcv1.V1OperatorKind(op.Kind),
-		LeasingManager: sqlcv1.V1OperatorLeasingManager(op.LeasingManager),
-		Config:         op.Config,
-		WorkerID:       op.WorkerID,
+		Kind:           kind,
+		LeasingManager: leasing,
+		Config:         []byte("{}"),
 		CreatedAt:      op.CreatedAt,
 		UpdatedAt:      op.UpdatedAt,
 	}

@@ -140,16 +140,17 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 		// it; the tail's events are excluded here (a row the writer committed after the cursor's
 		// checkpoint is in both) and merged below
 		params := sqlcv2.ListOLAPEventsParams{
-			TenantID:          tenantID,
-			IDFrom:            from,
-			IDTo:              to,
-			Keys:              nullStrings(opts.Keys),
-			EventIds:          nullUUIDs(opts.EventIDs),
-			Metadata:          metadata,
-			RunTaskVersionIds: nullUUIDs(opts.RunTaskVersionIDs),
-			RunStatuses:       nullStatuses(opts.RunStatuses),
-			ExcludeIds:        tailEventIDs(tails),
-			RowLimit:          opts.Offset + opts.Limit,
+			TenantNamespaceIds: tailNamespaceIDs(tails),
+			TenantID:           tenantID,
+			IDFrom:             from,
+			IDTo:               to,
+			Keys:               nullStrings(opts.Keys),
+			EventIds:           nullUUIDs(opts.EventIDs),
+			Metadata:           metadata,
+			RunTaskVersionIds:  nullUUIDs(opts.RunTaskVersionIDs),
+			RunStatuses:        nullStatuses(opts.RunStatuses),
+			ExcludeIds:         tailEventIDs(tails),
+			RowLimit:           opts.Offset + opts.Limit,
 		}
 
 		rows, err := r.queries.ListOLAPEvents(ctx, tx, params)
@@ -161,15 +162,16 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 		// the total (capped as v1's): the same filters, the tail's events excluded too, which the cap
 		// keeps cheap, so each tail event the filter keeps is one more
 		if total, err = r.queries.CountOLAPEvents(ctx, tx, sqlcv2.CountOLAPEventsParams{
-			TenantID:          params.TenantID,
-			IDFrom:            params.IDFrom,
-			IDTo:              params.IDTo,
-			Keys:              params.Keys,
-			EventIds:          params.EventIds,
-			Metadata:          params.Metadata,
-			RunTaskVersionIds: params.RunTaskVersionIds,
-			RunStatuses:       params.RunStatuses,
-			ExcludeIds:        params.ExcludeIds,
+			TenantNamespaceIds: params.TenantNamespaceIds,
+			TenantID:           params.TenantID,
+			IDFrom:             params.IDFrom,
+			IDTo:               params.IDTo,
+			Keys:               params.Keys,
+			EventIds:           params.EventIds,
+			Metadata:           params.Metadata,
+			RunTaskVersionIds:  params.RunTaskVersionIds,
+			RunStatuses:        params.RunStatuses,
+			ExcludeIds:         params.ExcludeIds,
 		}); err != nil {
 			return fmt.Errorf("could not count events: %w", err)
 		}
@@ -267,10 +269,21 @@ func (r *olapRepository) ListEventKeys(ctx context.Context, tenantID uuid.UUID) 
 	var out []string
 
 	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
-		keys, err := r.queries.ListOLAPEventKeys(ctx, tx, sqlcv2.ListOLAPEventKeysParams{TenantID: tenantID, IDFrom: from})
+		var keys []string
 
-		if err != nil {
-			return fmt.Errorf("could not list the event keys: %w", err)
+		// one skip scan of (tenant_namespace_id, key, id) per namespace of the tenant
+		for _, t := range tails {
+			nsKeys, err := r.queries.ListOLAPEventKeys(ctx, tx, sqlcv2.ListOLAPEventKeysParams{TenantNamespaceID: t.ns.ID, TenantID: tenantID, IDFrom: from})
+
+			if err != nil {
+				return fmt.Errorf("could not list the event keys: %w", err)
+			}
+
+			for _, k := range nsKeys {
+				if !slices.Contains(keys, k) {
+					keys = append(keys, k)
+				}
+			}
 		}
 
 		for _, t := range tails {
