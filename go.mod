@@ -50,7 +50,6 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nats-io/nats.go v1.56.0
 	github.com/oapi-codegen/runtime v1.10.0
-	github.com/oapi-codegen/nullable v1.2.0
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/parquet-go/parquet-go v0.33.0
 	github.com/pingcap/errors v0.11.4
