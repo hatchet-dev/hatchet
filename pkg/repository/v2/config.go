@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,6 +38,9 @@ type TaskConfig struct {
 	Durable         bool
 	Priority        int32
 	ScheduleTimeout time.Duration
+	Sticky          sqlcv2.V2StickyStrategy
+	// Idempotency is nil for a version without a key expression.
+	Idempotency *IdempotencyOpts
 }
 
 // IsDurable: the task runs on a durable slot and keeps a durable log; a DAG run is one, its log
@@ -187,12 +191,63 @@ type ConfigRepository interface {
 	ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error)
 }
 
+// configCacheTTL bounds how stale a cached task version can be on the hot path. A registration
+// on this process invalidates the cache at once; one on another process is seen within the TTL,
+// as in the prototype (whose note was that a registration message should refresh it instead).
+const configCacheTTL = 5 * time.Second
+
+type cachedConfigs struct {
+	at      time.Time
+	configs []*TaskConfig
+}
+
 type configRepository struct {
 	*sharedRepository
+
+	// the hot path's reads: the latest version by name (SpawnDurable) and the versions an event
+	// key triggers (push), keyed by tenant, namespace and name or key
+	mu      sync.RWMutex
+	byName  map[string]cachedConfigs
+	byEvent map[string]cachedConfigs
 }
 
 func newConfigRepository(shared *sharedRepository) ConfigRepository {
-	return &configRepository{sharedRepository: shared}
+	return &configRepository{
+		sharedRepository: shared,
+		byName:           make(map[string]cachedConfigs),
+		byEvent:          make(map[string]cachedConfigs),
+	}
+}
+
+func configCacheKey(tenantID uuid.UUID, namespace, key string) string {
+	return tenantID.String() + "\x00" + namespace + "\x00" + key
+}
+
+// cached returns the entry under key when it is younger than the TTL.
+func (r *configRepository) cached(m map[string]cachedConfigs, key string) ([]*TaskConfig, bool) {
+	r.mu.RLock()
+	c, ok := m[key]
+	r.mu.RUnlock()
+
+	if !ok || time.Since(c.at) >= configCacheTTL {
+		return nil, false
+	}
+
+	return c.configs, true
+}
+
+func (r *configRepository) remember(m map[string]cachedConfigs, key string, configs []*TaskConfig) {
+	r.mu.Lock()
+	m[key] = cachedConfigs{at: time.Now(), configs: configs}
+	r.mu.Unlock()
+}
+
+// invalidate forgets every cached version: a registration changed what the hot path should read.
+func (r *configRepository) invalidate() {
+	r.mu.Lock()
+	r.byName = make(map[string]cachedConfigs)
+	r.byEvent = make(map[string]cachedConfigs)
+	r.mu.Unlock()
 }
 
 const defaultVersion = "v0"
@@ -321,10 +376,21 @@ func execBatch(br batchResults) error {
 }
 
 func fromRow(row *sqlcv2.V2TaskVersion) *TaskConfig {
-	return &TaskConfig{
+	cfg := &TaskConfig{
 		ID: row.ID, Name: row.Name, Version: row.Version, ActionID: row.ActionID, Durable: row.IsDurable,
-		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout),
+		Priority: row.DefaultPriority, ScheduleTimeout: fromInterval(row.ScheduleTimeout), Sticky: row.Sticky,
 	}
+
+	if row.IdempotencyKeyExpression.Valid {
+		cfg.Idempotency = &IdempotencyOpts{KeyExpression: row.IdempotencyKeyExpression.String, Method: row.IdempotencyMethod.V2IdempotencyMethod}
+
+		if row.IdempotencyKeyTtl.Valid {
+			ttl := fromInterval(row.IdempotencyKeyTtl)
+			cfg.Idempotency.KeyTTL = &ttl
+		}
+	}
+
+	return cfg
 }
 
 func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error) {
@@ -402,6 +468,8 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 			return nil, err
 		}
 
+		r.invalidate()
+
 		return fromRow(existing), nil
 	}
 
@@ -460,6 +528,8 @@ func (r *configRepository) PutTaskConfig(ctx context.Context, tenantID uuid.UUID
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+
+	r.invalidate()
 
 	return fromRow(row), nil
 }
@@ -759,6 +829,12 @@ func (r *configRepository) putPolicies(ctx context.Context, tx pgx.Tx, id uuid.U
 }
 
 func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error) {
+	key := configCacheKey(tenantID, namespace, name)
+
+	if configs, ok := r.cached(r.byName, key); ok {
+		return configs[0], nil
+	}
+
 	row, err := r.queries.GetLatestTaskVersion(ctx, r.pool, sqlcv2.GetLatestTaskVersionParams{TenantID: tenantID, Namespace: namespace, Name: name})
 
 	if err != nil {
@@ -769,7 +845,10 @@ func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, na
 		return nil, err
 	}
 
-	return fromRow(row), nil
+	cfg := fromRow(row)
+	r.remember(r.byName, key, []*TaskConfig{cfg})
+
+	return cfg, nil
 }
 
 func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error) {
@@ -783,6 +862,12 @@ func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, 
 }
 
 func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error) {
+	key := configCacheKey(tenantID, namespace, eventKey)
+
+	if configs, ok := r.cached(r.byEvent, key); ok {
+		return configs, nil
+	}
+
 	rows, err := r.queries.ListTaskVersionsForEventKey(ctx, r.pool, sqlcv2.ListTaskVersionsForEventKeyParams{TenantID: tenantID, Namespace: namespace, EventKey: eventKey})
 
 	if err != nil {
@@ -794,6 +879,8 @@ func (r *configRepository) ListForEventKey(ctx context.Context, tenantID uuid.UU
 	for i, row := range rows {
 		configs[i] = fromRow(row)
 	}
+
+	r.remember(r.byEvent, key, configs)
 
 	return configs, nil
 }
