@@ -528,7 +528,8 @@ ORDER BY
 
 -- The metrics (5c of sql/schema/v2.sql): the aggregate rows and the unfolded deltas of the window,
 -- summed in one snapshot, over whole minutes of creation [since, until) as v1 rounds its window
--- (since down, until up); the tasks only (NOT is_dag, as the range counts over the run table were).
+-- (since down, until up); the task rows only (NOT is_dag: a DAG of n steps counts n; v1 counts its one
+-- run row instead, see 5c).
 -- The tail is merged by the caller: the table rows of its topics leave the sums, the merged rows
 -- enter them (StatusCounts, PointMetrics in olap_read.go).
 
