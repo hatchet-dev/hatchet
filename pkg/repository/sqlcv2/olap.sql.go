@@ -30,7 +30,7 @@ WITH claimed AS (
         tenant_namespace_id,
         bucket,
         task_version_id,
-        bool_or(is_dag),
+        is_dag,
         sum(queued_count),
         sum(running_count),
         sum(completed_count),
@@ -41,7 +41,7 @@ WITH claimed AS (
     WHERE
         bucket >= $2::timestamptz
     GROUP BY
-        tenant_id, tenant_namespace_id, bucket, task_version_id
+        tenant_id, tenant_namespace_id, bucket, task_version_id, is_dag
     HAVING
         sum(queued_count) <> 0
         OR sum(running_count) <> 0
@@ -49,8 +49,8 @@ WITH claimed AS (
         OR sum(failed_count) <> 0
         OR sum(cancelled_count) <> 0
     ORDER BY
-        tenant_namespace_id, bucket, task_version_id
-    ON CONFLICT (tenant_namespace_id, bucket, task_version_id) DO UPDATE SET
+        tenant_namespace_id, bucket, task_version_id, is_dag
+    ON CONFLICT (tenant_namespace_id, bucket, task_version_id, is_dag) DO UPDATE SET
         queued_count = a.queued_count + EXCLUDED.queued_count,
         running_count = a.running_count + EXCLUDED.running_count,
         completed_count = a.completed_count + EXCLUDED.completed_count,
@@ -71,7 +71,8 @@ type CompactOLAPRunMinuteDeltasParams struct {
 // Folds the oldest batch_size deltas into the aggregate rows and deletes them in one statement,
 // returning how many it claimed; a batch folds one row per key (the deltas of a key summed) and
 // skips keys whose sum is zero. The keys are visited in one order so two compactors that ever hold
-// the lock back to back cannot deadlock on the same rows.
+// the lock back to back cannot deadlock on the same rows. tenant_id rides in the GROUP BY (a
+// namespace id is one tenant's, so it adds no key).
 func (q *Queries) CompactOLAPRunMinuteDeltas(ctx context.Context, db DBTX, arg CompactOLAPRunMinuteDeltasParams) (int64, error) {
 	row := db.QueryRow(ctx, compactOLAPRunMinuteDeltas, arg.BatchSize, arg.RetainedFrom)
 	var claimed int64

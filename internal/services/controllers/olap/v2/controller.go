@@ -160,21 +160,24 @@ func (c *OLAPController) Start() (func() error, error) {
 
 // compact folds the aggregate deltas until ctx ends: back to back while a fold claims a whole batch,
 // else after compactInterval. Every OLAP controller runs one; the repository's advisory lock lets one
-// of them fold at a time, the others find nothing to do.
+// of them fold at a time, the others find nothing to do. Like the follower, it touches no v2 object
+// until a tenant is on v2 (a deployment without the v2 schema runs this controller too).
 func (c *OLAPController) compact(ctx context.Context) {
 	for {
-		n, err := c.repo.OLAP().CompactMinuteDeltas(ctx, c.compactBatch)
+		if c.repo.Tenants().Any(ctx) {
+			n, err := c.repo.OLAP().CompactMinuteDeltas(ctx, c.compactBatch)
 
-		if ctx.Err() != nil {
-			return
-		}
+			if ctx.Err() != nil {
+				return
+			}
 
-		if err != nil {
-			c.l.Error().Err(err).Msg("v2 olap: could not compact the aggregate deltas")
-		}
+			if err != nil {
+				c.l.Error().Err(err).Msg("v2 olap: could not compact the aggregate deltas")
+			}
 
-		if err == nil && n >= int64(c.compactBatch) {
-			continue
+			if err == nil && n >= int64(c.compactBatch) {
+				continue
+			}
 		}
 
 		select {

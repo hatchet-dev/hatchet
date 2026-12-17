@@ -73,8 +73,8 @@ FROM
 --
 -- Each one is three parts of one statement: `before` locks the row and reads its status (the lock
 -- comes first so that, under a concurrent writer such as a predecessor's late batch, the status it
--- reports is the one this update replaces; measured on 2026-12-17: without it the same transition
--- applied twice concurrently was counted twice), `updated` is the guarded update joined to `before`
+-- reports is the one this update replaces: without the lock the same transition applied twice
+-- concurrently was counted twice), `updated` is the guarded update joined to `before`
 -- and returns the new status, and the delta insert writes -1 under the old status and +1 under the
 -- new one when they differ. A statement whose guard changes nothing writes no delta.
 
@@ -599,7 +599,8 @@ FROM
 -- Folds the oldest batch_size deltas into the aggregate rows and deletes them in one statement,
 -- returning how many it claimed; a batch folds one row per key (the deltas of a key summed) and
 -- skips keys whose sum is zero. The keys are visited in one order so two compactors that ever hold
--- the lock back to back cannot deadlock on the same rows.
+-- the lock back to back cannot deadlock on the same rows. tenant_id rides in the GROUP BY (a
+-- namespace id is one tenant's, so it adds no key).
 WITH claimed AS (
     DELETE FROM v2_olap_run_minute_delta
     WHERE id IN (
@@ -617,7 +618,7 @@ WITH claimed AS (
         tenant_namespace_id,
         bucket,
         task_version_id,
-        bool_or(is_dag),
+        is_dag,
         sum(queued_count),
         sum(running_count),
         sum(completed_count),
@@ -628,7 +629,7 @@ WITH claimed AS (
     WHERE
         bucket >= @retained_from::timestamptz
     GROUP BY
-        tenant_id, tenant_namespace_id, bucket, task_version_id
+        tenant_id, tenant_namespace_id, bucket, task_version_id, is_dag
     HAVING
         sum(queued_count) <> 0
         OR sum(running_count) <> 0
@@ -636,8 +637,8 @@ WITH claimed AS (
         OR sum(failed_count) <> 0
         OR sum(cancelled_count) <> 0
     ORDER BY
-        tenant_namespace_id, bucket, task_version_id
-    ON CONFLICT (tenant_namespace_id, bucket, task_version_id) DO UPDATE SET
+        tenant_namespace_id, bucket, task_version_id, is_dag
+    ON CONFLICT (tenant_namespace_id, bucket, task_version_id, is_dag) DO UPDATE SET
         queued_count = a.queued_count + EXCLUDED.queued_count,
         running_count = a.running_count + EXCLUDED.running_count,
         completed_count = a.completed_count + EXCLUDED.completed_count,
