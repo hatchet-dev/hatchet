@@ -128,7 +128,7 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 		opts.Limit = 50
 	}
 
-	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		from, to := bounds(opts.Since, opts.Until)
 		var metadata []byte
 
@@ -140,7 +140,7 @@ func (r *olapRepository) ListEvents(ctx context.Context, tenantID uuid.UUID, opt
 		// it; the tail's events are excluded here (a row the writer committed after the cursor's
 		// checkpoint is in both) and merged below
 		params := sqlcv2.ListOLAPEventsParams{
-			TenantNamespaceIds: tailNamespaceIDs(tails),
+			TenantNamespaceIds: namespaceIDs,
 			TenantID:           tenantID,
 			IDFrom:             from,
 			IDTo:               to,
@@ -231,7 +231,7 @@ func (r *olapRepository) GetEvent(ctx context.Context, tenantID, id uuid.UUID, p
 
 	var ev *Event
 
-	err = r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err = r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		for _, t := range tails {
 			if te, ok := t.events[id]; ok {
 				ev = te
@@ -268,7 +268,7 @@ func (r *olapRepository) ListEventKeys(ctx context.Context, tenantID uuid.UUID) 
 	from := uuidv7LowerBound(time.Now().Add(-24 * time.Hour))
 	var out []string
 
-	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		var keys []string
 
 		// one skip scan of (tenant_namespace_id, key, id) per namespace of the tenant

@@ -870,9 +870,11 @@ func (r *RunRow) fillFrom(rows []EventRow) error {
 
 // LIST paths.
 
-// withTails runs fn inside one REPEATABLE READ read-only transaction with the tails of every
+// withTails runs fn inside one REPEATABLE READ read-only transaction with the tails of every active
 // namespace of the tenant read first, so the OLAP reads of fn see the snapshot the cursors came from.
-func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn func(tx pgx.Tx, tails []*tail) error) error {
+// namespaceIDs is every namespace of the tenant, active or not: the OLAP tables keep a paused
+// namespace's history, and the list indexes lead with the namespace id.
+func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 
 	if err != nil {
@@ -907,21 +909,15 @@ func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn f
 		tails = append(tails, t)
 	}
 
-	// read-only: the deferred rollback ends it, and a probe of a chunk dropped meanwhile (an aborted
-	// transaction by then) does not fail a list whose rows are already in hand
-	return fn(tx, tails)
-}
+	namespaceIDs, err := r.queries.ListTenantNamespaceIDs(ctx, tx, tenantID)
 
-// tailNamespaceIDs is the surrogate of every namespace the tails were read for: the namespaces a
-// list over the tenant walks (the list indexes lead with tenant_namespace_id).
-func tailNamespaceIDs(tails []*tail) []int64 {
-	ids := make([]int64, 0, len(tails))
-
-	for _, t := range tails {
-		ids = append(ids, t.ns.ID)
+	if err != nil {
+		return fmt.Errorf("could not list the tenant's namespace ids: %w", err)
 	}
 
-	return ids
+	// read-only: the deferred rollback ends it, and a probe of a chunk dropped meanwhile (an aborted
+	// transaction by then) does not fail a list whose rows are already in hand
+	return fn(tx, tails, namespaceIDs)
 }
 
 // tailTopicIDs is every task topic any tail touches.
@@ -1131,11 +1127,9 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 	}
 
 	p := NewPipeline()
-	namespaceIDs := make([]int64, 0, len(namespaces))
 
 	for _, ns := range namespaces {
 		n := Namespace{ID: ns.ID, TenantID: tenantID, Namespace: ns.Namespace, PartitionID: ns.PartitionID}
-		namespaceIDs = append(namespaceIDs, n.ID)
 		t, err := r.readTail(ctx, tx, n)
 
 		if err != nil {
@@ -1159,6 +1153,13 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 		if err := p.Close(); err != nil {
 			return nil, 0, false, fmt.Errorf("could not apply the tail: %w", err)
 		}
+	}
+
+	// every namespace of the tenant, not only the active ones the tails were read for
+	namespaceIDs, err := r.queries.ListTenantNamespaceIDs(ctx, tx, tenantID)
+
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("could not list the tenant's namespace ids: %w", err)
 	}
 
 	params := listParams(tenantID, namespaceIDs, opts, []uuid.UUID{})
@@ -1254,9 +1255,9 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 		total int64
 	)
 
-	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		exclude := tailTopicIDs(tails)
-		params := listParams(tenantID, tailNamespaceIDs(tails), opts, exclude)
+		params := listParams(tenantID, namespaceIDs, opts, exclude)
 		// the table's page, offset + limit deep because the tail's rows interleave anywhere above it
 		params.RowLimit, params.RowOffset = opts.Offset+opts.Limit, 0
 		params.PageDepth = params.RowLimit
@@ -1403,13 +1404,13 @@ func (r *olapRepository) tailRows(ctx context.Context, tx pgx.Tx, tenantID uuid.
 func (r *olapRepository) ListRunIDs(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]uuid.UUID, error) {
 	var out []uuid.UUID
 
-	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		from, to := bounds(opts.Since, opts.Until)
 		all, _ := metadataArgs(opts.AdditionalMetadata, false)
 		exclude := tailTopicIDs(tails)
 
 		ids, err := r.queries.ListOLAPRunIDs(ctx, tx, sqlcv2.ListOLAPRunIDsParams{
-			TenantNamespaceIds: tailNamespaceIDs(tails),
+			TenantNamespaceIds: namespaceIDs,
 			TenantID:           tenantID,
 			IDFrom:             from,
 			IDTo:               to,
@@ -1449,7 +1450,7 @@ func (r *olapRepository) ListRunIDs(ctx context.Context, tenantID uuid.UUID, opt
 func (r *olapRepository) ListRunsByIDs(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]*RunRow, error) {
 	var out []*RunRow
 
-	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		rows, err := r.queries.ListOLAPRunsByIDs(ctx, tx, sqlcv2.ListOLAPRunsByIDsParams{TenantID: tenantID, Ids: ids})
 
 		if err != nil {
@@ -1487,7 +1488,7 @@ func (r *olapRepository) ListRunsByIDs(ctx context.Context, tenantID uuid.UUID, 
 func (r *olapRepository) ListChildren(ctx context.Context, tenantID uuid.UUID, parentIDs []uuid.UUID) ([]*RunRow, error) {
 	var out []*RunRow
 
-	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		rows, err := r.queries.ListOLAPChildren(ctx, tx, sqlcv2.ListOLAPChildrenParams{ParentTaskIds: parentIDs, TenantID: tenantID, IDFrom: minUUID(parentIDs)})
 
 		if err != nil {
@@ -1582,12 +1583,12 @@ func (r *olapRepository) CountChildren(ctx context.Context, tenantID uuid.UUID, 
 func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) (map[sqlcv2.V2OlapRunStatus]int64, error) {
 	counts := make(map[sqlcv2.V2OlapRunStatus]int64)
 
-	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
 		from, to := bounds(opts.Since, opts.Until)
 		exclude := tailTopicIDs(tails)
 
 		rows, err := r.queries.CountOLAPRunsByStatus(ctx, tx, sqlcv2.CountOLAPRunsByStatusParams{
-			TenantNamespaceIds: tailNamespaceIDs(tails),
+			TenantNamespaceIds: namespaceIDs,
 			TenantID:           tenantID,
 			IDFrom:             from,
 			IDTo:               to,
@@ -1637,16 +1638,10 @@ func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, s
 		until = t.Add(time.Millisecond)
 	}
 
-	namespaces, err := r.queries.ListTenantNamespaces(ctx, r.pool, tenantID)
+	namespaceIDs, err := r.queries.ListTenantNamespaceIDs(ctx, r.pool, tenantID)
 
 	if err != nil {
-		return nil, fmt.Errorf("could not list the tenant's namespaces: %w", err)
-	}
-
-	namespaceIDs := make([]int64, 0, len(namespaces))
-
-	for _, ns := range namespaces {
-		namespaceIDs = append(namespaceIDs, ns.ID)
+		return nil, fmt.Errorf("could not list the tenant's namespace ids: %w", err)
 	}
 
 	rows, err := r.queries.CountOLAPRunPoints(ctx, r.pool, sqlcv2.CountOLAPRunPointsParams{

@@ -455,15 +455,19 @@ $$;
 
 -- v2_random_namespace_id mints v2_tenant_namespace.id: 63 random bits taken from a v4 uuid (random()
 -- has 52 bits of mantissa, so at most 2^52 distinct values; bigint is signed, so 63 bits and not 64
--- keep every value non-negative). A stale or foreign surrogate (a tenant moved between instances
--- without a re-ingest, a missed remap in tooling) then points at nothing rather than at another
--- tenant's namespace, where a sequence value would collide with certainty, for the same 8 bytes on
--- every event row. UNIQUE (id) catches a collision (birthday bound N^2 / 2^64) and v2_assign_namespace
--- retries the insert.
+-- keep every value non-negative). A v4 uuid has 122 random bits with the version nibble fixed in its
+-- first half and the two variant bits in its second, at different positions, so the XOR of the two
+-- halves is 64 uniformly random bits (either half alone would carry a fixed nibble), and the mask
+-- clears the sign. A stale or foreign surrogate (a tenant moved between instances without a
+-- re-ingest, a missed remap in tooling) then points at nothing rather than at another tenant's
+-- namespace, where a sequence value would collide with certainty, for the same 8 bytes on every event
+-- row. UNIQUE (id) catches a collision (birthday bound N^2 / 2^64) and v2_assign_namespace retries the
+-- insert.
 CREATE OR REPLACE FUNCTION v2_random_namespace_id() RETURNS bigint
     LANGUAGE sql VOLATILE AS
 $$
-    SELECT ('x' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 16))::bit(64)::bigint & 9223372036854775807
+    SELECT (('x' || substr(h, 1, 16))::bit(64) # ('x' || substr(h, 17, 16))::bit(64))::bigint & 9223372036854775807
+    FROM (SELECT replace(gen_random_uuid()::text, '-', '') AS h) AS u
 $$;
 
 -- v2_assign_namespace places a (tenant_id, namespace) on a partition after upserting a row into
@@ -621,8 +625,8 @@ $$;
 -- subset) so a claim can take them. The rows are locked in id order first, the order the referential
 -- SET NULL of v2_delete_expired_processes also takes them in, so a release and a concurrent delete of
 -- the same owner cannot deadlock. FOR NO KEY UPDATE is the mode the UPDATE takes anyway (no key
--- column changes), so a release still passes through a batch's FOR SHARE fence
--- (v2_assert_partition_owner) and only a FOR UPDATE claim is held off by an in-flight batch.
+-- column changes); it conflicts with a batch's FOR SHARE fence (v2_assert_partition_owner), so a
+-- release waits for the owner's in-flight batches to commit, as a claim does.
 CREATE OR REPLACE FUNCTION v2_release_partitions(p_process_id uuid, p_partition_ids smallint[] DEFAULT NULL) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -670,7 +674,10 @@ $$;
 -- crashed processes leave behind (a graceful stop deletes its own row, and a claim already treats an
 -- expired owner as claimable), called from the scheduler's ownership tick. Callers should pass a time
 -- well behind now(): a deleted process that still runs will register again and race with a
--- concurrent claim on its previous partitions (safe under the fence, but needless).
+-- concurrent claim on its previous partitions (safe under the fence, but needless). The function
+-- never waits for a lock: a partition row held by someone else (a fenced batch of the expired owner
+-- still committing, a claim, a roll, another sweep) raises lock_not_available (55P03) and the caller
+-- tries again next tick, so the sweep cannot delay the caller's own lease renewal.
 CREATE OR REPLACE FUNCTION v2_delete_expired_processes(p_expired_before timestamptz) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -680,11 +687,11 @@ BEGIN
     -- lock the partitions the ON DELETE SET NULL will touch, in id order, before the DELETE fires
     -- it: v2_release_partitions locks in the same order, so the cascade cannot deadlock with the
     -- owner's own release (the cascade's UPDATE then finds every row already locked by this
-    -- transaction)
+    -- transaction). NOWAIT: see above
     PERFORM 1 FROM v2_partition p
     WHERE p.owner_process_id IN (SELECT process_id FROM v2_process WHERE expires_at < p_expired_before)
     ORDER BY p.id
-    FOR NO KEY UPDATE OF p;
+    FOR NO KEY UPDATE OF p NOWAIT;
 
     -- then delete the expired rows in key order, skipping one a live heartbeat is updating this
     -- instant (it is not expired any more; the next sweep decides)
