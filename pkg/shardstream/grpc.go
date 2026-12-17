@@ -15,10 +15,7 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// GRPCPath selects gRPC without changing previously persisted HTTP endpoints.
-const GRPCPath = ShardStream_Connect_FullMethodName
-
-// NewGRPCServer applies the same message budget as the HTTP transport.
+// NewGRPCServer registers the shard service with matching send and receive limits.
 func NewGRPCServer(service ShardStreamServer) *grpc.Server {
 	s := grpc.NewServer(grpc.MaxRecvMsgSize(maxMessageBytes), grpc.MaxSendMsgSize(maxMessageBytes))
 	RegisterShardStreamServer(s, service)
@@ -31,8 +28,7 @@ func AcceptGRPC(stream ShardStream_ConnectServer) (*Caller, error) {
 	if err := stream.Send(&Invocation{}); err != nil {
 		return nil, err
 	}
-	c := newCaller(nil, nil)
-	c.outbound = make(chan *Invocation)
+	c := &Caller{outbound: make(chan *Invocation), pending: make(map[string]chan *Result), closed: make(chan struct{})}
 	go func() {
 		defer c.Close()
 		idle := time.AfterFunc(readIdleTimeout, c.Close)
@@ -44,7 +40,7 @@ func AcceptGRPC(stream ShardStream_ConnectServer) (*Caller, error) {
 			}
 			idle.Reset(readIdleTimeout)
 			if result.Id != "" {
-				c.deliver(message{ID: result.Id, Payload: result.Payload, Error: result.Error})
+				c.deliver(result)
 			}
 		}
 	}()
@@ -82,7 +78,7 @@ func dialGRPC(parent context.Context, endpoint *url.URL, token string, handler H
 		return errors.New("invalid shard gRPC endpoint")
 	}
 	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
-	if endpoint.Scheme == "http" && isLoopback(endpoint.Hostname()) {
+	if endpoint.Scheme == "http" {
 		creds = insecure.NewCredentials()
 	}
 	conn, err := grpc.NewClient("dns:///"+endpoint.Host, grpc.WithTransportCredentials(creds),
