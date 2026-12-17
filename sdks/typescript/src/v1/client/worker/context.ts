@@ -54,6 +54,12 @@ type TriggerData = Record<string, Record<string, any>>;
 
 type ChildRunOpts = RunOpts & { key?: string; sticky?: boolean };
 
+/**
+ * The promise returned by `ctx.logger.info`, `debug`, `warn` and `error`. It's safe to leave
+ * un-awaited, so it has a name that lint rules like `no-floating-promises` can allow-list.
+ */
+export interface TaskLogPromise extends Promise<void> {}
+
 export interface SleepResult {
   /** The sleep duration in milliseconds. */
   durationMs: number;
@@ -427,7 +433,7 @@ export class Context<T, K = {}> {
    * @deprecated use ctx.logger.infoger.info, ctx.logger.infoger.debug, ctx.logger.infoger.warn, ctx.logger.infoger.error, ctx.logger.infoger.trace instead
    * @hidden
    */
-  log(message: string, level?: LogLevel, extra?: LogExtra) {
+  log(message: string, level?: LogLevel, extra?: LogExtra): TaskLogPromise {
     const { taskRunExternalId } = this.action;
 
     if (!taskRunExternalId) {
@@ -462,7 +468,7 @@ export class Context<T, K = {}> {
       this.runtime.putLog(taskRunExternalId, message, level, this.retryCount(), extra?.extra)
     );
 
-    return Promise.all(promises);
+    return Promise.all(promises).then(() => undefined);
   }
 
   get logger() {

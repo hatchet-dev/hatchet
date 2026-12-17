@@ -2,7 +2,11 @@ import type {
   OrganizationBillingStateSubscription,
   SubscriptionPlan,
 } from '@/lib/api/generated/control-plane/data-contracts';
-import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
+import {
+  SubscriptionPeriod,
+  SubscriptionPlanCode,
+} from '@/lib/api/generated/control-plane/data-contracts';
+import { isOneOf } from '@/lib/utils';
 
 export function resolveSubscriptionPlanCode(
   subscription: OrganizationBillingStateSubscription | undefined,
@@ -13,6 +17,18 @@ export function resolveSubscriptionPlanCode(
 
 export function planCodeBase(planCode?: string | null) {
   return (planCode ?? '').split('_')[0];
+}
+
+export function parseSubscriptionPlanCode(planCode: string) {
+  const [plan, period] = planCode.split('_');
+  if (
+    !isOneOf(Object.values(SubscriptionPlanCode), plan) ||
+    (period !== undefined &&
+      !isOneOf(Object.values(SubscriptionPeriod), period))
+  ) {
+    return undefined;
+  }
+  return { plan, period };
 }
 
 function isBasePlan(

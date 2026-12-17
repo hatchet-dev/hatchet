@@ -52,41 +52,41 @@ export function SecretCopier({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [format, setFormat] = useState<Formats>(Formats.DOTENV);
 
-  const renderSecrets = () => {
+  const renderSecretsTable = () => (
+    <table className="w-full min-w-0 font-mono text-xs">
+      <thead>
+        <tr className="text-left text-muted-foreground">
+          <th className="px-2 pb-1 pt-2 font-medium">Env Var</th>
+          <th className="px-2 pb-1 pt-2 font-medium">Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        {Object.entries(secrets).map(([key, value]) => (
+          <tr key={key}>
+            <td className="whitespace-nowrap px-2 py-1 align-top">
+              <span className="flex items-center gap-1">
+                <CopyToClipboard text={key} />
+                {key}
+              </span>
+            </td>
+            <td className="break-all px-2 py-1 align-top">
+              <span className="flex items-start gap-1">
+                <CopyToClipboard text={value} className="shrink-0" />
+                <span className="leading-6">{value}</span>
+              </span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+
+  const renderSecretsText = () => {
     switch (format) {
       case Formats.JSON:
         return JSON.stringify(secrets, null, 2);
       case Formats.YAML:
         return toYAML(secrets);
-      case Formats.TABLE:
-        return (
-          <table className="w-full min-w-0 font-mono text-xs">
-            <thead>
-              <tr className="text-left text-muted-foreground">
-                <th className="px-2 pb-1 pt-2 font-medium">Env Var</th>
-                <th className="px-2 pb-1 pt-2 font-medium">Value</th>
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(secrets).map(([key, value]) => (
-                <tr key={key}>
-                  <td className="whitespace-nowrap px-2 py-1 align-top">
-                    <span className="flex items-center gap-1">
-                      <CopyToClipboard text={key} />
-                      {key}
-                    </span>
-                  </td>
-                  <td className="break-all px-2 py-1 align-top">
-                    <span className="flex items-start gap-1">
-                      <CopyToClipboard text={value} className="shrink-0" />
-                      <span className="leading-6">{value}</span>
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        );
       case Formats.CLI:
         return toCliEnv(secrets);
       case Formats.DOTENV:
@@ -140,7 +140,7 @@ export function SecretCopier({
         className="relative flex rounded-lg bg-muted"
       >
         {format === Formats.TABLE ? (
-          renderSecrets()
+          renderSecretsTable()
         ) : (
           <SyntaxHighlighter
             language="text"
@@ -163,13 +163,13 @@ export function SecretCopier({
               background: 'transparent',
             }}
           >
-            {renderSecrets() as string}
+            {renderSecretsText()}
           </SyntaxHighlighter>
         )}
       </div>
       {copy && format !== Formats.TABLE && (
         <CopyToClipboard
-          text={renderSecrets() as string}
+          text={renderSecretsText()}
           withText
           onCopy={() => onClick && onClick()}
         />

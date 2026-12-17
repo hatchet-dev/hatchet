@@ -13,6 +13,8 @@ import type {
 } from './onboarding-options';
 import { availableUseCases, resolveLanguage } from './use-case-options';
 import type { AvailableUseCaseKey } from './use-case-options';
+import { isKeyOf } from '@/lib/utils';
+import { z } from 'zod';
 
 // Onboarding state for one tenant, persisted to localStorage. Completion
 // is deliberately absent. It is derived from the runs query, so clearing
@@ -59,34 +61,34 @@ export function normalizeOnboardingState(
 ): OnboardingPersistedState {
   const fallback = defaultOnboardingState();
 
-  if (typeof value !== 'object' || value === null) {
+  const parsed = z.record(z.unknown()).safeParse(value);
+  if (!parsed.success) {
     return fallback;
   }
+  const raw = parsed.data;
 
-  const raw = value as Record<string, unknown>;
-
+  const rawUseCase = raw.useCase;
   const useCaseValid =
-    typeof raw.useCase === 'string' && raw.useCase in availableUseCases;
-  const useCase = useCaseValid
-    ? (raw.useCase as AvailableUseCaseKey)
-    : fallback.useCase;
+    typeof rawUseCase === 'string' && isKeyOf(availableUseCases, rawUseCase);
+  const useCase = useCaseValid ? rawUseCase : fallback.useCase;
 
+  const rawLanguage = raw.language;
   const languageKnown =
-    typeof raw.language === 'string' && raw.language in workflowLanguageOptions;
-  const languageCandidate = languageKnown
-    ? (raw.language as WorkflowLanguageKey)
-    : fallback.language;
+    typeof rawLanguage === 'string' &&
+    isKeyOf(workflowLanguageOptions, rawLanguage);
+  const languageCandidate = languageKnown ? rawLanguage : fallback.language;
   const language = resolveLanguage(useCase, languageCandidate);
   // languageKnown is checked separately so an unknown stored language
   // invalidates the selection even when the fallback is compatible.
   const selectionValid =
     useCaseValid && languageKnown && language === languageCandidate;
 
+  const rawTab = raw.tab;
   const tab =
     selectionValid &&
-    typeof raw.tab === 'string' &&
-    raw.tab in workflowStepOptions
-      ? (raw.tab as WorkflowStepKey)
+    typeof rawTab === 'string' &&
+    isKeyOf(workflowStepOptions, rawTab)
+      ? rawTab
       : fallback.tab;
 
   const selectionConfirmedAt =

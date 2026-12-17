@@ -58,7 +58,7 @@ Parameters
 
 | Parameter                  | Type                                                                                                                                         | Description                           |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `workflow`                 | `string` \| `Workflow`                                                                                                                       | The workflow name or Workflow object. |
+| `workflow`                 | `string` \| `BaseWorkflowDeclaration`\<`any`, `any`\> \| `Workflow`                                                                          | The workflow name or Workflow object. |
 | `cron`                     | \{ `additionalMetadata?`: `Record`\<`string`, `string`\>; `input?`: `Record`\<`any`, `any`\>; `priority?`: `number`; `triggerAt`: `Date`; \} | -                                     |
 | `cron.additionalMetadata?` | `Record`\<`string`, `string`\>                                                                                                               | -                                     |
 | `cron.input?`              | `Record`\<`any`, `any`\>                                                                                                                     | -                                     |

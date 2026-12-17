@@ -240,6 +240,13 @@ func accumulatePhases(samples <-chan PhaseSample) <-chan phasesByKey {
 }
 
 func do(config LoadTestConfig) error {
+	if config.EventCount < 0 || config.Events <= 0 || config.Events > int(time.Second) {
+		return fmt.Errorf("invalid event count %d or rate %d", config.EventCount, config.Events)
+	}
+	if config.EventCount > 0 {
+		config.Duration = time.Duration(config.EventCount) * (time.Second / time.Duration(config.Events))
+	}
+
 	if len(config.EventKeys) == 0 {
 		config.EventKeys = []eventkeys.EventKey{eventkeys.EventKeyDefault}
 	}
@@ -259,7 +266,7 @@ func do(config LoadTestConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	ch := make(chan int64, 2)
+	tally := newExecutionTally()
 	durations := make(chan executionEvent, config.Events)
 
 	// Compute running average for executed durations using a rolling average.
@@ -292,8 +299,6 @@ func do(config LoadTestConfig) error {
 
 	if config.ExternalWorker {
 		close(durations)
-		ch <- 0
-		ch <- 0
 
 		go func() {
 			hc, err := v1.NewHatchetClient(v1.Config{Namespace: config.Namespace, Logger: &l}) //nolint:staticcheck // SA1019
@@ -338,10 +343,8 @@ func do(config LoadTestConfig) error {
 		}()
 	} else {
 		go func() {
-			count, uniques := run(ctx, config, durations, registered)
+			run(ctx, config, durations, registered, tally)
 			close(durations)
-			ch <- count
-			ch <- uniques
 		}()
 	}
 
@@ -408,7 +411,7 @@ func do(config LoadTestConfig) error {
 		}()
 	}
 
-	pushedByKey := emit(ctx, config.Namespace, config.Events, config.Duration, scheduled, config.PayloadSize, config.EmitWorkers, config.EventKeys)
+	pushedByKey := emit(ctx, config, scheduled)
 	close(scheduled)
 
 	pbkj, err := json.MarshalIndent(pushedByKey, "", "  ")
@@ -420,11 +423,16 @@ func do(config LoadTestConfig) error {
 
 	emitted := pushedByKey[eventkeys.EventKeyDefault]
 
-	executed := <-ch
-	uniques := <-ch
-	duplicates := executed - uniques
+	expected := int64(config.EventFanout) * emitted * int64(config.DagSteps)
+	if !config.ExternalWorker {
+		tally.waitForDrain(ctx, expected, config.Wait)
+		cancel()
+	}
 
+	// The worker closes durations after cleanup. Take the final counts only then.
 	finalDurationResult := <-durationsResult
+	executed, uniques := tally.counts()
+	duplicates := executed - uniques
 	finalScheduledByKey := <-scheduledResult
 	finalScheduledResult := finalScheduledByKey[eventkeys.EventKeyDefault]
 
@@ -466,10 +474,16 @@ func do(config LoadTestConfig) error {
 		phases = <-phaseResultCh
 	}
 
+	if config.EventCount > 0 {
+		for _, key := range config.EventKeys {
+			if pushedByKey[key] != int64(config.EventCount) {
+				return fmt.Errorf("pushed %d events for %q, expected %d", pushedByKey[key], key, config.EventCount)
+			}
+		}
+	}
+
 	benchPhases := phases.byKey[eventkeys.EventKeyDefault]
 	standardSelected := slices.Contains(config.EventKeys, eventkeys.EventKeyDefault)
-
-	expected := int64(config.EventFanout) * emitted * int64(config.DagSteps)
 
 	if config.ExternalWorker {
 		sampleRate := config.TimingSampleRate

@@ -329,6 +329,34 @@ describe('DurableListenerClient reconnection', () => {
         expect(reg.registerWorker.workerId).toBe('w1');
       }
     });
+
+    it('sends requests enqueued during the reconnect delay on the new stream, after registerWorker', async () => {
+      const secondStreamRequests: any[] = [];
+      const h = tracked(hangingStream());
+      let call = 0;
+
+      mockedSleep.mockImplementationOnce(async () => {
+        (listener as any)._enqueueRequest({ evictInvocation: { durableTaskExternalId: 'task-1' } });
+      });
+
+      grpcClient.durableTask.mockImplementation((reqIter: AsyncIterable<any>) => {
+        call++;
+        if (call === 2) {
+          (async () => {
+            for await (const req of reqIter) secondStreamRequests.push(req);
+          })();
+        }
+        return call === 1 ? emptyStream() : h.stream;
+      });
+
+      await listener.start('w1');
+      await settle(100);
+
+      expect(secondStreamRequests[0]).toHaveProperty('registerWorker');
+      expect(secondStreamRequests).toContainEqual({
+        evictInvocation: { durableTaskExternalId: 'task-1' },
+      });
+    });
   });
 
   // ── _failPendingAcks correctness ──

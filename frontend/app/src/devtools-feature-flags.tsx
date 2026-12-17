@@ -3,14 +3,19 @@ import {
   FeatureFlagId,
   useFeatureFlagOverrides,
 } from '@/hooks/use-feature-flags';
-import { cn } from '@/lib/utils';
+import { cn, isOneOf } from '@/lib/utils';
 import { useAppContext } from '@/providers/app-context';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useSyncExternalStore } from 'react';
+import { z } from 'zod';
 
 type OverrideChoice = 'default' | 'on' | 'off';
 
 const CHOICES: OverrideChoice[] = ['default', 'on', 'off'];
+
+const flagDataSchema = z.object({ isEnabled: z.boolean().optional() });
+
+const evaluatedFlagsSchema = z.record(z.nativeEnum(FeatureFlagId), z.boolean());
 
 // The panel doesn't know each call site's `isEnabledIfNoPosthog`, so it reads
 // whatever the app last evaluated from the query cache instead of re-querying.
@@ -30,19 +35,28 @@ function useEvaluatedFlags(tenantId: string | undefined) {
       .findAll({ queryKey: ['feature-flag', tenantId] })
       .sort((a, b) => lastUpdatedAt(a.state) - lastUpdatedAt(b.state));
     for (const query of queries) {
-      const flag = query.queryKey[2] as FeatureFlagId;
-      const data = query.state.data as { isEnabled?: boolean } | undefined;
-      if (data?.isEnabled !== undefined) {
-        values[flag] = data.isEnabled;
-      } else if (query.state.status === 'error') {
+      const [, , flag, isEnabledIfNoPosthog] = query.queryKey;
+      if (
+        typeof flag !== 'string' ||
+        !isOneOf(Object.values(FeatureFlagId), flag)
+      ) {
+        continue;
+      }
+      const data = flagDataSchema.safeParse(query.state.data);
+      if (data.success && data.data.isEnabled !== undefined) {
+        values[flag] = data.data.isEnabled;
+      } else if (
+        query.state.status === 'error' &&
+        typeof isEnabledIfNoPosthog === 'boolean'
+      ) {
         // Mirrors useIsFeatureEnabled, which falls back to isEnabledIfNoPosthog on failure.
-        values[flag] = query.queryKey[3] as boolean;
+        values[flag] = isEnabledIfNoPosthog;
       }
     }
     return JSON.stringify(values);
   });
 
-  return JSON.parse(snapshot) as Partial<Record<FeatureFlagId, boolean>>;
+  return evaluatedFlagsSchema.parse(JSON.parse(snapshot));
 }
 
 // A query that only ever failed has dataUpdatedAt = 0, which would sort it

@@ -1,47 +1,55 @@
-type TenantedPath =
-  | '/tenants/:tenant/events'
-  | '/tenants/:tenant/filters'
-  | '/tenants/:tenant/webhooks'
-  | '/tenants/:tenant/rate-limits'
-  | '/tenants/:tenant/concurrency'
-  | '/tenants/:tenant/scheduled'
-  | '/tenants/:tenant/cron-jobs'
-  | '/tenants/:tenant/tasks'
-  | '/tenants/:tenant/tasks/:workflow'
-  | '/tenants/:tenant/runs'
-  | '/tenants/:tenant/runs/:run'
-  | '/tenants/:tenant/task-runs/:run'
-  | '/tenants/:tenant/workers'
-  | '/tenants/:tenant/workers/all'
-  | '/tenants/:tenant/workers/:worker'
-  | '/tenants/:tenant/settings/overview'
-  | '/tenants/:tenant/settings/resource-limits'
-  | '/tenants/:tenant/settings/api-tokens'
-  | '/tenants/:tenant/settings/github'
-  | '/tenants/:tenant/settings/members'
-  | '/tenants/:tenant/settings/alerting'
-  | '/tenants/:tenant/settings/billing-and-limits'
-  | '/tenants/:tenant/settings/ingestors'
-  | '/tenants/:tenant/settings/integrations'
-  | '/tenants/:tenant/settings/organization'
-  | '/tenants/:tenant/settings/labs'
-  | '/tenants/:tenant/workflow-runs'
-  | '/tenants/:tenant/workflow-runs/:run'
-  | '/tenants/:tenant/'
-  | '/tenants/:tenant/workflows'
-  | '/tenants/:tenant/workflows/:workflow'
-  | '/tenants/:tenant/settings';
+import { isOneOf } from '@/lib/utils';
 
-type OrganizationPath =
-  | '/organizations/:organization/settings'
-  | '/organizations/:organization/settings/team'
-  | '/organizations/:organization/settings/tenants'
-  | '/organizations/:organization/settings/tokens'
-  | '/organizations/:organization/settings/regions'
-  | '/organizations/:organization/settings/sso'
-  | '/organizations/:organization/settings/audit-log'
-  | '/organizations/:organization/settings/compliance'
-  | '/organizations/:organization/settings/billing';
+const TENANTED_PATHS = [
+  '/tenants/:tenant/events',
+  '/tenants/:tenant/filters',
+  '/tenants/:tenant/webhooks',
+  '/tenants/:tenant/rate-limits',
+  '/tenants/:tenant/concurrency',
+  '/tenants/:tenant/scheduled',
+  '/tenants/:tenant/cron-jobs',
+  '/tenants/:tenant/tasks',
+  '/tenants/:tenant/tasks/:workflow',
+  '/tenants/:tenant/runs',
+  '/tenants/:tenant/runs/:run',
+  '/tenants/:tenant/task-runs/:run',
+  '/tenants/:tenant/workers',
+  '/tenants/:tenant/workers/all',
+  '/tenants/:tenant/workers/:worker',
+  '/tenants/:tenant/settings/overview',
+  '/tenants/:tenant/settings/resource-limits',
+  '/tenants/:tenant/settings/api-tokens',
+  '/tenants/:tenant/settings/github',
+  '/tenants/:tenant/settings/members',
+  '/tenants/:tenant/settings/alerting',
+  '/tenants/:tenant/settings/billing-and-limits',
+  '/tenants/:tenant/settings/ingestors',
+  '/tenants/:tenant/settings/integrations',
+  '/tenants/:tenant/settings/organization',
+  '/tenants/:tenant/settings/labs',
+  '/tenants/:tenant/workflow-runs',
+  '/tenants/:tenant/workflow-runs/:run',
+  '/tenants/:tenant/',
+  '/tenants/:tenant/workflows',
+  '/tenants/:tenant/workflows/:workflow',
+  '/tenants/:tenant/settings',
+] as const;
+
+type TenantedPath = (typeof TENANTED_PATHS)[number];
+
+const ORGANIZATION_PATHS = [
+  '/organizations/:organization/settings',
+  '/organizations/:organization/settings/team',
+  '/organizations/:organization/settings/tenants',
+  '/organizations/:organization/settings/tokens',
+  '/organizations/:organization/settings/regions',
+  '/organizations/:organization/settings/sso',
+  '/organizations/:organization/settings/audit-log',
+  '/organizations/:organization/settings/compliance',
+  '/organizations/:organization/settings/billing',
+] as const;
+
+type OrganizationPath = (typeof ORGANIZATION_PATHS)[number];
 
 export interface BreadcrumbItem {
   label: string;
@@ -159,13 +167,11 @@ function generateOrganizationBreadcrumbs(
       '/organizations/:organization',
     );
 
-  let label: string;
-  try {
-    label = createOrganizationRouteLabel(normalizedPath as OrganizationPath);
-  } catch {
-    // Unknown organization paths (e.g. redirect-only routes) get no crumbs.
+  // Unknown organization paths (e.g. redirect-only routes) get no crumbs.
+  if (!isOneOf(ORGANIZATION_PATHS, normalizedPath)) {
     return [];
   }
+  const label = createOrganizationRouteLabel(normalizedPath);
 
   return [
     {
@@ -195,15 +201,10 @@ function getTenantedPathLabel(
     '/tenants/:tenant',
   );
 
-  try {
-    const label = createRouteLabel(
-      normalizedPath as TenantedPath,
-      isControlPlaneEnabled,
-    );
-    return label || null;
-  } catch {
+  if (!isOneOf(TENANTED_PATHS, normalizedPath)) {
     return null;
   }
+  return createRouteLabel(normalizedPath, isControlPlaneEnabled) || null;
 }
 
 function buildParentPath(
