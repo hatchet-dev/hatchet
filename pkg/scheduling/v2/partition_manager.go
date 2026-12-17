@@ -184,7 +184,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 		return err
 	}
 
-	r := newReader(p.opts.TailPage, res.Chunks)
+	r := newTieredReader(p.opts.TailPage, p.opts.TailInterval, res.Chunks)
 	p.startLoops(ctx, r, loops, snap)
 
 	p.mu.Lock()
@@ -266,7 +266,7 @@ func (p *partitionManager) tail(ctx context.Context) error {
 }
 
 // takeWakeups hands the held wake-ups to the namespaces accepting rows, and reads the log of
-// those whose wake-ups went past the limit.
+// those whose wake-ups went past the limit (hot from here on: their rows are in the log).
 func (p *partitionManager) takeWakeups(ctx context.Context, r *reader) error {
 	rows, read := p.wake.take(p.accepting())
 	p.dispatch(r, r.observe(rows))
@@ -275,20 +275,21 @@ func (p *partitionManager) takeWakeups(ctx context.Context, r *reader) error {
 		return nil
 	}
 
+	r.promote(read)
 	_, err := p.poll(ctx, r, false)
 
 	return err
 }
 
-// poll reads the log of every namespace accepting rows and hands them what it returned, returning
-// how many namespaces got rows. A namespace whose page came back full has more in the log: it is
-// read again once it accepts rows. A backstop poll also owes a read to the namespaces it skipped:
-// they were busy, and the backstop is how their applied positions advance.
+// poll reads the log of every namespace accepting rows and due, and hands them what it returned,
+// returning how many namespaces got rows. A namespace whose page came back full has more in the
+// log: it is read again once it accepts rows. A backstop poll also owes a read to the namespaces
+// it skipped: they were busy, and the backstop is how their applied positions advance.
 func (p *partitionManager) poll(ctx context.Context, r *reader, backstop bool) (int, error) {
 	accepting := p.accepting()
 	var skipped []int64
 
-	rows, err := r.poll(ctx, p.repo.Scheduler(), p.id, func(tenantNamespaceID int64) bool {
+	rows, err := r.pollTiered(ctx, p.repo.Scheduler(), p.id, func(tenantNamespaceID int64) bool {
 		ok := accepting(tenantNamespaceID)
 
 		if !ok {
@@ -296,7 +297,7 @@ func (p *partitionManager) poll(ctx context.Context, r *reader, backstop bool) (
 		}
 
 		return ok
-	})
+	}, p.idleness(), time.Now())
 
 	if err != nil {
 		return 0, err
@@ -347,6 +348,37 @@ func (p *partitionManager) accepting() func(tenantNamespaceID int64) bool {
 		m, ok := loops[tenantNamespaceID]
 
 		return !ok || m.accepting()
+	}
+}
+
+// idleness is the reader's view of the loops for the idle tier: a loop with nothing queued,
+// assigned or waiting is quiet, and may go unpolled for up to IdlePollMax; one with UP workers for
+// a third of the heartbeat timeout at most, so that a heartbeat whose wake-up was lost is still
+// read before the worker is judged silent (the SDKs heartbeat every few seconds). The loops are
+// copied as in accepting, for the same lock-order reason.
+func (p *partitionManager) idleness() idleness {
+	if p.opts.IdlePollMax <= 0 {
+		return alwaysHot
+	}
+
+	p.mu.Lock()
+	loops := maps.Clone(p.loops)
+	p.mu.Unlock()
+
+	return func(tenantNamespaceID int64) (time.Duration, bool) {
+		m, ok := loops[tenantNamespaceID]
+
+		if !ok || !m.quiet.Load() {
+			return 0, false
+		}
+
+		cap := p.opts.IdlePollMax
+
+		if m.hasWorkers.Load() && p.opts.HeartbeatTimeout > 0 {
+			cap = min(cap, p.opts.HeartbeatTimeout/3)
+		}
+
+		return cap, true
 	}
 }
 
@@ -550,7 +582,8 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 }
 
 // checkpoint writes each namespace's applied position into the process's PRIMARY row for it (design
-// 3.3): the namespace's own position, not a partition-wide one.
+// 3.3): the namespace's own position, not a partition-wide one. A namespace whose position has not
+// moved since its last checkpoint is skipped: an idle namespace costs the tick nothing.
 func (p *partitionManager) checkpoint(ctx context.Context) error {
 	p.mu.Lock()
 	loops := make([]*namespaceManager, 0, len(p.loops))
@@ -561,20 +594,17 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 	p.mu.Unlock()
 
 	positions := make([]repov2.NamespacePosition, 0, len(loops))
-	var added []*namespaceManager
+	var written []*namespaceManager
 
 	for _, m := range loops {
 		applied := m.applied.Load()
 
-		if applied <= 0 {
+		if applied <= 0 || (m.registered && applied == m.checkpointed) {
 			continue
 		}
 
 		positions = append(positions, repov2.NamespacePosition{Namespace: m.ns, Applied: applied, New: !m.registered})
-
-		if !m.registered {
-			added = append(added, m)
-		}
+		written = append(written, m)
 	}
 
 	if len(positions) == 0 {
@@ -586,8 +616,9 @@ func (p *partitionManager) checkpoint(ctx context.Context) error {
 		return err
 	}
 
-	for _, m := range added {
+	for i, m := range written {
 		m.registered = true
+		m.checkpointed = positions[i].Applied
 	}
 
 	return nil

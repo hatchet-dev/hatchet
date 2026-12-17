@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
@@ -31,6 +32,43 @@ type nsState struct {
 	// reached: the namespace's log can end below it (its last event is older, or in flight), and
 	// then the rest of the way is confirmed by the same rule
 	horizon int64
+
+	// The polling tier (review block 15). A live namespace is hot, polled every backstop tick,
+	// until idleAfter consecutive polls returned nothing new while its loop had nothing queued,
+	// assigned or waiting; it is then idle and polled on an exponential schedule from twice the
+	// tick up to its cap. A wake-up carrying anything but heartbeats makes it hot again at once.
+	emptyPolls int
+	idle       bool
+	backoff    time.Duration
+	nextPollAt time.Time
+}
+
+// idleAfter is how many consecutive polls of a quiet namespace return nothing before it is idle.
+const idleAfter = 4
+
+// hot makes the namespace hot: polled every tick from the next one on.
+func (st *nsState) hot() {
+	st.emptyPolls, st.idle, st.backoff = 0, false, 0
+}
+
+// due reports whether the namespace is read by a poll at now: always while hot or catching up.
+func (st *nsState) due(now time.Time) bool {
+	return !st.idle || !now.Before(st.nextPollAt)
+}
+
+// rest records an empty poll of a quiet namespace at now, with cap the longest it may go
+// unpolled: after idleAfter of them the namespace is idle and its next poll is one doubling
+// further away, up to cap.
+func (st *nsState) rest(now time.Time, tick, cap time.Duration) {
+	st.emptyPolls++
+
+	if st.emptyPolls < idleAfter {
+		return
+	}
+
+	st.idle = true
+	st.backoff = min(max(2*st.backoff, 2*tick), cap)
+	st.nextPollAt = now.Add(st.backoff)
 }
 
 // pendingRead is a read that moved readPos to m: the window below m clears once a clearing
@@ -85,6 +123,8 @@ type reader struct {
 	mu sync.Mutex
 
 	page int32
+	// tick is the backstop interval, the unit of the idle tier's schedule; zero: no idle tier
+	tick time.Duration
 	// chunks are the chunk tables the next poll reads, from the previous poll
 	chunks []int64
 	ns     map[int64]*nsState
@@ -95,6 +135,23 @@ type reader struct {
 func newReader(page int32, chunks []int64) *reader {
 	return &reader{page: page, chunks: chunks, ns: make(map[int64]*nsState)}
 }
+
+// newTieredReader is a reader with the idle tier: tick is the backstop interval its schedule is
+// built from. A reader without one (newReader, the OLAP follower's) polls every namespace on every
+// poll.
+func newTieredReader(page int32, tick time.Duration, chunks []int64) *reader {
+	r := newReader(page, chunks)
+	r.tick = tick
+
+	return r
+}
+
+// idleness says, for a namespace, how long it may go unpolled while idle, and whether its loop is
+// quiet (nothing queued, assigned or waiting) so that it may be idle at all.
+type idleness func(tenantNamespaceID int64) (cap time.Duration, quiet bool)
+
+// alwaysHot is the idleness of a reader without an idle tier.
+func alwaysHot(int64) (time.Duration, bool) { return 0, false }
 
 // add starts a namespace's cursor at start, catching up to horizon. A namespace already read is
 // left as it is.
@@ -145,6 +202,11 @@ func (r *reader) positions() map[int64]int64 {
 // above the horizon would turn the pages below it into one wide re-read). A wake-up row moves
 // readPos but appends no pending bound (no xid was taken): the next poll re-reads (applied, readPos]
 // and its bound covers it.
+//
+// A wake-up is activity: it makes an idle namespace hot, so that a sibling wake-up the bus lost
+// is found by the next tick. A worker's heartbeat alone is not: it is applied from the row here,
+// and the heartbeat timeout bounds the idle cap of a namespace with workers (idleness), so a
+// heartbeat whose wake-up was lost is still read in time.
 func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -156,6 +218,10 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 
 		if !ok || !st.live() || row.ID <= st.applied {
 			continue
+		}
+
+		if row.Kind != repov2.EventKindWorkerHeartbeat {
+			st.hot()
 		}
 
 		if _, ok := st.seen[row.ID]; ok {
@@ -173,9 +239,24 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 	return out
 }
 
-// poll runs one batched read of every namespace that is accepting rows and returns, by namespace,
-// the rows not returned before, in id order. A namespace that is not accepting is left out
-// entirely, its positions untouched: nothing of it was re-read, so nothing of it may clear.
+// promote makes the namespaces hot: their wake-ups overflowed, and the log is read for them.
+func (r *reader) promote(tenantNamespaceIDs []int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for _, id := range tenantNamespaceIDs {
+		if st, ok := r.ns[id]; ok {
+			st.hot()
+		}
+	}
+}
+
+// poll runs one batched read of every namespace that is accepting rows and due at now and
+// returns, by namespace, the rows not returned before, in id order. A namespace that is not
+// accepting, or idle and not due yet, is left out entirely, its positions untouched: nothing of it
+// was re-read, so nothing of it may clear. When no namespace is due the database is not read at
+// all. After the read, a namespace that got nothing while its loop is quiet (idleness) moves
+// toward or along the idle schedule; one that got rows is hot.
 //
 // Statement order inside the batch is the whole correctness argument (POC A, B3):
 //
@@ -190,10 +271,21 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 // S.xmin >= X: those transactions have all ended, and because S precedes that poll's re-read,
 // whatever they committed is visible to it.
 func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, partitionID int16, accepting func(tenantNamespaceID int64) bool) (map[int64][]repov2.EventRow, error) {
+	return r.pollTiered(ctx, repo, partitionID, accepting, alwaysHot, time.Now())
+}
+
+// pollTiered is poll with the idle tier: idle says which namespaces may rest and for how long, and
+// now is the poll's instant.
+func (r *reader) pollTiered(ctx context.Context, repo repov2.SchedulerRepository, partitionID int16, accepting func(tenantNamespaceID int64) bool, idle idleness, now time.Time) (map[int64][]repov2.EventRow, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	read := slices.DeleteFunc(slices.Clone(r.order), func(id int64) bool { return !accepting(id) })
+	read := slices.DeleteFunc(slices.Clone(r.order), func(id int64) bool { return !accepting(id) || !r.ns[id].due(now) })
+
+	if len(read) == 0 && len(r.ns) > 0 {
+		return nil, nil
+	}
+
 	cursors := make([]repov2.NamespaceCursor, 0, len(read))
 
 	for _, id := range read {
@@ -263,11 +355,46 @@ func (r *reader) poll(ctx context.Context, repo repov2.SchedulerRepository, part
 		if len(got) > 0 {
 			out[id] = got
 		}
+
+		r.tier(st, id, len(got), idle, now)
 	}
 
 	r.retain(res)
 
 	return out, nil
+}
+
+// tier moves a namespace along the polling tiers after a poll that returned got rows for it.
+func (r *reader) tier(st *nsState, id int64, got int, idle idleness, now time.Time) {
+	if got > 0 || !st.live() || r.tick <= 0 {
+		st.hot()
+		return
+	}
+
+	cap, quiet := idle(id)
+
+	if !quiet || cap <= 0 {
+		st.hot()
+		return
+	}
+
+	st.rest(now, r.tick, cap)
+}
+
+// idleCount is how many namespaces are idle, for the log.
+func (r *reader) idleCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	n := 0
+
+	for _, st := range r.ns {
+		if st.idle {
+			n++
+		}
+	}
+
+	return n
 }
 
 // retain replaces the chunk list with the poll's, keeping a chunk that left it (sealed) while this
