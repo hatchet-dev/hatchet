@@ -274,6 +274,18 @@ func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Con
 		SlotRequests:     task.SlotRequests,
 	}
 
+	// the slot types are resource names (the column's domain); a request of no units is refused
+	// here, where the message names the task, before the writer and the table's CHECK do
+	for slotType, units := range task.SlotRequests {
+		if err := validateResourceName("slot type", slotType); err != nil {
+			return opts, fmt.Errorf("task %q: %w", task.ReadableId, err)
+		}
+
+		if units <= 0 {
+			return opts, fmt.Errorf("task %q requests %d units of slot type %q: a slot request must be a positive number of units", task.ReadableId, units, slotType)
+		}
+	}
+
 	if task.Timeout != "" {
 		if opts.ExecutionTimeout, err = time.ParseDuration(task.Timeout); err != nil {
 			return opts, fmt.Errorf("invalid timeout %q: %w", task.Timeout, err)
