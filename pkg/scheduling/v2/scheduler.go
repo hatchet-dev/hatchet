@@ -185,7 +185,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		invocation:     row.InvocationCount.Int32,
 		lastEventID:    row.LastEventID,
 		concurrency:    concurrency,
-		affinity:       newAffinity(row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
+		affinity:       affinityOf(row.IsDag, row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
 		reassigns:      row.InternalRetryCount,
 	}
 

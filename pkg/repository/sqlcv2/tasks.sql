@@ -250,7 +250,8 @@ SELECT
         SELECT COALESCE(jsonb_object_agg(r.slot_type, r.units), '{}'::jsonb)
         FROM v2_task_version_slot_request r
         WHERE r.task_version_id = v.id
-    )::jsonb AS slots
+    )::jsonb AS slots,
+    EXISTS (SELECT 1 FROM v2_dag_version dv WHERE dv.task_version_id = v.id)::boolean AS is_dag
 FROM
     v2_active_runs t
 JOIN

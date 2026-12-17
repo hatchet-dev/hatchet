@@ -24,8 +24,11 @@ type TaskCreatedHeader struct {
 	Priority      int32     `json:"priority"`
 	// IsDurable: the task keeps a durable log (the version's is_durable); Slots is what it needs
 	// free on its worker, units by slot type (the version's slot request rows, never empty)
-	IsDurable           bool                    `json:"is_durable,omitempty"`
-	Slots               map[string]int32        `json:"slots,omitempty"`
+	IsDurable bool             `json:"is_durable,omitempty"`
+	Slots     map[string]int32 `json:"slots,omitempty"`
+	// IsDAG: the run is a DAG's, which the namespace's DAG operator runs; its sticky strategy,
+	// desired worker and desired worker labels below are its steps' (dagStepTask), not its own
+	IsDAG               bool                    `json:"is_dag,omitempty"`
 	Sticky              sqlcv2.V2StickyStrategy `json:"sticky"`
 	DesiredWorker       *uuid.UUID              `json:"desired_worker_id,omitempty"`
 	DesiredWorkerLabels json.RawMessage         `json:"desired_worker_labels,omitempty"`

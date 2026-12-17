@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -167,7 +168,7 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		rateLimits:     h.RateLimits,
 		attempt:        h.Attempt,
 		execTimeout:    execTimeout(h.IsDurable, h.ExecutionTimeout),
-		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
+		affinity:       affinityOf(h.IsDAG, h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
 		maxReassigns:   h.MaxReassignments,
 	}
 
@@ -258,6 +259,17 @@ func (s *scheduler) timeoutRefreshed(t *task, h repov2.TimeoutRefreshedHeader) {
 	if t.state == taskAssigned && t.attempt == h.Attempt && !t.timeoutAt.IsZero() {
 		t.timeoutAt = t.timeoutAt.Add(h.Increment)
 	}
+}
+
+// affinityOf is the affinity a task's own assignment is ranked by. A DAG run's sticky strategy,
+// desired worker and labels steer its steps (the run itself goes to the namespace's DAG operator,
+// which no label of a user's worker names), so the run has none.
+func affinityOf(isDAG bool, sticky sqlcv2.V2StickyStrategy, desiredWorker *uuid.UUID, labels json.RawMessage) affinity {
+	if isDAG {
+		return newAffinity(sqlcv2.V2StickyStrategyNONE, nil, nil)
+	}
+
+	return newAffinity(sticky, desiredWorker, labels)
 }
 
 // execTimeout is the deadline a task's assignments run under. A durable task is held by its
