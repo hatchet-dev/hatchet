@@ -131,3 +131,53 @@ func TestWaitRegisteredAndReadFromTheDatabaseIsHeldOnce(t *testing.T) {
 	require.Len(t, s.timers, 1)
 	require.Len(t, s.pass(t0.Add(time.Minute)).Waits, 1)
 }
+
+func eventWait(key, scope string, group uuid.UUID) repov2.WaitCondition {
+	return repov2.WaitCondition{Kind: sqlcv2.V2WaitKindUSEREVENT, ReadableDataKey: key, Action: "CREATE", OrGroupID: group, EventKey: key, EventScope: scope}
+}
+
+func pushed(eventID int64, key, scope string) repov2.EventRow {
+	return row(eventID, id(5, int(eventID)), repov2.EventKindUserEventReceived, map[string]any{"namespace": "default", "key": key, "scope": scope})
+}
+
+func TestScopedConditionMatchesOnlyItsScope(t *testing.T) {
+	s := waiting(0)
+	s.apply(waitCreated(4, taskID(1), 1, eventWait("k", "a", uuid.New())))
+
+	s.apply(pushed(5, "k", "b"))
+	s.apply(pushed(6, "k", ""))
+	require.Empty(t, s.pass(t0).Waits)
+
+	s.apply(pushed(7, "k", "a"))
+	d := s.pass(t0)
+	require.Len(t, d.Waits, 1)
+	require.Equal(t, int64(7), d.Waits[0].Events[0].EventID)
+}
+
+func TestLookbackMatchIsSatisfiedOnRegistration(t *testing.T) {
+	s := waiting(0)
+	group := uuid.New()
+	matched := eventWait("k", "", group)
+	matched.Matched = &repov2.WaitEvent{Action: "CREATE", ReadableDataKey: "k", ChunkID: 1, TopicID: id(5, 1), EventID: 1}
+
+	s.apply(waitCreated(4, taskID(1), 1, matched, eventWait("other", "", uuid.New())))
+	require.Empty(t, s.pass(t0).Waits, "the other or-group is still waiting")
+
+	s.apply(pushed(5, "other", ""))
+	d := s.pass(t0)
+	require.Len(t, d.Waits, 1)
+	require.ElementsMatch(t, []int64{1, 5}, []int64{d.Waits[0].Events[0].EventID, d.Waits[0].Events[1].EventID})
+}
+
+func TestNodeRegisteredAgainAfterItsSatisfactionIsHeld(t *testing.T) {
+	s := waiting(0)
+	s.apply(waitCreated(4, taskID(1), 1, sleep("k", uuid.New(), time.Second)))
+	require.Len(t, s.pass(t0.Add(time.Second)).Waits, 1)
+	s.apply(waitSatisfied(5, taskID(1), 1))
+
+	// a reset runs the node anew
+	s.apply(waitCreated(9, taskID(1), 1, sleep("k", uuid.New(), 2*time.Second)))
+	require.NotNil(t, s.waitOf(waitKey{task: taskID(1), node: 1}))
+	require.Empty(t, s.pass(t0.Add(time.Second)).Waits)
+	require.Len(t, s.pass(t0.Add(2*time.Second)).Waits, 1)
+}

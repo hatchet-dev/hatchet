@@ -22,6 +22,10 @@ type replayOf struct {
 	invocationCount int32
 	latestNode      int64
 	attempt         int32
+	// branch is the durable task's current branch: 1, and one more for each reset
+	branch int64
+	// branchedFrom is the node a reset reopens the log before
+	branchedFrom int64
 }
 
 // ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
@@ -35,7 +39,7 @@ func (r *viewController) ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids
 	seen := make(map[uuid.UUID]bool, len(ids))
 
 	for _, id := range ids {
-		runID, ok, err := r.replayRun(ctx, tenantID, id, uuid.Nil, seen)
+		runID, ok, err := r.replayRun(ctx, tenantID, id, uuid.Nil, nil, seen)
 
 		if err != nil {
 			return replayed, err
@@ -127,8 +131,9 @@ func (r *viewController) replayPoint(ctx context.Context, tenantID uuid.UUID, ru
 	return from, nil
 }
 
-// replayRun replays the run; fromStep, for a DAG run, is the task of the step it is replayed from.
-func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep uuid.UUID, seen map[uuid.UUID]bool) (uuid.UUID, bool, error) {
+// replayRun replays the run; fromStep, for a DAG run, is the task of the step it is replayed from,
+// and reset, for a durable task, the branch and node it is reset from.
+func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep uuid.UUID, reset *DurableReset, seen map[uuid.UUID]bool) (uuid.UUID, bool, error) {
 	if seen[id] {
 		return id, false, nil
 	}
@@ -188,6 +193,10 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 				return id, false, err
 			}
 
+			if created.BranchedFrom > 0 {
+				from.branch++
+			}
+
 			if input, err = BodyOf(ev.Payload); err != nil {
 				return id, false, err
 			}
@@ -221,13 +230,31 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 	}
 
 	if created.Waiter != nil && created.Waiter.DAG {
-		return r.replayRun(ctx, tenantID, created.Waiter.TaskID, id, seen)
+		return r.replayRun(ctx, tenantID, created.Waiter.TaskID, id, reset, seen)
 	}
 
 	cfg, err := r.configs.Get(ctx, created.TaskVersionID)
 
 	if err != nil {
 		return id, false, fmt.Errorf("could not read the version of %s: %w", id, err)
+	}
+
+	if reset != nil {
+		from.branch++
+
+		if !cfg.IsDurable() {
+			return id, false, &InvalidResetError{msg: fmt.Sprintf("%s is not a durable task", id)}
+		}
+
+		if reset.BranchID != from.branch {
+			return id, false, &InvalidResetError{msg: fmt.Sprintf("branch %d is not the current branch of durable task %s, which is %d", reset.BranchID, id, from.branch)}
+		}
+
+		if reset.NodeID < 1 || reset.NodeID > from.latestNode {
+			return id, false, &InvalidResetError{msg: fmt.Sprintf("durable task %s has no node %d on branch %d", id, reset.NodeID, reset.BranchID)}
+		}
+
+		from.latestNode, from.branchedFrom = reset.NodeID-1, reset.NodeID
 	}
 
 	var kept []*keptStep
@@ -308,6 +335,34 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 	return id, true, nil
 }
 
+// DurableReset is where a durable task is reset from: a node of its current branch.
+type DurableReset struct {
+	NodeID   int64
+	BranchID int64
+}
+
+// InvalidResetError is a reset the task's log cannot take.
+type InvalidResetError struct{ msg string }
+
+func (e *InvalidResetError) Error() string { return e.msg }
+
+// ResetDurableTask runs a finalized durable task again from a node of its log: the new invocation
+// replays the entries before the node and runs the rest anew, as the task's next branch, which it
+// returns. The log keeps the entries it replaces: a node created again reads as its latest.
+func (r *viewController) ResetDurableTask(ctx context.Context, tenantID, taskID uuid.UUID, reset DurableReset) (int64, error) {
+	_, ok, err := r.replayRun(ctx, tenantID, taskID, uuid.Nil, &reset, map[uuid.UUID]bool{})
+
+	if err != nil {
+		return 0, err
+	}
+
+	if !ok {
+		return 0, &InvalidResetError{msg: fmt.Sprintf("durable task %s is still running, or does not exist", taskID)}
+	}
+
+	return reset.BranchID + 1, nil
+}
+
 // keptStep is a DAG step's entry, as a replay from another step carries it over.
 type keptStep struct {
 	entry     DurableEntryHeader
@@ -376,6 +431,11 @@ type DurableLogEntry struct {
 	// Superseded: the entry was written before the run was last replayed
 	Superseded bool
 	Satisfied  bool
+	// SatisfiedEventID is the event that satisfied it: the log's satisfaction order
+	SatisfiedEventID int64
+	// SatisfiedAfterNode is the log's last node when the entry was satisfied: a replay
+	// resumes its waiter only once it has created that node again
+	SatisfiedAfterNode int64
 	// Status and Payload are a satisfied entry's: the result the worker gets, or its error
 	Status  string
 	Payload []byte
@@ -412,6 +472,8 @@ func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uu
 	var created int
 	runOf := make(map[int64]int)
 
+	var lastNode int64
+
 	for _, ev := range events {
 		kind := EventKind(ev.Kind)
 
@@ -436,12 +498,12 @@ func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uu
 		}
 
 		if kind == EventKindDurableEntryCreated {
-			e, ok := entries[h.NodeID]
-
-			if !ok {
-				e = &DurableLogEntry{NodeID: h.NodeID}
-				entries[h.NodeID] = e
-			}
+			// a node created again is a wait re-armed, which was never satisfied, or a node a reset
+			// runs anew: either way its earlier satisfaction is not the entry's
+			e := &DurableLogEntry{NodeID: h.NodeID}
+			entries[h.NodeID] = e
+			// nodes are created in sequence on a branch, so the last created is the log's end
+			lastNode = h.NodeID
 
 			e.Kind, e.Conditions, e.Key, e.SpawnKey, e.DAG, e.Step, e.Skipped = h.Kind, h.Conditions, h.Key, h.SpawnKey, h.DAG, h.Step, h.Skipped
 			runOf[h.NodeID] = created
@@ -459,7 +521,7 @@ func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uu
 			continue
 		}
 
-		e.Satisfied, e.Status = true, h.Status
+		e.Satisfied, e.Status, e.SatisfiedEventID, e.SatisfiedAfterNode = true, h.Status, ev.ID, lastNode
 
 		if e.Payload, err = BodyOf(ev.Payload); err != nil {
 			return nil, err
@@ -503,7 +565,12 @@ func (r *viewController) finalBody(ctx context.Context, tenantID, runID uuid.UUI
 
 	_, body, err := r.ReadEvent(ctx, place.TenantNamespaceID, chunks, runID, runs[0].Final.EventID)
 
-	return body, err
+	if err != nil || runs[0].Final.Status != TaskFinalStatusCompleted {
+		return body, err
+	}
+
+	// the child's output as it returned it, which a spawner of another name reads too
+	return UnwrapOutput(body, TaskName(runs[0].DisplayName, runs[0].ActionID), runs[0].DisplayName), nil
 }
 
 // ReadRunInput reads the input a run was created with.

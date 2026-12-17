@@ -39,6 +39,7 @@ func (s *scheduler) pass(now time.Time) decisions {
 	s.orphaned(now, &given)
 	given.fails = append(given.fails, s.timedOut(now)...)
 	d.Requeues, d.Fails = given.requeues, given.fails
+	d.Requeues = append(d.Requeues, s.restored()...)
 	d.Waits = s.wake(now)
 	nextRetry := s.retryDue(now)
 
@@ -161,7 +162,7 @@ func (s *scheduler) timedOut(now time.Time) []repov2.Fail {
 	var out []repov2.Fail
 
 	overrun := func(t *task) bool {
-		return t.state == taskAssigned && t.pending == nil && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
+		return (t.state == taskAssigned || t.state == taskEvicted) && t.pending == nil && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
 	}
 
 	for _, t := range inOrder(s.tasks, overrun) {
@@ -325,6 +326,7 @@ func (s *scheduler) satisfiedMessage(d delivery) *repov2.DispatchMessage {
 		SatisfiedStatus:   d.status,
 		SatisfiedChunkID:  d.chunkID,
 		SatisfiedEventID:  d.eventID,
+		SatisfiedOrder:    d.order,
 		SatisfiedDAG:      d.DAG,
 	}
 }

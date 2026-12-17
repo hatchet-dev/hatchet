@@ -182,6 +182,10 @@ SELECT
 SELECT
     create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
 
+-- name: CreateOlapEventPartition :one
+SELECT
+    create_v2_uuid7_range_partition('v2_olap_event', @target_date::date);
+
 -- name: AssertPartitionOwner :batchexec
 -- Fencing: aborts the batch it rides in when the process no longer holds the partition under the
 -- generation its claim gave it.

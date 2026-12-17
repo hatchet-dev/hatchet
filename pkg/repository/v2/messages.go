@@ -79,6 +79,9 @@ type DispatchMessage struct {
 	// LatestNodeID is the last node of a durable task's log at the time of the assignment: zero
 	// unless an earlier invocation got as far as writing to it.
 	LatestNodeID *int64 `json:"latest_node_id,omitempty"`
+	// LatestSatisfiedOrder is the order of the log's last satisfied entry at the time of the
+	// assignment: the invocation is told of the entries satisfied after it in their order
+	LatestSatisfiedOrder *int64 `json:"latest_satisfied_order,omitempty"`
 	// Waiter is who waits on the task, so that whoever finalizes it can satisfy the wait
 	Waiter *Waiter `json:"waiter,omitempty"`
 
@@ -87,6 +90,7 @@ type DispatchMessage struct {
 	SatisfiedByTask  uuid.UUID `json:"satisfied_by_task,omitempty"`
 	SatisfiedStatus  string    `json:"satisfied_status,omitempty"`
 	SatisfiedChunkID int64     `json:"satisfied_chunk_id,omitempty"`
+	SatisfiedOrder   int64     `json:"satisfied_order,omitempty"`
 	SatisfiedEventID int64     `json:"satisfied_event_id,omitempty"`
 	// SatisfiedDAG: the waiting task is a DAG run, whose operator reads a step's result as the
 	// output the step returned (the dispatcher unwraps the {name: output} body for it)

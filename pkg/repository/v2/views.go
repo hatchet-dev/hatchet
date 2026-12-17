@@ -125,6 +125,13 @@ type ViewController interface {
 	// ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
 	// those it replayed.
 	ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
+	ResetDurableTask(ctx context.Context, tenantID, taskID uuid.UUID, reset DurableReset) (int64, error)
+	EvictTask(ctx context.Context, tenantID, taskID uuid.UUID, invocation int32, reason string) (bool, error)
+	RestoreTask(ctx context.Context, tenantID, taskID uuid.UUID) (bool, error)
+	PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) error
+	GetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress) (*StreamState, error)
+	ReadStream(ctx context.Context, tenantID uuid.UUID, st *StreamState, after StreamCursor, limit int) ([]StreamEntry, error)
+	ResetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress, at *StreamCursor) error
 
 	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
 	// and labels.

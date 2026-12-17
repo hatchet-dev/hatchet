@@ -19,6 +19,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -245,6 +246,7 @@ func (d *Dispatcher) taskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (
 		namespace:       info.Namespace,
 		taskName:        repov2.TaskName(info.VersionName, info.ActionID),
 		isDurable:       info.IsDurable,
+		dagRun:          repository.IsDAGOrchestratorActionId(info.ActionID),
 		attempt:         info.Attempt,
 		waiter:          info.Waiter,
 		invocationCount: info.InvocationCount,
@@ -511,7 +513,7 @@ func (d *Dispatcher) end(ctx context.Context, tenantID, taskID uuid.UUID, info *
 
 	// the entry this task satisfied is committed; its waiter's stream is on this process
 	if satisfied != nil {
-		d.sendSatisfied(ctx, satisfied)
+		d.deliverInOrder(ctx, satisfied)
 	}
 
 	return nil
@@ -845,7 +847,19 @@ func (d *Dispatcher) ReleaseSlot(ctx context.Context, tenantID uuid.UUID, req *c
 }
 
 func (d *Dispatcher) RestoreEvictedTask(ctx context.Context, tenantID uuid.UUID, req *contracts.RestoreEvictedTaskRequest) (*contracts.RestoreEvictedTaskResponse, error) {
-	return nil, errUnimplemented
+	taskID, err := uuid.Parse(req.TaskRunExternalId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid task_run_external_id: %w", err))
+	}
+
+	requeued, err := d.repo.Views().RestoreTask(ctx, tenantID, taskID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &contracts.RestoreEvictedTaskResponse{Requeued: requeued}, nil
 }
 
 func (d *Dispatcher) GetVersion(ctx context.Context, tenantID uuid.UUID, req *contracts.GetVersionRequest) (*contracts.GetVersionResponse, error) {

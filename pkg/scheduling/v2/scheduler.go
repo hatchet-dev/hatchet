@@ -48,6 +48,8 @@ type scheduler struct {
 	rateLimits map[string]*rateLimit
 	// pauses are the definition versions' pause states, by version
 	pauses map[uuid.UUID]versionPause
+	// restores are the evicted tasks whose log has moved on, to be queued again
+	restores map[uuid.UUID]struct{}
 
 	// waits are the durable waits on sleeps and user events held in memory, by task then node:
 	// every wait with an event condition, and the waits on sleeps alone whose first sleep is due
@@ -95,6 +97,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		waitHorizon:       opts.WaitHorizon,
 		ready:             make(map[waitKey]*wait),
 		waitTombstones:    make(map[waitKey]int64),
+		restores:          make(map[uuid.UUID]struct{}),
 		eventWaits:        make(map[string]map[waitKey]struct{}),
 	}
 }
@@ -203,13 +206,18 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		t.slotType = repov2.SlotTypeDurable
 	}
 
-	t.execTimeout = execTimeout(t.slotType, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
+	t.execTimeout = execTimeout(t.actionID, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
 
 	if row.TimeoutAt.Valid {
 		t.timeoutAt = row.TimeoutAt.Time
 	}
 
 	s.add(t)
+
+	if row.Status == sqlcv2.V2RunActiveStatusEVICTED {
+		t.state = taskEvicted
+		return
+	}
 
 	if row.Status != sqlcv2.V2RunActiveStatusASSIGNED && row.Status != sqlcv2.V2RunActiveStatusRUNNING {
 		if row.RetryAfter.Valid {

@@ -21,10 +21,15 @@ const (
 	EventKindTaskAssignmentLost EventKind = 18
 	// EventKindTaskTimeoutRefreshed moves the current attempt's execution deadline (RefreshTimeout)
 	EventKindTaskTimeoutRefreshed EventKind = 19
+	// EventKindTaskEvicted: a durable task's worker gave it up while it waits (EvictTask)
+	EventKindTaskEvicted EventKind = 20
 
 	EventKindDurableEntryCreated      EventKind = 30
 	EventKindDurableEntrySatisfied    EventKind = 31
 	EventKindDurableInvocationStarted EventKind = 34
+
+	// EventKindStreamMessage is a durable stream's message (PublishStream)
+	EventKindStreamMessage EventKind = 40
 
 	EventKindUserEventReceived EventKind = 50
 

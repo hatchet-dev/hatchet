@@ -2,11 +2,14 @@ package v2
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -125,9 +129,12 @@ func (d *Dispatcher) durableLoop(ctx context.Context, tenantID uuid.UUID, sessio
 				return err
 			}
 		case *contracts.DurableTaskRequest_WorkerStatus:
-			// liveness only in the prototype: ordered redelivery after a reconnect is not built
+			d.handleWorkerStatus(ctx, tenantID, session, registered, msg.WorkerStatus)
+		case *contracts.DurableTaskRequest_EvictInvocation:
+			if err := d.handleEvictInvocation(ctx, tenantID, session, msg.EvictInvocation); err != nil {
+				return err
+			}
 		default:
-			// eviction is not part of the prototype
 			d.l.Warn().Msgf("v2 dispatcher: unsupported durable task request %T", msg)
 		}
 	}
@@ -377,7 +384,7 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		return true, err
 	}
 
-	d.sendKnown(ctx, tenantID, taskID, req.InvocationCount, known)
+	d.sendKnown(ctx, tenantID, taskID, req.InvocationCount, enumerables.Filter(known, func(e *repov2.DurableLogEntry) bool { return !parent.unreleasedNode[e.NodeID] }))
 
 	return true, nil
 }
@@ -516,7 +523,7 @@ func (d *Dispatcher) handleWaitFor(ctx context.Context, tenantID, taskID uuid.UU
 		return true, err
 	}
 
-	if known != nil {
+	if known != nil && !parent.unreleasedNode[known.NodeID] {
 		d.sendKnown(ctx, tenantID, taskID, req.InvocationCount, []*repov2.DurableLogEntry{known})
 	}
 
@@ -635,10 +642,16 @@ func (d *Dispatcher) replayNext(ctx context.Context, tenantID, taskID uuid.UUID,
 		return nil, err
 	}
 
+	if parent.unreleasedNode == nil {
+		orderLog(parent)
+	}
+
 	node := parent.replayed + 1
 
 	if node > parent.nextNodeID {
 		parent.replays, parent.log = false, nil
+		d.releaseInOrder(ctx, tenantID, taskID, parent, node)
+
 		return nil, nil
 	}
 
@@ -656,6 +669,7 @@ func (d *Dispatcher) replayNext(ctx context.Context, tenantID, taskID uuid.UUID,
 	}
 
 	parent.replayed = node
+	d.releaseInOrder(ctx, tenantID, taskID, parent, node)
 
 	return e, nil
 }
@@ -806,7 +820,12 @@ func waitConditions(req *contracts.DurableEventListenerConditions, now time.Time
 			return nil, err
 		}
 
-		c.Kind, c.EventKey = sqlcv2.V2WaitKindUSEREVENT, ec.GetUserEventKey()
+		c.Kind, c.EventKey, c.EventScope = sqlcv2.V2WaitKindUSEREVENT, ec.GetUserEventKey(), ec.GetEventScope()
+
+		if ec.ConsiderEventsSince != nil {
+			since := ec.GetConsiderEventsSince().AsTime()
+			c.Since = &since
+		}
 		out = append(out, c)
 	}
 
@@ -834,8 +853,8 @@ func (d *Dispatcher) sendSatisfied(ctx context.Context, e *repov2.SatisfiedEntry
 	session, ok := d.durableByTask.Load(taskID)
 
 	if !ok {
-		// The stream that spawned the entry is gone. Redelivery on reconnect (the worker's
-		// worker_status request) is not built in the prototype.
+		// the stream that spawned the entry is gone: the worker's status on the stream it
+		// reconnects on has it sent then (handleWorkerStatus)
 		d.l.Warn().Str("task_id", taskID.String()).Msg("v2 dispatcher: no durable stream for satisfied entry")
 		return
 	}
@@ -880,4 +899,244 @@ func (d *Dispatcher) sendSatisfied(ctx context.Context, e *repov2.SatisfiedEntry
 	if err != nil {
 		d.l.Error().Err(err).Str("task_id", taskID.String()).Msg("v2 dispatcher: could not send satisfied entry")
 	}
+}
+
+// handleEvictInvocation gives up the waiting invocation its worker evicted. The worker holds the
+// invocation until it is acked, also when there was nothing left to evict: a stale invocation's
+// eviction changes nothing.
+func (d *Dispatcher) handleEvictInvocation(ctx context.Context, tenantID uuid.UUID, session *durableSession, req *contracts.DurableTaskEvictInvocationRequest) error {
+	fail := func(msg string) error {
+		return session.send(&contracts.DurableTaskResponse{Message: &contracts.DurableTaskResponse_Error{Error: &contracts.DurableTaskErrorResponse{
+			Ref:          &contracts.DurableEventLogEntryRef{DurableTaskExternalId: req.DurableTaskExternalId, InvocationCount: req.InvocationCount},
+			ErrorMessage: msg,
+		}}})
+	}
+
+	taskID, err := uuid.Parse(req.DurableTaskExternalId)
+
+	if err != nil {
+		return fail(fmt.Sprintf("invalid durable_task_external_id: %v", err))
+	}
+
+	reason := req.GetReason()
+
+	if reason == "" {
+		reason = "Task paused and evicted from worker"
+	}
+
+	evicted, err := d.repo.Views().EvictTask(ctx, tenantID, taskID, req.InvocationCount, reason)
+
+	if err != nil {
+		d.l.Error().Err(err).Str("task_id", taskID.String()).Msg("v2 dispatcher: could not evict durable task")
+		return fail("failed to evict task")
+	}
+
+	if evicted {
+		if t, ok := d.tasks.Load(taskID); ok && t.invocationCount == req.InvocationCount {
+			d.tasks.CompareAndDelete(taskID, t)
+		}
+	}
+
+	return session.send(&contracts.DurableTaskResponse{Message: &contracts.DurableTaskResponse_EvictionAck{EvictionAck: &contracts.DurableTaskEvictionAckResponse{
+		InvocationCount:       req.InvocationCount,
+		DurableTaskExternalId: req.DurableTaskExternalId,
+	}}})
+}
+
+// orderLog queues a replaying invocation's satisfied entries in the order they were first
+// satisfied. The worker hands each result to its waiter in the order it got them, so releasing them
+// in that order, each once the replay has created the nodes that existed when it was satisfied,
+// resumes coroutines that ran concurrently as they did, and they spawn and wait in the same node
+// order. Called with parent.mu held.
+func orderLog(parent *inflightTask) {
+	parent.unreleasedNode = make(map[int64]bool)
+
+	parent.unreleased = enumerables.Filter(slices.Collect(maps.Values(parent.log)), func(e *repov2.DurableLogEntry) bool {
+		// a memo's value comes with its ack; a node past the log's end is no part of this branch
+		return e.Satisfied && e.Kind != repov2.DurableEntryKindMemo && e.NodeID <= parent.nextNodeID
+	})
+
+	slices.SortFunc(parent.unreleased, func(a, b *repov2.DurableLogEntry) int {
+		return cmp.Compare(a.SatisfiedEventID, b.SatisfiedEventID)
+	})
+
+	for _, e := range parent.unreleased {
+		parent.unreleasedNode[e.NodeID] = true
+	}
+}
+
+// releaseInOrder sends the queued results the replay has reached, having created node. Called with
+// parent.mu held.
+func (d *Dispatcher) releaseInOrder(ctx context.Context, tenantID, taskID uuid.UUID, parent *inflightTask, node int64) {
+	for len(parent.unreleased) > 0 && parent.unreleased[0].SatisfiedAfterNode <= node {
+		e := parent.unreleased[0]
+		parent.unreleased = parent.unreleased[1:]
+		delete(parent.unreleasedNode, e.NodeID)
+
+		d.sendSatisfied(ctx, &repov2.SatisfiedEntry{
+			Waiter:          repov2.Waiter{TaskID: taskID, NodeID: e.NodeID, DAG: e.DAG},
+			TenantID:        tenantID,
+			InvocationCount: parent.invocationCount,
+			Status:          e.Status,
+			Payload:         e.Payload,
+		})
+	}
+
+	if len(parent.unreleased) == 0 {
+		d.flushHeld(ctx, parent)
+	}
+}
+
+// handleWorkerStatus takes over the durable tasks a worker waits on, as it reports them on a
+// stream it reconnected: their completions go to this stream from here on, and an entry satisfied
+// while the worker was away, whose delivery found no stream, is sent now.
+func (d *Dispatcher) handleWorkerStatus(ctx context.Context, tenantID uuid.UUID, session *durableSession, registered *[]uuid.UUID, req *contracts.DurableTaskWorkerStatusRequest) {
+	type invocation struct {
+		taskID uuid.UUID
+		count  int32
+	}
+
+	waiting := make(map[invocation][]int64)
+
+	for _, e := range req.GetWaitingEntries() {
+		taskID, err := uuid.Parse(e.GetDurableTaskExternalId())
+
+		if err != nil {
+			continue
+		}
+
+		key := invocation{taskID, e.GetInvocationCount()}
+		waiting[key] = append(waiting[key], e.GetNodeId())
+	}
+
+	for inv, nodes := range waiting {
+		if err := d.resendWaiting(ctx, tenantID, session, registered, inv.taskID, inv.count, nodes); err != nil {
+			d.l.Error().Err(err).Str("task_id", inv.taskID.String()).Msg("v2 dispatcher: could not take over a reconnected durable task")
+		}
+	}
+}
+
+func (d *Dispatcher) resendWaiting(ctx context.Context, tenantID uuid.UUID, session *durableSession, registered *[]uuid.UUID, taskID uuid.UUID, count int32, nodes []int64) error {
+	parent, err := d.taskInfo(ctx, tenantID, taskID)
+
+	if err != nil {
+		return err
+	}
+
+	parent.mu.Lock()
+	defer parent.mu.Unlock()
+
+	// a status of an invocation that is no longer current takes over nothing
+	if parent.current(taskID, count) != nil {
+		return nil
+	}
+
+	// the SDK repeats its status for every wait and for each one still pending after a while; only
+	// the first on a new stream can find a delivery that went missing, so only it reads the log
+	if prev, ok := d.durableByTask.Load(taskID); ok && prev == session {
+		return nil
+	}
+
+	d.durableByTask.Store(taskID, session)
+
+	*registered = append(*registered, taskID)
+
+	log, err := d.repo.Views().ReadDurableLog(ctx, tenantID, taskID)
+
+	if err != nil {
+		return err
+	}
+
+	var known []*repov2.DurableLogEntry
+
+	for _, node := range nodes {
+		// a replay's results go out in their recorded order, which releaseInOrder keeps
+		if e, ok := log[node]; ok && !parent.unreleasedNode[node] {
+			known = append(known, e)
+		}
+	}
+
+	d.sendKnown(ctx, tenantID, taskID, count, known)
+
+	return nil
+}
+
+// orderGapWait is how long a completion that came ahead of its satisfied order waits for the ones
+// before it. They come from other processes through pubsub, a few milliseconds behind; one that
+// never comes (its delivery found no stream) holds the rest back no longer than this.
+const orderGapWait = 250 * time.Millisecond
+
+// deliverInOrder sends a live completion to its worker in the order the task's entries were
+// satisfied. The worker resumes waiters in the order it gets their results, which decides the order
+// concurrent branches append to the log in; a replay releases the results in satisfied order
+// (releaseInOrder), so it resumes them as the first run did only if the first run got them so.
+func (d *Dispatcher) deliverInOrder(ctx context.Context, e *repov2.SatisfiedEntry) {
+	t, ok := d.tasks.Load(e.TaskID)
+
+	if !ok || e.SatisfiedOrder == 0 {
+		d.sendSatisfied(ctx, e)
+		return
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if !t.ordersKnown || e.InvocationCount != t.invocationCount || e.SatisfiedOrder <= t.sentOrder {
+		d.sendSatisfied(ctx, e)
+		return
+	}
+
+	if t.held == nil {
+		t.held = make(map[int64]*repov2.SatisfiedEntry)
+	}
+
+	t.held[e.SatisfiedOrder] = e
+	d.flushHeld(ctx, t)
+}
+
+// replayPending: the invocation replays a log whose earlier results it has yet to release, which
+// were satisfied before any completion that comes live, including before its first request has
+// read the log. A DAG run's operator replays its log by other means (operator.go). Called with
+// t.mu held.
+func (t *inflightTask) replayPending() bool {
+	return !t.dagRun && t.replays && (t.unreleasedNode == nil || len(t.unreleased) > 0)
+}
+
+// flushHeld sends the held completions that are next in order, once the replay has released the
+// results before them; releaseInOrder calls it again when it has. One that came ahead of a gap
+// waits for the gap no longer than orderGapWait. Called with t.mu held.
+func (d *Dispatcher) flushHeld(ctx context.Context, t *inflightTask) {
+	if t.replayPending() {
+		return
+	}
+
+	for e, ok := t.held[t.sentOrder+1]; ok; e, ok = t.held[t.sentOrder+1] {
+		d.sendSatisfied(ctx, e)
+		delete(t.held, e.SatisfiedOrder)
+		t.sentOrder = e.SatisfiedOrder
+	}
+
+	if len(t.held) == 0 || t.gapWait {
+		return
+	}
+
+	t.gapWait = true
+
+	// detached: the wait outlives the request that delivered the completion
+	time.AfterFunc(orderGapWait, func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+
+		t.gapWait = false
+
+		if t.replayPending() {
+			return
+		}
+
+		for _, order := range slices.Sorted(maps.Keys(t.held)) {
+			d.sendSatisfied(context.WithoutCancel(ctx), t.held[order])
+			delete(t.held, order)
+			t.sentOrder = max(t.sentOrder, order)
+		}
+	})
 }

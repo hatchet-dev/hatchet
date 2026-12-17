@@ -25,9 +25,11 @@ import (
 
 // UserEvent is an event pushed by a client. It is a topic of its own in the log.
 type UserEvent struct {
-	ID      uuid.UUID
-	Key     string
-	Payload []byte
+	ID                 uuid.UUID
+	Key                string
+	Scope              string
+	Payload            []byte
+	AdditionalMetadata []byte
 }
 
 // expressionKeys are the keys of the events that a wait has a condition with an expression on. It
@@ -698,7 +700,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 		// the events ahead of the tasks they triggered: a reader of the log sees the cause first
 		for _, event := range events {
-			header := UserEventHeader{Namespace: namespace, Key: event.Key}
+			header := UserEventHeader{Namespace: namespace, Key: event.Key, Scope: event.Scope}
 
 			if enumerables.HasKey(filtered, event.Key) && json.Valid(event.Payload) {
 				header.Payload = event.Payload
@@ -707,6 +709,21 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 			if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, header, event.Payload); err != nil {
 				return err
 			}
+
+			// written here rather than by the OLAP follower: a durable wait's lookback reads it, and
+			// must see an event as soon as its push returns
+			row := sqlcv2.InsertOlapEventParams{
+				TenantID:           tenantID,
+				TenantNamespaceID:  place.TenantNamespaceID,
+				EventSequence:      place.EventSequence,
+				ChunkID:            place.ChunkID,
+				ID:                 event.ID,
+				Key:                event.Key,
+				Scope:              pgtype.Text{String: event.Scope, Valid: event.Scope != ""},
+				AdditionalMetadata: event.AdditionalMetadata,
+			}
+
+			r.queries.InsertOlapEvent(ctx, p.DB(), []sqlcv2.InsertOlapEventParams{row})
 		}
 
 		for i := range tasks {
@@ -801,6 +818,8 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 	if t.replay != nil {
 		header.Attempt = t.replay.attempt
 		header.LatestNodeID = t.replay.latestNode
+		header.BranchedFrom = t.replay.branchedFrom
+		header.InvocationCount = t.replay.invocationCount
 	}
 
 	var (
@@ -988,10 +1007,11 @@ func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*Dispa
 
 	for _, q := range qs {
 		e := &SatisfiedEntry{
-			Waiter:   Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID, DAG: q.msg.SatisfiedDAG},
-			TenantID: q.msg.TenantID,
-			Status:   q.msg.SatisfiedStatus,
-			Trace:    q.msg.Trace,
+			Waiter:         Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID, DAG: q.msg.SatisfiedDAG},
+			TenantID:       q.msg.TenantID,
+			SatisfiedOrder: q.msg.SatisfiedOrder,
+			Status:         q.msg.SatisfiedStatus,
+			Trace:          q.msg.Trace,
 		}
 
 		found := false

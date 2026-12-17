@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -27,6 +28,7 @@ var handlers = map[repov2.EventKind]handler{
 	repov2.EventKindTaskAssignmentLost: onTask((*scheduler).assignmentLost),
 
 	repov2.EventKindTaskTimeoutRefreshed: onTask((*scheduler).timeoutRefreshed),
+	repov2.EventKindTaskEvicted:          onTask((*scheduler).taskEvicted),
 
 	repov2.EventKindWorkerUp:         on((*scheduler).workerUp),
 	repov2.EventKindWorkerHeartbeat:  on((*scheduler).workerHeartbeat),
@@ -168,7 +170,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		concurrency:    h.Concurrency,
 		rateLimits:     h.RateLimits,
 		attempt:        h.Attempt,
-		execTimeout:    execTimeout(h.SlotType, h.ExecutionTimeout),
+		invocation:     h.InvocationCount,
+		execTimeout:    execTimeout(h.ActionID, h.ExecutionTimeout),
 		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
 		maxReassigns:   h.MaxReassignments,
 	}
@@ -201,7 +204,7 @@ func (s *scheduler) deliverLater(row repov2.EventRow, sw *repov2.SatisfiedWaiter
 	}
 
 	if _, waiting := s.tasks[sw.TaskID]; waiting {
-		s.unrouted = append(s.unrouted, delivery{Waiter: sw.Waiter, byTask: row.TopicID, status: finalStatuses[row.Kind], chunkID: row.ChunkID, eventID: row.ID})
+		s.unrouted = append(s.unrouted, delivery{Waiter: sw.Waiter, byTask: row.TopicID, status: finalStatuses[row.Kind], chunkID: row.ChunkID, eventID: row.ID, order: sw.Order})
 	}
 }
 
@@ -235,7 +238,7 @@ func (s *scheduler) taskStarted(t *task, _ repov2.ReportHeader) {
 }
 
 func (s *scheduler) taskRequeued(t *task, h repov2.TaskRequeuedHeader) {
-	if h.Reason != repov2.RequeueRetry {
+	if h.Reason != repov2.RequeueRetry && h.Reason != repov2.RequeueEvicted {
 		t.reassigns++
 	}
 
@@ -262,10 +265,11 @@ func (s *scheduler) timeoutRefreshed(t *task, h repov2.TimeoutRefreshedHeader) {
 	}
 }
 
-// execTimeout is the deadline a task's assignments run under. A durable task is held by its
-// worker while it waits, which its execution timeout does not count, so it has none.
-func execTimeout(slotType string, d time.Duration) time.Duration {
-	if slotType == repov2.SlotTypeDurable {
+// execTimeout is the deadline a task's assignments run under. A durable task's counts its waits,
+// evicted or not, as in v1. A DAG run's operator holds it for as long as its steps run, which the
+// DAG's execution timeout, the default one steps inherit, does not limit, so it has none.
+func execTimeout(actionID string, d time.Duration) time.Duration {
+	if repository.IsDAGOrchestratorActionId(actionID) {
 		return 0
 	}
 

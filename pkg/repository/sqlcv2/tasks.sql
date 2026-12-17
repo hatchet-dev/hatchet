@@ -69,7 +69,8 @@ SELECT
     jsonb_strip_nulls(to_jsonb(t) - 'chunk_ranges') AS task,
     e.payload AS input,
     d.invocation_count,
-    d.latest_node_id
+    d.latest_node_id,
+    d.latest_satisfied_order
 FROM
     v2_active_runs t
 LEFT JOIN

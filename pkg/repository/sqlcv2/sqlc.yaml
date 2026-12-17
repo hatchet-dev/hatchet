@@ -9,6 +9,7 @@ sql:
       - operators.sql
       - partitions.sql
       - rate_limits.sql
+      - streams.sql
       - tail.sql
       - tasks.sql
       - workers.sql

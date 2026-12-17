@@ -26,6 +26,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/syncx"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -46,6 +47,8 @@ type inflightTask struct {
 	// stored under
 	taskName  string
 	isDurable bool
+	// dagRun: the task is a DAG run, whose operator replays its log by other means (operator.go)
+	dagRun bool
 	// attempt is the assignment this entry is for; a report from another attempt is not applied
 	// to it
 	attempt int32
@@ -67,6 +70,17 @@ type inflightTask struct {
 	replays  bool
 	log      map[int64]*repov2.DurableLogEntry
 	replayed int64
+	// unreleased are the satisfied entries whose results the replay has yet to release, in the
+	// order they were satisfied (releaseInOrder); held their nodes, which nothing else sends
+	unreleased     []*repov2.DurableLogEntry
+	unreleasedNode map[int64]bool
+	// live completions go out in their satisfied order (deliverInOrder) once ordersKnown, which
+	// the assignment tells: sentOrder is the last one sent, held the ones that came early, and
+	// gapWait whether a wait for the ones missing before them is on
+	ordersKnown bool
+	sentOrder   int64
+	held        map[int64]*repov2.SatisfiedEntry
+	gapWait     bool
 	// spawned are the spawn keys (durableSpawnKey) this invocation has spawned under: a spawn that
 	// names one of them again resolves to that spawn's entry
 	spawned map[string]bool
@@ -311,7 +325,7 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 	}
 
 	for _, e := range entries {
-		d.sendSatisfied(ctx, e)
+		d.deliverInOrder(ctx, e)
 	}
 
 	return nil
@@ -397,6 +411,7 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 		namespace: msg.Namespace,
 		taskName:  repov2.TaskName(msg.Task.DisplayName, msg.Task.ActionID),
 		isDurable: msg.IsDurable,
+		dagRun:    repository.IsDAGOrchestratorActionId(msg.Task.ActionID),
 		attempt:   msg.Attempt,
 		trace:     msg.Trace,
 		waiter:    msg.Waiter,
@@ -410,6 +425,10 @@ func (d *Dispatcher) sendAssigned(ctx context.Context, msg *repov2.DispatchMessa
 		t.nextNodeID = *msg.LatestNodeID
 		t.replays = *msg.LatestNodeID > 0
 		t.inherited = t.replays
+	}
+
+	if msg.LatestSatisfiedOrder != nil {
+		t.ordersKnown, t.sentOrder = true, *msg.LatestSatisfiedOrder
 	}
 
 	d.tasks.Store(msg.TaskID, t)

@@ -168,3 +168,26 @@ WHERE
     AND topic_id = @topic_id::uuid
 ORDER BY
     id;
+
+-- name: InsertOlapEvent :batchexec
+-- A user event's list row, written in the batch that appends its USER_EVENT_RECEIVED: the pointer is
+-- that event.
+INSERT INTO v2_olap_event (
+    tenant_id,
+    tenant_namespace_id,
+    last_event_id,
+    chunk_id,
+    id,
+    key,
+    scope,
+    additional_metadata
+) VALUES (
+    @tenant_id::uuid,
+    @tenant_namespace_id::bigint,
+    currval((@event_sequence::text)::regclass),
+    @chunk_id::bigint,
+    @id::uuid,
+    @key::text,
+    sqlc.narg('scope')::text,
+    sqlc.narg('additional_metadata')::jsonb
+);

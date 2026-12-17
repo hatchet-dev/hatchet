@@ -365,6 +365,10 @@ func (r *schedulerRepository) EnsureFinalizedPartitions(ctx context.Context) err
 		if _, err := r.queries.CreateFinalizedPartition(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
 			return fmt.Errorf("could not create finalized view partition for %s: %w", day.Format(time.DateOnly), err)
 		}
+
+		if _, err := r.queries.CreateOlapEventPartition(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
+			return fmt.Errorf("could not create event list partition for %s: %w", day.Format(time.DateOnly), err)
+		}
 	}
 
 	return nil

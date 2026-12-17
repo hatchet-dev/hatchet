@@ -39,6 +39,7 @@ func RunSummary(tenantID uuid.UUID, run *repov2.RunTask, includePayloads bool) g
 		WorkflowName:          &run.WorkflowName,
 		WorkflowRunExternalId: run.RootID,
 		ParentTaskExternalId:  run.ParentID,
+		IsEvicted:             &run.IsEvicted,
 	}
 
 	retries, attempt := int(run.RetryCount), int(run.RetryCount)+1

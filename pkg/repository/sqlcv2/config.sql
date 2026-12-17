@@ -583,3 +583,28 @@ ORDER BY
     name, namespace
 LIMIT @lim::bigint
 OFFSET @off::bigint;
+
+-- name: SetDynamicDAGRequest :exec
+UPDATE
+    v2_dag_version
+SET
+    dynamic_request = @request::bytea
+WHERE
+    task_version_id = @task_version_id::uuid;
+
+-- name: GetLatestDAGKind :one
+-- Whether the latest version of a name is a DAG, and a dynamic one.
+SELECT
+    v.id,
+    (d.task_version_id IS NOT NULL)::boolean AS is_dag,
+    (d.dynamic_request IS NOT NULL)::boolean AS is_dynamic
+FROM
+    v2_task_version v
+LEFT JOIN
+    v2_dag_version d ON d.task_version_id = v.id
+WHERE
+    v.tenant_id = @tenant_id::uuid
+    AND v.namespace = @namespace::text
+    AND v.name = @name::text
+    AND v.is_latest
+    AND v.deleted_at IS NULL;

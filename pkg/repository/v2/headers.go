@@ -41,6 +41,12 @@ type TaskCreatedHeader struct {
 	Attempt int32 `json:"attempt,omitempty"`
 	// LatestNodeID is where a replayed durable task's log goes on from
 	LatestNodeID int64 `json:"latest_node_id,omitempty"`
+	// BranchedFrom is the node a durable task was reset from: its log is reopened before it, and
+	// the run is the next branch of the task
+	BranchedFrom int64 `json:"branched_from,omitempty"`
+	// InvocationCount is the last invocation of the run a replay goes on from, which its log row is
+	// reopened at: its next assignment starts the one after
+	InvocationCount int32 `json:"invocation_count,omitempty"`
 	// ExecutionTimeout is how long an assignment may run before it is failed, zero for no limit
 	ExecutionTimeout time.Duration `json:"execution_timeout,omitempty"`
 	// MaxReassignments is how many times the task may be taken off a worker that died, nil for the
@@ -99,6 +105,8 @@ type ReportHeader struct {
 type SatisfiedWaiter struct {
 	Waiter
 	DeliveredBy *uuid.UUID `json:"delivered_by,omitempty"`
+	// Order is the entry's satisfied order (DurableEntryHeader.Order)
+	Order int64 `json:"order,omitempty"`
 }
 
 // TaskAssignedHeader is the scheduler's TASK_ASSIGNED.
@@ -138,6 +146,19 @@ type RequeueReason string
 
 // RequeueUnacknowledged: no worker reported on the assignment in time.
 const RequeueUnacknowledged RequeueReason = "unacknowledged"
+
+// RequeueEvicted: an evicted durable task is restored, its log having moved on.
+const RequeueEvicted RequeueReason = "evicted"
+
+// TaskEvictedHeader is TASK_EVICTED's: the invocation its worker gave up.
+type TaskEvictedHeader struct {
+	Attempt         int32     `json:"attempt"`
+	InvocationCount int32     `json:"invocation_count"`
+	Reason          string    `json:"reason,omitempty"`
+	At              time.Time `json:"at"`
+	// Restore: nothing it waits on is left to move its log on, so it is restored at once
+	Restore bool `json:"restore,omitempty"`
+}
 
 // RequeueRetry: the attempt failed and the task has a retry left.
 const RequeueRetry RequeueReason = "retry"
@@ -206,6 +227,7 @@ type RateLimitHeader struct {
 type UserEventHeader struct {
 	Namespace string `json:"namespace"`
 	Key       string `json:"key"`
+	Scope     string `json:"scope,omitempty"`
 	// Payload is the event's, when a wait has a condition with an expression on its key: the
 	// scheduler reads headers only
 	Payload json.RawMessage `json:"payload,omitempty"`
@@ -222,7 +244,10 @@ const (
 // DURABLE_ENTRY_CREATED carries its conditions, which is how the scheduler learns of them; its
 // DURABLE_ENTRY_SATISFIED carries the wait's result as its body.
 type DurableEntryHeader struct {
-	NodeID          int64     `json:"node_id"`
+	NodeID int64 `json:"node_id"`
+	// Order, on DURABLE_ENTRY_SATISFIED, is the entry's place in the order its task's entries were
+	// satisfied: its worker gets them in that order, which a replay repeats
+	Order           int64     `json:"order,omitempty"`
 	InvocationCount int32     `json:"invocation_count,omitempty"`
 	Kind            string    `json:"kind,omitempty"`
 	TaskID          uuid.UUID `json:"task_id"`
@@ -260,4 +285,10 @@ type WaitCondition struct {
 	SleepFor   string     `json:"sleep_for,omitempty"`
 	SleepUntil *time.Time `json:"sleep_until,omitempty"`
 	EventKey   string     `json:"event_key,omitempty"`
+	// EventScope: only an event pushed with this scope satisfies the condition
+	EventScope string `json:"event_scope,omitempty"`
+	// Since asks for a lookback: an event on the key pushed since then satisfies the condition
+	Since *time.Time `json:"since,omitempty"`
+	// Matched is the past event the lookback found when the wait was registered
+	Matched *WaitEvent `json:"matched,omitempty"`
 }

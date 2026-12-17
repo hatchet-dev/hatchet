@@ -32,6 +32,9 @@ const (
 	// attempt; a DAG run, which the operator runs, in whatever status it is in
 	taskSpawnFromWorker taskWrite = "spawn_from_worker"
 	taskSpawnFrom       taskWrite = "spawn_from"
+	// a durable task's worker gives it up while it waits, and it is queued again once restored
+	taskEvict   taskWrite = "evict"
+	taskRestore taskWrite = "restore"
 )
 
 // taskTo is what a write leaves the active row in.
@@ -45,6 +48,7 @@ const (
 	toQueuedNext
 	// removed from the active rows: finalized
 	toFinal
+	toEvicted
 )
 
 type taskRule struct {
@@ -59,6 +63,7 @@ var (
 	// withWorker: a worker's report applies only while the task is assigned to a worker. A task
 	// queued again (its assignment lost, or requeued) refuses the report of the worker that still runs it.
 	withWorker = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusASSIGNED, sqlcv2.V2RunActiveStatusRUNNING}
+	evicted    = []sqlcv2.V2RunActiveStatus{sqlcv2.V2RunActiveStatusEVICTED}
 )
 
 var taskRules = map[taskWrite]taskRule{
@@ -73,6 +78,8 @@ var taskRules = map[taskWrite]taskRule{
 	taskFinalize:          {to: toFinal},
 	taskSpawnFromWorker:   {from: withWorker, to: toSame},
 	taskSpawnFrom:         {to: toSame},
+	taskEvict:             {from: withWorker, to: toEvicted},
+	taskRestore:           {from: evicted, to: toQueuedNext},
 }
 
 // guardError is a write that its guard refused: the row is not in a state the write is valid in.
@@ -131,6 +138,8 @@ func (s *lockedRows) task(id uuid.UUID, write taskWrite, attempt *int32) error {
 		t.attempt++
 	case toFinal:
 		delete(s.tasks, id)
+	case toEvicted:
+		t.status = sqlcv2.V2RunActiveStatusEVICTED
 	}
 
 	return nil
@@ -153,6 +162,22 @@ const (
 type lockedDurable struct {
 	invocation int32
 	latestNode int64
+	// satisfiedOrder is the order of the log's last satisfied entry, moved on by the batch's own
+	satisfiedOrder int64
+}
+
+// nextSatisfiedOrder is the order the task's entry satisfied next is released to its worker in,
+// as UpdateDurableTaskEntrySatisfied counts it; zero with no durable log row locked.
+func (s *lockedRows) nextSatisfiedOrder(id uuid.UUID) int64 {
+	d, ok := s.durables[id]
+
+	if !ok {
+		return 0
+	}
+
+	d.satisfiedOrder++
+
+	return d.satisfiedOrder
 }
 
 // durable checks a write to the task's durable log row. invocation and latestNode are the caller's

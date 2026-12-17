@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -372,11 +373,15 @@ func TestFailNotWrittenIsDecidedAgain(t *testing.T) {
 	require.Len(t, s.pass(deadline).Fails, 1)
 }
 
-func TestDurableTaskHasNoExecutionTimeout(t *testing.T) {
+func TestOnlyADAGRunHasNoExecutionTimeout(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(row(1, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDurable, "execution_timeout": 5 * time.Second}))
 
-	require.Zero(t, s.tasks[taskID(1)].execTimeout)
+	dag := repository.DAGOrchestratorActionId("my-dag")
+	s.apply(row(2, taskID(2), repov2.EventKindTaskCreated, map[string]any{"action_id": dag, "queue": dag, "priority": 1, "slot_type": repov2.SlotTypeDurable, "execution_timeout": 5 * time.Second}))
+
+	require.Equal(t, 5*time.Second, s.tasks[taskID(1)].execTimeout)
+	require.Zero(t, s.tasks[taskID(2)].execTimeout)
 }
 
 func workerDown(eventID int64, worker uuid.UUID) repov2.EventRow {
@@ -421,4 +426,14 @@ func TestTaskOutOfReassignmentsIsFailedNotRequeued(t *testing.T) {
 	require.Len(t, d.Fails, 1)
 	require.Equal(t, "max_reassignments", d.Fails[0].Reason)
 	require.False(t, d.Fails[0].Retryable)
+}
+
+func TestReplayedDurableTaskStartsTheInvocationAfterItsLast(t *testing.T) {
+	s := newTestScheduler()
+	s.apply(row(1, workerID(1), repov2.EventKindWorkerUp, map[string]any{"process_id": processA, "actions": []string{"a"}, "slots": map[string]int32{repov2.SlotTypeDurable: 1}, "at": t0}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDurable, "invocation_count": 2}))
+
+	d := s.pass(t0)
+	require.Len(t, d.Assignments, 1)
+	require.Equal(t, int32(3), d.Assignments[0].InvocationCount)
 }

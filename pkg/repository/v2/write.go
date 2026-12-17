@@ -476,7 +476,7 @@ func (r *viewController) lockWaiting(ctx context.Context, p *Pipeline, groups []
 
 			reads = append(reads, func() error {
 				return readMany(res.Query, func(row *sqlcv2.LockDurableLogsForWriteRow) {
-					s.durables[row.TaskID] = &lockedDurable{invocation: row.InvocationCount, latestNode: row.LatestNodeID}
+					s.durables[row.TaskID] = &lockedDurable{invocation: row.InvocationCount, latestNode: row.LatestNodeID, satisfiedOrder: row.LatestSatisfiedOrder}
 				})
 			})
 		}
