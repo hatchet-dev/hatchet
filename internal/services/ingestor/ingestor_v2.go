@@ -19,9 +19,15 @@ import (
 
 var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
 
-// isV2 reports whether the tenant's calls are served by the v2 engine.
-func (i *IngestorImpl) isV2(ctx context.Context, tenant *sqlcv1.Tenant) bool {
-	return i.repov2 != nil && i.repov2.Tenants().IsV2(ctx, tenant.ID)
+// IngestorV2 serves the service from the v2 engine: an engine configured for v2 registers it in
+// place of IngestorImpl, and the methods it does not override are v1's.
+type IngestorV2 struct {
+	*IngestorImpl
+}
+
+// WithV2 returns the service the v2 engine registers in place of svc.
+func WithV2(svc Ingestor) Ingestor {
+	return &IngestorV2{svc.(*IngestorImpl)}
 }
 
 // pushV2 ingests a user event for a tenant on engine version V2. The event and every task it
@@ -179,9 +185,59 @@ func (i *IngestorImpl) replaySingleEventV2(ctx context.Context, tenant *sqlcv1.T
 }
 
 func (i *IngestorImpl) putStreamEventV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {
-	return nil, errUnimplemented
+	taskID, err := uuid.Parse(req.TaskRunExternalId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("task external run id is not a valid uuid"))
+	}
+
+	createdAt := time.Now()
+
+	if req.CreatedAt != nil {
+		createdAt = req.CreatedAt.AsTime()
+	}
+
+	if err := i.repov2.Views().PutStream(ctx, tenant.ID, taskID, req.EventIndex, createdAt, req.Message); err != nil {
+		if errors.Is(err, repov2.ErrNoStreamTask) {
+			return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("task run not found: %s", taskID))
+		}
+
+		return nil, err
+	}
+
+	return &contracts.PutStreamEventResponse{}, nil
 }
 
 func (i *IngestorImpl) putLogV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {
 	return nil, errUnimplemented
+}
+
+func (i *IngestorV2) Push(ctx context.Context, req *contracts.PushEventRequest) (*contracts.Event, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return i.pushV2(ctx, tenant, req)
+}
+
+func (i *IngestorV2) BulkPush(ctx context.Context, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return i.bulkPushV2(ctx, tenant, req)
+}
+
+func (i *IngestorV2) ReplaySingleEvent(ctx context.Context, req *contracts.ReplayEventRequest) (*contracts.Event, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return i.replaySingleEventV2(ctx, tenant, req)
+}
+
+func (i *IngestorV2) PutStreamEvent(ctx context.Context, req *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return i.putStreamEventV2(ctx, tenant, req)
+}
+
+func (i *IngestorV2) PutLog(ctx context.Context, req *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return i.putLogV2(ctx, tenant, req)
 }

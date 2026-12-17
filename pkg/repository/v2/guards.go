@@ -7,18 +7,26 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// SQLSTATEs raised by the guard functions in sql/schema/v2.sql. A guard is the first statement of
-// a write batch; when it raises, nothing in the batch applied.
+// The codes a write is refused with: V2C01 and V2P02 are SQLSTATEs raised in sql/schema/v2.sql,
+// the rest are the refusals of the guards in transitions.go.
 const (
 	codeTaskNotActive    = "V2T01"
 	codeTaskOtherStatus  = "V2T02"
 	codeTaskOtherAttempt = "V2T03"
+	codeTaskNotFinal     = "V2T04"
 	codeStaleInvocation  = "V2D01"
 	codeDurableLogMoved  = "V2D02"
 	codeSealedChunk      = "V2C01"
+	codeNotConsumer      = "V2P02"
 )
 
 func guardCode(err error) string {
+	var refusal *guardError
+
+	if errors.As(err, &refusal) {
+		return refusal.code
+	}
+
 	var pgErr *pgconn.PgError
 
 	if errors.As(err, &pgErr) {
@@ -49,6 +57,12 @@ func IsStaleInvocation(err error) bool {
 // again and retries; a superseded invocation (V2D01) is not this.
 func IsDurableLogMoved(err error) bool {
 	return guardCode(err) == codeDurableLogMoved
+}
+
+// IsTaskNotFinal: a replay cannot apply because the run is live, was replayed already, or is
+// unknown to the tenant.
+func IsTaskNotFinal(err error) bool {
+	return guardCode(err) == codeTaskNotFinal
 }
 
 // retryOnSealedChunk runs write, and once more after a V2C01: the chunk the cached placement named

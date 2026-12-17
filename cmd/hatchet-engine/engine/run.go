@@ -28,6 +28,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/partition"
 	schedulerv1 "github.com/hatchet-dev/hatchet/internal/services/scheduler/v1"
 	schedulerv2 "github.com/hatchet-dev/hatchet/internal/services/scheduler/v2"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1/v1connect"
 	streamssvc "github.com/hatchet-dev/hatchet/internal/services/streams"
 	"github.com/hatchet-dev/hatchet/internal/services/ticker"
 	"github.com/hatchet-dev/hatchet/pkg/config/loader"
@@ -433,7 +434,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("grpc") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
+		// the v2 dispatcher is what the V2 services serve from when SERVER_V2_ENGINE is set
 		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
 		dv2.SetStartLinger(sc.Runtime.V2StartLinger)
 		dv2.SetVersion(sc.Version)
@@ -497,6 +498,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not create ingestor: %w", err)
 		}
 
+		if sc.Runtime.V2Engine {
+			ei = ingestor.WithV2(ei)
+		}
+
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
 			admin.WithRepositoryV2(sc.V2),
@@ -512,6 +517,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		)
 		if err != nil {
 			return fmt.Errorf("could not create admin service: %w", err)
+		}
+
+		if sc.Runtime.V2Engine {
+			adminSvc = admin.WithV2(adminSvc)
 		}
 
 		adminv1Svc, err := adminv1.NewAdminService(
@@ -533,6 +542,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not create admin service (v1): %w", err)
 		}
 
+		if sc.Runtime.V2Engine {
+			adminv1Svc = adminv1.WithV2(adminv1Svc)
+		}
+
 		// the operators this dispatcher claims are hosted in process, on the local
 		// dispatcher, from here; the v0 engine serves no durable streams
 		operators, err := startOperatorClaimer(sc, d, adminv1Svc, nil)
@@ -541,11 +554,26 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not start operator claimer: %w", err)
 		}
 
+		stopDAGOperatorsV2 := func() error { return nil }
+
+		if sc.Runtime.V2Engine {
+			if stopDAGOperatorsV2, err = startDAGOperatorsV2(sc, dv2); err != nil {
+				return fmt.Errorf("could not start v2 dag operators: %w", err)
+			}
+		}
+
+		var dispatcherSvc dispatcher.Dispatcher = d
+		var dispatcherV1Svc v1connect.V1DispatcherHandler = d.V1()
+
+		if sc.Runtime.V2Engine {
+			dispatcherSvc, dispatcherV1Svc = dispatcher.WithV2(d)
+		}
+
 		grpcOpts := []grpc.ServerOpt{
 			grpc.WithConfig(sc),
 			grpc.WithIngestor(ei),
-			grpc.WithDispatcher(d),
-			grpc.WithDispatcherV1(d.V1()),
+			grpc.WithDispatcher(dispatcherSvc),
+			grpc.WithDispatcherV1(dispatcherV1Svc),
 			grpc.WithAdmin(adminSvc),
 			grpc.WithAdminV1(adminv1Svc),
 			grpc.WithLogger(sc.Logger),
@@ -569,6 +597,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			if err != nil {
 				return fmt.Errorf("could not create otel collector: %w", err)
+			}
+
+			if sc.Runtime.V2Engine {
+				oc = otelcol.WithV2(oc)
 			}
 
 			grpcOpts = append(grpcOpts, grpc.WithOTelCollector(oc))
@@ -596,7 +628,11 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				return fmt.Errorf("could not create grpc operator service: %w", err)
 			}
 
-			grpcOpts = append(grpcOpts, grpc.WithOperatorService(operatorSvc))
+			if sc.Runtime.V2Engine {
+				grpcOpts = append(grpcOpts, grpc.WithOperatorService(grpcoperator.WithV2(operatorSvc)))
+			} else {
+				grpcOpts = append(grpcOpts, grpc.WithOperatorService(operatorSvc))
+			}
 		}
 
 		// the in-engine serverless operator opens its sessions on the same in-process host; it
@@ -635,6 +671,10 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 
@@ -988,14 +1028,22 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		localScheduler = sv1
 
-		// the v2 scheduler runs next to the v1 scheduler: it owns the v2 partitions and rolls
-		// their chunks; it does nothing until a tenant opts in to v2
+		// the v2 scheduler runs next to the v1 scheduler: it owns the v2 partitions and schedules
+		// the namespaces on them; it does nothing until a tenant opts in to v2
 		sv2, err := schedulerv2.New(
 			schedulerv2.WithRepository(sc.V2),
+			schedulerv2.WithPubSub(sc.PubSubV1),
 			schedulerv2.WithLogger(sc.Logger),
 			schedulerv2.WithPoolOpts(schedulingv2.PoolOpts{
 				OwnershipInterval: sc.Runtime.V2OwnershipInterval,
 				RollInterval:      sc.Runtime.V2RollInterval,
+				AckTimeout:        sc.Runtime.V2AckTimeout,
+				HeartbeatTimeout:  sc.Runtime.V2HeartbeatTimeout,
+				WaitHorizon:       sc.Runtime.V2WaitHorizon,
+				MaxReassignments:  sc.Runtime.MaxInternalRetryCount,
+				TailInterval:      sc.Runtime.V2TailInterval,
+				TailPage:          sc.Runtime.V2TailPage,
+				WritePath:         repov2.WritePath(sc.Runtime.V2SchedulerWriter),
 				Roll: repov2.RollPolicy{
 					MaxRows:   sc.Runtime.V2ChunkMaxRows,
 					MaxAge:    sc.Runtime.V2ChunkMaxAge,
@@ -1023,7 +1071,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("all") || sc.HasService("grpc-api") {
 		cacheInstance := cache.New(10 * time.Second)
 
-		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
+		// the v2 dispatcher is what the V2 services serve from when SERVER_V2_ENGINE is set
 		dv2 := dispatcherv2.New(sc.V2, sc.PubSubV1, sc.Logger)
 		dv2.SetStartLinger(sc.Runtime.V2StartLinger)
 		dv2.SetVersion(sc.Version)
@@ -1088,6 +1136,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not create ingestor: %w", err)
 		}
 
+		if sc.Runtime.V2Engine {
+			ei = ingestor.WithV2(ei)
+		}
+
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
 			admin.WithRepositoryV2(sc.V2),
@@ -1104,6 +1156,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		if err != nil {
 			return fmt.Errorf("could not create admin service: %w", err)
+		}
+
+		if sc.Runtime.V2Engine {
+			adminSvc = admin.WithV2(adminSvc)
 		}
 
 		adminv1Svc, err := adminv1.NewAdminService(
@@ -1125,6 +1181,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not create admin service (v1): %w", err)
 		}
 
+		if sc.Runtime.V2Engine {
+			adminv1Svc = adminv1.WithV2(adminv1Svc)
+		}
+
 		streamsSvc, err := streamssvc.NewService(
 			streamssvc.WithPubSub(sc.PubSubV1),
 			streamssvc.WithRepositoryV1(sc.V1),
@@ -1138,6 +1198,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not create streams service: %w", err)
 		}
 
+		if sc.Runtime.V2Engine {
+			streamsSvc = streamssvc.WithV2(streamsSvc)
+		}
+
 		// the operators this dispatcher claims are hosted in process, on the local
 		// dispatcher and streams service, from here
 		operators, err := startOperatorClaimer(sc, d, adminv1Svc, streamsSvc)
@@ -1146,11 +1210,26 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			return fmt.Errorf("could not start operator claimer: %w", err)
 		}
 
+		stopDAGOperatorsV2 := func() error { return nil }
+
+		if sc.Runtime.V2Engine {
+			if stopDAGOperatorsV2, err = startDAGOperatorsV2(sc, dv2); err != nil {
+				return fmt.Errorf("could not start v2 dag operators: %w", err)
+			}
+		}
+
+		var dispatcherSvc dispatcher.Dispatcher = d
+		var dispatcherV1Svc v1connect.V1DispatcherHandler = d.V1()
+
+		if sc.Runtime.V2Engine {
+			dispatcherSvc, dispatcherV1Svc = dispatcher.WithV2(d)
+		}
+
 		grpcOpts := []grpc.ServerOpt{
 			grpc.WithConfig(sc),
 			grpc.WithIngestor(ei),
-			grpc.WithDispatcher(d),
-			grpc.WithDispatcherV1(d.V1()),
+			grpc.WithDispatcher(dispatcherSvc),
+			grpc.WithDispatcherV1(dispatcherV1Svc),
 			grpc.WithAdmin(adminSvc),
 			grpc.WithAdminV1(adminv1Svc),
 			grpc.WithStreamsV1(streamsSvc),
@@ -1175,6 +1254,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			if err != nil {
 				return fmt.Errorf("could not create otel collector: %w", err)
+			}
+
+			if sc.Runtime.V2Engine {
+				oc = otelcol.WithV2(oc)
 			}
 
 			grpcOpts = append(grpcOpts, grpc.WithOTelCollector(oc))
@@ -1202,7 +1285,11 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				return fmt.Errorf("could not create grpc operator service: %w", err)
 			}
 
-			grpcOpts = append(grpcOpts, grpc.WithOperatorService(operatorSvc))
+			if sc.Runtime.V2Engine {
+				grpcOpts = append(grpcOpts, grpc.WithOperatorService(grpcoperator.WithV2(operatorSvc)))
+			} else {
+				grpcOpts = append(grpcOpts, grpc.WithOperatorService(operatorSvc))
+			}
 		}
 
 		// the in-engine serverless operator opens its sessions on the same in-process host; it
@@ -1241,6 +1328,10 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 			// the claimed operators are paused, drained and closed next, for the same reason
 			if err := operators.stop(); err != nil {
+				return err
+			}
+
+			if err := stopDAGOperatorsV2(); err != nil {
 				return err
 			}
 

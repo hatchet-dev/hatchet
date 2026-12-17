@@ -1120,6 +1120,9 @@ CREATE TABLE v2_active_runs (
     assigned_at            timestamptz,
     started_at             timestamptz,
     timeout_at             timestamptz,
+    -- a DAG run's: when its first step started, or ended without starting. Until then the run reads
+    -- QUEUED, as in v1, though the DAG operator holds it from its assignment on
+    first_step_started_at  timestamptz,
 
     CONSTRAINT v2_active_runs_pkey PRIMARY KEY (id),
     CONSTRAINT v2_active_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
@@ -2535,97 +2538,12 @@ CREATE TABLE v2_operation_interval_settings (
 
 
 -- -----------------------------------------------------------------------------------------------------
--- Guards
+-- Error codes
 -- -----------------------------------------------------------------------------------------------------
--- The write path is a pipelined batch in one implicit transaction. A guard is the first statement
--- of a batch: it takes the row lock that serializes the topic's writers and raises when the batch
--- must not apply, which aborts every statement behind it. That is what makes a batch all or nothing
--- on its PRECONDITION and not only on errors: without it a duplicate request would append an event
--- whose projection then matches no row. Each guard has its own SQLSTATE so the application can tell
--- "obsolete, drop it" from a failure.
+-- Each refusal raised in SQL has its own SQLSTATE so the application can tell "obsolete, drop it"
+-- from a failure. The checks on a task's or a durable log's state are made by the writer on the
+-- rows it locked (pkg/repository/v2/transitions.go), not here.
 --
---   V2T01  the task is not active (finalized, or never existed for this tenant)
---   V2T02  the task is active but not in one of the expected statuses
---   V2T03  the task is active but on another attempt than the caller's
---   V2D01  the durable task's current invocation is not the caller's
---   V2D02  the durable task's log has moved past the node the caller extends
+--   V2C01  the chunk table is sealed (v2_refuse_insert_into_sealed_chunk)
 --   V2P01  the process does not own the partition
 --   V2P02  the process is not a live consumer of the namespace (v2_checkpoint_namespace)
-
--- v2_lock_task locks a task's active row for the batch and checks its status. Locking BEFORE the
--- batch takes event ids from the partition sequence is also what gives a topic ids in commit order:
--- two writers of one task allocate in the order they got the lock.
-CREATE OR REPLACE FUNCTION v2_lock_task(p_tenant_id uuid, p_task_id uuid, p_statuses v2_run_active_status[] DEFAULT NULL, p_attempt integer DEFAULT NULL) RETURNS void
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    v_status v2_run_active_status;
-    v_attempt integer;
-BEGIN
-    SELECT status, retry_count + internal_retry_count INTO v_status, v_attempt
-    FROM v2_active_runs
-    WHERE id = p_task_id AND tenant_id = p_tenant_id
-    FOR UPDATE;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'task % is not active', p_task_id USING ERRCODE = 'V2T01';
-    END IF;
-
-    IF p_statuses IS NOT NULL AND NOT (v_status = ANY (p_statuses)) THEN
-        RAISE EXCEPTION 'task % is %', p_task_id, v_status USING ERRCODE = 'V2T02';
-    END IF;
-
-    -- a report from a worker names the attempt it was given; one from an attempt that has since
-    -- been requeued must not touch the task
-    IF p_attempt IS NOT NULL AND v_attempt <> p_attempt THEN
-        RAISE EXCEPTION 'task % is on attempt %, not %', p_task_id, v_attempt, p_attempt USING ERRCODE = 'V2T03';
-    END IF;
-END;
-$$;
-
--- v2_lock_final_run locks a finalized run for the batch that replays it, and fails the batch when
--- the run is not final (live, replayed already, or unknown to the tenant).
-CREATE OR REPLACE FUNCTION v2_lock_final_run(p_tenant_id uuid, p_task_id uuid) RETURNS void
-    LANGUAGE plpgsql AS
-$$
-BEGIN
-    PERFORM 1
-    FROM v2_finalized_runs
-    WHERE id = p_task_id AND tenant_id = p_tenant_id
-    FOR UPDATE;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'task % is not final', p_task_id USING ERRCODE = 'V2T04';
-    END IF;
-END;
-$$;
-
--- v2_lock_durable_task locks a durable task's log row for a batch that extends its log, and checks
--- that the caller is the current invocation and extends the log exactly at its end. Node ids are
--- handed out by the process holding the task's durable stream; this is what stops a superseded
--- invocation, or a second process, from writing into the same log.
-CREATE OR REPLACE FUNCTION v2_lock_durable_task(p_tenant_id uuid, p_task_id uuid, p_invocation_count integer, p_latest_node_id bigint) RETURNS void
-    LANGUAGE plpgsql AS
-$$
-DECLARE
-    v_invocation integer;
-    v_node bigint;
-BEGIN
-    SELECT invocation_count, latest_node_id INTO v_invocation, v_node
-    FROM v2_durable_task
-    WHERE task_id = p_task_id AND tenant_id = p_tenant_id
-    FOR UPDATE;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'durable task % is not active', p_task_id USING ERRCODE = 'V2T01';
-    END IF;
-
-    IF v_invocation <> p_invocation_count THEN
-        RAISE EXCEPTION 'durable task % is on invocation %, not %', p_task_id, v_invocation, p_invocation_count USING ERRCODE = 'V2D01';
-    END IF;
-
-    IF v_node <> p_latest_node_id THEN
-        RAISE EXCEPTION 'durable task % log is at node %, not %', p_task_id, v_node, p_latest_node_id USING ERRCODE = 'V2D02';
-    END IF;
-END;
-$$;

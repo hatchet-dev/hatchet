@@ -2119,6 +2119,7 @@ type V2ActiveRuns struct {
 	AssignedAt          pgtype.Timestamptz                           `json:"assigned_at"`
 	StartedAt           pgtype.Timestamptz                           `json:"started_at"`
 	TimeoutAt           pgtype.Timestamptz                           `json:"timeout_at"`
+	FirstStepStartedAt  pgtype.Timestamptz                           `json:"first_step_started_at"`
 }
 
 type V2ApiToken struct {

@@ -6,9 +6,13 @@ sql:
       - config.sql
       - durable.sql
       - log.sql
+      - operators.sql
       - partitions.sql
+      - rate_limits.sql
+      - tail.sql
       - tasks.sql
       - workers.sql
+      - writes.sql
     schema:
       - ../../../sql/schema/v2.sql
     strict_order_by: false

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/repository/v2/v2test"
 )
@@ -44,8 +45,20 @@ func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *Schedu
 	opts.OwnershipInterval = interval
 	opts.RollInterval = time.Hour
 
-	return NewSchedulingPool(repov2.NewRepository(db, nil, &l), &l, opts)
+	return NewSchedulingPool(repov2.NewRepository(db, nil, &l), nopPubSub{}, &l, opts)
 }
+
+// nopPubSub is the pub/sub of a test pool: the partition managers subscribe to their wake-ups on
+// start, and the ownership tests look at nothing that travels over it.
+type nopPubSub struct{}
+
+func (nopPubSub) Pub(context.Context, msgqueue.Topic, *msgqueue.Message) error { return nil }
+
+func (nopPubSub) Sub(msgqueue.Topic, msgqueue.MsgHandler) (func() error, error) {
+	return func() error { return nil }, nil
+}
+
+func (nopPubSub) IsReady() bool { return true }
 
 func mustExec(t testing.TB, db *pgxpool.Pool, sql string, args ...any) {
 	t.Helper()

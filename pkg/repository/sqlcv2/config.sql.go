@@ -123,6 +123,28 @@ func (q *Queries) DeleteTaskVersionWaitConditions(ctx context.Context, db DBTX, 
 	return err
 }
 
+const getDAGVersion = `-- name: GetDAGVersion :one
+SELECT
+    task_version_id, tenant_id, namespace, created_at, updated_at
+FROM
+    v2_dag_version
+WHERE
+    task_version_id = $1::uuid
+`
+
+func (q *Queries) GetDAGVersion(ctx context.Context, db DBTX, taskVersionID uuid.UUID) (*V2DagVersion, error) {
+	row := db.QueryRow(ctx, getDAGVersion, taskVersionID)
+	var i V2DagVersion
+	err := row.Scan(
+		&i.TaskVersionID,
+		&i.TenantID,
+		&i.Namespace,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return &i, err
+}
+
 const getLatestTaskVersion = `-- name: GetLatestTaskVersion :one
 SELECT
     tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, version, is_latest, checksum, action_id, is_durable, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
@@ -330,6 +352,7 @@ INSERT INTO v2_task_version (
     schedule_timeout,
     execution_timeout,
     retries,
+    max_reassignments,
     retry_backoff_factor,
     retry_max_backoff,
     default_priority,
@@ -360,24 +383,25 @@ INSERT INTO v2_task_version (
     $9::interval,
     $10::interval,
     $11::integer,
-    $12::double precision,
-    $13::interval,
-    $14::integer,
-    $15::v2_sticky_strategy,
-    $16::integer,
-    $17::interval,
-    $18::text,
-    $19::integer,
-    $20::boolean,
-    $21::text,
-    $22::interval,
-    $23::v2_idempotency_method,
-    $24::text[],
-    $25::jsonb,
-    $26::timestamptz,
-    $27::v2_paused_queue_behavior,
+    $12::integer,
+    $13::double precision,
+    $14::interval,
+    $15::integer,
+    $16::v2_sticky_strategy,
+    $17::integer,
+    $18::interval,
+    $19::text,
+    $20::integer,
+    $21::boolean,
+    $22::text,
+    $23::interval,
+    $24::v2_idempotency_method,
+    $25::text[],
+    $26::jsonb,
+    $27::timestamptz,
     $28::v2_paused_queue_behavior,
-    $29::interval
+    $29::v2_paused_queue_behavior,
+    $30::interval
 ) RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, version, is_latest, checksum, action_id, is_durable, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 `
 
@@ -393,6 +417,7 @@ type InsertTaskVersionParams struct {
 	ScheduleTimeout          pgtype.Interval           `json:"schedule_timeout"`
 	ExecutionTimeout         pgtype.Interval           `json:"execution_timeout"`
 	Retries                  int32                     `json:"retries"`
+	MaxReassignments         pgtype.Int4               `json:"max_reassignments"`
 	RetryBackoffFactor       pgtype.Float8             `json:"retry_backoff_factor"`
 	RetryMaxBackoff          pgtype.Interval           `json:"retry_max_backoff"`
 	DefaultPriority          int32                     `json:"default_priority"`
@@ -426,6 +451,7 @@ func (q *Queries) InsertTaskVersion(ctx context.Context, db DBTX, arg InsertTask
 		arg.ScheduleTimeout,
 		arg.ExecutionTimeout,
 		arg.Retries,
+		arg.MaxReassignments,
 		arg.RetryBackoffFactor,
 		arg.RetryMaxBackoff,
 		arg.DefaultPriority,
@@ -518,6 +544,305 @@ func (q *Queries) ListDAGSteps(ctx context.Context, db DBTX, dagTaskVersionID uu
 			&i.Position,
 			&i.ParentReadableIds,
 			&i.IsOnFailure,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLatestTaskVersions = `-- name: ListLatestTaskVersions :many
+SELECT
+    id,
+    namespace,
+    name,
+    created_at,
+    updated_at,
+    paused_at
+FROM
+    v2_task_version
+WHERE
+    tenant_id = $1::uuid
+    AND is_latest
+    AND deleted_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v2_task_version.id)
+    AND ($2::text IS NULL OR name ILIKE '%' || $2::text || '%')
+ORDER BY
+    name, namespace
+LIMIT $4::bigint
+OFFSET $3::bigint
+`
+
+type ListLatestTaskVersionsParams struct {
+	TenantID   uuid.UUID   `json:"tenant_id"`
+	NameFilter pgtype.Text `json:"name_filter"`
+	Off        int64       `json:"off"`
+	Lim        int64       `json:"lim"`
+}
+
+type ListLatestTaskVersionsRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Namespace string             `json:"namespace"`
+	Name      string             `json:"name"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	PausedAt  pgtype.Timestamptz `json:"paused_at"`
+}
+
+// The API's workflow list: the latest version of each of a tenant's DAGs and standalone tasks (not
+// the definitions of a DAG's steps), by name, optionally those whose name contains name_filter.
+func (q *Queries) ListLatestTaskVersions(ctx context.Context, db DBTX, arg ListLatestTaskVersionsParams) ([]*ListLatestTaskVersionsRow, error) {
+	rows, err := db.Query(ctx, listLatestTaskVersions,
+		arg.TenantID,
+		arg.NameFilter,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLatestTaskVersionsRow
+	for rows.Next() {
+		var i ListLatestTaskVersionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Namespace,
+			&i.Name,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PausedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskVersionConcurrency = `-- name: ListTaskVersionConcurrency :many
+SELECT
+    c.position,
+    c.shared_strategy_name,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.strategy ELSE s.strategy END)::v2_concurrency_limit_strategy AS strategy,
+    (CASE WHEN c.shared_strategy_name IS NULL THEN c.expression ELSE s.expression END)::text AS expression,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs ELSE s.max_runs END, 0)::integer AS max_runs,
+    COALESCE(CASE WHEN c.shared_strategy_name IS NULL THEN c.max_runs_expression ELSE s.max_runs_expression END, '')::text AS max_runs_expression
+FROM
+    v2_task_version_concurrency c
+JOIN
+    v2_task_version v ON v.id = c.task_version_id
+LEFT JOIN
+    v2_concurrency_strategy s ON s.tenant_id = v.tenant_id AND s.namespace = v.namespace AND s.name = c.shared_strategy_name
+WHERE
+    c.task_version_id = $1::uuid
+    AND (c.shared_strategy_name IS NULL OR s.name IS NOT NULL)
+ORDER BY
+    c.position
+`
+
+type ListTaskVersionConcurrencyRow struct {
+	Position           int16                      `json:"position"`
+	SharedStrategyName pgtype.Text                `json:"shared_strategy_name"`
+	Strategy           V2ConcurrencyLimitStrategy `json:"strategy"`
+	Expression         string                     `json:"expression"`
+	MaxRuns            int32                      `json:"max_runs"`
+	MaxRunsExpression  string                     `json:"max_runs_expression"`
+}
+
+// A version's concurrency strategies in position order, a shared one resolved to its row; a shared
+// strategy that is not declared (yet) is left out.
+func (q *Queries) ListTaskVersionConcurrency(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionConcurrencyRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionConcurrency, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionConcurrencyRow
+	for rows.Next() {
+		var i ListTaskVersionConcurrencyRow
+		if err := rows.Scan(
+			&i.Position,
+			&i.SharedStrategyName,
+			&i.Strategy,
+			&i.Expression,
+			&i.MaxRuns,
+			&i.MaxRunsExpression,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskVersionDesiredWorkerLabels = `-- name: ListTaskVersionDesiredWorkerLabels :many
+SELECT
+    key,
+    str_value,
+    int_value,
+    required,
+    comparator,
+    weight
+FROM
+    v2_task_version_desired_worker_label
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    key
+`
+
+type ListTaskVersionDesiredWorkerLabelsRow struct {
+	Key        string                  `json:"key"`
+	StrValue   pgtype.Text             `json:"str_value"`
+	IntValue   pgtype.Int4             `json:"int_value"`
+	Required   bool                    `json:"required"`
+	Comparator V2WorkerLabelComparator `json:"comparator"`
+	Weight     int32                   `json:"weight"`
+}
+
+func (q *Queries) ListTaskVersionDesiredWorkerLabels(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionDesiredWorkerLabelsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionDesiredWorkerLabels, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionDesiredWorkerLabelsRow
+	for rows.Next() {
+		var i ListTaskVersionDesiredWorkerLabelsRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.StrValue,
+			&i.IntValue,
+			&i.Required,
+			&i.Comparator,
+			&i.Weight,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskVersionRateLimits = `-- name: ListTaskVersionRateLimits :many
+SELECT
+    key,
+    key_expression,
+    units,
+    units_expression,
+    limit_value,
+    limit_expression,
+    duration,
+    duration_expression
+FROM
+    v2_task_version_rate_limit
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    key
+`
+
+type ListTaskVersionRateLimitsRow struct {
+	Key                string      `json:"key"`
+	KeyExpression      pgtype.Text `json:"key_expression"`
+	Units              int32       `json:"units"`
+	UnitsExpression    pgtype.Text `json:"units_expression"`
+	LimitValue         pgtype.Int4 `json:"limit_value"`
+	LimitExpression    pgtype.Text `json:"limit_expression"`
+	Duration           pgtype.Text `json:"duration"`
+	DurationExpression pgtype.Text `json:"duration_expression"`
+}
+
+func (q *Queries) ListTaskVersionRateLimits(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionRateLimitsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionRateLimits, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionRateLimitsRow
+	for rows.Next() {
+		var i ListTaskVersionRateLimitsRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.KeyExpression,
+			&i.Units,
+			&i.UnitsExpression,
+			&i.LimitValue,
+			&i.LimitExpression,
+			&i.Duration,
+			&i.DurationExpression,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskVersionWaitConditions = `-- name: ListTaskVersionWaitConditions :many
+SELECT
+    kind,
+    readable_data_key,
+    action,
+    or_group_id,
+    expression,
+    sleep_duration,
+    event_key,
+    parent_readable_id
+FROM
+    v2_task_version_wait_condition
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    position
+`
+
+type ListTaskVersionWaitConditionsRow struct {
+	Kind             V2TaskVersionWaitKind `json:"kind"`
+	ReadableDataKey  string                `json:"readable_data_key"`
+	Action           V2WaitAction          `json:"action"`
+	OrGroupID        uuid.UUID             `json:"or_group_id"`
+	Expression       pgtype.Text           `json:"expression"`
+	SleepDuration    pgtype.Interval       `json:"sleep_duration"`
+	EventKey         pgtype.Text           `json:"event_key"`
+	ParentReadableID pgtype.Text           `json:"parent_readable_id"`
+}
+
+func (q *Queries) ListTaskVersionWaitConditions(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionWaitConditionsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionWaitConditions, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionWaitConditionsRow
+	for rows.Next() {
+		var i ListTaskVersionWaitConditionsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.ReadableDataKey,
+			&i.Action,
+			&i.OrGroupID,
+			&i.Expression,
+			&i.SleepDuration,
+			&i.EventKey,
+			&i.ParentReadableID,
 		); err != nil {
 			return nil, err
 		}
@@ -795,23 +1120,24 @@ SET
     schedule_timeout = $4::interval,
     execution_timeout = $5::interval,
     retries = $6::integer,
-    retry_backoff_factor = $7::double precision,
-    retry_max_backoff = $8::interval,
-    default_priority = $9::integer,
-    sticky = $10::v2_sticky_strategy,
-    batch_max_size = $11::integer,
-    batch_max_interval = $12::interval,
-    batch_group_key = $13::text,
-    batch_group_max_runs = $14::integer,
-    batch_broadcast_output = $15::boolean,
-    idempotency_key_expression = $16::text,
-    idempotency_key_ttl = $17::interval,
-    idempotency_method = $18::v2_idempotency_method,
-    event_triggers = $19::text[],
-    input_schema = $20::jsonb,
+    max_reassignments = $7::integer,
+    retry_backoff_factor = $8::double precision,
+    retry_max_backoff = $9::interval,
+    default_priority = $10::integer,
+    sticky = $11::v2_sticky_strategy,
+    batch_max_size = $12::integer,
+    batch_max_interval = $13::interval,
+    batch_group_key = $14::text,
+    batch_group_max_runs = $15::integer,
+    batch_broadcast_output = $16::boolean,
+    idempotency_key_expression = $17::text,
+    idempotency_key_ttl = $18::interval,
+    idempotency_method = $19::v2_idempotency_method,
+    event_triggers = $20::text[],
+    input_schema = $21::jsonb,
     updated_at = now()
 WHERE
-    id = $21::uuid
+    id = $22::uuid
 RETURNING tenant_id, namespace, last_event_id, chunk_ranges, id, topic_id, name, version, is_latest, checksum, action_id, is_durable, queue, schedule_timeout, execution_timeout, retries, retry_backoff_factor, retry_max_backoff, default_priority, sticky, batch_max_size, batch_max_interval, batch_group_key, batch_group_max_runs, batch_broadcast_output, idempotency_key_expression, idempotency_key_ttl, idempotency_method, event_triggers, input_schema, custom_user_data, paused_at, paused_cron_behavior, paused_scheduled_behavior, paused_queue_ttl, created_at, updated_at, deleted_at, max_reassignments
 `
 
@@ -822,6 +1148,7 @@ type UpdateTaskVersionParams struct {
 	ScheduleTimeout          pgtype.Interval         `json:"schedule_timeout"`
 	ExecutionTimeout         pgtype.Interval         `json:"execution_timeout"`
 	Retries                  int32                   `json:"retries"`
+	MaxReassignments         pgtype.Int4             `json:"max_reassignments"`
 	RetryBackoffFactor       pgtype.Float8           `json:"retry_backoff_factor"`
 	RetryMaxBackoff          pgtype.Interval         `json:"retry_max_backoff"`
 	DefaultPriority          int32                   `json:"default_priority"`
@@ -847,6 +1174,7 @@ func (q *Queries) UpdateTaskVersion(ctx context.Context, db DBTX, arg UpdateTask
 		arg.ScheduleTimeout,
 		arg.ExecutionTimeout,
 		arg.Retries,
+		arg.MaxReassignments,
 		arg.RetryBackoffFactor,
 		arg.RetryMaxBackoff,
 		arg.DefaultPriority,
@@ -912,6 +1240,9 @@ const upsertConcurrencyStrategy = `-- name: UpsertConcurrencyStrategy :exec
 INSERT INTO v2_concurrency_strategy (
     tenant_id,
     namespace,
+    last_event_id,
+    chunk_ranges,
+    topic_id,
     name,
     strategy,
     expression,
@@ -920,11 +1251,14 @@ INSERT INTO v2_concurrency_strategy (
 ) VALUES (
     $1::uuid,
     $2::text,
-    $3::text,
-    $4::v2_concurrency_limit_strategy,
-    $5::text,
-    $6::integer,
-    $7::text
+    0,
+    '{}',
+    $3::uuid,
+    $4::text,
+    $5::v2_concurrency_limit_strategy,
+    $6::text,
+    $7::integer,
+    $8::text
 ) ON CONFLICT (tenant_id, namespace, name) DO UPDATE SET
     strategy = EXCLUDED.strategy,
     expression = EXCLUDED.expression,
@@ -936,6 +1270,7 @@ INSERT INTO v2_concurrency_strategy (
 type UpsertConcurrencyStrategyParams struct {
 	TenantID          uuid.UUID                  `json:"tenant_id"`
 	Namespace         string                     `json:"namespace"`
+	TopicID           uuid.UUID                  `json:"topic_id"`
 	Name              string                     `json:"name"`
 	Strategy          V2ConcurrencyLimitStrategy `json:"strategy"`
 	Expression        string                     `json:"expression"`
@@ -949,6 +1284,7 @@ func (q *Queries) UpsertConcurrencyStrategy(ctx context.Context, db DBTX, arg Up
 	_, err := db.Exec(ctx, upsertConcurrencyStrategy,
 		arg.TenantID,
 		arg.Namespace,
+		arg.TopicID,
 		arg.Name,
 		arg.Strategy,
 		arg.Expression,

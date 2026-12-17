@@ -19,55 +19,112 @@ INSERT INTO v2_stream_event (
 )
 RETURNING id, inserted_at;
 
--- name: InsertEventWhileWaiting :batchone
--- DURABLE_ENTRY_SATISFIED on a waiting task's topic, written only while that task's durable log row
--- still exists (LockDurableTaskRow holds it, earlier in the batch). A child that ends after its
--- parent inserts nothing: the parent's final event stays the last event of its topic, and the
--- batch goes on with no row to read back.
-INSERT INTO v2_stream_event (
-    tenant_namespace_id,
-    topic_id,
-    kind,
-    payload
-)
-SELECT
-    @tenant_namespace_id::bigint,
-    @topic_id::uuid,
-    @kind::smallint,
-    @payload::bytea
-WHERE EXISTS (
-    SELECT 1
-    FROM v2_durable_task
+-- name: AssignTaskGuarded :batchmany
+-- The scheduler's TASK_ASSIGNED with its guard in SQL, for a write that is sent in one round trip:
+-- the event is appended and the rows projected only while the task is still QUEUED on the attempt
+-- the decision was made for (and, durable, still has its log). The write locks the rows earlier in
+-- the same batch, so the guard reads them as this transaction holds them. No row: the decision was
+-- stale and nothing was written.
+WITH guarded AS (
+    SELECT
+        t.id
+    FROM
+        v2_active_runs t
     WHERE
-        task_id = @topic_id::uuid
-        AND tenant_id = @tenant_id::uuid
+        t.id = @id::uuid
+        AND t.tenant_id = @tenant_id::uuid
+        AND t.status = 'QUEUED'
+        AND t.retry_count + t.internal_retry_count = @attempt::integer
+        AND (
+            NOT @is_durable::boolean
+            OR EXISTS (
+                SELECT 1
+                FROM v2_durable_task d
+                WHERE d.task_id = @id::uuid AND d.tenant_id = @tenant_id::uuid
+            )
+        )
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        @tenant_namespace_id::bigint,
+        guarded.id,
+        @kind::smallint,
+        @payload::bytea
+    FROM
+        guarded
+    RETURNING id, inserted_at
+), invocation AS (
+    UPDATE
+        v2_durable_task d
+    SET
+        invocation_count = d.invocation_count + 1,
+        last_event_id = e.id,
+        chunk_ranges = v2_append_chunk(d.chunk_ranges, @chunk_id::bigint)
+    FROM
+        e
+    WHERE
+        d.task_id = @id::uuid
+        AND @is_durable::boolean
 )
-RETURNING id, inserted_at;
+UPDATE
+    v2_active_runs t
+SET
+    status = 'ASSIGNED',
+    worker_id = @worker_id::uuid,
+    assigned_at = now(),
+    timeout_at = sqlc.narg('timeout_at')::timestamptz,
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
+FROM
+    e
+WHERE
+    t.id = @id::uuid
+RETURNING e.id, e.inserted_at;
 
--- name: InsertEventWhileAssigned :batchone
--- TASK_STARTED on a task's topic, written only while the task's active row is ASSIGNED (LockTask
--- holds it, earlier in the batch). A task has one start: a second report of it, or one that a later
--- request of the worker carries, inserts nothing, and the batch goes on with no row to read back.
-INSERT INTO v2_stream_event (
-    tenant_namespace_id,
-    topic_id,
-    kind,
-    payload
-)
-SELECT
-    @tenant_namespace_id::bigint,
-    @topic_id::uuid,
-    @kind::smallint,
-    @payload::bytea
-WHERE EXISTS (
-    SELECT 1
-    FROM v2_active_runs
+-- name: AssignmentLostGuarded :batchmany
+-- The scheduler's TASK_ASSIGNMENT_LOST with its guard in SQL (AssignTaskGuarded): appended only
+-- while the task is still ASSIGNED on the attempt the decision was made for. No row: stale.
+WITH guarded AS (
+    SELECT
+        t.id
+    FROM
+        v2_active_runs t
     WHERE
-        id = @topic_id::uuid
-        AND tenant_id = @tenant_id::uuid
-        AND status = 'ASSIGNED'
+        t.id = @id::uuid
+        AND t.tenant_id = @tenant_id::uuid
+        AND t.status = 'ASSIGNED'
+        AND t.retry_count + t.internal_retry_count = @attempt::integer
+), e AS (
+    INSERT INTO v2_stream_event (
+        tenant_namespace_id,
+        topic_id,
+        kind,
+        payload
+    )
+    SELECT
+        @tenant_namespace_id::bigint,
+        guarded.id,
+        @kind::smallint,
+        @payload::bytea
+    FROM
+        guarded
+    RETURNING id, inserted_at
 )
-RETURNING id, inserted_at;
+UPDATE
+    v2_active_runs t
+SET
+    last_event_id = e.id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
+FROM
+    e
+WHERE
+    t.id = @id::uuid
+RETURNING e.id, e.inserted_at;
 
 -- name: GetEvent :one
 -- One event by its primary key: the row is keyed by namespace, never by tenant.
@@ -96,3 +153,18 @@ WHERE
     tenant_namespace_id = @tenant_namespace_id::bigint
     AND topic_id = @topic_id::uuid
     AND id = @id::bigint;
+
+-- name: ListTopicEvents :many
+-- A topic's events in one chunk, in order: the primary key's range for (tenant_namespace_id, topic_id).
+SELECT
+    id,
+    kind,
+    payload,
+    inserted_at
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = @tenant_namespace_id::bigint
+    AND topic_id = @topic_id::uuid
+ORDER BY
+    id;

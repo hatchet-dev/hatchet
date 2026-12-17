@@ -17,6 +17,9 @@ type Repository interface {
 	Scheduler() SchedulerRepository
 	Partitions() *PartitionCache
 	Views() ViewController
+	Operators() OperatorRepository
+	// MaxConns is the size of the repository's connection pool.
+	MaxConns() int32
 }
 
 type sharedRepository struct {
@@ -24,6 +27,8 @@ type sharedRepository struct {
 	queries   *sqlcv2.Queries
 	l         *zerolog.Logger
 	celParser *cel.CELParser
+	// configs is the task versions a write may need to read, a DAG's on every step that ends
+	configs *configRepository
 }
 
 type repositoryImpl struct {
@@ -32,22 +37,32 @@ type repositoryImpl struct {
 	scheduler  SchedulerRepository
 	partitions *PartitionCache
 	views      ViewController
+	operators  OperatorRepository
+	pool       *pgxpool.Pool
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
-// write batch publishes its events once committed; nil publishes nothing (tools).
+// write batch publishes its events once committed and the scheduler pushes to the dispatchers;
+// nil publishes nothing (tools).
 func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
 
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)
+	log := newEventLog(shared)
+	configs := newConfigRepository(shared)
+	shared.configs = configs.(*configRepository)
+
+	views := newViewController(shared, log, partitions, wakeups)
 
 	return &repositoryImpl{
 		tenants:    tenants,
-		configs:    newConfigRepository(shared),
-		scheduler:  newSchedulerRepository(shared),
+		configs:    configs,
+		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
 		partitions: partitions,
-		views:      newViewController(shared, newEventLog(shared), partitions, wakeups),
+		views:      views,
+		pool:       pool,
+		operators:  newOperatorRepository(shared),
 	}
 }
 
@@ -56,3 +71,5 @@ func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
 func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
+func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
+func (r *repositoryImpl) MaxConns() int32                { return r.pool.Config().MaxConns }

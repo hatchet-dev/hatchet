@@ -41,11 +41,23 @@ const (
 	// worker's streams: assignments and satisfied durable entries, already in the log. One
 	// subscriber per process. A lost push is covered by the scheduler's acknowledgement timeout.
 	TopicKindV2Dispatch TopicKind = "v2-dispatch"
+
+	// TopicKindV2Stream carries the chunks the tasks of a v2 log partition put on their runs'
+	// streams, to every process with a subscriber of one of those runs. Chunks are not written
+	// anywhere: one that is lost is lost, as on v1. Kept off the partition's wake-up subject so
+	// its scheduler does not take every chunk.
+	TopicKindV2Stream TopicKind = "v2-stream"
 )
 
 // MsgIDV2Events is the message ID of a v2 wake-up; its one payload is the batch's event rows, in
 // id order.
 const MsgIDV2Events = "v2-events"
+
+// MsgIDV2Dispatch is the message ID of a v2 scheduler push; its payloads are dispatch messages.
+const MsgIDV2Dispatch = "v2-dispatch"
+
+// MsgIDV2Stream is the message ID of a v2 stream chunk; its one payload is the chunk.
+const MsgIDV2Stream = "v2-stream"
 
 // Fanout reports whether every subscriber of a topic of this kind gets its own
 // copy of each message. A scheduler partition topic has a single subscriber.
@@ -53,7 +65,7 @@ const MsgIDV2Events = "v2-events"
 // The switch names every kind so that the exhaustive linter flags a new one.
 func (k TopicKind) Fanout() bool {
 	switch k {
-	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated, TopicKindV2Partition:
+	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated, TopicKindV2Partition, TopicKindV2Stream:
 		return true
 	case TopicKindSchedulerPartition, TopicKindV2Dispatch:
 		return false
@@ -129,6 +141,14 @@ func V2PartitionTopic(partitionID int16) Topic {
 	return Topic{
 		name: fmt.Sprintf("v2_partition.%d", partitionID),
 		kind: TopicKindV2Partition,
+	}
+}
+
+// V2StreamTopic is the subject of the stream chunks of a v2 log partition's runs.
+func V2StreamTopic(partitionID int16) Topic {
+	return Topic{
+		name: fmt.Sprintf("v2_stream.%d", partitionID),
+		kind: TopicKindV2Stream,
 	}
 }
 

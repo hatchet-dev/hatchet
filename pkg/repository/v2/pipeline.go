@@ -70,6 +70,11 @@ func (p *Pipeline) takeTransactionID() {
 	p.batch.Queue("SELECT pg_current_xact_id()")
 }
 
+// queue queues a statement whose result nobody reads (BEGIN, COMMIT): its error, if any, is Close's.
+func (p *Pipeline) queue(sql string) {
+	p.batch.Queue(sql)
+}
+
 // DB returns a DBTX that queues onto this pipeline.
 func (p *Pipeline) DB() sqlcv2.DBTX {
 	return &pipelineDB{p: p}

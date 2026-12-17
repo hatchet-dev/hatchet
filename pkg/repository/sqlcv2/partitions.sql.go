@@ -110,6 +110,54 @@ func (q *Queries) CreateFinalizedPartition(ctx context.Context, db DBTX, targetD
 	return create_v2_uuid7_range_partition, err
 }
 
+const deleteDeadNamespaceConsumers = `-- name: DeleteDeadNamespaceConsumers :exec
+DELETE FROM
+    v2_namespace_consumer c
+USING
+    v2_tenant_namespace tp
+WHERE
+    tp.tenant_id = c.tenant_id
+    AND tp.namespace = c.namespace
+    AND tp.partition_id = ANY($1::smallint[])
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v2_process p
+        WHERE
+            p.process_id = c.process_id
+            AND p.expires_at > now()
+    )
+`
+
+// The rows of processes that are gone, on the partitions this process owns: a takeover has read
+// its predecessor's position by the time its owner runs this.
+func (q *Queries) DeleteDeadNamespaceConsumers(ctx context.Context, db DBTX, partitionIds []int16) error {
+	_, err := db.Exec(ctx, deleteDeadNamespaceConsumers, partitionIds)
+	return err
+}
+
+const deleteNamespaceConsumers = `-- name: DeleteNamespaceConsumers :exec
+DELETE FROM
+    v2_namespace_consumer c
+USING
+    v2_tenant_namespace tp
+WHERE
+    tp.tenant_id = c.tenant_id
+    AND tp.namespace = c.namespace
+    AND tp.partition_id = ANY($1::smallint[])
+    AND c.process_id = $2::uuid
+`
+
+type DeleteNamespaceConsumersParams struct {
+	PartitionIds []int16   `json:"partition_ids"`
+	ProcessID    uuid.UUID `json:"process_id"`
+}
+
+// A process's own rows on the partitions it releases.
+func (q *Queries) DeleteNamespaceConsumers(ctx context.Context, db DBTX, arg DeleteNamespaceConsumersParams) error {
+	_, err := db.Exec(ctx, deleteNamespaceConsumers, arg.PartitionIds, arg.ProcessID)
+	return err
+}
+
 const deleteProcess = `-- name: DeleteProcess :exec
 DELETE FROM
     v2_process
@@ -164,30 +212,43 @@ func (q *Queries) HeartbeatProcess(ctx context.Context, db DBTX, arg HeartbeatPr
 	return err
 }
 
-const listLiveProcesses = `-- name: ListLiveProcesses :many
+const listNamespaceStarts = `-- name: ListNamespaceStarts :many
 SELECT
-    process_id
+    tp.id AS tenant_namespace_id,
+    max(c.applied_event_id)::bigint AS applied_event_id
 FROM
-    v2_process
+    v2_namespace_consumer c
+JOIN
+    v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
 WHERE
-    kind = 'DISPATCHER'
-    AND expires_at > now()
+    tp.partition_id = $1::smallint
+    AND c.role = 'PRIMARY'
+    AND c.applied_event_id IS NOT NULL
+GROUP BY
+    tp.id
 `
 
-// The gRPC processes that can still deliver to their workers.
-func (q *Queries) ListLiveProcesses(ctx context.Context, db DBTX) ([]uuid.UUID, error) {
-	rows, err := db.Query(ctx, listLiveProcesses)
+type ListNamespaceStartsRow struct {
+	TenantNamespaceID pgtype.Int8 `json:"tenant_namespace_id"`
+	AppliedEventID    int64       `json:"applied_event_id"`
+}
+
+// Where a new owner starts each namespace's cursor: the position the namespace's PRIMARY rows hold
+// (the predecessor's; a namespace with none starts a bounded distance below the partition
+// sequence's last_value, which the caller reads in the same snapshot).
+func (q *Queries) ListNamespaceStarts(ctx context.Context, db DBTX, partitionID int16) ([]*ListNamespaceStartsRow, error) {
+	rows, err := db.Query(ctx, listNamespaceStarts, partitionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []*ListNamespaceStartsRow
 	for rows.Next() {
-		var process_id uuid.UUID
-		if err := rows.Scan(&process_id); err != nil {
+		var i ListNamespaceStartsRow
+		if err := rows.Scan(&i.TenantNamespaceID, &i.AppliedEventID); err != nil {
 			return nil, err
 		}
-		items = append(items, process_id)
+		items = append(items, &i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -197,6 +258,7 @@ func (q *Queries) ListLiveProcesses(ctx context.Context, db DBTX) ([]uuid.UUID, 
 
 const listNamespacesOnPartitions = `-- name: ListNamespacesOnPartitions :many
 SELECT
+    id,
     tenant_id,
     namespace,
     partition_id
@@ -205,12 +267,15 @@ FROM
 WHERE
     partition_id = ANY($1::smallint[])
     AND state = 'ACTIVE'
+ORDER BY
+    last_active_at DESC
 `
 
 type ListNamespacesOnPartitionsRow struct {
-	TenantID    uuid.UUID `json:"tenant_id"`
-	Namespace   string    `json:"namespace"`
-	PartitionID int16     `json:"partition_id"`
+	ID          pgtype.Int8 `json:"id"`
+	TenantID    uuid.UUID   `json:"tenant_id"`
+	Namespace   string      `json:"namespace"`
+	PartitionID int16       `json:"partition_id"`
 }
 
 func (q *Queries) ListNamespacesOnPartitions(ctx context.Context, db DBTX, partitionIds []int16) ([]*ListNamespacesOnPartitionsRow, error) {
@@ -222,7 +287,12 @@ func (q *Queries) ListNamespacesOnPartitions(ctx context.Context, db DBTX, parti
 	var items []*ListNamespacesOnPartitionsRow
 	for rows.Next() {
 		var i ListNamespacesOnPartitionsRow
-		if err := rows.Scan(&i.TenantID, &i.Namespace, &i.PartitionID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.Namespace,
+			&i.PartitionID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)
