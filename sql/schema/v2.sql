@@ -123,6 +123,45 @@ BEGIN
 END;
 $$;
 
+-- create_v2_range_partition is the same for a table partitioned BY RANGE over a timestamptz column
+-- (the OLAP aggregates' bucket): <table>_YYYYMMDD covering the UTC day of targetDate, created by one
+-- of any concurrent callers, with the same storage parameters. Both functions take the day's bounds
+-- from targetDate in the session's time zone, so the aggregate partition of a day holds exactly the
+-- buckets of the runs in the run table's partition of that day (the engine connects in UTC).
+CREATE OR REPLACE FUNCTION create_v2_range_partition(
+    targetTableName text,
+    targetDate date,
+    fillfactor integer DEFAULT 100
+) RETURNS integer
+    LANGUAGE plpgsql AS
+$$
+DECLARE
+    newTableName text;
+BEGIN
+    newTableName := lower(format('%s_%s', targetTableName, to_char(targetDate, 'YYYYMMDD')));
+
+    PERFORM pg_advisory_xact_lock(hashtext(newTableName));
+
+    IF EXISTS (SELECT 1 FROM pg_tables WHERE tablename = newTableName) THEN
+        RETURN 0;
+    END IF;
+
+    EXECUTE format('CREATE TABLE %I (LIKE %I INCLUDING INDEXES INCLUDING CONSTRAINTS)', newTableName, targetTableName);
+    EXECUTE format('ALTER TABLE %I SET (
+        fillfactor = %s,
+        autovacuum_vacuum_scale_factor = ''0.1'',
+        autovacuum_analyze_scale_factor = ''0.05'',
+        autovacuum_vacuum_threshold = ''25'',
+        autovacuum_analyze_threshold = ''25'',
+        autovacuum_vacuum_cost_delay = ''10'',
+        autovacuum_vacuum_cost_limit = ''1000''
+    )', newTableName, fillfactor);
+    EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', targetTableName, newTableName, targetDate::timestamptz, (targetDate + 1)::timestamptz);
+
+    RETURN 1;
+END;
+$$;
+
 -- get_v2_partitions_before_date lists <table>_YYYYMMDD children whose day ends at or before
 -- targetDate. Works off the name suffix, so it serves both uuid-range and timestamp-range parents.
 CREATE OR REPLACE FUNCTION get_v2_partitions_before_date(
@@ -1381,6 +1420,91 @@ CREATE INDEX v2_olap_event_namespace_key_idx ON v2_olap_event (tenant_namespace_
 -- additional_metadata @> filters; jsonb_path_ops, @> being the only operator the
 -- filter uses (jsonb with a GIN rather than hashed pairs, the decision taken for the run table)
 CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (additional_metadata jsonb_path_ops);
+
+-- -----------------------------------------------------------------------------------------------------
+-- 5c. OLAP continuous aggregates
+-- -----------------------------------------------------------------------------------------------------
+--
+-- Per-minute counts of the runs in v2_olap_run by status, keyed by (tenant_namespace_id, bucket,
+-- task_version_id): v1's v1_agg_task_statuses_minute_olap (tenant_id, bucket, workflow_id) with the
+-- namespace leading, as every list index of the run table does (a tenant-wide read is = ANY of the
+-- tenant's namespace ids, a namespace-scoped read one range). They serve the two metrics endpoints
+-- the dashboard polls, the status counts over a window and the finished-per-bucket point metrics,
+-- at any window for the cost of the window's bucket rows instead of a range count over the run rows
+-- (45 ms for a day of 1M rows). A run is counted in the minute of its creation, which its UUIDv7
+-- carries (v1 buckets on inserted_at, the same instant), under its current status: a status change
+-- moves it between the counts of its one bucket row, so the status counts of a window are the runs
+-- created in the window by their status today, as v1's are. A run's bucket never changes.
+--
+-- Writers never update aggregate rows (one tenant's current minute would be a hot row on the write
+-- path): the change to a bucket's counts is appended to v2_olap_run_minute_delta and folded into the
+-- aggregate by the OLAP controller's compactor in the transaction that deletes it. A reader sums the
+-- aggregate rows and the delta rows of its window in one snapshot and sees exactly the run rows
+-- committed in that snapshot; the events above the OLAP writer's checkpoint (the tail) it merges in
+-- Go, as the lists do.
+--
+-- Where v1 writes the deltas from statement-level triggers with transition tables, here each
+-- statement of the OLAP writer that inserts a run row or changes its status writes its own delta in
+-- the same statement: a data-modifying CTE reads the row's status under lock, the update returns the
+-- new one, and a delta row is written for the difference (InsertOLAPRun and the UpdateOLAPRun*
+-- statements of pkg/repository/sqlcv2/olap.sql). The v2 writer is one process issuing one guarded
+-- single-row statement per event, so the guard's outcome is known where the delta is written: a
+-- replayed batch, a late event behind the row's pointer or an out-of-order event that the guard
+-- turns into a no-op writes no delta, and a trigger would only add a tuplestore per statement to
+-- reach the same. The invariant this rests on: every statement that inserts a v2_olap_run row or
+-- changes its status writes the matching delta in the same statement, and nothing else changes
+-- the status (a repair that does must write its deltas, or the counts drift). Rows are never
+-- deleted; retention drops a day of both tables at once.
+--
+-- Partitions: the aggregate by UTC day of the bucket (create_v2_range_partition), created by the
+-- same CreateOLAPPartitions statement as the run table's day partitions and dropped with them: a
+-- run's bucket is in the day of its own partition, so the aggregate partition a delta folds into
+-- exists whenever the run row does. The delta table is one small table, as
+-- v2_tenant_allocated_resource_count_delta: the compactor claims its oldest rows by id, and a read
+-- for a window finds its deltas through (tenant_namespace_id, bucket). It is a queue (every row is
+-- inserted once and deleted once), hence the eager autovacuum settings.
+
+CREATE TABLE v2_olap_run_minute (
+    tenant_id            uuid        NOT NULL,            -- the authorization filter of every read, not a key column (as on v2_olap_run)
+    tenant_namespace_id  bigint      NOT NULL,            -- the first key column, as the run table's list indexes
+    bucket               timestamptz NOT NULL,            -- date_bin('1 minute', v2_uuid7_timestamp(run id), epoch)
+    task_version_id      uuid        NOT NULL,            -- workflow_ids: a run's version row is its workflow
+    is_dag               boolean     NOT NULL,            -- a version is a DAG's or a task's, so this follows the key; the metrics count the tasks (NOT is_dag), as the run table's counts do
+    queued_count         bigint      NOT NULL DEFAULT 0,
+    running_count        bigint      NOT NULL DEFAULT 0,
+    completed_count      bigint      NOT NULL DEFAULT 0,
+    failed_count         bigint      NOT NULL DEFAULT 0,
+    cancelled_count      bigint      NOT NULL DEFAULT 0,
+    CONSTRAINT v2_olap_run_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id)
+) PARTITION BY RANGE (bucket);
+
+-- The counts of one writer statement, not yet folded into the aggregate; the columns match the
+-- aggregate's so the two are read with UNION ALL. A run's creation is +1 queued; a status change is
+-- -1 in the old status's column and +1 in the new one's. A key has many delta rows until compaction.
+CREATE TABLE v2_olap_run_minute_delta (
+    id                   bigint      GENERATED ALWAYS AS IDENTITY,
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    is_dag               boolean     NOT NULL,
+    queued_count         integer     NOT NULL DEFAULT 0,
+    running_count        integer     NOT NULL DEFAULT 0,
+    completed_count      integer     NOT NULL DEFAULT 0,
+    failed_count         integer     NOT NULL DEFAULT 0,
+    cancelled_count      integer     NOT NULL DEFAULT 0,
+    CONSTRAINT v2_olap_run_minute_delta_pkey PRIMARY KEY (id)
+) WITH (
+    autovacuum_vacuum_scale_factor = 0,
+    autovacuum_vacuum_threshold = 1000,
+    autovacuum_analyze_scale_factor = 0,
+    autovacuum_analyze_threshold = 1000,
+    autovacuum_vacuum_cost_delay = 0
+);
+
+-- a read sums the unfolded deltas of its window beside the aggregate rows
+CREATE INDEX v2_olap_run_minute_delta_namespace_idx ON v2_olap_run_minute_delta (tenant_namespace_id, bucket);
+
 
 
 -- -----------------------------------------------------------------------------------------------------
