@@ -12,6 +12,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countWaitConditionsForTask = `-- name: CountWaitConditionsForTask :one
+SELECT
+    COUNT(*)::bigint
+FROM
+    v2_wait_condition
+WHERE
+    task_id = $1::uuid
+`
+
+// The conditions a durable task still waits on, children included: none, and nothing will move its
+// log on.
+func (q *Queries) CountWaitConditionsForTask(ctx context.Context, db DBTX, taskID uuid.UUID) (int64, error) {
+	row := db.QueryRow(ctx, countWaitConditionsForTask, taskID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getDurableTaskChunks = `-- name: GetDurableTaskChunks :one
 SELECT
     chunk_ranges
@@ -71,6 +89,72 @@ func (q *Queries) ListEventKeysWithExpressionWaits(ctx context.Context, db DBTX,
 	return items, nil
 }
 
+const listLookbackEvents = `-- name: ListLookbackEvents :many
+SELECT
+    id,
+    chunk_id,
+    last_event_id,
+    scope
+FROM
+    v2_olap_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND key = $2::text
+    AND id >= $3::uuid
+    AND ($4::text IS NULL OR scope = $4::text)
+ORDER BY
+    id DESC
+LIMIT $5::int
+`
+
+type ListLookbackEventsParams struct {
+	TenantNamespaceID int64       `json:"tenant_namespace_id"`
+	Key               string      `json:"key"`
+	SinceID           uuid.UUID   `json:"since_id"`
+	Scope             pgtype.Text `json:"scope"`
+	Lim               int32       `json:"lim"`
+}
+
+type ListLookbackEventsRow struct {
+	ID          uuid.UUID   `json:"id"`
+	ChunkID     int64       `json:"chunk_id"`
+	LastEventID int64       `json:"last_event_id"`
+	Scope       pgtype.Text `json:"scope"`
+}
+
+// The events of a namespace on a key since an instant (as a UUIDv7 bound), newest first: what a
+// durable wait's lookback can be satisfied by.
+func (q *Queries) ListLookbackEvents(ctx context.Context, db DBTX, arg ListLookbackEventsParams) ([]*ListLookbackEventsRow, error) {
+	rows, err := db.Query(ctx, listLookbackEvents,
+		arg.TenantNamespaceID,
+		arg.Key,
+		arg.SinceID,
+		arg.Scope,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListLookbackEventsRow
+	for rows.Next() {
+		var i ListLookbackEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChunkID,
+			&i.LastEventID,
+			&i.Scope,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWaitConditionsByNamespace = `-- name: ListWaitConditionsByNamespace :many
 WITH held AS (
     SELECT DISTINCT
@@ -94,6 +178,10 @@ SELECT
     w.readable_data_key,
     w.expression,
     w.event_key,
+    w.event_scope,
+    w.matched_chunk_id,
+    w.matched_topic_id,
+    w.matched_event_id,
     w.sleep_until,
     w.registered_at,
     w.last_event_id
@@ -130,6 +218,10 @@ type ListWaitConditionsByNamespaceRow struct {
 	ReadableDataKey string             `json:"readable_data_key"`
 	Expression      pgtype.Text        `json:"expression"`
 	EventKey        pgtype.Text        `json:"event_key"`
+	EventScope      pgtype.Text        `json:"event_scope"`
+	MatchedChunkID  pgtype.Int8        `json:"matched_chunk_id"`
+	MatchedTopicID  *uuid.UUID         `json:"matched_topic_id"`
+	MatchedEventID  pgtype.Int8        `json:"matched_event_id"`
 	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
 	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
 	LastEventID     int64              `json:"last_event_id"`
@@ -158,6 +250,10 @@ func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, ar
 			&i.ReadableDataKey,
 			&i.Expression,
 			&i.EventKey,
+			&i.EventScope,
+			&i.MatchedChunkID,
+			&i.MatchedTopicID,
+			&i.MatchedEventID,
 			&i.SleepUntil,
 			&i.RegisteredAt,
 			&i.LastEventID,
@@ -197,6 +293,10 @@ SELECT
     w.readable_data_key,
     w.expression,
     w.event_key,
+    w.event_scope,
+    w.matched_chunk_id,
+    w.matched_topic_id,
+    w.matched_event_id,
     w.sleep_until,
     w.registered_at,
     w.last_event_id
@@ -230,6 +330,10 @@ type ListWaitsDueRow struct {
 	ReadableDataKey string             `json:"readable_data_key"`
 	Expression      pgtype.Text        `json:"expression"`
 	EventKey        pgtype.Text        `json:"event_key"`
+	EventScope      pgtype.Text        `json:"event_scope"`
+	MatchedChunkID  pgtype.Int8        `json:"matched_chunk_id"`
+	MatchedTopicID  *uuid.UUID         `json:"matched_topic_id"`
+	MatchedEventID  pgtype.Int8        `json:"matched_event_id"`
 	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
 	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
 	LastEventID     int64              `json:"last_event_id"`
@@ -262,6 +366,10 @@ func (q *Queries) ListWaitsDue(ctx context.Context, db DBTX, arg ListWaitsDuePar
 			&i.ReadableDataKey,
 			&i.Expression,
 			&i.EventKey,
+			&i.EventScope,
+			&i.MatchedChunkID,
+			&i.MatchedTopicID,
+			&i.MatchedEventID,
 			&i.SleepUntil,
 			&i.RegisteredAt,
 			&i.LastEventID,

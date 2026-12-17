@@ -15,6 +15,8 @@ type taskState int
 const (
 	taskQueued taskState = iota
 	taskAssigned
+	// taskEvicted: a durable task its worker gave up while it waits, on no worker and no slot
+	taskEvicted
 )
 
 type pendingKind int
@@ -49,11 +51,12 @@ func (p *pending) is(kind pendingKind) bool {
 }
 
 type task struct {
-	id       uuid.UUID
-	actionID string
+	id uuid.UUID
+	// versionID is the task's definition version, which a pause holds
+	versionID uuid.UUID
+	actionID  string
 	// slots is what the task needs free on its worker: units by slot type (the version's slot
-	// request rows); durable: the task keeps a durable log, which its execution timeout does not
-	// time
+	// request rows); durable: the task keeps a durable log
 	slots    map[string]int32
 	durable  bool
 	priority int32
@@ -243,4 +246,6 @@ type delivery struct {
 	status  string
 	chunkID int64
 	eventID int64
+	// order is the entry's satisfied order, which its worker gets it in
+	order int64
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
@@ -43,6 +44,8 @@ const actionCreate = string(sqlcv2.V2WaitActionCREATE)
 type wait struct {
 	key        waitKey
 	conditions []*waitCondition
+	// registeredBy is the event that registered it: a wait satisfied after that is done
+	registeredBy int64
 	// pending is the decision to satisfy it, until its event is read back
 	pending *pending
 }
@@ -153,8 +156,13 @@ func (s *scheduler) holdWait(w *wait) {
 		return
 	}
 
-	if _, done := s.waitTombstones[w.key]; done {
-		return
+	// a node registered again after its satisfaction is a durable task reset running it anew
+	if satisfiedBy, done := s.waitTombstones[w.key]; done {
+		if satisfiedBy > w.registeredBy {
+			return
+		}
+
+		delete(s.waitTombstones, w.key)
 	}
 
 	if w.sleeping() && !w.firstSleep().Before(s.waitsUntil) {
@@ -166,6 +174,16 @@ func (s *scheduler) holdWait(w *wait) {
 	}
 
 	s.waits[w.key.task][w.key.node] = w
+
+	for _, c := range w.conditions {
+		if c.Matched != nil {
+			c.satisfied, c.event = true, c.Matched
+		}
+	}
+
+	if w.ready() {
+		s.ready[w.key] = w
+	}
 
 	for i, c := range w.conditions {
 		if c.SleepUntil != nil {
@@ -222,13 +240,16 @@ func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeade
 	}
 
 	s.holdWait(&wait{
-		key:        waitKey{task: row.TopicID, node: h.NodeID},
-		conditions: enumerables.Map(h.Conditions, func(c repov2.WaitCondition) *waitCondition { return &waitCondition{WaitCondition: c} }),
+		key:          waitKey{task: row.TopicID, node: h.NodeID},
+		registeredBy: row.ID,
+		conditions:   enumerables.Map(h.Conditions, func(c repov2.WaitCondition) *waitCondition { return &waitCondition{WaitCondition: c} }),
 	})
 }
 
 // entrySatisfied reads back a wait's satisfaction: the wait is done, and its worker is told.
 func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHeader) {
+	s.restoreOnEntry(row.TopicID)
+
 	if h.Kind != repov2.DurableEntryKindWait {
 		return
 	}
@@ -244,6 +265,7 @@ func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHea
 		status:  h.Status,
 		chunkID: row.ChunkID,
 		eventID: row.ID,
+		order:   h.Order,
 	})
 }
 
@@ -259,6 +281,10 @@ func (s *scheduler) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 
 		for _, c := range w.conditions {
 			if c.Kind != sqlcv2.V2WaitKindUSEREVENT || c.EventKey != h.Key || c.satisfied {
+				continue
+			}
+
+			if c.EventScope != "" && c.EventScope != scopeOf(h.Scope) {
 				continue
 			}
 
@@ -287,8 +313,11 @@ func waitRowOf(row *sqlcv2.ListWaitConditionsByNamespaceRow) waitRow {
 		key:          row.ReadableDataKey,
 		expression:   row.Expression.String,
 		eventKey:     row.EventKey.String,
+		eventScope:   row.EventScope.String,
+		matched:      matchedOf(row.MatchedChunkID, row.MatchedTopicID, row.MatchedEventID, string(row.Action), row.ReadableDataKey),
 		sleepUntil:   timePtr(row.SleepUntil),
 		registeredAt: row.RegisteredAt.Time,
+		lastEventID:  row.LastEventID,
 	}
 }
 
@@ -302,8 +331,11 @@ type waitRow struct {
 	key          string
 	expression   string
 	eventKey     string
+	eventScope   string
+	matched      *repov2.WaitEvent
 	sleepUntil   *time.Time
 	registeredAt time.Time
+	lastEventID  int64
 }
 
 // loadWaits takes the waits of the rows into memory, a wait's conditions in row order.
@@ -317,12 +349,12 @@ func (s *scheduler) loadWaits(rows []waitRow) {
 		w, ok := byKey[k]
 
 		if !ok {
-			w = &wait{key: k}
+			w = &wait{key: k, registeredBy: r.lastEventID}
 			byKey[k] = w
 			order = append(order, k)
 		}
 
-		c := repov2.WaitCondition{Kind: r.kind, Action: r.action, ReadableDataKey: r.key, OrGroupID: r.orGroupID, Expression: r.expression, EventKey: r.eventKey, SleepUntil: r.sleepUntil}
+		c := repov2.WaitCondition{Kind: r.kind, Action: r.action, ReadableDataKey: r.key, OrGroupID: r.orGroupID, Expression: r.expression, EventKey: r.eventKey, EventScope: r.eventScope, Matched: r.matched, SleepUntil: r.sleepUntil}
 
 		if r.sleepUntil != nil {
 			// the duration as v1 reports it; the worker's own spelling is in the registering event
@@ -400,4 +432,22 @@ func (s *scheduler) nextSleep() time.Time {
 	}
 
 	return s.timers[0].until
+}
+
+// matchedOf is the past event a lookback satisfied the condition with, if any.
+func matchedOf(chunkID pgtype.Int8, topicID *uuid.UUID, eventID pgtype.Int8, action, key string) *repov2.WaitEvent {
+	if !chunkID.Valid || topicID == nil || !eventID.Valid {
+		return nil
+	}
+
+	return &repov2.WaitEvent{Action: action, ReadableDataKey: key, ChunkID: chunkID.Int64, TopicID: *topicID, EventID: eventID.Int64}
+}
+
+// scopeOf is the scope a user event was pushed with, "" for none.
+func scopeOf(scope *string) string {
+	if scope == nil {
+		return ""
+	}
+
+	return *scope
 }

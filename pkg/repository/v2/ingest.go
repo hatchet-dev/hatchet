@@ -763,6 +763,21 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 			if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, header, event.Payload); err != nil {
 				return err
 			}
+
+			// written here rather than by the OLAP follower: a durable wait's lookback reads it, and
+			// must see an event as soon as its push returns
+			row := sqlcv2.InsertOlapEventParams{
+				TenantID:           tenantID,
+				TenantNamespaceID:  place.TenantNamespaceID,
+				EventSequence:      place.EventSequence,
+				ChunkID:            place.ChunkID,
+				ID:                 event.ID,
+				Key:                event.Key,
+				Scope:              pgtype.Text{String: derefString(event.Scope), Valid: event.Scope != nil},
+				AdditionalMetadata: event.AdditionalMetadata,
+			}
+
+			r.queries.InsertOlapEvent(ctx, p.DB(), []sqlcv2.InsertOlapEventParams{row})
 		}
 
 		for i := range tasks {
@@ -861,6 +876,7 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		header.LatestNodeID = t.replay.latestNode
 		point := t.replay.point
 		header.Replay = &point
+		header.InvocationCount = t.replay.invocationCount
 	}
 
 	var (
@@ -1060,10 +1076,11 @@ func (r *viewController) readSatisfiedEntries(ctx context.Context, msgs []*Dispa
 
 	for _, q := range qs {
 		e := &SatisfiedEntry{
-			Waiter:   Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID, DAG: q.msg.SatisfiedDAG},
-			TenantID: q.msg.TenantID,
-			Status:   q.msg.SatisfiedStatus,
-			Trace:    q.msg.Trace,
+			Waiter:         Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID, DAG: q.msg.SatisfiedDAG},
+			TenantID:       q.msg.TenantID,
+			SatisfiedOrder: q.msg.SatisfiedOrder,
+			Status:         q.msg.SatisfiedStatus,
+			Trace:          q.msg.Trace,
 		}
 
 		found := false
@@ -1217,6 +1234,15 @@ func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.
 	}
 
 	return info, nil
+}
+
+// derefString is the string a *string points to, "" for nil.
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+
+	return *s
 }
 
 // SpawnKey is v1's identity of a child spawn under its parent (pkg/repository/ids.go,

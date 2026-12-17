@@ -465,11 +465,19 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) *writeOp {
 		write = taskRequeueWorkerDown
 	}
 
+	if q.Reason == RequeueEvicted {
+		write = taskRestore
+	}
+
 	op.guard = func(s *lockedRows) error {
 		return s.task(q.TaskID, write, &q.Attempt)
 	}
 
 	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if q.Reason == RequeueEvicted {
+			return ps.vc.queueRestored(ctx, p, w, ps.Placement, q, ps.Now)
+		}
+
 		header := TaskRequeuedHeader{AbandonedAttempt: q.Attempt, Reason: q.Reason, At: ps.Now}
 
 		if err := w.append(ctx, ps.vc.log, p, q.TaskID, EventKindTaskRequeued, header, nil); err != nil {
@@ -504,14 +512,14 @@ func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, er
 		return s.satisfyWait(ws.TaskID, ws.NodeID)
 	}
 
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		header := DurableEntryHeader{NodeID: ws.NodeID, Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
+	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
+		header := DurableEntryHeader{NodeID: ws.NodeID, Order: s.nextSatisfiedOrder(ws.TaskID), Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
 
 		if err := w.append(ctx, ps.vc.log, p, ws.TaskID, EventKindDurableEntrySatisfied, header, result); err != nil {
 			return err
 		}
 
-		// its returned order is read by the scheduler from the event: nothing to read here
+		// its returned order is the header's, which the scheduler reads from the event
 		ps.r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
 			EventSequence: ps.Placement.EventSequence,
 			ChunkID:       ps.Placement.ChunkID,
@@ -677,15 +685,15 @@ type dispatchRead struct {
 
 // queryRow reads the one row of the read: the row as the batch left it, the framed TASK_CREATED
 // payload when it was read (nil otherwise), and a durable task's position.
-func (d *dispatchRead) queryRow(f func(task, input []byte, invocation pgtype.Int4, latestNode pgtype.Int8, err error)) {
+func (d *dispatchRead) queryRow(f func(task, input []byte, invocation pgtype.Int4, latestNode, latestSatisfiedOrder pgtype.Int8, err error)) {
 	if d.withoutInput != nil {
 		d.withoutInput.QueryRow(func(_ int, row *sqlcv2.BuildDispatchMessageWithoutInputRow, err error) {
 			if err != nil {
-				f(nil, nil, pgtype.Int4{}, pgtype.Int8{}, err)
+				f(nil, nil, pgtype.Int4{}, pgtype.Int8{}, pgtype.Int8{}, err)
 				return
 			}
 
-			f(row.Task, nil, row.InvocationCount, row.LatestNodeID, nil)
+			f(row.Task, nil, row.InvocationCount, row.LatestNodeID, row.LatestSatisfiedOrder, nil)
 		})
 
 		return
@@ -693,11 +701,11 @@ func (d *dispatchRead) queryRow(f func(task, input []byte, invocation pgtype.Int
 
 	d.withInput.QueryRow(func(_ int, row *sqlcv2.BuildDispatchMessageRow, err error) {
 		if err != nil {
-			f(nil, nil, pgtype.Int4{}, pgtype.Int8{}, err)
+			f(nil, nil, pgtype.Int4{}, pgtype.Int8{}, pgtype.Int8{}, err)
 			return
 		}
 
-		f(row.Task, row.Input, row.InvocationCount, row.LatestNodeID, nil)
+		f(row.Task, row.Input, row.InvocationCount, row.LatestNodeID, row.LatestSatisfiedOrder, nil)
 	})
 }
 
@@ -712,7 +720,7 @@ func (ps *pass) readDispatchIf(a Assignment, build **dispatchRead, keep func() b
 	return func() error {
 		var err error
 
-		(*build).queryRow(func(task, input []byte, invocation pgtype.Int4, latestNode pgtype.Int8, rowErr error) {
+		(*build).queryRow(func(task, input []byte, invocation pgtype.Int4, latestNode, latestSatisfiedOrder pgtype.Int8, rowErr error) {
 			if keep != nil && !keep() {
 				return
 			}
@@ -724,7 +732,7 @@ func (ps *pass) readDispatchIf(a Assignment, build **dispatchRead, keep func() b
 
 			var msg *DispatchMessage
 
-			if msg, err = ps.assignMessage(a, task, input, invocation, latestNode); err == nil {
+			if msg, err = ps.assignMessage(a, task, input, invocation, latestNode, latestSatisfiedOrder); err == nil {
 				ps.sends = append(ps.sends, func() { ps.push(a.ProcessID, msg) })
 			}
 		})
@@ -735,7 +743,7 @@ func (ps *pass) readDispatchIf(a Assignment, build **dispatchRead, keep func() b
 
 // assignMessage is the dispatch message of an assignment: the row as the batch left it, the framed
 // TASK_CREATED payload when it was read (nil otherwise), and a durable task's position.
-func (ps *pass) assignMessage(a Assignment, task, input []byte, invocation pgtype.Int4, latestNode pgtype.Int8) (*DispatchMessage, error) {
+func (ps *pass) assignMessage(a Assignment, task, input []byte, invocation pgtype.Int4, latestNode, latestSatisfiedOrder pgtype.Int8) (*DispatchMessage, error) {
 	msg := &DispatchMessage{
 		Kind:              DispatchMessageAssign,
 		Trace:             a.Trace,
@@ -770,6 +778,7 @@ func (ps *pass) assignMessage(a Assignment, task, input []byte, invocation pgtyp
 	if invocation.Valid {
 		msg.InvocationCount = &invocation.Int32
 		msg.LatestNodeID = &latestNode.Int64
+		msg.LatestSatisfiedOrder = &latestSatisfiedOrder.Int64
 	}
 
 	return msg, nil

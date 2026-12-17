@@ -896,7 +896,12 @@ func (r *viewController) finalBodyOf(ctx context.Context, tenantID uuid.UUID, ru
 
 	_, body, err := r.ReadEvent(ctx, place.TenantNamespaceID, chunks, run.ID, run.Final.EventID)
 
-	return body, err
+	if err != nil || run.Final.Status != TaskFinalStatusCompleted {
+		return body, err
+	}
+
+	// the child's output as it returned it, which a spawner of another name reads too
+	return UnwrapOutput(body, TaskName(run.DisplayName, run.ActionID), run.DisplayName), nil
 }
 
 // ReadRunInput reads the input a run was created with.

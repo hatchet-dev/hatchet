@@ -110,6 +110,18 @@ func (q *Queries) CreateFinalizedPartition(ctx context.Context, db DBTX, targetD
 	return create_v2_uuid7_range_partition, err
 }
 
+const createOlapEventPartition = `-- name: CreateOlapEventPartition :one
+SELECT
+    create_v2_uuid7_range_partition('v2_olap_event', $1::date)
+`
+
+func (q *Queries) CreateOlapEventPartition(ctx context.Context, db DBTX, targetDate pgtype.Date) (int32, error) {
+	row := db.QueryRow(ctx, createOlapEventPartition, targetDate)
+	var create_v2_uuid7_range_partition int32
+	err := row.Scan(&create_v2_uuid7_range_partition)
+	return create_v2_uuid7_range_partition, err
+}
+
 const deleteDeadNamespaceConsumers = `-- name: DeleteDeadNamespaceConsumers :exec
 DELETE FROM
     v2_namespace_consumer c

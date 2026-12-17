@@ -15,8 +15,8 @@ import (
 // The v2 path of the workflow handlers (docs/plans/v2-phase1/05b-olap-core.md, REST reads): a
 // tenant on the v2 engine has no v0 Workflow rows; its workflows are its root task versions
 // (v2_task_version, the latest per name). Each handler splits at its top, after auth; the v1 path
-// is unchanged. Writes (pause, delete) are not served on v2 yet and answer 400 rather than fall
-// through to the v0 tables.
+// is unchanged. Pause and resume are served (update_v2.go, PauseTaskVersions); the other writes
+// (delete) are not served on v2 yet and answer 400 rather than fall through to the v0 tables.
 
 func (t *WorkflowService) isV2(ctx context.Context, tenantID uuid.UUID) bool {
 	return t.config.V2 != nil && t.config.V2.Tenants().IsV2(ctx, tenantID)

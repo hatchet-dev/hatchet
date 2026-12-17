@@ -127,9 +127,12 @@ func (d *Dispatcher) durableLoop(ctx context.Context, tenantID uuid.UUID, sessio
 				return err
 			}
 		case *contracts.DurableTaskRequest_WorkerStatus:
-			// liveness only in the prototype: ordered redelivery after a reconnect is not built
+			d.handleWorkerStatus(ctx, tenantID, session, registered, msg.WorkerStatus)
+		case *contracts.DurableTaskRequest_EvictInvocation:
+			if err := d.handleEvictInvocation(ctx, tenantID, session, msg.EvictInvocation); err != nil {
+				return err
+			}
 		default:
-			// eviction is not part of the prototype
 			d.l.Warn().Msgf("v2 dispatcher: unsupported durable task request %T", msg)
 		}
 	}
@@ -239,7 +242,6 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 
 	for i, opt := range req.TriggerOpts {
 		key := repov2.RunEntryKey(opt.Name, []byte(opt.Input))
-
 		if opt.ChildKey != nil {
 			if ack, ok := inBatch[*opt.ChildKey]; ok {
 				acks[i] = ack
@@ -251,6 +253,24 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 
 				if err != nil {
 					return true, err
+				}
+
+				// a spawn key names one child whatever the input, as in v1; asking it of another task
+				// is non-determinism. The entry's key is over the task and the input it was spawned
+				// with, so it is compared over that input.
+				if e.Key != "" && e.Key != key {
+					spawnedInput, err := d.repo.Views().ReadRunInput(ctx, tenantID, e.ChildID)
+
+					if err != nil {
+						return true, err
+					}
+
+					if e.Key != repov2.RunEntryKey(opt.Name, spawnedInput) {
+						return true, &nonDeterminism{
+							node: e.NodeID,
+							msg:  fmt.Sprintf("non-determinism detected: node %d of durable task %s spawned a different task under child key %q, and this invocation asked it of %s", e.NodeID, taskID, *opt.ChildKey, opt.Name),
+						}
+					}
 				}
 
 				acks[i] = &contracts.DurableTaskRunAckEntry{NodeId: e.NodeID, BranchId: durableBranchID, WorkflowRunExternalId: e.ChildID.String()}
@@ -1075,7 +1095,12 @@ func waitConditions(req *contracts.DurableEventListenerConditions, now time.Time
 			return nil, err
 		}
 
-		c.Kind, c.EventKey = sqlcv2.V2WaitKindUSEREVENT, ec.GetUserEventKey()
+		c.Kind, c.EventKey, c.EventScope = sqlcv2.V2WaitKindUSEREVENT, ec.GetUserEventKey(), ec.GetEventScope()
+
+		if ec.ConsiderEventsSince != nil {
+			since := ec.GetConsiderEventsSince().AsTime()
+			c.Since = &since
+		}
 		out = append(out, c)
 	}
 
@@ -1131,8 +1156,8 @@ func (d *Dispatcher) deliver(ctx context.Context, e *repov2.SatisfiedEntry) {
 	session, ok := d.durableByTask.Load(taskID)
 
 	if !ok {
-		// The stream that spawned the entry is gone. Redelivery on reconnect (the worker's
-		// worker_status request) is not built in the prototype.
+		// the stream that spawned the entry is gone: the worker's status on the stream it
+		// reconnects on has it sent then (handleWorkerStatus)
 		d.l.Warn().Str("task_id", taskID.String()).Msg("v2 dispatcher: no durable stream for satisfied entry")
 		return
 	}
@@ -1159,6 +1184,12 @@ func (d *Dispatcher) deliver(ctx context.Context, e *repov2.SatisfiedEntry) {
 
 	if e.Status != "COMPLETED" {
 		msg := string(e.Payload)
+
+		// the DAG operator tells a cancelled step from a failed one by this message alone
+		if e.DAG && e.Status == string(repov2.TaskFinalStatusCancelled) {
+			msg = v1.TaskCancelledErrorMessage
+		}
+
 		resp.Payload = nil
 		resp.IsFailure = true
 		resp.ErrorMessage = &msg
@@ -1171,4 +1202,125 @@ func (d *Dispatcher) deliver(ctx context.Context, e *repov2.SatisfiedEntry) {
 	if err != nil {
 		d.l.Error().Err(err).Str("task_id", taskID.String()).Msg("v2 dispatcher: could not send satisfied entry")
 	}
+}
+
+// handleEvictInvocation gives up the waiting invocation its worker evicted. The worker holds the
+// invocation until it is acked, also when there was nothing left to evict: a stale invocation's
+// eviction changes nothing.
+func (d *Dispatcher) handleEvictInvocation(ctx context.Context, tenantID uuid.UUID, session *durableSession, req *contracts.DurableTaskEvictInvocationRequest) error {
+	fail := func(msg string) error {
+		return session.send(&contracts.DurableTaskResponse{Message: &contracts.DurableTaskResponse_Error{Error: &contracts.DurableTaskErrorResponse{
+			Ref:          &contracts.DurableEventLogEntryRef{DurableTaskExternalId: req.DurableTaskExternalId, InvocationCount: req.InvocationCount},
+			ErrorMessage: msg,
+		}}})
+	}
+
+	taskID, err := uuid.Parse(req.DurableTaskExternalId)
+
+	if err != nil {
+		return fail(fmt.Sprintf("invalid durable_task_external_id: %v", err))
+	}
+
+	reason := req.GetReason()
+
+	if reason == "" {
+		reason = "Task paused and evicted from worker"
+	}
+
+	evicted, err := d.repo.Views().EvictTask(ctx, tenantID, taskID, req.InvocationCount, reason)
+
+	if err != nil {
+		d.l.Error().Err(err).Str("task_id", taskID.String()).Msg("v2 dispatcher: could not evict durable task")
+		return fail("failed to evict task")
+	}
+
+	if evicted {
+		if t, ok := d.tasks.Load(taskID); ok && t.invocationCount == req.InvocationCount {
+			d.tasks.CompareAndDelete(taskID, t)
+		}
+	}
+
+	return session.send(&contracts.DurableTaskResponse{Message: &contracts.DurableTaskResponse_EvictionAck{EvictionAck: &contracts.DurableTaskEvictionAckResponse{
+		InvocationCount:       req.InvocationCount,
+		DurableTaskExternalId: req.DurableTaskExternalId,
+	}}})
+}
+
+// handleWorkerStatus takes over the durable tasks a worker waits on, as it reports them on a
+// stream it reconnected: their completions go to this stream from here on, and an entry satisfied
+// while the worker was away, whose delivery found no stream, is sent now.
+func (d *Dispatcher) handleWorkerStatus(ctx context.Context, tenantID uuid.UUID, session *durableSession, registered *[]uuid.UUID, req *contracts.DurableTaskWorkerStatusRequest) {
+	type invocation struct {
+		taskID uuid.UUID
+		count  int32
+	}
+
+	waiting := make(map[invocation][]int64)
+
+	for _, e := range req.GetWaitingEntries() {
+		taskID, err := uuid.Parse(e.GetDurableTaskExternalId())
+
+		if err != nil {
+			continue
+		}
+
+		key := invocation{taskID, e.GetInvocationCount()}
+		waiting[key] = append(waiting[key], e.GetNodeId())
+	}
+
+	for inv, nodes := range waiting {
+		if err := d.resendWaiting(ctx, tenantID, session, registered, inv.taskID, inv.count, nodes); err != nil {
+			d.l.Error().Err(err).Str("task_id", inv.taskID.String()).Msg("v2 dispatcher: could not take over a reconnected durable task")
+		}
+	}
+}
+
+func (d *Dispatcher) resendWaiting(ctx context.Context, tenantID uuid.UUID, session *durableSession, registered *[]uuid.UUID, taskID uuid.UUID, count int32, nodes []int64) error {
+	parent, err := d.taskInfo(ctx, tenantID, taskID)
+
+	if err != nil {
+		return err
+	}
+
+	parent.mu.Lock()
+	defer parent.mu.Unlock()
+
+	// a status of an invocation that is no longer current takes over nothing
+	if parent.current(taskID, count) != nil {
+		return nil
+	}
+
+	// the SDK repeats its status for every wait and for each one still pending after a while; only
+	// the first on a new stream can find a delivery that went missing, so only it reads the log
+	if prev, ok := d.durableByTask.Load(taskID); ok && prev == session {
+		return nil
+	}
+
+	log, err := d.repo.Views().ReadDurableLog(ctx, tenantID, taskID)
+
+	// the stream takes the task over only once the log was read: a failed read leaves the next
+	// status to try again
+	if err != nil {
+		return err
+	}
+
+	d.durableByTask.Store(taskID, session)
+
+	*registered = append(*registered, taskID)
+
+	var known []*repov2.DurableLogEntry
+
+	for _, node := range nodes {
+		// a replayed result goes out in its recorded order (release), not here
+		if e, ok := log[node]; ok && !parent.queued(node) {
+			known = append(known, e)
+		}
+	}
+
+	d.sendKnown(ctx, tenantID, taskID, parent, known)
+	// the worker holds these nodes already: a completion that arrives for one of them, or came
+	// early, is due
+	d.deliverAll(ctx, parent.hand(nodes...))
+
+	return nil
 }

@@ -40,8 +40,6 @@ func WithV2(svc AdminService) AdminService {
 	return &AdminServiceV2{svc.(*AdminServiceImpl)}
 }
 
-var errUnimplemented = connect.NewError(connect.CodeUnimplemented, errors.New("the v2 engine does not serve this RPC yet"))
-
 func (a *AdminServiceImpl) cancelTasksV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.CancelTasksRequest) (*contracts.CancelTasksResponse, error) {
 	cancelled, err := a.onRunsV2(ctx, tenant.ID, req.ExternalIds, req.Filter, "cancel", a.repov2.Views().CancelRuns)
 
@@ -383,6 +381,10 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		}
 	case run.Status == string(sqlcv2.V2RunActiveStatusASSIGNED), run.Status == string(sqlcv2.V2RunActiveStatusRUNNING):
 		status = contracts.RunStatus_RUNNING
+	case run.Status == string(sqlcv2.V2RunActiveStatusEVICTED):
+		// clients treat an evicted run as still running, as v1 tells them
+		status = contracts.RunStatus_RUNNING
+		detail.IsEvicted = true
 	}
 
 	detail.Status = status
@@ -393,6 +395,7 @@ func (a *AdminServiceImpl) getRunDetailsV2(ctx context.Context, tenant *sqlcv1.T
 		TaskRuns:           map[string]*contracts.TaskRunDetail{name: detail},
 		Status:             status,
 		Done:               run.Final != nil,
+		IsEvicted:          detail.IsEvicted,
 	}, nil
 }
 
@@ -472,6 +475,74 @@ func (a *AdminServiceImpl) putWorkflowV2(ctx context.Context, tenant *sqlcv1.Ten
 		Id:         cfg.ID.String(),
 		WorkflowId: cfg.ID.String(),
 	}, nil
+}
+
+// createDynamicDagV2 registers the DAG as a worker's registration would, and keeps the request on
+// its version for GetDynamicDag. A name another workflow holds is refused.
+func (a *AdminServiceImpl) createDynamicDagV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
+	}
+
+	taken, err := a.repov2.Configs().NameTakenByOther(ctx, tenant.ID, repov2.DefaultNamespace, req.Name)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if taken {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("the name %q belongs to a workflow that is not a dynamic dag", req.Name))
+	}
+
+	created, err := a.putWorkflowV2(ctx, tenant, req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	versionID, err := uuid.Parse(created.Id)
+
+	if err != nil {
+		return nil, err
+	}
+
+	request, err := proto.Marshal(req)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if err := a.repov2.Configs().SetDynamicDAG(ctx, versionID, request); err != nil {
+		return nil, fmt.Errorf("could not keep the dynamic dag's request: %w", err)
+	}
+
+	return &contracts.DynamicDag{Dag: req, WorkflowId: created.WorkflowId, WorkflowVersionId: created.Id}, nil
+}
+
+func (a *AdminServiceImpl) getDynamicDagV2(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
+	versionID, err := uuid.Parse(req.WorkflowId)
+
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid workflow id"))
+	}
+
+	request, err := a.repov2.Configs().DynamicDAG(ctx, versionID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if request == nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("dynamic dag not found"))
+	}
+
+	var dag contracts.CreateWorkflowVersionRequest
+
+	if err := proto.Unmarshal(request, &dag); err != nil {
+		return nil, err
+	}
+
+	return &contracts.DynamicDag{Dag: &dag, WorkflowId: req.WorkflowId, WorkflowVersionId: req.WorkflowId}, nil
 }
 
 // validateResourceName is the rule of the hatchet_resource_id domain (sql/schema/v2.sql) applied to a
@@ -987,6 +1058,16 @@ func (a *AdminServiceV2) GetRunDetails(ctx context.Context, req *contracts.GetRu
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 
 	return a.getRunDetailsV2(ctx, tenant, req)
+}
+
+func (a *AdminServiceV2) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
+	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	return a.createDynamicDagV2(ctx, tenant, req)
+}
+
+func (a *AdminServiceV2) GetDynamicDag(ctx context.Context, req *contracts.GetDynamicDagRequest) (*contracts.DynamicDag, error) {
+	return a.getDynamicDagV2(ctx, req)
 }
 
 func (a *AdminServiceV2) PutWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {

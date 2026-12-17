@@ -52,6 +52,8 @@ type NamespaceSnapshot struct {
 	// Concurrency holds the runs' concurrency keys, by run then position
 	Concurrency []*sqlcv2.ListActiveRunConcurrencyRow
 	RateLimits  []*sqlcv2.ListRateLimitsByNamespaceRow
+	// PausedVersions are the namespace's paused definitions
+	PausedVersions []PausedTaskVersion
 }
 
 // PartitionSnapshot is one repeatable-read snapshot of a partition's namespaces, with the positions
@@ -243,7 +245,13 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 		}
 	}
 
-	state := &NamespaceSnapshot{Runs: runs, Waits: waits, WaitsUntil: waitsUntil, Concurrency: concurrency, RateLimits: limits}
+	pausedRows, err := r.queries.ListPausedTaskVersions(ctx, tx, sqlcv2.ListPausedTaskVersionsParams{TenantID: ns.TenantID, Namespace: ns.Namespace})
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list paused definitions: %w", err)
+	}
+
+	state := &NamespaceSnapshot{Runs: runs, Waits: waits, WaitsUntil: waitsUntil, Concurrency: concurrency, RateLimits: limits, PausedVersions: pausedTaskVersions(pausedRows)}
 
 	for _, id := range ids {
 		state.Workers = append(state.Workers, workers[id])

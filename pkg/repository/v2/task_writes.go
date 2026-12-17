@@ -133,8 +133,12 @@ func (r *viewController) queueFinal(ctx context.Context, s *lockedRows, p *Pipel
 
 	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: cmp.Or(opts.Reason, "worker_report"), Error: opts.ErrorMessage, StepErrors: opts.StepErrors}
 
+	// a waiter that is already final has no log row, and its entry no order
+	var order int64
+
 	if opts.Waiter != nil {
-		header.SatisfiedWaiter = &SatisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
+		order = s.nextSatisfiedOrder(opts.Waiter.TaskID)
+		header.SatisfiedWaiter = &SatisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy, Order: order}
 	}
 
 	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
@@ -179,7 +183,7 @@ func (r *viewController) queueFinal(ctx context.Context, s *lockedRows, p *Pipel
 		return nil, nil
 	}
 
-	entry := DurableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID, DAG: opts.Waiter.DAG}
+	entry := DurableEntryHeader{NodeID: opts.Waiter.NodeID, Order: order, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID, DAG: opts.Waiter.DAG}
 
 	var body []byte
 

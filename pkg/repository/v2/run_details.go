@@ -34,6 +34,8 @@ type RunTask struct {
 	TaskVersionID uuid.UUID
 	// Name is the task's name as the SDKs know it; empty for a DAG run
 	Name string
+	// IsEvicted: a durable task its worker evicted while it waits
+	IsEvicted bool
 	// WorkflowName is the name of the task's version: the DAG's for a DAG run, the task's for a
 	// standalone task
 	WorkflowName       string
@@ -209,6 +211,9 @@ func (r *viewController) runTask(ctx context.Context, place Placement, run *RunL
 			}
 		case run.Status == string(sqlcv2.V2RunActiveStatusASSIGNED) || run.Status == string(sqlcv2.V2RunActiveStatusRUNNING):
 			task.Status = "RUNNING"
+		case run.Status == string(sqlcv2.V2RunActiveStatusEVICTED):
+			// v1's: an evicted task is running, on no worker
+			task.Status, task.IsEvicted = "RUNNING", true
 		}
 
 		return task, nil

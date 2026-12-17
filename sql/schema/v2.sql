@@ -1139,7 +1139,8 @@ CREATE TYPE v2_run_active_status AS ENUM (
     'WAITING_FOR_CONDITIONS',  -- waiting on v2_wait_condition rows (user events, sleeps, parents)
     'PAUSED',                  -- the task version is paused (v2_task_version.paused_at)
     'ASSIGNED',                -- sent to a worker, not yet acked
-    'RUNNING'                  -- acked by the worker
+    'RUNNING',                 -- acked by the worker
+    'EVICTED'                  -- a durable task its worker evicted while it waited: no slot, restored once its log moves on
 );
 
 CREATE TYPE v2_run_final_status AS ENUM (
@@ -1304,6 +1305,11 @@ CREATE TABLE v2_wait_condition (
     readable_data_key  hatchet_key     NOT NULL,
     expression         text,
     event_key          hatchet_key,                       -- USER_EVENT
+    event_scope        text,                              -- USER_EVENT: only events pushed with this scope match
+    -- USER_EVENT with a lookback: the past event that satisfied it at registration, as a log pointer
+    matched_chunk_id   bigint,
+    matched_topic_id   uuid,
+    matched_event_id   bigint,
     wait_for_task_id   uuid,                              -- TASK_COMPLETION
     sleep_until        timestamptz,                       -- SLEEP
     registered_at      timestamptz     NOT NULL DEFAULT now(),
@@ -1410,6 +1416,7 @@ CREATE TABLE v2_olap_event (
     chunk_id             bigint  NOT NULL,            -- the chunk that holds the event
     id                   uuid    NOT NULL,            -- UUIDv7; the event id and its topic; the sort key; since / until are id bounds
     key                  hatchet_key NOT NULL,        -- keys; the key list
+    scope                text,                        -- the scope it was pushed with, which a wait's condition can require
     additional_metadata  jsonb,                       -- additional_metadata (@>), and the document a listed event shows
     CONSTRAINT v2_olap_event_pkey PRIMARY KEY (id),
     CONSTRAINT v2_olap_event_id_uuid7_check CHECK (v2_is_uuid7(id))
@@ -1570,17 +1577,18 @@ CREATE INDEX v2_olap_run_minute_delta_namespace_idx ON v2_olap_run_minute_delta 
 -- it is sized for HOT updates and vacuumed aggressively.
 CREATE TABLE v2_durable_stream (
     tenant_id          uuid         NOT NULL,
-    namespace          hatchet_resource_id NOT NULL,
+    namespace          hatchet_key  NOT NULL,                      -- the stream's own namespace, as given ('' for none)
     last_event_id      bigint       NOT NULL DEFAULT 0,
     chunk_ranges       int8multirange  NOT NULL DEFAULT '{}',
     topic_id           uuid         NOT NULL,                      -- UUIDv7; the topic in the log
-    name               hatchet_resource_id NOT NULL,               -- the user-facing stream name
+    name               hatchet_key  NOT NULL,                      -- the user-facing stream name, as given
     created_at         timestamptz  NOT NULL DEFAULT now(),
     last_published_at  timestamptz  NOT NULL DEFAULT now(),
     -- the last offset reserved; writers lock this row for the duration of the publish transaction
     last_offset        bigint       NOT NULL DEFAULT 0,
-    -- subscribers without a cursor start after this offset
+    -- subscribers without a cursor start after this offset, which is the message at starting_event_id
     starting_offset    bigint       NOT NULL DEFAULT 0,
+    starting_event_id  bigint       NOT NULL DEFAULT 0,
     CONSTRAINT v2_stream_pkey PRIMARY KEY (topic_id),
     CONSTRAINT v2_stream_name_key UNIQUE (tenant_id, namespace, name),
     CONSTRAINT v2_stream_id_uuid7_check CHECK (v2_is_uuid7(topic_id))
@@ -2338,6 +2346,9 @@ CREATE TABLE v2_dag_version (
     namespace        hatchet_resource_id NOT NULL,
     created_at       timestamptz  NOT NULL DEFAULT now(),
     updated_at       timestamptz  NOT NULL DEFAULT now(),
+    -- a dynamic DAG's registration request as the API sent it, which GetDynamicDag returns; NULL
+    -- for a DAG a worker registered
+    dynamic_request  bytea,
     CONSTRAINT v2_dag_version_pkey PRIMARY KEY (task_version_id)
 );
 

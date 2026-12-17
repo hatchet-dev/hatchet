@@ -57,7 +57,7 @@ type PoolOpts struct {
 	TailInterval time.Duration
 	// TailPage is how many rows one tail read returns at most.
 	TailPage int32
-	// WritePath is how passes are written; empty is repov2.WritePathNamespace.
+	// WritePath is how passes are written; empty is repov2.WritePathPartition.
 	WritePath repov2.WritePath
 	// WorkerRetention is how long a worker row that went down is kept before the owner of its
 	// namespace's partition deletes it (the API's worker list stops showing a down worker after 24

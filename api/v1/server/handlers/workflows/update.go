@@ -14,6 +14,11 @@ import (
 func (t *WorkflowService) WorkflowUpdate(echoCtx echo.Context, request gen.WorkflowUpdateRequestObject) (gen.WorkflowUpdateResponseObject, error) {
 	tenant := echoCtx.Get("tenant").(*sqlcv1.Tenant)
 	ctx := echoCtx.Request().Context()
+
+	if v := v2Workflow(echoCtx); v != nil {
+		return t.workflowUpdateV2(ctx, tenant.ID, v, request)
+	}
+
 	workflow, ok := echoCtx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
 
 	if !ok {
