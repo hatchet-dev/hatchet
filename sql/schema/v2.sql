@@ -31,26 +31,13 @@
 -- 1. Functions
 -- -----------------------------------------------------------------------------------------------------
 
--- hatchet_resource_id is an identifier a user chooses and the API addresses a resource by: a
--- namespace, a task definition's name, a DAG step's readable id, a worker's name, a cron's name, a
--- slot type, a label key, the tenant slug. It takes v1's hatchetName alphabet
--- (pkg/validator/validator.go NameRegex: letters, digits, '.', '_' and '-', which is RFC 3986's
--- unreserved set without '~', so a name needs no escaping in a URL path or query string), plus '/'
--- as a segment separator only: a DAG's steps are definitions of their own named "<dag>/<readable id>"
--- (section 11), so names of that form must pass, while a leading, trailing or doubled '/' does not;
--- the registration API still refuses '/' in a name the user sends. 1 to 255 bytes: nothing in v0, v1
--- or the SDKs bounded a name before, 255 is the usual web limit, and it keeps every index that
--- carries a namespace, a name and a version under a third of the btree entry limit (2704 bytes).
--- Case-preserving, as v1 compares names. The check is a regex over a short string on insert and
--- update; the domain's base type is text, so parameters cast ::text compare without a cast.
+-- hatchet_resource_id is the standard form for a hatchet resource like a namespace, task name, worker name,
+-- etc. it is meant to be url-friendly and supports up to 255 bytes.
 CREATE DOMAIN hatchet_resource_id AS text
     CHECK (octet_length(VALUE) BETWEEN 1 AND 255 AND VALUE ~ '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$');
 
--- hatchet_key is a key the engine stores as it was given and does not shape: an event key
--- ("user:create"), an action id ("service:verb"), a spawn key, an idempotency, batch or rate limit
--- key (CEL output), a display name, the snapshotted queue (the empty string for a task created
--- final). Bounded in bytes only, so no key can approach the btree entry limit through
--- v2_wait_condition_event_key_idx or v2_task_version_event_trigger_pkey.
+-- hatchet_key is a bound on arbitrary non-hatchet resources which we don't control, like idempotency or
+-- rate limit keys, display names, etc
 CREATE DOMAIN hatchet_key AS text
     CHECK (octet_length(VALUE) <= 1024);
 
@@ -289,13 +276,8 @@ $$
 DECLARE
     v_chunk record;
 BEGIN
-    -- don't wait forever on a stuck writer: inserts queue behind the seal; the next tick retries.
-    -- The CREATE TRIGGER below takes a table lock, and so does any transaction that inserts into
-    -- that table. Setting the lock timeout here means this function waits at most 5s to acquire
-    -- the lock, then errors out and rolls back.
-    -- The scheduler will retry and eventually seal the chunk. We don't expect other writers here,
-    -- though: we seal a table only once it is CLOSING and past its grace period, by which time the
-    -- writers have moved to the new open chunk.
+    -- limits the wait for a stuck writer when we can't acquire a table lock. since v2_seal_chunks is
+    -- meant to be polled periodically this will be retried on failure.
     PERFORM set_config('lock_timeout', '5s', true);
 
     FOR v_chunk IN
@@ -523,10 +505,8 @@ END;
 $$;
 
 -- v2_claim_partitions is how a scheduler requests and keeps partitions. The function:
---   1. Renews the caller's lease (v2_process.expires_at = now() + p_ttl).
---   2. Assigns unclaimed partitions until the caller holds its fair share.
---      A partition is free when it has no owner or its owner's lease has expired.
---      Taking a partition increments its generation.
+--   1. Renews the caller's lease on the partition,
+--   2. Assigns unclaimed or free partitions until the caller has a fair share.
 --   3. Returns every partition the caller now holds, with its generation; this list
 --      can be out of date, so the writes don't rely on it (see v2_assert_partition_owner).
 --
@@ -578,13 +558,9 @@ BEGIN
 END;
 $$;
 
--- v2_assert_partition_owner is the fencing check of the ownership model. A scheduler acts for its
--- namespaces without a per-namespace lease (owning the partition IS the lease), so every batch in
--- which it writes its decisions carries this call: if the partition was taken over since the
--- scheduler last looked, the statement raises and the whole batch rolls back. The row is locked
--- FOR SHARE until the batch commits, so a claim (which updates the row) cannot slip in between this
--- check and the commit; passes of the same owner share the lock. p_generation, from the caller's
--- claim, also refuses a batch decided before the partition left the caller and came back.
+-- v2_assert_partition_owner guards writes from the scheduler to ensure that it still has ownership over the
+-- partition. it uses a FOR SHARE lock so many writers can acquire the lock, but the partition cannot be
+-- moved to a different scheduler until all writes commit.
 CREATE OR REPLACE FUNCTION v2_assert_partition_owner(p_partition_id smallint, p_process_id uuid, p_generation bigint) RETURNS void
     LANGUAGE plpgsql AS
 $$
@@ -603,7 +579,6 @@ END;
 $$;
 
 -- v2_checkpoint_namespace updates the safe "min horizon" event id that a consumer has applied in the event log.
---
 CREATE OR REPLACE FUNCTION v2_checkpoint_namespace(p_tenant_id uuid, p_namespace text, p_process_id uuid, p_event_id bigint) RETURNS void
     LANGUAGE plpgsql AS
 $$
@@ -621,12 +596,12 @@ BEGIN
 END;
 $$;
 
--- v2_release_partitions clears a process's ownership of its partitions (all of them, or the given
--- subset) so a claim can take them. The rows are locked in id order first, the order the referential
--- SET NULL of v2_delete_expired_processes also takes them in, so a release and a concurrent delete of
--- the same owner cannot deadlock. FOR NO KEY UPDATE is the mode the UPDATE takes anyway (no key
--- column changes); it conflicts with a batch's FOR SHARE fence (v2_assert_partition_owner), so a
--- release waits for the owner's in-flight batches to commit, as a claim does.
+-- v2_release_partitions sets the owner process for each of the partitions to NULL so they can be picked up by
+-- a new scheduler
+-- The rows are locked in id order first (FOR NO KEY UPDATE, the mode the UPDATE takes anyway), the
+-- order the ON DELETE SET NULL of v2_delete_expired_processes also takes them in, so a release and a
+-- concurrent delete of the same owner cannot deadlock; the lock conflicts with a batch's FOR SHARE
+-- fence, so a release waits for the owner's in-flight batches to commit, as a claim does.
 CREATE OR REPLACE FUNCTION v2_release_partitions(p_process_id uuid, p_partition_ids smallint[] DEFAULT NULL) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -670,14 +645,12 @@ END;
 $$;
 
 -- v2_delete_expired_processes deletes processes whose heartbeat expired before the given point in
--- time; the ON DELETE SET NULL also releases their partitions. It is garbage collection of the rows
--- crashed processes leave behind (a graceful stop deletes its own row, and a claim already treats an
--- expired owner as claimable), called from the scheduler's ownership tick. Callers should pass a time
--- well behind now(): a deleted process that still runs will register again and race with a
--- concurrent claim on its previous partitions (safe under the fence, but needless). The function
--- never waits for a lock: a partition row held by someone else (a fenced batch of the expired owner
--- still committing, a claim, a roll, another sweep) raises lock_not_available (55P03) and the caller
--- tries again next tick, so the sweep cannot delay the caller's own lease renewal.
+-- time; the ON DELETE SET NULL also releases their partitions. Callers should pass a time well
+-- behind now(): a deleted process that still runs will register again and race with a concurrent
+-- claim on its previous partitions (safe under the fence, but needless).
+-- It is called from the scheduler's ownership tick and never waits for a lock: a partition row held
+-- by someone else raises lock_not_available (55P03) and the caller tries again next tick, so the
+-- sweep cannot delay the caller's own lease renewal.
 CREATE OR REPLACE FUNCTION v2_delete_expired_processes(p_expired_before timestamptz) RETURNS integer
     LANGUAGE plpgsql AS
 $$
@@ -841,7 +814,7 @@ CREATE TABLE v2_stream_chunk (
     -- sequence value sampled at activation
     first_event_id  bigint,
     -- note: id ranges of neighbouring chunks may overlap slightly because of the sealing grace period,
-    -- and nothing should depend on them not to
+    -- so we should not assume that the ranges are exclusive bounds!
     min_event_id    bigint,
     max_event_id    bigint,
     event_count     integer,
@@ -1118,13 +1091,6 @@ CREATE TABLE v2_concurrency_strategy (
 -- -----------------------------------------------------------------------------------------------------
 -- 5. Task and durable log views
 -- -----------------------------------------------------------------------------------------------------
---
--- The run-side tables (v2_active_runs, v2_finalized_runs, v2_durable_task, v2_wait_condition) carry
--- tenant_namespace_id (v2_tenant_namespace.id, the key the log's chunk tables and the OLAP rows use)
--- in place of the namespace text: 8 bytes against a text in every row and every index entry, and the
--- scheduler's takeover scan is one index range on (tenant_namespace_id, id). tenant_id stays on them as
--- the guard every id-only lookup (REST, worker reports) checks; a reader that has only the surrogate
--- resolves the name through v2_tenant_namespace.
 
 CREATE TYPE v2_run_active_status AS ENUM (
     'QUEUED',                  -- eligible for assignment
@@ -1201,14 +1167,9 @@ CREATE TABLE v2_active_runs (
     CONSTRAINT v2_active_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 );
 
--- takeover scan: every live task of a namespace, in creation order. (bigint, uuid) entries: 72 bytes
--- against the 108 of (uuid, text, uuid), measured at 1M rows.
+-- index used for scanning the entire active runs table for a given namespace
 CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_namespace_id, id);
 
--- Vacuum truncation stays on: a drained backlog returns its pages to the OS. The planner trap it would
--- otherwise set (a generic plan cached while the table is one page is a sequential scan that outlives
--- the refill) is closed on the engine side: the v2 pool's connections run with
--- plan_cache_mode = force_custom_plan, so every statement is planned for the table as it is.
 ALTER TABLE v2_active_runs SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
@@ -1221,7 +1182,7 @@ ALTER TABLE v2_active_runs SET (
 
 -- v2_finalized_runs is a range-partitioned table on the UUIDv7 id. the partitioning is used for quick
 -- data deletion, but every lookup should be by the pkey which should arbitrarily prune to one partition.
--- runs move here after v2_active_runs.
+-- runs move here after v2_active_runs, so this is a high-insert, low-churn table.
 CREATE TABLE v2_finalized_runs (
     tenant_id            uuid                   NOT NULL,
     tenant_namespace_id  bigint                 NOT NULL,          -- v2_tenant_namespace.id, copied from the active row
@@ -1240,8 +1201,6 @@ CREATE TABLE v2_finalized_runs (
     started_at           timestamptz,
     finalized_at         timestamptz            NOT NULL,
     error_message        text,
-    -- additional_metadata is not copied here (hundreds of GB on some shards): it is read from the
-    -- TASK_CREATED event through created_event_id, which is on the log's offload path
     created_event_id     bigint                 NOT NULL,          -- the TASK_CREATED event, in the first chunk
     finalized_event_id   bigint                 NOT NULL,          -- the final lifecycle event; holds or references the output
     triggering_event_id  uuid,
@@ -1250,23 +1209,18 @@ CREATE TABLE v2_finalized_runs (
     CONSTRAINT v2_finalized_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
 
--- The fences and the delivery cursor of a live durable task's log. The log itself is the task's topic
--- (the DURABLE_ENTRY_* events), replayed by kind; the row is a projection of it and is recomputed from
--- the topic on replay: invocation_count is the publisher epoch, latest_node_id the append fence,
--- latest_satisfied_order the SDK's ordered-delivery cursor. v2 has no branch ids: node ids are
--- monotonic across invocations and a fork is a new TASK_CREATED on the same topic, the generation
--- being derived from the topic on replay. snapshot and snapshot_event_id bound a replay (a resume
--- reads only chunk ids at or after snapshot_event_id); their writer is to come, and a snapshot must
--- carry the generation count because a bounded read cannot count what it skips. Rows leave on
--- finalize; the finalized view's chunk_ranges still locate the full history.
+-- v2_durable_task tracks the invocation count and nodes for a currently running durable task.
+-- when the durable task completes, these rows are deleted and the event history is referenced on v2_finalized_runs
+-- instead.
+-- v2 has no branch ids: node ids are monotonic across invocations and a fork is a new TASK_CREATED on
+-- the same topic. snapshot and snapshot_event_id bound a replay (a resume reads only chunk ids at or
+-- after snapshot_event_id); their writer is to come.
 CREATE TABLE v2_durable_task (
     tenant_id               uuid         NOT NULL,
-    tenant_namespace_id     bigint       NOT NULL,                 -- v2_tenant_namespace.id
+    tenant_namespace_id     bigint       NOT NULL,
     last_event_id           bigint       NOT NULL,
     chunk_ranges            int8multirange  NOT NULL,
     task_id                 uuid         NOT NULL,
-    -- publisher epoch: bumped on every invocation, carried by every DURABLE_* event the invocation
-    -- writes, so an event from a superseded invocation is rejected on apply
     invocation_count        integer      NOT NULL DEFAULT 0,
     latest_node_id          bigint       NOT NULL DEFAULT 0,
     latest_satisfied_order  bigint       NOT NULL DEFAULT 0,
@@ -1293,16 +1247,7 @@ CREATE TYPE v2_wait_kind AS ENUM (
     'TASK_COMPLETION'
 );
 
--- Open wait conditions: what a task is waiting for. Insert on register, delete on satisfy or cancel,
--- never update: the data a
--- satisfied condition contributes is written into the WAIT_SATISFIED event and the aggregate is held
--- by the task's scheduler, so there is no is_satisfied flag and no existing_data column to grow.
---
--- Matching is single-threaded per namespace: a user event arrives on its (tenant, namespace), the
--- scheduler looks up open USER_EVENT conditions by key (in memory, loaded through the event_key
--- index on takeover), writes WAIT_SATISFIED events and deletes the rows in one transaction. No
--- FOR UPDATE across tenants, no cross-partition locking. A consequence worth stating: events match
--- only within a namespace.
+-- v2_wait_condition tracks what currently running tasks are waiting for.
 CREATE TABLE v2_wait_condition (
     tenant_id          uuid            NOT NULL,
     tenant_namespace_id bigint         NOT NULL,          -- v2_tenant_namespace.id
@@ -1334,7 +1279,6 @@ CREATE TABLE v2_wait_condition (
 CREATE INDEX v2_wait_condition_event_key_idx ON v2_wait_condition (tenant_namespace_id, event_key) WHERE kind = 'USER_EVENT';
 CREATE INDEX v2_wait_condition_sleep_idx ON v2_wait_condition (tenant_namespace_id, sleep_until) WHERE kind = 'SLEEP';
 CREATE INDEX v2_wait_condition_task_completion_idx ON v2_wait_condition (wait_for_task_id) WHERE kind = 'TASK_COMPLETION';
--- takeover scan
 CREATE INDEX v2_wait_condition_tenant_namespace_idx ON v2_wait_condition (tenant_namespace_id, id);
 
 ALTER TABLE v2_wait_condition SET (
@@ -1349,48 +1293,8 @@ ALTER TABLE v2_wait_condition SET (
 -- -----------------------------------------------------------------------------------------------------
 -- 5b. OLAP read table
 -- -----------------------------------------------------------------------------------------------------
---
--- The one table the LIST endpoints of the API read (docs/plans/v2-phase1/05b-olap-core.md). Every GET
--- (a run, a task, its activity, a DAG's shape, a user event) reads the core views and the log; only
--- listing, filtering and counting runs go through this table, and a list is one statement over these
--- rows and the namespace's events above the OLAP writer's checkpoint (v2_namespace_consumer, role
--- OLAP), the latter read from the open chunk through the cursor index: everything at or below the
--- checkpoint is here, everything above it is in the tail, a row in both is taken from here and
--- overridden only by a tail event above its pointer. Written by the controllers' OLAP process, which
--- follows every namespace's log with the scheduler's reader (pkg/scheduling/v2.Follower); never by the
--- hot path.
---
--- User events have a table of their own, v2_olap_event below (Alexander, 2026-12-16; it was dropped on
--- 2026-12-14 and the list read the log: a user event is one USER_EVENT_RECEIVED row whose topic is its
--- own UUIDv7 id, so the chunk tables' primary key orders a namespace's user events by time, but every
--- other topic of the namespace shares that key range, a page cost 5 to 30 ms of task rows filtered out
--- per 100 events and nothing past retention was reachable). The event row is written by the same OLAP
--- process from USER_EVENT_RECEIVED as the run row is from TASK_CREATED, and the events list is the
--- same shape as the runs list: one statement over these rows plus the namespace's user events above the
--- checkpoint, merged in Go (pkg/repository/v2/olap_events.go). The runs an event triggered are the run
--- rows with its id in triggering_event_id.
---
--- The row holds the SEARCH columns and the two timestamps a listed row shows (Alexander, 2026-12-14):
--- a column is here because a v1 list filter, sort or metric reads it
--- (api-contracts/openapi/paths/v1/workflow-runs/workflow_run.yaml), because it locates the row's
--- events in the log, or because it is started_at / finished_at. Everything else a listed row shows
--- (display name, error, attempt, the root of the spawn tree) is joined at read time: the display name
--- from v2_task_version, the rest from the TASK_CREATED header and the task's lifecycle events, read by
--- primary key in the chunks the row names, one pipelined batch per page. A row whose chunks are no
--- longer in Postgres lists with those fields empty (the object-store read path is not on this base).
--- The table does not begin with the four pointer columns of rule 10: the namespace is derivable
--- through tenant_namespace_id, and the chunk list is two chunk ids, because a run's events live in
--- the consecutive chunks between the chunk of its creation and the chunk of its final event, one
--- chunk either side included (a writer whose placement cache has not seen a roll still writes to the
--- previous chunk through the seal grace, so one task's events can cross a roll in either direction).
---
--- Partitioned BY RANGE on the UUIDv7 id by UTC day, as v2_finalized_runs
--- (create_v2_uuid7_range_partition; retention is DROP PARTITION; the scheduler pool's partition tick
--- creates them beside the finalized view's). The writer applies an event only when last_event_id is
--- below it, so a batch replayed after a crash between the write and the checkpoint is a no-op.
 
--- The API's five statuses (V1TaskStatus). v2_run_active_status and v2_run_final_status are the engine's finer
--- states; the list filters on these, so they are stored as such rather than mapped on every read.
+-- these are the filterable API statuses, derived from v2_run_active_status and v2_run_final_status
 CREATE TYPE v2_olap_run_status AS ENUM (
     'QUEUED',
     'RUNNING',
@@ -1399,10 +1303,9 @@ CREATE TYPE v2_olap_run_status AS ENUM (
     'CANCELLED'
 );
 
--- One row per task run of every kind: a task, a durable task, a DAG orchestrator, a step. The UUIDv7
--- carries the creation time, the tree is the parent id every run row has (a DAG run's tasks are its
--- children), the triggering event is a column, and the input, output, error and attempt stay in the
--- log, located by the pointers.
+-- v2_olap_run is a range-partitioned search index of all tenant runs. it doesn't store payloads, the columns
+-- stored on this table are only used for the listing runs. readers can read this as a stale list or use
+-- the last_event_id as a cursor to consume the event log from to get a transactionally-safe view of runs.
 CREATE TABLE v2_olap_run (
     tenant_id            uuid                  NOT NULL,            -- every list is one tenant's: the authorization filter of every query, not an index key
     tenant_namespace_id  bigint                NOT NULL,            -- the chunk tables' key (the namespace is v2_tenant_namespace); the first column of every list index
@@ -1459,15 +1362,7 @@ CREATE INDEX v2_olap_run_namespace_idempotency_key_idx ON v2_olap_run (tenant_na
 -- is the only operator the filters use
 CREATE INDEX v2_olap_run_additional_metadata_idx ON v2_olap_run USING gin (additional_metadata jsonb_path_ops);
 
--- One row per user event (USER_EVENT_RECEIVED). The table is the events list's index: the list, the
--- keys and additional_metadata filters, the key list and the total are SQL over these rows; the event's
--- header (its webhook name and scope) and its body stay in the log and are read by primary key through
--- the locator the row carries (the event is a topic of one event, so the pointer is also the event).
--- No payload copy, no lookup table (the UUIDv7 is the id and the time). Partitioned by UTC day of the
--- id as v2_olap_run, created by the same call
--- (CreateOLAPPartitions). A row is never updated after its insert, so the partitions keep the default
--- fillfactor. The triggered runs and the status summary of a listed event are the v2_olap_run rows with
--- its id in triggering_event_id (v2_olap_run_triggering_event_idx).
+-- v2_olap_event is a range-partitioned search index for user events. it also doesn't store payloads.
 CREATE TABLE v2_olap_event (
     tenant_id            uuid    NOT NULL,            -- every list is one tenant's: the authorization filter of every query, not an index key
     tenant_namespace_id  bigint  NOT NULL,            -- the chunk tables' key: with chunk_id and last_event_id, the primary key of the event's row in the log; the first column of every list index
@@ -2103,6 +1998,10 @@ CREATE TYPE v2_worker_sdks AS ENUM (
 -- id's topic (REGISTERED, UP, DOWN, LABELS_PUT, SLOTS_PUT, ACTIONS_PUT, HEARTBEAT); is_active and
 -- process_id are the projection of WORKER_UP / WORKER_DOWN. The children are rewritten wholesale by
 -- the event that changes them and carry no pointer of their own.
+--
+-- because the API needs to list workers and filter by active / inactive, but we want to keep the HOT updates
+-- on the heartbeat. additionally, we need a scheduler process which cleans up workers from this table that
+-- have been down / last heartbeat past a certain window, because we don't want this table to grow forever.
 CREATE TABLE v2_worker (
     tenant_id uuid NOT NULL,
     namespace hatchet_resource_id NOT NULL,
