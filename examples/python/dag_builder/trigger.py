@@ -2,31 +2,27 @@ import asyncio
 from typing import Any
 
 from examples.dag_builder.builder import (
+    STEP_LIBRARY,
     acme_definition,
     build_dag,
     globex_definition,
 )
-from examples.dag_builder.worker import LeadInput
+from examples.dag_builder.worker import LeadInput, hatchet
 
 
 async def main() -> None:
     # > Create a DAG when a customer saves
-    built_dags = {
-        definition.customer_id: build_dag(definition)
-        for definition in (acme_definition, globex_definition)
-    }
+    saved_dags: dict[str, str] = {}
 
-    ## you can save these to your db if you like using `DynamicDag.to_json()`
-    saved_dags = {
-        customer_id: await built_dags[customer_id].aio_create()
-        for customer_id in built_dags
-    }
-
+    for definition in (acme_definition, globex_definition):
+        created = await build_dag(definition).aio_create()
+        saved_dags[definition.customer_id] = created.to_json()
 
     # > Run a customer's DAG
     async def route_lead(customer_id: str, lead: LeadInput) -> dict[str, Any]:
-        ## if saved, you can load it from the DB using `hatchet.dynamic_dags.from_json`
-        dag = saved_dags[customer_id]
+        dag = hatchet.dynamic_dags.from_json(
+            saved_dags[customer_id], tasks=list(STEP_LIBRARY.values())
+        )
 
         return await dag.aio_run(lead)
 
