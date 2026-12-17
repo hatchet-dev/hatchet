@@ -1,0 +1,244 @@
+---
+title: "DAG Builder"
+description: "Let your users put together their own workflows, and run them as dynamic DAGs."
+---
+
+import { snippets } from "@/lib/generated/snippets";
+import { Snippet } from "@/components/code";
+import { Callout, Steps, Tabs } from "@/components/nextra-compat";
+import UniversalTabs from "@/components/UniversalTabs";
+
+# How to Build a DAG Builder with Dynamic DAGs
+
+<Callout type="warning">
+  [Dynamic DAGs](/v1/dynamic-dags) are in beta and may change in future
+  releases.
+</Callout>
+
+Lots of products let their users build their own workflows, often with a drag-and-drop editor. The tricky part is usually what happens after the user hits "Save": you have some JSON describing a graph, and you need to run it reliably, with retries, parallelism, branching, and some way of seeing what happened.
+
+In this cookbook, we'll build the backend for one of these. We'll write a small library of steps for routing sales leads, store each customer's workflow as data, and use [dynamic DAGs](/v1/dynamic-dags) to turn that data into a DAG that Hatchet runs. Here's the workflow our example customer has put together. It looks a lead up in two places at once, scores it, and then either hands it to sales and follows up later, or sends a nurture email. Both paths end by updating the CRM:
+
+```mermaid
+flowchart TD
+    A[enrich_lead] --> C[score_lead]
+    B[check_crm] --> C
+    C -->|score is 50 or higher| D[notify_sales]
+    C -->|score is below 50| E[send_nurture_email]
+    D -->|after a delay| F[send_follow_up]
+    F --> G[update_crm]
+    E --> G
+```
+
+## Setup
+
+<Steps>
+
+### Prepare your environment
+
+To run this example, you will need:
+
+- a working local Hatchet environment or access to [Hatchet Cloud](https://cloud.hatchet.run)
+- a Hatchet SDK example environment (see the [Quickstart](/v1/quickstart))
+
+### Define the step library
+
+The steps your users can choose from are [standalone tasks](/v1/tasks), and each one can have its own retries, timeouts, and so on. Every run's input is passed to every step, so they all need to take the same input type.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.dag_builder.worker.define_the_step_library} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.dag_builder.workflow.define_the_step_library}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dag_builder.main.define_the_models} />
+    <Snippet src={snippets.go.dag_builder.main.define_the_step_library} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dag_builder.worker.define_the_step_library} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+Some steps depend on the output of others. `score_lead` reads the outputs of `enrich_lead` and `check_crm`, so it only works if both are its parents. If a user leaves one of those connections out, `score_lead` will fail when it runs, so it's a good idea for your editor to enforce requirements like this one.
+
+`update_crm` is where the two branches come back together. Only one of its parents will have run, so it [checks which one was skipped](/v1/directed-acyclic-graphs#checking-if-a-parent-was-skipped) before reading an output.
+
+### Register the step library
+
+The steps need to be registered by a [worker](/v1/workers) before you can create a DAG that uses them. The worker only needs to know about the steps, and not about any of the DAGs your users build, so you don't need to redeploy it when a user creates or changes a workflow.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={snippets.python.dag_builder.worker.register_the_step_library}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    In TypeScript, the steps are registered through the shared example worker
+    rather than a per-example registration file.
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dag_builder.main.register_the_step_library} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dag_builder.worker.register_the_step_library} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+### Decide how to store a workflow
+
+Next, we need a format for the workflows your users build. This is what your editor would send to your backend, and it belongs to your application, so it can look however you like. Ours is a list of steps, where each step has the steps it runs after and, optionally, a delay and a rule for when to skip it.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={snippets.python.dag_builder.builder.define_the_definition_format}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.dag_builder.builder.define_the_definition_format}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dag_builder.main.define_the_definition_format} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    In Ruby, the definition is a plain hash, which you can see in the example
+    below.
+  </Tabs.Tab>
+</UniversalTabs>
+
+And here's the workflow from the diagram above in that format:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={snippets.python.dag_builder.builder.write_an_example_definition}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={snippets.typescript.dag_builder.builder.write_an_example_definition}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dag_builder.main.write_an_example_definition} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet
+      src={snippets.ruby.dag_builder.builder.write_an_example_definition}
+    />
+  </Tabs.Tab>
+</UniversalTabs>
+
+`notify_sales` and `send_nurture_email` have opposite rules for when to skip them, so exactly one of them runs for each lead. `send_follow_up` doesn't need a rule of its own, since a step is skipped automatically if all of its parents were skipped. Its delay is only two seconds so that the example runs quickly, but in practice it might be a few days.
+
+### Turn the definition into a DAG
+
+To build the DAG, we look up each step's task by name, translate the skip rule into a [parent condition](/v1/directed-acyclic-graphs#branching-with-parent-conditions), and translate the delay into a sleep condition.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={snippets.python.dag_builder.builder.build_a_dag_from_a_definition}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={
+        snippets.typescript.dag_builder.builder.build_a_dag_from_a_definition
+      }
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dag_builder.main.build_a_dag_from_a_definition} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet
+      src={snippets.ruby.dag_builder.builder.build_a_dag_from_a_definition}
+    />
+  </Tabs.Tab>
+</UniversalTabs>
+
+There are a few things to watch out for here:
+
+- **Don't let users type expressions.** Hatchet doesn't check condition expressions when you create a DAG, and a skip expression that can't be evaluated counts as not matching, so the step _runs_. Have users pick a field, an operator, and a value in your editor, and build the expression from those. You should also check on your end that the field exists on the step's output.
+- **Make the step that a rule refers to a parent.** The condition is evaluated against the output of that step, so it also needs to be one of the parents.
+- **Give each customer's DAG its own name.** Creating a DAG with a name that's already in use by another dynamic DAG replaces it, so we include the definition's ID in the name.
+
+### Create the DAG when a customer saves
+
+When a customer saves their workflow, build the DAG, create it, and store its JSON next to the definition in your database.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={
+        snippets.python.dag_builder.trigger.create_the_dag_when_a_customer_saves
+      }
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={
+        snippets.typescript.dag_builder.run.create_the_dag_when_a_customer_saves
+      }
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet
+      src={snippets.go.dag_builder.main.create_the_dag_when_a_customer_saves}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet
+      src={
+        snippets.ruby.dag_builder.trigger.create_the_dag_when_a_customer_saves
+      }
+    />
+  </Tabs.Tab>
+</UniversalTabs>
+
+This is also the point at which Hatchet checks the DAG. Creating it fails if it contains a cycle, or if one of its steps hasn't been registered by a worker, so you can show the customer an error right away instead of when the workflow first runs.
+
+### Run the saved DAG
+
+When a new lead comes in, load the JSON, rebuild the DAG, and run it. Rebuilding doesn't call Hatchet, and you can pass in the whole step library even if the customer's workflow only uses some of it.
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet src={snippets.python.dag_builder.trigger.run_the_saved_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet src={snippets.typescript.dag_builder.run.run_the_saved_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet src={snippets.go.dag_builder.main.run_the_saved_dag} />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet src={snippets.ruby.dag_builder.trigger.run_the_saved_dag} />
+  </Tabs.Tab>
+</UniversalTabs>
+
+A lead from a big company gets a high score, so it goes to sales and gets a follow-up, and `send_nurture_email` is skipped. For a lead from a small company, `notify_sales` and `send_follow_up` are skipped instead. `update_crm` runs either way. Each run shows up in the dashboard as a regular DAG.
+
+</Steps>
+
+## Editing a workflow
+
+When a customer edits their workflow, do exactly the same thing as when they first saved it: build the DAG with the same name, create it, and replace the JSON you stored. Hatchet creates a new version of the DAG, and runs that have already started finish on the version they started with.
+
+Hatchet caches the latest version of a workflow for a few seconds, so a run that's triggered immediately after an edit might still use the previous version.
+
+## Letting an agent build the workflow
+
+Nothing here depends on a person having built the workflow. If you give an agent a tool that takes a definition in this format, with the steps in your library as the allowed values, it can put together a workflow that Hatchet then runs durably. You'd build, create, and run the DAG in the same way.
+
+## Limitations
+
+The [limitations of dynamic DAGs](/v1/dynamic-dags#limitations) apply here as well. The one you're most likely to run into with a builder is that each step can only appear once in a DAG. If your users need to send two different emails in the same workflow, for example, you'll need to register two separate tasks.
