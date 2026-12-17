@@ -79,6 +79,7 @@ type message struct {
 
 // Caller is the control-plane end of one shard connection.
 type Caller struct {
+	outbound       chan *Invocation
 	w              io.Writer
 	flush          func()
 	mu             sync.Mutex
@@ -125,6 +126,9 @@ func Accept(w http.ResponseWriter, r *http.Request) (*Caller, error) {
 func Dial(ctx context.Context, rawURL, token string, handler Handler, client *http.Client) error {
 	if err := validateStreamURL(rawURL); err != nil {
 		return err
+	}
+	if endpoint, err := url.Parse(rawURL); err == nil && endpoint.Path == GRPCPath {
+		return dialGRPC(ctx, endpoint, token, handler)
 	}
 	client = streamClient(client)
 	reader, writer := io.Pipe()
@@ -234,7 +238,16 @@ func (c *Caller) Call(ctx context.Context, function string, payload json.RawMess
 	c.pending[id] = done
 	c.mu.Unlock()
 
-	if err := c.writeMessage(message{Kind: "call", ID: id, Function: function, Payload: payload}); err != nil {
+	if c.outbound != nil {
+		select {
+		case c.outbound <- &Invocation{Id: id, Function: function, Payload: payload}:
+		case <-ctx.Done():
+			c.drop(id)
+			return nil, ctx.Err()
+		case <-c.closed:
+			return nil, errors.New("shard stream closed")
+		}
+	} else if err := c.writeMessage(message{Kind: "call", ID: id, Function: function, Payload: payload}); err != nil {
 		c.fail(err)
 		return nil, err
 	}
@@ -292,19 +305,23 @@ func (c *Caller) read(r io.Reader, extend func()) {
 		if msg.Kind != "result" {
 			continue
 		}
-		c.mu.Lock()
-		done := c.pending[msg.ID]
-		delete(c.pending, msg.ID)
-		c.mu.Unlock()
-		if done != nil {
-			done <- msg
-		}
+		c.deliver(msg)
 	}
 	err := scanner.Err()
 	if err == nil {
 		err = io.EOF
 	}
 	c.fail(err)
+}
+
+func (c *Caller) deliver(msg message) {
+	c.mu.Lock()
+	done := c.pending[msg.ID]
+	delete(c.pending, msg.ID)
+	c.mu.Unlock()
+	if done != nil {
+		done <- msg
+	}
 }
 
 func (c *Caller) keepalive() {

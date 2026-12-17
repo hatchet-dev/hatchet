@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package hatchet.shardstream.v1;
+option go_package = "github.com/hatchet-dev/hatchet/pkg/shardstream";
+
+service ShardStream {
+  rpc Connect(stream Result) returns (stream Invocation);
+}
+
+// Empty frames keep an idle stream alive through HTTP proxies. Payloads
+// retain the existing workflow JSON contracts across independent releases.
+message Invocation {
+  string id = 1;
+  string function = 2;
+  bytes payload = 3;
+}
+
+message Result {
+  string id = 1;
+  bytes payload = 2;
+  string error = 3;
+}
