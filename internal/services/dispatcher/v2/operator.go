@@ -254,7 +254,14 @@ func (d *Dispatcher) TriggerDAGSteps(ctx context.Context, tenantID uuid.UUID, re
 		parent.nextNodeID = nodeID
 	}
 
-	d.sendKnown(ctx, tenantID, runID, invocation, known)
+	nodes := make([]int64, len(results))
+
+	for i, res := range results {
+		nodes[i] = res.NodeId
+	}
+
+	d.sendKnown(ctx, tenantID, runID, parent, known)
+	d.deliverAll(ctx, parent.hand(nodes...))
 
 	return results, nil
 }

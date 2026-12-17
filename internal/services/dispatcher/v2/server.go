@@ -249,12 +249,13 @@ func (d *Dispatcher) taskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (
 		waiter:          info.Waiter,
 		invocationCount: info.InvocationCount,
 		nextNodeID:      info.LatestNodeID,
+		replays:         info.IsDurable && info.LatestNodeID > 0,
 		inherited:       info.LatestNodeID > 0,
 	}
 
-	// This process did not deliver the task, so it cannot tell a log written by the current
-	// invocation from one an earlier invocation left. The database decides: the spawn's guard
-	// checks the invocation and the node it extends.
+	// This process did not deliver the task: the log tells what the current invocation has done
+	// (its entries carry the invocation that wrote them, loadLog) and the database guards the
+	// rest, the spawn's guard checking the invocation and the node it extends.
 
 	t, _ = d.tasks.LoadOrStore(taskID, t)
 

@@ -41,11 +41,26 @@ type TaskCreatedHeader struct {
 	Attempt int32 `json:"attempt,omitempty"`
 	// LatestNodeID is where a replayed durable task's log goes on from
 	LatestNodeID int64 `json:"latest_node_id,omitempty"`
+	// Replay is where a replayed run's log goes on from (durable replay, 03-ingest.md); nil on a
+	// first run
+	Replay *ReplayPoint `json:"replay,omitempty"`
 	// ExecutionTimeout is how long an assignment may run before it is failed, zero for no limit
 	ExecutionTimeout time.Duration `json:"execution_timeout,omitempty"`
 	// MaxReassignments is how many times the task may be taken off a worker that died, nil for the
 	// server's limit
 	MaxReassignments *int32 `json:"max_reassignments,omitempty"`
+}
+
+// ReplayPoint is on a replayed run's TASK_CREATED: the generation of the log the replay goes on
+// from and the first node it does again. A generation is one TASK_CREATED of the topic, counted
+// from 1; its log is the nodes its invocations replay and extend. The new generation's log is the
+// nodes of FromGeneration's log below FromNode, plus what it writes itself; every other entry of
+// the topic is superseded. A plain replay of a durable task keeps everything (FromNode above the
+// log's last node), a reset from a node keeps what came before it, a DAG run's replay keeps nothing
+// (its kept steps are appended again under fresh nodes).
+type ReplayPoint struct {
+	FromGeneration int32 `json:"from_generation"`
+	FromNode       int64 `json:"from_node"`
 }
 
 // TaskConcurrency is one concurrency strategy of a task, evaluated when the task was created.
@@ -232,6 +247,9 @@ type DurableEntryHeader struct {
 	// DURABLE_ENTRY_CREATED; SpawnKey a spawn's child key, when it named one
 	Key      string `json:"key,omitempty"`
 	SpawnKey string `json:"spawn_key,omitempty"`
+	// ChildIndex is a spawn's index among its parent's spawns, as the SDK counts them, when it
+	// sent one: a later spawn under the same index resolves to this entry (v1's child index)
+	ChildIndex *int32 `json:"child_index,omitempty"`
 }
 
 // WaitCondition is one condition of a durable task's wait. Conditions that share an or-group are
