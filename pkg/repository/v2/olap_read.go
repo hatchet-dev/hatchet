@@ -802,7 +802,7 @@ func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn f
 	tails := make([]*tail, 0, len(namespaces))
 
 	for _, ns := range namespaces {
-		t, err := r.readTail(ctx, tx, Namespace{ID: ns.ID.Int64, TenantID: tenantID, Namespace: ns.Namespace, PartitionID: ns.PartitionID})
+		t, err := r.readTail(ctx, tx, Namespace{ID: ns.ID, TenantID: tenantID, Namespace: ns.Namespace, PartitionID: ns.PartitionID})
 
 		if err != nil {
 			return err
@@ -814,6 +814,18 @@ func (r *olapRepository) withTails(ctx context.Context, tenantID uuid.UUID, fn f
 	// read-only: the deferred rollback ends it, and a probe of a chunk dropped meanwhile (an aborted
 	// transaction by then) does not fail a list whose rows are already in hand
 	return fn(tx, tails)
+}
+
+// tailNamespaceIDs is the surrogate of every namespace the tails were read for: the namespaces a
+// list over the tenant walks (the list indexes lead with tenant_namespace_id).
+func tailNamespaceIDs(tails []*tail) []int64 {
+	ids := make([]int64, 0, len(tails))
+
+	for _, t := range tails {
+		ids = append(ids, t.ns.ID)
+	}
+
+	return ids
 }
 
 // tailTopicIDs is every task topic any tail touches.
@@ -1023,9 +1035,11 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 	}
 
 	p := NewPipeline()
+	namespaceIDs := make([]int64, 0, len(namespaces))
 
 	for _, ns := range namespaces {
-		n := Namespace{ID: ns.ID.Int64, TenantID: tenantID, Namespace: ns.Namespace, PartitionID: ns.PartitionID}
+		n := Namespace{ID: ns.ID, TenantID: tenantID, Namespace: ns.Namespace, PartitionID: ns.PartitionID}
+		namespaceIDs = append(namespaceIDs, n.ID)
 		t, err := r.readTail(ctx, tx, n)
 
 		if err != nil {
@@ -1051,8 +1065,9 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 		}
 	}
 
-	params := listParams(tenantID, opts, []uuid.UUID{})
+	params := listParams(tenantID, namespaceIDs, opts, []uuid.UUID{})
 	params.RowLimit, params.RowOffset = opts.Limit, opts.Offset
+	params.PageDepth = params.RowLimit + params.RowOffset
 
 	rows, err := r.queries.ListOLAPRuns(ctx, tx, params)
 
@@ -1080,24 +1095,27 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 }
 
 // listParams is the list statement's arguments for the filters, the tail's topics excluded.
-func listParams(tenantID uuid.UUID, opts ListRunsOpts, exclude []uuid.UUID) sqlcv2.ListOLAPRunsParams {
+// listParams is the list statement's arguments: the tenant's namespaces (the list indexes lead with
+// the namespace surrogate), the window, the filters and the tail's topics to leave out.
+func listParams(tenantID uuid.UUID, namespaceIDs []int64, opts ListRunsOpts, exclude []uuid.UUID) sqlcv2.ListOLAPRunsParams {
 	from, to := bounds(opts.Since, opts.Until)
 	all, anyOf := metadataArgs(opts.AdditionalMetadata, opts.AdditionalMetadataAny)
 
 	return sqlcv2.ListOLAPRunsParams{
-		TenantID:          tenantID,
-		IDFrom:            from,
-		IDTo:              to,
-		OnlyTasks:         opts.OnlyTasks,
-		Statuses:          nullStatuses(opts.Statuses),
-		TaskVersionIds:    nullUUIDs(opts.TaskVersionIDs),
-		WorkerID:          opts.WorkerID,
-		ParentTaskID:      opts.ParentTaskID,
-		TriggeringEventID: opts.TriggeringEventID,
-		MetadataAll:       all,
-		MetadataAny:       anyOf,
-		IdempotencyKeys:   nullStrings(opts.IdempotencyKeys),
-		ExcludeIds:        exclude,
+		TenantNamespaceIds: namespaceIDs,
+		TenantID:           tenantID,
+		IDFrom:             from,
+		IDTo:               to,
+		OnlyTasks:          opts.OnlyTasks,
+		Statuses:           nullStatuses(opts.Statuses),
+		TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
+		WorkerID:           opts.WorkerID,
+		ParentTaskID:       opts.ParentTaskID,
+		TriggeringEventID:  opts.TriggeringEventID,
+		MetadataAll:        all,
+		MetadataAny:        anyOf,
+		IdempotencyKeys:    nullStrings(opts.IdempotencyKeys),
+		ExcludeIds:         exclude,
 	}
 }
 
@@ -1112,19 +1130,20 @@ func nullStrings(s []string) []string {
 // countParams is the count statement's arguments: the list's without the page.
 func countParams(p sqlcv2.ListOLAPRunsParams) sqlcv2.CountOLAPRunsParams {
 	return sqlcv2.CountOLAPRunsParams{
-		TenantID:          p.TenantID,
-		IDFrom:            p.IDFrom,
-		IDTo:              p.IDTo,
-		OnlyTasks:         p.OnlyTasks,
-		Statuses:          p.Statuses,
-		TaskVersionIds:    p.TaskVersionIds,
-		WorkerID:          p.WorkerID,
-		ParentTaskID:      p.ParentTaskID,
-		TriggeringEventID: p.TriggeringEventID,
-		MetadataAll:       p.MetadataAll,
-		MetadataAny:       p.MetadataAny,
-		IdempotencyKeys:   p.IdempotencyKeys,
-		ExcludeIds:        p.ExcludeIds,
+		TenantNamespaceIds: p.TenantNamespaceIds,
+		TenantID:           p.TenantID,
+		IDFrom:             p.IDFrom,
+		IDTo:               p.IDTo,
+		OnlyTasks:          p.OnlyTasks,
+		Statuses:           p.Statuses,
+		TaskVersionIds:     p.TaskVersionIds,
+		WorkerID:           p.WorkerID,
+		ParentTaskID:       p.ParentTaskID,
+		TriggeringEventID:  p.TriggeringEventID,
+		MetadataAll:        p.MetadataAll,
+		MetadataAny:        p.MetadataAny,
+		IdempotencyKeys:    p.IdempotencyKeys,
+		ExcludeIds:         p.ExcludeIds,
 	}
 }
 
@@ -1141,9 +1160,10 @@ func (r *olapRepository) listRunsMerge(ctx context.Context, tenantID uuid.UUID, 
 
 	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail) error {
 		exclude := tailTopicIDs(tails)
-		params := listParams(tenantID, opts, exclude)
+		params := listParams(tenantID, tailNamespaceIDs(tails), opts, exclude)
 		// the table's page, offset + limit deep because the tail's rows interleave anywhere above it
 		params.RowLimit, params.RowOffset = opts.Offset+opts.Limit, 0
+		params.PageDepth = params.RowLimit
 
 		rows, err := r.queries.ListOLAPRuns(ctx, tx, params)
 
@@ -1293,13 +1313,14 @@ func (r *olapRepository) ListRunIDs(ctx context.Context, tenantID uuid.UUID, opt
 		exclude := tailTopicIDs(tails)
 
 		ids, err := r.queries.ListOLAPRunIDs(ctx, tx, sqlcv2.ListOLAPRunIDsParams{
-			TenantID:       tenantID,
-			IDFrom:         from,
-			IDTo:           to,
-			Statuses:       nullStatuses(opts.Statuses),
-			TaskVersionIds: nullUUIDs(opts.TaskVersionIDs),
-			MetadataAll:    all,
-			ExcludeIds:     exclude,
+			TenantNamespaceIds: tailNamespaceIDs(tails),
+			TenantID:           tenantID,
+			IDFrom:             from,
+			IDTo:               to,
+			Statuses:           nullStatuses(opts.Statuses),
+			TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
+			MetadataAll:        all,
+			ExcludeIds:         exclude,
 		})
 
 		if err != nil {
@@ -1470,11 +1491,12 @@ func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, o
 		exclude := tailTopicIDs(tails)
 
 		rows, err := r.queries.CountOLAPRunsByStatus(ctx, tx, sqlcv2.CountOLAPRunsByStatusParams{
-			TenantID:       tenantID,
-			IDFrom:         from,
-			IDTo:           to,
-			TaskVersionIds: nullUUIDs(opts.TaskVersionIDs),
-			ExcludeIds:     exclude,
+			TenantNamespaceIds: tailNamespaceIDs(tails),
+			TenantID:           tenantID,
+			IDFrom:             from,
+			IDTo:               to,
+			TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
+			ExcludeIds:         exclude,
 		})
 
 		if err != nil {
@@ -1519,11 +1541,24 @@ func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, s
 		until = t.Add(time.Millisecond)
 	}
 
+	namespaces, err := r.queries.ListTenantNamespaces(ctx, r.pool, tenantID)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list the tenant's namespaces: %w", err)
+	}
+
+	namespaceIDs := make([]int64, 0, len(namespaces))
+
+	for _, ns := range namespaces {
+		namespaceIDs = append(namespaceIDs, ns.ID)
+	}
+
 	rows, err := r.queries.CountOLAPRunPoints(ctx, r.pool, sqlcv2.CountOLAPRunPointsParams{
-		TenantID:    tenantID,
-		Since:       pgtype.Timestamptz{Time: since, Valid: true},
-		Until:       pgtype.Timestamptz{Time: until, Valid: true},
-		BucketWidth: pgtype.Interval{Microseconds: bucket.Microseconds(), Valid: true},
+		TenantNamespaceIds: namespaceIDs,
+		TenantID:           tenantID,
+		Since:              pgtype.Timestamptz{Time: since, Valid: true},
+		Until:              pgtype.Timestamptz{Time: until, Valid: true},
+		BucketWidth:        pgtype.Interval{Microseconds: bucket.Microseconds(), Valid: true},
 	})
 
 	if err != nil {

@@ -40,25 +40,20 @@ INSERT INTO v2_operator (
     tenant_id,
     namespace,
     name,
-    kind,
-    leasing_manager,
-    config
+    kind
 ) VALUES (
     $1::uuid,
     $2::text,
     $3::text,
-    $4::v2_operator_kind,
-    $5::v2_operator_leasing_manager,
-    '{}'::jsonb
+    $4::v2_operator_kind
 ) ON CONFLICT (tenant_id, namespace, name, kind) DO NOTHING
 `
 
 type EnsureOperatorParams struct {
-	TenantID       uuid.UUID                `json:"tenant_id"`
-	Namespace      string                   `json:"namespace"`
-	Name           string                   `json:"name"`
-	Kind           V2OperatorKind           `json:"kind"`
-	LeasingManager V2OperatorLeasingManager `json:"leasing_manager"`
+	TenantID  uuid.UUID      `json:"tenant_id"`
+	Namespace string         `json:"namespace"`
+	Name      string         `json:"name"`
+	Kind      V2OperatorKind `json:"kind"`
 }
 
 func (q *Queries) EnsureOperator(ctx context.Context, db DBTX, arg EnsureOperatorParams) error {
@@ -67,14 +62,13 @@ func (q *Queries) EnsureOperator(ctx context.Context, db DBTX, arg EnsureOperato
 		arg.Namespace,
 		arg.Name,
 		arg.Kind,
-		arg.LeasingManager,
 	)
 	return err
 }
 
 const getOperator = `-- name: GetOperator :one
 SELECT
-    id, tenant_id, namespace, name, kind, leasing_manager, config, worker_id, created_at, updated_at
+    id, tenant_id, namespace, name, kind, created_at, updated_at
 FROM
     v2_operator
 WHERE
@@ -90,9 +84,6 @@ func (q *Queries) GetOperator(ctx context.Context, db DBTX, id uuid.UUID) (*V2Op
 		&i.Namespace,
 		&i.Name,
 		&i.Kind,
-		&i.LeasingManager,
-		&i.Config,
-		&i.WorkerID,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -141,21 +132,20 @@ func (q *Queries) ListDAGActions(ctx context.Context, db DBTX, arg ListDAGAction
 
 const listDAGOperators = `-- name: ListDAGOperators :many
 SELECT
-    o.id, o.tenant_id, o.namespace, o.name, o.kind, o.leasing_manager, o.config, o.worker_id, o.created_at, o.updated_at
+    o.id, o.tenant_id, o.namespace, o.name, o.kind, o.created_at, o.updated_at
 FROM
     v2_operator o
 JOIN
     v2_tenant t ON t.id = o.tenant_id
 WHERE
-    o.kind = 'DAG'
-    AND o.leasing_manager = 'DISPATCHER'
+    o.kind = 'INTERNAL'
     AND t.deleted_at IS NULL
 ORDER BY
     o.id
 `
 
-// The DAG operator rows of the tenants that are not deleted. Every process hosts every one of
-// them, each with a worker of its own.
+// The INTERNAL operator rows (the DAG operators) of the tenants that are not deleted. Every process
+// hosts every one of them, each with a worker of its own.
 func (q *Queries) ListDAGOperators(ctx context.Context, db DBTX) ([]*V2Operator, error) {
 	rows, err := db.Query(ctx, listDAGOperators)
 	if err != nil {
@@ -171,9 +161,6 @@ func (q *Queries) ListDAGOperators(ctx context.Context, db DBTX) ([]*V2Operator,
 			&i.Namespace,
 			&i.Name,
 			&i.Kind,
-			&i.LeasingManager,
-			&i.Config,
-			&i.WorkerID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

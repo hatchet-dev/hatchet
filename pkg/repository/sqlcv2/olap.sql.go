@@ -67,50 +67,53 @@ SELECT
 FROM
     v2_olap_event e
 WHERE
-    e.tenant_id = $1::uuid
-    AND e.id >= $2::uuid
-    AND e.id < $3::uuid
-    AND ($4::text[] IS NULL OR e.key = ANY($4::text[]))
-    AND ($5::uuid[] IS NULL OR e.id = ANY($5::uuid[]))
-    AND ($6::jsonb IS NULL OR e.additional_metadata @> $6::jsonb)
+    e.tenant_namespace_id = ANY($1::bigint[])
+    AND e.tenant_id = $2::uuid
+    AND e.id >= $3::uuid
+    AND e.id < $4::uuid
+    AND ($5::text[] IS NULL OR e.key = ANY($5::text[]))
+    AND ($6::uuid[] IS NULL OR e.id = ANY($6::uuid[]))
+    AND ($7::jsonb IS NULL OR e.additional_metadata @> $7::jsonb)
     AND (
-        $7::uuid[] IS NULL
+        $8::uuid[] IS NULL
         OR EXISTS (
             SELECT 1
             FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY($7::uuid[])
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY($8::uuid[])
         )
     )
     AND (
-        $8::text[] IS NULL
+        $9::text[] IS NULL
         OR EXISTS (
             SELECT 1
             FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY(($8::text[])::v2_olap_run_status[])
+            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY(($9::text[])::v2_olap_run_status[])
         )
     )
-    AND NOT (e.id = ANY($9::uuid[]))
+    AND NOT (e.id = ANY($10::uuid[]))
 LIMIT
     20000
 ) capped
 `
 
 type CountOLAPEventsParams struct {
-	TenantID          uuid.UUID   `json:"tenant_id"`
-	IDFrom            uuid.UUID   `json:"id_from"`
-	IDTo              uuid.UUID   `json:"id_to"`
-	Keys              []string    `json:"keys"`
-	EventIds          []uuid.UUID `json:"event_ids"`
-	Metadata          []byte      `json:"metadata"`
-	RunTaskVersionIds []uuid.UUID `json:"run_task_version_ids"`
-	RunStatuses       []string    `json:"run_statuses"`
-	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+	TenantNamespaceIds []int64     `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	IDFrom             uuid.UUID   `json:"id_from"`
+	IDTo               uuid.UUID   `json:"id_to"`
+	Keys               []string    `json:"keys"`
+	EventIds           []uuid.UUID `json:"event_ids"`
+	Metadata           []byte      `json:"metadata"`
+	RunTaskVersionIds  []uuid.UUID `json:"run_task_version_ids"`
+	RunStatuses        []string    `json:"run_statuses"`
+	ExcludeIds         []uuid.UUID `json:"exclude_ids"`
 }
 
 // The total of the list above (include_num_pages), counting at most 20,000 as v1's events count does
 // (sqlcv1 olap.sql, LIMIT 20000) and as CountOLAPRuns does.
 func (q *Queries) CountOLAPEvents(ctx context.Context, db DBTX, arg CountOLAPEventsParams) (int64, error) {
 	row := db.QueryRow(ctx, countOLAPEvents,
+		arg.TenantNamespaceIds,
 		arg.TenantID,
 		arg.IDFrom,
 		arg.IDTo,
@@ -133,39 +136,42 @@ SELECT
         SELECT count(*)
         FROM v2_olap_run r
         WHERE
-            r.tenant_id = $1::uuid
+            r.tenant_namespace_id = ANY($1::bigint[])
+            AND r.tenant_id = $2::uuid
             AND r.status = 'COMPLETED'
-            AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $2::timestamptz))
-            AND r.id < v2_uuid7_lower_bound(least(b.bucket + $3::interval, $4::timestamptz))
+            AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $3::timestamptz))
+            AND r.id < v2_uuid7_lower_bound(least(b.bucket + $4::interval, $5::timestamptz))
             AND NOT r.is_dag
     ) AS succeeded,
     (
         SELECT count(*)
         FROM v2_olap_run r
         WHERE
-            r.tenant_id = $1::uuid
+            r.tenant_namespace_id = ANY($1::bigint[])
+            AND r.tenant_id = $2::uuid
             AND r.status = 'FAILED'
-            AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $2::timestamptz))
-            AND r.id < v2_uuid7_lower_bound(least(b.bucket + $3::interval, $4::timestamptz))
+            AND r.id >= v2_uuid7_lower_bound(greatest(b.bucket, $3::timestamptz))
+            AND r.id < v2_uuid7_lower_bound(least(b.bucket + $4::interval, $5::timestamptz))
             AND NOT r.is_dag
     ) AS failed
 FROM
     generate_series(
-        date_bin($3::interval, $2::timestamptz, TIMESTAMPTZ '1970-01-01 00:00:00+00'),
-        $4::timestamptz,
-        $3::interval
+        date_bin($4::interval, $3::timestamptz, TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        $5::timestamptz,
+        $4::interval
     ) AS b(bucket)
 WHERE
-    b.bucket < $4::timestamptz
+    b.bucket < $5::timestamptz
 ORDER BY
     b.bucket
 `
 
 type CountOLAPRunPointsParams struct {
-	TenantID    uuid.UUID          `json:"tenant_id"`
-	Since       pgtype.Timestamptz `json:"since"`
-	BucketWidth pgtype.Interval    `json:"bucket_width"`
-	Until       pgtype.Timestamptz `json:"until"`
+	TenantNamespaceIds []int64            `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID          `json:"tenant_id"`
+	Since              pgtype.Timestamptz `json:"since"`
+	BucketWidth        pgtype.Interval    `json:"bucket_width"`
+	Until              pgtype.Timestamptz `json:"until"`
 }
 
 type CountOLAPRunPointsRow struct {
@@ -176,11 +182,13 @@ type CountOLAPRunPointsRow struct {
 
 // The point metrics: finished runs per bucket by outcome, bucketed on the creation time the id
 // carries (v1 buckets on inserted_at too). One bucket is one id range, so each bucket is two
-// index-only range counts on (tenant_id, status, id) instead of a scan of the window that computes
-// the bucket per row and sorts (170 ms against 830 ms for 24 h of 1M rows; the same at 1 h). The
-// series is aligned to the bucket grid as v1's DATE_BIN, and clipped to [since, until).
+// index-only range counts on (tenant_namespace_id, status, id), one range per namespace, instead of
+// a scan of the window that computes the bucket per row and sorts (170 ms against 830 ms for 24 h of
+// 1M rows; the same at 1 h). The series is aligned to the bucket grid as v1's DATE_BIN, and clipped
+// to [since, until).
 func (q *Queries) CountOLAPRunPoints(ctx context.Context, db DBTX, arg CountOLAPRunPointsParams) ([]*CountOLAPRunPointsRow, error) {
 	rows, err := db.Query(ctx, countOLAPRunPoints,
+		arg.TenantNamespaceIds,
 		arg.TenantID,
 		arg.Since,
 		arg.BucketWidth,
@@ -213,41 +221,43 @@ SELECT
 FROM
     v2_olap_run r
 WHERE
-    r.tenant_id = $1::uuid
-    AND r.id >= $2::uuid
-    AND r.id < $3::uuid
+    r.tenant_namespace_id = ANY($1::bigint[])
+    AND r.tenant_id = $2::uuid
+    AND r.id >= $3::uuid
+    AND r.id < $4::uuid
     AND (
-        ($4::boolean AND NOT r.is_dag)
-        OR (NOT $4::boolean AND r.is_root)
+        ($5::boolean AND NOT r.is_dag)
+        OR (NOT $5::boolean AND r.is_root)
     )
-    AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
-    AND ($6::uuid[] IS NULL OR r.task_version_id = ANY($6::uuid[]))
-    AND ($7::uuid IS NULL OR r.worker_id = $7::uuid)
-    AND ($8::uuid IS NULL OR r.parent_task_id = $8::uuid)
-    AND ($9::uuid IS NULL OR r.triggering_event_id = $9::uuid)
-    AND ($10::jsonb IS NULL OR r.additional_metadata @> $10::jsonb)
-    AND ($11::jsonb[] IS NULL OR r.additional_metadata @> ANY($11::jsonb[]))
-    AND ($12::text[] IS NULL OR r.idempotency_key = ANY($12::text[]))
-    AND NOT (r.id = ANY($13::uuid[]))
+    AND ($6::text[] IS NULL OR r.status = ANY(($6::text[])::v2_olap_run_status[]))
+    AND ($7::uuid[] IS NULL OR r.task_version_id = ANY($7::uuid[]))
+    AND ($8::uuid IS NULL OR r.worker_id = $8::uuid)
+    AND ($9::uuid IS NULL OR r.parent_task_id = $9::uuid)
+    AND ($10::uuid IS NULL OR r.triggering_event_id = $10::uuid)
+    AND ($11::jsonb IS NULL OR r.additional_metadata @> $11::jsonb)
+    AND ($12::jsonb[] IS NULL OR r.additional_metadata @> ANY($12::jsonb[]))
+    AND ($13::text[] IS NULL OR r.idempotency_key = ANY($13::text[]))
+    AND NOT (r.id = ANY($14::uuid[]))
 LIMIT
     20000
 ) capped
 `
 
 type CountOLAPRunsParams struct {
-	TenantID          uuid.UUID   `json:"tenant_id"`
-	IDFrom            uuid.UUID   `json:"id_from"`
-	IDTo              uuid.UUID   `json:"id_to"`
-	OnlyTasks         bool        `json:"only_tasks"`
-	Statuses          []string    `json:"statuses"`
-	TaskVersionIds    []uuid.UUID `json:"task_version_ids"`
-	WorkerID          *uuid.UUID  `json:"worker_id"`
-	ParentTaskID      *uuid.UUID  `json:"parent_task_id"`
-	TriggeringEventID *uuid.UUID  `json:"triggering_event_id"`
-	MetadataAll       []byte      `json:"metadata_all"`
-	MetadataAny       [][]byte    `json:"metadata_any"`
-	IdempotencyKeys   []string    `json:"idempotency_keys"`
-	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
+	TenantNamespaceIds []int64     `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	IDFrom             uuid.UUID   `json:"id_from"`
+	IDTo               uuid.UUID   `json:"id_to"`
+	OnlyTasks          bool        `json:"only_tasks"`
+	Statuses           []string    `json:"statuses"`
+	TaskVersionIds     []uuid.UUID `json:"task_version_ids"`
+	WorkerID           *uuid.UUID  `json:"worker_id"`
+	ParentTaskID       *uuid.UUID  `json:"parent_task_id"`
+	TriggeringEventID  *uuid.UUID  `json:"triggering_event_id"`
+	MetadataAll        []byte      `json:"metadata_all"`
+	MetadataAny        [][]byte    `json:"metadata_any"`
+	IdempotencyKeys    []string    `json:"idempotency_keys"`
+	ExcludeIds         []uuid.UUID `json:"exclude_ids"`
 }
 
 // The total of the list above (include_num_pages): an index-only walk of the window that stops at
@@ -256,6 +266,7 @@ type CountOLAPRunsParams struct {
 // the walk is bounded (5 ms against 60 ms for an exact count of a 1M-row window).
 func (q *Queries) CountOLAPRuns(ctx context.Context, db DBTX, arg CountOLAPRunsParams) (int64, error) {
 	row := db.QueryRow(ctx, countOLAPRuns,
+		arg.TenantNamespaceIds,
 		arg.TenantID,
 		arg.IDFrom,
 		arg.IDTo,
@@ -282,22 +293,24 @@ SELECT
 FROM
     v2_olap_run r
 WHERE
-    r.tenant_id = $1::uuid
-    AND r.id >= $2::uuid
-    AND r.id < $3::uuid
+    r.tenant_namespace_id = ANY($1::bigint[])
+    AND r.tenant_id = $2::uuid
+    AND r.id >= $3::uuid
+    AND r.id < $4::uuid
     AND NOT r.is_dag
-    AND ($4::uuid[] IS NULL OR r.task_version_id = ANY($4::uuid[]))
-    AND NOT (r.id = ANY($5::uuid[]))
+    AND ($5::uuid[] IS NULL OR r.task_version_id = ANY($5::uuid[]))
+    AND NOT (r.id = ANY($6::uuid[]))
 GROUP BY
     r.status
 `
 
 type CountOLAPRunsByStatusParams struct {
-	TenantID       uuid.UUID   `json:"tenant_id"`
-	IDFrom         uuid.UUID   `json:"id_from"`
-	IDTo           uuid.UUID   `json:"id_to"`
-	TaskVersionIds []uuid.UUID `json:"task_version_ids"`
-	ExcludeIds     []uuid.UUID `json:"exclude_ids"`
+	TenantNamespaceIds []int64     `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	IDFrom             uuid.UUID   `json:"id_from"`
+	IDTo               uuid.UUID   `json:"id_to"`
+	TaskVersionIds     []uuid.UUID `json:"task_version_ids"`
+	ExcludeIds         []uuid.UUID `json:"exclude_ids"`
 }
 
 type CountOLAPRunsByStatusRow struct {
@@ -305,9 +318,11 @@ type CountOLAPRunsByStatusRow struct {
 	Count  int64           `json:"count"`
 }
 
-// The status metrics: counts by status over a window, the tail's topics excluded and merged by the caller.
+// The status metrics: counts by status over a window, the tail's topics excluded and merged by the
+// caller; index-only range counts on (tenant_namespace_id, status, id), one range per namespace.
 func (q *Queries) CountOLAPRunsByStatus(ctx context.Context, db DBTX, arg CountOLAPRunsByStatusParams) ([]*CountOLAPRunsByStatusRow, error) {
 	rows, err := db.Query(ctx, countOLAPRunsByStatus,
+		arg.TenantNamespaceIds,
 		arg.TenantID,
 		arg.IDFrom,
 		arg.IDTo,
@@ -784,8 +799,9 @@ WITH RECURSIVE keys AS (
         FROM
             v2_olap_event e
         WHERE
-            e.tenant_id = $1::uuid
-            AND e.id >= $2::uuid
+            e.tenant_namespace_id = $1::bigint
+            AND e.tenant_id = $2::uuid
+            AND e.id >= $3::uuid
         ORDER BY
             e.key
         LIMIT 1
@@ -798,8 +814,9 @@ WITH RECURSIVE keys AS (
             FROM
                 v2_olap_event e
             WHERE
-                e.tenant_id = $1::uuid
-                AND e.id >= $2::uuid
+                e.tenant_namespace_id = $1::bigint
+                AND e.tenant_id = $2::uuid
+                AND e.id >= $3::uuid
                 AND e.key > k.key
             ORDER BY
                 e.key
@@ -819,15 +836,17 @@ WHERE
 `
 
 type ListOLAPEventKeysParams struct {
-	TenantID uuid.UUID `json:"tenant_id"`
-	IDFrom   uuid.UUID `json:"id_from"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+	IDFrom            uuid.UUID `json:"id_from"`
 }
 
-// The distinct keys of the tenant's events from an id on (v1 lists the last day's: id_from is the
-// lower bound of now() - 1 day): a skip scan of the key index, one probe per distinct key (a
-// DISTINCT over the window walks every entry of the day: 11 ms at 200k events against 0.3 ms).
+// The distinct keys of one namespace's events from an id on (v1 lists the last day's: id_from is the
+// lower bound of now() - 1 day): a skip scan of (tenant_namespace_id, key, id), one probe per distinct
+// key (a DISTINCT over the window walks every entry of the day: 11 ms at 200k events against 0.3 ms).
+// The caller runs it once per namespace of the tenant and unions the results.
 func (q *Queries) ListOLAPEventKeys(ctx context.Context, db DBTX, arg ListOLAPEventKeysParams) ([]string, error) {
-	rows, err := db.Query(ctx, listOLAPEventKeys, arg.TenantID, arg.IDFrom)
+	rows, err := db.Query(ctx, listOLAPEventKeys, arg.TenantNamespaceID, arg.TenantID, arg.IDFrom)
 	if err != nil {
 		return nil, err
 	}
@@ -851,47 +870,69 @@ SELECT
     e.tenant_id, e.tenant_namespace_id, e.last_event_id, e.chunk_id, e.id, e.key, e.additional_metadata
 FROM
     v2_olap_event e
+JOIN (
+    SELECT
+        page.id
+    FROM
+        unnest($1::bigint[]) AS ns(id)
+    CROSS JOIN LATERAL (
+        SELECT
+            o.id
+        FROM
+            v2_olap_event o
+        WHERE
+            o.tenant_namespace_id = ns.id
+            AND o.tenant_id = $2::uuid
+            AND o.id >= $3::uuid
+            AND o.id < $4::uuid
+            AND ($5::text[] IS NULL OR o.key = ANY($5::text[]))
+            AND ($6::uuid[] IS NULL OR o.id = ANY($6::uuid[]))
+            AND ($7::jsonb IS NULL OR o.additional_metadata @> $7::jsonb)
+            AND (
+                $8::uuid[] IS NULL
+                OR EXISTS (
+                    SELECT 1
+                    FROM v2_olap_run r
+                    WHERE r.triggering_event_id = o.id AND r.tenant_id = o.tenant_id AND r.task_version_id = ANY($8::uuid[])
+                )
+            )
+            AND (
+                $9::text[] IS NULL
+                OR EXISTS (
+                    SELECT 1
+                    FROM v2_olap_run r
+                    WHERE r.triggering_event_id = o.id AND r.tenant_id = o.tenant_id AND r.status = ANY(($9::text[])::v2_olap_run_status[])
+                )
+            )
+            AND NOT (o.id = ANY($10::uuid[]))
+        ORDER BY
+            o.id DESC
+        LIMIT
+            $11::bigint
+    ) page
+    ORDER BY
+        page.id DESC
+    LIMIT
+        $11::bigint
+) page ON page.id = e.id
 WHERE
-    e.tenant_id = $1::uuid
-    AND e.id >= $2::uuid
-    AND e.id < $3::uuid
-    AND ($4::text[] IS NULL OR e.key = ANY($4::text[]))
-    AND ($5::uuid[] IS NULL OR e.id = ANY($5::uuid[]))
-    AND ($6::jsonb IS NULL OR e.additional_metadata @> $6::jsonb)
-    AND (
-        $7::uuid[] IS NULL
-        OR EXISTS (
-            SELECT 1
-            FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.task_version_id = ANY($7::uuid[])
-        )
-    )
-    AND (
-        $8::text[] IS NULL
-        OR EXISTS (
-            SELECT 1
-            FROM v2_olap_run r
-            WHERE r.triggering_event_id = e.id AND r.tenant_id = e.tenant_id AND r.status = ANY(($8::text[])::v2_olap_run_status[])
-        )
-    )
-    AND NOT (e.id = ANY($9::uuid[]))
+    e.tenant_id = $2::uuid
 ORDER BY
     e.id DESC
-LIMIT
-    $10::bigint
 `
 
 type ListOLAPEventsParams struct {
-	TenantID          uuid.UUID   `json:"tenant_id"`
-	IDFrom            uuid.UUID   `json:"id_from"`
-	IDTo              uuid.UUID   `json:"id_to"`
-	Keys              []string    `json:"keys"`
-	EventIds          []uuid.UUID `json:"event_ids"`
-	Metadata          []byte      `json:"metadata"`
-	RunTaskVersionIds []uuid.UUID `json:"run_task_version_ids"`
-	RunStatuses       []string    `json:"run_statuses"`
-	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
-	RowLimit          int64       `json:"row_limit"`
+	TenantNamespaceIds []int64     `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	IDFrom             uuid.UUID   `json:"id_from"`
+	IDTo               uuid.UUID   `json:"id_to"`
+	Keys               []string    `json:"keys"`
+	EventIds           []uuid.UUID `json:"event_ids"`
+	Metadata           []byte      `json:"metadata"`
+	RunTaskVersionIds  []uuid.UUID `json:"run_task_version_ids"`
+	RunStatuses        []string    `json:"run_statuses"`
+	ExcludeIds         []uuid.UUID `json:"exclude_ids"`
+	RowLimit           int64       `json:"row_limit"`
 }
 
 // The events list, newest first: since / until are id bounds, keys and event_ids are optional
@@ -899,9 +940,12 @@ type ListOLAPEventsParams struct {
 // GIN), the two run filters are independent EXISTS over the run table as v1 applies them (an event
 // is kept when one of its runs matches the workflow filter and one, not necessarily the same, the
 // status filter), the tail's events are excluded here and merged by the caller, which is why the
-// page is offset + limit rows deep. The total is CountOLAPEvents.
+// page is offset + limit rows deep. As ListOLAPRuns, the page is one backward walk of
+// (tenant_namespace_id, id) or (tenant_namespace_id, key, id) per namespace of the tenant, merged,
+// then the page's rows by primary key. The total is CountOLAPEvents.
 func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEventsParams) ([]*V2OlapEvent, error) {
 	rows, err := db.Query(ctx, listOLAPEvents,
+		arg.TenantNamespaceIds,
 		arg.TenantID,
 		arg.IDFrom,
 		arg.IDTo,
@@ -945,31 +989,35 @@ SELECT
 FROM
     v2_olap_run r
 WHERE
-    r.tenant_id = $1::uuid
-    AND r.id >= $2::uuid
-    AND r.id < $3::uuid
+    r.tenant_namespace_id = ANY($1::bigint[])
+    AND r.tenant_id = $2::uuid
+    AND r.id >= $3::uuid
+    AND r.id < $4::uuid
     AND r.is_root
-    AND ($4::text[] IS NULL OR r.status = ANY(($4::text[])::v2_olap_run_status[]))
-    AND ($5::uuid[] IS NULL OR r.task_version_id = ANY($5::uuid[]))
-    AND ($6::jsonb IS NULL OR r.additional_metadata @> $6::jsonb)
-    AND NOT (r.id = ANY($7::uuid[]))
+    AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
+    AND ($6::uuid[] IS NULL OR r.task_version_id = ANY($6::uuid[]))
+    AND ($7::jsonb IS NULL OR r.additional_metadata @> $7::jsonb)
+    AND NOT (r.id = ANY($8::uuid[]))
 ORDER BY
     r.id DESC
 `
 
 type ListOLAPRunIDsParams struct {
-	TenantID       uuid.UUID   `json:"tenant_id"`
-	IDFrom         uuid.UUID   `json:"id_from"`
-	IDTo           uuid.UUID   `json:"id_to"`
-	Statuses       []string    `json:"statuses"`
-	TaskVersionIds []uuid.UUID `json:"task_version_ids"`
-	MetadataAll    []byte      `json:"metadata_all"`
-	ExcludeIds     []uuid.UUID `json:"exclude_ids"`
+	TenantNamespaceIds []int64     `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	IDFrom             uuid.UUID   `json:"id_from"`
+	IDTo               uuid.UUID   `json:"id_to"`
+	Statuses           []string    `json:"statuses"`
+	TaskVersionIds     []uuid.UUID `json:"task_version_ids"`
+	MetadataAll        []byte      `json:"metadata_all"`
+	ExcludeIds         []uuid.UUID `json:"exclude_ids"`
 }
 
-// The external ids list: the same filters, every id, newest first (v1 has no limit here either).
+// The external ids list: the same filters, every id, newest first (v1 has no limit here either; the
+// whole result is returned, so the sort over the namespaces' ranges costs what the list does).
 func (q *Queries) ListOLAPRunIDs(ctx context.Context, db DBTX, arg ListOLAPRunIDsParams) ([]uuid.UUID, error) {
 	rows, err := db.Query(ctx, listOLAPRunIDs,
+		arg.TenantNamespaceIds,
 		arg.TenantID,
 		arg.IDFrom,
 		arg.IDTo,
@@ -1001,57 +1049,86 @@ SELECT
     r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
+JOIN (
+    SELECT
+        page.id
+    FROM
+        unnest($1::bigint[]) AS ns(id)
+    CROSS JOIN LATERAL (
+        SELECT
+            o.id
+        FROM
+            v2_olap_run o
+        WHERE
+            o.tenant_namespace_id = ns.id
+            AND o.tenant_id = $2::uuid
+            AND o.id >= $3::uuid
+            AND o.id < $4::uuid
+            AND (
+                ($5::boolean AND NOT o.is_dag)
+                OR (NOT $5::boolean AND o.is_root)
+            )
+            AND ($6::text[] IS NULL OR o.status = ANY(($6::text[])::v2_olap_run_status[]))
+            AND ($7::uuid[] IS NULL OR o.task_version_id = ANY($7::uuid[]))
+            AND ($8::uuid IS NULL OR o.worker_id = $8::uuid)
+            AND ($9::uuid IS NULL OR o.parent_task_id = $9::uuid)
+            AND ($10::uuid IS NULL OR o.triggering_event_id = $10::uuid)
+            AND ($11::jsonb IS NULL OR o.additional_metadata @> $11::jsonb)
+            AND ($12::jsonb[] IS NULL OR o.additional_metadata @> ANY($12::jsonb[]))
+            AND ($13::text[] IS NULL OR o.idempotency_key = ANY($13::text[]))
+            AND NOT (o.id = ANY($14::uuid[]))
+        ORDER BY
+            o.id DESC
+        LIMIT
+            $15::bigint
+    ) page
+    ORDER BY
+        page.id DESC
+    LIMIT
+        $17::bigint
+    OFFSET
+        $16::bigint
+) page ON page.id = r.id
 WHERE
-    r.tenant_id = $1::uuid
-    AND r.id >= $2::uuid
-    AND r.id < $3::uuid
-    AND (
-        ($4::boolean AND NOT r.is_dag)
-        OR (NOT $4::boolean AND r.is_root)
-    )
-    AND ($5::text[] IS NULL OR r.status = ANY(($5::text[])::v2_olap_run_status[]))
-    AND ($6::uuid[] IS NULL OR r.task_version_id = ANY($6::uuid[]))
-    AND ($7::uuid IS NULL OR r.worker_id = $7::uuid)
-    AND ($8::uuid IS NULL OR r.parent_task_id = $8::uuid)
-    AND ($9::uuid IS NULL OR r.triggering_event_id = $9::uuid)
-    AND ($10::jsonb IS NULL OR r.additional_metadata @> $10::jsonb)
-    AND ($11::jsonb[] IS NULL OR r.additional_metadata @> ANY($11::jsonb[]))
-    AND ($12::text[] IS NULL OR r.idempotency_key = ANY($12::text[]))
-    AND NOT (r.id = ANY($13::uuid[]))
+    r.tenant_id = $2::uuid
 ORDER BY
     r.id DESC
-LIMIT
-    $15::bigint
-OFFSET
-    $14::bigint
 `
 
 type ListOLAPRunsParams struct {
-	TenantID          uuid.UUID   `json:"tenant_id"`
-	IDFrom            uuid.UUID   `json:"id_from"`
-	IDTo              uuid.UUID   `json:"id_to"`
-	OnlyTasks         bool        `json:"only_tasks"`
-	Statuses          []string    `json:"statuses"`
-	TaskVersionIds    []uuid.UUID `json:"task_version_ids"`
-	WorkerID          *uuid.UUID  `json:"worker_id"`
-	ParentTaskID      *uuid.UUID  `json:"parent_task_id"`
-	TriggeringEventID *uuid.UUID  `json:"triggering_event_id"`
-	MetadataAll       []byte      `json:"metadata_all"`
-	MetadataAny       [][]byte    `json:"metadata_any"`
-	IdempotencyKeys   []string    `json:"idempotency_keys"`
-	ExcludeIds        []uuid.UUID `json:"exclude_ids"`
-	RowOffset         int64       `json:"row_offset"`
-	RowLimit          int64       `json:"row_limit"`
+	TenantNamespaceIds []int64     `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID   `json:"tenant_id"`
+	IDFrom             uuid.UUID   `json:"id_from"`
+	IDTo               uuid.UUID   `json:"id_to"`
+	OnlyTasks          bool        `json:"only_tasks"`
+	Statuses           []string    `json:"statuses"`
+	TaskVersionIds     []uuid.UUID `json:"task_version_ids"`
+	WorkerID           *uuid.UUID  `json:"worker_id"`
+	ParentTaskID       *uuid.UUID  `json:"parent_task_id"`
+	TriggeringEventID  *uuid.UUID  `json:"triggering_event_id"`
+	MetadataAll        []byte      `json:"metadata_all"`
+	MetadataAny        [][]byte    `json:"metadata_any"`
+	IdempotencyKeys    []string    `json:"idempotency_keys"`
+	ExcludeIds         []uuid.UUID `json:"exclude_ids"`
+	PageDepth          int64       `json:"page_depth"`
+	RowOffset          int64       `json:"row_offset"`
+	RowLimit           int64       `json:"row_limit"`
 }
 
 // The runs list (05b-olap-core.md, LIST paths). since / until are id bounds; every optional filter is
 // a nullable argument (metadata_all is one document every pair of which must match, metadata_any one
 // document per pair, any of which may); the ids of the tail's topics are excluded here and merged by the
-// caller, which is why the page is offset + limit rows deep. The page walks (tenant_id, id) or (tenant_id, status,
-// id) backwards and stops at the limit; the total is CountOLAPRuns, asked for separately (a window
-// count here would walk the whole window: 800 ms at 1M rows against 0.5 ms for the page).
+// caller, which is why the page is offset + limit rows deep. The list indexes lead with the namespace
+// surrogate (open-blocks review block 7), so the page is one backward walk of (tenant_namespace_id, id)
+// or (tenant_namespace_id, status, id) per namespace of the tenant, each stopping at offset + limit
+// (the LATERAL), merged and paged, then the page's rows by primary key; a single = ANY(namespaces)
+// ORDER BY id would sort the whole window. Nearly every tenant has one namespace, for which this is
+// the one walk it was. page_depth is row_limit + row_offset (sqlc cannot rewrite two named arguments
+// in one expression). The total is CountOLAPRuns, asked for separately (a window count here would
+// walk the whole window: 800 ms at 1M rows against 0.5 ms for the page).
 func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsParams) ([]*V2OlapRun, error) {
 	rows, err := db.Query(ctx, listOLAPRuns,
+		arg.TenantNamespaceIds,
 		arg.TenantID,
 		arg.IDFrom,
 		arg.IDTo,
@@ -1065,6 +1142,7 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 		arg.MetadataAny,
 		arg.IdempotencyKeys,
 		arg.ExcludeIds,
+		arg.PageDepth,
 		arg.RowOffset,
 		arg.RowLimit,
 	)
@@ -1264,9 +1342,9 @@ WHERE
 `
 
 type ListTenantNamespacesRow struct {
-	ID          pgtype.Int8 `json:"id"`
-	Namespace   string      `json:"namespace"`
-	PartitionID int16       `json:"partition_id"`
+	ID          int64  `json:"id"`
+	Namespace   string `json:"namespace"`
+	PartitionID int16  `json:"partition_id"`
 }
 
 // The namespaces of a tenant: a list over the tenant unions each namespace's tail.
