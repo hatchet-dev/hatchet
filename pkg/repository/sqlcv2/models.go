@@ -801,9 +801,8 @@ func AllV2OlapRunStatusValues() []V2OlapRunStatus {
 type V2OperatorKind string
 
 const (
-	V2OperatorKindHTTPAPI V2OperatorKind = "HTTP_API"
-	V2OperatorKindDAG     V2OperatorKind = "DAG"
-	V2OperatorKindGRPC    V2OperatorKind = "GRPC"
+	V2OperatorKindINTERNAL V2OperatorKind = "INTERNAL"
+	V2OperatorKindEXTERNAL V2OperatorKind = "EXTERNAL"
 )
 
 func (e *V2OperatorKind) Scan(src interface{}) error {
@@ -843,9 +842,8 @@ func (ns NullV2OperatorKind) Value() (driver.Value, error) {
 
 func (e V2OperatorKind) Valid() bool {
 	switch e {
-	case V2OperatorKindHTTPAPI,
-		V2OperatorKindDAG,
-		V2OperatorKindGRPC:
+	case V2OperatorKindINTERNAL,
+		V2OperatorKindEXTERNAL:
 		return true
 	}
 	return false
@@ -853,67 +851,8 @@ func (e V2OperatorKind) Valid() bool {
 
 func AllV2OperatorKindValues() []V2OperatorKind {
 	return []V2OperatorKind{
-		V2OperatorKindHTTPAPI,
-		V2OperatorKindDAG,
-		V2OperatorKindGRPC,
-	}
-}
-
-type V2OperatorLeasingManager string
-
-const (
-	V2OperatorLeasingManagerSELF       V2OperatorLeasingManager = "SELF"
-	V2OperatorLeasingManagerDISPATCHER V2OperatorLeasingManager = "DISPATCHER"
-)
-
-func (e *V2OperatorLeasingManager) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = V2OperatorLeasingManager(s)
-	case string:
-		*e = V2OperatorLeasingManager(s)
-	default:
-		return fmt.Errorf("unsupported scan type for V2OperatorLeasingManager: %T", src)
-	}
-	return nil
-}
-
-type NullV2OperatorLeasingManager struct {
-	V2OperatorLeasingManager V2OperatorLeasingManager `json:"v2_operator_leasing_manager"`
-	Valid                    bool                     `json:"valid"` // Valid is true if V2OperatorLeasingManager is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullV2OperatorLeasingManager) Scan(value interface{}) error {
-	if value == nil {
-		ns.V2OperatorLeasingManager, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.V2OperatorLeasingManager.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullV2OperatorLeasingManager) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.V2OperatorLeasingManager), nil
-}
-
-func (e V2OperatorLeasingManager) Valid() bool {
-	switch e {
-	case V2OperatorLeasingManagerSELF,
-		V2OperatorLeasingManagerDISPATCHER:
-		return true
-	}
-	return false
-}
-
-func AllV2OperatorLeasingManagerValues() []V2OperatorLeasingManager {
-	return []V2OperatorLeasingManager{
-		V2OperatorLeasingManagerSELF,
-		V2OperatorLeasingManagerDISPATCHER,
+		V2OperatorKindINTERNAL,
+		V2OperatorKindEXTERNAL,
 	}
 }
 
@@ -1268,6 +1207,8 @@ const (
 	V2SandboxProviderKindE2B       V2SandboxProviderKind = "E2B"
 	V2SandboxProviderKindARCHIL    V2SandboxProviderKind = "ARCHIL"
 	V2SandboxProviderKindFREESTYLE V2SandboxProviderKind = "FREESTYLE"
+	V2SandboxProviderKindMODAL     V2SandboxProviderKind = "MODAL"
+	V2SandboxProviderKindVERCEL    V2SandboxProviderKind = "VERCEL"
 )
 
 func (e *V2SandboxProviderKind) Scan(src interface{}) error {
@@ -1310,7 +1251,9 @@ func (e V2SandboxProviderKind) Valid() bool {
 	case V2SandboxProviderKindDAYTONA,
 		V2SandboxProviderKindE2B,
 		V2SandboxProviderKindARCHIL,
-		V2SandboxProviderKindFREESTYLE:
+		V2SandboxProviderKindFREESTYLE,
+		V2SandboxProviderKindMODAL,
+		V2SandboxProviderKindVERCEL:
 		return true
 	}
 	return false
@@ -1322,6 +1265,8 @@ func AllV2SandboxProviderKindValues() []V2SandboxProviderKind {
 		V2SandboxProviderKindE2B,
 		V2SandboxProviderKindARCHIL,
 		V2SandboxProviderKindFREESTYLE,
+		V2SandboxProviderKindMODAL,
+		V2SandboxProviderKindVERCEL,
 	}
 }
 
@@ -2187,6 +2132,26 @@ type V2DagVersion struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+type V2DurableStream struct {
+	TenantID        uuid.UUID                                    `json:"tenant_id"`
+	Namespace       string                                       `json:"namespace"`
+	LastEventID     int64                                        `json:"last_event_id"`
+	ChunkRanges     pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
+	TopicID         uuid.UUID                                    `json:"topic_id"`
+	Name            string                                       `json:"name"`
+	CreatedAt       pgtype.Timestamptz                           `json:"created_at"`
+	LastPublishedAt pgtype.Timestamptz                           `json:"last_published_at"`
+	LastOffset      int64                                        `json:"last_offset"`
+	StartingOffset  int64                                        `json:"starting_offset"`
+}
+
+type V2DurableStreamProducerCursor struct {
+	TopicID    uuid.UUID          `json:"topic_id"`
+	ProducerID string             `json:"producer_id"`
+	LastSeq    int64              `json:"last_seq"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
 type V2DurableTask struct {
 	TenantID             uuid.UUID                                    `json:"tenant_id"`
 	TenantNamespaceID    int64                                        `json:"tenant_namespace_id"`
@@ -2195,7 +2160,6 @@ type V2DurableTask struct {
 	TaskID               uuid.UUID                                    `json:"task_id"`
 	InvocationCount      int32                                        `json:"invocation_count"`
 	LatestNodeID         int64                                        `json:"latest_node_id"`
-	LatestBranchID       int64                                        `json:"latest_branch_id"`
 	LatestSatisfiedOrder int64                                        `json:"latest_satisfied_order"`
 	Snapshot             []byte                                       `json:"snapshot"`
 	SnapshotEventID      pgtype.Int8                                  `json:"snapshot_event_id"`
@@ -2318,24 +2282,14 @@ type V2OlapRun struct {
 	FinishedAt         pgtype.Timestamptz `json:"finished_at"`
 }
 
-type V2OperationIntervalSettings struct {
-	TenantID            uuid.UUID `json:"tenant_id"`
-	Namespace           string    `json:"namespace"`
-	OperationID         string    `json:"operation_id"`
-	IntervalNanoseconds int64     `json:"interval_nanoseconds"`
-}
-
 type V2Operator struct {
-	ID             uuid.UUID                `json:"id"`
-	TenantID       uuid.UUID                `json:"tenant_id"`
-	Namespace      string                   `json:"namespace"`
-	Name           string                   `json:"name"`
-	Kind           V2OperatorKind           `json:"kind"`
-	LeasingManager V2OperatorLeasingManager `json:"leasing_manager"`
-	Config         []byte                   `json:"config"`
-	WorkerID       *uuid.UUID               `json:"worker_id"`
-	CreatedAt      pgtype.Timestamptz       `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz       `json:"updated_at"`
+	ID        uuid.UUID          `json:"id"`
+	TenantID  uuid.UUID          `json:"tenant_id"`
+	Namespace string             `json:"namespace"`
+	Name      string             `json:"name"`
+	Kind      V2OperatorKind     `json:"kind"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type V2Partition struct {
@@ -2540,19 +2494,6 @@ type V2SnsIntegration struct {
 	TopicArn  string             `json:"topic_arn"`
 }
 
-type V2Stream struct {
-	TenantID        uuid.UUID                                    `json:"tenant_id"`
-	Namespace       string                                       `json:"namespace"`
-	LastEventID     int64                                        `json:"last_event_id"`
-	ChunkRanges     pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
-	TopicID         uuid.UUID                                    `json:"topic_id"`
-	Name            string                                       `json:"name"`
-	CreatedAt       pgtype.Timestamptz                           `json:"created_at"`
-	LastPublishedAt pgtype.Timestamptz                           `json:"last_published_at"`
-	LastOffset      int64                                        `json:"last_offset"`
-	StartingOffset  int64                                        `json:"starting_offset"`
-}
-
 type V2StreamChunk struct {
 	ID           int64              `json:"id"`
 	PartitionID  int16              `json:"partition_id"`
@@ -2584,13 +2525,6 @@ type V2StreamEvent struct {
 	Kind              int16              `json:"kind"`
 	InsertedAt        pgtype.Timestamptz `json:"inserted_at"`
 	Payload           []byte             `json:"payload"`
-}
-
-type V2StreamProducerCursor struct {
-	TopicID    uuid.UUID          `json:"topic_id"`
-	ProducerID string             `json:"producer_id"`
-	LastSeq    int64              `json:"last_seq"`
-	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
 type V2TaskVersion struct {
@@ -2749,7 +2683,6 @@ type V2TenantEntitlement struct {
 	DurableStreams                  bool               `json:"durable_streams"`
 	ServerlessOperator              bool               `json:"serverless_operator"`
 	SandboxOperator                 bool               `json:"sandbox_operator"`
-	OperatorStepDirectCompletion    bool               `json:"operator_step_direct_completion"`
 	CreatedAt                       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt                       pgtype.Timestamptz `json:"updated_at"`
 }
@@ -2780,7 +2713,7 @@ type V2TenantMember struct {
 type V2TenantNamespace struct {
 	TenantID          uuid.UUID          `json:"tenant_id"`
 	Namespace         string             `json:"namespace"`
-	ID                pgtype.Int8        `json:"id"`
+	ID                int64              `json:"id"`
 	ControlTopicID    uuid.UUID          `json:"control_topic_id"`
 	PartitionID       int16              `json:"partition_id"`
 	State             V2NamespaceState   `json:"state"`
