@@ -503,9 +503,11 @@ const (
 
 // sweepWorkers deletes the partition's worker rows that have been down longer than the retention
 // window, in bounded batches behind the fence (design: review block 10). Each batch is its own
-// short transaction that never waits on a row lock, so a registration, a heartbeat or a
-// WORKER_DOWN on a row the sweep is deleting waits for one batch at most, and the sweep waits for
-// nobody; the owner of a partition is the only sweeper of its rows, and a sweeper that lost the
+// short transaction that never waits on a worker row (SKIP LOCKED) and takes every worker row
+// before its children, as every writer of worker rows does, so a registration, a heartbeat or a
+// WORKER_DOWN on a row the sweep is deleting waits for one batch at most, no cycle through child
+// rows exists, and the sweep waits only for the fence, holding nothing; the owner of a partition
+// is the only sweeper of its rows, and a sweeper that lost the
 // partition is refused by the fence. The tick's lease is not held up: the whole sweep is bounded
 // by one interval. A partition left with a backlog (the last batch was full) is swept again next
 // tick, one with none in sweepInterval.

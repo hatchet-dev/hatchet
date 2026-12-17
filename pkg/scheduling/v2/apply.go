@@ -308,6 +308,7 @@ func (s *scheduler) workerUp(row repov2.EventRow, h repov2.WorkerHeader) {
 	w.setLabels(h.Labels)
 	w.lastEventID = row.ID
 	w.downing = nil
+	w.stale = false
 	w.heard(row.InsertedAt)
 }
 
@@ -315,8 +316,15 @@ func (s *scheduler) workerUp(row repov2.EventRow, h repov2.WorkerHeader) {
 // at all) still applies when the tail returns it. A worker that is not UP: a no-op (design 2.2.1).
 // The instant is the row's inserted_at, the database's clock, so the gRPC hosts' clocks do not
 // bend the timeout.
+// workerHeartbeat records the heartbeat. Only a heartbeat newer than the worker's row pointer
+// is evidence that a worker loaded UP on a dead process is alive after all (the heartbeat
+// projection moves the pointer, so one at or below it was in the snapshot already).
 func (s *scheduler) workerHeartbeat(row repov2.EventRow, _ repov2.WorkerHeader) {
 	if w, ok := s.workers[row.TopicID]; ok {
+		if row.ID > w.lastEventID {
+			w.stale = false
+		}
+
 		w.heard(row.InsertedAt)
 	}
 }

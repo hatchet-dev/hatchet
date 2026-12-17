@@ -127,13 +127,20 @@ type reader struct {
 	tick time.Duration
 	// chunks are the chunk tables the next poll reads, from the previous poll
 	chunks []int64
-	ns     map[int64]*nsState
+	// draining are chunks that left the partition's open/closing list while a namespace this
+	// reader serves had not been read with them listed since: chunk id -> the namespaces still
+	// owed such a read. A sealed chunk's rows are all committed, but a namespace that was idle or
+	// busy when it sealed may not have read them (its wake-up may have been lost), and once the
+	// chunk is off the list no poll reads it; so a chunk stays listed until every namespace has
+	// polled with it listed (retain).
+	draining map[int64]map[int64]struct{}
+	ns       map[int64]*nsState
 	// order is the namespaces in the order their reads are queued, the same every poll
 	order []int64
 }
 
 func newReader(page int32, chunks []int64) *reader {
-	return &reader{page: page, chunks: chunks, ns: make(map[int64]*nsState)}
+	return &reader{page: page, chunks: chunks, ns: make(map[int64]*nsState), draining: make(map[int64]map[int64]struct{})}
 }
 
 // newTieredReader is a reader with the idle tier: tick is the backstop interval its schedule is
@@ -363,7 +370,7 @@ func (r *reader) pollTiered(ctx context.Context, repo repov2.SchedulerRepository
 		r.tier(st, id, len(got), idle, now)
 	}
 
-	r.retain(res)
+	r.retain(res, read)
 
 	return out, nil
 }
@@ -402,9 +409,10 @@ func (r *reader) idleCount() int {
 }
 
 // retain replaces the chunk list with the poll's, keeping a chunk that left it (sealed) while this
-// poll still returned rows from it or a namespace's window is not empty: a sealed chunk's rows are
-// all committed, but a cursor may not have read them yet.
-func (r *reader) retain(res *repov2.PollResult) {
+// poll still returned rows from it, a namespace's window is not empty, or a namespace has not
+// been read with it listed since it left (draining): a sealed chunk's rows are all committed, but
+// a cursor may not have read them yet. read is the namespaces this poll read, with the old list.
+func (r *reader) retain(res *repov2.PollResult, read []int64) {
 	if len(res.Chunks) == 0 {
 		return
 	}
@@ -413,10 +421,27 @@ func (r *reader) retain(res *repov2.PollResult) {
 
 	for _, old := range r.chunks {
 		if slices.Contains(chunks, old) {
+			delete(r.draining, old)
 			continue
 		}
 
-		keep := false
+		owed, draining := r.draining[old]
+
+		if !draining {
+			owed = make(map[int64]struct{}, len(r.ns))
+
+			for id := range r.ns {
+				owed[id] = struct{}{}
+			}
+
+			r.draining[old] = owed
+		}
+
+		for _, id := range read {
+			delete(owed, id)
+		}
+
+		keep := len(owed) > 0
 
 		for _, nr := range res.Rows {
 			if slices.ContainsFunc(nr.New, func(row repov2.EventRow) bool { return row.ChunkID == old }) ||
@@ -435,6 +460,8 @@ func (r *reader) retain(res *repov2.PollResult) {
 
 		if keep {
 			chunks = append(chunks, old)
+		} else {
+			delete(r.draining, old)
 		}
 	}
 

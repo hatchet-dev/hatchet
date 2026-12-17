@@ -473,8 +473,8 @@ func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, posit
 
 // SweepInactiveWorkers deletes, behind the partition's fence, one batch of the partition's worker
 // rows that went down before cutoff, and returns how many it deleted: fewer than batch means the
-// partition has no more. The batch is one short implicit transaction that never waits on a row
-// lock (DeleteInactiveWorkers).
+// partition has no more. The batch is one short implicit transaction that never waits on a worker
+// row lock (DeleteInactiveWorkers); the fence, taken first while it holds nothing, can.
 func (r *schedulerRepository) SweepInactiveWorkers(ctx context.Context, grant Grant, processID uuid.UUID, cutoff time.Time, batch int32) (int, error) {
 	p := NewPipeline()
 	fence := r.queueFence(ctx, p, grant, processID)

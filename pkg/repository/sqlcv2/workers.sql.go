@@ -92,6 +92,7 @@ WHERE
     w.tenant_id = $1::uuid
     AND w.namespace = $2::text
     AND w.is_active
+    AND w.process_id IS NOT NULL
 `
 
 type ListActiveWorkersByNamespaceParams struct {
@@ -111,7 +112,9 @@ type ListActiveWorkersByNamespaceRow struct {
 // The scheduler's snapshot of a namespace: its UP workers, with whether the dispatcher process
 // holding each one's stream is live. A worker UP on a dead process (the process died without
 // writing WORKER_DOWN) is loaded too: it is already silent, and the owner's first pass downs it
-// through the ordinary heartbeat verdict, so its row does not stay is_active forever.
+// through the ordinary heartbeat verdict, so its row does not stay is_active forever. A row UP
+// with no action-stream process (only its durable stream connected) is left out, as before: the
+// verdict's guard needs the process, and such a worker takes no assignment.
 func (q *Queries) ListActiveWorkersByNamespace(ctx context.Context, db DBTX, arg ListActiveWorkersByNamespaceParams) ([]*ListActiveWorkersByNamespaceRow, error) {
 	rows, err := db.Query(ctx, listActiveWorkersByNamespace, arg.TenantID, arg.Namespace)
 	if err != nil {

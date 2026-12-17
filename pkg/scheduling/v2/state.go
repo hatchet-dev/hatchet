@@ -187,11 +187,11 @@ func (w *worker) takes(actionID string, slots map[string]int32) bool {
 
 // room is how many units the worker has free over the slot types the task requests: the tiebreak
 // among the workers that take it.
-func (w *worker) room(slots map[string]int32) int32 {
-	var free int32
+func (w *worker) room(slots map[string]int32) int64 {
+	var free int64
 
 	for slotType := range slots {
-		free += w.free(slotType)
+		free += int64(w.free(slotType))
 	}
 
 	return free
@@ -205,8 +205,6 @@ func (w *worker) silent(now time.Time, timeout time.Duration) bool {
 // heard records a heartbeat instant. max(at) is idempotent and order-free, so heartbeats need no
 // pointer.
 func (w *worker) heard(at time.Time) {
-	w.stale = false
-
 	if at.After(w.lastHeartbeatAt) {
 		w.lastHeartbeatAt = at
 	}

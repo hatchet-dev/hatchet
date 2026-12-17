@@ -98,7 +98,7 @@ type SchedulerRepository interface {
 
 	// SweepInactiveWorkers deletes one batch (at most batch rows, oldest first) of the partition's
 	// worker rows that went down before cutoff, behind the grant's fence, and returns how many it
-	// deleted. It never waits on a row lock.
+	// deleted. It never waits on a worker row lock (SKIP LOCKED); only the fence can wait.
 	SweepInactiveWorkers(ctx context.Context, grant Grant, processID uuid.UUID, cutoff time.Time, batch int32) (int, error)
 
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
