@@ -1354,6 +1354,7 @@ CREATE TABLE v2_olap_run (
     id                   uuid                  NOT NULL,            -- UUIDv7; the task id and topic; the sort key; since / until are id bounds
     task_version_id      uuid                  NOT NULL,            -- workflow_ids; the display name through v2_task_version
     is_dag               boolean               NOT NULL,            -- only_tasks hides the DAG rows; the API's type
+    is_step              boolean               NOT NULL,            -- a DAG's step: a run of a step definition (v2_dag_step.task_version_id) under its DAG run; the metrics of 5c leave it out (its DAG run is the counted one, as in v1)
     is_durable           boolean               NOT NULL,            -- the API's isDurable
     is_root              boolean               NOT NULL,            -- the default list shows the roots of the spawn tree (root_task_id = id in the header): a task, a DAG run, a spawned child; not a DAG's steps
     status               v2_olap_run_status    NOT NULL DEFAULT 'QUEUED',  -- statuses; the status and point metrics
@@ -1429,19 +1430,28 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 -- -----------------------------------------------------------------------------------------------------
 --
 -- Per-minute counts of the runs in v2_olap_run by status, keyed by (tenant_namespace_id, bucket,
--- task_version_id, is_dag): v1's v1_agg_task_statuses_minute_olap (tenant_id, bucket, workflow_id) with
+-- task_version_id, is_step): v1's v1_agg_task_statuses_minute_olap (tenant_id, bucket, workflow_id) with
 -- the namespace leading, as every list index of the run table does (a tenant-wide read is = ANY of
--- the tenant's namespace ids, a namespace-scoped read one range), and the kind beside the version.
+-- the tenant's namespace ids, a namespace-scoped read one range), and the step flag beside the version.
 -- They serve the two metrics endpoints the dashboard polls, the status counts over a window and the
 -- finished-per-bucket point metrics, at any window for the cost of the window's bucket rows instead
 -- of a range count over the run rows (87 ms for a day of 1M rows, 675 ms for its point metrics). A
 -- run is counted in the minute of its creation, which its UUIDv7 carries (v1 buckets on inserted_at,
 -- the same instant), under its current status: a status change moves it between the counts of its
 -- one bucket row, so the status counts of a window are the runs created in the window by their
--- status today, as v1's are. A run's bucket never changes. The metrics count the task rows (NOT
--- is_dag); v1's count the rows of v1_runs_olap, which are the DAG runs and the tasks outside a DAG,
--- so a DAG of n steps counts n here and 1 there (open: a flag in the key for a task that is a DAG's
--- step would let the readers count as v1 does).
+-- status today, as v1's are. A run's bucket never changes.
+--
+-- The counting rule (v1 parity): a run counts once. A standalone task, a durable task, a spawned
+-- child or a DAG run is counted; a DAG's steps are not (the DAG run is their one count), so a DAG of
+-- n steps is 1. v1 counts the rows of v1_runs_olap, which are the DAG runs and the tasks outside a
+-- DAG (v1_tasks_olap_insert_function mirrors a task WHERE dag_id IS NULL). The readers sum the rows
+-- WHERE NOT is_step. is_step is the one kind column of the key: the readers only ever need "counted
+-- or not", so DAG runs and tasks fold into one row per version and minute, and the flag is in the
+-- key rather than a predicate of the writer because a re-registration keeps the version id and may
+-- change what it is (a step definition dropped from its DAG and registered on its own, or the
+-- reverse), so one version's runs of a minute can be of both kinds. The writer learns the flag from
+-- the version (a v2_dag_step row names it) and the run's parent (a step runs under its DAG run); a
+-- step definition run on its own, with no parent, is counted, as v1 would count it.
 --
 -- Writers never update aggregate rows (one tenant's current minute would be a hot row on the write
 -- path): the change to a bucket's counts is appended to v2_olap_run_minute_delta and folded into the
@@ -1462,30 +1472,35 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 -- changes its status writes the matching delta in the same statement, and nothing else changes
 -- the status (a repair that does must write its deltas, or the counts drift; a rebuild is TRUNCATE
 -- of both tables and one INSERT ... SELECT ... GROUP BY over the run table, in one transaction). Rows
--- are never deleted one by one; the retention that drops a day of the run table must drop the same
--- day of this one (neither exists yet for the v2 OLAP tables).
+-- are never deleted one by one: retention drops whole days, and the day it drops of the run table it
+-- drops of this one (OLAPRepository.MaintainPartitions, below).
 --
 -- Partitions: the aggregate by UTC day of the bucket (create_v2_range_partition), created by the
 -- same CreateOLAPPartitions statement as the run table's day partitions: a run's bucket is in the
 -- day of its own partition, so the aggregate partition a delta folds into exists whenever the run
--- row does. The retention that drops a day of the run table must drop the same day here (neither
--- exists yet): a day of counts kept past its runs keeps counting them. The delta table is one small
--- table, as v2_tenant_allocated_resource_count_delta: the compactor claims its oldest rows by id,
--- and a read for a window finds its deltas through (tenant_namespace_id, bucket). It is a queue
--- (every row is inserted once and deleted once), hence the eager autovacuum settings.
+-- row does. Retention (the v2 OLAP controller's partition maintenance, OLAPRepository.MaintainPartitions,
+-- on v1's cadence) drops the day partitions of the three OLAP tables whose day ended before now
+-- minus the retention (get_v2_partitions_before_date), the aggregate's day with the run table's: a
+-- day of counts kept past its runs would keep counting them, and a day of runs kept past its counts
+-- would go uncounted. A delta whose bucket is below the aggregate's first partition belongs to a
+-- dropped day and is discarded by the fold that claims it, so a dropped day never fails the oldest
+-- batch. The delta table is one small table, as v2_tenant_allocated_resource_count_delta: the
+-- compactor claims its oldest rows by id, and a read for a window finds its deltas through
+-- (tenant_namespace_id, bucket). It is a queue (every row is inserted once and deleted once),
+-- hence the eager autovacuum settings.
 
 CREATE TABLE v2_olap_run_minute (
     tenant_id            uuid        NOT NULL,            -- the authorization filter of every read, not a key column (as on v2_olap_run)
     tenant_namespace_id  bigint      NOT NULL,            -- the first key column, as the run table's list indexes
     bucket               timestamptz NOT NULL,            -- date_bin('1 minute', v2_uuid7_timestamp(run id), epoch)
     task_version_id      uuid        NOT NULL,            -- workflow_ids: a run's version row is its workflow
-    is_dag               boolean     NOT NULL,            -- in the key: a re-registration keeps the version id and may add or drop its DAG definition, so one version's runs of a minute can be of both kinds; the metrics count the task rows (NOT is_dag)
+    is_step              boolean     NOT NULL,            -- in the key (the header above): the readers count the rows WHERE NOT is_step
     queued_count         bigint      NOT NULL DEFAULT 0,
     running_count        bigint      NOT NULL DEFAULT 0,
     completed_count      bigint      NOT NULL DEFAULT 0,
     failed_count         bigint      NOT NULL DEFAULT 0,
     cancelled_count      bigint      NOT NULL DEFAULT 0,
-    CONSTRAINT v2_olap_run_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id, is_dag)
+    CONSTRAINT v2_olap_run_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id, is_step)
 ) PARTITION BY RANGE (bucket);
 
 -- The counts of one writer statement, not yet folded into the aggregate; the columns match the
@@ -1497,7 +1512,7 @@ CREATE TABLE v2_olap_run_minute_delta (
     tenant_namespace_id  bigint      NOT NULL,
     bucket               timestamptz NOT NULL,
     task_version_id      uuid        NOT NULL,
-    is_dag               boolean     NOT NULL,
+    is_step              boolean     NOT NULL,
     queued_count         integer     NOT NULL DEFAULT 0,
     running_count        integer     NOT NULL DEFAULT 0,
     completed_count      integer     NOT NULL DEFAULT 0,
