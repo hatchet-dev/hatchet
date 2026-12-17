@@ -1,32 +1,42 @@
 -- name: InsertWorker :batchexec
 -- Projection of WORKER_REGISTERED. Runs right after the InsertEvent for the worker's topic in the
--- same batch; the actions, slot configs and labels follow it.
+-- same batch; the actions, slot configs and labels follow it. id is the public handle (a v4), topic_id
+-- the topic the event went to (a v7 the writer minted). A worker imported from v1 (ImportWorker) has
+-- no process yet and keeps its v1 created_at and pause; a registration has the registering process
+-- and neither. A second row for the same id fails the batch on the primary key, so nothing of it is
+-- written.
 INSERT INTO v2_worker (
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
     process_id,
-    max_runs,
     is_active,
+    is_paused,
+    created_at,
     last_event_id,
     chunk_ranges
 ) VALUES (
     @id::uuid,
+    @topic_id::uuid,
     @tenant_id::uuid,
     @namespace::text,
     @name::text,
-    @process_id::uuid,
-    @max_runs::integer,
+    sqlc.narg('process_id')::uuid,
     false,
+    @is_paused::boolean,
+    COALESCE(sqlc.narg('created_at')::timestamptz, now()),
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
 
 -- name: LockWorker :batchone
 -- First statement of a batch that appends to a worker's topic: locks the row so that the topic's
--- ids are handed out in commit order, and returns what the writer decides on.
+-- ids are handed out in commit order, and returns what the writer decides on, the topic first:
+-- every append names topic_id, never id.
 SELECT
+    topic_id,
     process_id,
     durable_process_id,
     is_active
@@ -95,6 +105,7 @@ INSERT INTO v2_worker_label (
 -- name: GetWorker :one
 SELECT
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,

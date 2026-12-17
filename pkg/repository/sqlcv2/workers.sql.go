@@ -15,6 +15,7 @@ import (
 const getWorker = `-- name: GetWorker :one
 SELECT
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
@@ -35,6 +36,7 @@ type GetWorkerParams struct {
 
 type GetWorkerRow struct {
 	ID               uuid.UUID  `json:"id"`
+	TopicID          uuid.UUID  `json:"topic_id"`
 	TenantID         uuid.UUID  `json:"tenant_id"`
 	Namespace        string     `json:"namespace"`
 	Name             string     `json:"name"`
@@ -48,6 +50,7 @@ func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (
 	var i GetWorkerRow
 	err := row.Scan(
 		&i.ID,
+		&i.TopicID,
 		&i.TenantID,
 		&i.Namespace,
 		&i.Name,
