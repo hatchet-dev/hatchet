@@ -2,6 +2,7 @@ package v2
 
 import (
 	"container/list"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -107,6 +108,7 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 		up := s.up(w.TopicID, w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots)
 		up.setLabels(w.Labels)
 		up.lastEventID = w.LastEventID
+		up.stale = !w.ProcessLive
 	}
 
 	for _, row := range snap.RateLimits {
@@ -178,7 +180,8 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 	t := &task{
 		id:             row.ID,
 		actionID:       row.ActionID.String,
-		slotType:       repov2.SlotTypeDefault,
+		durable:        row.IsDurable,
+		slots:          slotsOf(decodeSlots(row.Slots), row.IsDurable),
 		priority:       row.Priority,
 		createdChunkID: row.CreatedChunkID,
 		createdEventID: row.CreatedEventID,
@@ -186,7 +189,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		invocation:     row.InvocationCount.Int32,
 		lastEventID:    row.LastEventID,
 		concurrency:    concurrency,
-		affinity:       newAffinity(row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
+		affinity:       affinityOf(row.IsDag, row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
 		reassigns:      row.InternalRetryCount,
 	}
 
@@ -198,11 +201,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		t.rateLimits = append(t.rateLimits, repov2.TaskRateLimit{Key: key, Units: row.RateLimitUnits[i]})
 	}
 
-	if row.IsDurable {
-		t.slotType = repov2.SlotTypeDurable
-	}
-
-	t.execTimeout = execTimeout(t.slotType, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
+	t.execTimeout = execTimeout(t.durable, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
 
 	if row.TimeoutAt.Valid {
 		t.timeoutAt = row.TimeoutAt.Time
@@ -246,10 +245,17 @@ func (s *scheduler) loadWaiter(row *sqlcv2.ListWaitConditionsByNamespaceRow) {
 
 // goLive arms what the live clock drives (design 3.2, 4.4 step 7): every UP worker's heartbeat
 // clock starts now, and every unacknowledged assignment gets a full window from now, suspect, since
-// its delivery may have been lost with whatever made this load necessary.
+// its delivery may have been lost with whatever made this load necessary. A worker loaded UP on a
+// dead process is stranded (its WORKER_DOWN was never written): its clock starts a timeout ago, so
+// it gets nothing and the first pass downs it through the one verdict path, unless its process came
+// back and a heartbeat was read meanwhile.
 func (s *scheduler) goLive(now time.Time) {
 	for _, w := range s.workers {
 		w.lastHeartbeatAt = now
+
+		if w.stale {
+			w.lastHeartbeatAt = now.Add(-s.heartbeatTimeout)
+		}
 	}
 
 	for _, t := range s.tasks {
@@ -386,28 +392,64 @@ func (s *scheduler) dequeue(t *task) {
 	}
 }
 
-// hold gives the task a slot on the worker, giving up the one it held. A worker that is not UP has
-// no slots to count; up counts the tasks still assigned to it when it comes back.
+// hold gives the task its slots on the worker (the units of every type it requests), giving up the
+// ones it held. A worker that is not UP has no slots to count; up counts the tasks still assigned
+// to it when it comes back.
 func (s *scheduler) hold(t *task, workerID uuid.UUID) {
 	s.release(t)
 
 	if w, ok := s.byID[workerID]; ok {
-		w.used[t.slotType]++
+		w.take(t.slots)
 		t.slotWorker = workerID
 	}
 }
 
-// release frees the slot the task holds, if any.
+// release frees the slots the task holds, if any.
 func (s *scheduler) release(t *task) {
 	if t.slotWorker == uuid.Nil {
 		return
 	}
 
-	if w, ok := s.byID[t.slotWorker]; ok && w.used[t.slotType] > 0 {
-		w.used[t.slotType]--
+	if w, ok := s.byID[t.slotWorker]; ok {
+		w.give(t.slots)
 	}
 
 	t.slotWorker = uuid.Nil
+}
+
+// take counts the units of each slot type as used; give counts them as free again, never below
+// zero (a worker's config may have shrunk under a task it still runs).
+func (w *worker) take(slots map[string]int32) {
+	for slotType, units := range slots {
+		w.used[slotType] += units
+	}
+}
+
+func (w *worker) give(slots map[string]int32) {
+	for slotType, units := range slots {
+		w.used[slotType] = max(w.used[slotType]-units, 0)
+	}
+}
+
+// slotsOf is a task's slot demand: what its version requests, or DefaultSlots when it requests
+// nothing (one unit of the type its durability implies).
+func slotsOf(requested map[string]int32, durable bool) map[string]int32 {
+	if len(requested) == 0 {
+		return repov2.DefaultSlots(durable)
+	}
+
+	return requested
+}
+
+// decodeSlots reads the snapshot's jsonb slot map; an unreadable one is empty.
+func decodeSlots(b []byte) map[string]int32 {
+	var slots map[string]int32
+
+	if len(b) > 0 {
+		_ = json.Unmarshal(b, &slots)
+	}
+
+	return slots
 }
 
 // up brings the worker UP, or updates it, with what its WORKER_UP carries: topic is the event's
@@ -441,7 +483,7 @@ func (s *scheduler) up(topic, id, processID uuid.UUID, durableProcessID *uuid.UU
 func (s *scheduler) reclaim(w *worker) {
 	for _, t := range s.tasks {
 		if t.state == taskAssigned && t.workerID == w.id && t.slotWorker == uuid.Nil {
-			w.used[t.slotType]++
+			w.take(t.slots)
 			t.slotWorker = w.id
 		}
 	}

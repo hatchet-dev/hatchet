@@ -17,12 +17,18 @@ import (
 // version, so the views can be rebuilt from the log (the finalized row does not copy
 // additional_metadata: it is read from here through created_event_id).
 type TaskCreatedHeader struct {
-	Namespace           string                  `json:"namespace"`
-	TaskVersionID       uuid.UUID               `json:"task_version_id"`
-	ActionID            string                  `json:"action_id"`
-	Queue               string                  `json:"queue"`
-	Priority            int32                   `json:"priority"`
-	SlotType            string                  `json:"slot_type"`
+	Namespace     string    `json:"namespace"`
+	TaskVersionID uuid.UUID `json:"task_version_id"`
+	ActionID      string    `json:"action_id"`
+	Queue         string    `json:"queue"`
+	Priority      int32     `json:"priority"`
+	// IsDurable: the task keeps a durable log (the version's is_durable); Slots is what it needs
+	// free on its worker, units by slot type (the version's slot request rows, never empty)
+	IsDurable bool             `json:"is_durable,omitempty"`
+	Slots     map[string]int32 `json:"slots,omitempty"`
+	// IsDAG: the run is a DAG's, which the namespace's DAG operator runs; its sticky strategy,
+	// desired worker and desired worker labels below are its steps' (dagStepTask), not its own
+	IsDAG               bool                    `json:"is_dag,omitempty"`
 	Sticky              sqlcv2.V2StickyStrategy `json:"sticky"`
 	DesiredWorker       *uuid.UUID              `json:"desired_worker_id,omitempty"`
 	DesiredWorkerLabels json.RawMessage         `json:"desired_worker_labels,omitempty"`
@@ -178,6 +184,9 @@ const (
 	WorkerDownUnsubscribed WorkerDownReason = "unsubscribed"
 	// the scheduler's verdict
 	WorkerDownHeartbeatTimeout WorkerDownReason = "heartbeat_timeout"
+	// WorkerDownProcessDead: the scheduler loaded the worker UP on a dispatcher process whose
+	// lease had expired, so nothing would ever write its WORKER_DOWN
+	WorkerDownProcessDead WorkerDownReason = "process_dead"
 )
 
 // WorkerHeader is the header of every WORKER_* event (design 2.2). The events are on the worker's

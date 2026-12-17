@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
@@ -156,7 +157,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 	t := &task{
 		id:             row.TopicID,
 		actionID:       h.ActionID,
-		slotType:       h.SlotType,
+		durable:        h.IsDurable,
+		slots:          slotsOf(h.Slots, h.IsDurable),
 		priority:       h.Priority,
 		createdChunkID: row.ChunkID,
 		createdEventID: row.ID,
@@ -165,8 +167,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		concurrency:    h.Concurrency,
 		rateLimits:     h.RateLimits,
 		attempt:        h.Attempt,
-		execTimeout:    execTimeout(h.SlotType, h.ExecutionTimeout),
-		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
+		execTimeout:    execTimeout(h.IsDurable, h.ExecutionTimeout),
+		affinity:       affinityOf(h.IsDAG, h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
 		maxReassigns:   h.MaxReassignments,
 	}
 
@@ -259,10 +261,21 @@ func (s *scheduler) timeoutRefreshed(t *task, h repov2.TimeoutRefreshedHeader) {
 	}
 }
 
+// affinityOf is the affinity a task's own assignment is ranked by. A DAG run's sticky strategy,
+// desired worker and labels steer its steps (the run itself goes to the namespace's DAG operator,
+// which no label of a user's worker names), so the run has none.
+func affinityOf(isDAG bool, sticky sqlcv2.V2StickyStrategy, desiredWorker *uuid.UUID, labels json.RawMessage) affinity {
+	if isDAG {
+		return newAffinity(sqlcv2.V2StickyStrategyNONE, nil, nil)
+	}
+
+	return newAffinity(sticky, desiredWorker, labels)
+}
+
 // execTimeout is the deadline a task's assignments run under. A durable task is held by its
 // worker while it waits, which its execution timeout does not count, so it has none.
-func execTimeout(slotType string, d time.Duration) time.Duration {
-	if slotType == repov2.SlotTypeDurable {
+func execTimeout(durable bool, d time.Duration) time.Duration {
+	if durable {
 		return 0
 	}
 
@@ -302,6 +315,7 @@ func (s *scheduler) workerUp(row repov2.EventRow, h repov2.WorkerHeader) {
 	w.setLabels(h.Labels)
 	w.lastEventID = row.ID
 	w.downing = nil
+	w.stale = false
 	w.heard(row.InsertedAt)
 }
 
@@ -309,8 +323,15 @@ func (s *scheduler) workerUp(row repov2.EventRow, h repov2.WorkerHeader) {
 // at all) still applies when the tail returns it. A worker that is not UP: a no-op (design 2.2.1).
 // The instant is the row's inserted_at, the database's clock, so the gRPC hosts' clocks do not
 // bend the timeout.
+// workerHeartbeat records the heartbeat. Only a heartbeat newer than the worker's row pointer
+// is evidence that a worker loaded UP on a dead process is alive after all (the heartbeat
+// projection moves the pointer, so one at or below it was in the snapshot already).
 func (s *scheduler) workerHeartbeat(row repov2.EventRow, _ repov2.WorkerHeader) {
 	if w, ok := s.workers[row.TopicID]; ok {
+		if row.ID > w.lastEventID {
+			w.stale = false
+		}
+
 		w.heard(row.InsertedAt)
 	}
 }

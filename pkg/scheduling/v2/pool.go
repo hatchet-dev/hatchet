@@ -59,6 +59,15 @@ type PoolOpts struct {
 	TailPage int32
 	// WritePath is how passes are written; empty is repov2.WritePathNamespace.
 	WritePath repov2.WritePath
+	// WorkerRetention is how long a worker row that went down is kept before the owner of its
+	// namespace's partition deletes it (the API's worker list stops showing a down worker after 24
+	// hours, so a shorter window hides rows the list would still show). Zero disables the sweep.
+	WorkerRetention time.Duration
+	// IdlePollMax caps the backstop poll interval of an idle namespace (one with nothing queued,
+	// assigned or waiting whose last polls returned nothing): the interval doubles from
+	// TailInterval up to it while the namespace stays idle, and any wake-up for the namespace
+	// resets it. Zero polls every namespace at TailInterval.
+	IdlePollMax time.Duration
 }
 
 func DefaultPoolOpts() PoolOpts {
@@ -71,6 +80,8 @@ func DefaultPoolOpts() PoolOpts {
 		MaxReassignments:  10,
 		TailInterval:      250 * time.Millisecond,
 		TailPage:          1000,
+		WorkerRetention:   24 * time.Hour,
+		IdlePollMax:       30 * time.Second,
 		Roll: repov2.RollPolicy{
 			MaxRows:   1 << 22,
 			SealGrace: 30 * time.Second,

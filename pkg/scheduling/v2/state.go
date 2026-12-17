@@ -51,7 +51,11 @@ func (p *pending) is(kind pendingKind) bool {
 type task struct {
 	id       uuid.UUID
 	actionID string
-	slotType string
+	// slots is what the task needs free on its worker: units by slot type (the version's slot
+	// request rows); durable: the task keeps a durable log, which its execution timeout does not
+	// time
+	slots    map[string]int32
+	durable  bool
 	priority int32
 	state    taskState
 	workerID uuid.UUID
@@ -118,7 +122,7 @@ func (t *task) current() repov2.Assignment {
 		WorkerID:         t.workerID,
 		ProcessID:        t.processID,
 		Attempt:          t.attempt,
-		IsDurable:        t.slotType == repov2.SlotTypeDurable,
+		IsDurable:        t.durable,
 		InvocationCount:  t.invocation,
 		CreatedChunkID:   t.createdChunkID,
 		CreatedEventID:   t.createdEventID,
@@ -156,8 +160,10 @@ type worker struct {
 	used        map[string]int32
 	lastEventID int64
 	// lastHeartbeatAt is the latest inserted_at of the worker's UP and HEARTBEAT events while it is
-	// UP, seeded with the instant the loop went live (design 2.2.1)
+	// UP, seeded with the instant the loop went live (design 2.2.1), or a timeout before it for a
+	// worker loaded UP on a dead process (stale), which the first pass then downs
 	lastHeartbeatAt time.Time
+	stale           bool
 	// downing is a WORKER_DOWN verdict on the worker not yet read back: the worker gets nothing
 	// and no second verdict while it is pending
 	downing *pending
@@ -167,11 +173,32 @@ func (w *worker) free(slotType string) int32 {
 	return w.max[slotType] - w.used[slotType]
 }
 
-// takes: the worker runs the action and has a free slot of the type.
-func (w *worker) takes(actionID, slotType string) bool {
-	_, runs := w.actions[actionID]
+// takes: the worker runs the action and has the units free of every slot type the task requests.
+// A type the worker has no config for has no free units.
+func (w *worker) takes(actionID string, slots map[string]int32) bool {
+	if _, runs := w.actions[actionID]; !runs {
+		return false
+	}
 
-	return runs && w.free(slotType) > 0
+	for slotType, units := range slots {
+		if w.free(slotType) < units {
+			return false
+		}
+	}
+
+	return true
+}
+
+// room is how many units the worker has free over the slot types the task requests: the tiebreak
+// among the workers that take it.
+func (w *worker) room(slots map[string]int32) int64 {
+	var free int64
+
+	for slotType := range slots {
+		free += int64(w.free(slotType))
+	}
+
+	return free
 }
 
 // silent: no heartbeat for the timeout.

@@ -60,14 +60,28 @@ WHERE
     AND w.operator_id = @operator_id::uuid;
 
 -- name: ReleaseDeadOperatorWorkerActions :execrows
--- The actions of the operator's workers that are down, other than keep_worker_id's.
+-- The actions of the operator's workers that are down, other than keep_worker_id's. The worker
+-- rows are locked first, in id order, as every writer of a worker's child rows does (the
+-- scheduler's retention sweep deletes a down worker's actions through its row's cascade), so two
+-- deleters of the same actions take the parent before its children and never wait on each other's
+-- child rows.
+WITH dead AS (
+    SELECT
+        w.id
+    FROM
+        v2_worker w
+    WHERE
+        w.tenant_id = @tenant_id::uuid
+        AND w.operator_id = @operator_id::uuid
+        AND w.id <> @keep_worker_id::uuid
+        AND NOT w.is_active
+    ORDER BY
+        w.id
+    FOR UPDATE
+)
 DELETE FROM
     v2_worker_action a
 USING
-    v2_worker w
+    dead
 WHERE
-    w.id = a.worker_id
-    AND w.tenant_id = @tenant_id::uuid
-    AND w.operator_id = @operator_id::uuid
-    AND w.id <> @keep_worker_id::uuid
-    AND NOT w.is_active;
+    a.worker_id = dead.id;
