@@ -17,6 +17,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
+// The workflow names are also written out in the queries that hide them from tenants
+// (workflows.sql, concurrency.sql, queue.sql, tenant_feature_usage.sql).
 const (
 	OperatorName = "hatchet-bulk-run-actions"
 
@@ -26,7 +28,7 @@ const (
 	cancelActionId = CancelWorkflowName + ":" + CancelWorkflowName
 	replayActionId = ReplayWorkflowName + ":" + ReplayWorkflowName
 
-	slots = 10
+	slots = 2
 
 	cancelPageSize = 1000
 
@@ -38,8 +40,7 @@ const (
 )
 
 type Input struct {
-	TargetTenantId uuid.UUID       `json:"target_tenant_id"`
-	Filter         json.RawMessage `json:"filter"`
+	Filter json.RawMessage `json:"filter"`
 }
 
 type Output struct {
@@ -94,22 +95,17 @@ func (o *Operator) Start(ctx context.Context, s operator.Session) error {
 		return err
 	}
 
-	for _, workflow := range []*v1.CreateWorkflowVersionRequest{
-		workflowVersion(CancelWorkflowName, cancelActionId),
-		workflowVersion(ReplayWorkflowName, replayActionId),
-	} {
-		if _, err := s.PutWorkflow(ctx, workflow); err != nil {
-			return fmt.Errorf("could not register workflow %s: %w", workflow.Name, err)
-		}
-	}
-
 	_, err := o.UpdateWorkerActions(ctx, []string{cancelActionId, replayActionId})
 
 	return err
 }
 
-func workflowVersion(name, actionId string) *v1.CreateWorkflowVersionRequest {
-	maxRunsPerTargetTenant := int32(1)
+func IsBulkRunAction(actionId string) bool {
+	return actionId == cancelActionId || actionId == replayActionId
+}
+
+func WorkflowVersion(name string) *v1.CreateWorkflowVersionRequest {
+	maxRuns := int32(1)
 	limitStrategy := v1.ConcurrencyLimitStrategy_GROUP_ROUND_ROBIN
 	backoffFactor := float32(2)
 	backoffMaxSeconds := int32(300)
@@ -118,7 +114,7 @@ func workflowVersion(name, actionId string) *v1.CreateWorkflowVersionRequest {
 		Name: name,
 		Tasks: []*v1.CreateTaskOpts{{
 			ReadableId: name,
-			Action:     actionId,
+			Action:     name + ":" + name,
 			Timeout:    taskTimeout,
 			IsDurable:  true,
 
@@ -127,8 +123,8 @@ func workflowVersion(name, actionId string) *v1.CreateWorkflowVersionRequest {
 			BackoffMaxSeconds: &backoffMaxSeconds,
 		}},
 		ConcurrencyArr: []*v1.Concurrency{{
-			Expression:    "input.target_tenant_id",
-			MaxRuns:       &maxRunsPerTargetTenant,
+			Expression:    "'constant'",
+			MaxRuns:       &maxRuns,
 			LimitStrategy: &limitStrategy,
 		}},
 	}
@@ -240,10 +236,9 @@ func (o *Operator) execute(ctx context.Context, action *contracts.AssignedAction
 }
 
 type bulkAction struct {
-	targetTenantId uuid.UUID
-	filter         *v1.TasksFilter
-	pageSize       int
-	actOnRuns      func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
+	filter    *v1.TasksFilter
+	pageSize  int
+	actOnRuns func(ctx context.Context, tenantId uuid.UUID, externalIds []uuid.UUID) error
 }
 
 func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction, error) {
@@ -264,17 +259,15 @@ func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction
 	switch action.ActionId {
 	case cancelActionId:
 		return bulkAction{
-			targetTenantId: payload.Input.TargetTenantId,
-			filter:         filter,
-			pageSize:       cancelPageSize,
-			actOnRuns:      o.runActions.CancelRunsByExternalIds,
+			filter:    filter,
+			pageSize:  cancelPageSize,
+			actOnRuns: o.runActions.CancelRunsByExternalIds,
 		}, nil
 	case replayActionId:
 		return bulkAction{
-			targetTenantId: payload.Input.TargetTenantId,
-			filter:         filter,
-			pageSize:       replayPageSize,
-			actOnRuns:      o.runActions.ReplayRunsByExternalIds,
+			filter:    filter,
+			pageSize:  replayPageSize,
+			actOnRuns: o.runActions.ReplayRunsByExternalIds,
 		}, nil
 	default:
 		return bulkAction{}, fmt.Errorf("unknown action %s", action.ActionId)
@@ -282,14 +275,14 @@ func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction
 }
 
 func (o *Operator) listAndActOnPage(ctx context.Context, action bulkAction, listedAfterRun *repository.IdInsertedAt) (filterPage, error) {
-	externalIds, lastListedRun, err := o.runActions.ListRunsMatchingFilter(ctx, action.targetTenantId, action.filter, listedAfterRun, action.pageSize)
+	externalIds, lastListedRun, err := o.runActions.ListRunsMatchingFilter(ctx, o.TenantId(), action.filter, listedAfterRun, action.pageSize)
 
 	if err != nil {
 		return filterPage{}, err
 	}
 
 	if len(externalIds) > 0 {
-		if err := action.actOnRuns(ctx, action.targetTenantId, externalIds); err != nil {
+		if err := action.actOnRuns(ctx, o.TenantId(), externalIds); err != nil {
 			return filterPage{}, err
 		}
 	}

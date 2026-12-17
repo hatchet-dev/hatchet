@@ -92,8 +92,6 @@ type GetQueueMetricsResponse struct {
 	ByWorkflowId map[string]QueueMetric `json:"by_workflow"`
 }
 
-const internalTenantSlug = "internal"
-
 type TenantRepository interface {
 	RegisterCreateCallback(callback UnscopedCallback[*sqlcv1.Tenant])
 	RegisterUpdateCallback(callback UnscopedCallback[*sqlcv1.Tenant])
@@ -111,8 +109,6 @@ type TenantRepository interface {
 
 	// GetTenantByID returns the tenant with the given id
 	GetTenantByID(ctx context.Context, tenantId uuid.UUID) (*sqlcv1.Tenant, error)
-
-	GetInternalTenantId(ctx context.Context) (uuid.UUID, error)
 
 	// GetTenantBySlug returns the tenant with the given slug
 	GetTenantBySlug(ctx context.Context, slug string) (*sqlcv1.Tenant, error)
@@ -416,28 +412,6 @@ func (r *tenantRepository) GetTenantBySlug(ctx context.Context, slug string) (*s
 		r.pool.ForShared(),
 		slug,
 	)
-}
-
-func (r *tenantRepository) GetInternalTenantId(ctx context.Context) (uuid.UUID, error) {
-	return r.getInternalTenantId(ctx, r.pool.ForShared())
-}
-
-func (r *sharedRepository) getInternalTenantId(ctx context.Context, dbtx sqlcv1.DBTX) (uuid.UUID, error) {
-	id, err := cache.MakeCacheable(r.internalTenantIdCache, internalTenantSlug, func() (*uuid.UUID, error) {
-		tenant, err := r.queries.GetTenantBySlug(ctx, dbtx, internalTenantSlug)
-
-		if err != nil {
-			return nil, fmt.Errorf("could not get internal tenant: %w", err)
-		}
-
-		return &tenant.ID, nil
-	})
-
-	if err != nil {
-		return uuid.Nil, err
-	}
-
-	return *id, nil
 }
 
 func (r *tenantRepository) CreateTenantMember(ctx context.Context, tenantId uuid.UUID, opts *CreateTenantMemberOpts) (*sqlcv1.PopulateTenantMembersRow, error) {

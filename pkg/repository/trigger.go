@@ -119,6 +119,9 @@ type TriggerTaskData struct {
 	// (optional) the reference id of the orchestrator's TASK_INPUT row, which operator children
 	// share instead of storing their own copy of the same input
 	OrchestratorPayloadReferenceId *uuid.UUID `json:"orchestrator_payload_reference_id,omitempty"`
+
+	// (optional) when set, the run does not count towards the tenant's task run limit (used for bulk run actions)
+	IsExemptFromLimits bool `json:"is_exempt_from_limits,omitempty"`
 }
 
 func ProtoToDesiredWorkerLabel(key string, strValue *string, intValue *int32, required *bool, weight *int32, comparator *v1contracts.WorkerLabelComparator) *sqlcv1.GetDesiredLabelsRow {
@@ -769,6 +772,8 @@ type triggerTuple struct {
 	payloadReferenceId        *uuid.UUID
 
 	orchestratorPayloadReferenceId *uuid.UUID
+
+	isExemptFromLimits bool
 
 	// failureReason creates the run already failed with this error, for trigger-time
 	// expression errors that depend on the run's input
@@ -2542,7 +2547,7 @@ func spawnsAsOperatorRun(tuple triggerTuple, steps []*sqlcv1.ListStepsByWorkflow
 // meteredTaskCount returns how many task runs to meter for a trigger. A DAG is metered
 // for all its steps when it starts, so the DAG operator's per-step triggers are not.
 func meteredTaskCount(tuple triggerTuple, steps []*sqlcv1.ListStepsByWorkflowVersionIdsRow) int {
-	if tuple.targetActionId != nil {
+	if tuple.targetActionId != nil || tuple.isExemptFromLimits {
 		return 0
 	}
 
@@ -3117,6 +3122,7 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 				olapDagInsertedAt:         opt.OlapDagInsertedAt,
 
 				orchestratorPayloadReferenceId: opt.OrchestratorPayloadReferenceId,
+				isExemptFromLimits:             opt.IsExemptFromLimits,
 			})
 
 			continue
@@ -3187,6 +3193,7 @@ func (r *sharedRepository) prepareTriggerFromWorkflowNames(ctx context.Context, 
 				olapDagInsertedAt:         opt.OlapDagInsertedAt,
 
 				orchestratorPayloadReferenceId: opt.OrchestratorPayloadReferenceId,
+				isExemptFromLimits:             opt.IsExemptFromLimits,
 			})
 		}
 	}

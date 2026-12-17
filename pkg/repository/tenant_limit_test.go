@@ -52,8 +52,6 @@ func newTestTenantLimitRepository(pool *pgxpool.Pool, config limits.LimitConfigF
 			ddlPool: pool,
 			l:       &logger,
 			queries: sqlcv1.New(),
-
-			internalTenantIdCache: cache.New(time.Minute),
 		},
 		config:        config,
 		enforceLimits: true,

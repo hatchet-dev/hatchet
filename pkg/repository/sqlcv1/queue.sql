@@ -593,6 +593,8 @@ SELECT
 FROM
     sizes s
 JOIN "Workflow" w ON w."id" = s.workflow_id
+WHERE
+    w."name" NOT IN ('hatchet-bulk-cancel', 'hatchet-bulk-replay')
 GROUP BY
     s.queue, w."name";
 

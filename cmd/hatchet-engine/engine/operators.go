@@ -13,7 +13,6 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
-	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
@@ -68,19 +67,12 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 		return nil, fmt.Errorf("could not create in-process operator host: %w", err)
 	}
 
-	if err := upsertBulkRunActionsOperator(sc); err != nil {
-		host.Close()
-		_ = svc.Cleanup()
-
-		return nil, err
-	}
-
 	c, err := claimer.New(
 		claimer.WithHost(host),
 		claimer.WithClaims(sc.V1.Operators()),
 		claimer.WithDispatcherId(d.DispatcherId()),
 		claimer.WithFactory(sqlcv1.V1OperatorKindDAG, claimer.DAGFactory(&l, sc.V1, d, sc.Runtime.DagOperatorDefaultSlots)),
-		claimer.WithNamedFactory(bulkrunactions.OperatorName, func(op *sqlcv1.V1Operator) (operator.Operator, operator.OpenOpts, error) {
+		claimer.WithFactory(sqlcv1.V1OperatorKindBULKRUNACTIONS, func(op *sqlcv1.V1Operator) (operator.Operator, operator.OpenOpts, error) {
 			bulkRunActionsOperator, err := bulkrunactions.New(op, &l, adminv1Svc)
 
 			return bulkRunActionsOperator, bulkrunactions.OpenOpts(), err
@@ -111,27 +103,4 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 			return svc.Cleanup()
 		},
 	}, nil
-}
-
-func upsertBulkRunActionsOperator(sc *server.ServerConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	internalTenantId, err := sc.V1.Tenant().GetInternalTenantId(ctx)
-
-	if err != nil {
-		return err
-	}
-
-	_, err = sc.V1.Operators().UpsertOperator(ctx, internalTenantId, repository.UpsertOperatorOpts{
-		Name:           bulkrunactions.OperatorName,
-		Kind:           sqlcv1.V1OperatorKindGRPC,
-		LeasingManager: sqlcv1.V1OperatorLeasingManagerDISPATCHER,
-	})
-
-	if err != nil {
-		return fmt.Errorf("could not upsert bulk run actions operator: %w", err)
-	}
-
-	return nil
 }

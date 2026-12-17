@@ -1118,6 +1118,7 @@ WITH latest AS (
     WHERE
         w."tenantId" = $1::uuid
         AND w."deletedAt" IS NULL
+        AND w."name" NOT IN ('hatchet-bulk-cancel', 'hatchet-bulk-replay')
         AND wv."deletedAt" IS NULL
     ORDER BY
         wv."workflowId", wv."order" DESC

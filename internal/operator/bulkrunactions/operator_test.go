@@ -117,7 +117,7 @@ func TestFilteredActionResumesFromMemoizedPagesAndActsOnEveryRunOnce(t *testing.
 	session := &memoSession{Session: operatortest.NewSession(uuid.New(), uuid.New()), memos: map[string][]byte{}}
 	require.NoError(t, op.SharedOperator.Start(context.Background(), session))
 
-	input, err := json.Marshal(map[string]Input{"input": {TargetTenantId: uuid.New(), Filter: json.RawMessage("{}")}})
+	input, err := json.Marshal(map[string]Input{"input": {Filter: json.RawMessage("{}")}})
 	require.NoError(t, err)
 
 	action := &contracts.AssignedAction{

@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	msgqueue "github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
 	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
@@ -109,8 +110,9 @@ func (s *OLAPSignaler) SignalTasksCreated(ctx context.Context, tenantId uuid.UUI
 			skippedTasks = append(skippedTasks, task)
 		}
 
-		// orchestrator tasks are represented in OLAP by their run's DAG row, not as tasks
-		if task.IsDagOrchestrator {
+		// orchestrator tasks are represented in OLAP by their run's DAG row, not as tasks, and
+		// bulk run actions are hidden from tenants
+		if task.IsDagOrchestrator || bulkrunactions.IsBulkRunAction(task.ActionID) {
 			continue
 		}
 

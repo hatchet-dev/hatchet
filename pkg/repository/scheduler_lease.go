@@ -13,10 +13,10 @@ import (
 )
 
 type ListActiveWorkersResult struct {
-	ID                  uuid.UUID
-	Name                string
-	Labels              []*sqlcv1.ListManyWorkerLabelsRow
-	IsDagOperatorWorker bool
+	ID                     uuid.UUID
+	Name                   string
+	Labels                 []*sqlcv1.ListManyWorkerLabelsRow
+	IsHiddenOperatorWorker bool
 
 	// TotalSlotsByType is the worker's total slot capacity keyed by slot type.
 	TotalSlotsByType map[string]int
@@ -143,10 +143,10 @@ func (d *leaseRepository) ListActiveWorkers(ctx context.Context, tenantId uuid.U
 		worker, ok := workerIdsToResults[row.ID]
 		if !ok {
 			worker = &ListActiveWorkersResult{
-				ID:                  row.ID,
-				Name:                row.Name,
-				IsDagOperatorWorker: row.IsDagOperatorWorker,
-				TotalSlotsByType:    make(map[string]int),
+				ID:                     row.ID,
+				Name:                   row.Name,
+				IsHiddenOperatorWorker: row.IsHiddenOperatorWorker,
+				TotalSlotsByType:       make(map[string]int),
 			}
 
 			workerIdsToResults[row.ID] = worker
@@ -236,11 +236,11 @@ func (d *leaseRepository) GetActiveWorker(ctx context.Context, tenantId, workerI
 	}
 
 	return &ListActiveWorkersResult{
-		ID:                  worker.Worker.ID,
-		Labels:              workerIdsToLabels[worker.Worker.ID],
-		Name:                worker.Worker.Name,
-		IsDagOperatorWorker: worker.IsDagOperatorWorker,
-		TotalSlotsByType:    workerIdsToTotalSlots[worker.Worker.ID],
+		ID:                     worker.Worker.ID,
+		Labels:                 workerIdsToLabels[worker.Worker.ID],
+		Name:                   worker.Worker.Name,
+		IsHiddenOperatorWorker: worker.IsHiddenOperatorWorker,
+		TotalSlotsByType:       workerIdsToTotalSlots[worker.Worker.ID],
 	}, nil
 }
 

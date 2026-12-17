@@ -22,6 +22,7 @@ WITH latest_versions AS (
     WHERE
         w."tenantId" = ANY($1::uuid[])
         AND w."deletedAt" IS NULL
+        AND w."name" NOT IN ('hatchet-bulk-cancel', 'hatchet-bulk-replay')
         AND v."deletedAt" IS NULL
     ORDER BY w."id", v."order" DESC
 ),

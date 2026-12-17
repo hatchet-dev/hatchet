@@ -128,17 +128,11 @@ const (
 
 func (a *AdminServiceImpl) triggerBulkRunAction(
 	ctx context.Context,
-	targetTenantId uuid.UUID,
+	tenantId uuid.UUID,
 	workflowName string,
 	filter *contracts.TasksFilter,
 ) error {
 	if _, err := listWorkflowRunOptsFromTasksFilter(filter); err != nil {
-		return err
-	}
-
-	internalTenantId, err := a.repo.Tenant().GetInternalTenantId(ctx)
-
-	if err != nil {
 		return err
 	}
 
@@ -152,29 +146,39 @@ func (a *AdminServiceImpl) triggerBulkRunAction(
 		return fmt.Errorf("could not marshal filter: %w", err)
 	}
 
-	input := bulkrunactions.Input{
-		TargetTenantId: targetTenantId,
-		Filter:         marshalledFilter,
-	}
-
-	data, err := json.Marshal(input)
+	data, err := json.Marshal(bulkrunactions.Input{Filter: marshalledFilter})
 
 	if err != nil {
 		return fmt.Errorf("could not marshal bulk run action input: %w", err)
 	}
 
+	_, err = a.repo.Operators().UpsertOperator(ctx, tenantId, v1.UpsertOperatorOpts{
+		Name:           bulkrunactions.OperatorName,
+		Kind:           sqlcv1.V1OperatorKindBULKRUNACTIONS,
+		LeasingManager: sqlcv1.V1OperatorLeasingManagerDISPATCHER,
+	})
+
+	if err != nil {
+		return fmt.Errorf("could not upsert bulk run actions operator: %w", err)
+	}
+
+	if _, err := a.putWorkflow(ctx, bulkrunactions.WorkflowVersion(workflowName), false); err != nil {
+		return fmt.Errorf("could not register workflow %s: %w", workflowName, err)
+	}
+
 	opt := &v1.WorkflowNameTriggerOpts{
 		TriggerTaskData: &v1.TriggerTaskData{
-			WorkflowName: workflowName,
-			Data:         data,
+			WorkflowName:       workflowName,
+			Data:               data,
+			IsExemptFromLimits: true,
 		},
 	}
 
-	if err := a.generateExternalIds(ctx, internalTenantId, []*v1.WorkflowNameTriggerOpts{opt}); err != nil {
+	if err := a.generateExternalIds(ctx, tenantId, []*v1.WorkflowNameTriggerOpts{opt}); err != nil {
 		return fmt.Errorf("could not generate external ids: %w", err)
 	}
 
-	if _, err := a.ingest(ctx, internalTenantId, opt); err != nil {
+	if _, err := a.ingest(ctx, tenantId, opt); err != nil {
 		return fmt.Errorf("could not trigger %s: %w", workflowName, err)
 	}
 

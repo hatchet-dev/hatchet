@@ -126,12 +126,12 @@ WHERE
         COALESCE($2::boolean, FALSE)
         OR (
             NOT EXISTS (
-                -- hide dag operators
+                -- hide the dag and bulk run actions operators
                 SELECT 1
                 FROM v1_operator op
                 WHERE
                     op.id = workers."operatorId"
-                    AND op.kind = 'DAG'
+                    AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
             )
             AND NOT EXISTS (
                 -- hide the serverless operator's workers, which carry its process label
@@ -473,8 +473,8 @@ SELECT
     EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = w."operatorId" AND op.kind = 'DAG'
-    ) AS "isDagOperatorWorker",
+        WHERE op.id = w."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
+    ) AS "isHiddenOperatorWorker",
     w."maxRuns" - (
         SELECT COUNT(*)
         FROM v1_task_runtime runtime
@@ -501,10 +501,10 @@ type GetActiveWorkerByIdParams struct {
 }
 
 type GetActiveWorkerByIdRow struct {
-	Worker              Worker      `json:"worker"`
-	WebhookUrl          pgtype.Text `json:"webhookUrl"`
-	IsDagOperatorWorker bool        `json:"isDagOperatorWorker"`
-	RemainingSlots      int32       `json:"remainingSlots"`
+	Worker                 Worker      `json:"worker"`
+	WebhookUrl             pgtype.Text `json:"webhookUrl"`
+	IsHiddenOperatorWorker bool        `json:"isHiddenOperatorWorker"`
+	RemainingSlots         int32       `json:"remainingSlots"`
 }
 
 func (q *Queries) GetActiveWorkerById(ctx context.Context, db DBTX, arg GetActiveWorkerByIdParams) (*GetActiveWorkerByIdRow, error) {
@@ -537,7 +537,7 @@ func (q *Queries) GetActiveWorkerById(ctx context.Context, db DBTX, arg GetActiv
 		&i.Worker.OperatorActionCount,
 		&i.Worker.IsExemptFromLimits,
 		&i.WebhookUrl,
-		&i.IsDagOperatorWorker,
+		&i.IsHiddenOperatorWorker,
 		&i.RemainingSlots,
 	)
 	return &i, err
@@ -1016,7 +1016,7 @@ WHERE
     AND NOT EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = "Worker"."operatorId" AND op.kind = 'DAG'
+        WHERE op.id = "Worker"."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
     )
 GROUP BY "tenantId", "language", "languageVersion", "sdkVersion", "os"
 `
@@ -1113,7 +1113,7 @@ WHERE
     AND NOT EXISTS (
         SELECT 1
         FROM v1_operator op
-        WHERE op.id = "Worker"."operatorId" AND op.kind = 'DAG'
+        WHERE op.id = "Worker"."operatorId" AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
     )
 GROUP BY "tenantId"
 `
@@ -1780,12 +1780,12 @@ WHERE
         COALESCE($2::boolean, FALSE)
         OR (
             NOT EXISTS (
-                -- hide dag operators
+                -- hide the dag and bulk run actions operators
                 SELECT 1
                 FROM v1_operator op
                 WHERE
                     op.id = workers."operatorId"
-                    AND op.kind = 'DAG'
+                    AND op.kind IN ('DAG', 'BULK_RUN_ACTIONS')
             )
             AND NOT EXISTS (
                 -- hide the serverless operator's workers, which carry its process label

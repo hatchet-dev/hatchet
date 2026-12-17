@@ -121,6 +121,7 @@ FROM "Workflow" w
 WHERE
     w."tenantId" = $1
     AND w."deletedAt" IS NULL
+    AND w."name" NOT IN ('hatchet-bulk-cancel', 'hatchet-bulk-replay')
     AND (
         $2::TEXT IS NULL OR
         w."id" IN (
@@ -2300,6 +2301,7 @@ WITH page AS (
     WHERE
         w."tenantId" = $2::uuid AND
         w."deletedAt" IS NULL AND
+        w."name" NOT IN ('hatchet-bulk-cancel', 'hatchet-bulk-replay') AND
         (
             $3::text IS NULL OR
             w.name iLIKE concat('%', $3::TEXT, '%')
