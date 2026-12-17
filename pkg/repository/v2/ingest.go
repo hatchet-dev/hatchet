@@ -857,6 +857,8 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 	if t.replay != nil {
 		header.Attempt = t.replay.attempt
 		header.LatestNodeID = t.replay.latestNode
+		point := t.replay.point
+		header.Replay = &point
 	}
 
 	var (
@@ -876,7 +878,7 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 	if entry != nil {
 		header.Waiter = &Waiter{TaskID: entry.TaskID, NodeID: t.NodeID, DAG: entry.DAG}
 
-		created := DurableEntryHeader{NodeID: t.NodeID, InvocationCount: entry.InvocationCount, Kind: DurableEntryKindRun, TaskID: t.ID, Step: t.Config.StepReadableID, Key: t.EntryKey}
+		created := DurableEntryHeader{NodeID: t.NodeID, InvocationCount: entry.InvocationCount, Kind: DurableEntryKindRun, TaskID: t.ID, Step: t.Config.StepReadableID, Key: t.EntryKey, ChildIndex: t.ChildIndex}
 
 		created.DAG = entry.DAG
 
@@ -974,13 +976,14 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 
 	if t.replay != nil && t.Config.IsDurable() {
 		r.queries.ReopenDurableTask(ctx, p.DB(), []sqlcv2.ReopenDurableTaskParams{{
-			TaskID:            t.ID,
-			TenantID:          tenantID,
-			TenantNamespaceID: place.TenantNamespaceID,
-			EventSequence:     place.EventSequence,
-			ChunkIds:          append(slices.Clone(t.replay.chunks), place.ChunkID),
-			InvocationCount:   t.replay.invocationCount,
-			LatestNodeID:      t.replay.latestNode,
+			TaskID:               t.ID,
+			TenantID:             tenantID,
+			TenantNamespaceID:    place.TenantNamespaceID,
+			EventSequence:        place.EventSequence,
+			ChunkIds:             append(slices.Clone(t.replay.chunks), place.ChunkID),
+			InvocationCount:      t.replay.invocationCount,
+			LatestNodeID:         t.replay.latestNode,
+			LatestSatisfiedOrder: t.replay.satisfied,
 		}})
 	} else if t.Config.IsDurable() {
 		r.queries.InsertDurableTask(ctx, p.DB(), []sqlcv2.InsertDurableTaskParams{{
