@@ -1429,15 +1429,19 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 -- -----------------------------------------------------------------------------------------------------
 --
 -- Per-minute counts of the runs in v2_olap_run by status, keyed by (tenant_namespace_id, bucket,
--- task_version_id): v1's v1_agg_task_statuses_minute_olap (tenant_id, bucket, workflow_id) with the
--- namespace leading, as every list index of the run table does (a tenant-wide read is = ANY of the
--- tenant's namespace ids, a namespace-scoped read one range). They serve the two metrics endpoints
--- the dashboard polls, the status counts over a window and the finished-per-bucket point metrics,
--- at any window for the cost of the window's bucket rows instead of a range count over the run rows
--- (45 ms for a day of 1M rows). A run is counted in the minute of its creation, which its UUIDv7
--- carries (v1 buckets on inserted_at, the same instant), under its current status: a status change
--- moves it between the counts of its one bucket row, so the status counts of a window are the runs
--- created in the window by their status today, as v1's are. A run's bucket never changes.
+-- task_version_id, is_dag): v1's v1_agg_task_statuses_minute_olap (tenant_id, bucket, workflow_id) with
+-- the namespace leading, as every list index of the run table does (a tenant-wide read is = ANY of
+-- the tenant's namespace ids, a namespace-scoped read one range), and the kind beside the version.
+-- They serve the two metrics endpoints the dashboard polls, the status counts over a window and the
+-- finished-per-bucket point metrics, at any window for the cost of the window's bucket rows instead
+-- of a range count over the run rows (87 ms for a day of 1M rows, 675 ms for its point metrics). A
+-- run is counted in the minute of its creation, which its UUIDv7 carries (v1 buckets on inserted_at,
+-- the same instant), under its current status: a status change moves it between the counts of its
+-- one bucket row, so the status counts of a window are the runs created in the window by their
+-- status today, as v1's are. A run's bucket never changes. The metrics count the task rows (NOT
+-- is_dag); v1's count the rows of v1_runs_olap, which are the DAG runs and the tasks outside a DAG,
+-- so a DAG of n steps counts n here and 1 there (open: a flag in the key for a task that is a DAG's
+-- step would let the readers count as v1 does).
 --
 -- Writers never update aggregate rows (one tenant's current minute would be a hot row on the write
 -- path): the change to a bucket's counts is appended to v2_olap_run_minute_delta and folded into the
@@ -1462,19 +1466,20 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 -- day of this one (neither exists yet for the v2 OLAP tables).
 --
 -- Partitions: the aggregate by UTC day of the bucket (create_v2_range_partition), created by the
--- same CreateOLAPPartitions statement as the run table's day partitions and dropped with them: a
--- run's bucket is in the day of its own partition, so the aggregate partition a delta folds into
--- exists whenever the run row does. The delta table is one small table, as
--- v2_tenant_allocated_resource_count_delta: the compactor claims its oldest rows by id, and a read
--- for a window finds its deltas through (tenant_namespace_id, bucket). It is a queue (every row is
--- inserted once and deleted once), hence the eager autovacuum settings.
+-- same CreateOLAPPartitions statement as the run table's day partitions: a run's bucket is in the
+-- day of its own partition, so the aggregate partition a delta folds into exists whenever the run
+-- row does. The retention that drops a day of the run table must drop the same day here (neither
+-- exists yet): a day of counts kept past its runs keeps counting them. The delta table is one small
+-- table, as v2_tenant_allocated_resource_count_delta: the compactor claims its oldest rows by id,
+-- and a read for a window finds its deltas through (tenant_namespace_id, bucket). It is a queue
+-- (every row is inserted once and deleted once), hence the eager autovacuum settings.
 
 CREATE TABLE v2_olap_run_minute (
     tenant_id            uuid        NOT NULL,            -- the authorization filter of every read, not a key column (as on v2_olap_run)
     tenant_namespace_id  bigint      NOT NULL,            -- the first key column, as the run table's list indexes
     bucket               timestamptz NOT NULL,            -- date_bin('1 minute', v2_uuid7_timestamp(run id), epoch)
     task_version_id      uuid        NOT NULL,            -- workflow_ids: a run's version row is its workflow
-    is_dag               boolean     NOT NULL,            -- in the key: a re-registration keeps the version id and may add or drop its DAG definition, so one version's runs of a minute can be of both kinds; the metrics count the tasks (NOT is_dag), as the run table's counts do
+    is_dag               boolean     NOT NULL,            -- in the key: a re-registration keeps the version id and may add or drop its DAG definition, so one version's runs of a minute can be of both kinds; the metrics count the task rows (NOT is_dag)
     queued_count         bigint      NOT NULL DEFAULT 0,
     running_count        bigint      NOT NULL DEFAULT 0,
     completed_count      bigint      NOT NULL DEFAULT 0,
