@@ -900,13 +900,13 @@ func (r *configRepository) putDAG(ctx context.Context, tx pgx.Tx, tenantID uuid.
 		return fmt.Errorf("could not write the steps of %s: %w", opts.Name, err)
 	}
 
-	// the namespace's DAG runs are run by its DAG operator, which every engine process hosts
+	// the namespace's DAG runs are run by its DAG operator, which every engine process hosts: an
+	// INTERNAL row, leased through the dispatcher process
 	err = r.queries.EnsureOperator(ctx, tx, sqlcv2.EnsureOperatorParams{
-		TenantID:       tenantID,
-		Namespace:      namespace,
-		Name:           DAGOperatorName,
-		Kind:           sqlcv2.V2OperatorKindDAG,
-		LeasingManager: sqlcv2.V2OperatorLeasingManagerDISPATCHER,
+		TenantID:  tenantID,
+		Namespace: namespace,
+		Name:      DAGOperatorName,
+		Kind:      sqlcv2.V2OperatorKindINTERNAL,
 	})
 
 	if err != nil {

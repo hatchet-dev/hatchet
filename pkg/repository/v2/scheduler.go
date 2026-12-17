@@ -85,7 +85,7 @@ func (r *schedulerRepository) LoadSnapshot(ctx context.Context, partitionID int1
 	}
 
 	for _, row := range starts {
-		snap.Starts[row.TenantNamespaceID.Int64] = row.AppliedEventID
+		snap.Starts[row.TenantNamespaceID] = row.AppliedEventID
 	}
 
 	for _, ns := range namespaces {

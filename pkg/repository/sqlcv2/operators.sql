@@ -3,16 +3,12 @@ INSERT INTO v2_operator (
     tenant_id,
     namespace,
     name,
-    kind,
-    leasing_manager,
-    config
+    kind
 ) VALUES (
     @tenant_id::uuid,
     @namespace::text,
     @name::text,
-    @kind::v2_operator_kind,
-    @leasing_manager::v2_operator_leasing_manager,
-    '{}'::jsonb
+    @kind::v2_operator_kind
 ) ON CONFLICT (tenant_id, namespace, name, kind) DO NOTHING;
 
 -- name: GetOperator :one
@@ -24,8 +20,8 @@ WHERE
     id = @id::uuid;
 
 -- name: ListDAGOperators :many
--- The DAG operator rows of the tenants that are not deleted. Every process hosts every one of
--- them, each with a worker of its own.
+-- The INTERNAL operator rows (the DAG operators) of the tenants that are not deleted. Every process
+-- hosts every one of them, each with a worker of its own.
 SELECT
     o.*
 FROM
@@ -33,8 +29,7 @@ FROM
 JOIN
     v2_tenant t ON t.id = o.tenant_id
 WHERE
-    o.kind = 'DAG'
-    AND o.leasing_manager = 'DISPATCHER'
+    o.kind = 'INTERNAL'
     AND t.deleted_at IS NULL
 ORDER BY
     o.id;

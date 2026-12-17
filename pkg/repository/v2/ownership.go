@@ -49,14 +49,23 @@ type Grant struct {
 // reads of its namespaces' logs and to the events of the scheduler's own decisions (scheduler.go).
 // Events that a user or a worker causes are written by the ViewController.
 type SchedulerRepository interface {
+	// HeartbeatProcess registers the process on its first call and keeps it live for another ttl on
+	// each later one. Dispatchers call it; a scheduler's heartbeat is its ClaimPartitions.
 	HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error
+	// DeleteProcess removes the process's row on shutdown. Partitions it still owns become unowned.
 	DeleteProcess(ctx context.Context, processID uuid.UUID) error
+	// DeleteExpiredProcesses removes the rows of processes whose lease expired before the cutoff
+	// (crashed processes; a graceful stop deletes its own row) and returns how many it removed.
+	// Partitions they still owned become unowned.
+	DeleteExpiredProcesses(ctx context.Context, expiredBefore time.Time) (int, error)
 
 	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
 	// partitions and returns everything it owns afterwards, ordered by partition, in one
 	// statement. It is a scheduler's only lease renewal: a scheduler counts toward the fair share
 	// only while its claims succeed.
 	ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error)
+	// ReleasePartitions hands back every partition the process owns, so that another scheduler can
+	// claim them without waiting for the lease to expire.
 	ReleasePartitions(ctx context.Context, processID uuid.UUID) error
 	// ReleaseSomePartitions hands the given partitions back: the cooperative half of rebalancing.
 	ReleaseSomePartitions(ctx context.Context, processID uuid.UUID, partitionIDs []int16) error
@@ -65,6 +74,7 @@ type SchedulerRepository interface {
 
 	// PlaceTenants places the default namespace of every v2 tenant that has none yet.
 	PlaceTenants(ctx context.Context) error
+	// ListNamespaces returns the namespaces placed on the given partitions.
 	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
 
 	// LoadSnapshot is the owner's start: the horizon, each namespace's predecessor checkpoint and
@@ -101,6 +111,9 @@ type SchedulerRepository interface {
 	// RollChunks applies the roll policy to the partitions this process holds and seals chunks
 	// past their grace. Each roll is fenced on the process's grant.
 	RollChunks(ctx context.Context, processID uuid.UUID, grants []Grant, policy RollPolicy) (rolled int, err error)
+	// OldestClosingChunkAge is how long the oldest CLOSING chunk of any partition has waited for its
+	// seal; zero when there is none.
+	OldestClosingChunkAge(ctx context.Context) (time.Duration, error)
 	// EnsureFinalizedPartitions creates the finalized view's daily partitions around today.
 	EnsureFinalizedPartitions(ctx context.Context) error
 }
@@ -127,6 +140,16 @@ func (r *schedulerRepository) HeartbeatProcess(ctx context.Context, processID uu
 
 func (r *schedulerRepository) DeleteProcess(ctx context.Context, processID uuid.UUID) error {
 	return r.queries.DeleteProcess(ctx, r.pool, processID)
+}
+
+func (r *schedulerRepository) DeleteExpiredProcesses(ctx context.Context, expiredBefore time.Time) (int, error) {
+	deleted, err := r.queries.DeleteExpiredProcesses(ctx, r.pool, pgtype.Timestamptz{Time: expiredBefore, Valid: true})
+
+	if err != nil {
+		return 0, err
+	}
+
+	return int(deleted), nil
 }
 
 func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error) {
@@ -199,7 +222,7 @@ func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs [
 	res := make([]Namespace, len(rows))
 
 	for i, row := range rows {
-		res[i] = Namespace{ID: row.ID.Int64, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
+		res[i] = Namespace{ID: row.ID, TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
 	}
 
 	return res, nil
@@ -354,6 +377,16 @@ func (r *schedulerRepository) rollPartition(ctx context.Context, processID uuid.
 	}
 
 	return true, tx.Commit(ctx)
+}
+
+func (r *schedulerRepository) OldestClosingChunkAge(ctx context.Context) (time.Duration, error) {
+	seconds, err := r.queries.OldestClosingChunkAge(ctx, r.pool)
+
+	if err != nil {
+		return 0, fmt.Errorf("could not read oldest closing chunk: %w", err)
+	}
+
+	return time.Duration(seconds * float64(time.Second)), nil
 }
 
 func (r *schedulerRepository) EnsureFinalizedPartitions(ctx context.Context) error {

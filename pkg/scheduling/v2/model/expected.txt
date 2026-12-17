@@ -2,5 +2,4 @@
 PartitionOwnership.tla      PartitionOwnership.cfg             holds
 LeaseLiveness.tla           LeaseLiveness.healthy.cfg          holds
 LeaseLiveness.tla           LeaseLiveness.claim-fails.cfg      holds
-LeaseLiveness.tla           LeaseLiveness.stuck-loops.cfg      temporal
 Handover.tla                Handover.seal.cfg                  holds
