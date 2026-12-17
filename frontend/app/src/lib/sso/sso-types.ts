@@ -4,8 +4,16 @@ import { z } from 'zod';
  * Types & Interfaces
  * ========================================================================= */
 
-export type ProviderKey =
-  'Okta' | 'MicrosoftEntra' | 'Google' | 'OneLogin' | 'JumpCloud' | 'Generic';
+export const PROVIDER_KEYS = [
+  'Okta',
+  'MicrosoftEntra',
+  'Google',
+  'OneLogin',
+  'JumpCloud',
+  'Generic',
+] as const;
+
+export type ProviderKey = (typeof PROVIDER_KEYS)[number];
 
 export const idpInfoFromCustomerSchema = z.discriminatedUnion('idpType', [
   z.object({

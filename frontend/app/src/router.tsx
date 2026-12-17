@@ -94,10 +94,7 @@ const onboardingVerifyRoute = createRoute({
   loader: async () => {
     const mod = await import('./pages/onboarding/verify-email');
     if (mod.loader) {
-      return mod.loader({
-        request: new Request(window.location.href),
-        params: {},
-      } as never);
+      return mod.loader({ request: new Request(window.location.href) });
     }
     return null;
   },
@@ -431,7 +428,7 @@ const onboardingInvitesRoute = createRoute({
   loader: async () => {
     const mod = await import('./pages/onboarding/invites');
     if (mod.loader) {
-      return mod.loader({} as never);
+      return mod.loader({ request: new Request(window.location.href) });
     }
     return null;
   },

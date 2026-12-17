@@ -2,6 +2,7 @@ import type { APIErrors } from './api/generated/data-contracts';
 import { clsx } from 'clsx';
 import type { ClassValue } from 'clsx';
 import ms from 'ms';
+import type { CSSProperties } from 'react';
 import { twMerge } from 'tailwind-merge';
 
 export function cn(...inputs: ClassValue[]) {
@@ -13,6 +14,33 @@ export function lookup<V>(
   key: string,
 ): V | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+export function cssVariables(
+  variables: Record<`--${string}`, string | number | undefined>,
+): CSSProperties {
+  return variables;
+}
+
+export function isKeyOf<T extends object>(
+  table: T,
+  key: string,
+): key is Extract<keyof T, string> {
+  return Object.hasOwn(table, key);
+}
+
+export function isOneOf<T extends string>(
+  options: readonly T[],
+  value: string,
+): value is T {
+  return options.some((option) => option === value);
+}
+
+export function toStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((v): v is string => typeof v === 'string');
+  }
+  return typeof value === 'string' && value ? [value] : [];
 }
 
 export function parseJsonObject(text: string): object {
@@ -214,6 +242,7 @@ export function parseDuration(input: string): number | null {
   }
   let total = 0;
   for (const part of parts) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- ms parses any string and returns NaN for an unknown unit, which is checked below
     const result = ms(part.replaceAll(/\s/g, '') as ms.StringValue);
     if (typeof result !== 'number' || Number.isNaN(result)) {
       return null;

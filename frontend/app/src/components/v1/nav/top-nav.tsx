@@ -30,7 +30,7 @@ import useControlPlane from '@/hooks/use-control-plane';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { useTenantHomeRoute } from '@/hooks/use-tenant-home-route';
 import type { TenantMember, User } from '@/lib/api';
-import { cn } from '@/lib/utils';
+import { cn, cssVariables } from '@/lib/utils';
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
 import {
@@ -50,7 +50,6 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import React from 'react';
-import type { CSSProperties } from 'react';
 
 interface TopNavProps {
   user?: User;
@@ -263,9 +262,9 @@ export default function TopNav({
         className="hidden h-16 md:grid md:grid-cols-[var(--v1-sidebar-width)_minmax(0,1fr)_auto] md:items-center"
         style={
           headerSidebarWidth
-            ? ({
+            ? cssVariables({
                 '--v1-sidebar-width': `${headerSidebarWidth}px`,
-              } as CSSProperties)
+              })
             : undefined
         }
       >

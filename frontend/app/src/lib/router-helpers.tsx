@@ -22,6 +22,7 @@ export function OutletWithContext({ context }: { context?: unknown }) {
 }
 
 export function useOutletContext<T>() {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the parent route's OutletWithContext sets the value; callers name its type, as with react-router's useOutletContext
   return useContext(OutletContext) as T;
 }
 

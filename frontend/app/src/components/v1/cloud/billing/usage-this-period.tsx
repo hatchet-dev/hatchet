@@ -16,6 +16,7 @@ import {
   tenantUsageChart,
   tenantUsageColor,
   usageMetric,
+  USAGE_RANGE_PRESETS,
 } from './usage-features';
 import type {
   TenantChartPoint,
@@ -71,7 +72,7 @@ import type {
   OrganizationUsageFeature,
   SubscriptionPlan,
 } from '@/lib/api/generated/control-plane/data-contracts';
-import { cn } from '@/lib/utils';
+import { cn, isOneOf, lookup } from '@/lib/utils';
 import { ArrowUpCircleIcon } from '@heroicons/react/24/outline';
 import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
@@ -721,7 +722,11 @@ export function UsageThisPeriod({
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <Select
                 value={rangePreset}
-                onValueChange={(value) => setRangePreset(value as RangePreset)}
+                onValueChange={(value) => {
+                  if (isOneOf(USAGE_RANGE_PRESETS, value)) {
+                    setRangePreset(value);
+                  }
+                }}
               >
                 <SelectTrigger className="h-8 w-[170px] text-xs">
                   <SelectValue />
@@ -757,9 +762,7 @@ export function UsageThisPeriod({
                   INVENTORY_FEATURES.has(row.feature.featureId) &&
                   tenantId === 'all';
                 const sparkline = graphable
-                  ? seriesByFeature[
-                      row.feature.featureId as keyof typeof seriesByFeature
-                    ]
+                  ? lookup(seriesByFeature, row.feature.featureId)
                   : undefined;
 
                 return (

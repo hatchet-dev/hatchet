@@ -13,7 +13,6 @@ import useCanWrite from '@/hooks/use-can-write';
 import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
 import { DotsVerticalIcon } from '@radix-ui/react-icons';
-import type { AxiosError } from 'axios';
 import { Edit, Pause, Play, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
@@ -42,7 +41,7 @@ export const ProviderActionsMenu = ({
     }
     update.mutate(
       { providerId: provider.metadata.id, data: { enabled: true } },
-      { onError: (error) => handleApiError(error as AxiosError) },
+      { onError: (error) => handleApiError(error) },
     );
   };
 

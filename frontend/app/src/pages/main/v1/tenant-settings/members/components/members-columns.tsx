@@ -45,7 +45,7 @@ export function MemberActions({
       setShowDeleteDialog(false);
     },
     onError: (error: unknown) => {
-      handleApiError(error as Parameters<typeof handleApiError>[0]);
+      handleApiError(error);
       setShowDeleteDialog(false);
     },
   });
