@@ -203,7 +203,7 @@ func (o *Operator) run(ctx context.Context, action *contracts.AssignedAction) {
 	default:
 		l.Error().Err(err).Int("run_count", runCount).Msg("bulk run action failed")
 
-		if err := o.SendFailed(action, err.Error(), false); err != nil {
+		if err := o.SendFailed(action, "internal error while running the bulk action", false); err != nil {
 			l.Error().Err(err).Msg("could not report bulk run action failed")
 		}
 	}
