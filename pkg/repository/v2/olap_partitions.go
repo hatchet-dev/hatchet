@@ -184,12 +184,8 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 		dropped = append(dropped, p.PartitionName)
 	}
 
-	if len(dropped) == 0 {
-		return created, nil, nil
-	}
-
-	// the unfolded deltas of the dropped days: the fold would discard them, this does it now so a
-	// read of an old window does not sum them meanwhile
+	// the unfolded deltas of the dropped days (this pass's, or a previous pass's that did not get
+	// here): the fold would discard them, this does it now so they do not sit in a reader's sums
 	retainedFrom, err := r.queries.GetOLAPAggregateRetainedFrom(ctx, conn)
 
 	if err != nil {

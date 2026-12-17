@@ -112,6 +112,24 @@ func newMinuteWindow(since time.Time, until *time.Time) minuteWindow {
 	return w
 }
 
+// clampToRetained moves since up to the aggregate's first retained day, read in the reader's
+// snapshot: the buckets below it are a dropped day's, whose unfolded deltas (until the fold or the
+// maintenance pass discards them) and whose run rows (the aggregate's day is dropped before the run
+// table's) would otherwise enter the sums and the tail correction without their aggregate rows.
+func (w *minuteWindow) clampToRetained(ctx context.Context, q *sqlcv2.Queries, db sqlcv2.DBTX) error {
+	retainedFrom, err := q.GetOLAPAggregateRetainedFrom(ctx, db)
+
+	if err != nil {
+		return fmt.Errorf("could not read the aggregate's retained day: %w", err)
+	}
+
+	if retainedFrom.Valid && retainedFrom.Time.After(w.since) {
+		w.since = retainedFrom.Time.UTC()
+	}
+
+	return nil
+}
+
 func roundUpToMinute(t time.Time) time.Time {
 	u := t.UTC().Truncate(time.Minute)
 
