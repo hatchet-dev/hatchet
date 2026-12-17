@@ -15,8 +15,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
-	"github.com/hatchet-dev/hatchet/pkg/validator"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/hatchet-dev/hatchet/pkg/validator"
 )
 
 // isV2 reports whether the tenant's calls are served by the v2 engine.
