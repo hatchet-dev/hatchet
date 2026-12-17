@@ -1,11 +1,7 @@
+import { parseSubscriptionPlanCode } from '@/components/v1/cloud/billing/subscription-plan-code';
 import { useTenantDetails } from '@/hooks/use-tenant';
 import { queries } from '@/lib/api';
 import { controlPlaneApi } from '@/lib/api/api';
-import {
-  SubscriptionPeriod,
-  SubscriptionPlanCode,
-} from '@/lib/api/generated/control-plane/data-contracts';
-import { isOneOf } from '@/lib/utils';
 import queryClient from '@/query-client';
 import { useMutation } from '@tanstack/react-query';
 
@@ -50,22 +46,16 @@ export function useSubscriptionUpgrade(organizationId?: string | null) {
   return useMutation({
     mutationKey: ['organization-subscription:update', organizationId],
     mutationFn: async (planCode: string) => {
-      const [plan, period] = planCode.split('_');
       if (!organizationId) {
         throw new Error('Organization not found for billing');
       }
-      if (
-        !isOneOf(Object.values(SubscriptionPlanCode), plan) ||
-        !isOneOf(Object.values(SubscriptionPeriod), period)
-      ) {
+      const subscription = parseSubscriptionPlanCode(planCode);
+      if (!subscription) {
         throw new Error(`Unknown plan code: ${planCode}`);
       }
       const response = await controlPlaneApi.organizationSubscriptionUpdate(
         organizationId,
-        {
-          plan,
-          period,
-        },
+        subscription,
       );
       return response.data;
     },
