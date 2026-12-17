@@ -129,11 +129,10 @@ from examples.cron.cron_input import cron_input_example_send_greeting
 from examples.dag.worker import dag_workflow
 from examples.dag_builder.worker import (
     check_crm,
-    enrich_lead,
+    look_up_company,
     notify_sales,
-    score_lead,
-    send_follow_up,
-    send_nurture_email,
+    send_follow_up_email,
+    send_welcome_email,
     update_crm,
 )
 from examples.dataclasses.worker import say_hello
@@ -360,12 +359,11 @@ def main() -> None:
             dynamic_dag_greet,
             dynamic_dag_shout,
             dynamic_dag_skipped,
-            enrich_lead,
+            look_up_company,
             check_crm,
-            score_lead,
             notify_sales,
-            send_follow_up,
-            send_nurture_email,
+            send_welcome_email,
+            send_follow_up_email,
             update_crm,
             serde_workflow,
             durable_spawn_dag,

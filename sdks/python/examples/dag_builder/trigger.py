@@ -1,18 +1,30 @@
 from examples.dag_builder.builder import (
     STEP_LIBRARY,
+    acme_definition,
     build_dag,
-    lead_routing_definition,
+    globex_definition,
 )
-from examples.dag_builder.worker import LeadInput, hatchet, update_crm
+from examples.dag_builder.worker import LeadInput, hatchet
 
-# > Create the DAG when a customer saves
-saved_dag = build_dag(lead_routing_definition).create().to_json()
+# > Create a DAG when a customer saves
+saved_dags = {
+    definition.customer_id: build_dag(definition).create().to_json()
+    for definition in (acme_definition, globex_definition)
+}
 # !!
 
-# > Run the saved DAG
-dag = hatchet.dynamic_dags.from_json(saved_dag, tasks=list(STEP_LIBRARY.values()))
 
-result = dag.run(LeadInput(email="ada@bigco.com"))
+# > Run a customer's DAG
+def route_lead(customer_id: str, lead: LeadInput) -> dict[str, object]:
+    dag = hatchet.dynamic_dags.from_json(
+        saved_dags[customer_id], tasks=list(STEP_LIBRARY.values())
+    )
+
+    return dag.run(lead)
+
+
+lead = LeadInput(email="ada@bigco.com")
+
+print(route_lead("acme", lead))
+print(route_lead("globex", lead))
 # !!
-
-print(dag.get_task_output(result, update_crm).last_message)

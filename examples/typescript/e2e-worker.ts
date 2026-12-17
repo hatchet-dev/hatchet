@@ -23,11 +23,10 @@ import { concurrencyWorkflowLevelWorkflow } from './concurrency_workflow_level/w
 import { dag } from './dag/workflow';
 import {
   checkCrm,
-  enrichLead,
+  lookUpCompany,
   notifySales,
-  scoreLead,
-  sendFollowUp,
-  sendNurtureEmail,
+  sendFollowUpEmail,
+  sendWelcomeEmail,
   updateCrm,
 } from './dag_builder/workflow';
 import { dynamicDagGreet, dynamicDagShout, dynamicDagSkipped } from './dynamic_dag/workflow';
@@ -133,12 +132,11 @@ const workflows = [
   dynamicDagGreet,
   dynamicDagShout,
   dynamicDagSkipped,
-  enrichLead,
+  lookUpCompany,
   checkCrm,
-  scoreLead,
   notifySales,
-  sendFollowUp,
-  sendNurtureEmail,
+  sendWelcomeEmail,
+  sendFollowUpEmail,
   updateCrm,
   durableWorkflow,
   waitForSleepTwice,

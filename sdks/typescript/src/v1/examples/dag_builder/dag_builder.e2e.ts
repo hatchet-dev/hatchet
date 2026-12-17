@@ -1,31 +1,38 @@
 import { makeE2EClient } from '../__e2e__/harness';
-import { buildDag, leadRoutingDefinition, stepLibrary } from './builder';
-import { notifySales, sendFollowUp, sendNurtureEmail, updateCrm } from './workflow';
-
-function skippedSteps(result: Record<string, object>) {
-  return Object.keys(result).filter((name) => 'skipped' in result[name]);
-}
+import { DagDefinition, acmeDefinition, buildDag, globexDefinition, stepLibrary } from './builder';
+import type { LeadInput } from './workflow';
 
 describe('dag-builder-e2e', () => {
   const hatchet = makeE2EClient();
 
-  it('builds a DAG from a definition and takes a different branch for each lead', async () => {
-    const created = await buildDag({ ...leadRoutingDefinition, id: crypto.randomUUID() }).create();
+  async function createAndRun(definition: DagDefinition, lead: LeadInput) {
+    const created = await buildDag({ ...definition, customerId: crypto.randomUUID() }).create();
     const dag = hatchet.dynamicDags.fromJson(created.toJson(), {
       tasks: Object.values(stepLibrary),
     });
 
-    const [bigLead, smallLead] = await Promise.all([
-      dag.run({ email: 'ada@bigco.com' }),
-      dag.run({ email: 'bob@smallco.com' }),
+    return dag.run(lead);
+  }
+
+  it('routes the same lead differently for each customer', async () => {
+    const lead = { email: 'ada@bigco.com' };
+
+    const [acmeResult, globexResult] = await Promise.all([
+      createAndRun(acmeDefinition, lead),
+      createAndRun(globexDefinition, lead),
     ]);
 
-    expect(skippedSteps(bigLead)).toEqual([sendNurtureEmail.name]);
-    expect(dag.getTaskOutput(bigLead, updateCrm).lastMessage).toBe(
-      'Do you have time for a call, ada@bigco.com?'
-    );
-
-    expect(skippedSteps(smallLead).sort()).toEqual([notifySales.name, sendFollowUp.name]);
-    expect(dag.getTaskOutput(smallLead, updateCrm).lastMessage).toBe('Welcome, bob@smallco.com!');
+    expect(acmeResult).toEqual({
+      'look-up-company': { employees: 5000 },
+      'notify-sales': { message: 'New lead: ada@bigco.com' },
+      'send-welcome-email': { skipped: true },
+      'update-crm': { email: 'ada@bigco.com' },
+    });
+    expect(globexResult).toEqual({
+      'send-welcome-email': { message: 'Welcome, ada@bigco.com!' },
+      'send-follow-up-email': { message: 'Any questions, ada@bigco.com?' },
+      'check-crm': { previousDeals: 0 },
+      'notify-sales': { skipped: true },
+    });
   }, 60_000);
 });

@@ -5,21 +5,26 @@ require_relative "../spec_helper"
 require_relative "builder"
 
 RSpec.describe "DagBuilder" do
-  def skipped_steps(result)
-    result.select { |_name, output| output == { "skipped" => true } }.keys
+  def create_and_run(definition, lead)
+    created = build_dag({ **definition, customer_id: SecureRandom.uuid }).create
+
+    HATCHET.dynamic_dags.from_json(created.to_json, tasks: STEP_LIBRARY.values).run(lead)
   end
 
-  it "builds a DAG from a definition and takes a different branch for each lead" do
-    created = build_dag({ **LEAD_ROUTING_DEFINITION, id: SecureRandom.uuid }).create
-    dag = HATCHET.dynamic_dags.from_json(created.to_json, tasks: STEP_LIBRARY.values)
+  it "routes the same lead differently for each customer" do
+    lead = { "email" => "ada@bigco.com" }
 
-    big_lead = dag.run({ "email" => "ada@bigco.com" })
-    small_lead = dag.run({ "email" => "bob@smallco.com" })
-
-    expect(skipped_steps(big_lead)).to eq([SEND_NURTURE_EMAIL.name.to_s])
-    expect(dag.get_task_output(big_lead, UPDATE_CRM)["last_message"]).to eq("Do you have time for a call, ada@bigco.com?")
-
-    expect(skipped_steps(small_lead)).to contain_exactly(NOTIFY_SALES.name.to_s, SEND_FOLLOW_UP.name.to_s)
-    expect(dag.get_task_output(small_lead, UPDATE_CRM)["last_message"]).to eq("Welcome, bob@smallco.com!")
+    expect(create_and_run(ACME_DEFINITION, lead)).to eq(
+      "look_up_company" => { "employees" => 5000 },
+      "notify_sales" => { "message" => "New lead: ada@bigco.com" },
+      "send_welcome_email" => { "skipped" => true },
+      "update_crm" => { "email" => "ada@bigco.com" },
+    )
+    expect(create_and_run(GLOBEX_DEFINITION, lead)).to eq(
+      "send_welcome_email" => { "message" => "Welcome, ada@bigco.com!" },
+      "send_follow_up_email" => { "message" => "Any questions, ada@bigco.com?" },
+      "check_crm" => { "previous_deals" => 0 },
+      "notify_sales" => { "skipped" => true },
+    )
   end
 end

@@ -2,32 +2,45 @@
 
 require_relative "worker"
 
-# > Write an example definition
-LEAD_ROUTING_DEFINITION = {
-  id: "customer-123",
+# > Define the first customer's workflow
+ACME_DEFINITION = {
+  customer_id: "acme",
   steps: [
-    { task: ENRICH_LEAD.name.to_s },
-    { task: CHECK_CRM.name.to_s },
-    { task: SCORE_LEAD.name.to_s, after: [ENRICH_LEAD.name.to_s, CHECK_CRM.name.to_s] },
+    { task: LOOK_UP_COMPANY.name.to_s },
     {
       task: NOTIFY_SALES.name.to_s,
-      after: [SCORE_LEAD.name.to_s],
-      skip_if: { step: SCORE_LEAD.name.to_s, field: "score", operator: "<", value: 50 },
+      after: [LOOK_UP_COMPANY.name.to_s],
+      skip_if: { step: LOOK_UP_COMPANY.name.to_s, field: "employees", operator: "<", value: 1000 },
     },
-    { task: SEND_FOLLOW_UP.name.to_s, after: [NOTIFY_SALES.name.to_s], delay_seconds: 2 },
     {
-      task: SEND_NURTURE_EMAIL.name.to_s,
-      after: [SCORE_LEAD.name.to_s],
-      skip_if: { step: SCORE_LEAD.name.to_s, field: "score", operator: ">=", value: 50 },
+      task: SEND_WELCOME_EMAIL.name.to_s,
+      after: [LOOK_UP_COMPANY.name.to_s],
+      skip_if: { step: LOOK_UP_COMPANY.name.to_s, field: "employees", operator: ">=", value: 1000 },
     },
-    { task: UPDATE_CRM.name.to_s, after: [SEND_FOLLOW_UP.name.to_s, SEND_NURTURE_EMAIL.name.to_s] },
+    { task: UPDATE_CRM.name.to_s, after: [NOTIFY_SALES.name.to_s, SEND_WELCOME_EMAIL.name.to_s] },
+  ],
+}.freeze
+# !!
+
+# > Define the second customer's workflow
+GLOBEX_DEFINITION = {
+  customer_id: "globex",
+  steps: [
+    { task: SEND_WELCOME_EMAIL.name.to_s },
+    { task: SEND_FOLLOW_UP_EMAIL.name.to_s, after: [SEND_WELCOME_EMAIL.name.to_s], delay_seconds: 2 },
+    { task: CHECK_CRM.name.to_s },
+    {
+      task: NOTIFY_SALES.name.to_s,
+      after: [CHECK_CRM.name.to_s],
+      skip_if: { step: CHECK_CRM.name.to_s, field: "previous_deals", operator: "<", value: 1 },
+    },
   ],
 }.freeze
 # !!
 
 # > Build a DAG from a definition
 STEP_LIBRARY = [
-  ENRICH_LEAD, CHECK_CRM, SCORE_LEAD, NOTIFY_SALES, SEND_FOLLOW_UP, SEND_NURTURE_EMAIL, UPDATE_CRM,
+  LOOK_UP_COMPANY, CHECK_CRM, NOTIFY_SALES, SEND_WELCOME_EMAIL, SEND_FOLLOW_UP_EMAIL, UPDATE_CRM,
 ].to_h { |step| [step.name.to_s, step] }.freeze
 
 def to_parent_condition(skip_if)
@@ -39,7 +52,7 @@ end
 
 def build_dag(definition)
   HATCHET.dynamic_dag(
-    name: "lead-routing-#{definition[:id]}",
+    name: "lead-routing-#{definition[:customer_id]}",
     tasks: definition[:steps].map do |step|
       Hatchet::DynamicDagTask.new(
         STEP_LIBRARY.fetch(step[:task]),

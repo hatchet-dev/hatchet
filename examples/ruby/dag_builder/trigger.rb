@@ -2,12 +2,19 @@
 
 require_relative "builder"
 
-# > Create the DAG when a customer saves
-saved_dag = build_dag(LEAD_ROUTING_DEFINITION).create.to_json
+# > Create a DAG when a customer saves
+SAVED_DAGS = [ACME_DEFINITION, GLOBEX_DEFINITION].to_h do |definition|
+  [definition[:customer_id], build_dag(definition).create.to_json]
+end
 
-# > Run the saved DAG
-dag = HATCHET.dynamic_dags.from_json(saved_dag, tasks: STEP_LIBRARY.values)
+# > Run a customer's DAG
+def route_lead(customer_id, lead)
+  dag = HATCHET.dynamic_dags.from_json(SAVED_DAGS.fetch(customer_id), tasks: STEP_LIBRARY.values)
 
-result = dag.run({ "email" => "ada@bigco.com" })
+  dag.run(lead)
+end
 
-puts dag.get_task_output(result, UPDATE_CRM)["last_message"]
+lead = { "email" => "ada@bigco.com" }
+
+puts route_lead("acme", lead)
+puts route_lead("globex", lead)

@@ -17,18 +17,27 @@ import UniversalTabs from "@/components/UniversalTabs";
 
 Lots of products let their users build their own workflows, often with a drag-and-drop editor. The tricky part is usually what happens after the user hits "Save": you have some JSON describing a graph, and you need to run it reliably, with retries, parallelism, branching, and some way of seeing what happened.
 
-In this cookbook, we'll build the backend for one of these. We'll write a small library of steps for routing sales leads, store each customer's workflow as data, and use [dynamic DAGs](/v1/dynamic-dags) to turn that data into a DAG that Hatchet runs. Here's the workflow our example customer has put together. It looks a lead up in two places at once, scores it, and then either hands it to sales and follows up later, or sends a nurture email. Both paths end by updating the CRM:
+In this cookbook, we'll build the backend for one of these. Our product lets each customer decide what should happen when they get a new lead. We'll write a small library of steps that they can choose from, store each customer's workflow as data, and use [dynamic DAGs](/v1/dynamic-dags) to turn that data into DAGs that Hatchet runs.
+
+We'll use two customers as an example. Acme mostly sells to big companies, so they look up the company first, and then either notify their sales team or send a welcome email, depending on its size:
 
 ```mermaid
 flowchart TD
-    A[enrich_lead] --> C[score_lead]
-    B[check_crm] --> C
-    C -->|score is 50 or higher| D[notify_sales]
-    C -->|score is below 50| E[send_nurture_email]
-    D -->|after a delay| F[send_follow_up]
-    F --> G[update_crm]
-    E --> G
+    A[look_up_company] -->|1000 employees or more| B[notify_sales]
+    A -->|fewer than 1000 employees| C[send_welcome_email]
+    B --> D[update_crm]
+    C --> D
 ```
+
+Globex welcomes everybody and follows up later, and only wants their sales team to hear about leads that they've done business with before:
+
+```mermaid
+flowchart TD
+    A[send_welcome_email] -->|after a delay| B[send_follow_up_email]
+    C[check_crm] -->|at least one previous deal| D[notify_sales]
+```
+
+Both workflows are made from the same steps, but they use different ones, in a different order, with different conditions. We don't want to write or deploy any code when a customer comes up with a third.
 
 ## Setup
 
@@ -63,13 +72,11 @@ The steps your users can choose from are [standalone tasks](/v1/tasks), and each
   </Tabs.Tab>
 </UniversalTabs>
 
-Some steps depend on the output of others. `score_lead` reads the outputs of `enrich_lead` and `check_crm`, so it only works if both are its parents. If a user leaves one of those connections out, `score_lead` will fail when it runs, so it's a good idea for your editor to enforce requirements like this one.
-
-`update_crm` is where the two branches come back together. Only one of its parents will have run, so it [checks which one was skipped](/v1/directed-acyclic-graphs#checking-if-a-parent-was-skipped) before reading an output.
+None of these steps know which other steps will run, or in what order, which is what lets customers arrange them however they like. If a step does need to read another step's output, it only works when that step is one of its parents, so your editor will need to enforce that.
 
 ### Register the step library
 
-The steps need to be registered by a [worker](/v1/workers) before you can create a DAG that uses them. The worker only needs to know about the steps, and not about any of the DAGs your users build, so you don't need to redeploy it when a user creates or changes a workflow.
+The steps need to be registered by a [worker](/v1/workers) before you can create a DAG that uses them. The worker only needs to know about the steps, and not about any of the DAGs your customers build, so you don't need to redeploy it when a customer creates or changes a workflow.
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
@@ -91,7 +98,7 @@ The steps need to be registered by a [worker](/v1/workers) before you can create
 
 ### Decide how to store a workflow
 
-Next, we need a format for the workflows your users build. This is what your editor would send to your backend, and it belongs to your application, so it can look however you like. Ours is a list of steps, where each step has the steps it runs after and, optionally, a delay and a rule for when to skip it.
+Next, we need a format for the workflows your customers build. This is what your editor would send to your backend, and it belongs to your application, so it can look however you like. Ours is a list of steps, where each step has the steps it runs after and, optionally, a delay and a rule for when to skip it.
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
@@ -113,34 +120,77 @@ Next, we need a format for the workflows your users build. This is what your edi
   </Tabs.Tab>
 </UniversalTabs>
 
-And here's the workflow from the diagram above in that format:
+In that format, Acme's workflow looks like this:
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
     <Snippet
-      src={snippets.python.dag_builder.builder.write_an_example_definition}
+      src={
+        snippets.python.dag_builder.builder.define_the_first_customers_workflow
+      }
     />
   </Tabs.Tab>
   <Tabs.Tab title="Typescript">
     <Snippet
-      src={snippets.typescript.dag_builder.builder.write_an_example_definition}
+      src={
+        snippets.typescript.dag_builder.builder
+          .define_the_first_customers_workflow
+      }
     />
   </Tabs.Tab>
   <Tabs.Tab title="Go">
-    <Snippet src={snippets.go.dag_builder.main.write_an_example_definition} />
+    <Snippet
+      src={snippets.go.dag_builder.main.define_the_first_customers_workflow}
+    />
   </Tabs.Tab>
   <Tabs.Tab title="Ruby">
     <Snippet
-      src={snippets.ruby.dag_builder.builder.write_an_example_definition}
+      src={
+        snippets.ruby.dag_builder.builder.define_the_first_customers_workflow
+      }
     />
   </Tabs.Tab>
 </UniversalTabs>
 
-`notify_sales` and `send_nurture_email` have opposite rules for when to skip them, so exactly one of them runs for each lead. `send_follow_up` doesn't need a rule of its own, since a step is skipped automatically if all of its parents were skipped. Its delay is only two seconds so that the example runs quickly, but in practice it might be a few days.
+The two rules are opposites, so exactly one of `notify_sales` and `send_welcome_email` runs for each lead, and `update_crm` runs after whichever one it was.
+
+And here's Globex's:
+
+<UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
+  <Tabs.Tab title="Python">
+    <Snippet
+      src={
+        snippets.python.dag_builder.builder.define_the_second_customers_workflow
+      }
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Typescript">
+    <Snippet
+      src={
+        snippets.typescript.dag_builder.builder
+          .define_the_second_customers_workflow
+      }
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Go">
+    <Snippet
+      src={snippets.go.dag_builder.main.define_the_second_customers_workflow}
+    />
+  </Tabs.Tab>
+  <Tabs.Tab title="Ruby">
+    <Snippet
+      src={
+        snippets.ruby.dag_builder.builder.define_the_second_customers_workflow
+      }
+    />
+  </Tabs.Tab>
+</UniversalTabs>
+
+The delay is only two seconds so that the example runs quickly, but in practice it might be a few days.
 
 ### Turn the definition into a DAG
 
-To build the DAG, we look up each step's task by name, translate the skip rule into a [parent condition](/v1/directed-acyclic-graphs#branching-with-parent-conditions), and translate the delay into a sleep condition.
+A single function builds the DAG for every customer. We look up each step's task by name, translate the skip rule into a [parent condition](/v1/directed-acyclic-graphs#branching-with-parent-conditions), and translate the delay into a sleep condition.
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
@@ -169,63 +219,63 @@ There are a few things to watch out for here:
 
 - **Don't let users type expressions.** Hatchet doesn't check condition expressions when you create a DAG, and a skip expression that can't be evaluated counts as not matching, so the step _runs_. Have users pick a field, an operator, and a value in your editor, and build the expression from those. You should also check on your end that the field exists on the step's output.
 - **Make the step that a rule refers to a parent.** The condition is evaluated against the output of that step, so it also needs to be one of the parents.
-- **Give each customer's DAG its own name.** Creating a DAG with a name that's already in use by another dynamic DAG replaces it, so we include the definition's ID in the name.
+- **Give each customer's DAG its own name.** Creating a DAG with a name that's already in use by another dynamic DAG replaces it, so we include the customer's ID in the name.
 
-### Create the DAG when a customer saves
+### Create a DAG when a customer saves
 
-When a customer saves their workflow, build the DAG, create it, and store its JSON next to the definition in your database.
+When a customer saves their workflow, build the DAG, create it, and store its JSON next to the definition in your database. We'll use a map in place of a database here.
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
     <Snippet
       src={
-        snippets.python.dag_builder.trigger.create_the_dag_when_a_customer_saves
+        snippets.python.dag_builder.trigger.create_a_dag_when_a_customer_saves
       }
     />
   </Tabs.Tab>
   <Tabs.Tab title="Typescript">
     <Snippet
       src={
-        snippets.typescript.dag_builder.run.create_the_dag_when_a_customer_saves
+        snippets.typescript.dag_builder.run.create_a_dag_when_a_customer_saves
       }
     />
   </Tabs.Tab>
   <Tabs.Tab title="Go">
     <Snippet
-      src={snippets.go.dag_builder.main.create_the_dag_when_a_customer_saves}
+      src={snippets.go.dag_builder.main.create_a_dag_when_a_customer_saves}
     />
   </Tabs.Tab>
   <Tabs.Tab title="Ruby">
     <Snippet
-      src={
-        snippets.ruby.dag_builder.trigger.create_the_dag_when_a_customer_saves
-      }
+      src={snippets.ruby.dag_builder.trigger.create_a_dag_when_a_customer_saves}
     />
   </Tabs.Tab>
 </UniversalTabs>
 
 This is also the point at which Hatchet checks the DAG. Creating it fails if it contains a cycle, or if one of its steps hasn't been registered by a worker, so you can show the customer an error right away instead of when the workflow first runs.
 
-### Run the saved DAG
+### Run a customer's DAG
 
-When a new lead comes in, load the JSON, rebuild the DAG, and run it. Rebuilding doesn't call Hatchet, and you can pass in the whole step library even if the customer's workflow only uses some of it.
+When a customer gets a new lead, load the JSON for that customer, rebuild the DAG, and run it. Rebuilding doesn't call Hatchet, and you can pass in the whole step library even if the customer's workflow only uses some of it.
 
 <UniversalTabs items={["Python", "Typescript", "Go", "Ruby"]} variant="hidden">
   <Tabs.Tab title="Python">
-    <Snippet src={snippets.python.dag_builder.trigger.run_the_saved_dag} />
+    <Snippet src={snippets.python.dag_builder.trigger.run_a_customers_dag} />
   </Tabs.Tab>
   <Tabs.Tab title="Typescript">
-    <Snippet src={snippets.typescript.dag_builder.run.run_the_saved_dag} />
+    <Snippet src={snippets.typescript.dag_builder.run.run_a_customers_dag} />
   </Tabs.Tab>
   <Tabs.Tab title="Go">
-    <Snippet src={snippets.go.dag_builder.main.run_the_saved_dag} />
+    <Snippet src={snippets.go.dag_builder.main.run_a_customers_dag} />
   </Tabs.Tab>
   <Tabs.Tab title="Ruby">
-    <Snippet src={snippets.ruby.dag_builder.trigger.run_the_saved_dag} />
+    <Snippet src={snippets.ruby.dag_builder.trigger.run_a_customers_dag} />
   </Tabs.Tab>
 </UniversalTabs>
 
-A lead from a big company gets a high score, so it goes to sales and gets a follow-up, and `send_nurture_email` is skipped. For a lead from a small company, `notify_sales` and `send_follow_up` are skipped instead. `update_crm` runs either way. Each run shows up in the dashboard as a regular DAG.
+We run the same lead through both workflows, and get different results. The lead works at a big company, so Acme notifies their sales team and skips the welcome email. Globex hasn't done business with them before, so they get the welcome email and the follow-up, and Globex's sales team isn't notified.
+
+Each run shows up in the dashboard as a regular DAG, under the name of that customer's workflow.
 
 </Steps>
 

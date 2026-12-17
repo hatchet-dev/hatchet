@@ -15,7 +15,7 @@ type LeadInput struct {
 	Email string `json:"email"`
 }
 
-type EnrichedLead struct {
+type Company struct {
 	Employees int `json:"employees"`
 }
 
@@ -23,16 +23,12 @@ type CustomerHistory struct {
 	PreviousDeals int `json:"previous_deals"`
 }
 
-type LeadScore struct {
-	Score int `json:"score"`
-}
-
 type SentMessage struct {
 	Message string `json:"message"`
 }
 
 type CrmRecord struct {
-	LastMessage string `json:"last_message"`
+	Email string `json:"email"`
 }
 
 // !!
@@ -53,8 +49,8 @@ type StepDefinition struct {
 }
 
 type DagDefinition struct {
-	Id    string           `json:"id"`
-	Steps []StepDefinition `json:"steps"`
+	CustomerId string           `json:"customer_id"`
+	Steps      []StepDefinition `json:"steps"`
 }
 
 // !!
@@ -98,7 +94,7 @@ func buildDag(client *hatchet.Client, stepLibrary map[string]*hatchet.Standalone
 		}
 	}
 
-	return client.NewDynamicDag("lead-routing-"+definition.Id, tasks)
+	return client.NewDynamicDag("lead-routing-"+definition.CustomerId, tasks)
 }
 
 // !!
@@ -110,39 +106,23 @@ func main() {
 	}
 
 	// > Define the step library
-	enrichLead := client.NewStandaloneTask("enrich-lead",
-		func(ctx hatchet.Context, input LeadInput) (EnrichedLead, error) {
+	lookUpCompany := client.NewStandaloneTask("look-up-company",
+		func(ctx hatchet.Context, input LeadInput) (Company, error) {
 			if strings.HasSuffix(input.Email, "@bigco.com") {
-				return EnrichedLead{Employees: 5000}, nil
+				return Company{Employees: 5000}, nil
 			}
 
-			return EnrichedLead{Employees: 10}, nil
+			return Company{Employees: 10}, nil
 		},
 	)
 
 	checkCrm := client.NewStandaloneTask("check-crm",
 		func(ctx hatchet.Context, input LeadInput) (CustomerHistory, error) {
-			if strings.HasSuffix(input.Email, "@bigco.com") {
-				return CustomerHistory{PreviousDeals: 1}, nil
+			if strings.HasSuffix(input.Email, "@smallco.com") {
+				return CustomerHistory{PreviousDeals: 2}, nil
 			}
 
 			return CustomerHistory{}, nil
-		},
-	)
-
-	scoreLead := client.NewStandaloneTask("score-lead",
-		func(ctx hatchet.Context, input LeadInput) (LeadScore, error) {
-			var enriched EnrichedLead
-			if err := ctx.ParentOutput(enrichLead, &enriched); err != nil {
-				return LeadScore{}, err
-			}
-
-			var history CustomerHistory
-			if err := ctx.ParentOutput(checkCrm, &history); err != nil {
-				return LeadScore{}, err
-			}
-
-			return LeadScore{Score: min(enriched.Employees/100+history.PreviousDeals*25, 100)}, nil
 		},
 	)
 
@@ -152,35 +132,25 @@ func main() {
 		},
 	)
 
-	sendFollowUp := client.NewStandaloneTask("send-follow-up",
-		func(ctx hatchet.Context, input LeadInput) (SentMessage, error) {
-			return SentMessage{Message: fmt.Sprintf("Do you have time for a call, %s?", input.Email)}, nil
-		},
-	)
-
-	sendNurtureEmail := client.NewStandaloneTask("send-nurture-email",
+	sendWelcomeEmail := client.NewStandaloneTask("send-welcome-email",
 		func(ctx hatchet.Context, input LeadInput) (SentMessage, error) {
 			return SentMessage{Message: fmt.Sprintf("Welcome, %s!", input.Email)}, nil
 		},
 	)
 
-	updateCrm := client.NewStandaloneTask("update-crm",
-		func(ctx hatchet.Context, input LeadInput) (CrmRecord, error) {
-			lastStep := sendFollowUp
-			if ctx.WasSkipped(sendFollowUp) {
-				lastStep = sendNurtureEmail
-			}
-
-			var sent SentMessage
-			if err := ctx.ParentOutput(lastStep, &sent); err != nil {
-				return CrmRecord{}, err
-			}
-
-			return CrmRecord{LastMessage: sent.Message}, nil
+	sendFollowUpEmail := client.NewStandaloneTask("send-follow-up-email",
+		func(ctx hatchet.Context, input LeadInput) (SentMessage, error) {
+			return SentMessage{Message: fmt.Sprintf("Any questions, %s?", input.Email)}, nil
 		},
 	)
 
-	steps := []*hatchet.StandaloneTask{enrichLead, checkCrm, scoreLead, notifySales, sendFollowUp, sendNurtureEmail, updateCrm}
+	updateCrm := client.NewStandaloneTask("update-crm",
+		func(ctx hatchet.Context, input LeadInput) (CrmRecord, error) {
+			return CrmRecord{Email: input.Email}, nil
+		},
+	)
+
+	steps := []*hatchet.StandaloneTask{lookUpCompany, checkCrm, notifySales, sendWelcomeEmail, sendFollowUpEmail, updateCrm}
 
 	stepLibrary := map[string]*hatchet.StandaloneTask{}
 	for _, step := range steps {
@@ -190,7 +160,7 @@ func main() {
 
 	// > Register the step library
 	worker, err := client.NewWorker("dag-builder-worker",
-		hatchet.WithWorkflows(enrichLead, checkCrm, scoreLead, notifySales, sendFollowUp, sendNurtureEmail, updateCrm),
+		hatchet.WithWorkflows(lookUpCompany, checkCrm, notifySales, sendWelcomeEmail, sendFollowUpEmail, updateCrm),
 	)
 	if err != nil {
 		log.Fatalf("failed to create worker: %v", err)
@@ -204,70 +174,91 @@ func main() {
 
 	ctx := context.Background()
 
-	// > Write an example definition
-	leadRoutingDefinition := DagDefinition{
-		Id: "customer-123",
+	// > Define the first customer's workflow
+	acmeDefinition := DagDefinition{
+		CustomerId: "acme",
 		Steps: []StepDefinition{
-			{Task: enrichLead.GetTaskName()},
-			{Task: checkCrm.GetTaskName()},
-			{Task: scoreLead.GetTaskName(), After: []string{enrichLead.GetTaskName(), checkCrm.GetTaskName()}},
+			{Task: lookUpCompany.GetTaskName()},
 			{
 				Task:   notifySales.GetTaskName(),
-				After:  []string{scoreLead.GetTaskName()},
-				SkipIf: &SkipIf{Step: scoreLead.GetTaskName(), Field: "score", Operator: "<", Value: 50},
+				After:  []string{lookUpCompany.GetTaskName()},
+				SkipIf: &SkipIf{Step: lookUpCompany.GetTaskName(), Field: "employees", Operator: "<", Value: 1000},
 			},
-			{Task: sendFollowUp.GetTaskName(), After: []string{notifySales.GetTaskName()}, DelaySeconds: 2},
 			{
-				Task:   sendNurtureEmail.GetTaskName(),
-				After:  []string{scoreLead.GetTaskName()},
-				SkipIf: &SkipIf{Step: scoreLead.GetTaskName(), Field: "score", Operator: ">=", Value: 50},
+				Task:   sendWelcomeEmail.GetTaskName(),
+				After:  []string{lookUpCompany.GetTaskName()},
+				SkipIf: &SkipIf{Step: lookUpCompany.GetTaskName(), Field: "employees", Operator: ">=", Value: 1000},
 			},
-			{Task: updateCrm.GetTaskName(), After: []string{sendFollowUp.GetTaskName(), sendNurtureEmail.GetTaskName()}},
+			{Task: updateCrm.GetTaskName(), After: []string{notifySales.GetTaskName(), sendWelcomeEmail.GetTaskName()}},
 		},
 	}
-
 	// !!
 
-	// > Create the DAG when a customer saves
-	dag, err := buildDag(client, stepLibrary, leadRoutingDefinition)
-	if err != nil {
-		log.Fatalf("failed to build dag: %v", err)
-	}
-
-	created, err := dag.Create(ctx)
-	if err != nil {
-		log.Fatalf("failed to create dag: %v", err)
-	}
-
-	savedDag, err := created.ToJSON()
-	if err != nil {
-		log.Fatalf("failed to serialize dag: %v", err)
-	}
-	// !!
-
-	// > Run the saved DAG
-	rebuilt, err := client.DynamicDags().FromJSON(savedDag, steps)
-	if err != nil {
-		log.Fatalf("failed to rebuild dag: %v", err)
-	}
-
-	result, err := rebuilt.Run(ctx, LeadInput{Email: "ada@bigco.com"})
-	if err != nil {
-		log.Fatalf("failed to run dag: %v", err)
+	// > Define the second customer's workflow
+	globexDefinition := DagDefinition{
+		CustomerId: "globex",
+		Steps: []StepDefinition{
+			{Task: sendWelcomeEmail.GetTaskName()},
+			{Task: sendFollowUpEmail.GetTaskName(), After: []string{sendWelcomeEmail.GetTaskName()}, DelaySeconds: 2},
+			{Task: checkCrm.GetTaskName()},
+			{
+				Task:   notifySales.GetTaskName(),
+				After:  []string{checkCrm.GetTaskName()},
+				SkipIf: &SkipIf{Step: checkCrm.GetTaskName(), Field: "previous_deals", Operator: "<", Value: 1},
+			},
+		},
 	}
 	// !!
 
-	updateCrmResult, err := rebuilt.GetTaskOutput(result, updateCrm)
-	if err != nil {
-		log.Fatalf("failed to get task output: %v", err)
+	// > Create a DAG when a customer saves
+	savedDags := map[string][]byte{}
+
+	for _, definition := range []DagDefinition{acmeDefinition, globexDefinition} {
+		dag, err := buildDag(client, stepLibrary, definition)
+		if err != nil {
+			log.Fatalf("failed to build dag: %v", err)
+		}
+
+		created, err := dag.Create(ctx)
+		if err != nil {
+			log.Fatalf("failed to create dag: %v", err)
+		}
+
+		savedDag, err := created.ToJSON()
+		if err != nil {
+			log.Fatalf("failed to serialize dag: %v", err)
+		}
+
+		savedDags[definition.CustomerId] = savedDag
+	}
+	// !!
+
+	// > Run a customer's DAG
+	routeLead := func(customerId string, lead LeadInput) (*hatchet.WorkflowResult, error) {
+		dag, err := client.DynamicDags().FromJSON(savedDags[customerId], steps)
+		if err != nil {
+			return nil, err
+		}
+
+		return dag.Run(ctx, lead)
 	}
 
-	var record CrmRecord
-	if err := updateCrmResult.Into(&record); err != nil {
-		log.Fatalf("failed to decode task output: %v", err)
-	}
+	lead := LeadInput{Email: "ada@bigco.com"}
 
-	fmt.Println(record.LastMessage)
+	for _, customerId := range []string{"acme", "globex"} {
+		result, err := routeLead(customerId, lead)
+		if err != nil {
+			log.Fatalf("failed to route lead: %v", err)
+		}
+
+		var notifySalesOutput map[string]any
+		if err := result.TaskOutput(notifySales.GetTaskName()).Into(&notifySalesOutput); err != nil {
+			log.Fatalf("failed to decode task output: %v", err)
+		}
+
+		fmt.Println(customerId, notifySalesOutput)
+	}
+	// !!
 
 	if err := stopWorker(); err != nil {
 		log.Fatalf("failed to stop worker: %v", err)

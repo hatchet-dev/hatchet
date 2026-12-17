@@ -6,12 +6,11 @@ from pydantic import BaseModel
 from examples.dag_builder.worker import (
     LeadInput,
     check_crm,
-    enrich_lead,
     hatchet,
+    look_up_company,
     notify_sales,
-    score_lead,
-    send_follow_up,
-    send_nurture_email,
+    send_follow_up_email,
+    send_welcome_email,
     update_crm,
 )
 from hatchet_sdk import (
@@ -39,35 +38,53 @@ class StepDefinition(BaseModel):
 
 
 class DagDefinition(BaseModel):
-    id: str
+    customer_id: str
     steps: list[StepDefinition]
 
 
 
-# > Write an example definition
-lead_routing_definition = DagDefinition(
-    id="customer-123",
+# > Define the first customer's workflow
+acme_definition = DagDefinition(
+    customer_id="acme",
     steps=[
-        StepDefinition(task=enrich_lead.name),
-        StepDefinition(task=check_crm.name),
-        StepDefinition(task=score_lead.name, after=[enrich_lead.name, check_crm.name]),
+        StepDefinition(task=look_up_company.name),
         StepDefinition(
             task=notify_sales.name,
-            after=[score_lead.name],
-            skip_if=SkipIf(step=score_lead.name, field="score", operator="<", value=50),
-        ),
-        StepDefinition(
-            task=send_follow_up.name, after=[notify_sales.name], delay_seconds=2
-        ),
-        StepDefinition(
-            task=send_nurture_email.name,
-            after=[score_lead.name],
+            after=[look_up_company.name],
             skip_if=SkipIf(
-                step=score_lead.name, field="score", operator=">=", value=50
+                step=look_up_company.name, field="employees", operator="<", value=1000
             ),
         ),
         StepDefinition(
-            task=update_crm.name, after=[send_follow_up.name, send_nurture_email.name]
+            task=send_welcome_email.name,
+            after=[look_up_company.name],
+            skip_if=SkipIf(
+                step=look_up_company.name, field="employees", operator=">=", value=1000
+            ),
+        ),
+        StepDefinition(
+            task=update_crm.name, after=[notify_sales.name, send_welcome_email.name]
+        ),
+    ],
+)
+
+# > Define the second customer's workflow
+globex_definition = DagDefinition(
+    customer_id="globex",
+    steps=[
+        StepDefinition(task=send_welcome_email.name),
+        StepDefinition(
+            task=send_follow_up_email.name,
+            after=[send_welcome_email.name],
+            delay_seconds=2,
+        ),
+        StepDefinition(task=check_crm.name),
+        StepDefinition(
+            task=notify_sales.name,
+            after=[check_crm.name],
+            skip_if=SkipIf(
+                step=check_crm.name, field="previous_deals", operator="<", value=1
+            ),
         ),
     ],
 )
@@ -76,12 +93,11 @@ lead_routing_definition = DagDefinition(
 STEP_LIBRARY: dict[str, Standalone[LeadInput, Any]] = {
     step.name: step
     for step in (
-        enrich_lead,
+        look_up_company,
         check_crm,
-        score_lead,
         notify_sales,
-        send_follow_up,
-        send_nurture_email,
+        send_welcome_email,
+        send_follow_up_email,
         update_crm,
     )
 }
@@ -96,7 +112,7 @@ def to_parent_condition(skip_if: SkipIf) -> ParentCondition:
 
 def build_dag(definition: DagDefinition) -> DynamicDag[LeadInput]:
     return hatchet.dynamic_dag(
-        name=f"lead-routing-{definition.id}",
+        name=f"lead-routing-{definition.customer_id}",
         tasks=[
             DynamicDagTask(
                 STEP_LIBRARY[step.task],
