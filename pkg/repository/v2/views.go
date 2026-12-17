@@ -122,6 +122,12 @@ type ViewController interface {
 	// error IsTaskNotFinal accepts; a run that is no durable task as ErrNotDurableTask; a position
 	// or generation the log has not as ErrNoSuchBranch.
 	BranchDurableTask(ctx context.Context, tenantID, taskID uuid.UUID, generation int32, position int64) (int32, error)
+	EvictTask(ctx context.Context, tenantID, taskID uuid.UUID, invocation int32, reason string) (bool, error)
+	RestoreTask(ctx context.Context, tenantID, taskID uuid.UUID) (bool, error)
+	PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) error
+	GetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress) (*StreamState, error)
+	ReadStream(ctx context.Context, tenantID uuid.UUID, st *StreamState, after StreamCursor, limit int) ([]StreamEntry, error)
+	ResetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress, at *StreamCursor) error
 
 	// RegisterWorker appends WORKER_REGISTERED and creates the worker with its actions, slots
 	// and labels.
@@ -147,8 +153,10 @@ type ViewController interface {
 	// reports how many it added and removed. A change past maxActions across the worker's operator
 	// returns an *ActionBudgetError; negative is no bound.
 	PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, add, remove []string, maxActions int64) (int, int, error)
-	// PauseWorker stops the scheduler assigning to an operator worker, or lets it assign again.
+	// PauseWorker stops the scheduler assigning to a worker, or lets it assign again.
 	PauseWorker(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, paused bool) error
+	// PauseTaskVersions pauses or resumes a definition: its tasks stay queued while it is paused.
+	PauseTaskVersions(ctx context.Context, tenantID uuid.UUID, namespace, name string, opts PauseTaskVersionOpts) error
 
 	// PutRateLimit appends RATE_LIMIT_PUT and sets the key's limit and window.
 	PutRateLimit(ctx context.Context, tenantID uuid.UUID, namespace, key string, limit int32, window time.Duration) error

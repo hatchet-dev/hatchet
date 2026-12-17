@@ -301,6 +301,11 @@ type ConfigRepository interface {
 	PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error)
 	GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error)
 	Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error)
+	// GetRow is a version's row as it is now, uncached; nil when no version has the id.
+	GetRow(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error)
+	SetDynamicDAG(ctx context.Context, versionID uuid.UUID, request []byte) error
+	DynamicDAG(ctx context.Context, versionID uuid.UUID) ([]byte, error)
+	NameTakenByOther(ctx context.Context, tenantID uuid.UUID, namespace, name string) (bool, error)
 	ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error)
 	// DescribeVersions is what the OLAP writer projects of the given versions, by id; a version
 	// that does not exist has no entry.
@@ -1145,6 +1150,53 @@ func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, na
 
 func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error) {
 	return r.getIn(ctx, r.pool, id)
+}
+
+func (r *configRepository) GetRow(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error) {
+	row, err := r.queries.GetTaskVersionByID(ctx, r.pool, id)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	return row, err
+}
+
+// SetDynamicDAG marks a registered DAG version as dynamic, keeping the request it was created with.
+func (r *configRepository) SetDynamicDAG(ctx context.Context, versionID uuid.UUID, request []byte) error {
+	return r.queries.SetDynamicDAGRequest(ctx, r.pool, sqlcv2.SetDynamicDAGRequestParams{TaskVersionID: versionID, Request: request})
+}
+
+// DynamicDAG is the request a dynamic DAG version was created with, nil for a version that is no
+// dynamic DAG.
+func (r *configRepository) DynamicDAG(ctx context.Context, versionID uuid.UUID) ([]byte, error) {
+	row, err := r.queries.GetDAGVersion(ctx, r.pool, versionID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return row.DynamicRequest, nil
+}
+
+// NameTakenByOther reports whether the name's latest version is anything but a dynamic DAG: a
+// dynamic DAG may not take over another workflow's name.
+func (r *configRepository) NameTakenByOther(ctx context.Context, tenantID uuid.UUID, namespace, name string) (bool, error) {
+	row, err := r.queries.GetLatestDAGKind(ctx, r.pool, sqlcv2.GetLatestDAGKindParams{TenantID: tenantID, Namespace: namespace, Name: name})
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return !row.IsDynamic, nil
 }
 
 // getIn is Get reading through db: a transaction that needs a config reads it itself, as one

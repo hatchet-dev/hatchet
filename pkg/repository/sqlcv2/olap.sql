@@ -250,6 +250,7 @@ INSERT INTO v2_olap_event (
     chunk_id,
     id,
     key,
+    scope,
     additional_metadata
 ) VALUES (
     @tenant_id::uuid,
@@ -258,6 +259,7 @@ INSERT INTO v2_olap_event (
     @chunk_id::bigint,
     @id::uuid,
     @key::text,
+    sqlc.narg('scope')::text,
     sqlc.narg('additional_metadata')::jsonb
 ) ON CONFLICT (id) DO NOTHING;
 

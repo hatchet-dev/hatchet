@@ -421,9 +421,9 @@ type ConfigFileRuntime struct {
 	// before deleting it (the API lists a down worker for 24 hours). Zero keeps every row.
 	V2WorkerRetention time.Duration `mapstructure:"v2WorkerRetention" json:"v2WorkerRetention,omitempty" default:"24h"`
 
-	// V2SchedulerWriter is how the v2 scheduler writes its passes: namespace (the default),
-	// partition, slots or sqlguard. All but namespace are experiments (repov2.WritePath).
-	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"namespace"`
+	// V2SchedulerWriter is how the v2 scheduler writes its passes: partition (the default), slots,
+	// sqlguard or namespace (repov2.WritePath).
+	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"partition"`
 
 	// V2IdleInTransactionTimeout is the idle_in_transaction_session_timeout of the v2 engine's
 	// database connections.

@@ -551,6 +551,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 			ChunkID:            row.ChunkID,
 			ID:                 row.TopicID,
 			Key:                h.Key,
+			Scope:              pgtype.Text{String: derefString(h.Scope), Valid: h.Scope != nil},
 			AdditionalMetadata: h.AdditionalMetadata,
 		}})
 	}

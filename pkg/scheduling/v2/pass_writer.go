@@ -3,6 +3,7 @@ package v2
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,13 +14,19 @@ import (
 // holds its locks long enough to hold up the workers' reports.
 const maxWriteDecisions = 1000
 
+// passWriters is how many writes a partition's writer has in flight at once: a write that waits on
+// the database holds up only the passes it took, and the others go on in the remaining writes.
+const passWriters = 10
+
 var errWriterStopped = errors.New("the partition's writer has stopped")
 
 // passWriter writes the passes of one partition's namespaces. A loop hands it its pass and waits
 // for the pass's own result, since it applies what was written before it decides again. The writer
-// writes one transaction at a time, and each takes every pass that queued while the last one ran:
-// the slower the database, the more each write carries, and a loop that waits for its write keeps
-// deciding nothing stale meanwhile.
+// is passWriters loops on one queue, each writing one transaction at a time that takes every pass
+// queued while it was busy: the slower the database, the more each write carries, and a loop that
+// waits for its write keeps deciding nothing stale meanwhile. A pass goes to whichever loop is free,
+// and waits while none is. The loops need no coordination: a namespace has one pass in flight, so
+// its passes are never in two writes at once, and different namespaces' passes touch different rows.
 type passWriter struct {
 	repo  repov2.Repository
 	stats *writeStats
@@ -43,7 +50,7 @@ type passResult struct {
 // other: the loops then write their own passes.
 func newPassWriterFor(path repov2.WritePath, repo repov2.Repository, stats *writeStats, slots chan struct{}) *passWriter {
 	switch path {
-	case repov2.WritePathPartition:
+	case repov2.WritePathPartition, "":
 		return newPassWriter(repo, stats)
 	case repov2.WritePathSlots:
 		w := newPassWriter(repo, stats)
@@ -64,6 +71,17 @@ func newPassWriter(repo repov2.Repository, stats *writeStats) *passWriter {
 func (w *passWriter) run(ctx context.Context) {
 	defer close(w.done)
 
+	var wg sync.WaitGroup
+
+	for range passWriters {
+		wg.Go(func() { w.loop(ctx) })
+	}
+
+	wg.Wait()
+}
+
+// loop is one of the writer's loops: it writes the passes it takes until ctx ends.
+func (w *passWriter) loop(ctx context.Context) {
 	for {
 		var batch []*passRequest
 

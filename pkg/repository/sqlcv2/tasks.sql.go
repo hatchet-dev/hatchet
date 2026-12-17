@@ -403,6 +403,7 @@ const listActiveRunsByNamespace = `-- name: ListActiveRunsByNamespace :many
 SELECT
     t.id,
     t.status,
+    t.task_version_id,
     t.action_id,
     t.priority,
     t.worker_id,
@@ -449,6 +450,7 @@ type ListActiveRunsByNamespaceParams struct {
 type ListActiveRunsByNamespaceRow struct {
 	ID                  uuid.UUID          `json:"id"`
 	Status              V2RunActiveStatus  `json:"status"`
+	TaskVersionID       uuid.UUID          `json:"task_version_id"`
 	ActionID            pgtype.Text        `json:"action_id"`
 	Priority            int32              `json:"priority"`
 	WorkerID            *uuid.UUID         `json:"worker_id"`
@@ -485,6 +487,7 @@ func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg Li
 		if err := rows.Scan(
 			&i.ID,
 			&i.Status,
+			&i.TaskVersionID,
 			&i.ActionID,
 			&i.Priority,
 			&i.WorkerID,

@@ -22,14 +22,22 @@ const (
 	EventKindTaskAssignmentLost EventKind = 18
 	// EventKindTaskTimeoutRefreshed moves the current attempt's execution deadline (RefreshTimeout)
 	EventKindTaskTimeoutRefreshed EventKind = 19
+	// EventKindTaskEvicted: a durable task's worker gave it up while it waits (EvictTask)
+	EventKindTaskEvicted EventKind = 20
 
 	EventKindDurableEntryCreated   EventKind = 30
 	EventKindDurableEntrySatisfied EventKind = 31
+
+	// EventKindStreamMessage is a durable stream's message (PublishStream)
+	EventKindStreamMessage EventKind = 40
 
 	EventKindUserEventReceived EventKind = 50
 
 	EventKindRateLimitPut    EventKind = 60
 	EventKindRateLimitPaused EventKind = 61
+
+	// EventKindTaskVersionPaused pauses or resumes a definition's versions (PauseTaskVersions)
+	EventKindTaskVersionPaused EventKind = 70
 
 	EventKindWorkerRegistered EventKind = 80
 	EventKindWorkerUp         EventKind = 81

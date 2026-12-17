@@ -165,6 +165,10 @@ SELECT
     w.readable_data_key,
     w.expression,
     w.event_key,
+    w.event_scope,
+    w.matched_chunk_id,
+    w.matched_topic_id,
+    w.matched_event_id,
     w.sleep_until,
     w.registered_at,
     w.last_event_id
@@ -210,6 +214,10 @@ SELECT
     w.readable_data_key,
     w.expression,
     w.event_key,
+    w.event_scope,
+    w.matched_chunk_id,
+    w.matched_topic_id,
+    w.matched_event_id,
     w.sleep_until,
     w.registered_at,
     w.last_event_id
@@ -238,6 +246,10 @@ INSERT INTO v2_wait_condition (
     readable_data_key,
     expression,
     event_key,
+    event_scope,
+    matched_chunk_id,
+    matched_topic_id,
+    matched_event_id,
     sleep_until,
     registered_at,
     last_event_id,
@@ -253,6 +265,10 @@ INSERT INTO v2_wait_condition (
     @readable_data_key::text,
     sqlc.narg('expression')::text,
     sqlc.narg('event_key')::text,
+    sqlc.narg('event_scope')::text,
+    sqlc.narg('matched_chunk_id')::bigint,
+    sqlc.narg('matched_topic_id')::uuid,
+    sqlc.narg('matched_event_id')::bigint,
     sqlc.narg('sleep_until')::timestamptz,
     @registered_at::timestamptz,
     currval((@event_sequence::text)::regclass),
@@ -282,3 +298,32 @@ WHERE
     AND kind = 'USER_EVENT'
     AND event_key = ANY(@event_keys::text[])
     AND expression IS NOT NULL;
+
+-- name: ListLookbackEvents :many
+-- The events of a namespace on a key since an instant (as a UUIDv7 bound), newest first: what a
+-- durable wait's lookback can be satisfied by.
+SELECT
+    id,
+    chunk_id,
+    last_event_id,
+    scope
+FROM
+    v2_olap_event
+WHERE
+    tenant_namespace_id = @tenant_namespace_id::bigint
+    AND key = @key::text
+    AND id >= @since_id::uuid
+    AND (sqlc.narg('scope')::text IS NULL OR scope = sqlc.narg('scope')::text)
+ORDER BY
+    id DESC
+LIMIT @lim::int;
+
+-- name: CountWaitConditionsForTask :one
+-- The conditions a durable task still waits on, children included: none, and nothing will move its
+-- log on.
+SELECT
+    COUNT(*)::bigint
+FROM
+    v2_wait_condition
+WHERE
+    task_id = @task_id::uuid;

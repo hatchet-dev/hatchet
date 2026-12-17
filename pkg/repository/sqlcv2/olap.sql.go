@@ -357,7 +357,7 @@ func (q *Queries) GetOLAPCursor(ctx context.Context, db DBTX, arg GetOLAPCursorP
 const getOLAPEvent = `-- name: GetOLAPEvent :one
 
 SELECT
-    tenant_id, tenant_namespace_id, last_event_id, chunk_id, id, key, additional_metadata
+    tenant_id, tenant_namespace_id, last_event_id, chunk_id, id, key, scope, additional_metadata
 FROM
     v2_olap_event
 WHERE
@@ -384,6 +384,7 @@ func (q *Queries) GetOLAPEvent(ctx context.Context, db DBTX, arg GetOLAPEventPar
 		&i.ChunkID,
 		&i.ID,
 		&i.Key,
+		&i.Scope,
 		&i.AdditionalMetadata,
 	)
 	return &i, err
@@ -853,7 +854,7 @@ func (q *Queries) ListOLAPEventKeys(ctx context.Context, db DBTX, arg ListOLAPEv
 
 const listOLAPEvents = `-- name: ListOLAPEvents :many
 SELECT
-    e.tenant_id, e.tenant_namespace_id, e.last_event_id, e.chunk_id, e.id, e.key, e.additional_metadata
+    e.tenant_id, e.tenant_namespace_id, e.last_event_id, e.chunk_id, e.id, e.key, e.scope, e.additional_metadata
 FROM
     v2_olap_event e
 JOIN (
@@ -957,6 +958,7 @@ func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEvent
 			&i.ChunkID,
 			&i.ID,
 			&i.Key,
+			&i.Scope,
 			&i.AdditionalMetadata,
 		); err != nil {
 			return nil, err

@@ -26,6 +26,11 @@ type scheduler struct {
 
 	tasks  map[uuid.UUID]*task
 	queues map[string]*list.List // action id -> queued tasks, by priority then age
+	// assigned are the tasks in state taskAssigned or taskEvicted (the only ones the per-pass
+	// timeout, orphan and overrun scans can act on); pendingTasks are the tasks with a decision
+	// pending. Both make the pass O(decisions + assigned) instead of O(tasks in memory).
+	assigned     map[uuid.UUID]*task
+	pendingTasks map[uuid.UUID]*task
 	// backoff are the retried tasks waiting for their retryAt, out of their queues
 	backoff map[uuid.UUID]*task
 	// workers are the UP workers by topic, the key their events arrive under; byID is the same
@@ -50,6 +55,10 @@ type scheduler struct {
 	bySlot map[int64]*task
 	// rateLimits are by key
 	rateLimits map[string]*rateLimit
+	// pauses are the definition versions' pause states, by version
+	pauses map[uuid.UUID]versionPause
+	// restores are the evicted tasks whose log has moved on, to be queued again
+	restores map[uuid.UUID]struct{}
 
 	// waits are the durable waits on sleeps and user events held in memory, by task then node:
 	// every wait with an event condition, and the waits on sleeps alone whose first sleep is due
@@ -85,6 +94,8 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		maxReassignments:  opts.MaxReassignments,
 		tasks:             make(map[uuid.UUID]*task),
 		queues:            make(map[string]*list.List),
+		assigned:          make(map[uuid.UUID]*task),
+		pendingTasks:      make(map[uuid.UUID]*task),
 		backoff:           make(map[uuid.UUID]*task),
 		workers:           make(map[uuid.UUID]*worker),
 		byID:              make(map[uuid.UUID]*worker),
@@ -98,6 +109,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		waitHorizon:       opts.WaitHorizon,
 		ready:             make(map[waitKey]*wait),
 		waitTombstones:    make(map[waitKey]int64),
+		restores:          make(map[uuid.UUID]struct{}),
 		eventWaits:        make(map[string]map[waitKey]struct{}),
 	}
 }
@@ -114,6 +126,8 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	for _, row := range snap.RateLimits {
 		s.loadRateLimit(row)
 	}
+
+	s.loadPauses(snap.PausedVersions)
 
 	concurrency := concurrencyByTask(snap.Concurrency)
 
@@ -179,6 +193,7 @@ func concurrencyByTask(rows []*sqlcv2.ListActiveRunConcurrencyRow) map[uuid.UUID
 func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrency []repov2.TaskConcurrency) {
 	t := &task{
 		id:             row.ID,
+		versionID:      row.TaskVersionID,
 		actionID:       row.ActionID.String,
 		durable:        row.IsDurable,
 		slots:          slotsOf(decodeSlots(row.Slots), row.IsDurable),
@@ -201,13 +216,23 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		t.rateLimits = append(t.rateLimits, repov2.TaskRateLimit{Key: key, Units: row.RateLimitUnits[i]})
 	}
 
-	t.execTimeout = execTimeout(t.durable, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
+	t.execTimeout = execTimeout(row.IsDag, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
 
 	if row.TimeoutAt.Valid {
 		t.timeoutAt = row.TimeoutAt.Time
 	}
 
 	s.add(t)
+
+	// an evicted task holds no worker, but its deadline still runs (timedOut scans assigned) and
+	// its concurrency groups still count it, as after a live TASK_EVICTED
+	if row.Status == sqlcv2.V2RunActiveStatusEVICTED {
+		t.state = taskEvicted
+		s.assigned[t.id] = t
+		s.holdSlots(t)
+
+		return
+	}
 
 	if row.Status != sqlcv2.V2RunActiveStatusASSIGNED && row.Status != sqlcv2.V2RunActiveStatusRUNNING {
 		if row.RetryAfter.Valid {
@@ -220,6 +245,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 	}
 
 	t.state = taskAssigned
+	s.assigned[t.id] = t
 	t.acked = row.Status == sqlcv2.V2RunActiveStatusRUNNING
 	s.holdSlots(t)
 
@@ -304,10 +330,13 @@ func (s *scheduler) forget(t *task) {
 	s.unconsume(t)
 	delete(s.bySlot, t.createdEventID)
 	delete(s.tasks, t.id)
+	delete(s.assigned, t.id)
+	delete(s.pendingTasks, t.id)
 }
 
 func (s *scheduler) enqueue(t *task) {
 	t.state = taskQueued
+	delete(s.assigned, t.id)
 	s.queueSlots(t)
 	t.elem = insertInOrder(s.queue(t.actionID), t)
 }
@@ -320,6 +349,7 @@ func (s *scheduler) requeue(t *task) {
 	}
 
 	t.state = taskQueued
+	delete(s.assigned, t.id)
 	s.backoff[t.id] = t
 }
 
@@ -517,4 +547,10 @@ func (s *scheduler) durableProcessFor(taskID uuid.UUID) (uuid.UUID, bool) {
 	}
 
 	return w.durableProcess(), true
+}
+
+// markPending records a decision pending on the task and indexes it.
+func (s *scheduler) markPending(t *task, kind pendingKind) {
+	t.markPending(kind)
+	s.pendingTasks[t.id] = t
 }

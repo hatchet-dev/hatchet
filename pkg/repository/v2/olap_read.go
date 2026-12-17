@@ -156,7 +156,8 @@ func coreStatus(status string, finalized bool) sqlcv2.V2OlapRunStatus {
 		return sqlcv2.V2OlapRunStatus(status)
 	}
 
-	if s := sqlcv2.V2RunActiveStatus(status); s == sqlcv2.V2RunActiveStatusASSIGNED || s == sqlcv2.V2RunActiveStatusRUNNING {
+	// an evicted durable task reads as running, as v1 tells its clients
+	if s := sqlcv2.V2RunActiveStatus(status); s == sqlcv2.V2RunActiveStatusASSIGNED || s == sqlcv2.V2RunActiveStatusRUNNING || s == sqlcv2.V2RunActiveStatusEVICTED {
 		return sqlcv2.V2OlapRunStatusRUNNING
 	}
 

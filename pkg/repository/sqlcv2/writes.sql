@@ -80,7 +80,8 @@ FOR UPDATE;
 SELECT
     task_id,
     invocation_count,
-    latest_node_id
+    latest_node_id,
+    latest_satisfied_order
 FROM
     v2_durable_task
 WHERE
@@ -133,6 +134,35 @@ WHERE
 
 -- name: UpdateActiveTaskRequeued :batchexec
 -- Projection of the scheduler's TASK_REQUEUED: the task is queued again on its next attempt.
+UPDATE
+    v2_active_runs
+SET
+    status = 'QUEUED',
+    worker_id = NULL,
+    assigned_at = NULL,
+    internal_retry_count = internal_retry_count + 1,
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid;
+
+-- name: UpdateActiveTaskEvicted :batchexec
+-- Projection of TASK_EVICTED: the durable task gave up its worker and slot while it waits.
+UPDATE
+    v2_active_runs
+SET
+    status = 'EVICTED',
+    worker_id = NULL,
+    assigned_at = NULL,
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid;
+
+-- name: UpdateActiveTaskRestored :batchexec
+-- Projection of the TASK_REQUEUED that restores an evicted task: queued on its next attempt. The
+-- attempt is retry_count + internal_retry_count, so the latter moves; the scheduler does not count
+-- a restore as a reassignment, though one loaded from this row after a restart does.
 UPDATE
     v2_active_runs
 SET

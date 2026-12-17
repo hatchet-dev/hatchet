@@ -193,9 +193,14 @@ func (s *dagStore) GetSatisfiedDurableEvents(ctx context.Context, tenantId uuid.
 
 		ev := &repository.SatisfiedEventWithPayload{TaskExternalId: runID, NodeID: ref.NodeId, BranchID: ref.BranchId, Result: e.Payload}
 
-		if e.Status == string(repov2.TaskFinalStatusCompleted) {
+		switch e.Status {
+		case string(repov2.TaskFinalStatusCompleted):
 			ev.Result = repov2.UnwrapStepOutput(e.Payload)
-		} else {
+		case string(repov2.TaskFinalStatusCancelled):
+			// the operator tells a cancelled step from a failed one by this message alone
+			msg := repository.TaskCancelledErrorMessage
+			ev.ChildTaskIsFailure, ev.ChildTaskErrorMessage = true, &msg
+		default:
 			msg := string(e.Payload)
 			ev.ChildTaskIsFailure, ev.ChildTaskErrorMessage = true, &msg
 		}

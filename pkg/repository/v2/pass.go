@@ -428,11 +428,19 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) *writeOp {
 		write = taskRequeueWorkerDown
 	}
 
+	if q.Reason == RequeueEvicted {
+		write = taskRestore
+	}
+
 	op.guard = func(s *lockedRows) error {
 		return s.task(q.TaskID, write, &q.Attempt)
 	}
 
 	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if q.Reason == RequeueEvicted {
+			return ps.vc.queueRestored(ctx, p, w, ps.Placement, q, ps.Now)
+		}
+
 		header := TaskRequeuedHeader{AbandonedAttempt: q.Attempt, Reason: q.Reason, At: ps.Now}
 
 		if err := w.append(ctx, ps.vc.log, p, q.TaskID, EventKindTaskRequeued, header, nil); err != nil {
@@ -467,14 +475,14 @@ func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, er
 		return s.satisfyWait(ws.TaskID, ws.NodeID)
 	}
 
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		header := DurableEntryHeader{NodeID: ws.NodeID, Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
+	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
+		header := DurableEntryHeader{NodeID: ws.NodeID, Order: s.nextSatisfiedOrder(ws.TaskID), Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
 
 		if err := w.append(ctx, ps.vc.log, p, ws.TaskID, EventKindDurableEntrySatisfied, header, result); err != nil {
 			return err
 		}
 
-		// its returned order is read by the scheduler from the event: nothing to read here
+		// its returned order is the header's, which the scheduler reads from the event
 		ps.r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
 			EventSequence: ps.Placement.EventSequence,
 			ChunkID:       ps.Placement.ChunkID,
@@ -692,6 +700,7 @@ func (ps *pass) assignMessage(a Assignment, row *sqlcv2.BuildDispatchMessageRow)
 	if row.InvocationCount.Valid {
 		msg.InvocationCount = &row.InvocationCount.Int32
 		msg.LatestNodeID = &row.LatestNodeID.Int64
+		msg.LatestSatisfiedOrder = &row.LatestSatisfiedOrder.Int64
 	}
 
 	return msg, nil
