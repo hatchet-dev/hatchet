@@ -283,17 +283,60 @@ SELECT
     create_v2_range_partition('v2_olap_run_minute', @target_date::date, 70)::integer AS minute_created;
 
 -- name: ListOLAPPartitionsBefore :many
--- Retention: the day partitions of the three OLAP tables whose day ended at or before the date,
--- the aggregate's first so that a pass that stops short leaves a day of runs without its counts
--- (uncounted until the next pass) rather than a day of counts without its runs.
+-- Retention: the day partitions of the three OLAP tables whose day ended at or before the date, by
+-- day, a day's three in the order aggregate, run, event, so that a pass that stops short leaves a
+-- day of runs without its counts (uncounted until the next pass) rather than a day of counts
+-- without its runs; then, detached, the day tables of the three a previous pass detached and did
+-- not get to drop (they are not in pg_inherits any more, whatever their day).
+WITH t AS (
+    SELECT parent_table, ord
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+), found AS (
+    SELECT
+        t.parent_table::text AS parent_table,
+        t.ord AS ord,
+        p.partition_name::text AS partition_name,
+        FALSE AS detached
+    FROM
+        t,
+        get_v2_partitions_before_date(t.parent_table, @before::date) AS p
+    UNION ALL
+    SELECT
+        t.parent_table::text,
+        t.ord,
+        c.relname::text,
+        TRUE
+    FROM
+        t
+        JOIN pg_catalog.pg_class c ON c.relkind = 'r' AND c.relname ~ ('^' || t.parent_table || '_\d{8}$')
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace AND n.nspname = current_schema()
+    WHERE
+        NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid)
+)
 SELECT
-    t.parent_table::text AS parent_table,
-    p.partition_name::text AS partition_name
+    parent_table,
+    partition_name,
+    detached
 FROM
-    unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS t(parent_table, ord),
-    get_v2_partitions_before_date(t.parent_table, @before::date) AS p
+    found
 ORDER BY
-    p.partition_name, t.ord;
+    detached, substring(partition_name FROM '_(\d{8})$'), ord;
+
+-- name: GetOLAPRunRetainedFrom :one
+-- The first day the run table has a partition for: an event of a run created before it belongs to a
+-- dropped day and the writer skips it, as v1 skips an input past its retention (an insert would
+-- find no partition and fail the batch for good). NULL when there is no partition yet.
+SELECT
+    min(to_date(substring(p.partition_name, '_(\d{8})$'), 'YYYYMMDD'))::timestamptz AS retained_from
+FROM
+    get_v2_partitions_before_date('v2_olap_run', 'infinity'::date) AS p;
+
+-- name: DeleteOLAPMinuteDeltasBefore :execrows
+-- The unfolded deltas of the days retention dropped (the fold would discard them, this does it at
+-- once so a read of an old window does not sum them meanwhile).
+DELETE FROM v2_olap_run_minute_delta
+WHERE
+    bucket < @before::timestamptz;
 
 -- name: TryOLAPMaintenanceLock :one
 -- One partition maintenance pass at a time across the OLAP controllers, for the connection's

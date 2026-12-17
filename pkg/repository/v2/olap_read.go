@@ -62,7 +62,7 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		TenantNamespaceID:  place.TenantNamespaceID,
 		TaskVersionID:      row.TaskVersionID,
 		IsDAG:              v.IsDAG,
-		IsStep:             isStep(v, row.ParentTaskID),
+		IsStep:             v.IsStep && row.ParentTaskID != nil, // the version's word until the header's below
 		IsDurable:          v.IsDurable,
 		IsRoot:             row.RootTaskID == row.ID,
 		Status:             coreStatus(row.Status, row.Finalized),
@@ -113,6 +113,7 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 
 		if hb, err := HeaderOf(created.Payload); err == nil && json.Unmarshal(hb, &h) == nil {
 			run.setAction(h.ActionID)
+			run.IsStep = h.isStep()
 
 			if h.Trigger != nil {
 				run.TriggeringEventID = &h.Trigger.EventID

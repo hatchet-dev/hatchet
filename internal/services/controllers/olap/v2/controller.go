@@ -125,8 +125,8 @@ func New(fs ...OLAPControllerOpt) (*OLAPController, error) {
 		return nil, fmt.Errorf("the v2 OLAP compactor's batch and interval must be positive")
 	}
 
-	if opts.retention <= 0 || opts.maintenanceInterval <= 0 {
-		return nil, fmt.Errorf("the v2 OLAP retention and maintenance interval must be positive")
+	if opts.retention < repov2.MinOLAPRetention || opts.maintenanceInterval <= 0 {
+		return nil, fmt.Errorf("the v2 OLAP retention must be at least %s and the maintenance interval positive", repov2.MinOLAPRetention)
 	}
 
 	newLogger := opts.l.With().Str("service", "olap-controller-v2").Logger()
@@ -150,10 +150,15 @@ func New(fs ...OLAPControllerOpt) (*OLAPController, error) {
 func (c *OLAPController) Start() (func() error, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// the day partitions, in case this process runs ahead of the scheduler pool's tick, and the
-	// first retention pass; the follower starts whether or not the pass got through
+	// the day partitions, in case this process runs ahead of the scheduler pool's tick; the first
+	// retention pass runs in the maintenance goroutine, so that a detach waiting on a lock does not
+	// hold the follower's start
 	if c.repo.Tenants().Any(ctx) {
-		c.maintainPartitions(ctx)
+		if created, err := c.repo.OLAP().EnsurePartitions(ctx); err != nil {
+			c.l.Warn().Err(err).Msg("v2 olap: could not create the OLAP partitions (the scheduler pool's tick will)")
+		} else if len(created) > 0 {
+			c.l.Info().Strs("partitions", created).Msg("v2 olap: created OLAP partitions")
+		}
 	}
 
 	cleanup, err := c.follower.Start(ctx)
@@ -188,11 +193,15 @@ func (c *OLAPController) Start() (func() error, error) {
 	}, nil
 }
 
-// maintain runs the partition maintenance every maintenanceInterval until ctx ends, from a random
-// phase of the interval (v1's jittered job): every OLAP controller runs it, the repository's lock
-// lets one pass run at a time, the others find nothing to do. Like the compactor it touches no v2
-// object until a tenant is on v2.
+// maintain runs the partition maintenance until ctx ends: a pass at start (v1's startup pass), then
+// one every maintenanceInterval from a random phase of the interval (v1's jittered job). Every OLAP
+// controller runs it, the repository's lock lets one pass run at a time, the others find nothing to
+// do. Like the compactor it touches no v2 object until a tenant is on v2.
 func (c *OLAPController) maintain(ctx context.Context) {
+	if c.repo.Tenants().Any(ctx) {
+		c.maintainPartitions(ctx)
+	}
+
 	phase := time.Duration(rand.Int63n(int64(c.maintenanceInterval))) // nolint:gosec // a phase, not a secret
 
 	select {

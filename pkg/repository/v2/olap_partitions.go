@@ -21,7 +21,10 @@ import (
 // controller at start, its maintenance pass, the scheduler pool's daily tick and the compactor's
 // repair) and dropped by MaintainPartitions once their day is older than the retention, the three
 // tables' partitions of one day together: a day of counts kept past its runs would keep counting
-// them, and a day of runs kept past its counts would go uncounted.
+// them, and a day of runs kept past its counts would go uncounted. The writer skips the events of
+// runs created before the run table's first retained day (olapRepository.retained), so a log that
+// reaches back past the retention (a long outage, a retention cut) does not fail its batches on a
+// missing partition.
 //
 // A drop is v1's (OLAPRepositoryImpl.UpdateTablePartitions): DETACH PARTITION CONCURRENTLY, then
 // DROP TABLE of the detached table. A plain DROP of an attached partition takes an ACCESS EXCLUSIVE
@@ -35,6 +38,11 @@ import (
 // olapMaintenanceLockKey is the session advisory lock one maintenance pass holds (one OLAP
 // controller's pass at a time; the compactor's lock is another key).
 var olapMaintenanceLockKey = sqlchelpers.AdvisoryLockKey("v2-olap-partition-maintenance")
+
+// MinOLAPRetention is the shortest retention a pass accepts: EnsurePartitions creates yesterday's
+// partitions, and a retention under a day would drop them in the same pass (and the creation paths
+// would bring the day back, moving the aggregate's first retained day behind the deltas).
+const MinOLAPRetention = 24 * time.Hour
 
 // olapMaintenanceStatementTimeout bounds each DDL statement of a pass; the v2 pool's connections
 // otherwise carry the engine's statement_timeout, which is seconds, and a detach may wait on a
@@ -87,8 +95,8 @@ func (r *olapRepository) ensurePartitions(ctx context.Context, db sqlcv2.DBTX) (
 }
 
 func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.Duration) (created, dropped []string, err error) {
-	if retention <= 0 {
-		return nil, nil, fmt.Errorf("the OLAP retention must be positive, got %s", retention)
+	if retention < MinOLAPRetention {
+		return nil, nil, fmt.Errorf("the OLAP retention must be at least %s, got %s", MinOLAPRetention, retention)
 	}
 
 	conn, err := r.pool.Acquire(ctx)
@@ -97,11 +105,26 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 		return nil, nil, err
 	}
 
-	defer conn.Release()
+	// the connection goes back to the pool only as it came: no session lock, the pool's timeouts.
+	// Whatever leaves that in doubt (a failed lock call, which may have taken the lock before the
+	// context ended; a failed unlock or reset) closes it instead.
+	closeConn := false
+
+	defer func() {
+		if closeConn {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			conn.Conn().Close(closeCtx) // nolint:errcheck
+		}
+
+		conn.Release()
+	}()
 
 	locked, err := r.queries.TryOLAPMaintenanceLock(ctx, conn, olapMaintenanceLockKey)
 
 	if err != nil {
+		closeConn = true
 		return nil, nil, fmt.Errorf("could not take the OLAP maintenance lock: %w", err)
 	}
 
@@ -115,12 +138,14 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 		defer cancel()
 
 		if unlockErr := r.queries.ReleaseOLAPMaintenanceLock(releaseCtx, conn, olapMaintenanceLockKey); unlockErr != nil {
-			r.l.Warn().Err(unlockErr).Msg("v2 olap: could not release the partition maintenance lock")
+			r.l.Warn().Err(unlockErr).Msg("v2 olap: could not release the partition maintenance lock; closing the connection")
+			closeConn = true
 		}
 	}()
 
 	// the timeouts of this connection for the pass; RESET below returns them to the pool's
 	if _, err := conn.Exec(ctx, fmt.Sprintf("SET statement_timeout = '%s'; SET lock_timeout = '%s'", olapMaintenanceStatementTimeout, olapMaintenanceLockTimeout)); err != nil {
+		closeConn = true
 		return nil, nil, fmt.Errorf("could not set the maintenance timeouts: %w", err)
 	}
 
@@ -129,9 +154,8 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 		defer cancel()
 
 		if _, resetErr := conn.Exec(resetCtx, "RESET statement_timeout; RESET lock_timeout"); resetErr != nil {
-			// the connection must not go back to the pool with these timeouts
 			r.l.Warn().Err(resetErr).Msg("v2 olap: could not reset the maintenance timeouts; closing the connection")
-			conn.Conn().Close(resetCtx) // nolint:errcheck
+			closeConn = true
 		}
 	}()
 
@@ -142,7 +166,8 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 	}
 
 	// the day partitions whose day ended at or before now minus the retention (a partition is
-	// listed by its name's day, get_v2_partitions_before_date); the aggregate's first
+	// listed by its name's day, get_v2_partitions_before_date), by day, the aggregate's first;
+	// then the tables a previous pass detached and did not get to drop
 	before := time.Now().UTC().Add(-retention)
 
 	partitions, err := r.queries.ListOLAPPartitionsBefore(ctx, conn, pgtype.Date{Time: before, Valid: true})
@@ -152,27 +177,48 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 	}
 
 	for _, p := range partitions {
-		if err := dropPartition(ctx, conn, p.ParentTable, p.PartitionName); err != nil {
+		if err := dropPartition(ctx, conn, p.ParentTable, p.PartitionName, p.Detached); err != nil {
 			return created, dropped, lockConflictOr(err)
 		}
 
 		dropped = append(dropped, p.PartitionName)
 	}
 
+	if len(dropped) == 0 {
+		return created, nil, nil
+	}
+
+	// the unfolded deltas of the dropped days: the fold would discard them, this does it now so a
+	// read of an old window does not sum them meanwhile
+	retainedFrom, err := r.queries.GetOLAPAggregateRetainedFrom(ctx, conn)
+
+	if err != nil {
+		return created, dropped, fmt.Errorf("could not read the aggregate's first retained day: %w", err)
+	}
+
+	if retainedFrom.Valid {
+		if _, err := r.queries.DeleteOLAPMinuteDeltasBefore(ctx, conn, retainedFrom); err != nil {
+			return created, dropped, fmt.Errorf("could not delete the deltas of the dropped days: %w", err)
+		}
+	}
+
 	return created, dropped, nil
 }
 
 // dropPartition detaches the partition concurrently (finalizing a detach an earlier pass left
-// pending) and drops the detached table. The names come from pg_inherits, never from input.
-func dropPartition(ctx context.Context, conn sqlcv2.DBTX, parent, partition string) error {
-	_, err := conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s DETACH PARTITION %s CONCURRENTLY", parent, partition))
+// pending) and drops the detached table; a table found detached already is only dropped. The names
+// come from the catalog, never from input.
+func dropPartition(ctx context.Context, conn sqlcv2.DBTX, parent, partition string, detached bool) error {
+	if !detached {
+		_, err := conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s DETACH PARTITION %s CONCURRENTLY", parent, partition))
 
-	if err != nil && isPendingDetach(err) {
-		_, err = conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s DETACH PARTITION %s FINALIZE", parent, partition))
-	}
+		if err != nil && isPendingDetach(err) {
+			_, err = conn.Exec(ctx, fmt.Sprintf("ALTER TABLE %s DETACH PARTITION %s FINALIZE", parent, partition))
+		}
 
-	if err != nil {
-		return fmt.Errorf("could not detach %s from %s: %w", partition, parent, err)
+		if err != nil {
+			return fmt.Errorf("could not detach %s from %s: %w", partition, parent, err)
+		}
 	}
 
 	if _, err := conn.Exec(ctx, fmt.Sprintf("DROP TABLE %s", partition)); err != nil {

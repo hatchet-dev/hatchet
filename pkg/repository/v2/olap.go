@@ -409,6 +409,9 @@ const (
 	// in place (is_durable, the DAG shape) is projected from the row as it was
 	versionCacheSize = 10_000
 	versionCacheTTL  = time.Minute
+	// retainedTTL is how long a batch trusts the run table's first retained day it last read; a
+	// day dropped meanwhile fails at most the batches of that long with 23514, and the next read sees it
+	retainedTTL = 30 * time.Second
 	// tailPage is one read of a namespace's tail; a chunk is read page after page to its end. tailMax
 	// bounds the whole tail a list folds in: the tail is the writer's lag (wake-ups plus a 1 s
 	// backstop, checkpointed every tick), and past this the list is refused rather than served short.
@@ -433,6 +436,10 @@ type olapRepository struct {
 
 	mu      sync.Mutex
 	pending map[int64]map[uuid.UUID]*pendingTask
+	// retainedFrom is the first day the run table has a partition for (GetOLAPRunRetainedFrom),
+	// re-read after retainedTTL: a batch skips the events of runs created before it (a dropped day)
+	retainedFrom   time.Time
+	retainedReadAt time.Time
 
 	offloadedOnce sync.Once
 }
@@ -505,6 +512,27 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 
 	if len(created) == 0 && len(lifecycle) == 0 && len(events) == 0 {
 		return nil
+	}
+
+	// the events of runs and user events created before the run table's first retained day are
+	// of a day retention dropped (a long outage, a retention cut): skipped, as v1 skips an input
+	// past its retention; an insert would find no partition and fail every batch from here on
+	retainedFrom, err := r.retained(ctx, db)
+
+	if err != nil {
+		return err
+	}
+
+	if !retainedFrom.IsZero() {
+		expired := func(row EventRow) bool { return uuidv7Time(row.TopicID).Before(retainedFrom) }
+		n := len(created) + len(lifecycle) + len(events)
+		created = slices.DeleteFunc(created, expired)
+		lifecycle = slices.DeleteFunc(lifecycle, expired)
+		events = slices.DeleteFunc(events, expired)
+
+		if skipped := n - len(created) - len(lifecycle) - len(events); skipped > 0 {
+			r.l.Warn().Int("events", skipped).Time("retained_from", retainedFrom).Int64("tenant_namespace_id", ns.ID).Msg("v2 olap: skipping events of runs created before the OLAP tables' first retained day")
+		}
 	}
 
 	// the user events: one insert each, the row's key the insert's conflict (a replay)
@@ -597,7 +625,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 			ID:                 row.TopicID,
 			TaskVersionID:      h.TaskVersionID,
 			IsDag:              v.IsDAG,
-			IsStep:             isStep(v, h.ParentTaskID),
+			IsStep:             h.isStep(),
 			IsDurable:          v.IsDurable,
 			IsRoot:             h.RootTaskID == row.TopicID,
 			ParentTaskID:       h.ParentTaskID,
@@ -624,6 +652,10 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 
 		if run == nil {
 			r.l.Warn().Str("task_id", row.TopicID.String()).Msg("v2 olap: dropping a lifecycle event of a task that is in neither the OLAP table nor the core views")
+			continue
+		}
+
+		if !retainedFrom.IsZero() && run.CreatedAt().Before(retainedFrom) {
 			continue
 		}
 
@@ -1069,7 +1101,7 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 				TenantNamespaceID:  t.ns.ID,
 				TaskVersionID:      h.TaskVersionID,
 				IsDAG:              v.IsDAG,
-				IsStep:             isStep(v, h.ParentTaskID),
+				IsStep:             h.isStep(),
 				IsDurable:          v.IsDurable,
 				IsRoot:             h.RootTaskID == row.TopicID,
 				Status:             sqlcv2.V2OlapRunStatusQUEUED,
@@ -1253,13 +1285,38 @@ func (t *tail) merged(table map[uuid.UUID]*RunRow) []*RunRow {
 
 // Helpers.
 
-// rowOf is an OLAP row as read: its columns; the display name, root, attempt and error come with fill.
-// isStep says a run of version v with this parent is a DAG's step: a run of a step definition under
-// a parent (its DAG run). A step definition run on its own, with no parent, is not one, and counts.
-func isStep(v *TaskVersionInfo, parentTaskID *uuid.UUID) bool {
-	return v.IsStep && parentTaskID != nil
+// retained is the run table's first retained day, re-read after retainedTTL; zero when the table has
+// no partition yet (nothing is skipped: the batch then fails on the missing partition as before, and
+// the partition tick repairs).
+func (r *olapRepository) retained(ctx context.Context, db sqlcv2.DBTX) (time.Time, error) {
+	r.mu.Lock()
+	from, readAt := r.retainedFrom, r.retainedReadAt
+	r.mu.Unlock()
+
+	if time.Since(readAt) < retainedTTL {
+		return from, nil
+	}
+
+	row, err := r.queries.GetOLAPRunRetainedFrom(ctx, db)
+
+	if err != nil {
+		return time.Time{}, fmt.Errorf("could not read the OLAP tables' first retained day: %w", err)
+	}
+
+	from = time.Time{}
+
+	if row.Valid {
+		from = row.Time.UTC()
+	}
+
+	r.mu.Lock()
+	r.retainedFrom, r.retainedReadAt = from, time.Now()
+	r.mu.Unlock()
+
+	return from, nil
 }
 
+// rowOf is an OLAP row as read: its columns; the display name, root, attempt and error come with fill.
 func rowOf(r *sqlcv2.V2OlapRun) *RunRow {
 	return &RunRow{
 		ID:                 r.ID,
