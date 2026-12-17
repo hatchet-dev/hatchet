@@ -796,6 +796,46 @@ func (q *Queries) ListTaskVersionRateLimits(ctx context.Context, db DBTX, taskVe
 	return items, nil
 }
 
+const listTaskVersionSlotRequests = `-- name: ListTaskVersionSlotRequests :many
+SELECT
+    slot_type,
+    units
+FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = $1::uuid
+ORDER BY
+    slot_type
+`
+
+type ListTaskVersionSlotRequestsRow struct {
+	SlotType string `json:"slot_type"`
+	Units    int32  `json:"units"`
+}
+
+// The slot types a version needs free on its worker, with the units of each. Every registered
+// version has at least one row: the SDKs send {default: 1} or {durable: 1} when the user declares
+// nothing, and registration writes the same when a client sends none.
+func (q *Queries) ListTaskVersionSlotRequests(ctx context.Context, db DBTX, taskVersionID uuid.UUID) ([]*ListTaskVersionSlotRequestsRow, error) {
+	rows, err := db.Query(ctx, listTaskVersionSlotRequests, taskVersionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTaskVersionSlotRequestsRow
+	for rows.Next() {
+		var i ListTaskVersionSlotRequestsRow
+		if err := rows.Scan(&i.SlotType, &i.Units); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionWaitConditions = `-- name: ListTaskVersionWaitConditions :many
 SELECT
     kind,

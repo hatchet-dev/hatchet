@@ -2141,10 +2141,18 @@ CREATE TYPE v2_worker_sdks AS ENUM (
 -- last one in memory and writes WORKER_DOWN{heartbeat_timeout} when the timeout passes, so nothing
 -- reads a per-worker heartbeat column.
 --
--- The row, its actions, labels and slot configs are the projection of WORKER_* events on the worker
--- id's topic (REGISTERED, UP, DOWN, LABELS_PUT, SLOTS_PUT, ACTIONS_PUT, HEARTBEAT); is_active and
+-- The row, its actions, labels and slot configs are the projection of WORKER_* events on the worker's
+-- topic, topic_id (REGISTERED, UP, DOWN, LABELS_PUT, SLOTS_PUT, ACTIONS_PUT, HEARTBEAT); is_active and
 -- process_id are the projection of WORKER_UP / WORKER_DOWN. The children are rewritten wholesale by
 -- the event that changes them and carry no pointer of their own.
+--
+-- id is the worker's public handle and topic_id its topic, as the trigger tables (v2_cron_trigger):
+-- the cutover is online, so a v1 worker that is connected when its tenant flips keeps its v4 id (its
+-- SDK reconnects the stream with the id it was registered under) and its row is copied into this
+-- table under that id with a freshly minted topic (ImportWorker, pkg/repository/v2/worker.go).
+-- The WORKER_REGISTERED and WORKER_UP headers carry the id, which is how a reader of the log
+-- (the scheduler) maps the topic to the id that assignments, v2_active_runs.worker_id and the OLAP
+-- rows name. The children stay keyed by id.
 --
 -- because the API needs to list workers and filter by active / inactive, but we want to keep the HOT updates
 -- on the heartbeat. additionally, we need a scheduler process which cleans up workers from this table that
@@ -2156,8 +2164,9 @@ CREATE TABLE v2_worker (
     -- WORKER_HEARTBEAT advances it and nothing else (one HOT update per heartbeat; see the fillfactor).
     last_event_id bigint NOT NULL,
     chunk_ranges int8multirange NOT NULL,
-    -- the worker's topic, so a UUIDv7 like every topic (the event template checks it)
-    id uuid NOT NULL,
+    id uuid NOT NULL,                                                -- UUIDv4: copied from v1 at cutover, the public handle
+    -- the worker's topic in the log, a UUIDv7 like every topic, minted by the writer that creates the row
+    topic_id uuid NOT NULL DEFAULT v2_uuid7(),
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at timestamptz,
@@ -2167,8 +2176,6 @@ CREATE TABLE v2_worker (
     -- the DISPATCHER process that owns the worker's durable task stream; always written, and
     -- the same value as process_id when both streams are on one process; liveness via v2_process
     durable_process_id uuid,
-    -- FIXME: deprecated in favour of v2_worker_slot_config; carried as is
-    max_runs integer NOT NULL DEFAULT 100,
     is_active boolean NOT NULL DEFAULT false,
     operator_id uuid,
     language v2_worker_sdks,                                        -- NULL: unknown
@@ -2189,7 +2196,8 @@ CREATE TABLE v2_worker (
     is_paused boolean NOT NULL DEFAULT false,
 
     CONSTRAINT v2_worker_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_worker_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES v2_tenant (id) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT v2_worker_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES v2_tenant (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT v2_worker_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
 -- The pointer update per heartbeat (2k/s for 10k workers at the SDK's 5 s interval) rewrites the same
@@ -2223,7 +2231,9 @@ CREATE TABLE v2_worker_label (
     CONSTRAINT v2_worker_label_value_check CHECK ((str_value IS NULL) <> (int_value IS NULL))
 );
 
--- per-worker config for arbitrary slot types.
+-- per-worker config for arbitrary slot types: the one source of a worker's capacity (there is no
+-- max_runs on the worker row; the default slot is a row like any other). A worker may advertise 0
+-- of a type it does not run (slots=0 on a durable-only worker), so the check excludes negatives only.
 CREATE TABLE v2_worker_slot_config (
     tenant_id uuid NOT NULL,
     namespace hatchet_resource_id NOT NULL,
@@ -2234,7 +2244,8 @@ CREATE TABLE v2_worker_slot_config (
     updated_at timestamptz NOT NULL DEFAULT now(),
 
     CONSTRAINT v2_worker_slot_config_pkey PRIMARY KEY (tenant_id, namespace, worker_id, slot_type),
-    CONSTRAINT v2_worker_slot_config_worker_id_fkey FOREIGN KEY (worker_id) REFERENCES v2_worker (id) ON DELETE CASCADE ON UPDATE CASCADE
+    CONSTRAINT v2_worker_slot_config_worker_id_fkey FOREIGN KEY (worker_id) REFERENCES v2_worker (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT v2_worker_slot_config_max_units_check CHECK (max_units >= 0)
 );
 
 CREATE INDEX v2_worker_tenant_id_namespace_action_hash_idx ON v2_worker (tenant_id, namespace, action_hash);

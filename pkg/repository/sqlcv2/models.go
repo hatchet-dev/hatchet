@@ -2838,13 +2838,13 @@ type V2Worker struct {
 	LastEventID         int64                                        `json:"last_event_id"`
 	ChunkRanges         pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
 	ID                  uuid.UUID                                    `json:"id"`
+	TopicID             uuid.UUID                                    `json:"topic_id"`
 	CreatedAt           pgtype.Timestamptz                           `json:"created_at"`
 	UpdatedAt           pgtype.Timestamptz                           `json:"updated_at"`
 	DeletedAt           pgtype.Timestamptz                           `json:"deleted_at"`
 	Name                string                                       `json:"name"`
 	ProcessID           *uuid.UUID                                   `json:"process_id"`
 	DurableProcessID    *uuid.UUID                                   `json:"durable_process_id"`
-	MaxRuns             int32                                        `json:"max_runs"`
 	IsActive            bool                                         `json:"is_active"`
 	OperatorID          *uuid.UUID                                   `json:"operator_id"`
 	Language            NullV2WorkerSdks                             `json:"language"`
