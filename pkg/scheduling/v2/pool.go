@@ -4,6 +4,7 @@ package v2
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -195,11 +196,19 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 // own row, and a claim already treats an expired owner as claimable, so this is garbage collection).
 // The cutoff is three leases behind now: a process that is merely paused renews within one, and a
 // deleted process that still runs would register again and race a claim on its previous partitions.
-// Every scheduler runs it on its ownership tick; the function skips the rows another sweep holds
-// and locks partitions in the order a release does, so two sweeps or a sweep and a release cannot
-// deadlock.
+// Every scheduler runs it on its ownership tick, and it must not delay the next tick's claim, which
+// is this process's lease renewal: the statement never waits for a row lock (a held partition is
+// ErrSweepContended, tried again next tick) and the call is bounded by one interval.
 func (p *SchedulingPool) sweepProcesses(ctx context.Context) {
-	deleted, err := p.repo.Scheduler().DeleteExpiredProcesses(ctx, time.Now().Add(-3*p.ttl()))
+	sweepCtx, cancel := context.WithTimeout(ctx, p.opts.OwnershipInterval)
+	defer cancel()
+
+	deleted, err := p.repo.Scheduler().DeleteExpiredProcesses(sweepCtx, time.Now().Add(-3*p.ttl()))
+
+	if errors.Is(err, repov2.ErrSweepContended) {
+		p.l.Debug().Msg("v2 scheduler: expired-process sweep skipped, a partition is locked")
+		return
+	}
 
 	if err != nil {
 		p.l.Error().Err(err).Msg("v2 scheduler: could not delete expired processes")
