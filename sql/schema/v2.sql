@@ -848,7 +848,7 @@ CREATE TYPE v2_wait_action AS ENUM (
 );
 
 -- v2_task_version stores the configuration for a single task, along with auxiliary tables. versions
--- are mutable and are keyed by a UUID v4 id (migrated from v0). versions are incremented when the 
+-- are mutable and are keyed by a UUID v4 id (migrated from v0). versions are incremented when the
 -- `version` column is modified, though a `checksum` is still maintained to skip write transactions
 -- whenever possible. the `name` of a task is also uniquely identifying within a (tenant_id, namespace).
 CREATE TABLE v2_task_version (
@@ -1072,8 +1072,8 @@ CREATE TYPE v2_run_final_status AS ENUM (
 );
 
 -- v2_active_runs are runs which are either queued or running. this is a high-churn table, lots of inserts and
--- deletes and thus a lot of autovacuum. payload data such as the input is stored in the corresponding TASK_CREATED 
--- event. 
+-- deletes and thus a lot of autovacuum. payload data such as the input is stored in the corresponding TASK_CREATED
+-- event.
 CREATE TABLE v2_active_runs (
     tenant_id              uuid                 NOT NULL,
     tenant_namespace_id    bigint               NOT NULL,            -- v2_tenant_namespace.id (section header)
