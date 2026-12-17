@@ -4,6 +4,7 @@ import {
   tokenizeFilterQuery,
   isFilterToken,
 } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
+import { isOneOf } from '@/lib/utils';
 
 export function parseLogQuery(query: string): ParsedLogQuery {
   const errors: string[] = [];
@@ -17,8 +18,8 @@ export function parseLogQuery(query: string): ParsedLogQuery {
       const { key, value } = token;
       if (key.toLowerCase() === 'level') {
         const normalizedLevel = value.toLowerCase();
-        if (LOG_LEVELS.includes(normalizedLevel as LogLevel)) {
-          level = normalizedLevel as LogLevel;
+        if (isOneOf(LOG_LEVELS, normalizedLevel)) {
+          level = normalizedLevel;
         } else {
           errors.push(`Invalid log level: "${value}"`);
         }

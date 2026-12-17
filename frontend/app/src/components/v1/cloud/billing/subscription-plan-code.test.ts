@@ -1,6 +1,7 @@
 import {
   canSelfServePayAsYouGoUpgrade,
   isPayAsYouGoPlanCode,
+  parseSubscriptionPlanCode,
   payAsYouGoPlan,
   resolveSubscriptionPlanCode,
 } from './subscription-plan-code';
@@ -8,7 +9,10 @@ import type {
   OrganizationBillingStateSubscription,
   SubscriptionPlan,
 } from '@/lib/api/generated/control-plane/data-contracts';
-import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
+import {
+  SubscriptionPeriod,
+  SubscriptionPlanCode,
+} from '@/lib/api/generated/control-plane/data-contracts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
@@ -85,5 +89,26 @@ describe('payAsYouGoPlan', () => {
     ] as SubscriptionPlan[];
 
     assert.equal(payAsYouGoPlan(plans)?.name, 'Pay as you Go');
+  });
+});
+
+describe('parseSubscriptionPlanCode', () => {
+  it('splits a plan code with a period', () => {
+    assert.deepEqual(parseSubscriptionPlanCode('pay-as-you-go_monthly'), {
+      plan: SubscriptionPlanCode.PayAsYouGo,
+      period: SubscriptionPeriod.Monthly,
+    });
+  });
+
+  it('accepts a plan code without a period', () => {
+    assert.deepEqual(parseSubscriptionPlanCode('pay-as-you-go'), {
+      plan: SubscriptionPlanCode.PayAsYouGo,
+      period: undefined,
+    });
+  });
+
+  it('rejects an unknown plan or period', () => {
+    assert.equal(parseSubscriptionPlanCode('enterprise-ish'), undefined);
+    assert.equal(parseSubscriptionPlanCode('pay-as-you-go_weekly'), undefined);
   });
 });

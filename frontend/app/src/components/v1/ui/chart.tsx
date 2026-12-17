@@ -1,6 +1,7 @@
-import { cn } from '@/lib/utils';
+import { cn, cssVariables, lookup } from '@/lib/utils';
 import * as React from 'react';
 import * as RechartsPrimitive from 'recharts';
+import { z } from 'zod';
 
 // Format: { THEME_NAME: CSS_SELECTOR }
 const THEMES = { light: '', dark: '.dark' } as const;
@@ -83,8 +84,7 @@ ${prefix} [data-chart=${id}] {
 ${colorConfig
   .map(([key, itemConfig]) => {
     const color =
-      itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ||
-      itemConfig.color;
+      (itemConfig.theme && lookup(itemConfig.theme, theme)) || itemConfig.color;
     return color ? `  --color-${key}: ${color};` : null;
   })
   .join('\n')}
@@ -98,6 +98,15 @@ ${colorConfig
 };
 
 const ChartTooltip = RechartsPrimitive.Tooltip;
+
+function payloadFill(payload: unknown): string | undefined {
+  return typeof payload === 'object' &&
+    payload !== null &&
+    'fill' in payload &&
+    typeof payload.fill === 'string'
+    ? payload.fill
+    : undefined;
+}
 
 const ChartTooltipContent = React.forwardRef<
   HTMLDivElement,
@@ -185,7 +194,8 @@ const ChartTooltipContent = React.forwardRef<
           {payload.map((item, index) => {
             const key = `${nameKey || item.name || item.dataKey || 'value'}`;
             const itemConfig = getPayloadConfigFromPayload(config, item, key);
-            const indicatorColor = color || item.payload.fill || item.color;
+            const indicatorColor =
+              color || payloadFill(item.payload) || item.color;
             const seriesLabel = itemConfig?.label || item.name;
 
             return (
@@ -196,7 +206,7 @@ const ChartTooltipContent = React.forwardRef<
                 )}
               >
                 {formatter && item?.value !== undefined && item.name ? (
-                  formatter(item.value, item.name, item, index, item.payload)
+                  formatter(item.value, item.name, item, index, payload)
                 ) : (
                   <>
                     {itemConfig?.icon ? (
@@ -214,12 +224,10 @@ const ChartTooltipContent = React.forwardRef<
                               'my-0.5': nestLabel && indicator === 'dashed',
                             },
                           )}
-                          style={
-                            {
-                              '--color-bg': indicatorColor,
-                              '--color-border': indicatorColor,
-                            } as React.CSSProperties
-                          }
+                          style={cssVariables({
+                            '--color-bg': indicatorColor,
+                            '--color-border': indicatorColor,
+                          })}
                         />
                       )
                     )}
@@ -295,7 +303,7 @@ const ChartLegendContent = React.forwardRef<
 
           return (
             <div
-              key={item.value}
+              key={String(item.value)}
               className={cn(
                 'flex items-center gap-1.5 [&>svg]:h-3 [&>svg]:w-3 [&>svg]:text-muted-foreground',
               )}
@@ -320,37 +328,28 @@ const ChartLegendContent = React.forwardRef<
 );
 ChartLegendContent.displayName = 'ChartLegend';
 
+const fieldsSchema = z.record(z.unknown());
+
 // Helper to extract item config from a payload.
 function getPayloadConfigFromPayload(
   config: ChartConfig,
   payload: unknown,
   key: string,
 ) {
-  if (typeof payload !== 'object' || payload === null) {
+  const fields = fieldsSchema.safeParse(payload);
+  if (!fields.success) {
     return undefined;
   }
+  const nested = fieldsSchema.safeParse(fields.data.payload);
 
-  const payloadPayload =
-    'payload' in payload &&
-    typeof payload.payload === 'object' &&
-    payload.payload !== null
-      ? payload.payload
-      : undefined;
-
-  let configLabelKey: string = key;
-
-  if (
-    key in payload &&
-    typeof payload[key as keyof typeof payload] === 'string'
-  ) {
-    configLabelKey = payload[key as keyof typeof payload];
-  } else if (
-    payloadPayload &&
-    key in payloadPayload &&
-    typeof payloadPayload[key as keyof typeof payloadPayload] === 'string'
-  ) {
-    configLabelKey = payloadPayload[key as keyof typeof payloadPayload];
-  }
+  const ownLabelKey = fields.data[key];
+  const nestedLabelKey = nested.success ? nested.data[key] : undefined;
+  const configLabelKey =
+    typeof ownLabelKey === 'string'
+      ? ownLabelKey
+      : typeof nestedLabelKey === 'string'
+        ? nestedLabelKey
+        : key;
 
   return configLabelKey in config ? config[configLabelKey] : config[key];
 }

@@ -21,7 +21,7 @@ export function useRedirectOrNavigate() {
         sessionStorage.removeItem(REDIRECT_TARGET_KEY);
         return navigate({ href: redirectTo, replace: true });
       }
-      return navigate(fallbackOpts as never);
+      return navigate(fallbackOpts);
     },
     [navigate],
   );

@@ -4,6 +4,7 @@ import {
   tokenizeFilterQuery,
   isFilterToken,
 } from '@/components/v1/molecules/search-bar-with-filters/filter-query-utils';
+import { isOneOf } from '@/lib/utils';
 
 export function parseTraceQuery(query: string): ParsedTraceQuery {
   const errors: string[] = [];
@@ -18,8 +19,8 @@ export function parseTraceQuery(query: string): ParsedTraceQuery {
       const keyLower = key.toLowerCase();
       if (keyLower === 'status') {
         const normalized = value.toLowerCase();
-        if (SPAN_STATUSES.includes(normalized as SpanStatus)) {
-          status = normalized as SpanStatus;
+        if (isOneOf(SPAN_STATUSES, normalized)) {
+          status = normalized;
         } else {
           errors.push(`Invalid status: "${value}"`);
         }

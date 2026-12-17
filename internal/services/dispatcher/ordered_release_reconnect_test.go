@@ -74,3 +74,27 @@ func TestIdleReleasesArePrunedAndPurgesAreThrottled(t *testing.T) {
 	session.lastPurgeAt = time.Now().Add(-durableReleasePurgeInterval)
 	require.True(t, session.releasePurgeDue())
 }
+
+func TestOrderedReleaseHoldTimeoutRestartsOnEveryRelease(t *testing.T) {
+	d := newTestDispatcher()
+	tenantId, taskId := uuid.New(), uuid.New()
+	session := &durableTaskInvocation{tenantId: tenantId, l: d.l, sendFn: func(*contracts.DurableTaskResponse) error { return nil }}
+	d.durableInvocations.Store(durableInvocationsKey{tenantId: tenantId, taskId: taskId}, session)
+
+	const timeout = time.Minute
+	holdStartedBeforeTimeout := func() {
+		for _, rel := range session.releases {
+			rel.waitingForNextOrderSince = time.Now().Add(-timeout - time.Second)
+		}
+	}
+
+	deliverSatisfiedEntry(t, d, tenantId, taskId, 1, 1)
+	deliverSatisfiedEntry(t, d, tenantId, taskId, 50, 50)
+
+	holdStartedBeforeTimeout()
+	deliverSatisfiedEntry(t, d, tenantId, taskId, 2, 2)
+	require.Empty(t, session.timedOutOrderedReleases(timeout), "an in-order release must restart the hold timeout")
+
+	holdStartedBeforeTimeout()
+	require.Len(t, session.timedOutOrderedReleases(timeout), 1, "a gap with no releases must still time out")
+}

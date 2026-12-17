@@ -34,7 +34,7 @@ import {
   TabsTrigger,
 } from '@/components/v1/ui/tabs';
 import { Textarea } from '@/components/v1/ui/textarea';
-import { cn } from '@/lib/utils';
+import { cn, isKeyOf } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import type { OnboardingSearch } from '@/router';
 import {
@@ -382,9 +382,11 @@ export function OnboardingSteps({
             <p className="text-sm font-medium">Template</p>
             <RadioGroup
               value={useCase}
-              onValueChange={(value) =>
-                onUseCaseChange(value as AvailableUseCaseKey)
-              }
+              onValueChange={(value) => {
+                if (isKeyOf(availableUseCases, value)) {
+                  onUseCaseChange(value);
+                }
+              }}
               className="grid-cols-1 gap-3 lg:grid-cols-2"
             >
               {Object.values(availableUseCases).map((option) => (
@@ -495,7 +497,11 @@ export function OnboardingSteps({
           <h4 className="text-sm font-medium">Install the CLI</h4>
           <Tabs
             value={installMethod}
-            onValueChange={(value) => setInstallMethod(value as InstallMethod)}
+            onValueChange={(value) => {
+              if (isKeyOf(installMethodOptions, value)) {
+                setInstallMethod(value);
+              }
+            }}
             className="w-full"
           >
             <TabsList className={cn('mt-2', segmentedTabsListClass)}>

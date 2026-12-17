@@ -21,6 +21,7 @@ import {
 } from '@/components/v1/ui/dropdown-menu';
 import { Spinner } from '@/components/v1/ui/loading';
 import type { Tenant } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatShardDeploymentKey } from '@/lib/shard-deployment-key';
 import { cn } from '@/lib/utils';
 import {
@@ -779,7 +780,7 @@ function TenantRowMenu({
         </DropdownMenuItem>
         <DropdownMenuItem
           onSelect={() => {
-            void navigator.clipboard.writeText(tenant.metadata.id);
+            void copyTextToClipboard(tenant.metadata.id);
           }}
         >
           <DocumentDuplicateIcon className="mr-2 size-4" />

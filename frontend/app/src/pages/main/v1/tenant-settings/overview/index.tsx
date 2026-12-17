@@ -27,6 +27,7 @@ import { TagBadge } from '@/pages/main/v1/tenant-settings/organization/component
 import { DeleteTenantModal } from '@/pages/organizations/$organization/components/delete-tenant-modal';
 import { EditTenantTagsModal } from '@/pages/organizations/$organization/components/edit-tenant-tags-modal';
 import { TransferTenantModal } from '@/pages/organizations/$organization/components/transfer-tenant-modal';
+import { usePostHogStatus } from '@/providers/posthog';
 import { appRoutes } from '@/router';
 import { ArrowsRightLeftIcon, TrashIcon } from '@heroicons/react/24/outline';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -34,6 +35,8 @@ import { useNavigate, useParams } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 
 export default function TenantSettings() {
+  const { isConfigured: isAnalyticsConfigured } = usePostHogStatus();
+
   return (
     <div className="h-full w-full flex-grow">
       <div className="mx-auto px-4 py-8 sm:px-6 lg:px-8">
@@ -53,12 +56,14 @@ export default function TenantSettings() {
           <TenantApiUrl />
           <TenantRegion />
           <TenantTags />
-          <SettingRow
-            label="Analytics Opt-Out"
-            description="Disable usage analytics collection for this tenant."
-          >
-            <AnalyticsOptOut />
-          </SettingRow>
+          {isAnalyticsConfigured && (
+            <SettingRow
+              label="Analytics Opt-Out"
+              description="Disable usage analytics collection for this tenant."
+            >
+              <AnalyticsOptOut />
+            </SettingRow>
+          )}
           <OnboardingSettingRow />
         </div>
 

@@ -164,8 +164,7 @@ func TestPool_PeerThatCannotClaim_DoesNotLeavePartitionsUnowned(t *testing.T) {
 
 // A process whose lease has expired, and whose tick renews it while another process's claim takes
 // its partitions over, can come away with grants for them. The partition rows decide: once the
-// takeover commits, the fence refuses those grants, and the process's next tick drops them
-// (OwnershipGeneration).
+// takeover commits, the fence refuses those grants, and the process's next tick drops them.
 func TestPool_RenewalDuringTakeover_StaleGrantsAreRefused(t *testing.T) {
 	t.Parallel()
 
@@ -254,8 +253,7 @@ func TestPool_PlacementHangs_LeaseIsStillRenewed(t *testing.T) {
 }
 
 // A process that loses its partitions and claims them back between two of its ticks reports the
-// change: another process owned them in between, so whatever runs for them must start over
-// (OwnershipGeneration).
+// change: another process owned them in between, so whatever runs for them must start over.
 func TestPool_LostAndRegained_ReportsTheChange(t *testing.T) {
 	t.Parallel()
 

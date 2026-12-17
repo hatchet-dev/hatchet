@@ -2,7 +2,7 @@
 \* One namespace's log on one v2 partition while the partition changes owner: chunks, writers that
 \* follow a cached active chunk, a graceful release, and the new owner's snapshot and reader.
 \* References are to 535ff2cdf for the schema and PartitionCache, a2a22bef8 for the scheduler.
-\* Writers take their xid before their event id, as in TailReader.tla.
+\* Writers take their xid before their event id.
 EXTENDS Naturals, Sequences
 CONSTANTS Writers, MaxChunk, MaxPolls,
           W   \* catchUpWindow (partition_manager.go:22), 131072 in the code

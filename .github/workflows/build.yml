@@ -69,7 +69,7 @@ jobs:
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile . --build-arg SERVER_TARGET=engine
 
   authdisabled:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-4
     steps:
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,7 +96,7 @@ jobs:
             --build-arg HATCHET_API_IMAGE=hatchet-api-dev-tmp .
 
   fips:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-4
     steps:
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,12 +108,12 @@ jobs:
         run: python3 generate.py
       - name: Build api, engine, admin, migrate and lite binaries (fips)
         run: |
-          for target in api engine admin migrate lite; do
+          # Warm the shared Go build cache with lite before linking the other targets.
+          for target in lite api engine admin migrate; do
             DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
               --build-arg SERVER_TARGET=$target --build-arg FIPS=true \
-              -t hatchet-$target-fips-tmp . &
+              -t hatchet-$target-fips-tmp .
           done
-          wait
       - name: Build lite, dashboard and frontend images (fips)
         run: |
           DOCKER_BUILDKIT=1 docker build -f ./build/package/lite.dockerfile \
@@ -152,12 +152,12 @@ jobs:
         run: python3 generate.py
       - name: Build api, engine, admin, migrate and lite binaries (fips)
         run: |
-          for target in api engine admin migrate lite; do
+          # Warm the shared Go build cache with lite before linking the other targets.
+          for target in lite api engine admin migrate; do
             DOCKER_BUILDKIT=1 docker build -f ./build/package/servers.dockerfile \
               --build-arg SERVER_TARGET=$target --build-arg FIPS=true \
-              -t hatchet-$target-fips-tmp . &
+              -t hatchet-$target-fips-tmp .
           done
-          wait
       - name: Build lite, dashboard and frontend images (fips)
         run: |
           DOCKER_BUILDKIT=1 docker build -f ./build/package/lite.dockerfile \
@@ -228,25 +228,12 @@ jobs:
         run: python3 generate.py
       - name: Build lite
         run: |
-          DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
-            --build-arg SERVER_TARGET=lite \
-            --platform linux/arm64 \
-            -t hatchet-lite-tmp:arm64 \
-            . &
-
-          DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
-            --build-arg SERVER_TARGET=admin \
-            --platform linux/arm64 \
-            -t hatchet-admin-tmp:arm64 \
-            . &
-
-          DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
-            --build-arg SERVER_TARGET=migrate \
-            --platform linux/arm64 \
-            -t hatchet-migrate-tmp:arm64 \
-            . &
-
-          wait
+          for target in lite admin migrate; do
+            DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
+              --build-arg SERVER_TARGET="$target" \
+              --platform linux/arm64 \
+              -t "hatchet-$target-tmp:arm64" .
+          done
 
           DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/lite.dockerfile \
             --build-arg HATCHET_LITE_IMAGE=hatchet-lite-tmp:arm64 \
@@ -256,7 +243,7 @@ jobs:
             .
 
   lite-amd:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-4
     steps:
       - name: Clone repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -268,25 +255,12 @@ jobs:
         run: python3 generate.py
       - name: Build lite
         run: |
-          DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
-            --build-arg SERVER_TARGET=lite \
-            --platform linux/amd64 \
-            -t hatchet-lite-tmp:amd64 \
-            . &
-
-          DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
-            --build-arg SERVER_TARGET=admin \
-            --platform linux/amd64 \
-            -t hatchet-admin-tmp:amd64 \
-            . &
-
-          DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
-            --build-arg SERVER_TARGET=migrate \
-            --platform linux/amd64 \
-            -t hatchet-migrate-tmp:amd64 \
-            . &
-
-          wait
+          for target in lite admin migrate; do
+            DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/servers.dockerfile \
+              --build-arg SERVER_TARGET="$target" \
+              --platform linux/amd64 \
+              -t "hatchet-$target-tmp:amd64" .
+          done
 
           DOCKER_BUILDKIT=1 sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" docker build -f ./build/package/lite.dockerfile \
             --build-arg HATCHET_LITE_IMAGE=hatchet-lite-tmp:amd64 \

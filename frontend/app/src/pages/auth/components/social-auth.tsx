@@ -4,7 +4,9 @@ import useControlPlane from '@/hooks/use-control-plane.ts';
 import { ArrowLeft, LockOpen } from 'lucide-react';
 import React, { useState } from 'react';
 
-export type SocialAuthProvider = 'google' | 'github' | 'sso';
+export const SOCIAL_AUTH_PROVIDERS = ['google', 'github', 'sso'] as const;
+
+export type SocialAuthProvider = (typeof SOCIAL_AUTH_PROVIDERS)[number];
 
 const PROVIDER_CONFIG: Record<
   SocialAuthProvider,
@@ -49,7 +51,7 @@ export function SocialAuthButton({
 }: {
   provider: SocialAuthProvider;
   ssoExpanded: boolean;
-  setSsoExpanded: any;
+  setSsoExpanded: (expanded: boolean) => void;
 }) {
   const cfg = PROVIDER_CONFIG[provider];
   const { isControlPlaneEnabled } = useControlPlane();
@@ -149,7 +151,7 @@ export function SocialAuthButtons({
 }: {
   providers: SocialAuthProvider[];
   ssoExpanded: boolean;
-  setSsoExpanded: any;
+  setSsoExpanded: (expanded: boolean) => void;
 }) {
   if (providers.length === 0) {
     return null;
