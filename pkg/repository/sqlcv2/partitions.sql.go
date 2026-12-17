@@ -110,6 +110,21 @@ func (q *Queries) CreateFinalizedPartition(ctx context.Context, db DBTX, targetD
 	return create_v2_uuid7_range_partition, err
 }
 
+const deleteExpiredProcesses = `-- name: DeleteExpiredProcesses :one
+SELECT
+    v2_delete_expired_processes($1::timestamptz)
+`
+
+// Garbage collection of the rows crashed processes leave behind (a graceful stop deletes its own
+// row); the partitions they still owned are released by the ON DELETE SET NULL. The cutoff is well
+// behind the lease, so a paused process that is still alive renews before it is swept.
+func (q *Queries) DeleteExpiredProcesses(ctx context.Context, db DBTX, expiredBefore pgtype.Timestamptz) (int32, error) {
+	row := db.QueryRow(ctx, deleteExpiredProcesses, expiredBefore)
+	var v2_delete_expired_processes int32
+	err := row.Scan(&v2_delete_expired_processes)
+	return v2_delete_expired_processes, err
+}
+
 const deleteProcess = `-- name: DeleteProcess :exec
 DELETE FROM
     v2_process
@@ -282,7 +297,7 @@ FROM
 `
 
 type ListTenantPartitionsRow struct {
-	ID          pgtype.Int8      `json:"id"`
+	ID          int64            `json:"id"`
 	TenantID    uuid.UUID        `json:"tenant_id"`
 	Namespace   string           `json:"namespace"`
 	PartitionID int16            `json:"partition_id"`
@@ -348,6 +363,23 @@ func (q *Queries) ListUnplacedTenants(ctx context.Context, db DBTX, namespace st
 		return nil, err
 	}
 	return items, nil
+}
+
+const oldestClosingChunkAge = `-- name: OldestClosingChunkAge :one
+SELECT
+    COALESCE(EXTRACT(EPOCH FROM now() - min(closed_at)), 0)::double precision AS seconds
+FROM
+    v2_stream_chunk
+WHERE
+    state = 'CLOSING'
+`
+
+// Seconds the oldest CLOSING chunk of any partition has waited for its seal; zero when there is none.
+func (q *Queries) OldestClosingChunkAge(ctx context.Context, db DBTX) (float64, error) {
+	row := db.QueryRow(ctx, oldestClosingChunkAge)
+	var seconds float64
+	err := row.Scan(&seconds)
+	return seconds, err
 }
 
 const releasePartitions = `-- name: ReleasePartitions :one

@@ -453,6 +453,19 @@ BEGIN
 END;
 $$;
 
+-- v2_random_namespace_id mints v2_tenant_namespace.id: 63 random bits taken from a v4 uuid (random()
+-- has 52 bits of mantissa, so at most 2^52 distinct values; bigint is signed, so 63 bits and not 64
+-- keep every value non-negative). A stale or foreign surrogate (a tenant moved between instances
+-- without a re-ingest, a missed remap in tooling) then points at nothing rather than at another
+-- tenant's namespace, where a sequence value would collide with certainty, for the same 8 bytes on
+-- every event row. UNIQUE (id) catches a collision (birthday bound N^2 / 2^64) and v2_assign_namespace
+-- retries the insert.
+CREATE OR REPLACE FUNCTION v2_random_namespace_id() RETURNS bigint
+    LANGUAGE sql VOLATILE AS
+$$
+    SELECT ('x' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 16))::bit(64)::bigint & 9223372036854775807
+$$;
+
 -- v2_assign_namespace places a (tenant_id, namespace) on a partition after upserting a row into
 -- v2_tenant_namespace and returns the partition id it was placed on.
 CREATE OR REPLACE FUNCTION v2_assign_namespace(p_tenant_id uuid, p_namespace text) RETURNS smallint
@@ -461,6 +474,7 @@ $$
 DECLARE
     v_count integer;
     v_partition smallint;
+    v_attempt integer := 0;
 BEGIN
     SELECT count(*) INTO v_count FROM v2_partition;
 
@@ -468,9 +482,22 @@ BEGIN
     -- (the smallest possible 32-bit integer) overflows this type.
     v_partition := (abs(hashtext(p_tenant_id::text || '/' || p_namespace)::bigint) % v_count)::smallint;
 
-    INSERT INTO v2_tenant_namespace (tenant_id, namespace, partition_id, control_topic_id)
-    VALUES (p_tenant_id, p_namespace, v_partition, v2_uuid7())
-    ON CONFLICT (tenant_id, namespace) DO NOTHING;
+    -- the id default is random (v2_random_namespace_id): a collision on UNIQUE (id) raises past the
+    -- ON CONFLICT arbiter and is retried with a fresh value. The arbiter still covers a concurrent
+    -- insert of the same (tenant, namespace), which is not a unique_violation to the caller.
+    LOOP
+        BEGIN
+            INSERT INTO v2_tenant_namespace (tenant_id, namespace, partition_id, control_topic_id)
+            VALUES (p_tenant_id, p_namespace, v_partition, v2_uuid7())
+            ON CONFLICT (tenant_id, namespace) DO NOTHING;
+            EXIT;
+        EXCEPTION WHEN unique_violation THEN
+            v_attempt := v_attempt + 1;
+            IF v_attempt >= 8 THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
 
     SELECT partition_id INTO v_partition FROM v2_tenant_namespace WHERE tenant_id = p_tenant_id AND namespace = p_namespace;
 
@@ -590,17 +617,29 @@ BEGIN
 END;
 $$;
 
---
+-- v2_release_partitions clears a process's ownership of its partitions (all of them, or the given
+-- subset) so a claim can take them. The rows are locked in id order first, the order the referential
+-- SET NULL of v2_delete_expired_processes also takes them in, so a release and a concurrent delete of
+-- the same owner cannot deadlock. FOR NO KEY UPDATE is the mode the UPDATE takes anyway (no key
+-- column changes), so a release still passes through a batch's FOR SHARE fence
+-- (v2_assert_partition_owner) and only a FOR UPDATE claim is held off by an in-flight batch.
 CREATE OR REPLACE FUNCTION v2_release_partitions(p_process_id uuid, p_partition_ids smallint[] DEFAULT NULL) RETURNS integer
     LANGUAGE plpgsql AS
 $$
 DECLARE
     v_updated integer;
 BEGIN
-    UPDATE v2_partition
+    WITH locked AS (
+        SELECT id FROM v2_partition
+        WHERE owner_process_id = p_process_id
+          AND (p_partition_ids IS NULL OR id = ANY (p_partition_ids))
+        ORDER BY id
+        FOR NO KEY UPDATE
+    )
+    UPDATE v2_partition p
     SET owner_process_id = NULL, claimed_at = NULL
-    WHERE owner_process_id = p_process_id
-      AND (p_partition_ids IS NULL OR id = ANY (p_partition_ids));
+    FROM locked
+    WHERE p.id = locked.id;
 
     GET DIAGNOSTICS v_updated = ROW_COUNT;
     RETURN v_updated;
@@ -627,17 +666,36 @@ END;
 $$;
 
 -- v2_delete_expired_processes deletes processes whose heartbeat expired before the given point in
--- time; the ON DELETE SET NULL also releases their partitions. Callers should pass a time well
--- behind now(): a deleted process that still runs will register again and race with a concurrent
--- claim on its previous partitions (safe under the fence, but needless). The delete can also
--- deadlock with that process's own v2_release_partitions, and Postgres will abort one of the two.
+-- time; the ON DELETE SET NULL also releases their partitions. It is garbage collection of the rows
+-- crashed processes leave behind (a graceful stop deletes its own row, and a claim already treats an
+-- expired owner as claimable), called from the scheduler's ownership tick. Callers should pass a time
+-- well behind now(): a deleted process that still runs will register again and race with a
+-- concurrent claim on its previous partitions (safe under the fence, but needless).
 CREATE OR REPLACE FUNCTION v2_delete_expired_processes(p_expired_before timestamptz) RETURNS integer
     LANGUAGE plpgsql AS
 $$
 DECLARE
     v_deleted integer;
 BEGIN
-    DELETE FROM v2_process WHERE expires_at < p_expired_before;
+    -- lock the partitions the ON DELETE SET NULL will touch, in id order, before the DELETE fires
+    -- it: v2_release_partitions locks in the same order, so the cascade cannot deadlock with the
+    -- owner's own release (the cascade's UPDATE then finds every row already locked by this
+    -- transaction)
+    PERFORM 1 FROM v2_partition p
+    WHERE p.owner_process_id IN (SELECT process_id FROM v2_process WHERE expires_at < p_expired_before)
+    ORDER BY p.id
+    FOR NO KEY UPDATE OF p;
+
+    -- then delete the expired rows in key order, skipping one a live heartbeat is updating this
+    -- instant (it is not expired any more; the next sweep decides)
+    DELETE FROM v2_process
+    WHERE process_id IN (
+        SELECT process_id FROM v2_process
+        WHERE expires_at < p_expired_before
+        ORDER BY process_id
+        FOR UPDATE SKIP LOCKED
+    );
+
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
     RETURN v_deleted;
 END;
@@ -695,8 +753,9 @@ CREATE TYPE v2_namespace_state AS ENUM (
 CREATE TABLE v2_tenant_namespace (
     tenant_id            uuid                NOT NULL,
     namespace            hatchet_resource_id NOT NULL,
-    -- surrogate id for a (tenant, namespace) pair
-    id                   bigint              GENERATED ALWAYS AS IDENTITY,
+    -- surrogate id for a (tenant, namespace) pair: 63 random bits, not a sequence value, so a stale
+    -- surrogate points at nothing (v2_random_namespace_id)
+    id                   bigint              NOT NULL DEFAULT v2_random_namespace_id(),
     -- the control topic in the event log, used to track NAMESPACE_* events for things like migrations
     control_topic_id     uuid                NOT NULL,
     partition_id         smallint            NOT NULL REFERENCES v2_partition (id),
@@ -983,12 +1042,16 @@ CREATE TABLE v2_task_version_desired_worker_label (
     CONSTRAINT v2_task_version_desired_worker_label_value_check CHECK ((str_value IS NULL) <> (int_value IS NULL))
 );
 
--- important: the default slot is implied and never has a row
+-- One row per slot type the task needs free on its worker, with the units of it. Every version has
+-- at least one row: the SDKs send {default: 1} or {durable: 1} when the user declares nothing, and
+-- registration writes the same when a client sends none. is_durable on the version is a separate
+-- fact: the durable log, not the slot.
 CREATE TABLE v2_task_version_slot_request (
     task_version_id  uuid     NOT NULL,
     slot_type        hatchet_resource_id NOT NULL,
     units            integer  NOT NULL,
-    CONSTRAINT v2_task_version_slot_request_pkey PRIMARY KEY (task_version_id, slot_type)
+    CONSTRAINT v2_task_version_slot_request_pkey PRIMARY KEY (task_version_id, slot_type),
+    CONSTRAINT v2_task_version_slot_request_units_check CHECK (units > 0)
 );
 
 -- conditions, registered in v2_wait_condition on trigger
@@ -1021,7 +1084,10 @@ CREATE TABLE v2_task_version_event_trigger (
 
 CREATE INDEX v2_task_version_event_trigger_task_version_idx ON v2_task_version_event_trigger (task_version_id);
 
--- namespace-scoped concurrency strategies, shared between tasks
+-- Shared concurrency strategies, one per (tenant, namespace, name), referenced by
+-- v2_task_version_concurrency.shared_strategy_name. Scoped to the namespace (not the tenant, as v1's
+-- v1_tenant_concurrency was) because a limit is enforced by exactly one single-threaded scheduler and
+-- the scheduler is per namespace.
 CREATE TABLE v2_concurrency_strategy (
     tenant_id            uuid                           NOT NULL,
     namespace            hatchet_resource_id            NOT NULL,
@@ -1174,11 +1240,15 @@ CREATE TABLE v2_finalized_runs (
     CONSTRAINT v2_finalized_runs_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
 
--- Durable task bookkeeping: the counters of a durable task's log. The entries themselves are events on
--- the task's topic (DURABLE_ENTRY_*), so
--- a replay of a durable task is a replay of its topic filtered by kind. snapshot bounds that replay:
--- a resume reads only chunk ids at or after snapshot_event_id. Rows leave on finalize; the finalized
--- view's chunk_ranges still locate the full history.
+-- The fences and the delivery cursor of a live durable task's log. The log itself is the task's topic
+-- (the DURABLE_ENTRY_* events), replayed by kind; the row is a projection of it and is recomputed from
+-- the topic on replay: invocation_count is the publisher epoch, latest_node_id the append fence,
+-- latest_satisfied_order the SDK's ordered-delivery cursor. v2 has no branch ids: node ids are
+-- monotonic across invocations and a fork is a new TASK_CREATED on the same topic, the generation
+-- being derived from the topic on replay. snapshot and snapshot_event_id bound a replay (a resume
+-- reads only chunk ids at or after snapshot_event_id); their writer is to come, and a snapshot must
+-- carry the generation count because a bounded read cannot count what it skips. Rows leave on
+-- finalize; the finalized view's chunk_ranges still locate the full history.
 CREATE TABLE v2_durable_task (
     tenant_id               uuid         NOT NULL,
     tenant_namespace_id     bigint       NOT NULL,                 -- v2_tenant_namespace.id
@@ -1189,12 +1259,12 @@ CREATE TABLE v2_durable_task (
     -- writes, so an event from a superseded invocation is rejected on apply
     invocation_count        integer      NOT NULL DEFAULT 0,
     latest_node_id          bigint       NOT NULL DEFAULT 0,
-    latest_branch_id        bigint       NOT NULL DEFAULT 0,
     latest_satisfied_order  bigint       NOT NULL DEFAULT 0,
     snapshot                jsonb,
     snapshot_event_id       bigint,
     CONSTRAINT v2_durable_task_pkey PRIMARY KEY (task_id),
-    CONSTRAINT v2_durable_task_id_uuid7_check CHECK (v2_is_uuid7(task_id))
+    CONSTRAINT v2_durable_task_id_uuid7_check CHECK (v2_is_uuid7(task_id)),
+    CONSTRAINT v2_durable_task_snapshot_check CHECK ((snapshot IS NULL) = (snapshot_event_id IS NULL))
 );
 
 ALTER TABLE v2_durable_task SET (
@@ -1324,8 +1394,8 @@ CREATE TYPE v2_olap_run_status AS ENUM (
 -- children), the triggering event is a column, and the input, output, error and attempt stay in the
 -- log, located by the pointers.
 CREATE TABLE v2_olap_run (
-    tenant_id            uuid                  NOT NULL,            -- every list is one tenant's; the first column of every list index
-    tenant_namespace_id  bigint                NOT NULL,            -- the chunk tables' key (the namespace is v2_tenant_namespace)
+    tenant_id            uuid                  NOT NULL,            -- every list is one tenant's: the authorization filter of every query, not an index key
+    tenant_namespace_id  bigint                NOT NULL,            -- the chunk tables' key (the namespace is v2_tenant_namespace); the first column of every list index
     last_event_id        bigint                NOT NULL,            -- the pointer: the writer applies only an event above it
     created_chunk_id     bigint                NOT NULL,            -- the chunk of the TASK_CREATED event: the input, the root of the tree
     finalized_chunk_id   bigint,                                    -- the chunk of the final event: the output, the error; NULL while the run is live
@@ -1348,24 +1418,33 @@ CREATE TABLE v2_olap_run (
     CONSTRAINT v2_olap_run_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
 
--- the tenant's runs newest first: since / until become id bounds (v2_uuid7_lower_bound), which prune
--- the day partitions, and the status filter is the next column of the second index so a window of one
--- status is one range per partition. Two indexes rather than one because the dashboard's default list
--- has no status filter, and a filtered list would otherwise walk every row of the window. The two
--- columns the list's root / task predicate reads ride along so the page total (include_num_pages) and
--- the metrics are index-only walks of the window. status is the one mutable indexed column, hence the
--- partitions' fillfactor (CreateOLAPPartitions).
-CREATE INDEX v2_olap_run_tenant_idx ON v2_olap_run (tenant_id, id) INCLUDE (is_dag, is_root);
-CREATE INDEX v2_olap_run_tenant_status_idx ON v2_olap_run (tenant_id, status, id) INCLUDE (is_dag, is_root);
+-- The list indexes lead with tenant_namespace_id, not tenant_id: a bigint key is 9 B smaller per entry
+-- than the uuid, a namespace-scoped page is then one index range instead of a walk of the tenant's
+-- window (0.035 ms against 0.94 ms for a 1 percent namespace, measured), and a tenant-wide page is a
+-- merge of one range per namespace (the list queries take the namespace ids, which the reader already
+-- resolves for the tail merge, and union one ordered-and-limited scan per namespace; a bare
+-- = ANY (ids) ORDER BY id would sort the whole window). Counts need no order and use = ANY (ids)
+-- directly. tenant_id stays on the row and in every WHERE as the authorization guard. Nearly every
+-- tenant has one namespace, for which every form is one scan, as a tenant-leading index would be.
+--
+-- The runs newest first: since / until become id bounds (v2_uuid7_lower_bound), which prune the day
+-- partitions, and the status filter is the next column of the second index so a window of one status
+-- is one range per partition. Two indexes rather than one because the dashboard's default list has no
+-- status filter, and a filtered list would otherwise walk every row of the window. The two columns the
+-- list's root / task predicate reads ride along so the page total (include_num_pages) and the metrics
+-- are index-only walks of the window. status is the one mutable indexed column, hence the partitions'
+-- fillfactor (CreateOLAPPartitions).
+CREATE INDEX v2_olap_run_namespace_idx ON v2_olap_run (tenant_namespace_id, id) INCLUDE (is_dag, is_root);
+CREATE INDEX v2_olap_run_namespace_status_idx ON v2_olap_run (tenant_namespace_id, status, id) INCLUDE (is_dag, is_root);
 -- workflow_ids: a run's version row is its workflow
-CREATE INDEX v2_olap_run_tenant_version_idx ON v2_olap_run (tenant_id, task_version_id, id);
+CREATE INDEX v2_olap_run_namespace_version_idx ON v2_olap_run (tenant_namespace_id, task_version_id, id);
 -- a parent's children: a DAG run's tasks, parent_task_external_id, a fan-out parent's children.
 -- Partial: roots are most rows and are never looked up this way.
 CREATE INDEX v2_olap_run_parent_idx ON v2_olap_run (parent_task_id, id) WHERE parent_task_id IS NOT NULL;
 -- the runs an event triggered: triggering_event_external_id and the events list's status summary
 CREATE INDEX v2_olap_run_triggering_event_idx ON v2_olap_run (triggering_event_id) WHERE triggering_event_id IS NOT NULL;
 -- idempotency_keys: the runs a key was claimed by. Partial: most runs carry none.
-CREATE INDEX v2_olap_run_idempotency_key_idx ON v2_olap_run (tenant_id, idempotency_key, id) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX v2_olap_run_namespace_idempotency_key_idx ON v2_olap_run (tenant_namespace_id, idempotency_key, id) WHERE idempotency_key IS NOT NULL;
 -- additional_metadata @> filters; jsonb_path_ops is the smaller operator class and @>
 -- is the only operator the filters use
 CREATE INDEX v2_olap_run_additional_metadata_idx ON v2_olap_run USING gin (additional_metadata jsonb_path_ops);
@@ -1380,8 +1459,8 @@ CREATE INDEX v2_olap_run_additional_metadata_idx ON v2_olap_run USING gin (addit
 -- fillfactor. The triggered runs and the status summary of a listed event are the v2_olap_run rows with
 -- its id in triggering_event_id (v2_olap_run_triggering_event_idx).
 CREATE TABLE v2_olap_event (
-    tenant_id            uuid    NOT NULL,            -- every list is one tenant's; the first column of every list index
-    tenant_namespace_id  bigint  NOT NULL,            -- the chunk tables' key: with chunk_id and last_event_id, the primary key of the event's row in the log
+    tenant_id            uuid    NOT NULL,            -- every list is one tenant's: the authorization filter of every query, not an index key
+    tenant_namespace_id  bigint  NOT NULL,            -- the chunk tables' key: with chunk_id and last_event_id, the primary key of the event's row in the log; the first column of every list index
     last_event_id        bigint  NOT NULL,            -- the pointer (rule 10), which is the event's own log id: where its header and body are
     chunk_id             bigint  NOT NULL,            -- the chunk that holds the event
     id                   uuid    NOT NULL,            -- UUIDv7; the event id and its topic; the sort key; since / until are id bounds
@@ -1391,10 +1470,12 @@ CREATE TABLE v2_olap_event (
     CONSTRAINT v2_olap_event_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
 
--- the tenant's events newest first; since / until as id bounds prune the day partitions
-CREATE INDEX v2_olap_event_tenant_idx ON v2_olap_event (tenant_id, id);
--- the keys filter (a window of one key is one range per partition) and the tenant's distinct keys
-CREATE INDEX v2_olap_event_tenant_key_idx ON v2_olap_event (tenant_id, key, id);
+-- the namespace's events newest first (a tenant-wide page merges one range per namespace, as the run
+-- list does); since / until as id bounds prune the day partitions
+CREATE INDEX v2_olap_event_namespace_idx ON v2_olap_event (tenant_namespace_id, id);
+-- the keys filter (a window of one key is one range per partition) and the distinct keys, one skip
+-- scan per namespace
+CREATE INDEX v2_olap_event_namespace_key_idx ON v2_olap_event (tenant_namespace_id, key, id);
 -- additional_metadata @> filters; jsonb_path_ops, @> being the only operator the
 -- filter uses (jsonb with a GIN rather than hashed pairs, the decision taken for the run table)
 CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (additional_metadata jsonb_path_ops);
@@ -1412,14 +1493,14 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 --
 --   1. Offsets are contiguous per stream and become visible in order. Offsets are reserved from
 --      last_offset under this row's lock, held until commit: a
---      publish batch runs UPDATE v2_stream SET last_offset = last_offset + n ... RETURNING, then
+--      publish batch runs UPDATE v2_durable_stream SET last_offset = last_offset + n ... RETURNING, then
 --      appends n events whose payloads carry offsets last_offset+1 .. last_offset+n. Because the row
 --      lock is held to commit, commits to one stream are serialized, so within a stream event id
 --      order, offset order and commit order are the same thing. A subscriber paging on event id (the
 --      primary key of the chunk tables) therefore never skips an event that commits later with a
 --      smaller id. Streams are the one topic kind in v2 that serializes its writers; tasks do not
 --      need this because a task's writers are already serialized by its scheduler.
---   2. Producer dedup. Each message carries (producer_id, producer_seq); v2_stream_producer_cursor
+--   2. Producer dedup. Each message carries (producer_id, producer_seq); v2_durable_stream_producer_cursor
 --      keeps a producer's last stored seq, checked and advanced in the publish transaction, so a
 --      retried publish is a no-op.
 --   3. Reset. starting_offset is the offset a subscriber without a cursor starts after; a reset
@@ -1435,7 +1516,7 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 --
 -- Every publish updates this row (last_offset, last_published_at, last_event_id, maybe chunk_ranges), so
 -- it is sized for HOT updates and vacuumed aggressively.
-CREATE TABLE v2_stream (
+CREATE TABLE v2_durable_stream (
     tenant_id          uuid         NOT NULL,
     namespace          hatchet_resource_id NOT NULL,
     last_event_id      bigint       NOT NULL DEFAULT 0,
@@ -1453,7 +1534,7 @@ CREATE TABLE v2_stream (
     CONSTRAINT v2_stream_id_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
-ALTER TABLE v2_stream SET (
+ALTER TABLE v2_durable_stream SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',
     autovacuum_analyze_scale_factor = '0.05',
@@ -1466,17 +1547,17 @@ ALTER TABLE v2_stream SET (
 -- One row per (stream, producer) holding the producer's last stored seq. The row is updated in place
 -- (it is written in the same transaction that already locks the stream row) and idle rows are deleted
 -- by updated_at.
-CREATE TABLE v2_stream_producer_cursor (
+CREATE TABLE v2_durable_stream_producer_cursor (
     topic_id     uuid         NOT NULL,
     producer_id  text         NOT NULL,
     last_seq     bigint       NOT NULL,
     updated_at   timestamptz  NOT NULL DEFAULT now(),
-    CONSTRAINT v2_stream_producer_cursor_pkey PRIMARY KEY (topic_id, producer_id)
+    CONSTRAINT v2_durable_stream_producer_cursor_pkey PRIMARY KEY (topic_id, producer_id)
 );
 
-CREATE INDEX v2_stream_producer_cursor_idle_idx ON v2_stream_producer_cursor (updated_at);
+CREATE INDEX v2_durable_stream_producer_cursor_idle_idx ON v2_durable_stream_producer_cursor (updated_at);
 
-ALTER TABLE v2_stream_producer_cursor SET (fillfactor = 70);
+ALTER TABLE v2_durable_stream_producer_cursor SET (fillfactor = 70);
 
 
 -- -----------------------------------------------------------------------------------------------------
@@ -2109,6 +2190,14 @@ CREATE INDEX v2_worker_tenant_id_namespace_operator_id_active_idx ON v2_worker (
 -- the workers a dispatcher process owns, for deactivating them when it is gone
 CREATE INDEX v2_worker_process_id_idx ON v2_worker (process_id) WHERE process_id IS NOT NULL;
 
+-- the sweep of dead rows: the scheduler's ownership tick deletes workers that are down and have not
+-- changed since the retention window (their children cascade), so the table does not grow by one row
+-- per worker start forever. is_active is the UP / DOWN projection and the API derives its three
+-- statuses from it, is_paused and the owning process's liveness, so there is no status column to
+-- index. updated_at is set by every transition and not by the heartbeat, so the index is small and
+-- the heartbeat update stays HOT.
+CREATE INDEX v2_worker_inactive_updated_at_idx ON v2_worker (updated_at) WHERE NOT is_active;
+
 CREATE INDEX v2_worker_action_tenant_id_namespace_action_id_idx ON v2_worker_action (tenant_id, namespace, action_id);
 
 CREATE INDEX v2_worker_action_worker_id_idx ON v2_worker_action (worker_id);
@@ -2122,23 +2211,17 @@ CREATE INDEX v2_worker_slot_config_worker_id_idx ON v2_worker_slot_config (worke
 -- 11. Operators: contract, serverless, sandbox
 -- -----------------------------------------------------------------------------------------------------
 
--- What an operator is: DAG is the engine-internal DAG operator, GRPC a contract operator
--- written against pkg/operator, hostable in process or out of process. HTTP_API is retained
--- only because Postgres cannot drop enum values; the engine never instantiates operators of
--- that kind.
+-- Who keeps an operator alive, which in v2 also says what it is. INTERNAL is the engine's own DAG
+-- operator: every engine process hosts it and it is leased through the dispatcher process (its
+-- workers carry the dispatcher's process_id; liveness is v2_process). EXTERNAL is a contract
+-- operator written against pkg/operator that leases itself over gRPC (a Listen stream out of
+-- process, or its own leaser when hosted in process) and is never claimed by the engine. v1's
+-- HTTP_API kind is not carried over (the engine never instantiated it; v1 kept it only because
+-- Postgres cannot drop enum values), and v1's separate leasing_manager axis is folded in here:
+-- every combination in use was implied by the kind (DAG was always DISPATCHER, GRPC always SELF).
 CREATE TYPE v2_operator_kind AS ENUM (
-    'HTTP_API',
-    'DAG',
-    'GRPC'
-);
-
--- Who keeps an operator alive: for a DISPATCHER row the dispatcher claims the row through
--- ClaimOperators and builds the operator from a factory inside the engine; SELF rows keep
--- themselves alive, through a Listen stream out of process or their own leaser in process, and
--- are never claimed. Wire registration requires SELF.
-CREATE TYPE v2_operator_leasing_manager AS ENUM (
-    'SELF',
-    'DISPATCHER'
+    'INTERNAL',
+    'EXTERNAL'
 );
 
 CREATE TYPE v2_serverless_endpoint_kind AS ENUM (
@@ -2160,7 +2243,9 @@ CREATE TYPE v2_sandbox_provider_kind AS ENUM (
     'DAYTONA',
     'E2B',
     'ARCHIL',
-    'FREESTYLE'
+    'FREESTYLE',
+    'MODAL',
+    'VERCEL'
 );
 
 CREATE TYPE v2_sandbox_status AS ENUM (
@@ -2181,22 +2266,25 @@ CREATE TYPE v2_sandbox_event_kind AS ENUM (
     'SANDBOX_DESTROYED'
 );
 
--- Scoped to the namespace because an operator's worker (worker_id) registers its actions per
--- namespace.
+-- The namespace's operators. A configuration row written by the registration transaction (the
+-- INTERNAL DAG operator's row by the first DAG registered in the namespace, EnsureOperator; an
+-- EXTERNAL operator's by its own registration), not a projection of the log: there is no OPERATOR_*
+-- event, the row changes only on registration and its readers poll it. Scoped to the namespace
+-- because an operator's workers register their actions per namespace. Leasing: an operator's
+-- liveness is its workers' process_id through v2_process (ListActiveWorkersByNamespace keeps the
+-- workers of live processes, ReleaseDeadOperatorWorkers releases the rest), and kind says who
+-- registers those workers. id is the operator_id the operator's worker rows and the OperatorService
+-- session key on.
 CREATE TABLE v2_operator (
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL,
     namespace hatchet_resource_id NOT NULL,
     name hatchet_resource_id NOT NULL,
     kind v2_operator_kind NOT NULL,
-    leasing_manager v2_operator_leasing_manager NOT NULL DEFAULT 'SELF',
-    config jsonb NOT NULL,
-    worker_id uuid,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT v2_operator_pkey PRIMARY KEY (id),
-    CONSTRAINT v2_operator_dag_leasing_manager_check CHECK (kind <> 'DAG' OR leasing_manager = 'DISPATCHER')
+    CONSTRAINT v2_operator_pkey PRIMARY KEY (id)
 );
 
 -- The DAG operator's configuration. A DAG is a v2_task_version row like any other (its action is the
@@ -2421,6 +2509,8 @@ CREATE TABLE v2_sandbox_lease (
     CONSTRAINT v2_sandbox_lease_pkey PRIMARY KEY (tenant_id, provider_partition)
 );
 
+-- kind stays in the key so the namespace's INTERNAL operator (named "default") and an EXTERNAL
+-- operator a user names the same do not collide
 CREATE UNIQUE INDEX v2_operator_tenant_id_namespace_name_kind_key ON v2_operator (tenant_id, namespace, name, kind);
 
 -- Names are unique among the live endpoints of a tenant namespace; a deleted endpoint's name is free.
@@ -2477,11 +2567,6 @@ CREATE TABLE v2_tenant_entitlement (
 
     sandbox_operator boolean NOT NULL DEFAULT false,
 
-    -- Lets DAG operator step children skip the completion match: the finalize transaction
-    -- satisfies the orchestrator's log entry directly. Off keeps writing the match so engine pods
-    -- that still resolve completions through matching can finish steps during a rolling deploy.
-    operator_step_direct_completion boolean NOT NULL DEFAULT false,
-
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
 
@@ -2515,23 +2600,6 @@ CREATE TABLE v2_tenant_allocated_resource_count_delta (
 );
 
 CREATE INDEX v2_tenant_allocated_resource_count_delta_tenant_id_idx ON v2_tenant_allocated_resource_count_delta (tenant_id);
-
-
--- -----------------------------------------------------------------------------------------------------
--- 13. Misc
--- -----------------------------------------------------------------------------------------------------
-
--- Interval settings for a specific tenant namespace. "Operation" means any sort of
--- tenant-specific polling-based operation on the engine, like timeouts, reassigns, etc.
-CREATE TABLE v2_operation_interval_settings (
-    tenant_id uuid NOT NULL,
-    namespace hatchet_resource_id NOT NULL,
-    operation_id text NOT NULL,
-    -- The interval represents a Go time.Duration, hence the nanoseconds
-    interval_nanoseconds bigint NOT NULL,
-
-    CONSTRAINT v2_operation_interval_settings_pkey PRIMARY KEY (tenant_id, namespace, operation_id)
-);
 
 
 -- -----------------------------------------------------------------------------------------------------

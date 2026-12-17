@@ -26,6 +26,13 @@ SELECT
 SELECT
     v2_release_partitions(@process_id::uuid, @partition_ids::smallint[]);
 
+-- name: DeleteExpiredProcesses :one
+-- Garbage collection of the rows crashed processes leave behind (a graceful stop deletes its own
+-- row); the partitions they still owned are released by the ON DELETE SET NULL. The cutoff is well
+-- behind the lease, so a paused process that is still alive renews before it is swept.
+SELECT
+    v2_delete_expired_processes(@expired_before::timestamptz);
+
 -- name: CountLiveSchedulers :one
 SELECT
     count(*)
@@ -104,6 +111,15 @@ WHERE
 -- Seals the partitions' closing chunks past the grace period; returns the sealed chunk ids.
 SELECT
     v2_seal_chunks(@partition_ids::smallint[], @grace::interval)::bigint;
+
+-- name: OldestClosingChunkAge :one
+-- Seconds the oldest CLOSING chunk of any partition has waited for its seal; zero when there is none.
+SELECT
+    COALESCE(EXTRACT(EPOCH FROM now() - min(closed_at)), 0)::double precision AS seconds
+FROM
+    v2_stream_chunk
+WHERE
+    state = 'CLOSING';
 
 -- name: CreateFinalizedPartition :one
 SELECT

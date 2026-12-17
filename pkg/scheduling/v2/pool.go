@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -36,8 +37,11 @@ func DefaultPoolOpts() PoolOpts {
 	}
 }
 
-// SchedulingPool owns this process's share of the v2 partitions. It is the v2 counterpart of v1's
-// SchedulingPool; the per-namespace scheduling loops that follow ownership are not in this branch.
+// SchedulingPool is one scheduler process's membership in the group of schedulers that share the
+// v2 partitions. It runs the process's loops: claim and renew a fair share of the partitions, place
+// new tenants, roll and seal the event-log chunks of the partitions it owns, and refresh the
+// partition cache. Owned reports the partitions it holds, and OnOwnershipChange tells the caller
+// when that set changes. It has the role and the name of v1's SchedulingPool.
 type SchedulingPool struct {
 	repo      repov2.Repository
 	l         *zerolog.Logger
@@ -183,6 +187,28 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 	p.registered.Store(true)
 
 	p.setOwned(p.releaseExcess(ctx, owned))
+
+	p.sweepProcesses(ctx)
+}
+
+// sweepProcesses deletes the process rows crashed processes left behind (a graceful stop deletes its
+// own row, and a claim already treats an expired owner as claimable, so this is garbage collection).
+// The cutoff is three leases behind now: a process that is merely paused renews within one, and a
+// deleted process that still runs would register again and race a claim on its previous partitions.
+// Every scheduler runs it on its ownership tick; the function skips the rows another sweep holds
+// and locks partitions in the order a release does, so two sweeps or a sweep and a release cannot
+// deadlock.
+func (p *SchedulingPool) sweepProcesses(ctx context.Context) {
+	deleted, err := p.repo.Scheduler().DeleteExpiredProcesses(ctx, time.Now().Add(-3*p.ttl()))
+
+	if err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not delete expired processes")
+		return
+	}
+
+	if deleted > 0 {
+		p.l.Info().Int("deleted", deleted).Msg("v2 scheduler: deleted expired processes")
+	}
 }
 
 // place is the placement tick: put the tenants no scheduler has placed yet on a partition.
@@ -246,6 +272,14 @@ func (p *SchedulingPool) releaseExcess(ctx context.Context, owned []repov2.Grant
 
 // roll is the roller tick for the partitions this process owns.
 func (p *SchedulingPool) roll(ctx context.Context) {
+	// every scheduler reports this for all partitions, so a chunk whose owner is not sealing it
+	// still shows up
+	if age, err := p.repo.Scheduler().OldestClosingChunkAge(ctx); err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not read oldest closing chunk")
+	} else {
+		prometheus.V2OldestClosingChunkAge.Set(age.Seconds())
+	}
+
 	owned := p.Owned()
 
 	if len(owned) == 0 {

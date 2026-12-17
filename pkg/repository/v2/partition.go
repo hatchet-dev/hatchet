@@ -26,13 +26,6 @@ type namespaceKey struct {
 	namespace string
 }
 
-// maxCacheAge is how long after a refresh finishes a writer may keep resolving chunks from its copy.
-// The copy's reads happen before that, so it can be older by however long the refresh took. A writer
-// that resolves a rolled chunk from an old copy gets V2C01 once the chunk is sealed and refreshes;
-// the age decides how often that happens, not whether an event is lost. Run refreshes the copy far
-// more often; the bound applies when the refresher has stopped or is failing.
-const maxCacheAge = 5 * time.Second
-
 // namespacePlacement is what the cache keeps per namespace: its partition and its surrogate.
 type namespacePlacement struct {
 	partitionID       int16
@@ -145,7 +138,7 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 			continue
 		}
 
-		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID.Int64}
+		namespaces[namespaceKey{tenantID: p.TenantID, namespace: p.Namespace}] = namespacePlacement{partitionID: p.PartitionID, tenantNamespaceID: p.ID}
 	}
 
 	c.mu.Lock()
@@ -160,50 +153,42 @@ func (c *PartitionCache) refreshLocked(ctx context.Context) error {
 // ErrNamespaceNotPlaced means no scheduler has placed the namespace on a partition yet.
 var ErrNamespaceNotPlaced = fmt.Errorf("namespace is not placed on a partition yet")
 
-// Resolve returns where to write an event of the namespace, from a copy refreshed at most
-// maxCacheAge ago.
+// Resolve returns where to write an event of the namespace, from the process's copy, which Run
+// keeps about a second behind the database. A write into a chunk that was sealed since the copy was
+// read fails with V2C01.
 func (c *PartitionCache) Resolve(ctx context.Context, tenantID uuid.UUID, namespace string) (Placement, error) {
-	p, refreshed, ok := c.lookup(tenantID, namespace)
-
-	if ok && time.Since(refreshed) <= maxCacheAge {
+	if p, ok := c.lookup(tenantID, namespace); ok {
 		return p, nil
 	}
 
-	// a hit from a copy past the bound is refreshed first; a namespace this process has not seen
-	// is looked up again, at most a few times a second
-	maxAge := 200 * time.Millisecond
-
-	if ok {
-		maxAge = maxCacheAge
-	}
-
-	if err := c.refreshIfOlder(ctx, maxAge); err != nil {
+	// a namespace the copy does not hold may have been placed since the last refresh: read again,
+	// at most a few times a second
+	if err := c.refreshIfOlder(ctx, 200*time.Millisecond); err != nil {
 		return Placement{}, err
 	}
 
-	if p, _, ok := c.lookup(tenantID, namespace); ok {
+	if p, ok := c.lookup(tenantID, namespace); ok {
 		return p, nil
 	}
 
 	return Placement{}, fmt.Errorf("%w: tenant %s namespace %s", ErrNamespaceNotPlaced, tenantID, namespace)
 }
 
-// lookup returns the namespace's placement and when the copy it came from was read.
-func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement, time.Time, bool) {
+func (c *PartitionCache) lookup(tenantID uuid.UUID, namespace string) (Placement, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	ns, ok := c.namespaces[namespaceKey{tenantID: tenantID, namespace: namespace}]
 
 	if !ok {
-		return Placement{}, time.Time{}, false
+		return Placement{}, false
 	}
 
 	chunkID, ok := c.active[ns.partitionID]
 
 	if !ok {
-		return Placement{}, time.Time{}, false
+		return Placement{}, false
 	}
 
-	return Placement{PartitionID: ns.partitionID, TenantNamespaceID: ns.tenantNamespaceID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(ns.partitionID)}, c.lastRefresh, true
+	return Placement{PartitionID: ns.partitionID, TenantNamespaceID: ns.tenantNamespaceID, ChunkID: chunkID, EventSequence: sqlcv2.EventSequenceName(ns.partitionID)}, true
 }
