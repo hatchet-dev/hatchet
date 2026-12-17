@@ -1383,9 +1383,9 @@ CREATE TABLE v2_olap_run (
 -- partitions, and the status filter is the next column of the second index so a window of one status
 -- is one range per partition. Two indexes rather than one because the dashboard's default list has no
 -- status filter, and a filtered list would otherwise walk every row of the window. The two columns the
--- list's root / task predicate reads ride along so the page total (include_num_pages) and the metrics
--- are index-only walks of the window. status is the one mutable indexed column, hence the partitions'
--- fillfactor (CreateOLAPPartitions).
+-- list's root / task predicate reads ride along so the page total (include_num_pages) is an index-only
+-- walk of the window (the status and point metrics read the aggregates of 5c instead). status is the
+-- one mutable indexed column, hence the partitions' fillfactor (CreateOLAPPartitions).
 CREATE INDEX v2_olap_run_namespace_idx ON v2_olap_run (tenant_namespace_id, id) INCLUDE (is_dag, is_root);
 CREATE INDEX v2_olap_run_namespace_status_idx ON v2_olap_run (tenant_namespace_id, status, id) INCLUDE (is_dag, is_root);
 -- workflow_ids: a run's version row is its workflow
@@ -1456,8 +1456,10 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 -- turns into a no-op writes no delta, and a trigger would only add a tuplestore per statement to
 -- reach the same. The invariant this rests on: every statement that inserts a v2_olap_run row or
 -- changes its status writes the matching delta in the same statement, and nothing else changes
--- the status (a repair that does must write its deltas, or the counts drift). Rows are never
--- deleted; retention drops a day of both tables at once.
+-- the status (a repair that does must write its deltas, or the counts drift; a rebuild is TRUNCATE
+-- of both tables and one INSERT ... SELECT ... GROUP BY over the run table, in one transaction). Rows
+-- are never deleted one by one; the retention that drops a day of the run table must drop the same
+-- day of this one (neither exists yet for the v2 OLAP tables).
 --
 -- Partitions: the aggregate by UTC day of the bucket (create_v2_range_partition), created by the
 -- same CreateOLAPPartitions statement as the run table's day partitions and dropped with them: a
@@ -1472,13 +1474,13 @@ CREATE TABLE v2_olap_run_minute (
     tenant_namespace_id  bigint      NOT NULL,            -- the first key column, as the run table's list indexes
     bucket               timestamptz NOT NULL,            -- date_bin('1 minute', v2_uuid7_timestamp(run id), epoch)
     task_version_id      uuid        NOT NULL,            -- workflow_ids: a run's version row is its workflow
-    is_dag               boolean     NOT NULL,            -- a version is a DAG's or a task's, so this follows the key; the metrics count the tasks (NOT is_dag), as the run table's counts do
+    is_dag               boolean     NOT NULL,            -- in the key: a re-registration keeps the version id and may add or drop its DAG definition, so one version's runs of a minute can be of both kinds; the metrics count the tasks (NOT is_dag), as the run table's counts do
     queued_count         bigint      NOT NULL DEFAULT 0,
     running_count        bigint      NOT NULL DEFAULT 0,
     completed_count      bigint      NOT NULL DEFAULT 0,
     failed_count         bigint      NOT NULL DEFAULT 0,
     cancelled_count      bigint      NOT NULL DEFAULT 0,
-    CONSTRAINT v2_olap_run_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id)
+    CONSTRAINT v2_olap_run_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id, is_dag)
 ) PARTITION BY RANGE (bucket);
 
 -- The counts of one writer statement, not yet folded into the aggregate; the columns match the
