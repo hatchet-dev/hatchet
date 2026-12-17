@@ -26,6 +26,13 @@ SELECT
 SELECT
     v2_release_partitions(@process_id::uuid, @partition_ids::smallint[]);
 
+-- name: DeleteExpiredProcesses :one
+-- Garbage collection of the rows crashed processes leave behind (a graceful stop deletes its own
+-- row); the partitions they still owned are released by the ON DELETE SET NULL. The cutoff is well
+-- behind the lease, so a paused process that is still alive renews before it is swept.
+SELECT
+    v2_delete_expired_processes(@expired_before::timestamptz);
+
 -- name: CountLiveSchedulers :one
 SELECT
     count(*)

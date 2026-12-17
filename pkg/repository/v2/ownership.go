@@ -49,6 +49,10 @@ type SchedulerRepository interface {
 	HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error
 	// DeleteProcess removes the process's row on shutdown. Partitions it still owns become unowned.
 	DeleteProcess(ctx context.Context, processID uuid.UUID) error
+	// DeleteExpiredProcesses removes the rows of processes whose lease expired before the cutoff
+	// (crashed processes; a graceful stop deletes its own row) and returns how many it removed.
+	// Partitions they still owned become unowned.
+	DeleteExpiredProcesses(ctx context.Context, expiredBefore time.Time) (int, error)
 
 	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
 	// partitions and returns everything it owns afterwards, ordered by partition, in one
@@ -100,6 +104,16 @@ func (r *schedulerRepository) HeartbeatProcess(ctx context.Context, processID uu
 
 func (r *schedulerRepository) DeleteProcess(ctx context.Context, processID uuid.UUID) error {
 	return r.queries.DeleteProcess(ctx, r.pool, processID)
+}
+
+func (r *schedulerRepository) DeleteExpiredProcesses(ctx context.Context, expiredBefore time.Time) (int, error) {
+	deleted, err := r.queries.DeleteExpiredProcesses(ctx, r.pool, pgtype.Timestamptz{Time: expiredBefore, Valid: true})
+
+	if err != nil {
+		return 0, err
+	}
+
+	return int(deleted), nil
 }
 
 func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error) {

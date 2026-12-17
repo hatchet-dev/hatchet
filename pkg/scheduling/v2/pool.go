@@ -187,6 +187,28 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 	p.registered.Store(true)
 
 	p.setOwned(p.releaseExcess(ctx, owned))
+
+	p.sweepProcesses(ctx)
+}
+
+// sweepProcesses deletes the process rows crashed processes left behind (a graceful stop deletes its
+// own row, and a claim already treats an expired owner as claimable, so this is garbage collection).
+// The cutoff is three leases behind now: a process that is merely paused renews within one, and a
+// deleted process that still runs would register again and race a claim on its previous partitions.
+// Every scheduler runs it on its ownership tick; the function skips the rows another sweep holds
+// and locks partitions in the order a release does, so two sweeps or a sweep and a release cannot
+// deadlock.
+func (p *SchedulingPool) sweepProcesses(ctx context.Context) {
+	deleted, err := p.repo.Scheduler().DeleteExpiredProcesses(ctx, time.Now().Add(-3*p.ttl()))
+
+	if err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not delete expired processes")
+		return
+	}
+
+	if deleted > 0 {
+		p.l.Info().Int("deleted", deleted).Msg("v2 scheduler: deleted expired processes")
+	}
 }
 
 // place is the placement tick: put the tenants no scheduler has placed yet on a partition.
