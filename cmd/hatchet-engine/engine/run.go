@@ -19,6 +19,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/retention"
 	"github.com/hatchet-dev/hatchet/internal/services/controllers/task"
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher"
+	dispatcherv2 "github.com/hatchet-dev/hatchet/internal/services/dispatcher/v2"
 	"github.com/hatchet-dev/hatchet/internal/services/grpc"
 	"github.com/hatchet-dev/hatchet/internal/services/grpcoperator"
 	"github.com/hatchet-dev/hatchet/internal/services/health"
@@ -429,8 +430,12 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("grpc") {
 		cacheInstance := cache.New(10 * time.Second)
 
+		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
+		dv2 := dispatcherv2.New(sc.V2)
+
 		// create the dispatcher
 		d, err := dispatcher.New(
+			dispatcher.WithDispatcherV2(dv2),
 			dispatcher.WithAlerter(sc.Alerter),
 			dispatcher.WithMessageQueueV1(sc.MessageQueueV1),
 			dispatcher.WithPubSub(sc.PubSubV1),
@@ -460,6 +465,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			ingestor.WithMessageQueueV1(sc.MessageQueueV1),
 			ingestor.WithPubSub(sc.PubSubV1),
 			ingestor.WithRepositoryV1(sc.V1),
+			ingestor.WithRepositoryV2(sc.V2),
 			ingestor.WithLogIngestionEnabled(sc.Runtime.LogIngestionEnabled),
 			ingestor.WithLocalScheduler(localScheduler),
 			ingestor.WithLocalDispatcher(d),
@@ -477,6 +483,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
+			admin.WithRepositoryV2(sc.V2),
 			admin.WithMessageQueueV1(sc.MessageQueueV1),
 			admin.WithPubSub(sc.PubSubV1),
 			admin.WithLocalScheduler(localScheduler),
@@ -493,6 +500,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminv1Svc, err := adminv1.NewAdminService(
 			adminv1.WithRepository(sc.V1),
+			adminv1.WithRepositoryV2(sc.V2),
 			adminv1.WithMessageQueue(sc.MessageQueueV1),
 			adminv1.WithPubSub(sc.PubSubV1),
 			adminv1.WithAnalytics(sc.Analytics),
@@ -536,6 +544,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		if sc.Observability.Enabled {
 			oc, err := otelcol.NewOTelCollector(
 				otelcol.WithRepository(sc.V1),
+				otelcol.WithRepositoryV2(sc.V2),
 				otelcol.WithLogger(sc.Logger),
 				otelcol.WithMaxBatchSize(sc.Observability.MaxBatchSize),
 				otelcol.WithAnalytics(sc.Analytics),
@@ -559,6 +568,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			operatorSvc, err = grpcoperator.New(
 				grpcoperator.WithDispatcher(d),
 				grpcoperator.WithRepository(sc.V1),
+				grpcoperator.WithRepositoryV2(sc.V2),
 				grpcoperator.WithLogger(sc.Logger),
 				grpcoperator.WithAnalytics(sc.Analytics),
 				grpcoperator.WithValidator(sc.Validator),
@@ -966,8 +976,12 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	if sc.HasService("all") || sc.HasService("grpc-api") {
 		cacheInstance := cache.New(10 * time.Second)
 
+		// the v2 dispatcher serves tenants with a v2_tenant row; the v1 services below branch to it
+		dv2 := dispatcherv2.New(sc.V2)
+
 		// create the dispatcher
 		d, err := dispatcher.New(
+			dispatcher.WithDispatcherV2(dv2),
 			dispatcher.WithAlerter(sc.Alerter),
 			dispatcher.WithMessageQueueV1(sc.MessageQueueV1),
 			dispatcher.WithPubSub(sc.PubSubV1),
@@ -998,6 +1012,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			ingestor.WithMessageQueueV1(sc.MessageQueueV1),
 			ingestor.WithPubSub(sc.PubSubV1),
 			ingestor.WithRepositoryV1(sc.V1),
+			ingestor.WithRepositoryV2(sc.V2),
 			ingestor.WithLogIngestionEnabled(sc.Runtime.LogIngestionEnabled),
 			ingestor.WithLocalScheduler(localScheduler),
 			ingestor.WithLocalDispatcher(d),
@@ -1015,6 +1030,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminSvc, err := admin.NewAdminService(
 			admin.WithRepositoryV1(sc.V1),
+			admin.WithRepositoryV2(sc.V2),
 			admin.WithMessageQueueV1(sc.MessageQueueV1),
 			admin.WithPubSub(sc.PubSubV1),
 			admin.WithLocalScheduler(localScheduler),
@@ -1032,6 +1048,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 
 		adminv1Svc, err := adminv1.NewAdminService(
 			adminv1.WithRepository(sc.V1),
+			adminv1.WithRepositoryV2(sc.V2),
 			adminv1.WithMessageQueue(sc.MessageQueueV1),
 			adminv1.WithPubSub(sc.PubSubV1),
 			adminv1.WithAnalytics(sc.Analytics),
@@ -1051,6 +1068,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		streamsSvc, err := streamssvc.NewService(
 			streamssvc.WithPubSub(sc.PubSubV1),
 			streamssvc.WithRepositoryV1(sc.V1),
+			streamssvc.WithRepositoryV2(sc.V2),
 			streamssvc.WithLogger(sc.Logger),
 			streamssvc.WithUsage(o11yUsage),
 			streamssvc.WithAnalytics(sc.Analytics),
@@ -1088,6 +1106,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 		if sc.Observability.Enabled {
 			oc, err := otelcol.NewOTelCollector(
 				otelcol.WithRepository(sc.V1),
+				otelcol.WithRepositoryV2(sc.V2),
 				otelcol.WithLogger(sc.Logger),
 				otelcol.WithMaxBatchSize(sc.Observability.MaxBatchSize),
 				otelcol.WithAnalytics(sc.Analytics),
@@ -1111,6 +1130,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			operatorSvc, err = grpcoperator.New(
 				grpcoperator.WithDispatcher(d),
 				grpcoperator.WithRepository(sc.V1),
+				grpcoperator.WithRepositoryV2(sc.V2),
 				grpcoperator.WithLogger(sc.Logger),
 				grpcoperator.WithAnalytics(sc.Analytics),
 				grpcoperator.WithValidator(sc.Validator),
