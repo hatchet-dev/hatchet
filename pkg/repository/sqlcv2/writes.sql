@@ -5,8 +5,10 @@
 -- sequence is also what gives a topic its ids in commit order.
 
 -- name: LockWorkersForWrite :batchmany
+-- topic_id is what the ops append on: every worker event names the topic, never the id.
 SELECT
     id,
+    topic_id,
     process_id,
     durable_process_id,
     is_active,
