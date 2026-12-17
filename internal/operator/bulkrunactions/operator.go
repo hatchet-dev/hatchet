@@ -17,8 +17,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-// The workflow names are also written out in the queries that hide them from tenants
-// (workflows.sql, concurrency.sql, queue.sql, tenant_feature_usage.sql).
+// These names are also hardcoded in SQL queries, which must change with them.
 const (
 	OperatorName = "hatchet-bulk-run-actions"
 
@@ -35,6 +34,8 @@ const (
 	replayPageSize = 100
 
 	taskTimeout = "30m"
+
+	taskScheduleTimeout = "24h"
 
 	maxRetries = 5
 )
@@ -107,6 +108,7 @@ func IsBulkRunAction(actionId string) bool {
 func WorkflowVersion(name string) *v1.CreateWorkflowVersionRequest {
 	maxRuns := int32(1)
 	limitStrategy := v1.ConcurrencyLimitStrategy_GROUP_ROUND_ROBIN
+	scheduleTimeout := taskScheduleTimeout
 	backoffFactor := float32(2)
 	backoffMaxSeconds := int32(300)
 
@@ -117,6 +119,8 @@ func WorkflowVersion(name string) *v1.CreateWorkflowVersionRequest {
 			Action:     name + ":" + name,
 			Timeout:    taskTimeout,
 			IsDurable:  true,
+
+			ScheduleTimeout: &scheduleTimeout,
 
 			Retries:           maxRetries,
 			BackoffFactor:     &backoffFactor,

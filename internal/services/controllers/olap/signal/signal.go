@@ -110,8 +110,7 @@ func (s *OLAPSignaler) SignalTasksCreated(ctx context.Context, tenantId uuid.UUI
 			skippedTasks = append(skippedTasks, task)
 		}
 
-		// orchestrator tasks are represented in OLAP by their run's DAG row, not as tasks, and
-		// bulk run actions are hidden from tenants
+		// orchestrator tasks are represented in OLAP by their run's DAG row, not as tasks
 		if task.IsDagOrchestrator || bulkrunactions.IsBulkRunAction(task.ActionID) {
 			continue
 		}

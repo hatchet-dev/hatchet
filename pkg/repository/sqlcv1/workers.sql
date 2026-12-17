@@ -133,7 +133,6 @@ WHERE
         COALESCE(sqlc.narg('includeOperators')::boolean, FALSE)
         OR (
             NOT EXISTS (
-                -- hide the dag and bulk run actions operators
                 SELECT 1
                 FROM v1_operator op
                 WHERE
@@ -224,7 +223,6 @@ WHERE
         COALESCE(sqlc.narg('includeOperators')::boolean, FALSE)
         OR (
             NOT EXISTS (
-                -- hide the dag and bulk run actions operators
                 SELECT 1
                 FROM v1_operator op
                 WHERE

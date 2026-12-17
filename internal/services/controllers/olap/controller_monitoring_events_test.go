@@ -134,7 +134,6 @@ func TestHandleCreateMonitoringEvent_OrchestratorStatusOnly(t *testing.T) {
 	}
 }
 
-// Cloud bills task runs from the rows in v1_task_events_olap.
 func TestHandleCreateMonitoringEvent_BulkRunActionsWriteNoBilledEvents(t *testing.T) {
 	for _, workflowName := range []string{bulkrunactions.CancelWorkflowName, bulkrunactions.ReplayWorkflowName} {
 		t.Run(workflowName, func(t *testing.T) {

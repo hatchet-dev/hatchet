@@ -1058,7 +1058,6 @@ func (tc *OLAPControllerImpl) handleCreateMonitoringEvent(ctx context.Context, t
 			continue
 		}
 
-		// bulk run actions are hidden from tenants, so they have no OLAP task row
 		if bulkrunactions.IsBulkRunAction(taskMeta.ActionID) {
 			continue
 		}

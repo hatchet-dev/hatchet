@@ -120,7 +120,6 @@ type TriggerTaskData struct {
 	// share instead of storing their own copy of the same input
 	OrchestratorPayloadReferenceId *uuid.UUID `json:"orchestrator_payload_reference_id,omitempty"`
 
-	// (optional) when set, the run does not count towards the tenant's task run limit (used for bulk run actions)
 	IsExemptFromLimits bool `json:"is_exempt_from_limits,omitempty"`
 }
 
