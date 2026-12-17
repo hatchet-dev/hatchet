@@ -75,7 +75,29 @@ func (t *executionTally) counts() (count, uniques int64) {
 	return t.count, t.uniques
 }
 
-func run(ctx context.Context, config LoadTestConfig, executions chan<- executionEvent, registered chan<- error) (int64, int64) {
+// waitForDrain keeps the worker listening for late duplicates for the full
+// observation window after the last expected task arrives. The overall deadline
+// bounds missing work without charging healthy runs for unused startup time.
+func (t *executionTally) waitForDrain(ctx context.Context, expected int64, observation time.Duration) {
+	for {
+		_, uniques := t.counts()
+		if uniques >= expected {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(observation):
+	}
+}
+
+func run(ctx context.Context, config LoadTestConfig, executions chan<- executionEvent, registered chan<- error, tally *executionTally) {
 	hatchet, err := v1.NewHatchetClient(
 		v1.Config{
 			Namespace: config.Namespace,
@@ -86,8 +108,6 @@ func run(ctx context.Context, config LoadTestConfig, executions chan<- execution
 	if err != nil {
 		panic(err)
 	}
-
-	tally := newExecutionTally()
 
 	step := func(ctx v0worker.HatchetContext, input Event) (any, error) {
 		took := time.Since(input.CreatedAt)
@@ -207,13 +227,13 @@ func run(ctx context.Context, config LoadTestConfig, executions chan<- execution
 
 	if err != nil {
 		registered <- fmt.Errorf("error creating worker (workflow registration): %w", err)
-		return 0, 0
+		return
 	}
 
 	registered <- nil
 
 	if ctx.Err() != nil {
-		return 0, 0
+		return
 	}
 
 	if config.WorkerDelay > 0 {
@@ -233,6 +253,4 @@ func run(ctx context.Context, config LoadTestConfig, executions chan<- execution
 	if err := cleanup(); err != nil {
 		panic(fmt.Errorf("error cleaning up: %w", err))
 	}
-
-	return tally.counts()
 }

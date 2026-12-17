@@ -389,7 +389,7 @@ type orderedRelease struct {
 	mu                           sync.Mutex
 	maxSatisfiedOrderSentAlready int64
 	bufferedSatisfiedEntries     map[int64]*contracts.DurableTaskResponse
-	oldestBufferedAt             time.Time
+	waitingForNextOrderSince     time.Time
 	lastActivityAt               time.Time
 }
 
@@ -406,8 +406,12 @@ func (rel *orderedRelease) takeReleasable() []*contracts.DurableTaskResponse {
 		rel.maxSatisfiedOrderSentAlready++
 	}
 
+	// callers advance maxSatisfiedOrderSentAlready before calling this, so the hold timeout
+	// restarts on every release: a replay that keeps releasing in order is never evicted
 	if len(rel.bufferedSatisfiedEntries) == 0 {
-		rel.oldestBufferedAt = time.Time{}
+		rel.waitingForNextOrderSince = time.Time{}
+	} else {
+		rel.waitingForNextOrderSince = time.Now()
 	}
 
 	return toSend
@@ -573,8 +577,8 @@ func (s *durableTaskInvocation) deliverOrdered(taskExternalId uuid.UUID, invocat
 		}
 
 		rel.bufferedSatisfiedEntries[order] = resp
-		if rel.oldestBufferedAt.IsZero() {
-			rel.oldestBufferedAt = time.Now()
+		if rel.waitingForNextOrderSince.IsZero() {
+			rel.waitingForNextOrderSince = time.Now()
 		}
 	}
 
@@ -649,7 +653,7 @@ func (s *durableTaskInvocation) timedOutOrderedReleases(timeout time.Duration) [
 
 	for key, rel := range s.releases {
 		rel.mu.Lock()
-		hasTimedOut := len(rel.bufferedSatisfiedEntries) > 0 && !rel.oldestBufferedAt.IsZero() && now.Sub(rel.oldestBufferedAt) > timeout
+		hasTimedOut := len(rel.bufferedSatisfiedEntries) > 0 && !rel.waitingForNextOrderSince.IsZero() && now.Sub(rel.waitingForNextOrderSince) > timeout
 
 		if hasTimedOut {
 			timedOut = append(timedOut, timedOutOrderedRelease{

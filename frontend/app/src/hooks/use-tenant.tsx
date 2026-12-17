@@ -5,6 +5,7 @@ import type {
   CreateTenantRequest,
 } from '@/lib/api';
 import api, { queries } from '@/lib/api';
+import { SubscriptionPlanCode } from '@/lib/api/generated/control-plane/data-contracts';
 import type { BillingContext } from '@/lib/atoms';
 import { lastTenantAtom } from '@/lib/atoms';
 import type { Evaluate } from '@/lib/can/shared/permission.base';
@@ -16,8 +17,6 @@ import { useMatchRoute, useNavigate, useParams } from '@tanstack/react-router';
 import { useAtom } from 'jotai';
 import { useCallback, useMemo, useState } from 'react';
 import invariant from 'tiny-invariant';
-
-type Plan = 'free' | 'starter' | 'growth';
 
 /**
  * Hook to get current tenant ID from route params
@@ -171,13 +170,8 @@ export function useTenantDetails() {
     retry: false,
   });
 
-  const subscriptionPlan: Plan = useMemo(() => {
-    const plan = billingState.data?.currentSubscription?.plan;
-    if (!plan) {
-      return 'free';
-    }
-    return plan as Plan;
-  }, [billingState.data?.currentSubscription?.plan]);
+  const subscriptionPlan =
+    billingState.data?.currentSubscription?.plan || SubscriptionPlanCode.Free;
 
   const billingContext: BillingContext | undefined = useMemo(() => {
     if (!canBill) {

@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 export const UTM_PARAMS_KEY = 'utm_params';
 
 const UTM_KEYS = [
@@ -43,13 +45,13 @@ export function readUtmParams(): Record<string, string> | null {
     if (!raw) {
       return null;
     }
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) {
+    const parsed = z.record(z.unknown()).safeParse(JSON.parse(raw));
+    if (!parsed.success) {
       return null;
     }
     const utms: Record<string, string> = {};
     for (const key of UTM_KEYS) {
-      const value = (parsed as Record<string, unknown>)[key];
+      const value = parsed.data[key];
       if (typeof value === 'string' && isValidUtmValue(value)) {
         utms[key] = value;
       }

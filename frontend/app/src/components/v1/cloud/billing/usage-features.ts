@@ -213,7 +213,9 @@ export function shardUsageRows(
 
 export type UsageSeverity = 'ok' | 'warn' | 'critical';
 
-export type UsageRangePreset = 'period' | '7d' | '30d';
+export const USAGE_RANGE_PRESETS = ['period', '7d', '30d'] as const;
+
+export type UsageRangePreset = (typeof USAGE_RANGE_PRESETS)[number];
 
 // Whether an org usage feature can raise a header alert. Period included
 // amounts for task runs / events are billing thresholds, not hard caps. Daily

@@ -31,6 +31,7 @@ import {
 import type { OrganizationInviteCreateRequest } from '@/lib/api/organization-wrapper';
 import { useOrganizationApi } from '@/lib/api/organization-wrapper';
 import { useApiError } from '@/lib/hooks';
+import { isOneOf } from '@/lib/utils';
 import {
   ExclamationTriangleIcon,
   UserPlusIcon,
@@ -227,7 +228,7 @@ export const OrganizationInviteMemberModal = ({
         setLimitReached(true);
         return;
       }
-      handleApiError(error as AxiosError);
+      handleApiError(error);
     },
   });
 
@@ -375,19 +376,23 @@ export const OrganizationInviteMemberModal = ({
                       cellRenderer: (row: SelectedTenant) => (
                         <Select
                           value={row.tenantRole}
-                          onValueChange={(value) =>
+                          onValueChange={(value) => {
+                            if (
+                              !isOneOf(
+                                Object.values(OrganizationInviteTenantRole),
+                                value,
+                              )
+                            ) {
+                              return;
+                            }
                             setSelectedTenants((prev) =>
                               prev.map((tenant) =>
                                 tenant.tenantId === row.tenantId
-                                  ? {
-                                      ...tenant,
-                                      tenantRole:
-                                        value as OrganizationInviteTenantRole,
-                                    }
+                                  ? { ...tenant, tenantRole: value }
                                   : tenant,
                               ),
-                            )
-                          }
+                            );
+                          }}
                           disabled={inviteMemberMutation.isPending}
                         >
                           <SelectTrigger

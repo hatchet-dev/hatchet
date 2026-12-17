@@ -103,8 +103,7 @@ export function CreateTokenModal({
           onSuccess();
         },
         tags.length > 0 ? tags : undefined,
-        (error) =>
-          handleApiError(error as Parameters<typeof handleApiError>[0]),
+        (error) => handleApiError(error),
       );
     },
     [organizationId, handleCreateToken, onSuccess, tags, handleApiError],

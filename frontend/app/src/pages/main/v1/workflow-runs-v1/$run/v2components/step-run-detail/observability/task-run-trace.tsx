@@ -369,8 +369,11 @@ export function TaskRunTrace({
       if (e.key !== 'Escape') {
         return;
       }
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+      ) {
         return;
       }
       handleEscapeReset();

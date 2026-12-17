@@ -838,6 +838,19 @@ Returns
 
 The event payload, validated against the schema if provided.
 
+## Interfaces
+
+<a id="tasklogpromise"></a>
+
+### TaskLogPromise
+
+The promise returned by `ctx.logger.info`, `debug`, `warn` and `error`. It's safe to leave
+un-awaited, so it has a name that lint rules like `no-floating-promises` can allow-list.
+
+Extends
+
+- `Promise`\<`void`\>
+
 ## Functions
 
 <a id="computememokey"></a>

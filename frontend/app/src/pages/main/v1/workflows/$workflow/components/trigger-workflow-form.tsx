@@ -30,6 +30,7 @@ import type {
 import api, { queries } from '@/lib/api';
 import { formatCron } from '@/lib/cron';
 import { useApiError } from '@/lib/hooks';
+import { parseJsonObject, isOneOf } from '@/lib/utils';
 import { appRoutes } from '@/router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -48,8 +49,10 @@ const JsonSchemaForm = lazy(
   () => import('@/components/v1/molecules/json-schema-form/json-schema-form'),
 );
 
-type TimingOption = 'now' | 'schedule' | 'cron';
-type InputMode = 'editor' | 'form';
+const INPUT_MODES = ['editor', 'form'] as const;
+type InputMode = (typeof INPUT_MODES)[number];
+const TIMING_OPTIONS = ['now', 'schedule', 'cron'] as const;
+type TimingOption = (typeof TIMING_OPTIONS)[number];
 
 export function TriggerWorkflowForm({
   defaultWorkflow,
@@ -80,6 +83,9 @@ export function TriggerWorkflowForm({
   const [inputMode, setInputMode] = useState<InputMode>('editor');
   // the form only reads its value on mount, so snapshot the input on switch
   const [formInitialValue, setFormInitialValue] = useState<unknown>({});
+  const [formInputMatchesSchema, setFormInputMatchesSchema] = useState<
+    boolean | undefined
+  >(undefined);
 
   const [timingOption, setTimingOption] =
     useState<TimingOption>(defaultTimingOption);
@@ -151,7 +157,7 @@ export function TriggerWorkflowForm({
       };
     } catch (error) {
       console.error(error);
-      return { error: error as string };
+      return { error: String(error) };
     }
   }, [cronExpression]);
 
@@ -185,6 +191,7 @@ export function TriggerWorkflowForm({
     if (mode === 'form') {
       try {
         setFormInitialValue(JSON.parse(input || '{}'));
+        setFormInputMatchesSchema(undefined);
       } catch {
         setErrors(['Input must be valid JSON to switch to the form.']);
         return;
@@ -195,9 +202,13 @@ export function TriggerWorkflowForm({
     setInputMode(mode);
   };
 
-  const handleFormChange = useCallback((value: unknown) => {
-    setInput(JSON.stringify(value ?? {}, null, 2));
-  }, []);
+  const handleFormChange = useCallback(
+    (value: unknown, matchesSchema: boolean) => {
+      setInput(JSON.stringify(value ?? {}, null, 2));
+      setFormInputMatchesSchema(matchesSchema);
+    },
+    [],
+  );
 
   const triggerNowMutation = useMutation({
     mutationKey: ['workflow-run:create', selectedWorkflow?.metadata.id],
@@ -328,8 +339,35 @@ export function TriggerWorkflowForm({
       return;
     }
 
-    const inputObj = JSON.parse(input || '{}');
-    const addlMetaObj = JSON.parse(addlMeta || '{}');
+    if (hasJsonSchema && inputMode === 'form') {
+      if (formInputMatchesSchema === undefined) {
+        setErrors(['The form is still loading.']);
+        return;
+      }
+
+      if (!formInputMatchesSchema) {
+        setErrors(['Input does not match the workflow input schema.']);
+        return;
+      }
+    }
+
+    let inputObj: object;
+    try {
+      inputObj = parseJsonObject(input || '{}');
+    } catch {
+      setErrors(['Input must be valid JSON.']);
+      return;
+    }
+
+    let addlMetaObj: object;
+    try {
+      addlMetaObj = parseJsonObject(addlMeta || '{}');
+    } catch {
+      setErrors(['Additional metadata must be valid JSON.']);
+      return;
+    }
+
+    setErrors([]);
 
     if (timingOption === 'now') {
       triggerNowMutation.mutate({
@@ -414,9 +452,11 @@ export function TriggerWorkflowForm({
           {hasJsonSchema && !isLoadingWorkflow && (
             <Tabs
               value={inputMode}
-              onValueChange={(value) =>
-                handleInputModeChange(value as InputMode)
-              }
+              onValueChange={(value) => {
+                if (isOneOf(INPUT_MODES, value)) {
+                  handleInputModeChange(value);
+                }
+              }}
             >
               <TabsList>
                 <TabsTrigger value="editor">Editor</TabsTrigger>
@@ -460,9 +500,11 @@ export function TriggerWorkflowForm({
           <div className="mb-2 font-bold">Timing</div>
           <Tabs
             defaultValue={timingOption}
-            onValueChange={(value) =>
-              setTimingOption(value as 'now' | 'schedule' | 'cron')
-            }
+            onValueChange={(value) => {
+              if (isOneOf(TIMING_OPTIONS, value)) {
+                setTimingOption(value);
+              }
+            }}
           >
             <TabsList>
               <TabsTrigger value="now">Now</TabsTrigger>

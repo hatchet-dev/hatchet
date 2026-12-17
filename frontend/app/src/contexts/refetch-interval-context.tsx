@@ -3,7 +3,10 @@ import type {
   RefetchIntervalOption,
   LabeledRefetchInterval,
 } from '@/lib/api/refetch-interval';
-import { RefetchInterval } from '@/lib/api/refetch-interval';
+import {
+  REFETCH_INTERVAL_OPTIONS,
+  RefetchInterval,
+} from '@/lib/api/refetch-interval';
 import { useLocation } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import {
@@ -58,9 +61,9 @@ export const RefetchIntervalProvider = ({
 
   const setRefetchInterval = useCallback(
     (interval: LabeledRefetchInterval) => {
-      const key = Object.entries(RefetchInterval).find(
-        ([, value]) => value.value === interval.value,
-      )?.[0] as RefetchIntervalOption;
+      const key = REFETCH_INTERVAL_OPTIONS.find(
+        (option) => RefetchInterval[option].value === interval.value,
+      );
 
       if (key) {
         setStoredInterval(key);

@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/hatchet-dev/hatchet/pkg/client"
@@ -152,10 +151,10 @@ type scheduledSample struct {
 	latency  time.Duration
 }
 
-func emit(ctx context.Context, namespace string, amountPerSecond int, duration time.Duration, scheduled chan<- scheduledSample, payloadArg string, emitWorkers int, eventKeys []eventkeys.EventKey) map[eventkeys.EventKey]int64 {
+func emit(ctx context.Context, config LoadTestConfig, scheduled chan<- scheduledSample) map[eventkeys.EventKey]int64 {
 	c, err := v1.NewHatchetClient(
 		v1.Config{
-			Namespace: namespace,
+			Namespace: config.Namespace,
 			Logger:    &l,
 		},
 	)
@@ -164,8 +163,7 @@ func emit(ctx context.Context, namespace string, amountPerSecond int, duration t
 		panic(err)
 	}
 
-	var id int64
-
+	amountPerSecond, eventKeys := config.Events, config.EventKeys
 	pushed := make(map[eventkeys.EventKey]int64, len(eventKeys))
 	var pushedMu sync.Mutex
 	for _, k := range eventKeys {
@@ -173,14 +171,14 @@ func emit(ctx context.Context, namespace string, amountPerSecond int, duration t
 	}
 
 	// Precompute payload data.
-	payloadSize := parseSize(payloadArg)
+	payloadSize := parseSize(config.PayloadSize)
 	payloadData := strings.Repeat("a", payloadSize)
 
 	// Create a buffered channel for events.
 	jobCh := make(chan pushJob, amountPerSecond*2*len(eventKeys))
 
 	// Worker pool to handle event pushes.
-	numWorkers := emitWorkers
+	numWorkers := config.EmitWorkers
 	if numWorkers <= 0 {
 		numWorkers = defaultEmitWorkers(amountPerSecond)
 	}
@@ -226,36 +224,38 @@ func emit(ctx context.Context, namespace string, amountPerSecond int, duration t
 
 	ticker := time.NewTicker(time.Second / time.Duration(amountPerSecond))
 	defer ticker.Stop()
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-
-loop:
-	for {
-		select {
-		case <-ctx.Done():
-			l.Info().Msg("done emitting events due to interruption")
-			break loop
-		case <-timer.C:
-			l.Info().Msg("done emitting events due to timer")
-			break loop
-		case <-ticker.C:
-			newID := atomic.AddInt64(&id, 1)
-			ev := Event{
-				ID:        newID,
-				CreatedAt: time.Now(),
-				Payload:   payloadData,
-			}
-			for _, key := range eventKeys {
-				select {
-				case jobCh <- pushJob{event: ev, eventKey: key}:
-				case <-ctx.Done():
-					break loop
-				}
-			}
-		}
-	}
-
+	enqueueEvents(ctx, config, payloadData, ticker.C, jobCh)
 	close(jobCh)
 	wg.Wait()
 	return pushed
+}
+
+// In count mode a slow push or a dropped ticker tick can extend the run,
+// but cannot silently reduce its volume. The overall context still bounds it.
+func enqueueEvents(ctx context.Context, config LoadTestConfig, payload string, ticks <-chan time.Time, jobs chan<- pushJob) {
+	var stop <-chan time.Time
+	if config.EventCount == 0 {
+		timer := time.NewTimer(config.Duration)
+		defer timer.Stop()
+		stop = timer.C
+	}
+
+	for id := 1; config.EventCount == 0 || id <= config.EventCount; id++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-stop:
+			return
+		case <-ticks:
+		}
+
+		ev := Event{ID: int64(id), CreatedAt: time.Now(), Payload: payload}
+		for _, key := range config.EventKeys {
+			select {
+			case jobs <- pushJob{event: ev, eventKey: key}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
 }
