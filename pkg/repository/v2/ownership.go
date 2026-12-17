@@ -163,10 +163,21 @@ func (r *schedulerRepository) DeleteProcess(ctx context.Context, processID uuid.
 	return r.queries.DeleteProcess(ctx, r.pool, processID)
 }
 
+// ErrSweepContended is DeleteExpiredProcesses giving up for this tick: a partition row the delete's
+// cascade would touch is held by someone else (the expired owner's last batch, a claim, a roll,
+// another sweep), and the sweep never waits for a lock (v2_delete_expired_processes, NOWAIT).
+var ErrSweepContended = errors.New("a partition the sweep needs is locked")
+
 func (r *schedulerRepository) DeleteExpiredProcesses(ctx context.Context, expiredBefore time.Time) (int, error) {
 	deleted, err := r.queries.DeleteExpiredProcesses(ctx, r.pool, pgtype.Timestamptz{Time: expiredBefore, Valid: true})
 
 	if err != nil {
+		var pgErr *pgconn.PgError
+
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return 0, ErrSweepContended
+		}
+
 		return 0, err
 	}
 
