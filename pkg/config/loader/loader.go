@@ -1082,6 +1082,8 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		cf.Runtime.FrontendURL = cf.Runtime.ServerURL
 	}
 
+	repov1.ConfigureSyncEncryption(dc.V1.Sync(), encryptionSvc)
+
 	return cleanup, &server.ServerConfig{
 		Alerter:                alerter,
 		Analytics:              analyticsEmitter,

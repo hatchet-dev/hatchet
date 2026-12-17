@@ -70,15 +70,14 @@ function RunsPageHarness({
   );
 }
 
-const withRunsPage: Decorator = (Story, context) => (
-  <RunsPageHarness
-    width={
-      typeof context.args.width === 'number' ? context.args.width : undefined
-    }
-  >
-    <Story />
-  </RunsPageHarness>
-);
+const withRunsPage: Decorator = (Story, context) => {
+  const width: unknown = context.args.width;
+  return (
+    <RunsPageHarness width={typeof width === 'number' ? width : undefined}>
+      <Story />
+    </RunsPageHarness>
+  );
+};
 
 const meta = {
   title: 'Pages/Runs/RunsTable',

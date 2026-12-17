@@ -14,7 +14,7 @@ import { memo } from 'react';
 
 export interface AdditionalMetadataClick {
   key: string;
-  value: any;
+  value: string;
 }
 
 interface AdditionalMetadataProps {
@@ -75,7 +75,15 @@ export const AdditionalMetadata = memo(
                     <div
                       key={key}
                       className="group flex cursor-pointer flex-col gap-1 rounded border p-2 transition-colors hover:bg-muted/30"
-                      onClick={() => onClick?.({ key, value })}
+                      onClick={() =>
+                        onClick?.({
+                          key,
+                          value:
+                            typeof value === 'string'
+                              ? value
+                              : JSON.stringify(value),
+                        })
+                      }
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium tracking-wide text-muted-foreground">
@@ -117,7 +125,7 @@ export const AdditionalMetadata = memo(
   },
 );
 
-const getDisplayValue = (value: any): string => {
+const getDisplayValue = (value: unknown): string => {
   if (value === null) {
     return 'null';
   }

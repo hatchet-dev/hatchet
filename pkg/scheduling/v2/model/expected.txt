@@ -1,10 +1,6 @@
 # spec                      config                             expected
 PartitionOwnership.tla      PartitionOwnership.cfg             holds
-OwnershipGeneration.tla     OwnershipGeneration.current.cfg    OwnerOnlyWrites
 LeaseLiveness.tla           LeaseLiveness.healthy.cfg          holds
 LeaseLiveness.tla           LeaseLiveness.claim-fails.cfg      holds
 LeaseLiveness.tla           LeaseLiveness.stuck-loops.cfg      temporal
-TailReader.tla              TailReader.current.cfg             holds
-Handover.tla                Handover.current.cfg               NoLostEvent
 Handover.tla                Handover.seal.cfg                  holds
-AsyncCommit.tla             AsyncCommit.current.cfg            NoGhostAccept

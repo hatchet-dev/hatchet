@@ -1,34 +1,47 @@
 import type { Tenant } from './api';
-import type { OrganizationBillingState } from './api/generated/control-plane/data-contracts';
+import type {
+  OrganizationBillingState,
+  SubscriptionPlanCode,
+} from './api/generated/control-plane/data-contracts';
 import { atom } from 'jotai';
+import { z } from 'zod';
 
-const getInitialValue = <T>(key: string, defaultValue?: T): T | undefined => {
-  const item = localStorage.getItem(key);
-
-  if (item !== null) {
-    return JSON.parse(item) as T;
-  }
-
-  if (defaultValue !== undefined) {
+const getInitialValue = <T>(
+  key: string,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  defaultValue?: T,
+): T | undefined => {
+  try {
+    const item = localStorage.getItem(key);
+    if (item !== null) {
+      const parsed = schema.safeParse(JSON.parse(item));
+      if (parsed.success) {
+        return parsed.data;
+      }
+    }
+  } catch {
     return defaultValue;
   }
-
-  return;
+  return defaultValue;
 };
 
-type Plan = 'free' | 'starter' | 'growth';
+const storedTenantSchema = z.object({
+  metadata: z.object({ id: z.string() }),
+});
 
 export type BillingContext = {
   state: OrganizationBillingState | undefined;
   setPollBilling: (pollBilling: boolean) => void;
-  plan: Plan;
+  plan: SubscriptionPlanCode;
   hasPaymentMethods: boolean;
   isLoading: boolean;
 };
 
 const lastTenantKey = 'lastTenant';
 
-const lastTenantAtomInit = atom(getInitialValue<Tenant>(lastTenantKey));
+const lastTenantAtomInit = atom(
+  getInitialValue(lastTenantKey, storedTenantSchema),
+);
 
 export const lastTenantAtom = atom(
   (get) => get(lastTenantAtomInit),
@@ -47,7 +60,7 @@ export const lastTenantAtom = atom(
 const lastWorkerMetricsTimeRange = 'lastWorkerMetricsTimeRange';
 
 const lastWorkerMetricsTimeRangeAtomInit = atom(
-  getInitialValue<string>(lastWorkerMetricsTimeRange, '1h'),
+  getInitialValue(lastWorkerMetricsTimeRange, z.string(), '1h'),
 );
 
 export const lastWorkerMetricsTimeRangeAtom = atom(
@@ -63,7 +76,11 @@ export type ViewOptions = 'graph' | 'minimap';
 const preferredWorkflowRunViewKey = 'wrView';
 
 const preferredWorkflowRunViewAtomInit = atom(
-  getInitialValue<ViewOptions>(preferredWorkflowRunViewKey, 'minimap'),
+  getInitialValue(
+    preferredWorkflowRunViewKey,
+    z.enum(['graph', 'minimap']),
+    'minimap',
+  ),
 );
 
 export const preferredWorkflowRunViewAtom = atom(

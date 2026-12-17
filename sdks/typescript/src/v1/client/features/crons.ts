@@ -35,10 +35,10 @@ export class CronClient {
   workflows: WorkflowsClient;
   namespace: string | undefined;
 
-  constructor(client: RestClientDeps) {
+  constructor(client: RestClientDeps & { workflows?: WorkflowsClient }) {
     this.api = client.api;
     this.tenantId = client.tenantId;
-    this.workflows = new WorkflowsClient(client);
+    this.workflows = client.workflows ?? new WorkflowsClient(client);
     this.namespace = client.config?.namespace;
   }
 
@@ -113,8 +113,11 @@ export class CronClient {
     const { workflow, ...rest } = query;
 
     if (workflow) {
+      const workflowName = workflowNameString(workflow);
       const workflowId = await this.workflows.getWorkflowIdFromName(
-        applyNamespace(workflowNameString(workflow), this.namespace).toLowerCase()
+        isValidUUID(workflowName)
+          ? workflowName
+          : applyNamespace(workflowName, this.namespace).toLowerCase()
       );
       rest.workflowId = workflowId;
     }

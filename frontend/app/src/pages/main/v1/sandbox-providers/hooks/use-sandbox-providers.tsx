@@ -145,7 +145,7 @@ export const configValues = (
   current: Record<string, unknown> = {},
 ): ConfigValues =>
   Object.fromEntries(
-    KINDS[kind].fields.map((f) => {
+    KINDS[kind].fields.map((f): [string, string | boolean] => {
       const v = current[f.key];
       if (f.type === 'boolean') {
         return [f.key, v === true];
@@ -157,7 +157,7 @@ export const configValues = (
 const rowsToMetadata = (rows: LabelRow[]): Record<string, string> =>
   Object.fromEntries(
     rows
-      .map(({ key, value }) => [key.trim(), value.trim()])
+      .map(({ key, value }): [string, string] => [key.trim(), value.trim()])
       .filter(([key, value]) => key !== '' || value !== ''),
   );
 

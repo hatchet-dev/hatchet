@@ -19,11 +19,13 @@ let tenantAnalyticsOptOut = false;
 let capturePaused = false;
 
 interface PostHogContextValue {
+  isConfigured: boolean;
   isReady: boolean;
   isCapturePaused: boolean;
 }
 
 const PostHogContext = createContext<PostHogContextValue>({
+  isConfigured: false,
   isReady: false,
   isCapturePaused: false,
 });
@@ -209,6 +211,7 @@ export function PostHogProvider({ children }: PostHogProviderProps) {
   }, [user, isUserLoading, initialized]);
 
   const contextValue: PostHogContextValue = {
+    isConfigured: !!config?.apiKey,
     isReady: initialized,
     isCapturePaused,
   };

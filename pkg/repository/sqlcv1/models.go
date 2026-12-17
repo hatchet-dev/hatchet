@@ -1983,6 +1983,67 @@ func AllV1TaskInitialStateValues() []V1TaskInitialState {
 	}
 }
 
+type V1UserTheme string
+
+const (
+	V1UserThemeLight  V1UserTheme = "light"
+	V1UserThemeDark   V1UserTheme = "dark"
+	V1UserThemeSystem V1UserTheme = "system"
+)
+
+func (e *V1UserTheme) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V1UserTheme(s)
+	case string:
+		*e = V1UserTheme(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V1UserTheme: %T", src)
+	}
+	return nil
+}
+
+type NullV1UserTheme struct {
+	V1UserTheme V1UserTheme `json:"v1_user_theme"`
+	Valid       bool        `json:"valid"` // Valid is true if V1UserTheme is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV1UserTheme) Scan(value interface{}) error {
+	if value == nil {
+		ns.V1UserTheme, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V1UserTheme.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV1UserTheme) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V1UserTheme), nil
+}
+
+func (e V1UserTheme) Valid() bool {
+	switch e {
+	case V1UserThemeLight,
+		V1UserThemeDark,
+		V1UserThemeSystem:
+		return true
+	}
+	return false
+}
+
+func AllV1UserThemeValues() []V1UserTheme {
+	return []V1UserTheme{
+		V1UserThemeLight,
+		V1UserThemeDark,
+		V1UserThemeSystem,
+	}
+}
+
 type VcsProvider string
 
 const (
@@ -2732,6 +2793,12 @@ type Service struct {
 type ServiceToWorker struct {
 	A uuid.UUID `json:"A"`
 	B uuid.UUID `json:"B"`
+}
+
+type ShardStreamCredential struct {
+	ID        bool   `json:"id"`
+	TokenEnc  string `json:"token_enc"`
+	StreamUrl string `json:"stream_url"`
 }
 
 type SlackAppWebhook struct {
@@ -4153,6 +4220,14 @@ type V1TenantConcurrency struct {
 	Expression        string                      `json:"expression"`
 	MaxConcurrency    int32                       `json:"max_concurrency"`
 	MaxRunsExpression pgtype.Text                 `json:"max_runs_expression"`
+}
+
+type V1UserPreference struct {
+	UserID    uuid.UUID          `json:"user_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	Theme     V1UserTheme        `json:"theme"`
+	Timezone  string             `json:"timezone"`
 }
 
 type V1WorkerSlotConfig struct {

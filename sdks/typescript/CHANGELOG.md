@@ -5,6 +5,20 @@ All notable changes to Hatchet's TypeScript SDK will be documented in this chang
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.52.0] - 2026-12-16
+
+### Added
+
+- `TaskLogPromise`, the named type returned by `ctx.logger.info`, `debug`, `warn` and `error`, so lint rules like `no-floating-promises` can allow-list it.
+
+### Fixed
+
+- The config loader finds `.hatchet.yaml` again. A relative config path now resolves against the current working directory.
+- The durable listener no longer drops requests queued while it reconnects.
+- `schedules.create` accepts workflow declarations, like `crons.create`.
+- Looking up a workflow id accepts a legacy workflow, `workflows.update` clears the cached id under its namespaced name, and cron and schedule `list` no longer add the namespace to a workflow UUID.
+- The crons and schedules clients share the client's workflow id cache, so deleting a workflow clears it for both.
+
 ## [1.51.0] - 2026-12-10
 
 ### Added

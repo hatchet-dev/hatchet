@@ -1,0 +1,27 @@
+name: Install SDK test servers
+description: Restore the server binaries built from this workflow run's checkout.
+runs:
+  using: composite
+  steps:
+    - name: Restore test servers from this run
+      id: servers
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+      with:
+        path: ${{ runner.temp }}/sdk-servers.tar.zst
+        key: sdk-servers-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+
+    - name: Download artifact on cache miss
+      if: steps.servers.outcome != 'success' || steps.servers.outputs.cache-hit != 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: sdk-servers-${{ github.sha }}
+        path: ${{ runner.temp }}
+
+    - shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/sdk-servers"
+        tar --zstd -xf "$RUNNER_TEMP/sdk-servers.tar.zst" -C "$RUNNER_TEMP/sdk-servers"
+        echo "$RUNNER_TEMP/sdk-servers" >> "$GITHUB_PATH"

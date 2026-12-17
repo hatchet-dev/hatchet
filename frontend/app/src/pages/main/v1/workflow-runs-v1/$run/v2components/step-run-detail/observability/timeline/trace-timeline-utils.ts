@@ -15,11 +15,15 @@ function byCreatedAtAsc(a: OtelSpanTree, b: OtelSpanTree): number {
 }
 
 function getMatchesFilter(span: OtelSpanTree): boolean {
-  return (span as { matchesFilter?: boolean }).matchesFilter ?? true;
+  return 'matchesFilter' in span && typeof span.matchesFilter === 'boolean'
+    ? span.matchesFilter
+    : true;
 }
 
 function getIsContextOnly(span: OtelSpanTree): boolean {
-  return (span as { isContextOnly?: boolean }).isContextOnly ?? false;
+  return 'isContextOnly' in span && typeof span.isContextOnly === 'boolean'
+    ? span.isContextOnly
+    : false;
 }
 
 export const ROW_HEIGHT = 40;
