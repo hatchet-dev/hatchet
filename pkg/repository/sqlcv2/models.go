@@ -2283,6 +2283,33 @@ type V2OlapRun struct {
 	FinishedAt         pgtype.Timestamptz `json:"finished_at"`
 }
 
+type V2OlapRunMinute struct {
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	Bucket            pgtype.Timestamptz `json:"bucket"`
+	TaskVersionID     uuid.UUID          `json:"task_version_id"`
+	IsDag             bool               `json:"is_dag"`
+	QueuedCount       int64              `json:"queued_count"`
+	RunningCount      int64              `json:"running_count"`
+	CompletedCount    int64              `json:"completed_count"`
+	FailedCount       int64              `json:"failed_count"`
+	CancelledCount    int64              `json:"cancelled_count"`
+}
+
+type V2OlapRunMinuteDelta struct {
+	ID                int64              `json:"id"`
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	Bucket            pgtype.Timestamptz `json:"bucket"`
+	TaskVersionID     uuid.UUID          `json:"task_version_id"`
+	IsDag             bool               `json:"is_dag"`
+	QueuedCount       int32              `json:"queued_count"`
+	RunningCount      int32              `json:"running_count"`
+	CompletedCount    int32              `json:"completed_count"`
+	FailedCount       int32              `json:"failed_count"`
+	CancelledCount    int32              `json:"cancelled_count"`
+}
+
 type V2Operator struct {
 	ID        uuid.UUID          `json:"id"`
 	TenantID  uuid.UUID          `json:"tenant_id"`
