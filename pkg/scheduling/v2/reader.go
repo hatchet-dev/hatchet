@@ -254,9 +254,10 @@ func (r *reader) promote(tenantNamespaceIDs []int64) {
 // poll runs one batched read of every namespace that is accepting rows and due at now and
 // returns, by namespace, the rows not returned before, in id order. A namespace that is not
 // accepting, or idle and not due yet, is left out entirely, its positions untouched: nothing of it
-// was re-read, so nothing of it may clear. When no namespace is due the database is not read at
-// all. After the read, a namespace that got nothing while its loop is quiet (idleness) moves
-// toward or along the idle schedule; one that got rows is hot.
+// was re-read, so nothing of it may clear. When no namespace is due (an empty partition, or every
+// namespace idle) the database is not read at all. After the read, a namespace that got nothing
+// while its loop is quiet (idleness) moves toward or along the idle schedule; one that got rows is
+// hot.
 //
 // Statement order inside the batch is the whole correctness argument (POC A, B3):
 //
@@ -282,7 +283,10 @@ func (r *reader) pollTiered(ctx context.Context, repo repov2.SchedulerRepository
 
 	read := slices.DeleteFunc(slices.Clone(r.order), func(id int64) bool { return !accepting(id) || !r.ns[id].due(now) })
 
-	if len(read) == 0 && len(r.ns) > 0 {
+	// nothing due (every namespace idle, or none placed here yet): no statement runs. The chunk
+	// list is refreshed by the next poll that reads, before anything it reads can clear (a window
+	// clears one poll after the read that bounded it)
+	if len(read) == 0 {
 		return nil, nil
 	}
 

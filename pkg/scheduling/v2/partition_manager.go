@@ -57,6 +57,9 @@ type partitionManager struct {
 	wake *wakeups
 	kick chan struct{}
 
+	// nextSweepAt is when the partition's worker rows are next swept (tend)
+	nextSweepAt time.Time
+
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -490,9 +493,12 @@ func (p *partitionManager) tend(ctx context.Context, namespaces []repov2.Namespa
 
 // sweepBatch is how many worker rows one sweep statement deletes at most, and sweepBatches how
 // many statements one tick runs: a backlog is worked off over ticks, each statement short.
+// sweepInterval is how often a partition with no backlog is swept: rows age past a retention of
+// hours, so a minute of lag costs nothing and an idle partition costs one statement a minute.
 const (
-	sweepBatch   = 1000
-	sweepBatches = 8
+	sweepBatch    = 1000
+	sweepBatches  = 8
+	sweepInterval = time.Minute
 )
 
 // sweepWorkers deletes the partition's worker rows that have been down longer than the retention
@@ -501,17 +507,24 @@ const (
 // WORKER_DOWN on a row the sweep is deleting waits for one batch at most, and the sweep waits for
 // nobody; the owner of a partition is the only sweeper of its rows, and a sweeper that lost the
 // partition is refused by the fence. The tick's lease is not held up: the whole sweep is bounded
-// by one interval.
+// by one interval. A partition left with a backlog (the last batch was full) is swept again next
+// tick, one with none in sweepInterval.
 func (p *partitionManager) sweepWorkers(ctx context.Context) error {
 	if p.opts.WorkerRetention <= 0 {
+		return nil
+	}
+
+	now := time.Now()
+
+	if now.Before(p.nextSweepAt) {
 		return nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, p.opts.OwnershipInterval)
 	defer cancel()
 
-	cutoff := time.Now().Add(-p.opts.WorkerRetention)
-	deleted := 0
+	cutoff := now.Add(-p.opts.WorkerRetention)
+	deleted, backlog := 0, false
 
 	for range sweepBatches {
 		n, err := p.repo.Scheduler().SweepInactiveWorkers(ctx, p.grant, p.processID, cutoff, sweepBatch)
@@ -525,10 +538,15 @@ func (p *partitionManager) sweepWorkers(ctx context.Context) error {
 		}
 
 		deleted += n
+		backlog = n >= sweepBatch
 
-		if n < sweepBatch {
+		if !backlog {
 			break
 		}
+	}
+
+	if !backlog {
+		p.nextSweepAt = now.Add(sweepInterval)
 	}
 
 	if deleted > 0 {
