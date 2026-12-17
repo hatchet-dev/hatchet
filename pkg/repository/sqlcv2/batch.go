@@ -4993,8 +4993,8 @@ type UpdateOLAPRunAssignedParams struct {
 //
 // Each one is three parts of one statement: `before` locks the row and reads its status (the lock
 // comes first so that, under a concurrent writer such as a predecessor's late batch, the status it
-// reports is the one this update replaces; measured on 2026-12-17: without it the same transition
-// applied twice concurrently was counted twice), `updated` is the guarded update joined to `before`
+// reports is the one this update replaces: without the lock the same transition applied twice
+// concurrently was counted twice), `updated` is the guarded update joined to `before`
 // and returns the new status, and the delta insert writes -1 under the old status and +1 under the
 // new one when they differ. A statement whose guard changes nothing writes no delta.
 // Projection of TASK_ASSIGNED: the task is on its way to a worker (v1 reads ASSIGNED as RUNNING).

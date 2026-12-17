@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -27,8 +28,28 @@ var olapCompactionLockKey = sqlchelpers.AdvisoryLockKey("v2-olap-aggregate-compa
 // and deletes them, in one transaction under the compaction lock; it returns how many it claimed
 // (zero when another compactor holds the lock or there is nothing to fold). Deltas whose day has no
 // aggregate partition any more are discarded. A delta whose day has no partition yet (the writer ran
-// ahead of the partition tick) fails the fold: the partitions are created and the next tick folds.
+// ahead of the partition tick) fails the fold: the partitions are created, after the failed
+// transaction has released its connection, and the next tick folds.
 func (r *olapRepository) CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error) {
+	if batchSize <= 0 || batchSize > math.MaxInt32 {
+		return 0, fmt.Errorf("compaction batch size %d is out of range", batchSize)
+	}
+
+	n, err := r.compactMinuteDeltas(ctx, batchSize)
+
+	var pgErr *pgconn.PgError
+
+	if errors.As(err, &pgErr) && pgErr.Code == "23514" {
+		// no partition of relation found for a row: a bucket ahead of the aggregate's partitions
+		if ensureErr := r.EnsurePartitions(ctx); ensureErr != nil {
+			r.l.Warn().Err(ensureErr).Msg("v2 olap: could not create the OLAP partitions after a delta found none")
+		}
+	}
+
+	return n, err
+}
+
+func (r *olapRepository) compactMinuteDeltas(ctx context.Context, batchSize int) (int64, error) {
 	tx, err := r.pool.Begin(ctx)
 
 	if err != nil {
@@ -59,20 +80,11 @@ func (r *olapRepository) CompactMinuteDeltas(ctx context.Context, batchSize int)
 	}
 
 	n, err := r.queries.CompactOLAPRunMinuteDeltas(ctx, tx, sqlcv2.CompactOLAPRunMinuteDeltasParams{
-		BatchSize:    int32(batchSize), // nolint:gosec
+		BatchSize:    int32(batchSize), // nolint:gosec // bounded by the caller
 		RetainedFrom: retainedFrom,
 	})
 
 	if err != nil {
-		var pgErr *pgconn.PgError
-
-		if errors.As(err, &pgErr) && pgErr.Code == "23514" {
-			// no partition of relation found for a row: a bucket ahead of the aggregate's partitions
-			if ensureErr := r.EnsurePartitions(ctx); ensureErr != nil {
-				r.l.Warn().Err(ensureErr).Msg("v2 olap: could not create the OLAP partitions after a delta found none")
-			}
-		}
-
 		return 0, fmt.Errorf("could not fold the OLAP aggregate deltas: %w", err)
 	}
 
