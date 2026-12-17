@@ -35,6 +35,54 @@ WHERE
     kind = 'SCHEDULER'
     AND expires_at > now();
 
+-- name: ListPartitions :many
+SELECT
+    id,
+    active_chunk_id,
+    owner_process_id
+FROM
+    v2_partition
+ORDER BY
+    id;
+
+-- name: ListTenantPartitions :many
+SELECT
+    tenant_id,
+    namespace,
+    partition_id,
+    state
+FROM
+    v2_tenant_namespace;
+
+-- name: ListNamespacesOnPartitions :many
+SELECT
+    tenant_id,
+    namespace,
+    partition_id
+FROM
+    v2_tenant_namespace
+WHERE
+    partition_id = ANY(@partition_ids::smallint[])
+    AND state = 'ACTIVE';
+
+-- name: ListUnplacedTenants :many
+-- v2 tenants whose default namespace has no partition yet. Placement is the scheduler's job.
+SELECT
+    t.id
+FROM
+    v2_tenant t
+WHERE
+    t.deleted_at IS NULL
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v2_tenant_namespace tp
+        WHERE tp.tenant_id = t.id AND tp.namespace = @namespace::text
+    );
+
+-- name: AssignNamespace :one
+SELECT
+    v2_assign_namespace(@tenant_id::uuid, @namespace::text)::smallint AS partition_id;
+
 -- name: AssertPartitionOwner :batchexec
 -- Fencing: aborts the batch it rides in when the process no longer holds the partition under the
 -- generation its claim gave it.

@@ -4,6 +4,7 @@ package v2
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -51,6 +52,77 @@ func queryOne[T any](t testing.TB, db sqlcv2.DBTX, sql string, args ...any) T {
 	require.NoError(t, db.QueryRow(context.Background(), sql, args...).Scan(&v))
 
 	return v
+}
+
+func newTenant(t testing.TB, db sqlcv2.DBTX, id uuid.UUID) {
+	t.Helper()
+	mustExec(t, db, `INSERT INTO v2_tenant (id, name, slug) VALUES ($1, 'tenant', $2)`, id, id.String())
+}
+
+func placed(t testing.TB, db sqlcv2.DBTX, tenantID uuid.UUID) bool {
+	t.Helper()
+	return queryOne[bool](t, db, `SELECT EXISTS (SELECT 1 FROM v2_tenant_namespace WHERE tenant_id = $1 AND namespace = $2)`, tenantID, DefaultNamespace)
+}
+
+// A tenant whose placement fails must not keep the other tenants unplaced.
+func TestPlaceTenants_OneFails_OthersArePlaced(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	repo := newTestRepository(pool)
+
+	first, second := uuid.New(), uuid.New()
+	newTenant(t, pool, first)
+	newTenant(t, pool, second)
+
+	// the fault: the database refuses the first placement it is asked for, whichever tenant that is
+	mustExec(t, pool, `CREATE SEQUENCE test_placement_attempts`)
+	mustExec(t, pool, `
+		CREATE FUNCTION test_refuse_placement() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF nextval('test_placement_attempts') = 1 THEN
+				RAISE EXCEPTION 'placement refused';
+			END IF;
+			RETURN NEW;
+		END;
+		$$`)
+	mustExec(t, pool, `CREATE TRIGGER test_refuse_placement BEFORE INSERT ON v2_tenant_namespace FOR EACH ROW EXECUTE FUNCTION test_refuse_placement()`)
+
+	err := repo.Scheduler().PlaceTenants(ctx)
+	require.Error(t, err, "the refused placement is reported")
+
+	placedCount := 0
+
+	for _, tenantID := range []uuid.UUID{first, second} {
+		if placed(t, pool, tenantID) {
+			placedCount++
+		}
+	}
+
+	assert.Equal(t, 1, placedCount,
+		"invariant: every tenant that can be placed is placed in one tick, whatever happens to the others; one placement was refused and %d of the two tenants are placed", placedCount)
+}
+
+// hashAtIntMin is a tenant whose default namespace hashes to the one int4 abs() cannot negate:
+// hashtext('6aa60f51-9ce4-43d4-8d6c-1b620280f934/default') = -2147483648, found by a search over
+// random tenant ids.
+var hashAtIntMin = uuid.MustParse("6aa60f51-9ce4-43d4-8d6c-1b620280f934")
+
+func TestPlaceTenants_NamespaceHashAtIntMinIsPlaced(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	repo := newTestRepository(pool)
+
+	require.Equal(t, int32(math.MinInt32), queryOne[int32](t, pool, `SELECT hashtext($1::text || '/' || $2)`, hashAtIntMin, DefaultNamespace),
+		"precondition: the tenant's namespace hashes to INT_MIN")
+
+	newTenant(t, pool, hashAtIntMin)
+
+	require.NoError(t, repo.Scheduler().PlaceTenants(ctx))
+	assert.True(t, placed(t, pool, hashAtIntMin), "invariant: every namespace can be placed, whatever its hash")
 }
 
 // claimRaw runs one claim for process on conn and returns the partitions it holds afterwards.

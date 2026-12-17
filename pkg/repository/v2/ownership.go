@@ -12,6 +12,13 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
+// Namespace is one (tenant, namespace) and the partition it is placed on.
+type Namespace struct {
+	TenantID    uuid.UUID
+	Namespace   string
+	PartitionID int16
+}
+
 // Grant is one claim of a partition: the partition and the generation the claim gave it. Every
 // claim of a partition, by any process, bumps its generation, so a process's grant names one
 // uninterrupted stretch of its ownership: a process that loses a partition and claims it back holds
@@ -42,6 +49,11 @@ type SchedulerRepository interface {
 	ReleaseSomePartitions(ctx context.Context, processID uuid.UUID, partitionIDs []int16) error
 	// FairShare is how many partitions one live scheduler should own.
 	FairShare(ctx context.Context, partitions int) (int, error)
+
+	// PlaceTenants places the default namespace of every v2 tenant that has none yet.
+	PlaceTenants(ctx context.Context) error
+	// ListNamespaces returns the namespaces placed on the given partitions.
+	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
 
 	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no
 	// longer holds the grant; a batch that acts for a partition runs it first.
@@ -107,6 +119,41 @@ func (r *schedulerRepository) FairShare(ctx context.Context, partitions int) (in
 
 	// the same rounding as v2_claim_partitions
 	return (partitions + int(live) - 1) / int(live), nil
+}
+
+func (r *schedulerRepository) PlaceTenants(ctx context.Context) error {
+	tenants, err := r.queries.ListUnplacedTenants(ctx, r.pool, DefaultNamespace)
+
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	// a tenant that cannot be placed does not hold up the others
+	for _, tenantID := range tenants {
+		if _, err := r.queries.AssignNamespace(ctx, r.pool, sqlcv2.AssignNamespaceParams{TenantID: tenantID, Namespace: DefaultNamespace}); err != nil {
+			errs = append(errs, fmt.Errorf("could not place tenant %s: %w", tenantID, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error) {
+	rows, err := r.queries.ListNamespacesOnPartitions(ctx, r.pool, partitionIDs)
+
+	if err != nil {
+		return nil, err
+	}
+
+	res := make([]Namespace, len(rows))
+
+	for i, row := range rows {
+		res[i] = Namespace{TenantID: row.TenantID, Namespace: row.Namespace, PartitionID: row.PartitionID}
+	}
+
+	return res, nil
 }
 
 // ErrNotOwner is the fence's answer when another process owns the partition.
