@@ -310,7 +310,11 @@ func TestFlows(t *testing.T) {
 		noErr(t, err)
 		noErr(t, d.Heartbeat(ctx, worker))
 
-		workerLog := expectLog(ctx, t, tenantID, worker, "worker",
+		// the worker's events are on its topic, not its id (the public handle the SDK holds)
+		var topic uuid.UUID
+		noErr(t, pool.QueryRow(ctx, `SELECT topic_id FROM v2_worker WHERE id = $1`, worker).Scan(&topic))
+
+		workerLog := expectLog(ctx, t, tenantID, topic, "worker",
 			ev{"WORKER_REGISTERED", map[string]any{
 				"namespace": namespace,
 				"name":      "worker",

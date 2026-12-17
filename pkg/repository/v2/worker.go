@@ -115,7 +115,7 @@ func (r *viewController) ImportWorker(ctx context.Context, tenantID uuid.UUID, n
 		return err
 	})
 
-	if guardCode(err) == codeUniqueViolation {
+	if isUniqueViolation(err, "v2_worker_pkey") {
 		return uuid.Nil, ErrWorkerExists
 	}
 
