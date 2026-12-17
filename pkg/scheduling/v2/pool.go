@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -20,11 +21,19 @@ type PoolOpts struct {
 	// OwnershipInterval is how often the process claims partitions, which also renews its lease,
 	// and how often it places new tenants. The lease is three intervals.
 	OwnershipInterval time.Duration
+	// RollInterval is how often the roller looks at the owned partitions.
+	RollInterval time.Duration
+	Roll         repov2.RollPolicy
 }
 
 func DefaultPoolOpts() PoolOpts {
 	return PoolOpts{
 		OwnershipInterval: 2 * time.Second,
+		RollInterval:      5 * time.Second,
+		Roll: repov2.RollPolicy{
+			MaxRows:   1 << 22,
+			SealGrace: 30 * time.Second,
+		},
 	}
 }
 
@@ -45,6 +54,9 @@ type SchedulingPool struct {
 
 	// registered is set once the process row exists; only then is there anything to clean up
 	registered atomic.Bool
+
+	// finalizedDay is the UTC day the finalized view's partitions were last ensured for
+	finalizedDay time.Time
 }
 
 func NewSchedulingPool(repo repov2.Repository, l *zerolog.Logger, opts PoolOpts) *SchedulingPool {
@@ -86,7 +98,7 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(3)
+	wg.Add(4)
 
 	go func() {
 		defer wg.Done()
@@ -102,6 +114,11 @@ func (p *SchedulingPool) Start(ctx context.Context) (func() error, error) {
 	go func() {
 		defer wg.Done()
 		p.loop(ctx, p.opts.OwnershipInterval, p.place)
+	}()
+
+	go func() {
+		defer wg.Done()
+		p.loop(ctx, p.opts.RollInterval, p.roll)
 	}()
 
 	return func() error {
@@ -229,4 +246,45 @@ func (p *SchedulingPool) releaseExcess(ctx context.Context, owned []repov2.Grant
 	p.l.Info().Int("released", len(release)).Int("kept", len(keep)).Msg("v2 scheduler: released partitions above fair share")
 
 	return keep
+}
+
+// roll is the roller tick for the partitions this process owns.
+func (p *SchedulingPool) roll(ctx context.Context) {
+	// every scheduler reports this for all partitions, so a chunk whose owner is not sealing it
+	// still shows up
+	if age, err := p.repo.Scheduler().OldestClosingChunkAge(ctx); err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not read oldest closing chunk")
+	} else {
+		prometheus.V2OldestClosingChunkAge.Set(age.Seconds())
+	}
+
+	owned := p.Owned()
+
+	if len(owned) == 0 {
+		return
+	}
+
+	ctx, span := telemetry.NewSpan(ctx, "v2-scheduler-roll-chunks")
+	defer span.End()
+
+	// what could not be rolled or sealed is reported and tried again next tick; the rest went ahead
+	rolled, err := p.repo.Scheduler().RollChunks(ctx, p.processID, owned, p.opts.Roll)
+
+	if err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: roller failed")
+	}
+
+	if rolled > 0 {
+		p.l.Info().Int("chunks", rolled).Msg("v2 scheduler: rolled chunks")
+	}
+
+	// the finalized view's daily partitions, once a day
+	if today := time.Now().UTC().Truncate(24 * time.Hour); !today.Equal(p.finalizedDay) {
+		if err := p.repo.Scheduler().EnsureFinalizedPartitions(ctx); err != nil {
+			p.l.Error().Err(err).Msg("v2 scheduler: could not create finalized view partitions")
+			return
+		}
+
+		p.finalizedDay = today
+	}
 }
