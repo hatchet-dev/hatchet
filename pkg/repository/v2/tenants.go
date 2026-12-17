@@ -17,7 +17,12 @@ import (
 )
 
 // tenantRefreshInterval bounds how often the set of v2 tenant ids is read again from the database.
-const tenantRefreshInterval = 5 * time.Second
+// A database without the v2 schema is asked again only once a minute, so the processes that poll
+// through Any do not fill the Postgres log of a v1-only deployment with undefined_table errors.
+const (
+	tenantRefreshInterval   = 5 * time.Second
+	noSchemaRefreshInterval = time.Minute
+)
 
 // TenantRepository answers which tenants the v2 engine serves. A tenant is on v2 when it has a
 // v2_tenant row; the row is created by OptIn and by nothing else.
@@ -29,6 +34,11 @@ type TenantRepository interface {
 	// IsV2 reports whether the tenant has a v2_tenant row. It reads a cached set of ids that is
 	// re-read from the database once it is older than tenantRefreshInterval.
 	IsV2(ctx context.Context, tenantID uuid.UUID) bool
+
+	// Any reports whether any tenant is on v2, from the same cached set. The v2 process loops
+	// (heartbeat, ownership, roller, partition cache) do nothing while it is false: a deployment
+	// without v2 tenants, or without the v2 schema, reads nothing but this set and writes no v2 row.
+	Any(ctx context.Context) bool
 }
 
 type tenantRepository struct {
@@ -40,6 +50,7 @@ type tenantRepository struct {
 	ids         map[uuid.UUID]struct{}
 	loaded      bool
 	lastRefresh time.Time
+	interval    time.Duration
 
 	refreshMu sync.Mutex
 }
@@ -49,6 +60,7 @@ func newTenantRepository(shared *sharedRepository) TenantRepository {
 		sharedRepository: shared,
 		queriesV1:        sqlcv1.New(),
 		ids:              make(map[uuid.UUID]struct{}),
+		interval:         tenantRefreshInterval,
 	}
 }
 
@@ -171,6 +183,25 @@ func (r *tenantRepository) IsV2(ctx context.Context, tenantID uuid.UUID) bool {
 	return found
 }
 
+func (r *tenantRepository) Any(ctx context.Context) bool {
+	r.mu.RLock()
+	n, stale := len(r.ids), r.due()
+	r.mu.RUnlock()
+
+	if stale {
+		if err := r.refresh(ctx); err != nil {
+			r.l.Error().Err(err).Msg("v2: could not refresh the set of v2 tenants")
+			return n > 0
+		}
+
+		r.mu.RLock()
+		n = len(r.ids)
+		r.mu.RUnlock()
+	}
+
+	return n > 0
+}
+
 // lookup reports whether the tenant is in the cached set and whether the set is due a refresh,
 // read together so that a refresh between the two cannot make a cached tenant look absent.
 func (r *tenantRepository) lookup(tenantID uuid.UUID) (found bool, stale bool) {
@@ -179,7 +210,7 @@ func (r *tenantRepository) lookup(tenantID uuid.UUID) (found bool, stale bool) {
 
 	_, found = r.ids[tenantID]
 
-	return found, time.Since(r.lastRefresh) > tenantRefreshInterval
+	return found, r.due()
 }
 
 func (r *tenantRepository) refresh(ctx context.Context) error {
@@ -195,7 +226,9 @@ func (r *tenantRepository) refresh(ctx context.Context) error {
 	// a database without the v2 schema has no v2 tenants
 	var pgErr *pgconn.PgError
 
-	if errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UndefinedTable {
+	noSchema := errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UndefinedTable
+
+	if noSchema {
 		tenantIDs, err = nil, nil
 	}
 
@@ -214,6 +247,11 @@ func (r *tenantRepository) refresh(ctx context.Context) error {
 	}
 	if r.loaded {
 		r.lastRefresh = time.Now()
+		r.interval = tenantRefreshInterval
+
+		if noSchema {
+			r.interval = noSchemaRefreshInterval
+		}
 	}
 	r.mu.Unlock()
 
@@ -222,6 +260,11 @@ func (r *tenantRepository) refresh(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// due reports whether the cached set is older than its refresh interval. Called under mu.
+func (r *tenantRepository) due() bool {
+	return time.Since(r.lastRefresh) > r.interval
 }
 
 // timestamptz converts a v0 timestamp (without time zone, stored as UTC) to a v2 timestamptz.
