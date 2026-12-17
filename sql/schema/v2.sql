@@ -1351,7 +1351,7 @@ CREATE TABLE v2_olap_run (
     id                   uuid                  NOT NULL,            -- UUIDv7; the task id and topic; the sort key; since / until are id bounds
     task_version_id      uuid                  NOT NULL,            -- workflow_ids; the display name through v2_task_version
     is_dag               boolean               NOT NULL,            -- only_tasks hides the DAG rows; the API's type
-    is_step              boolean               NOT NULL,            -- a DAG's step: a run of a step definition (v2_dag_step.task_version_id) under its DAG run; the metrics of 5c leave it out (its DAG run is the counted one, as in v1)
+    is_step              boolean               NOT NULL,            -- a DAG's step: the DAG operator spawned it as one (the TASK_CREATED header's waiter is a DAG run); the metrics of 5c leave it out (its DAG run is the counted one, as in v1)
     is_durable           boolean               NOT NULL,            -- the API's isDurable
     is_root              boolean               NOT NULL,            -- the default list shows the roots of the spawn tree (root_task_id = id in the header): a task, a DAG run, a spawned child; not a DAG's steps
     status               v2_olap_run_status    NOT NULL DEFAULT 'QUEUED',  -- statuses; the status and point metrics
@@ -1441,14 +1441,15 @@ CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (a
 -- The counting rule (v1 parity): a run counts once. A standalone task, a durable task, a spawned
 -- child or a DAG run is counted; a DAG's steps are not (the DAG run is their one count), so a DAG of
 -- n steps is 1. v1 counts the rows of v1_runs_olap, which are the DAG runs and the tasks outside a
--- DAG (v1_tasks_olap_insert_function mirrors a task WHERE dag_id IS NULL). The readers sum the rows
+-- DAG (CreateTasksOLAP inserts a task's run row WHERE dag_id IS NULL). The readers sum the rows
 -- WHERE NOT is_step. is_step is the one kind column of the key: the readers only ever need "counted
 -- or not", so DAG runs and tasks fold into one row per version and minute, and the flag is in the
 -- key rather than a predicate of the writer because a re-registration keeps the version id and may
 -- change what it is (a step definition dropped from its DAG and registered on its own, or the
--- reverse), so one version's runs of a minute can be of both kinds. The writer learns the flag from
--- the version (a v2_dag_step row names it) and the run's parent (a step runs under its DAG run); a
--- step definition run on its own, with no parent, is counted, as v1 would count it.
+-- reverse), so one version's runs of a minute can be of both kinds. The flag is the invocation's:
+-- the TASK_CREATED header names a waiter when a durable parent spawned the task, and the waiter is
+-- a DAG run exactly for the DAG operator's steps (TaskCreatedHeader.isStep), so it is written once
+-- and never depends on what the version is later.
 --
 -- Writers never update aggregate rows (one tenant's current minute would be a hot row on the write
 -- path): the change to a bucket's counts is appended to v2_olap_run_minute_delta and folded into the
