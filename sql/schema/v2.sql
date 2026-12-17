@@ -2136,15 +2136,8 @@ CREATE TYPE v2_worker_sdks AS ENUM (
     'RUBY'
 );
 
--- Workers register per namespace. The owning dispatcher is process_id and its liveness is
--- v2_process. A worker's heartbeats are WORKER_HEARTBEAT events on its topic; the scheduler keeps the
--- last one in memory and writes WORKER_DOWN{heartbeat_timeout} when the timeout passes, so nothing
--- reads a per-worker heartbeat column.
---
--- The row, its actions, labels and slot configs are the projection of WORKER_* events on the worker's
--- topic, topic_id (REGISTERED, UP, DOWN, LABELS_PUT, SLOTS_PUT, ACTIONS_PUT, HEARTBEAT); is_active and
--- process_id are the projection of WORKER_UP / WORKER_DOWN. The children are rewritten wholesale by
--- the event that changes them and carry no pointer of their own.
+-- v2_worker is an event-sourced view of a worker. heartbeat updates are HOT while is_active updates are not,
+-- which allows heartbeats to be written efficiently and often but with fast filtering for the status.
 --
 -- id is the worker's public handle and topic_id its topic, as the trigger tables (v2_cron_trigger):
 -- the cutover is online, so a v1 worker that is connected when its tenant flips keeps its v4 id (its
@@ -2153,15 +2146,9 @@ CREATE TYPE v2_worker_sdks AS ENUM (
 -- The WORKER_REGISTERED and WORKER_UP headers carry the id, which is how a reader of the log
 -- (the scheduler) maps the topic to the id that assignments, v2_active_runs.worker_id and the OLAP
 -- rows name. The children stay keyed by id.
---
--- because the API needs to list workers and filter by active / inactive, but we want to keep the HOT updates
--- on the heartbeat. additionally, we need a scheduler process which cleans up workers from this table that
--- have been down / last heartbeat past a certain window, because we don't want this table to grow forever.
 CREATE TABLE v2_worker (
     tenant_id uuid NOT NULL,
     namespace hatchet_resource_id NOT NULL,
-    -- log pointer: every WORKER_* event on the worker's topic advances it in the same batch, a
-    -- WORKER_HEARTBEAT advances it and nothing else (one HOT update per heartbeat; see the fillfactor).
     last_event_id bigint NOT NULL,
     chunk_ranges int8multirange NOT NULL,
     id uuid NOT NULL,                                                -- UUIDv4: copied from v1 at cutover, the public handle
@@ -2171,28 +2158,24 @@ CREATE TABLE v2_worker (
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at timestamptz,
     name hatchet_resource_id NOT NULL,
-    -- the DISPATCHER process that owns the worker's connection; liveness via v2_process
+    -- the DISPATCHER process where the worker is connected on the task listener stream
     process_id uuid,
-    -- the DISPATCHER process that owns the worker's durable task stream; always written, and
-    -- the same value as process_id when both streams are on one process; liveness via v2_process
+    -- the DISPATCHER process where the worker is connected on the durable task stream
     durable_process_id uuid,
     is_active boolean NOT NULL DEFAULT false,
     operator_id uuid,
-    language v2_worker_sdks,                                        -- NULL: unknown
+    language v2_worker_sdks,
     language_version text,
     os text,
     runtime_extra text,
     sdk_version text,
-    -- The canonical digest of the worker's linked action set (ComputeWorkerActionHash). NULL
-    -- for workers registered before the column existed, and for operator workers between a
-    -- delta that changed their links and the refresh at the end of the delta sequence; the
-    -- scheduler reads such workers' actions through v2_worker_action instead of the hash cache.
+    -- the set of actions registered for this worker, used for speedups on the scheduler
     action_hash bytea,
-    -- Count of the worker's v2_worker_action rows, read only for operator workers.
+    -- count of the worker's v2_worker_action rows, read only for operator workers.
     operator_action_count integer NOT NULL DEFAULT 0,
-    -- Set at creation by the host: in-process operator workers are exempt, wire-registered ones are metered.
+    -- in-process operator workers are exempt, wire-registered ones are metered
     is_exempt_from_limits boolean NOT NULL DEFAULT false,
-    -- an operator worker its host is tearing down: it keeps what it runs and advertises no actions
+    -- a paused worker continues draining runs but is not assigned new work
     is_paused boolean NOT NULL DEFAULT false,
 
     CONSTRAINT v2_worker_pkey PRIMARY KEY (id),
@@ -2200,8 +2183,6 @@ CREATE TABLE v2_worker (
     CONSTRAINT v2_worker_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 );
 
--- The pointer update per heartbeat (2k/s for 10k workers at the SDK's 5 s interval) rewrites the same
--- rows every few seconds and must stay HOT, as v2_process does for its heartbeats.
 ALTER TABLE v2_worker SET (fillfactor = 80);
 
 -- One row per (worker, action).
@@ -2257,12 +2238,7 @@ CREATE INDEX v2_worker_tenant_id_namespace_operator_id_active_idx ON v2_worker (
 -- the workers a dispatcher process owns, for deactivating them when it is gone
 CREATE INDEX v2_worker_process_id_idx ON v2_worker (process_id) WHERE process_id IS NOT NULL;
 
--- the sweep of dead rows: the scheduler's ownership tick deletes workers that are down and have not
--- changed since the retention window (their children cascade), so the table does not grow by one row
--- per worker start forever. is_active is the UP / DOWN projection and the API derives its three
--- statuses from it, is_paused and the owning process's liveness, so there is no status column to
--- index. updated_at is set by every transition and not by the heartbeat, so the index is small and
--- the heartbeat update stays HOT.
+-- used to track down inactive workers
 CREATE INDEX v2_worker_inactive_updated_at_idx ON v2_worker (updated_at) WHERE NOT is_active;
 
 CREATE INDEX v2_worker_action_tenant_id_namespace_action_id_idx ON v2_worker_action (tenant_id, namespace, action_id);
@@ -2278,14 +2254,8 @@ CREATE INDEX v2_worker_slot_config_worker_id_idx ON v2_worker_slot_config (worke
 -- 11. Operators: contract, serverless, sandbox
 -- -----------------------------------------------------------------------------------------------------
 
--- Who keeps an operator alive, which in v2 also says what it is. INTERNAL is the engine's own DAG
--- operator: every engine process hosts it and it is leased through the dispatcher process (its
--- workers carry the dispatcher's process_id; liveness is v2_process). EXTERNAL is a contract
--- operator written against pkg/operator that leases itself over gRPC (a Listen stream out of
--- process, or its own leaser when hosted in process) and is never claimed by the engine. v1's
--- HTTP_API kind is not carried over (the engine never instantiated it; v1 kept it only because
--- Postgres cannot drop enum values), and v1's separate leasing_manager axis is folded in here:
--- every combination in use was implied by the kind (DAG was always DISPATCHER, GRPC always SELF).
+-- INTERNAL operators are managed via the hatchet engine (like the DAG operator) while EXTERNAL operators
+-- are registered via the gRPC operator service contract
 CREATE TYPE v2_operator_kind AS ENUM (
     'INTERNAL',
     'EXTERNAL'
