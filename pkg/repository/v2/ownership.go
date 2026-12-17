@@ -26,7 +26,9 @@ type RollPolicy struct {
 	MaxRows int64
 	// MaxAge rolls a non-empty chunk older than this; zero disables it.
 	MaxAge time.Duration
-	// SealGrace is the minimum time a chunk stays open to late inserts after a roll.
+	// SealGrace is how long a rolled chunk stays open to late inserts, counted from the start of the
+	// roll's transaction: a roll that waited on a lock leaves writers that much less. An insert
+	// after the seal fails with V2C01.
 	SealGrace time.Duration
 }
 
