@@ -197,6 +197,8 @@ func (d *Dispatcher) TriggerDAGSteps(ctx context.Context, tenantID uuid.UUID, re
 	var (
 		steps []repov2.DAGStep
 		known []*repov2.DurableLogEntry
+		// created are the results of steps, in order
+		created []*operator.DAGStepTriggerResult
 	)
 
 	for i, req := range reqs {
@@ -225,6 +227,7 @@ func (d *Dispatcher) TriggerDAGSteps(ctx context.Context, tenantID uuid.UUID, re
 		})
 
 		results[i] = &operator.DAGStepTriggerResult{NodeId: nodeID, BranchId: durableBranchID, WorkflowRunExternalId: childID, ReExecuted: true}
+		created = append(created, results[i])
 	}
 
 	if len(steps) > 0 {
@@ -233,7 +236,7 @@ func (d *Dispatcher) TriggerDAGSteps(ctx context.Context, tenantID uuid.UUID, re
 		finishHeld := parent.carryStart(&spawn)
 		defer func() { finishHeld(errors.New("the DAG steps that carried this start report were not created")) }()
 
-		err := d.repo.Views().SpawnDAGSteps(ctx, tenantID, parent.namespace, spawn, versionID, steps)
+		ids, err := d.repo.Views().SpawnDAGSteps(ctx, tenantID, parent.namespace, spawn, versionID, steps)
 
 		if err := d.wrote(runID, parent, spawn, finishHeld, err); err != nil {
 			if repov2.IsStaleInvocation(err) {
@@ -241,6 +244,11 @@ func (d *Dispatcher) TriggerDAGSteps(ctx context.Context, tenantID uuid.UUID, re
 			}
 
 			return nil, err
+		}
+
+		// a step the run ran before it was replayed runs again under its own id
+		for j, id := range ids {
+			created[j].WorkflowRunExternalId = id
 		}
 
 		parent.nextNodeID = nodeID

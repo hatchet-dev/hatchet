@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -795,7 +796,13 @@ func (r *tenantRepository) ListTenantsByControllerPartition(ctx context.Context,
 		return nil, fmt.Errorf("partitionId is required")
 	}
 
-	return r.queries.ListTenantsByControllerPartitionId(ctx, r.pool.ForShared(), controllerPartitionId)
+	ids, err := r.queries.ListTenantsByControllerPartitionId(ctx, r.pool.ForShared(), controllerPartitionId)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return withoutV2Tenants(ctx, r, ids, func(id uuid.UUID) uuid.UUID { return id })
 }
 
 func (r *tenantRepository) ListTenantsByWorkerPartition(ctx context.Context, workerPartitionId string) ([]*sqlcv1.Tenant, error) {
@@ -803,7 +810,13 @@ func (r *tenantRepository) ListTenantsByWorkerPartition(ctx context.Context, wor
 		return nil, fmt.Errorf("partitionId is required")
 	}
 
-	return r.queries.ListTenantsByTenantWorkerPartitionId(ctx, r.pool.ForShared(), workerPartitionId)
+	tenants, err := r.queries.ListTenantsByTenantWorkerPartitionId(ctx, r.pool.ForShared(), workerPartitionId)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return withoutV2Tenants(ctx, r, tenants, func(t *sqlcv1.Tenant) uuid.UUID { return t.ID })
 }
 
 // withRebalanceLock runs fn in a transaction that holds the advisory lock for one partition kind, so
@@ -901,7 +914,64 @@ func (r *tenantRepository) ListTenantsBySchedulerPartition(ctx context.Context, 
 		return nil, fmt.Errorf("partitionId is required")
 	}
 
-	return r.queries.ListTenantsBySchedulerPartitionId(ctx, r.pool.ForShared(), schedulerPartitionId)
+	tenants, err := r.queries.ListTenantsBySchedulerPartitionId(ctx, r.pool.ForShared(), schedulerPartitionId)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return withoutV2Tenants(ctx, r, tenants, func(t *sqlcv1.Tenant) uuid.UUID { return t.ID })
+}
+
+// withoutV2Tenants drops the tenants opted into v2 (they have a v2_tenant row): the v2 engine runs
+// them, and v1's per-tenant loops for them would only take connections from it. The v2 schema is not
+// in the migrations yet, so a database without it has no such tenants.
+func withoutV2Tenants[T any](ctx context.Context, r *tenantRepository, tenants []T, idOf func(T) uuid.UUID) ([]T, error) {
+	if len(tenants) == 0 {
+		return tenants, nil
+	}
+
+	pool := r.pool.ForShared()
+
+	var hasV2 bool
+
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('v2_tenant') IS NOT NULL`).Scan(&hasV2); err != nil {
+		return nil, fmt.Errorf("could not check for the v2 schema: %w", err)
+	}
+
+	if !hasV2 {
+		return tenants, nil
+	}
+
+	ids := make([]uuid.UUID, len(tenants))
+
+	for i, t := range tenants {
+		ids[i] = idOf(t)
+	}
+
+	rows, err := pool.Query(ctx, `SELECT id FROM v2_tenant WHERE id = ANY($1::uuid[])`, ids)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list the tenants opted into v2: %w", err)
+	}
+
+	v2, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+
+	if err != nil {
+		return nil, fmt.Errorf("could not list the tenants opted into v2: %w", err)
+	}
+
+	if len(v2) == 0 {
+		return tenants, nil
+	}
+
+	opted := make(map[uuid.UUID]bool, len(v2))
+
+	for _, id := range v2 {
+		opted[id] = true
+	}
+
+	return slices.DeleteFunc(tenants, func(t T) bool { return opted[idOf(t)] }), nil
 }
 
 func (r *tenantRepository) CreateSchedulerPartition(ctx context.Context) (string, error) {

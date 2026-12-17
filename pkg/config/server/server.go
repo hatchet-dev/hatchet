@@ -398,6 +398,10 @@ type ConfigFileRuntime struct {
 	// V2TailPage is how many rows one tail read of the v2 scheduler returns at most.
 	V2TailPage int32 `mapstructure:"v2TailPage" json:"v2TailPage,omitempty" default:"1000"`
 
+	// V2SchedulerWriter is how the v2 scheduler writes its passes: namespace (the default),
+	// partition, slots or sqlguard. All but namespace are experiments (repov2.WritePath).
+	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"namespace"`
+
 	// V2IdleInTransactionTimeout is the idle_in_transaction_session_timeout of the v2 engine's
 	// database connections.
 	V2IdleInTransactionTimeout time.Duration `mapstructure:"v2IdleInTransactionTimeout" json:"v2IdleInTransactionTimeout,omitempty" default:"10s"`
@@ -1157,6 +1161,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2WaitHorizon", "SERVER_V2_WAIT_HORIZON")
 	_ = v.BindEnv("runtime.v2TailInterval", "SERVER_V2_TAIL_INTERVAL")
 	_ = v.BindEnv("runtime.v2TailPage", "SERVER_V2_TAIL_PAGE")
+	_ = v.BindEnv("runtime.v2SchedulerWriter", "SERVER_V2_SCHEDULER_WRITER")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")

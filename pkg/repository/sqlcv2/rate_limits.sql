@@ -1,8 +1,7 @@
 -- name: ProjectAdmission :batchexec
 -- Co-projection of a rate-limit admission carried by TASK_ASSIGNED (event-sourced scheduler design
 -- 2.3): the units consumed in the window the task was admitted into; a later window resets the
--- count. Runs right after the task's AssignTaskGuarded, and only projects when that wrote: the
--- task's row then points at the event.
+-- count.
 UPDATE
     v2_rate_limit
 SET
@@ -15,16 +14,7 @@ WHERE
     AND namespace = @namespace::text
     AND key = @key::text
     AND last_event_id < currval((@event_sequence::text)::regclass)
-    AND window_start <= @window_start::timestamptz
-    AND EXISTS (
-        SELECT
-            1
-        FROM
-            v2_active_runs t
-        WHERE
-            t.id = @task_id::uuid
-            AND t.last_event_id = currval((@event_sequence::text)::regclass)
-    );
+    AND window_start <= @window_start::timestamptz;
 
 -- name: ListRateLimitsByNamespace :many
 -- The scheduler's snapshot of a namespace's rate limits.

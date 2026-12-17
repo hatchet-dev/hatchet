@@ -5,11 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/google/uuid"
 
@@ -21,21 +19,33 @@ import (
 // has a retry left and the worker did not rule one out (retryable), else it is finalized as
 // FAILED. retried reports which. attempt is the failed attempt.
 func (r *viewController) FailTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts, attempt int32, retryable bool) (satisfied *SatisfiedEntry, retried bool, err error) {
-	if retryable {
-		retryAt, ok, err := r.retryDue(ctx, tenantID, opts.TaskID, opts.RetryAfter)
+	err = r.retryOnSealedChunk(ctx, func() error {
+		ctx, span := telemetry.NewSpan(ctx, "v2-ingest-fail-task")
+		defer span.End()
+
+		place, err := r.partitions.Resolve(ctx, tenantID, namespace)
 
 		if err != nil {
-			return nil, false, err
+			return err
 		}
 
-		if ok {
-			return nil, true, r.retry(ctx, tenantID, namespace, opts, attempt, retryAt)
+		op, entry, retry, err := r.failOp(ctx, tenantID, place, opts, attempt, retryable)
+
+		if err != nil {
+			return err
 		}
-	}
 
-	satisfied, err = r.FinalizeTask(ctx, tenantID, namespace, opts)
+		// a refusal (already final, or not the worker's attempt) comes back as is: IsTaskNotActive
+		if err := r.one(ctx, tenantID, place, op); err != nil {
+			return fmt.Errorf("could not fail task %s: %w", opts.TaskID, err)
+		}
 
-	return satisfied, false, err
+		satisfied, retried = delivery(op, entry, opts), retry
+
+		return nil
+	})
+
+	return satisfied, retried, err
 }
 
 // retryDue reports whether the task has a retry left, and when it may run: after the delay the
@@ -88,63 +98,4 @@ func (r *viewController) retryDue(ctx context.Context, tenantID, taskID uuid.UUI
 	at := time.Now().Add(delay)
 
 	return &at, true, nil
-}
-
-// retry writes a failed attempt's TASK_REQUEUED and queues the task again, guarded like a final
-// report: only the attempt that failed can retry the task.
-func (r *viewController) retry(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts, attempt int32, retryAt *time.Time) error {
-	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-retry-task")
-	defer span.End()
-
-	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
-		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
-		opts.ErrorMessage = &msg
-	}
-
-	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
-
-	if err != nil {
-		return err
-	}
-
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
-
-	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: opts.TaskID, Attempt: pgtype.Int4{Int32: attempt, Valid: true}}})
-
-	if opts.IsDurable {
-		r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.TaskID, TenantID: tenantID}})
-	}
-
-	if opts.StartedAt != nil {
-		if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: &attempt, At: *opts.StartedAt}, nil); err != nil {
-			return err
-		}
-
-		r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
-			EventSequence: place.EventSequence,
-			ChunkID:       place.ChunkID,
-			ID:            opts.TaskID,
-		}})
-	}
-
-	header := TaskRequeuedHeader{AbandonedAttempt: attempt, Reason: RequeueRetry, At: time.Now(), RetryAt: retryAt, Error: opts.ErrorMessage, Requested: opts.RetryAfter != nil}
-
-	if err := w.append(ctx, r.log, p, opts.TaskID, EventKindTaskRequeued, header, nil); err != nil {
-		return err
-	}
-
-	r.queries.UpdateActiveTaskRetried(ctx, p.DB(), []sqlcv2.UpdateActiveTaskRetriedParams{{
-		RetryAfter:    nullTimestamptz(retryAt),
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-		ID:            opts.TaskID,
-	}})
-
-	if err := r.run(ctx, p, w, nil); err != nil {
-		// a refused lock (already final, or not the worker's attempt) comes back as is: IsTaskNotActive
-		return fmt.Errorf("could not retry task %s: %w", opts.TaskID, err)
-	}
-
-	return nil
 }

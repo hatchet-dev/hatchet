@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/google/uuid"
@@ -28,44 +29,68 @@ func DAGStepKey(actionID string) string {
 }
 
 // SpawnDAGSteps creates steps of the DAG run spawn names, of its version versionID, as the entries
-// that follow its log's end, in one batch, as SpawnDurable does. A step's input is v1's: the run's
-// input and the outputs of the steps that completed before it.
-func (r *viewController) SpawnDAGSteps(ctx context.Context, tenantID uuid.UUID, namespace string, spawn DurableSpawn, versionID uuid.UUID, steps []DAGStep) error {
+// that follow its log's end, in one batch, as SpawnDurable does, and returns the tasks the steps run
+// as, in order. A step's input is v1's: the run's input and the outputs of the steps that completed
+// before it. A step the run ran before it was replayed runs again as that task, on its next
+// attempt, as in v1; any other runs as the task its DAGStep names.
+func (r *viewController) SpawnDAGSteps(ctx context.Context, tenantID uuid.UUID, namespace string, spawn DurableSpawn, versionID uuid.UUID, steps []DAGStep) ([]uuid.UUID, error) {
 	cfg, err := r.configs.Get(ctx, versionID)
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	run, err := r.readDAGRun(ctx, tenantID, spawn.TaskID)
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	input, err := dagStepInput(run.input, run.steps)
 
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	earlier, err := r.earlierSteps(ctx, tenantID, cfg, run, steps)
+
+	if err != nil {
+		return nil, err
 	}
 
 	tasks := make([]CreateTaskOpts, 0, len(steps))
+	ids := make([]uuid.UUID, 0, len(steps))
 
 	for _, s := range steps {
 		step := dagStep(cfg, s.ActionID)
 
 		if step == nil {
-			return fmt.Errorf("DAG version %s has no step of action %s", cfg.ID, s.ActionID)
+			return nil, fmt.Errorf("DAG version %s has no step of action %s", cfg.ID, s.ActionID)
 		}
 
-		tasks = append(tasks, dagStepTask(run, spawn.TaskID, s, step, input))
+		from, replayed := earlier[step.StepReadableID]
+
+		if replayed {
+			s.ID = from.id
+		}
+
+		t := dagStepTask(run, spawn.TaskID, s, step, input)
+
+		if replayed {
+			t.replay = from.replayOf
+		}
+
+		tasks = append(tasks, t)
+		ids = append(ids, t.ID)
 	}
 
 	spawn.DAG = true
 
-	_, err = r.createTasks(ctx, tenantID, namespace, nil, &spawn, tasks)
+	if _, err := r.createTasks(ctx, tenantID, namespace, nil, &spawn, tasks); err != nil {
+		return nil, err
+	}
 
-	return err
+	return ids, nil
 }
 
 // dagRun is what spawning steps reads of a DAG run: its TASK_CREATED, its input, and the results of
@@ -74,6 +99,57 @@ type dagRun struct {
 	created TaskCreatedHeader
 	input   []byte
 	steps   map[string]*DurableLogEntry
+	// earlier are the tasks each step last ran as before the run was last replayed, by readable id
+	earlier map[string]uuid.UUID
+}
+
+// earlierStep is a step's finalized task from before the run was last replayed, and where its
+// replay goes on from.
+type earlierStep struct {
+	id uuid.UUID
+	*replayOf
+}
+
+// earlierSteps are the finalized tasks among steps that the run ran before it was replayed, by
+// readable id: each runs again under its own id, as a replay of it.
+func (r *viewController) earlierSteps(ctx context.Context, tenantID uuid.UUID, cfg *TaskConfig, run *dagRun, steps []DAGStep) (map[string]earlierStep, error) {
+	byTask := make(map[uuid.UUID]string)
+
+	for _, s := range steps {
+		if step := dagStep(cfg, s.ActionID); step != nil {
+			if id, ok := run.earlier[step.StepReadableID]; ok {
+				byTask[id] = step.StepReadableID
+			}
+		}
+	}
+
+	if len(byTask) == 0 {
+		return nil, nil
+	}
+
+	earlier, err := r.LookupRuns(ctx, tenantID, slices.Collect(maps.Keys(byTask)))
+
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]earlierStep, len(earlier))
+
+	for _, e := range earlier {
+		if e.Final == nil {
+			continue
+		}
+
+		from, err := r.replayPoint(ctx, tenantID, e)
+
+		if err != nil {
+			return nil, err
+		}
+
+		out[byTask[e.ID]] = earlierStep{id: e.ID, replayOf: from}
+	}
+
+	return out, nil
 }
 
 // readDAGRun reads the run's topic in one scan, whatever the DAG's width: a step's satisfied entry
@@ -105,6 +181,7 @@ func (r *viewController) readDAGRun(ctx context.Context, tenantID, runID uuid.UU
 	var run *dagRun
 
 	byNode := make(map[int64]*DurableLogEntry)
+	earlier := make(map[string]uuid.UUID)
 
 	for _, ev := range events {
 		kind := EventKind(ev.Kind)
@@ -120,7 +197,16 @@ func (r *viewController) readDAGRun(ctx context.Context, tenantID, runID uuid.UU
 		}
 
 		if kind == EventKindTaskCreated {
-			run = &dagRun{}
+			// the steps of the run before this replay of it, the latest of each, in node order
+			nodes := slices.Sorted(maps.Keys(byNode))
+
+			for _, n := range nodes {
+				if e := byNode[n]; e.Step != "" {
+					earlier[e.Step] = e.ChildID
+				}
+			}
+
+			run = &dagRun{earlier: earlier}
 			clear(byNode)
 
 			if err := json.Unmarshal(header, &run.created); err != nil {

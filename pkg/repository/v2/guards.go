@@ -7,8 +7,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// SQLSTATEs raised by the guard functions in sql/schema/v2.sql. A guard is the first statement of
-// a write batch; when it raises, nothing in the batch applied.
+// The codes a write is refused with: V2C01 and V2P02 are SQLSTATEs raised in sql/schema/v2.sql,
+// the rest are the refusals of the guards in transitions.go.
 const (
 	codeTaskNotActive    = "V2T01"
 	codeTaskOtherStatus  = "V2T02"
@@ -21,6 +21,12 @@ const (
 )
 
 func guardCode(err error) string {
+	var refusal *guardError
+
+	if errors.As(err, &refusal) {
+		return refusal.code
+	}
+
 	var pgErr *pgconn.PgError
 
 	if errors.As(err, &pgErr) {

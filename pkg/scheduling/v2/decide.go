@@ -53,24 +53,11 @@ func (s *scheduler) pass(now time.Time) decisions {
 	return d
 }
 
-// releaseUnwritten ends the pending decisions of the pass that just wrote, once its events are applied:
-// those written in the batch were settled by their events, and one committed in a transaction of
-// its own (committed, by task) stays pending until its event is read back. The rest were not
-// written, and the next pass decides on their resources afresh. A pass that failed releases them
-// all.
-func (s *scheduler) releaseUnwritten(committed []uuid.UUID) {
-	inFlight := make(map[uuid.UUID]bool, len(committed))
-
-	for _, id := range committed {
-		inFlight[id] = true
-	}
-
+// releaseUnwritten ends the pending decisions of the pass that just wrote, once its events are
+// applied: those written were settled by their events, and the rest were not written, so the next
+// pass decides on their resources afresh. A pass that failed releases them all.
+func (s *scheduler) releaseUnwritten() {
 	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending.unwritten() }) {
-		if inFlight[t.id] {
-			t.pending.written = true
-			continue
-		}
-
 		if t.pending.is(pendingAssign) {
 			s.enqueue(t)
 		}
@@ -320,7 +307,11 @@ func (s *scheduler) route() map[uuid.UUID][]*repov2.DispatchMessage {
 }
 
 func (s *scheduler) satisfiedMessage(d delivery) *repov2.DispatchMessage {
+	waiter := d.Waiter
+
 	return &repov2.DispatchMessage{
+		// the waiter says whether the entry is a DAG step's, whose result its operator reads unwrapped
+		Waiter:            &waiter,
 		Kind:              repov2.DispatchMessageEntrySatisfied,
 		TenantID:          s.tenantID,
 		Namespace:         s.namespace,

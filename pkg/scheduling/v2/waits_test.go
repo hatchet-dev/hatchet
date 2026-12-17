@@ -75,7 +75,7 @@ func TestUnwrittenSatisfactionIsDecidedAgain(t *testing.T) {
 	require.Len(t, s.pass(t0.Add(time.Second)).Waits, 1)
 	require.Empty(t, s.pass(t0.Add(time.Second)).Waits, "pending")
 
-	s.releaseUnwritten(nil)
+	s.releaseUnwritten()
 	require.Len(t, s.pass(t0.Add(time.Second)).Waits, 1)
 }
 

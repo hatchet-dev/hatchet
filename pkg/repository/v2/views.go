@@ -33,8 +33,9 @@ type ViewController interface {
 	// that was not created).
 	SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error
 	// SpawnDAGSteps creates steps the DAG operator triggers for the DAG run parent names, of its
-	// version versionID, as the entries that follow its log's end, as SpawnDurable does.
-	SpawnDAGSteps(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, versionID uuid.UUID, steps []DAGStep) error
+	// version versionID, as the entries that follow its log's end, as SpawnDurable does, and returns
+	// the tasks they run as: a step the run ran before it was replayed runs again under its own id.
+	SpawnDAGSteps(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, versionID uuid.UUID, steps []DAGStep) ([]uuid.UUID, error)
 
 	// RegisterWait appends DURABLE_ENTRY_CREATED for a durable task's wait on sleeps and user events
 	// at nodeID, the end of its log, and inserts the wait's conditions, in one batch. A request from

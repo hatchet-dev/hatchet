@@ -480,36 +480,3 @@ func (q *Queries) SealChunks(ctx context.Context, db DBTX, arg SealChunksParams)
 	}
 	return items, nil
 }
-
-const upsertNamespaceConsumer = `-- name: UpsertNamespaceConsumer :exec
-INSERT INTO v2_namespace_consumer (
-    tenant_id,
-    namespace,
-    process_id,
-    role
-) VALUES (
-    $1::uuid,
-    $2::text,
-    $3::uuid,
-    $4::v2_consumer_role
-) ON CONFLICT (tenant_id, namespace, process_id) DO NOTHING
-`
-
-type UpsertNamespaceConsumerParams struct {
-	TenantID  uuid.UUID      `json:"tenant_id"`
-	Namespace string         `json:"namespace"`
-	ProcessID uuid.UUID      `json:"process_id"`
-	Role      V2ConsumerRole `json:"role"`
-}
-
-// The consumer's row, inserted when it starts tailing the namespace; its position moves through
-// CheckpointNamespace.
-func (q *Queries) UpsertNamespaceConsumer(ctx context.Context, db DBTX, arg UpsertNamespaceConsumerParams) error {
-	_, err := db.Exec(ctx, upsertNamespaceConsumer,
-		arg.TenantID,
-		arg.Namespace,
-		arg.ProcessID,
-		arg.Role,
-	)
-	return err
-}

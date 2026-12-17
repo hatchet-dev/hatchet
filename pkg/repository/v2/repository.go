@@ -18,6 +18,8 @@ type Repository interface {
 	Partitions() *PartitionCache
 	Views() ViewController
 	Operators() OperatorRepository
+	// MaxConns is the size of the repository's connection pool.
+	MaxConns() int32
 }
 
 type sharedRepository struct {
@@ -36,6 +38,7 @@ type repositoryImpl struct {
 	partitions *PartitionCache
 	views      ViewController
 	operators  OperatorRepository
+	pool       *pgxpool.Pool
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
@@ -58,6 +61,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
 		partitions: partitions,
 		views:      views,
+		pool:       pool,
 		operators:  newOperatorRepository(shared),
 	}
 }
@@ -68,3 +72,4 @@ func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
 func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
+func (r *repositoryImpl) MaxConns() int32                { return r.pool.Config().MaxConns }

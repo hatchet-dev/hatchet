@@ -396,27 +396,38 @@ func (r *schedulerRepository) ListWaitsDue(ctx context.Context, ns Namespace, fr
 	})
 }
 
-func (r *schedulerRepository) RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error {
-	return r.queries.UpsertNamespaceConsumer(ctx, r.pool, sqlcv2.UpsertNamespaceConsumerParams{TenantID: ns.TenantID, Namespace: ns.Namespace, ProcessID: processID, Role: sqlcv2.V2ConsumerRolePRIMARY})
-}
-
 // NamespacePosition is a namespace's applied position, what its consumer row is checkpointed to.
+// New: the process has no row for the namespace yet.
 type NamespacePosition struct {
 	Namespace Namespace
 	Applied   int64
+	New       bool
 }
 
 func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error {
 	params := make([]sqlcv2.CheckpointNamespaceParams, len(positions))
 
+	var rows []sqlcv2.UpsertNamespaceConsumerParams
+
 	for i, pos := range positions {
 		params[i] = sqlcv2.CheckpointNamespaceParams{TenantID: pos.Namespace.TenantID, Namespace: pos.Namespace.Namespace, ProcessID: processID, EventID: pos.Applied}
+
+		if pos.New {
+			rows = append(rows, sqlcv2.UpsertNamespaceConsumerParams{TenantID: pos.Namespace.TenantID, Namespace: pos.Namespace.Namespace, ProcessID: processID, Role: sqlcv2.V2ConsumerRolePRIMARY})
+		}
 	}
 
 	// the owner's checkpoints ride behind the fence in one batch, like its decisions: a process
 	// that lost the partition writes none of them (v2_checkpoint_namespace itself checks no role)
 	p := NewPipeline()
 	fence := r.queueFence(ctx, p, grant, processID)
+
+	var inserted *sqlcv2.UpsertNamespaceConsumerBatchResults
+
+	if len(rows) > 0 {
+		inserted = r.queries.UpsertNamespaceConsumer(ctx, p.DB(), rows)
+	}
+
 	res := r.queries.CheckpointNamespace(ctx, p.DB(), params)
 
 	if err := p.Send(ctx, r.pool); err != nil {
@@ -424,6 +435,14 @@ func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, posit
 	}
 
 	err := fence()
+
+	if inserted != nil {
+		inserted.Exec(func(_ int, e error) {
+			if err == nil {
+				err = e
+			}
+		})
+	}
 
 	res.Exec(func(_ int, e error) {
 		if err == nil {

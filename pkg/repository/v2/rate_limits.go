@@ -40,24 +40,26 @@ func (r *viewController) PutRateLimit(ctx context.Context, tenantID uuid.UUID, n
 		return fmt.Errorf("could not create rate limit %s: %w", key, err)
 	}
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
+	// a put applies in any state of the key: no row to check
+	op := &writeOp{queue: func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if err := w.append(ctx, r.log, p, topicID, EventKindRateLimitPut, RateLimitHeader{Namespace: namespace, Key: key, Limit: limit, Window: window}, nil); err != nil {
+			return err
+		}
 
-	if err := w.append(ctx, r.log, p, topicID, EventKindRateLimitPut, RateLimitHeader{Namespace: namespace, Key: key, Limit: limit, Window: window}, nil); err != nil {
-		return err
-	}
+		r.queries.ProjectRateLimitPut(ctx, p.DB(), []sqlcv2.ProjectRateLimitPutParams{{
+			LimitValue:    limit,
+			WindowSize:    interval(window),
+			EventSequence: place.EventSequence,
+			ChunkID:       place.ChunkID,
+			TenantID:      tenantID,
+			Namespace:     namespace,
+			Key:           key,
+		}})
 
-	r.queries.ProjectRateLimitPut(ctx, p.DB(), []sqlcv2.ProjectRateLimitPutParams{{
-		LimitValue:    limit,
-		WindowSize:    interval(window),
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-		TenantID:      tenantID,
-		Namespace:     namespace,
-		Key:           key,
-	}})
+		return nil
+	}}
 
-	return r.run(ctx, p, w, nil)
+	return r.one(ctx, tenantID, place, op)
 }
 
 // PauseRateLimit appends RATE_LIMIT_PAUSED: runs that consume the key stay queued until the
@@ -79,48 +81,46 @@ func (r *viewController) PauseRateLimit(ctx context.Context, tenantID uuid.UUID,
 		return time.Time{}, err
 	}
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
-
-	if err := w.append(ctx, r.log, p, topicID, EventKindRateLimitPaused, RateLimitHeader{Namespace: namespace, Key: key, PausedUntil: &until}, nil); err != nil {
-		return time.Time{}, err
-	}
-
-	res := r.queries.ProjectRateLimitPaused(ctx, p.DB(), []sqlcv2.ProjectRateLimitPausedParams{{
-		PausedUntil:   pgtype.Timestamptz{Time: until, Valid: true},
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-		TenantID:      tenantID,
-		Namespace:     namespace,
-		Key:           key,
-	}})
-
 	pausedUntil := until
 
-	if err := p.Send(ctx, r.pool); err != nil {
-		return time.Time{}, err
-	}
+	var res *sqlcv2.ProjectRateLimitPausedBatchResults
 
-	readErr := w.read()
-
-	res.QueryRow(func(_ int, row pgtype.Timestamptz, err error) {
-		if err != nil {
-			readErr = errors.Join(readErr, err)
-			return
+	// a pause applies in any state of the key; the projection keeps the later of the two times
+	op := &writeOp{queue: func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if err := w.append(ctx, r.log, p, topicID, EventKindRateLimitPaused, RateLimitHeader{Namespace: namespace, Key: key, PausedUntil: &until}, nil); err != nil {
+			return err
 		}
 
-		pausedUntil = row.Time
-	})
+		res = r.queries.ProjectRateLimitPaused(ctx, p.DB(), []sqlcv2.ProjectRateLimitPausedParams{{
+			PausedUntil:   pgtype.Timestamptz{Time: until, Valid: true},
+			EventSequence: place.EventSequence,
+			ChunkID:       place.ChunkID,
+			TenantID:      tenantID,
+			Namespace:     namespace,
+			Key:           key,
+		}})
 
-	if err := p.Close(); err != nil {
+		return nil
+	}}
+
+	op.read = func() error {
+		var err error
+
+		res.QueryRow(func(_ int, row pgtype.Timestamptz, rowErr error) {
+			if rowErr != nil {
+				err = rowErr
+				return
+			}
+
+			pausedUntil = row.Time
+		})
+
+		return err
+	}
+
+	if err := r.one(ctx, tenantID, place, op); err != nil {
 		return time.Time{}, err
 	}
-
-	if readErr != nil {
-		return time.Time{}, readErr
-	}
-
-	w.publish(ctx)
 
 	return pausedUntil, nil
 }

@@ -82,7 +82,7 @@ ClaimFails(s) ==
 
 \* pool.go:185, 217-245: FairShare counts the live rows again; above the share, the process keeps
 \* owned[:fair] and releases the rest (v2_release_partitions, v2.sql:753-767), then setOwned. On
-\* the scheduler branch setOwned stops the managers of what it gave up and startPartitions starts
+\* the scheduler branch setOwned stops the managers of what it gave up and startManagers starts
 \* one for each partition it kept (pool.go:225-229 at 0c0e6a67f).
 ReleaseExcess(s) ==
     /\ up[s] /\ pc[s] = "release"

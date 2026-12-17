@@ -37,13 +37,11 @@ const (
 // resource where it is.
 type pending struct {
 	kind pendingKind
-	// written: committed in a transaction of its own, its event not read back yet
-	written bool
 }
 
-// unwritten: a decision of the pass that just wrote, not committed apart from its batch.
+// unwritten: a decision of the pass that just wrote whose event was not applied.
 func (p *pending) unwritten() bool {
-	return p != nil && !p.written
+	return p != nil
 }
 
 func (p *pending) is(kind pendingKind) bool {
@@ -67,10 +65,6 @@ type task struct {
 	waiter *repov2.Waiter
 	// which assignment of the task the current one is (retries of any kind so far)
 	attempt int32
-	// bump: the task was found QUEUED in a snapshot. An assignment of it may have committed
-	// asynchronously and been lost after its worker received it, so the next assignment skips one
-	// attempt number: whatever that worker still reports is refused.
-	bump bool
 	// a durable task's current invocation
 	invocation int32
 	// acked: a worker has reported on the current assignment
@@ -141,10 +135,6 @@ func (t *task) next(w *worker) repov2.Assignment {
 
 	if a.IsDurable {
 		a.InvocationCount++
-	}
-
-	if t.bump {
-		a.Bump = 1
 	}
 
 	return a

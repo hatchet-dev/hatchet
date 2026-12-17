@@ -75,12 +75,11 @@ type SchedulerRepository interface {
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
 
-	// RegisterConsumer inserts the process's PRIMARY row for the namespace; Checkpoint moves each
-	// namespace's row to its own applied position, in one batch fenced on the grant (ErrNotOwner
-	// when the fence or the function refuses);
+	// Checkpoint moves each namespace's PRIMARY row of the process to its own applied position,
+	// inserting the rows of the new ones first, in one batch fenced on the grant (ErrNotOwner when
+	// the fence or the function refuses);
 	// DeleteDeadConsumers removes the rows of expired processes on the partitions, and
 	// DeleteConsumers the process's own rows on the partitions it releases.
-	RegisterConsumer(ctx context.Context, ns Namespace, processID uuid.UUID) error
 	Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error
 	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
 	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
@@ -88,6 +87,9 @@ type SchedulerRepository interface {
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
 	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
 	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) (Written, error)
+	// WriteDecisionsMany writes the passes of several namespaces of one partition as one fenced
+	// write and returns what each wrote, in order; an error means none of them wrote anything.
+	WriteDecisionsMany(ctx context.Context, writes []PassWrite) ([]Written, error)
 	Push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage)
 
 	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no
