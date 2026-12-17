@@ -166,6 +166,9 @@ const (
 	WorkerDownUnsubscribed WorkerDownReason = "unsubscribed"
 	// the scheduler's verdict
 	WorkerDownHeartbeatTimeout WorkerDownReason = "heartbeat_timeout"
+	// WorkerDownProcessDead: the scheduler loaded the worker UP on a dispatcher process whose
+	// lease had expired, so nothing would ever write its WORKER_DOWN
+	WorkerDownProcessDead WorkerDownReason = "process_dead"
 )
 
 // WorkerHeader is the header of every WORKER_* event (design 2.2).

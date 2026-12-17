@@ -167,22 +167,62 @@ WHERE
     AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: ListActiveWorkersByNamespace :many
--- The scheduler's snapshot of a namespace: its UP workers whose dispatcher process is live.
+-- The scheduler's snapshot of a namespace: its UP workers, with whether the dispatcher process
+-- holding each one's stream is live. A worker UP on a dead process (the process died without
+-- writing WORKER_DOWN) is loaded too: it is already silent, and the owner's first pass downs it
+-- through the ordinary heartbeat verdict, so its row does not stay is_active forever.
 SELECT
     w.id,
     w.process_id,
     w.durable_process_id,
     w.last_event_id,
-    w.is_paused
+    w.is_paused,
+    COALESCE(p.expires_at > now(), false)::boolean AS process_live
 FROM
     v2_worker w
-JOIN
+LEFT JOIN
     v2_process p ON p.process_id = w.process_id
 WHERE
     w.tenant_id = @tenant_id::uuid
     AND w.namespace = @namespace::text
-    AND w.is_active
-    AND p.expires_at > now();
+    AND w.is_active;
+
+-- name: DeleteInactiveWorkers :batchone
+-- The scheduler's sweep of a partition's worker rows that have been down longer than the
+-- retention window (the API's list stops showing them at 24 hours): one bounded batch, oldest
+-- first through v2_worker_inactive_updated_at_idx, taking only rows nobody holds (SKIP LOCKED,
+-- so the sweep never waits on a registration, a heartbeat or a WORKER_DOWN and cannot be a party
+-- to a deadlock), deleted in the same statement; the actions, labels and slot configs cascade.
+-- Runs behind the partition's fence, which locks v2_partition before any worker row, the order
+-- every write takes them in.
+WITH candidates AS (
+    SELECT
+        w.id
+    FROM
+        v2_worker w
+    JOIN
+        v2_tenant_namespace tp ON tp.tenant_id = w.tenant_id AND tp.namespace = w.namespace
+    WHERE
+        tp.partition_id = @partition_id::smallint
+        AND NOT w.is_active
+        AND w.updated_at < @cutoff::timestamptz
+    ORDER BY
+        w.updated_at
+    LIMIT @batch::integer
+    FOR UPDATE OF w SKIP LOCKED
+), deleted AS (
+    DELETE FROM
+        v2_worker w
+    USING
+        candidates c
+    WHERE
+        w.id = c.id
+    RETURNING w.id
+)
+SELECT
+    count(*)::integer AS deleted
+FROM
+    deleted;
 
 -- name: ListWorkerActions :many
 SELECT

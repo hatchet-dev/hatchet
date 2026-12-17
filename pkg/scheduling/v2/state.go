@@ -156,8 +156,10 @@ type worker struct {
 	used        map[string]int32
 	lastEventID int64
 	// lastHeartbeatAt is the latest inserted_at of the worker's UP and HEARTBEAT events while it is
-	// UP, seeded with the instant the loop went live (design 2.2.1)
+	// UP, seeded with the instant the loop went live (design 2.2.1), or a timeout before it for a
+	// worker loaded UP on a dead process (stale), which the first pass then downs
 	lastHeartbeatAt time.Time
+	stale           bool
 	// downing is a WORKER_DOWN verdict on the worker not yet read back: the worker gets nothing
 	// and no second verdict while it is pending
 	downing *pending
@@ -203,6 +205,8 @@ func (w *worker) silent(now time.Time, timeout time.Duration) bool {
 // heard records a heartbeat instant. max(at) is idempotent and order-free, so heartbeats need no
 // pointer.
 func (w *worker) heard(at time.Time) {
+	w.stale = false
+
 	if at.After(w.lastHeartbeatAt) {
 		w.lastHeartbeatAt = at
 	}

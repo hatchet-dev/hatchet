@@ -96,6 +96,11 @@ type SchedulerRepository interface {
 	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
 	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
 
+	// SweepInactiveWorkers deletes one batch (at most batch rows, oldest first) of the partition's
+	// worker rows that went down before cutoff, behind the grant's fence, and returns how many it
+	// deleted. It never waits on a row lock.
+	SweepInactiveWorkers(ctx context.Context, grant Grant, processID uuid.UUID, cutoff time.Time, batch int32) (int, error)
+
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
 	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
 	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) (Written, error)

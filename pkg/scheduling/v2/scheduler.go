@@ -104,6 +104,7 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 		up := s.up(w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots)
 		up.setLabels(w.Labels)
 		up.lastEventID = w.LastEventID
+		up.stale = !w.ProcessLive
 	}
 
 	for _, row := range snap.RateLimits {
@@ -240,10 +241,17 @@ func (s *scheduler) loadWaiter(row *sqlcv2.ListWaitConditionsByNamespaceRow) {
 
 // goLive arms what the live clock drives (design 3.2, 4.4 step 7): every UP worker's heartbeat
 // clock starts now, and every unacknowledged assignment gets a full window from now, suspect, since
-// its delivery may have been lost with whatever made this load necessary.
+// its delivery may have been lost with whatever made this load necessary. A worker loaded UP on a
+// dead process is stranded (its WORKER_DOWN was never written): its clock starts a timeout ago, so
+// it gets nothing and the first pass downs it through the one verdict path, unless its process came
+// back and a heartbeat was read meanwhile.
 func (s *scheduler) goLive(now time.Time) {
 	for _, w := range s.workers {
 		w.lastHeartbeatAt = now
+
+		if w.stale {
+			w.lastHeartbeatAt = now.Add(-s.heartbeatTimeout)
+		}
 	}
 
 	for _, t := range s.tasks {

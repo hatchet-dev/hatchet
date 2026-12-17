@@ -398,6 +398,16 @@ type ConfigFileRuntime struct {
 	// V2TailPage is how many rows one tail read of the v2 scheduler returns at most.
 	V2TailPage int32 `mapstructure:"v2TailPage" json:"v2TailPage,omitempty" default:"1000"`
 
+	// V2IdlePollMax caps how rarely the v2 scheduler re-reads the log of an idle namespace (nothing
+	// queued, assigned or waiting, and its last reads returned nothing): the backstop interval
+	// doubles from V2TailInterval up to it, and any wake-up for the namespace resets it. Zero
+	// re-reads every namespace at V2TailInterval.
+	V2IdlePollMax time.Duration `mapstructure:"v2IdlePollMax" json:"v2IdlePollMax,omitempty" default:"30s"`
+
+	// V2WorkerRetention is how long the v2 scheduler keeps the row of a worker that went down
+	// before deleting it (the API lists a down worker for 24 hours). Zero keeps every row.
+	V2WorkerRetention time.Duration `mapstructure:"v2WorkerRetention" json:"v2WorkerRetention,omitempty" default:"24h"`
+
 	// V2SchedulerWriter is how the v2 scheduler writes its passes: namespace (the default),
 	// partition, slots or sqlguard. All but namespace are experiments (repov2.WritePath).
 	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"namespace"`
@@ -1161,6 +1171,8 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2WaitHorizon", "SERVER_V2_WAIT_HORIZON")
 	_ = v.BindEnv("runtime.v2TailInterval", "SERVER_V2_TAIL_INTERVAL")
 	_ = v.BindEnv("runtime.v2TailPage", "SERVER_V2_TAIL_PAGE")
+	_ = v.BindEnv("runtime.v2IdlePollMax", "SERVER_V2_IDLE_POLL_MAX")
+	_ = v.BindEnv("runtime.v2WorkerRetention", "SERVER_V2_WORKER_RETENTION")
 	_ = v.BindEnv("runtime.v2SchedulerWriter", "SERVER_V2_SCHEDULER_WRITER")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")

@@ -80,7 +80,8 @@ func (s *scheduler) releaseUnwritten() {
 
 // verdicts downs the UP workers whose last heartbeat is older than the timeout (design 2.2.1). A
 // gRPC process that dies takes its workers' heartbeats with it, so this is also how a dead process
-// is found.
+// is found; a worker loaded UP on a process already dead (stale) is silent from the start and
+// named as such.
 func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
 	var out []repov2.WorkerDown
 
@@ -90,7 +91,13 @@ func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
 
 	for _, w := range inOrder(s.workers, silent) {
 		w.downing = &pending{kind: pendingDown}
-		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: repov2.WorkerDownHeartbeatTimeout, LastHeartbeatAt: w.lastHeartbeatAt})
+		reason := repov2.WorkerDownHeartbeatTimeout
+
+		if w.stale {
+			reason = repov2.WorkerDownProcessDead
+		}
+
+		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: reason, LastHeartbeatAt: w.lastHeartbeatAt})
 	}
 
 	return out

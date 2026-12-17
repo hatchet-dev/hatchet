@@ -3,6 +3,7 @@ package v2
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"sync"
 	"sync/atomic"
@@ -448,7 +449,61 @@ func (p *partitionManager) tend(ctx context.Context, namespaces []repov2.Namespa
 
 	p.addNamespaces(ctx, namespaces)
 
-	return true, p.checkpoint(ctx)
+	if err := p.checkpoint(ctx); err != nil {
+		return true, err
+	}
+
+	return true, p.sweepWorkers(ctx)
+}
+
+// sweepBatch is how many worker rows one sweep statement deletes at most, and sweepBatches how
+// many statements one tick runs: a backlog is worked off over ticks, each statement short.
+const (
+	sweepBatch   = 1000
+	sweepBatches = 8
+)
+
+// sweepWorkers deletes the partition's worker rows that have been down longer than the retention
+// window, in bounded batches behind the fence (design: review block 10). Each batch is its own
+// short transaction that never waits on a row lock, so a registration, a heartbeat or a
+// WORKER_DOWN on a row the sweep is deleting waits for one batch at most, and the sweep waits for
+// nobody; the owner of a partition is the only sweeper of its rows, and a sweeper that lost the
+// partition is refused by the fence. The tick's lease is not held up: the whole sweep is bounded
+// by one interval.
+func (p *partitionManager) sweepWorkers(ctx context.Context) error {
+	if p.opts.WorkerRetention <= 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, p.opts.OwnershipInterval)
+	defer cancel()
+
+	cutoff := time.Now().Add(-p.opts.WorkerRetention)
+	deleted := 0
+
+	for range sweepBatches {
+		n, err := p.repo.Scheduler().SweepInactiveWorkers(ctx, p.grant, p.processID, cutoff, sweepBatch)
+
+		if err != nil {
+			if deleted > 0 {
+				p.l.Info().Int16("partition_id", p.id).Int("deleted", deleted).Msg("v2 scheduler: deleted worker rows past retention")
+			}
+
+			return fmt.Errorf("worker sweep: %w", err)
+		}
+
+		deleted += n
+
+		if n < sweepBatch {
+			break
+		}
+	}
+
+	if deleted > 0 {
+		p.l.Info().Int16("partition_id", p.id).Int("deleted", deleted).Msg("v2 scheduler: deleted worker rows past retention")
+	}
+
+	return nil
 }
 
 // addNamespaces starts loops for namespaces placed on the partition since it was claimed: each
