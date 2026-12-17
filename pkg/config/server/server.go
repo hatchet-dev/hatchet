@@ -398,9 +398,9 @@ type ConfigFileRuntime struct {
 	// V2TailPage is how many rows one tail read of the v2 scheduler returns at most.
 	V2TailPage int32 `mapstructure:"v2TailPage" json:"v2TailPage,omitempty" default:"1000"`
 
-	// V2SchedulerWriter is how the v2 scheduler writes its passes: namespace (the default),
-	// partition, slots or sqlguard. All but namespace are experiments (repov2.WritePath).
-	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"namespace"`
+	// V2SchedulerWriter is how the v2 scheduler writes its passes: partition (the default), slots,
+	// sqlguard or namespace (repov2.WritePath).
+	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"partition"`
 
 	// V2IdleInTransactionTimeout is the idle_in_transaction_session_timeout of the v2 engine's
 	// database connections.

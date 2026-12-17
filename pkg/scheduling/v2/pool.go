@@ -56,7 +56,7 @@ type PoolOpts struct {
 	TailInterval time.Duration
 	// TailPage is how many rows one tail read returns at most.
 	TailPage int32
-	// WritePath is how passes are written; empty is repov2.WritePathNamespace.
+	// WritePath is how passes are written; empty is repov2.WritePathPartition.
 	WritePath repov2.WritePath
 }
 
