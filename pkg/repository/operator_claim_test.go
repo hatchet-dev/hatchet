@@ -507,7 +507,7 @@ func TestClaimOperators_BulkRunActionsOnlyWhileTenantHasBulkRuns(t *testing.T) {
 	require.Empty(t, f.claim(dispatcherId, bulkBuilds), "only a customer's task is queued")
 	dequeue()
 
-	for _, queue := range []string{"hatchet-bulk-cancel:hatchet-bulk-cancel", "hatchet-bulk-replay:hatchet-bulk-replay"} {
+	for _, queue := range BulkRunActionIds {
 		enqueue(queue)
 		require.Equal(t, []uuid.UUID{op.ID}, f.claim(dispatcherId, bulkBuilds), "a bulk run is queued for this tenant only")
 		dequeue()

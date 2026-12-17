@@ -121,7 +121,7 @@ func TestFilteredActionResumesFromMemoizedPagesAndActsOnEveryRunOnce(t *testing.
 	require.NoError(t, err)
 
 	action := &contracts.AssignedAction{
-		ActionId:          cancelActionId,
+		ActionId:          repository.BulkCancelActionId,
 		TaskRunExternalId: uuid.NewString(),
 		ActionPayload:     string(input),
 	}

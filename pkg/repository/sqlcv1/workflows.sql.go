@@ -121,9 +121,9 @@ FROM "Workflow" w
 WHERE
     w."tenantId" = $1
     AND w."deletedAt" IS NULL
-    AND w."name" NOT IN ('hatchet-bulk-cancel', 'hatchet-bulk-replay')
+    AND w."name" <> ALL($2::text[])
     AND (
-        $2::TEXT IS NULL OR
+        $3::TEXT IS NULL OR
         w."id" IN (
             SELECT
                 DISTINCT ON(t1."workflowId") t1."workflowId"
@@ -138,7 +138,7 @@ WHERE
                         FROM
                             "WorkflowTriggerEventRef" AS t3
                         WHERE
-                            t3."eventKey" = $2::text
+                            t3."eventKey" = $3::text
                             AND t3."parentId" IS NOT NULL
                     )
                     AND j2."id" IS NOT NULL
@@ -149,19 +149,25 @@ WHERE
         )
     )
     AND (
-        $3::TEXT IS NULL
-        OR w.name ILIKE CONCAT('%', $3::TEXT, '%')
+        $4::TEXT IS NULL
+        OR w.name ILIKE CONCAT('%', $4::TEXT, '%')
     )
 `
 
 type CountWorkflowsParams struct {
-	TenantId uuid.UUID   `json:"tenantId"`
-	EventKey pgtype.Text `json:"eventKey"`
-	Search   pgtype.Text `json:"search"`
+	TenantId                   uuid.UUID   `json:"tenantId"`
+	Bulkrunactionworkflownames []string    `json:"bulkrunactionworkflownames"`
+	EventKey                   pgtype.Text `json:"eventKey"`
+	Search                     pgtype.Text `json:"search"`
 }
 
 func (q *Queries) CountWorkflows(ctx context.Context, db DBTX, arg CountWorkflowsParams) (int64, error) {
-	row := db.QueryRow(ctx, countWorkflows, arg.TenantId, arg.EventKey, arg.Search)
+	row := db.QueryRow(ctx, countWorkflows,
+		arg.TenantId,
+		arg.Bulkrunactionworkflownames,
+		arg.EventKey,
+		arg.Search,
+	)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -2301,19 +2307,19 @@ WITH page AS (
     WHERE
         w."tenantId" = $2::uuid AND
         w."deletedAt" IS NULL AND
-        w."name" NOT IN ('hatchet-bulk-cancel', 'hatchet-bulk-replay') AND
+        w."name" <> ALL($3::text[]) AND
         (
-            $3::text IS NULL OR
-            w.name iLIKE concat('%', $3::TEXT, '%')
+            $4::text IS NULL OR
+            w.name iLIKE concat('%', $4::TEXT, '%')
         )
     ORDER BY
         case when $1 = 'createdAt ASC' THEN w."createdAt" END ASC ,
         case when $1 = 'createdAt DESC' then w."createdAt" END DESC,
         w."id"
     OFFSET
-        COALESCE($4, 0)
+        COALESCE($5, 0)
     LIMIT
-        COALESCE($5, 50)
+        COALESCE($6, 50)
 ), latest_versions AS (
     SELECT DISTINCT ON (wv."workflowId")
         wv."workflowId",
@@ -2367,11 +2373,12 @@ ORDER BY
 `
 
 type ListWorkflowsParams struct {
-	Orderby  interface{} `json:"orderby"`
-	Tenantid uuid.UUID   `json:"tenantid"`
-	Search   pgtype.Text `json:"search"`
-	Offset   interface{} `json:"offset"`
-	Limit    interface{} `json:"limit"`
+	Orderby                    interface{} `json:"orderby"`
+	Tenantid                   uuid.UUID   `json:"tenantid"`
+	Bulkrunactionworkflownames []string    `json:"bulkrunactionworkflownames"`
+	Search                     pgtype.Text `json:"search"`
+	Offset                     interface{} `json:"offset"`
+	Limit                      interface{} `json:"limit"`
 }
 
 type ListWorkflowsRow struct {
@@ -2391,6 +2398,7 @@ func (q *Queries) ListWorkflows(ctx context.Context, db DBTX, arg ListWorkflowsP
 	rows, err := db.Query(ctx, listWorkflows,
 		arg.Orderby,
 		arg.Tenantid,
+		arg.Bulkrunactionworkflownames,
 		arg.Search,
 		arg.Offset,
 		arg.Limit,

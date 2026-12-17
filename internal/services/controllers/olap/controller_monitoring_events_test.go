@@ -135,7 +135,7 @@ func TestHandleCreateMonitoringEvent_OrchestratorStatusOnly(t *testing.T) {
 }
 
 func TestHandleCreateMonitoringEvent_BulkRunActionsWriteNoBilledEvents(t *testing.T) {
-	for _, workflowName := range []string{bulkrunactions.CancelWorkflowName, bulkrunactions.ReplayWorkflowName} {
+	for _, workflowName := range v1.BulkRunActionWorkflowNames {
 		t.Run(workflowName, func(t *testing.T) {
 			l := zerolog.Nop()
 			olap := &fakeMonitoringOLAP{}

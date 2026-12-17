@@ -49,7 +49,7 @@ func (a *AdminServiceImpl) CancelTasks(ctx context.Context, req *contracts.Cance
 	}
 
 	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
-		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.CancelWorkflowName, req.Filter); err != nil {
+		if err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkCancelWorkflowName, req.Filter); err != nil {
 			return nil, err
 		}
 
@@ -89,7 +89,7 @@ func (a *AdminServiceImpl) ReplayTasks(ctx context.Context, req *contracts.Repla
 	}
 
 	if req.Filter != nil && a.bulkRunActionsOperatorEnabled {
-		if err := a.triggerBulkRunAction(ctx, tenant.ID, bulkrunactions.ReplayWorkflowName, req.Filter); err != nil {
+		if err := a.triggerBulkRunAction(ctx, tenant.ID, v1.BulkReplayWorkflowName, req.Filter); err != nil {
 			return nil, err
 		}
 
@@ -955,6 +955,10 @@ func (a *AdminServiceImpl) ingest(ctx context.Context, tenantId uuid.UUID, opts 
 }
 
 func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.CreateWorkflowVersionResponse, error) {
+	if err := validateNoReservedNames(req); err != nil {
+		return nil, err
+	}
+
 	workflowVersion, err := a.putWorkflow(ctx, req, false)
 
 	if err != nil {
@@ -967,9 +971,24 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.Creat
 	}, nil
 }
 
+func validateNoReservedNames(req *contracts.CreateWorkflowVersionRequest) error {
+	actionIds := enumerables.Map(req.Tasks, (*contracts.CreateTaskOpts).GetAction)
+	actionIds = append(actionIds, req.OnFailureTask.GetAction())
+
+	if err := bulkrunactions.ValidateNoReservedNames(req.Name, actionIds...); err != nil {
+		return connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
+	return nil
+}
+
 func (a *AdminServiceImpl) CreateDynamicDag(ctx context.Context, req *contracts.CreateWorkflowVersionRequest) (*contracts.DynamicDag, error) {
 	if fields := unsupportedDynamicDagFields(req); len(fields) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("dynamic dags do not support %s", strings.Join(fields, ", ")))
+	}
+
+	if err := validateNoReservedNames(req); err != nil {
+		return nil, err
 	}
 
 	workflowVersion, err := a.putWorkflow(ctx, req, true)

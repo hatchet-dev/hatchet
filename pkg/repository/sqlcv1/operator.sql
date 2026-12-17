@@ -123,7 +123,7 @@ WITH live_dispatchers AS (
                 FROM v1_queue_item qi
                 WHERE
                     qi.tenant_id = v1_operator.tenant_id
-                    AND qi.queue IN ('hatchet-bulk-cancel:hatchet-bulk-cancel', 'hatchet-bulk-replay:hatchet-bulk-replay')
+                    AND qi.queue = ANY(@bulkRunActionIds::text[])
             )
             OR EXISTS (
                 SELECT 1

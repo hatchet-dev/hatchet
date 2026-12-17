@@ -52,6 +52,19 @@ func newOperatorRepository(shared *sharedRepository) OperatorRepository {
 	}
 }
 
+const (
+	BulkCancelWorkflowName = "__hatchet-internal-bulk-cancel__"
+	BulkReplayWorkflowName = "__hatchet-internal-bulk-replay__"
+
+	BulkCancelActionId = BulkCancelWorkflowName + ":" + BulkCancelWorkflowName
+	BulkReplayActionId = BulkReplayWorkflowName + ":" + BulkReplayWorkflowName
+)
+
+var (
+	BulkRunActionWorkflowNames = []string{BulkCancelWorkflowName, BulkReplayWorkflowName}
+	BulkRunActionIds           = []string{BulkCancelActionId, BulkReplayActionId}
+)
+
 type CreateOperatorOpts struct {
 	Name string                `json:"name" validate:"required"`
 	Kind sqlcv1.V1OperatorKind `json:"kind" validate:"required,oneof=DAG GRPC BULK_RUN_ACTIONS"`
@@ -214,9 +227,10 @@ func (r *operatorRepository) ClaimOperators(ctx context.Context, dispatcherId uu
 	}
 
 	return r.queries.ClaimOperators(ctx, r.pool.ForShared(), sqlcv1.ClaimOperatorsParams{
-		Dispatcherid: dispatcherId,
-		Kinds:        kinds,
-		Grpcnames:    opts.GRPCNames,
+		Dispatcherid:     dispatcherId,
+		Kinds:            kinds,
+		Grpcnames:        opts.GRPCNames,
+		Bulkrunactionids: BulkRunActionIds,
 	})
 }
 

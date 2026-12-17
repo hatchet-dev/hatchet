@@ -46,7 +46,7 @@ WITH live_dispatchers AS (
                 FROM v1_queue_item qi
                 WHERE
                     qi.tenant_id = v1_operator.tenant_id
-                    AND qi.queue IN ('hatchet-bulk-cancel:hatchet-bulk-cancel', 'hatchet-bulk-replay:hatchet-bulk-replay')
+                    AND qi.queue = ANY($4::text[])
             )
             OR EXISTS (
                 SELECT 1
@@ -151,9 +151,10 @@ ORDER BY v1_operator.id
 `
 
 type ClaimOperatorsParams struct {
-	Dispatcherid uuid.UUID `json:"dispatcherid"`
-	Kinds        []string  `json:"kinds"`
-	Grpcnames    []string  `json:"grpcnames"`
+	Dispatcherid     uuid.UUID `json:"dispatcherid"`
+	Kinds            []string  `json:"kinds"`
+	Grpcnames        []string  `json:"grpcnames"`
+	Bulkrunactionids []string  `json:"bulkrunactionids"`
 }
 
 type ClaimOperatorsRow struct {
@@ -178,7 +179,12 @@ type ClaimOperatorsRow struct {
 // short of replicas and already hosted by every dispatcher under its share: nobody else can take
 // it, so a dispatcher at its share takes one per poll.
 func (q *Queries) ClaimOperators(ctx context.Context, db DBTX, arg ClaimOperatorsParams) ([]*ClaimOperatorsRow, error) {
-	rows, err := db.Query(ctx, claimOperators, arg.Dispatcherid, arg.Kinds, arg.Grpcnames)
+	rows, err := db.Query(ctx, claimOperators,
+		arg.Dispatcherid,
+		arg.Kinds,
+		arg.Grpcnames,
+		arg.Bulkrunactionids,
+	)
 	if err != nil {
 		return nil, err
 	}

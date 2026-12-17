@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -17,15 +19,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
-// These names are also hardcoded in SQL queries, which must change with them.
 const (
 	OperatorName = "hatchet-bulk-run-actions"
-
-	CancelWorkflowName = "hatchet-bulk-cancel"
-	ReplayWorkflowName = "hatchet-bulk-replay"
-
-	cancelActionId = CancelWorkflowName + ":" + CancelWorkflowName
-	replayActionId = ReplayWorkflowName + ":" + ReplayWorkflowName
 
 	slots = 2
 
@@ -96,13 +91,31 @@ func (o *Operator) Start(ctx context.Context, s operator.Session) error {
 		return err
 	}
 
-	_, err := o.UpdateWorkerActions(ctx, []string{cancelActionId, replayActionId})
+	_, err := o.UpdateWorkerActions(ctx, repository.BulkRunActionIds)
 
 	return err
 }
 
 func IsBulkRunAction(actionId string) bool {
-	return actionId == cancelActionId || actionId == replayActionId
+	return slices.Contains(repository.BulkRunActionIds, actionId)
+}
+
+func ValidateNoReservedNames(workflowName string, actionIds ...string) error {
+	for _, reservedName := range repository.BulkRunActionWorkflowNames {
+		if strings.EqualFold(workflowName, reservedName) {
+			return fmt.Errorf("workflow name %s is reserved", workflowName)
+		}
+	}
+
+	for _, actionId := range actionIds {
+		for _, reservedActionId := range repository.BulkRunActionIds {
+			if strings.EqualFold(actionId, reservedActionId) {
+				return fmt.Errorf("action %s is reserved", actionId)
+			}
+		}
+	}
+
+	return nil
 }
 
 func WorkflowVersion(name string) *v1.CreateWorkflowVersionRequest {
@@ -261,13 +274,13 @@ func (o *Operator) parseBulkAction(action *contracts.AssignedAction) (bulkAction
 	}
 
 	switch action.ActionId {
-	case cancelActionId:
+	case repository.BulkCancelActionId:
 		return bulkAction{
 			filter:    filter,
 			pageSize:  cancelPageSize,
 			actOnRuns: o.runActions.CancelRunsByExternalIds,
 		}, nil
-	case replayActionId:
+	case repository.BulkReplayActionId:
 		return bulkAction{
 			filter:    filter,
 			pageSize:  replayPageSize,

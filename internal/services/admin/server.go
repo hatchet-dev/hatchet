@@ -14,7 +14,9 @@ import (
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	tasktypes "github.com/hatchet-dev/hatchet/internal/services/shared/tasktypes/v1"
 
+	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/internal/operator/bulkrunactions"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -62,6 +64,16 @@ func (a *AdminServiceImpl) PutWorkflow(ctx context.Context, req *contracts.PutWo
 		return nil, err
 	} else if apiErrors != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(apiErrors.String()))
+	}
+
+	actionIds := enumerables.Map(createOpts.Tasks, func(task v1.CreateStepOpts) string { return task.Action })
+
+	if createOpts.OnFailure != nil {
+		actionIds = append(actionIds, createOpts.OnFailure.Action)
+	}
+
+	if err := bulkrunactions.ValidateNoReservedNames(createOpts.Name, actionIds...); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	currWorkflow, err := a.repov1.Workflows().PutWorkflowVersion(
