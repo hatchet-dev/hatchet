@@ -21,6 +21,15 @@ import {
 } from './concurrency_shared/workflow';
 import { concurrencyWorkflowLevelWorkflow } from './concurrency_workflow_level/workflow';
 import { dag } from './dag/workflow';
+import {
+  checkCrm,
+  enrichLead,
+  notifySales,
+  scoreLead,
+  sendFollowUp,
+  sendNurtureEmail,
+  updateCrm,
+} from './dag_builder/workflow';
 import { dynamicDagGreet, dynamicDagShout, dynamicDagSkipped } from './dynamic_dag/workflow';
 import {
   durableWorkflow,
@@ -124,6 +133,13 @@ const workflows = [
   dynamicDagGreet,
   dynamicDagShout,
   dynamicDagSkipped,
+  enrichLead,
+  checkCrm,
+  scoreLead,
+  notifySales,
+  sendFollowUp,
+  sendNurtureEmail,
+  updateCrm,
   durableWorkflow,
   waitForSleepTwice,
   spawnChildTask,

@@ -127,6 +127,15 @@ from examples.conditions.worker import (
 )
 from examples.cron.cron_input import cron_input_example_send_greeting
 from examples.dag.worker import dag_workflow
+from examples.dag_builder.worker import (
+    check_crm,
+    enrich_lead,
+    notify_sales,
+    score_lead,
+    send_follow_up,
+    send_nurture_email,
+    update_crm,
+)
 from examples.dataclasses.worker import say_hello
 from examples.dedupe.worker import dedupe_child_wf, dedupe_parent_wf
 from examples.dependency_injection.worker import (
@@ -351,6 +360,13 @@ def main() -> None:
             dynamic_dag_greet,
             dynamic_dag_shout,
             dynamic_dag_skipped,
+            enrich_lead,
+            check_crm,
+            score_lead,
+            notify_sales,
+            send_follow_up,
+            send_nurture_email,
+            update_crm,
             serde_workflow,
             durable_spawn_dag,
             dag_child_workflow,
