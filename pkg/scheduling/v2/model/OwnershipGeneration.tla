@@ -4,7 +4,7 @@
 \* under another owner; this model adds the scheduler's memory, which the fence does not see.
 \* See README.md for how to run it and what it leaves out.
 \*
-\* Code read at 0c0e6a67f (scheduler) and ad6cd8870 (schema, pool):
+\* Code read at a2a22bef8 (scheduler) and 535ff2cdf (schema, pool):
 \*   pkg/scheduling/v2/pool.go            reconcile, setOwned
 \*   pkg/scheduling/v2/namespace_manager.go pass
 \*   pkg/repository/v2/pass.go            WriteDecisions, cancel
@@ -19,7 +19,7 @@ NoTick == [owns |-> FALSE, gen |-> 99]
 
 VARIABLES
     owner,      \* v2_partition.owner_process_id
-    gen,        \* the proposed v2_partition generation: how many times P was claimed
+    gen,        \* v2_partition.generation: how many times P was claimed
     live,       \* v2_process.expires_at > now()
     listed,     \* reconcile has claimed and listed, and has not run setOwned yet
     believes,   \* P is in SchedulingPool.owned
@@ -65,9 +65,8 @@ Claim(s) ==
        /\ listed' = [listed EXCEPT ![s] = [owns |-> owner2 = s, gen |-> gen2]]
        /\ UNCHANGED <<believes, mgrGen, memv, pass, cancels, writing, dbv, staleWrite, foreignWrite>>
 
-\* pool.go:315 setOwned, Go half. Today it restarts managers only when the set of owned ids
-\* changed, so a scheduler that already believed it owned P keeps its manager and memory.
-\* With Generation it also restarts when P's generation is not the one the manager started under.
+\* pool.go:349 setOwned on the scheduler branch. With Generation the manager restarts when
+\* its grant changes (stopPartitionsOff, pool.go:330). Without it only partition ids count.
 \* A restart loads a snapshot (memory is current) and drops the pass in progress.
 SetOwned(s) ==
     LET l == listed[s]
@@ -90,7 +89,7 @@ Poll(s) ==
     /\ UNCHANGED <<owner, gen, live, listed, believes, mgrGen, pass, cancels, writing, dbv,
                    staleWrite, foreignWrite>>
 
-\* namespace_manager.go:214 pass: decide from memory. Worker slots, concurrency groups and rate
+\* namespace_manager.go:219 pass: decide from memory. Worker slots, concurrency groups and rate
 \* limits are counted in memory only; no statement in the batch re-checks them.
 BuildPass(s) ==
     /\ mgrGen[s] # 0 /\ pass[s] = NoPass /\ ~cancels[s] /\ ~writing[s]
@@ -98,7 +97,7 @@ BuildPass(s) ==
     /\ UNCHANGED <<owner, gen, live, listed, believes, mgrGen, memv, cancels, writing, dbv,
                    staleWrite, foreignWrite>>
 
-\* pass.go:124 queueFence is the batch's first statement. The pass may have been computed any
+\* pass.go:157 queueFence is the batch's first statement. The pass may have been computed any
 \* time earlier: a pause between deciding and sending is not visible to the database.
 BeginWrite(s) ==
     /\ pass[s] # NoPass /\ ~writing[s] /\ Fence(s)
@@ -113,7 +112,7 @@ Refused(s) ==
     /\ UNCHANGED <<owner, gen, live, listed, believes, mgrGen, memv, cancels, writing, dbv,
                    staleWrite, foreignWrite>>
 
-\* pass.go:528 commit. The pass may carry cancels, which run after this commit (pass.go:159).
+\* pass.go:675 commit. The pass may carry cancels, which run after this commit (pass.go:192).
 CommitWrite(s) ==
     /\ writing[s]
     /\ writing' = [writing EXCEPT ![s] = FALSE]
@@ -123,7 +122,7 @@ CommitWrite(s) ==
     /\ \E c \in BOOLEAN : cancels' = [cancels EXCEPT ![s] = c /\ mgrGen[s] # 0]
     /\ UNCHANGED <<owner, gen, live, listed, believes, mgrGen, staleWrite, foreignWrite>>
 
-\* pass.go:159 cancel: each cancel is its own transaction, guarded by the task's attempt only
+\* pass.go:192 cancel: each cancel is its own transaction, guarded by the task's attempt only
 \* (v2_lock_task). With FenceCancels the transaction starts with the fence and is refused instead.
 RunCancels(s) ==
     /\ cancels[s] /\ ~writing[s]

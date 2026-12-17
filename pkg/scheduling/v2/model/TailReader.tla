@@ -1,6 +1,6 @@
 ---- MODULE TailReader ----
 \* One namespace's cursor in the v2 tail reader (pkg/scheduling/v2/reader.go) against writers that
-\* append to the partition's log. File:line references are at commit 0c0e6a67f. See README.md for
+\* append to the partition's log. File:line references are at commit a2a22bef8. See README.md for
 \* how to run it and what it leaves out.
 \* Database side: the partition sequence (nextId), the xid counter (nextXid), one transaction per
 \* writer. Go side: nsState (applied, readPos, pending) and the rows handed to the namespace's loop
@@ -35,9 +35,9 @@ Running == {w \in Writers : wst[w] = "open" /\ wxid[w] # 0}
 SnapshotXmin == IF Running = {} THEN nextXid ELSE Min({wxid[w] : w \in Running})
 CommittedIds == {wid[w] : w \in {v \in Writers : wst[v] = "committed"}}
 
-\* The transaction gets its xid. With the rule: SELECT pg_current_xact_id() as the first statement
-\* (Pipeline.AssignTransactionID, pipeline.go:61, called at ingest.go:493 and worker.go:68), or a
-\* row lock ahead of the first event (ingest.go:497-502). Without it: heap_insert of the event row,
+\* The transaction gets its xid. With the rule: SELECT pg_current_xact_id() ahead of the batch's
+\* first event insert (Pipeline.takeTransactionID in pipeline.go, queued by every append of
+\* eventLog in log.go), or a row lock that finds its row. Without it: heap_insert of the event row,
 \* after the row's id default was evaluated.
 TakeXid(w) ==
     /\ wst[w] = "open" /\ wxid[w] = 0
@@ -45,10 +45,10 @@ TakeXid(w) ==
     /\ nextXid' = nextXid + 1
     /\ UNCHANGED <<nextId, wid, wst, rvars>>
 
-\* InsertEvent (sqlcv2/log.sql:9, queued by eventLog.Append, log.go:68): the id is the chunk table's
-\* default, nextval of the partition sequence (v2.sql:326), which is not transactional. A writer in
-\* IdFirst sends the insert as the first statement of its transaction: PutRateLimit
-\* (rate_limits.go:43-46) and PauseRateLimit (rate_limits.go:82-85).
+\* InsertEvent (sqlcv2/log.sql:9, queued by eventLog.Append in log.go): the id is the chunk table's
+\* default, nextval of the partition sequence (v2.sql:224), which is not transactional. A writer in
+\* IdFirst sends the insert as the first statement of its transaction: one that inserts an event
+\* without eventLog and without a row lock ahead of it.
 TakeId(w) ==
     /\ wst[w] = "open" /\ wid[w] = 0
     /\ wxid[w] # 0 \/ w \in IdFirst
@@ -56,7 +56,7 @@ TakeId(w) ==
     /\ nextId' = nextId + 1
     /\ UNCHANGED <<nextXid, wxid, wst, rvars>>
 
-\* The batch's implicit transaction commits (Pipeline.Send, pipeline.go:78): the row becomes visible.
+\* The batch's implicit transaction commits (Pipeline.Send, pipeline.go:84): the row becomes visible.
 Commit(w) ==
     /\ wst[w] = "open" /\ wid[w] # 0 /\ wxid[w] # 0
     /\ wst' = [wst EXCEPT ![w] = "committed"]
@@ -68,7 +68,7 @@ Rollback(w) ==
     /\ wst' = [wst EXCEPT ![w] = "aborted"]
     /\ UNCHANGED <<nextId, nextXid, wid, wxid, rvars>>
 
-\* Statement [1] of a poll, SELECT pg_current_snapshot() (scheduler.go:202): the clearing snapshot,
+\* Statement [1] of a poll, SELECT pg_current_snapshot() (scheduler.go:224): the clearing snapshot,
 \* before any read of this poll.
 PollSnapshot ==
     /\ pc = "idle" /\ polls < MaxPolls
@@ -77,16 +77,16 @@ PollSnapshot ==
     /\ pc' = "reread"
     /\ UNCHANGED <<wvars, applied, readPos, pending, delivered>>
 
-\* Statement [2], ReadNamespaceEventRange over (applied, readPos] (scheduler.go:217-219,
-\* sqlcv2/tail.sql:28); the rows not seen before go to the loop (reader.go:217-224).
+\* Statement [2], ReadNamespaceEventRange over (applied, readPos] (scheduler.go:240-241,
+\* sqlcv2/tail.sql:28); the rows not seen before go to the loop (reader.go:225-232).
 PollReread ==
     /\ pc = "reread"
     /\ delivered' = delivered \cup {i \in CommittedIds : applied < i /\ i <= readPos}
     /\ pc' = "new"
     /\ UNCHANGED <<wvars, xmin, applied, readPos, pending, polls>>
 
-\* Statement [3], ReadNewNamespaceEvents: id > readPos, one page in id order (scheduler.go:221,
-\* sqlcv2/tail.sql:10); the rows move readPos (reader.go:226-237).
+\* Statement [3], ReadNewNamespaceEvents: id > readPos, one page in id order (scheduler.go:243,
+\* sqlcv2/tail.sql:10); the rows move readPos (reader.go:234-245).
 PollNew ==
     /\ pc = "new"
     /\ LET rows == FirstN({i \in CommittedIds : i > readPos}, Page)
@@ -95,7 +95,7 @@ PollNew ==
     /\ pc' = "bound"
     /\ UNCHANGED <<wvars, xmin, applied, pending, polls>>
 
-\* nsState.advance (reader.go:48-76): clear pending reads in order while the clearing snapshot's
+\* nsState.advance (reader.go:49-77): clear pending reads in order while the clearing snapshot's
 \* xmin has reached their bound.
 RECURSIVE Advance(_, _, _)
 Advance(pend, app, x) ==
@@ -104,9 +104,9 @@ Advance(pend, app, x) ==
     ELSE IF x < Head(pend).bound THEN [pending |-> pend, applied |-> app]
     ELSE Advance(Tail(pend), Head(pend).m, x)
 
-\* Statement [4], SELECT pg_current_xact_id() (scheduler.go:226): the reader's own xid, after the
+\* Statement [4], SELECT pg_current_xact_id() (scheduler.go:248): the reader's own xid, after the
 \* reads. Then, in Go, with nothing of the database in between: advance under this poll's snapshot
-\* (reader.go:246) and, when readPos is ahead, a pending read bounded by the xid (reader.go:251-253).
+\* (reader.go:254) and, when readPos is ahead, a pending read bounded by the xid (reader.go:259-261).
 PollBound ==
     /\ pc = "bound"
     /\ LET adv == Advance(pending, applied, xmin)
@@ -119,7 +119,7 @@ PollBound ==
     /\ pc' = "idle"
     /\ UNCHANGED <<nextId, wid, wxid, wst, xmin, readPos, delivered, polls>>
 
-\* reader.observe (reader.go:147-173): a wake-up, published once its batch committed (wakeup.go:91),
+\* reader.observe (reader.go:148-174): a wake-up, published once its batch committed (wakeup.go:105),
 \* hands a row over between polls. It moves readPos and adds no pending read.
 WakeUp(w) ==
     /\ WakeUps /\ pc = "idle"

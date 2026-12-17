@@ -2,18 +2,18 @@
 
 TLA+ models of the parts of the v2 engine where a wrong interleaving loses or duplicates work and tests rarely reach it: who owns a partition, what a scheduler writes after it lost one, how a new owner picks up the log, and what asynchronous commit can lose. TLC, the TLA+ model checker, explores every order in which a model's steps can happen and checks its rules in every state.
 
-Each model has variants. A variant named `today` (or `today-*`) describes the code as it is and **breaks** a rule: that is a finding about the code, with the shortest path to it. A variant named `fixed`, `fix-*`, `keep-*` or `seal-lock*` describes a proposed change and **holds**. The other variants turn one part of a fix off, to show the fix needs it.
+Each variant checks a particular set of rules. A `today` name identifies a baseline for comparison. Check the revision and the variant's constants to see which rules apply to a particular branch.
 
 | Model | Question | Code it describes | Finding |
 |---|---|---|---|
-| `PartitionOwnership` | Can a batch commit for a partition its process no longer owns? | `pool.go`, `v2_claim_partitions`, `v2_assert_partition_owner` at `ad6cd8870` | No. The fence holds. |
-| `OwnershipGeneration` | What does a scheduler write after it lost a partition, or lost it and claimed it back? | `namespace_manager.go`, `pass.go` at `0c0e6a67f`; `pool.go` at `ad6cd8870` | Cancels commit under the next owner, and a pass computed before the loss passes the fence. A claim generation plus fenced cancels closes both. |
-| `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `ad6cd8870` | Not when a process owns partitions without polling them. A process whose claim fails no longer counts: the claim renews the lease. |
-| `TailReader` | Can the reader move past an event it never delivered? | `reader.go`, `PollNamespaces` at `0c0e6a67f` | Yes, for a writer whose first statement is the event insert. |
-| `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go` at `0c0e6a67f`; `v2_seal_chunks` at `ad6cd8870` | Not after a graceful release. No row commits into a sealed chunk: the seal waits for inserts in flight and refuses later ones. |
-| `AsyncCommit` | Is a worker's report accepted only for an assignment the database still has? | `pass.go`, `AssignTaskGuarded`, `v2_lock_task` at `0c0e6a67f` | No. After a lost asynchronous commit a report is accepted on a queued row. |
+| `PartitionOwnership` | Can a batch commit for a partition its process no longer owns? | `pool.go`, `v2_claim_partitions`, `v2_assert_partition_owner` at `535ff2cdf` | No. The fence holds. |
+| `OwnershipGeneration` | What does a scheduler write after it lost a partition, or lost it and claimed it back? | `namespace_manager.go`, `pass.go` at `a2a22bef8`; `pool.go` at `535ff2cdf` | The grant fences a pass across a loss and reclaim. A later cancel can still commit under the next owner. |
+| `LeaseLiveness` | Does every partition end up with a live owner that does its work? | `pool.go` reconcile, `v2_claim_partitions` at `535ff2cdf` | Not when a process owns partitions without polling them. A failed claim cannot renew a lease. The process stops counting when its lease expires. |
+| `TailReader` | Can the reader move past an event it never delivered? | `reader.go`, `PollNamespaces` at `a2a22bef8`; `eventLog` and `Pipeline.takeTransactionID` | Not for an event written through `eventLog`, which takes the transaction id first. Yes for a writer whose first statement is the event insert. |
+| `Handover` | Does a new owner see every committed event? | `partition_manager.go`, `reader.go` at `a2a22bef8`; `v2_seal_chunks` at `535ff2cdf` | Not after a graceful release. No row commits into a sealed chunk: the seal waits for inserts in flight and refuses later ones. |
+| `AsyncCommit` | Is a worker's report accepted only for an assignment the database still has? | `pass.go`, `AssignTaskGuarded` at `a2a22bef8`; `v2_lock_task` and `workerStatuses` in `ingest.go` | No. A report on a queued row is refused. But when a lost assignment was of a task its scheduler had loaded QUEUED, the next assignment gets the same attempt number, and the first worker's report is accepted for it. |
 
-The scheduler files are in the pull requests stacked on this one; the commit after each file list is the one the model was last read against.
+See #5759 for the schema, #5777 for the ownership code and #5779 for the scheduler. The ingest code in #5778 takes the transaction id before inserting an event and checks the task status on worker reports. The tables below include variants with each guard disabled.
 
 ## Running it
 
@@ -24,7 +24,7 @@ TLC needs Java 11 or later and [`tla2tools.jar`](https://github.com/tlaplus/tlap
 ./check.sh Ownership    # only the configs whose name contains the argument
 ```
 
-`check.sh` runs each line of `expected.txt` and compares TLC's verdict with the expected one: `holds`, the name of the invariant that must break, or `temporal` for a liveness property. It fails when a variant that should hold breaks, and also when a `today` variant stops breaking, which means the model no longer describes the code or the code was fixed. To see a path, run one config by hand:
+`check.sh` runs each line of `expected.txt` and compares TLC's verdict with the expected one: `holds`, the name of the invariant that must break, or `temporal` for a liveness property. Any different verdict fails the check. To see a path, run one config by hand:
 
 ```sh
 java -cp tla2tools.jar tlc2.TLC -config OwnershipGeneration.today-cancel.cfg OwnershipGeneration.tla
@@ -58,7 +58,7 @@ Two schedulers can believe they own P at the same time: one whose lease expired 
 
 ### Breaking it
 
-A passing rule only means something if the model can break it. Let the claim take a locked row, which is the claim without `SKIP LOCKED`: delete `/\ ~Locked` from `claim` in `Tick`. `FenceHolds` breaks in 4 steps: A claims P, A's lease expires, A's batch passes the fence, B claims P while the batch is in flight. The fence reads P's row, not the lease, so the row lock is what keeps a batch in flight safe.
+A passing rule only means something if the model can break it. To let a claim take a locked row in the model, delete `/\ ~Locked` from `claim` in `Tick`. `FenceHolds` breaks in 4 steps: A claims P, A's lease expires, A's batch passes the fence, B claims P while the batch is in flight. The fence reads P's row, not the lease, so the row lock is what keeps a batch in flight safe.
 
 ### State chart
 
@@ -102,7 +102,7 @@ stateDiagram-v2
 | Model | Code |
 |---|---|
 | `owner`, `live` | `v2_partition.owner_process_id`, `v2_process.expires_at > now()` |
-| `gen` | `v2_partition.generation`, bumped by every claim; the fence compares it when the caller passes one |
+| `gen` | `v2_partition.generation`, bumped by every claim; the fence requires it |
 | `listed[s]` | `reconcile` has claimed and listed, and has not run `setOwned` yet |
 | `mgrGen[s]` | the partition manager, and the generation it was started under |
 | `memv[s]`, `dbv` | how many commits for P the manager's memory reflects, and how many the database holds |
@@ -111,11 +111,11 @@ stateDiagram-v2
 | Step | Code |
 |---|---|
 | `Claim(s)` | `reconcile`: `v2_claim_partitions`, which renews the lease, claims and returns the grants in one statement |
-| `SetOwned(s)` | `setOwned`: the pool reports a change when a generation changed; the managers on the scheduler branch restart only when the set of owned ids changed |
+| `SetOwned(s)` | `setOwned`: a change of grant stops the manager and starts a fresh one |
 | `Poll(s)` | the tail reader applies what others committed; reads are not fenced |
 | `BuildPass(s)` | `namespaceManager.pass` decides from memory |
-| `BeginWrite(s)`, `Refused(s)`, `CommitWrite(s)` | `WriteDecisions` (`pass.go:124`, `:528`): the fence passes or raises `V2P01` |
-| `RunCancels(s)` | `cancel` (`pass.go:159`): its own transaction, guarded by the task's attempt only |
+| `BeginWrite(s)`, `Refused(s)`, `CommitWrite(s)` | `WriteDecisions` (`pass.go:157`, `:675`): the fence passes or raises `V2P01` |
+| `RunCancels(s)` | `cancel` (`pass.go:192`): its own transaction, guarded by the task's attempt only |
 | `LeaseExpires(s)` | the TTL passes with no successful claim; nothing stops the scheduler's loops |
 
 ### Rules
@@ -137,11 +137,7 @@ stateDiagram-v2
 
 `today-regain`: A claims P and computes a pass; A stalls and its lease expires; B claims P and commits a batch; B's lease expires; A's next tick claims P again and `setOwned` sees the same ids, so the manager and its pass stay; the pass goes through the fence, because A owns P again. Worker slots, concurrency groups and rate limits are counted in memory only, so nothing in the batch re-checks them.
 
-The second path needs the pass to be written before the reader has applied B's commits. In the code the reader keeps tailing while B owns P, so the window is one pass. What happens every time is narrower and is in the code, not the model: B deletes A's consumer row as a dead consumer's, and after the reclaim every checkpoint by A is refused.
-
-A local deadline cannot replace the generation: a paused process runs no timer. The pool has none, and the design rests on the generation and the fence: every write for P, cancels included, has to pass the fence with the grant it was decided under.
-
-The ownership branch has the generation in the schema, the claim, the fence and the pool's report. The `today` variants still describe the code: the managers and the pass on the scheduler branch do not carry the generation yet, and the cancels there are not fenced.
+The scheduler at `a2a22bef8` matches `generation-only`. It restarts the manager when the grant changes and passes the grant to the batch fence. That closes the `today-regain` path. Cancels run in separate transactions after the batch, so they still need their own fence.
 
 ### What it leaves out
 
@@ -167,7 +163,7 @@ The ownership branch has the generation in the schema, the claim, the fence and 
 | `Heartbeat(s)` | with `LeaseInClaim` off only: a separate heartbeat that creates or renews the process row. The code has none |
 | `Claim(s)` | `v2_claim_partitions`: renews the lease, then share = ceil(partitions / live schedulers); takes up to share − owned partitions with no owner or an expired owner, lowest ids first |
 | `ClaimFails(s)` | with `LeaseInClaim` off only: the claim fails after the heartbeat renewed, and `reconcile` returns; `owned` stays as it was. With it on, a failed claim renews nothing and is not a step |
-| `ReleaseExcess(s)` | `FairShare` counts the live rows again; above the share the process keeps `owned[:fair]`, releases the rest, then `setOwned` |
+| `ReleaseExcess(s)` | `FairShare` counts the live rows again; above the share the process keeps `owned[:fair]`, calls `setOwned` with that list, then releases the rest |
 | `Expire(s)` | the TTL passes with no renewal |
 | `Crash(s)`, `ShutDown(s)`, `Start(s)` | a process dies, hands its partitions back, or starts; bounded by `MaxChurn` |
 
@@ -194,7 +190,7 @@ Deleting `\/ ~live2[owner[p]]` from `claimable` breaks `healthy`: a crashed proc
 - Row locks in the claim, tenant placement and chunks.
 - The claim's snapshot: a claim can take a partition from an owner whose renewal commits meanwhile, and until that owner's next tick both run a manager for it, so `OneManager` does not hold across that window in the code. The fence refuses the old owner's writes.
 - The fence and batches in flight; `PartitionOwnership.tla` covers those.
-- The order inside `ReleaseExcess`: the pool releases, then publishes the list with `setOwned`, and a lease that lapses between the two is not a state here. `OwnershipGeneration.tla` lets a lease lapse between a claim and `setOwned`.
+- The order inside `ReleaseExcess`: the pool publishes the list with `setOwned`, then releases, and a lease that lapses between the two is not a state here. `OwnershipGeneration.tla` lets a lease lapse between a claim and `setOwned`.
 - New process ids on restart: a name is reused only once nothing is left of it.
 
 
@@ -213,14 +209,14 @@ Deleting `\/ ~live2[owner[p]]` from `claimable` breaks `healthy`: a crashed proc
 
 | Step | Code |
 |---|---|
-| `TakeXid(w)` | `Pipeline.AssignTransactionID` (`pipeline.go:61`) or a row lock ahead of the first event; without either, `heap_insert` of the event row |
+| `TakeXid(w)` | `Pipeline.takeTransactionID` (`pipeline.go`), which every append of `eventLog` queues ahead of the batch's first event, or a row lock that finds its row; without either, `heap_insert` of the event row |
 | `TakeId(w)` | `InsertEvent` (`log.sql:9`): the id is the chunk table's default, `nextval` of the partition sequence |
 | `Commit(w)` / `Rollback(w)` | the batch's implicit transaction ends |
-| `PollSnapshot` | statement 1 of `PollNamespaces`: `pg_current_snapshot()` (`scheduler.go:202`) |
-| `PollReread` | the re-read of `(applied, readPos]` (`scheduler.go:217`) |
-| `PollNew` | the rows above `readPos`, one page (`scheduler.go:221`) |
-| `PollBound` | `pg_current_xact_id()` (`scheduler.go:226`), then `advance` and the pending read (`reader.go:246-253`) |
-| `WakeUp(w)` | `reader.observe` (`reader.go:147`) |
+| `PollSnapshot` | statement 1 of `PollNamespaces`: `pg_current_snapshot()` (`scheduler.go:224`) |
+| `PollReread` | the re-read of `(applied, readPos]` (`scheduler.go:240`) |
+| `PollNew` | the rows above `readPos`, one page (`scheduler.go:243`) |
+| `PollBound` | `pg_current_xact_id()` (`scheduler.go:248`), then `advance` and the pending read (`reader.go:254-261`) |
+| `WakeUp(w)` | `reader.observe` (`reader.go:148`) |
 
 ### Rules
 
@@ -229,8 +225,8 @@ Deleting `\/ ~live2[owner[p]]` from `claimable` breaks `healthy`: a crashed proc
 
 | Variant | Writers | Result |
 |---|---|---|
-| `fixed` | every writer takes its xid first | both rules **hold**, 854,560 states |
-| `today` | one writer may take its id first, as `PutRateLimit` and `PauseRateLimit` do (`rate_limits.go:43-46`, `82-85`) | `NoSkippedEvent` **breaks** in 14 steps |
+| `fixed` | every writer takes its xid first, as `eventLog` requires | both rules **hold**, 854,560 states |
+| `today` | one writer bypasses `eventLog` and may take its id first | `NoSkippedEvent` **breaks** in 14 steps |
 
 The `today` run: the writer takes id 1 with no xid; another writer commits id 2; a poll reads id 2 and takes xid 2 as its bound; the first writer's insert then gets xid 3; the next poll's snapshot has xmin 3, clears the pending read and sets `applied` to 2; the first writer commits id 1. The same order was replayed on Postgres 17 with the schema and queries of `0c0e6a67f`: the writer had no xid while it held its id, and the reader moved past it.
 
@@ -254,8 +250,8 @@ Two edits each break `fixed`:
 |---|---|
 | `cstate[c]`, `cfirst[c]` | `v2_stream_chunk.state` and `first_event_id` |
 | `wchunk[w]` | the active chunk the writer's `PartitionCache` gave it |
-| `ckpt` | the old owner's OWNER row in `v2_namespace_consumer`; `None` when deleted |
-| `snap`, `startRow`, `hz` | `LoadSnapshot`: the events its views hold, the OWNER row it read, `last_value` |
+| `ckpt` | the old owner's PRIMARY row in `v2_namespace_consumer`; `None` when deleted |
+| `snap`, `startRow`, `hz` | `LoadSnapshot`: the events its views hold, the PRIMARY row it read, `last_value` |
 | `rchunks` | `reader.chunks` |
 | `applied`, `readPos`, `pending`, `horizon` | `nsState` |
 
@@ -265,14 +261,14 @@ Two edits each break `fixed`:
 | `Roll` | `v2_activate_next_chunk` |
 | `SealChunk(c)` | `v2_seal_chunks`: its `CREATE TRIGGER` waits for the transactions that inserted into the chunk; the trigger refuses later inserts |
 | `Checkpoint(c)` | the old owner's `Checkpoint`: any position with no transaction in flight at or below it |
-| `ReleasePartition` | `partitionManager.stop` (`partition_manager.go:78`), on shutdown and on a local self-fence |
-| `LoadSnapshot`, `ReadHorizon`, `ListChunks`, `StartReader` | `partitionManager.tail` (`partition_manager.go:132-168`) |
+| `ReleasePartition` | `partitionManager.stop` (`partition_manager.go:82`), when a grant is dropped or the pool shuts down |
+| `LoadSnapshot`, `ReadHorizon`, `ListChunks`, `StartReader` | `partitionManager.tail` (`partition_manager.go:136-172`) |
 | `PollSnapshot` to `PollBound` | `reader.poll`, including the horizon rule and `retain` |
 
 | Constant | Today | Proposed |
 |---|---|---|
 | `Release` | `"delete"` | `"keep"` |
-| `Fallback` (start with no OWNER row) | `"window"`: `Horizon - W` | `"oldestChunk"`: `first_event_id` of the oldest chunk in the first list |
+| `Fallback` (start with no PRIMARY row) | `"window"`: `Horizon - W` | `"oldestChunk"`: `first_event_id` of the oldest chunk in the first list |
 | `Seal` | `"lock"`: an insert into a SEALED chunk is refused, and the seal waits for rows in flight in the chunk | `"lock"` |
 | `ListBeforeSnapshot` | `FALSE` | `TRUE`: the first chunk list is read before the snapshot |
 | `ListAllAbove` | `FALSE` | `TRUE`: a poll also lists every chunk above the highest it has listed, whatever its state |
@@ -299,7 +295,7 @@ Two edits each break `fixed`:
 
 What each breaking run shows:
 
-- `today-graceful`: a writer holds id 1; another id is allocated; the OWNER row is deleted; the snapshot is taken; the writer commits; the cursor starts at `Horizon - W` = 1.
+- `today-graceful`: a writer holds id 1; another id is allocated; the PRIMARY row is deleted; the snapshot is taken; the writer commits; the cursor starts at `Horizon - W` = 1.
 - `list-after-snapshot`: a writer commits into a closing chunk after the snapshot, and the chunk is sealed before the first chunk list is read.
 - `list-tail-only`: a chunk opens, takes a row and is sealed between two list reads, so it is never listed.
 - `drop-same-poll`: a row commits and its chunk is sealed between a poll's reads and its chunk list; `retain` drops the chunk unread.
@@ -312,8 +308,9 @@ To break a variant that holds, change one constant to its "today" value, or dele
 
 ### What it leaves out
 
+- The roller calls `v2_seal_chunks` once per partition. All eligible chunks it locks seal together or roll back together. The model allows a separate `SealChunk(c)` step for each, so it can also explore reads between those seals. It does not model lock timeouts or other partitions.
 - Several namespaces: the window is counted in ids of the whole partition.
-- The paths where no OWNER row exists although release keeps it: a namespace placed after the claim, and an owner that dies before its first checkpoint once its tick has deleted its predecessor's row (`pool.go:230`). They take the fallback.
+- The paths where no PRIMARY row exists although release keeps it: a namespace placed after the claim, and an owner that dies before its first checkpoint once its tick has deleted its predecessor's row (`pool.go:242`). They take the fallback.
 - Real time: the grace period, the statement timeout and the cache refresh are enabling conditions, not clocks.
 - Paging of the new-row read and wake-ups: see the tail reader model.
 - A restart of `tail` after a failed poll, standbys, and a late checkpoint from the old owner.
@@ -339,7 +336,7 @@ To break a variant that holds, change one constant to its "today" value, or dele
 | `WalFlush` | the WAL writer flushes what asynchronous commits left |
 | `Lose` | Postgres crashes and recovers to its last flush |
 | `Reload` | `tail()` stops the loops and loads a fresh snapshot; a task loaded QUEUED gets `bump` |
-| `Report(e, to)` | `StartTask` or a final report: `v2_lock_task` with the attempt and no status list. A refused report is not a step |
+| `Report(e, to)` | `StartTask` or a worker's final report: `v2_lock_task` with the attempt and the statuses ASSIGNED and RUNNING (`workerStatuses`). A refused report is not a step |
 
 ### Rules
 
@@ -349,8 +346,8 @@ To break a variant that holds, change one constant to its "today" value, or dele
 
 | Variant | What it changes | Result |
 |---|---|---|
-| `today` | nothing | `NoGhostAccept` **breaks** in 3 steps: assign attempt 0 to W1, crash, W1's report is accepted on a QUEUED row |
-| `status-guard` | a report needs ASSIGNED or RUNNING | **breaks** in 6 steps: a bumped assignment (attempt 1) is lost, the reload bumps again, attempt 1 goes to W2, W1's report is accepted |
+| `today` | no status check | `NoGhostAccept` **breaks** in 3 steps: assign attempt 0 to W1, crash, W1's report is accepted on a QUEUED row |
+| `status-guard` | a worker report needs ASSIGNED or RUNNING, as in #5778 | **breaks** in 6 steps: a bumped assignment (attempt 1) is lost, the reload bumps again, attempt 1 goes to W2, W1's report is accepted |
 | `sync-bump` | a bumping assignment waits for its flush | **breaks** as `today` |
 | `fixed` | both | **holds**, 568 states |
 | `no-bump` | `fixed` without the bump | **breaks** in 5 steps: attempt 0 is handed out twice |

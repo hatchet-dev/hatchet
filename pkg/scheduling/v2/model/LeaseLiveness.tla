@@ -2,7 +2,7 @@
 \* Does every partition end up with a live owner that is doing its work? NP partitions (a stand-in
 \* for 64) and a few scheduler processes, each ticking through pool.go reconcile one statement at
 \* a time. File:line references are to sql/schema/v2.sql and pkg/scheduling/v2/pool.go on the
-\* ownership branch (PR #5777); partition managers are the scheduler branch (commit 0c0e6a67f).
+\* ownership branch (PR #5777); partition managers are the scheduler branch (commit a2a22bef8).
 \* See README.md for how to run it and what it leaves out.
 \* Database side: v2_process.expires_at (live), v2_partition.owner_process_id (owner).
 \* Go side: the process runs (up), where its tick is (pc), what the claim listed (seen), and
@@ -34,12 +34,12 @@ Init ==
     /\ churn = 0
 
 Owned(s) == {p \in Parts : owner[p] = s}
-\* ceil(partitions / live SCHEDULER rows): v2.sql:658-661 and FairShare (ownership.go:120-133).
+\* ceil(partitions / live SCHEDULER rows): v2.sql:519-523 and FairShare (ownership.go:120-133).
 Share(l) ==
     LET n == Cardinality({s \in Procs : l[s]})
         m == IF n = 0 THEN 1 ELSE n
     IN (NP + m - 1) \div m
-\* The k lowest ids of S: ORDER BY p.id LIMIT k (v2.sql:670-671), owned[:fair] (pool.go:224).
+\* The k lowest ids of S: ORDER BY p.id LIMIT k (v2.sql:532-533), owned[:fair] (pool.go:224).
 Lowest(S, k) == {p \in S : Cardinality({q \in S : q < p}) < k}
 \* With ProgressLease a process renews only while every partition it runs a manager for polls.
 Renews(s) == ~(ProgressLease /\ s \in Stuck /\ mem[s] # {})
@@ -81,9 +81,9 @@ ClaimFails(s) ==
     /\ UNCHANGED <<up, live, owner, seen, mem, churn>>
 
 \* pool.go:185, 217-245: FairShare counts the live rows again; above the share, the process keeps
-\* owned[:fair] and releases the rest (v2_release_partitions, v2.sql:753-767), then setOwned. On
-\* the scheduler branch setOwned stops the managers of what it gave up and startPartitions starts
-\* one for each partition it kept (pool.go:225-229 at 0c0e6a67f).
+\* owned[:fair], publishes it with setOwned and releases the rest (v2_release_partitions,
+\* v2.sql:594-608). The scheduler starts managers for the grants it keeps (pool.go:237-242
+\* at a2a22bef8). The model combines these operations in one step.
 ReleaseExcess(s) ==
     /\ up[s] /\ pc[s] = "release"
     /\ LET keep == Lowest(seen[s], Share(live))

@@ -1,8 +1,7 @@
 ---- MODULE Handover ----
 \* One namespace's log on one v2 partition while the partition changes owner: chunks, writers that
 \* follow a cached active chunk, the old owner's checkpoint, and the new owner's snapshot and reader.
-\* File:line references are at commit 0c0e6a67f. See README.md for how to run it and what it
-\* leaves out.
+\* References are to 535ff2cdf for the schema and PartitionCache, a2a22bef8 for the scheduler.
 \* Writers take their xid before their event id, the rule TailReader.tla shows the reader needs.
 \* Each rule the design could change is a constant, so a variant differs from another in one value.
 EXTENDS Naturals, Sequences, FiniteSets, TLC
@@ -10,8 +9,8 @@ CONSTANTS Writers,             \* writer transactions; each appends one event
           MaxChunk,            \* chunks 1..MaxChunk; chunk 1 starts OPEN
           MaxPolls,            \* bound on the new owner's polls
           W,                   \* catchUpWindow (partition_manager.go:22), 131072 in the code
-          Release,             \* "delete": the release deletes the old owner's OWNER row; "keep": it stays
-          Fallback,            \* start with no OWNER row: "window" or "oldestChunk"
+          Release,             \* "delete": the release deletes the old owner's PRIMARY row; "keep": it stays
+          Fallback,            \* start with no PRIMARY row: "window" or "oldestChunk"
           Seal,                \* what keeps a sealed chunk closed: "grace", "none", "check", "wait", "lock"
           ListBeforeSnapshot,  \* TRUE: the new owner reads its first chunk list before its snapshot
           ListAllAbove,        \* TRUE: a poll also lists every chunk above the highest it has listed
@@ -40,7 +39,7 @@ Init ==
     /\ nextId = 1 /\ nextXid = 1
     /\ cstate = [c \in Chunks |-> IF c = 1 THEN "OPEN" ELSE "PENDING"]
     /\ cfirst = [c \in Chunks |-> 0]
-    /\ ckpt = 0     \* the old owner's OWNER row exists, at position 0; None once deleted
+    /\ ckpt = 0     \* the old owner's PRIMARY row exists, at position 0; None once deleted
     /\ wpc = [w \in Writers |-> "idle"]
     /\ wchunk = [w \in Writers |-> 0] /\ wxid = [w \in Writers |-> 0] /\ wid = [w \in Writers |-> 0]
     /\ hstep = 0 /\ snap = {} /\ startRow = None /\ hz = 0
@@ -63,7 +62,7 @@ Resolve(w) ==
     /\ wchunk' = [wchunk EXCEPT ![w] = CHOOSE c \in Chunks : cstate[c] = "OPEN"]
     /\ UNCHANGED <<dbvars, wxid, wid, hvars, rvars>>
 
-\* The transaction's xid, ahead of its first event (Pipeline.AssignTransactionID, pipeline.go:61).
+\* The transaction's xid, ahead of its first event (Pipeline.takeTransactionID, pipeline.go).
 Begin(w) ==
     /\ wpc[w] = "resolved"
     /\ wpc' = [wpc EXCEPT ![w] = "begun"]
@@ -71,8 +70,8 @@ Begin(w) ==
     /\ nextXid' = nextXid + 1
     /\ UNCHANGED <<nextId, cstate, cfirst, ckpt, wchunk, wid, hvars, rvars>>
 
-\* InsertEvent into the table of the cached chunk (eventLog.Append, log.go:68; Pipeline.Chunk,
-\* pipeline.go:73): nothing reads the chunk's state. Under "check" and "lock" the statement refuses
+\* InsertEvent into the table of the cached chunk (eventLog.Append, log.go:73; Pipeline.Chunk,
+\* pipeline.go:79): nothing reads the chunk's state. Under "check" and "lock" the statement refuses
 \* a SEALED chunk, as the trigger v2_seal_chunks puts on the chunk's table does (V2C01).
 Insert(w) ==
     /\ wpc[w] = "begun"
@@ -100,7 +99,7 @@ Rollback(w) ==
 
 \* ---- chunks ----
 
-\* v2_activate_next_chunk (v2.sql:343-383): the next chunk becomes OPEN with first_event_id taken
+\* v2_activate_next_chunk (v2.sql:233-271): the next chunk becomes OPEN with first_event_id taken
 \* from the partition sequence, the previous one CLOSING.
 Roll ==
     \E c \in Chunks :
@@ -110,7 +109,8 @@ Roll ==
         /\ nextId' = nextId + 1
         /\ UNCHANGED <<nextXid, ckpt, wvars, hvars, rvars>>
 
-\* v2_seal_chunks (v2.sql): CLOSING to SEALED once the grace period has passed. "none", "check": the
+\* The roller calls v2_seal_chunks (v2.sql:286-318) once per partition, sealing a batch atomically.
+\* SealChunk models one chunk at a time, allowing extra interleavings. "none", "check": the
 \* seal looks at the clock only. "grace": the model assumes what the period is for, that every
 \* writer that resolved the chunk has ended. "wait" and "lock": the seal waits for every transaction
 \* that has inserted into the chunk, as v2_seal_chunks does behind the table lock its CREATE TRIGGER
@@ -124,7 +124,7 @@ SealChunk(c) ==
 
 \* ---- the old owner ----
 
-\* Checkpoint (scheduler.go:371, from partitionManager.checkpoint, partition_manager.go:475): the
+\* Checkpoint (scheduler.go:409, from partitionManager.checkpoint, partition_manager.go:479): the
 \* old owner's applied position. Any position qualifies below which no transaction in flight holds
 \* an id (TailReader.tla, AppliedIsQuiet).
 Checkpoint(c) ==
@@ -133,20 +133,20 @@ Checkpoint(c) ==
     /\ ckpt' = c
     /\ UNCHANGED <<nextId, nextXid, cstate, cfirst, wvars, hvars, rvars>>
 
-\* The partition leaves the old owner. "delete": partitionManager.stop deletes the process's OWNER
-\* rows (partition_manager.go:86), on a graceful release and on a local self-fence alike
-\* (pool.go:296-312). "keep": the rows stay, as after a crash.
+\* The partition leaves the old owner. "delete": partitionManager.stop deletes the process's PRIMARY
+\* rows (partition_manager.go:90) when its grant is dropped (pool.go:330-345).
+\* "keep": the rows stay, as after a crash.
 ReleasePartition ==
     /\ hstep = 0
     /\ hstep' = 1
     /\ ckpt' = IF Release = "delete" THEN None ELSE ckpt
     /\ UNCHANGED <<nextId, nextXid, cstate, cfirst, wvars, snap, startRow, hz, rvars>>
 
-\* ---- the new owner's startup (partitionManager.tail, partition_manager.go:132-168) ----
+\* ---- the new owner's startup (partitionManager.tail, partition_manager.go:136-172) ----
 
-\* LoadSnapshot's REPEATABLE READ snapshot (scheduler.go:60): the views hold the effect of every
+\* LoadSnapshot's REPEATABLE READ snapshot (scheduler.go:66): the views hold the effect of every
 \* event committed so far (a writer projects in the batch that appends), and ListNamespaceStarts
-\* (scheduler.go:75) reads the OWNER row.
+\* (scheduler.go:81) reads the PRIMARY row.
 LoadSnapshot ==
     /\ Doing("snapshot")
     /\ snap' = Committed
@@ -154,7 +154,7 @@ LoadSnapshot ==
     /\ hstep' = hstep + 1
     /\ UNCHANGED <<dbvars, wvars, hz, rvars>>
 
-\* SELECT last_value of the partition sequence (scheduler.go:71): not transactional, so it is read
+\* SELECT last_value of the partition sequence (scheduler.go:77): not transactional, so it is read
 \* after the snapshot was taken.
 ReadHorizon ==
     /\ Doing("horizon")
@@ -162,7 +162,7 @@ ReadHorizon ==
     /\ hstep' = hstep + 1
     /\ UNCHANGED <<dbvars, wvars, snap, startRow, rvars>>
 
-\* PollNamespaces with no cursors (partition_manager.go:155): the reader's first chunk list.
+\* PollNamespaces with no cursors (partition_manager.go:159): the reader's first chunk list.
 ListChunks ==
     /\ Doing("list")
     /\ rchunks' = TailChunks
@@ -171,8 +171,8 @@ ListChunks ==
     /\ UNCHANGED <<dbvars, wvars, snap, startRow, hz, rpc, rxmin, applied, readPos, pending,
                    horizon, delivered, rgone, rfrom, polls>>
 
-\* startLoops (partition_manager.go:400-406) and reader.add (reader.go:100-110): the cursor starts
-\* at the OWNER row's position, else at the fallback, catching up to the horizon.
+\* startLoops (partition_manager.go:404-410) and reader.add (reader.go:101-111): the cursor starts
+\* at the PRIMARY row's position, else at the fallback, catching up to the horizon.
 StartReader ==
     /\ hstep = 4
     /\ LET start == IF startRow # None THEN startRow
@@ -184,11 +184,11 @@ StartReader ==
     /\ UNCHANGED <<dbvars, wvars, snap, startRow, hz, rpc, rxmin, pending, delivered, rchunks,
                    rtop, rgone, rfrom, polls>>
 
-\* ---- the new owner's polls (reader.poll, reader.go:191-263; PollNamespaces, scheduler.go:200) ----
+\* ---- the new owner's polls (reader.poll, reader.go:192-271; PollNamespaces, scheduler.go:222) ----
 
 RowsIn(lo, hi) == {w \in Committed : wchunk[w] \in rchunks /\ lo < wid[w] /\ wid[w] <= hi}
 
-\* Statement [1], pg_current_snapshot() (scheduler.go:202).
+\* Statement [1], pg_current_snapshot() (scheduler.go:224).
 PollSnapshot ==
     /\ hstep = 5 /\ rpc = "idle" /\ polls < MaxPolls
     /\ rxmin' = SnapshotXmin
@@ -196,7 +196,7 @@ PollSnapshot ==
     /\ rpc' = "reread"
     /\ UNCHANGED <<dbvars, wvars, hvars, applied, readPos, pending, horizon, delivered, rchunks, rtop, rgone, rfrom>>
 
-\* Statements [2], the re-read of (applied, readPos] on every chunk of the list (scheduler.go:213-219).
+\* Statements [2], the re-read of (applied, readPos] on every chunk of the list (scheduler.go:235-241).
 PollReread ==
     /\ rpc = "reread"
     /\ LET rows == RowsIn(applied, readPos)
@@ -205,7 +205,7 @@ PollReread ==
     /\ rpc' = "new"
     /\ UNCHANGED <<dbvars, wvars, hvars, rxmin, applied, readPos, pending, horizon, rchunks, rtop, rgone, polls>>
 
-\* Statements [3], the rows above readPos on every chunk of the list (scheduler.go:221).
+\* Statements [3], the rows above readPos on every chunk of the list (scheduler.go:243).
 PollNew ==
     /\ rpc = "new"
     /\ LET rows == RowsIn(readPos, nextId)
@@ -215,7 +215,7 @@ PollNew ==
     /\ rpc' = "bound"
     /\ UNCHANGED <<dbvars, wvars, hvars, rxmin, applied, pending, horizon, rchunks, rtop, rgone, polls>>
 
-\* nsState.advance (reader.go:48-76).
+\* nsState.advance (reader.go:49-77).
 RECURSIVE Advance(_, _, _)
 Advance(pend, app, x) ==
     IF pend = <<>> THEN [pending |-> pend, applied |-> app]
@@ -223,9 +223,9 @@ Advance(pend, app, x) ==
     ELSE IF x < Head(pend).bound THEN [pending |-> pend, applied |-> app]
     ELSE Advance(Tail(pend), Head(pend).m, x)
 
-\* Statement [4], pg_current_xact_id() (scheduler.go:226), and the chunk list for the next poll,
-\* ListTailChunks (scheduler.go:227). Then in Go: the horizon rule (reader.go:242-244), advance
-\* (reader.go:246), the pending read (reader.go:251-253) and retain (reader.go:268-304): a chunk
+\* Statement [4], pg_current_xact_id() (scheduler.go:248), and the chunk list for the next poll,
+\* ListTailChunks (scheduler.go:249). Then in Go: the horizon rule (reader.go:250-252), advance
+\* (reader.go:254), the pending read (reader.go:259-261) and retain (reader.go:276-312): a chunk
 \* that left the list stays while this poll returned rows from it or the window is not empty.
 PollBound ==
     /\ rpc = "bound"
