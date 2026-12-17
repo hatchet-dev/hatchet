@@ -1,14 +1,13 @@
 import type { EditFormValues, FormValues } from './sso-schemas';
 import type { IdpInfoFromCustomer, ProviderKey, SsoApi } from './sso-types';
+import { copyTextToClipboard } from '@/lib/clipboard';
 
 /* ============================================================================
  * Utility Functions
  * ========================================================================= */
 
 export function copySsoToClipboard(text: string, onDone?: () => void) {
-  if (typeof navigator !== 'undefined' && navigator.clipboard) {
-    void navigator.clipboard.writeText(text).then(() => onDone?.());
-  }
+  void copyTextToClipboard(text).then(() => onDone?.());
 }
 
 export function normalizeSsoApi(api?: Partial<SsoApi>): SsoApi {

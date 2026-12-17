@@ -1,6 +1,7 @@
 import {
   isBeforeRetention,
   isTimeWindowOutsideRetention,
+  isTimeWindowPreset,
 } from '@/lib/utils/retention';
 import type { TimeWindowPreset } from '@/lib/utils/retention';
 import { useCallback, useMemo, useState } from 'react';
@@ -21,12 +22,12 @@ export function useRetentionGate(period?: string) {
     (timeWindow: string, apply: () => void) => {
       if (
         period &&
-        timeWindow !== 'custom' &&
+        isTimeWindowPreset(timeWindow) &&
         isTimeWindowOutsideRetention(timeWindow, period)
       ) {
         setAttempt({
           kind: 'preset',
-          window: timeWindow as TimeWindowPreset,
+          window: timeWindow,
         });
         return false;
       }

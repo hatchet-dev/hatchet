@@ -1,15 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 
 export type SeededUserKey = 'owner' | 'admin' | 'member';
 
-type SeededUser = {
-  name: string;
-  email: string;
-  password: string;
-  role: string;
-  userId: string;
-};
+const seededUserSchema = z.object({
+  name: z.string(),
+  email: z.string(),
+  password: z.string(),
+  role: z.string(),
+  userId: z.string(),
+});
+
+const seededUsersSchema = z.object({
+  owner: seededUserSchema,
+  admin: seededUserSchema,
+  member: seededUserSchema,
+});
+
+type SeededUser = z.infer<typeof seededUserSchema>;
 
 const SEEDED_USERS_PATH = path.join(
   import.meta.dirname,
@@ -34,7 +43,9 @@ export function seededUser(key: SeededUserKey): SeededUser {
       );
     }
 
-    cachedUsers = JSON.parse(fs.readFileSync(SEEDED_USERS_PATH, 'utf8'));
+    cachedUsers = seededUsersSchema.parse(
+      JSON.parse(fs.readFileSync(SEEDED_USERS_PATH, 'utf8')),
+    );
   }
 
   return cachedUsers![key];

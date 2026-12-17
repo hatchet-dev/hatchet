@@ -127,6 +127,8 @@ func NewGRPCClient(fs ...GRPCClientOpt) (*GRPCClient, error) {
 	grpcOpts := []grpc.DialOption{
 		grpc.WithTransportCredentials(transportCreds),
 		grpc.WithKeepaliveParams(keepAliveParams),
+		// skips the DNS TXT lookup for a service config, which can take seconds on some resolvers
+		grpc.WithDisableServiceConfig(),
 	}
 
 	if !opts.disableGzipCompression {

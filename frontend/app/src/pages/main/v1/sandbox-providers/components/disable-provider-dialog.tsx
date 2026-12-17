@@ -2,7 +2,6 @@ import { useSandboxProviderMutations } from '../hooks/use-sandbox-providers';
 import { ConfirmDialog } from '@/components/v1/molecules/confirm-dialog';
 import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
-import type { AxiosError } from 'axios';
 
 const EFFECTS = [
   {
@@ -55,7 +54,7 @@ export const DisableProviderDialog = ({
           { providerId: provider.metadata.id, data: { enabled: false } },
           {
             onSuccess: () => onOpenChange(false),
-            onError: (error) => handleApiError(error as AxiosError),
+            onError: (error) => handleApiError(error),
           },
         )
       }

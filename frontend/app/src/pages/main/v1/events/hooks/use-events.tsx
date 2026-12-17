@@ -27,6 +27,7 @@ import {
   largestAllowedTimeWindow,
   TIME_WINDOW_HOURS,
   TIME_WINDOW_PRESETS,
+  isTimeWindowPreset,
 } from '@/lib/utils/retention';
 import type { TimeWindowPreset } from '@/lib/utils/retention';
 import { appRoutes } from '@/router';
@@ -220,10 +221,10 @@ export const useEvents = ({ key }: UseEventsProps) => {
   const timeRangeConfig: TimeRangeConfig = useMemo(
     () => ({
       onTimeWindowChange: (value: string) => {
-        if (value !== 'custom') {
-          setTimeWindow(value as TimeWindow);
-        } else {
+        if (value === 'custom') {
           setCustomTimeRange(since, new Date().toISOString());
+        } else if (isTimeWindowPreset(value)) {
+          setTimeWindow(value);
         }
       },
       onCreatedAfterChange: (date?: string) => {

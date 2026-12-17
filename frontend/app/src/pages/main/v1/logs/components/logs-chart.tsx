@@ -81,7 +81,7 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
   // oxlint-disable-next-line react/purity -- the axis label format follows the window up to now, which moves on each re-render
   const maxDate = new Date(until ?? new Date().toISOString());
 
-  const handleMouseDown = (e: any) => {
+  const handleMouseDown = (e: { activeLabel?: string }) => {
     if (e?.activeLabel) {
       setRefAreaLeft(e.activeLabel);
       setActualLeft(getPrevPointTime(e.activeLabel, metrics));
@@ -89,7 +89,7 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
     }
   };
 
-  const handleMouseMove = (e: any) => {
+  const handleMouseMove = (e: { activeLabel?: string }) => {
     if (isSelecting && e?.activeLabel) {
       setRefAreaRight(e.activeLabel);
       setActualRight(getNextPointTime(e.activeLabel, metrics));
@@ -122,7 +122,7 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
             <CartesianGrid vertical={false} />
             <XAxis
               dataKey="time"
-              tickFormatter={(v) => formatXAxis(v, minDate, maxDate)}
+              tickFormatter={(v: string) => formatXAxis(v, minDate, maxDate)}
               tickLine={false}
               axisLine={false}
               tickMargin={4}
@@ -133,7 +133,7 @@ export function LogsChart({ metrics, since, until, onZoom }: LogsChartProps) {
               content={
                 <ChartTooltipContent
                   className="w-[150px] font-mono text-xs"
-                  labelFormatter={(v) => new Date(v).toLocaleString()}
+                  labelFormatter={(v: string) => new Date(v).toLocaleString()}
                 />
               }
             />

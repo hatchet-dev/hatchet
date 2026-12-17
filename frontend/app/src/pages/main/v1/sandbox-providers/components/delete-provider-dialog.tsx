@@ -13,7 +13,6 @@ import { Input } from '@/components/v1/ui/input';
 import { Spinner } from '@/components/v1/ui/loading';
 import type { V1SandboxProvider } from '@/lib/api/generated/data-contracts';
 import { useApiError } from '@/lib/hooks';
-import type { AxiosError } from 'axios';
 import { Info } from 'lucide-react';
 import { useState } from 'react';
 
@@ -68,7 +67,7 @@ export const DeleteProviderDialog = ({
         onOpenChange(false);
         onDeleted?.();
       },
-      onError: (error) => handleApiError(error as AxiosError),
+      onError: (error) => handleApiError(error),
     });
   };
 

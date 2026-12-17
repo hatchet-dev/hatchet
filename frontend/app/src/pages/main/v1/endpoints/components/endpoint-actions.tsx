@@ -13,7 +13,6 @@ import useCanWrite from '@/hooks/use-can-write';
 import type { V1ServerlessEndpoint } from '@/lib/api';
 import { useApiError } from '@/lib/hooks';
 import { DotsVerticalIcon } from '@radix-ui/react-icons';
-import type { AxiosError } from 'axios';
 import { Edit, Pause, Play, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 
@@ -40,7 +39,7 @@ export const EndpointActionsMenu = ({
         endpointId: endpoint.metadata.id,
         data: { enabled: !endpoint.enabled },
       },
-      { onError: (error) => handleApiError(error as AxiosError) },
+      { onError: (error) => handleApiError(error) },
     );
 
   return (
@@ -98,7 +97,7 @@ export const EndpointActionsMenu = ({
               setIsDeleteOpen(false);
               onDeleted?.();
             },
-            onError: (error) => handleApiError(error as AxiosError),
+            onError: (error) => handleApiError(error),
           })
         }
       />

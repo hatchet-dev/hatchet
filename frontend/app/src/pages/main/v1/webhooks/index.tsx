@@ -42,6 +42,7 @@ import {
   V1WebhookHMACEncoding,
   V1WebhookSourceName,
 } from '@/lib/api';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { docsPages } from '@/lib/generated/docs';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { AlertTriangle, Check, Copy, Lightbulb, Webhook } from 'lucide-react';
@@ -162,11 +163,16 @@ const parseStaticPayload = (
   if (!staticPayload || staticPayload.trim() === '') {
     return undefined;
   }
+  let parsed: unknown;
   try {
-    return JSON.parse(staticPayload);
+    parsed = JSON.parse(staticPayload);
   } catch {
     throw new Error('Static payload must be valid JSON');
   }
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new Error('Static payload must be a JSON object');
+  }
+  return parsed;
 };
 
 const buildWebhookPayload = (data: WebhookFormData): V1CreateWebhookRequest => {
@@ -454,7 +460,7 @@ const CreateWebhookModal = () => {
   const copyToClipboard = useCallback(async () => {
     if (webhookName) {
       try {
-        await navigator.clipboard.writeText(createWebhookURL(webhookName));
+        await copyTextToClipboard(createWebhookURL(webhookName));
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
       } catch (error) {
