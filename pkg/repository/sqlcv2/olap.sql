@@ -149,6 +149,17 @@ WHERE
     tenant_id = @tenant_id::uuid
     AND state = 'ACTIVE';
 
+-- name: ListTenantNamespaceIDs :many
+-- Every namespace of the tenant, whatever its state: the OLAP tables keep a paused or migrating
+-- namespace's history and the list indexes lead with the namespace id, so a list over the tenant
+-- names them all (the tails are read for the ACTIVE ones only, ListTenantNamespaces).
+SELECT
+    id
+FROM
+    v2_tenant_namespace
+WHERE
+    tenant_id = @tenant_id::uuid;
+
 -- name: GetOLAPCursor :one
 -- The OLAP writer's position for a namespace: every committed event at or below it is in the OLAP
 -- tables. Several rows can exist for a moment (a dead predecessor's and the live writer's), each a

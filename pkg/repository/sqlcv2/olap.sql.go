@@ -1329,6 +1329,38 @@ func (q *Queries) ListRetainedChunkIDs(ctx context.Context, db DBTX, ids []int64
 	return items, nil
 }
 
+const listTenantNamespaceIDs = `-- name: ListTenantNamespaceIDs :many
+SELECT
+    id
+FROM
+    v2_tenant_namespace
+WHERE
+    tenant_id = $1::uuid
+`
+
+// Every namespace of the tenant, whatever its state: the OLAP tables keep a paused or migrating
+// namespace's history and the list indexes lead with the namespace id, so a list over the tenant
+// names them all (the tails are read for the ACTIVE ones only, ListTenantNamespaces).
+func (q *Queries) ListTenantNamespaceIDs(ctx context.Context, db DBTX, tenantID uuid.UUID) ([]int64, error) {
+	rows, err := db.Query(ctx, listTenantNamespaceIDs, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTenantNamespaces = `-- name: ListTenantNamespaces :many
 SELECT
     id,
