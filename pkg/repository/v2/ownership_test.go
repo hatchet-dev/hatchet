@@ -4,7 +4,6 @@ package v2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -373,15 +372,21 @@ func TestDeleteExpiredProcesses_ReleasesTheirPartitions(t *testing.T) {
 		"invariant: a deleted process's partitions are claimable; B claimed %d of the 64 A held", len(heldByB))
 }
 
-// Sealing a chunk waits for the inserts in flight into it and refuses every later one. Either
-// alone loses an event in the handover model (pkg/scheduling/v2/model, Handover seal-check and
-// seal-wait).
-func TestSealChunk_WaitsForInFlightInsertsAndRefusesLaterOnes(t *testing.T) {
+// Sealing a chunk waits for the inserts in flight into it and refuses every later one.
+func TestSealChunks_TimeoutIsPerPartitionAndRetryRejectsLateInserts(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	pool := startPostgres(t)
-	repo := newTestRepository(pool)
+
+	// Give the function's 5s lock timeout time to fire before the statement timeout.
+	config := pool.Config()
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "10s"
+	roller, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	defer roller.Close()
+
+	sched := newTestRepository(roller).Scheduler()
 
 	const partition int16 = 0
 
@@ -395,25 +400,28 @@ func TestSealChunk_WaitsForInFlightInsertsAndRefusesLaterOnes(t *testing.T) {
 
 	require.NoError(t, insertEvent(ctx, inflight, table))
 
-	// the roller rolls the partition: the chunk is CLOSING
+	// Close both chunks. The first cannot seal until the writer commits.
+	other, _ := activeChunk(t, pool, 1)
 	mustExec(t, pool, `SELECT v2_activate_next_chunk($1::smallint)`, partition)
+	mustExec(t, pool, `SELECT v2_activate_next_chunk(1::smallint)`)
 
-	// the roller seals closing chunks past the grace period, here at once; the process owns
-	// nothing, so the tick rolls nothing and only seals
-	sealed := make(chan error, 1)
+	process := uuid.New()
+	grants, err := sched.ClaimPartitions(ctx, process, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, grants, 64)
 
-	go func() {
-		_, err := repo.Scheduler().RollChunks(ctx, uuid.New(), []Grant{{PartitionID: partition}}, RollPolicy{SealGrace: 0})
-		sealed <- err
-	}()
+	_, err = sched.RollChunks(ctx, process, grants[:2], RollPolicy{})
 
-	waited := waitForLockWait(t, pool, "v2_seal_chunk", sealed)
-	require.True(t, waited,
-		"invariant: a chunk becomes SEALED only after every transaction that inserted into it has ended; chunk %d is %s while an insert into it is uncommitted",
-		chunk, queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "55P03", pgErr.Code, "the seal must time out on the in-flight insert")
+	assert.Equal(t, "CLOSING", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
+	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, other),
+		"one partition's lock timeout must not prevent the next partition from sealing")
 
 	require.NoError(t, inflight.Commit(ctx))
-	require.NoError(t, <-sealed)
+	_, err = sched.RollChunks(ctx, process, grants[:2], RollPolicy{})
+	require.NoError(t, err)
 
 	assert.Equal(t, "SEALED", queryOne[string](t, pool, `SELECT state::text FROM v2_stream_chunk WHERE id = $1`, chunk))
 	assert.Equal(t, int64(1), queryOne[int64](t, pool, fmt.Sprintf(`SELECT count(*) FROM %s`, pgx.Identifier{table}.Sanitize())),
@@ -422,8 +430,8 @@ func TestSealChunk_WaitsForInFlightInsertsAndRefusesLaterOnes(t *testing.T) {
 	// a writer whose cached chunk is stale inserts after the seal
 	err = insertEvent(ctx, pool, table)
 
-	var pgErr *pgconn.PgError
-	assert.True(t, errors.As(err, &pgErr) && pgErr.Code == "V2C01",
+	require.ErrorAs(t, err, &pgErr)
+	assert.Equal(t, "V2C01", pgErr.Code,
 		"invariant: no row commits into a SEALED chunk; the insert into chunk %d after its seal returned %v", chunk, err)
 }
 

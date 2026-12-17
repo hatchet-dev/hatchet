@@ -355,8 +355,8 @@ type ConfigFileRuntime struct {
 	V2ChunkMaxAge time.Duration `mapstructure:"v2ChunkMaxAge" json:"v2ChunkMaxAge,omitempty" default:"0s"`
 
 	// V2ChunkSealGrace is how long a chunk that is no longer active may still receive commits
-	// from writers that had it cached. It must exceed the partition cache's refresh interval
-	// plus the longest write.
+	// from writers that had it cached, counted from the start of the roll's transaction. It must
+	// exceed the partition cache's refresh interval plus the longest write.
 	V2ChunkSealGrace time.Duration `mapstructure:"v2ChunkSealGrace" json:"v2ChunkSealGrace,omitempty" default:"30s"`
 
 	// V2RollInterval is how often a scheduler's roller looks at the partitions it owns.
