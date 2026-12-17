@@ -1,7 +1,5 @@
 package shardstream
 
-//go:generate protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. stream.proto
-
 import (
 	"context"
 	"crypto/tls"
@@ -122,6 +120,11 @@ func dialGRPC(parent context.Context, endpoint *url.URL, token string, handler H
 		result := &Result{Id: call.Id, Payload: payload}
 		if err != nil {
 			result.Error, result.Payload = err.Error(), nil
+			var unknown *UnconfirmedError
+			if errors.As(err, &unknown) {
+				result.Unconfirmed = true
+				result.Error = unknown.Err.Error()
+			}
 		}
 		select {
 		case results <- result:

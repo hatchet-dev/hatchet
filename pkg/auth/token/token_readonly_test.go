@@ -31,6 +31,12 @@ func TestGenerateTenantTokenReadOnly(t *testing.T) {
 	repo := &capturingTokenRepo{}
 	manager, err := token.NewJWTManager(enc, repo, &token.TokenOpts{Issuer: "hatchet", Audience: "hatchet", ServerURL: "http://localhost:8080"})
 	require.NoError(t, err)
+	reserved := uuid.New()
+	generated, err := manager.GenerateTenantToken(t.Context(), uuid.New(), "reserved", false, false, nil, token.WithTokenID(reserved))
+	require.NoError(t, err)
+	require.Equal(t, reserved, generated.TokenId)
+	require.Equal(t, reserved, repo.opts.ID)
+
 	// tokens created without capabilities are stored with the bundle they would otherwise resolve to
 	for readOnly, want := range map[bool][]string{false: {"all"}, true: {"read-only"}} {
 		generated, err := manager.GenerateTenantToken(context.Background(), uuid.New(), "test token", false, readOnly, nil)

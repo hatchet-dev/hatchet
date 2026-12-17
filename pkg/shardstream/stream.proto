@@ -19,4 +19,6 @@ message Result {
   string id = 1;
   bytes payload = 2;
   string error = 3;
+  // Accompanies an error when the handler cannot tell whether it committed.
+  bool unconfirmed = 4;
 }

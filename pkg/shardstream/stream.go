@@ -111,6 +111,13 @@ func Accepted(err error) bool {
 	return errors.As(err, &accepted)
 }
 
+// UnconfirmedError means a write may have committed, either because the
+// handler lost its commit acknowledgement or because the stream dropped.
+type UnconfirmedError struct{ Err error }
+
+func (e *UnconfirmedError) Error() string { return "shard outcome unknown: " + e.Err.Error() }
+func (e *UnconfirmedError) Unwrap() error { return e.Err }
+
 // Call sends one function call to the shard and waits for its result.
 func (c *Caller) Call(ctx context.Context, function string, payload json.RawMessage) (json.RawMessage, error) {
 	if len(payload) == 0 {
@@ -138,10 +145,13 @@ func (c *Caller) Call(ctx context.Context, function string, payload json.RawMess
 	select {
 	case <-ctx.Done():
 		c.drop(id)
-		return nil, ctx.Err()
+		return nil, &UnconfirmedError{ctx.Err()}
 	case <-c.closed:
-		return nil, errors.New("shard stream closed")
+		return nil, &UnconfirmedError{errors.New("shard stream closed")}
 	case msg := <-done:
+		if msg.Unconfirmed {
+			return nil, &UnconfirmedError{errors.New(msg.Error)}
+		}
 		if msg.Error != "" {
 			return nil, errors.New(msg.Error)
 		}
