@@ -1,8 +1,5 @@
 #!/bin/sh
-# Runs every model variant listed in expected.txt and compares TLC's verdict with the expected one.
-# Each variant either holds or breaks one named rule. See README.md for the code each one covers.
-# Needs Java 11+ and tla2tools.jar 1.7.4 (https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4):
-# put the jar in this directory or point TLA2TOOLS_JAR at it. JAVA overrides the java binary.
+# Compare TLC verdicts with expected.txt, optionally filtering config names by substring.
 set -u
 cd "$(dirname "$0")" || exit 2
 JAVA=${JAVA:-java}
@@ -28,10 +25,9 @@ while read -r spec cfg want; do
     fi
     states=$(echo "$out" | sed -n 's/.* \([0-9][0-9]*\) distinct states found.*/\1/p' | tail -1)
     if [ "$got" = "$want" ]; then
-        printf 'ok    %-44s %s (%s states)\n' "$cfg" "$got" "${states:-?}"
+        printf 'ok    %-34s %s (%s states)\n' "$cfg" "$got" "${states:-?}"
     else
-        printf 'FAIL  %-44s expected %s, got %s\n' "$cfg" "$want" "$got"
-        echo "$out" > "$tmp/$cfg.out"
+        printf 'FAIL  %-34s expected %s, got %s\n' "$cfg" "$want" "$got"
         echo "$out" | tail -25
         bad=1
     fi

@@ -372,9 +372,7 @@ func TestDeleteExpiredProcesses_ReleasesTheirPartitions(t *testing.T) {
 		"invariant: a deleted process's partitions are claimable; B claimed %d of the 64 A held", len(heldByB))
 }
 
-// Sealing a chunk waits for the inserts in flight into it and refuses every later one. Either
-// alone loses an event in the handover model (pkg/scheduling/v2/model, Handover seal-check and
-// seal-wait).
+// Sealing a chunk waits for the inserts in flight into it and refuses every later one.
 func TestSealChunks_TimeoutIsPerPartitionAndRetryRejectsLateInserts(t *testing.T) {
 	t.Parallel()
 

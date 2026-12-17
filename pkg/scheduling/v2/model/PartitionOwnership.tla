@@ -1,13 +1,11 @@
 ---- MODULE PartitionOwnership ----
 \* Ownership of one v2 partition P by two schedulers (pkg/scheduling/v2/pool.go, v2_claim_partitions,
-\* v2_assert_partition_owner). See README.md for how to run it and what it leaves out.
+\* v2_assert_partition_owner).
 \* Database side: v2_partition.owner_process_id (owner), v2_process.expires_at (live).
 \* Go side: SchedulingPool.owned (believes). A fenced batch holds the partition row FOR SHARE.
-EXTENDS TLC
 CONSTANTS A, B, None
 Procs == {A, B}
 VARIABLES owner, live, believes, writing
-vars == <<owner, live, believes, writing>>
 
 Init ==
     /\ owner = None
@@ -60,8 +58,6 @@ ShutDown(s) ==
 
 Next == \E s \in Procs :
     Tick(s) \/ LeaseExpires(s) \/ BeginWrite(s) \/ CommitWrite(s) \/ ShutDown(s)
-
-Spec == Init /\ [][Next]_vars
 
 \* A batch that passed the fence commits only while its process still owns P.
 FenceHolds == \A s \in Procs : writing[s] => owner = s

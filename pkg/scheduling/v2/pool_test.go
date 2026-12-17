@@ -100,7 +100,7 @@ func ownedByLive(t testing.TB, db *pgxpool.Pool) int {
 }
 
 // A process whose claim fails on every tick must not shrink its peers' fair share: the
-// partitions they give up for it would sit unowned (LeaseLiveness, today-b).
+// partitions they give up for it would sit unowned (LeaseLiveness.claim-fails).
 func TestPool_PeerThatCannotClaim_DoesNotLeavePartitionsUnowned(t *testing.T) {
 	t.Parallel()
 
@@ -242,7 +242,7 @@ func TestPool_PlacementHangs_LeaseIsStillRenewed(t *testing.T) {
 
 // A process that loses its partitions and claims them back between two of its ticks reports the
 // change: another process owned them in between, so whatever runs for them must start over
-// (OwnershipGeneration, today-regain).
+// (OwnershipGeneration).
 func TestPool_LostAndRegained_ReportsTheChange(t *testing.T) {
 	t.Parallel()
 
