@@ -55,11 +55,18 @@ type namespaceManager struct {
 	// it is idle, to have them handed over
 	turnedAway atomic.Bool
 	onIdle     func()
-	// registered is set once a checkpoint has written the process's PRIMARY consumer row for the namespace
-	registered bool
+	// registered is set once a checkpoint has written the process's PRIMARY consumer row for the
+	// namespace; checkpointed is the position it last wrote
+	registered   bool
+	checkpointed int64
 	// applied is the reader's confirmed position as of the last batch this loop has applied: what
 	// the checkpoint writes into the consumer row (every event at or below it is in memory)
 	applied atomic.Int64
+	// quiet: the loop is live with nothing queued, assigned or waiting, so the reader may poll its
+	// log on the idle schedule; hasWorkers bounds that schedule by the heartbeat timeout. Both are
+	// set by the loop after every batch and pass and read by the partition's input loop.
+	quiet      atomic.Bool
+	hasWorkers atomic.Bool
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -169,17 +176,27 @@ func (m *namespaceManager) run(ctx context.Context) {
 				pass()
 			}
 
+			m.note()
 			m.idle()
 		case <-ticker.C:
 			if m.live {
 				pass()
+				m.note()
 			}
 		case <-window.C:
 			if m.live {
 				pass()
+				m.note()
 			}
 		}
 	}
+}
+
+// note publishes what the reader's idle tier asks of the loop: whether it has anything to decide
+// on, and whether it has workers.
+func (m *namespaceManager) note() {
+	m.quiet.Store(m.live && len(m.sched.tasks) == 0 && len(m.sched.unrouted) == 0 && len(m.sched.ready) == 0)
+	m.hasWorkers.Store(len(m.sched.workers) > 0)
 }
 
 // applyInbound applies what the loop was handed and reports whether a pass is due: the loop has

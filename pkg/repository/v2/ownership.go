@@ -117,6 +117,10 @@ type SchedulerRepository interface {
 	ListRetainedChunks(ctx context.Context, partitionID int16, afterID int64) ([]int64, error)
 	DeleteDeadOLAPConsumers(ctx context.Context, tenantNamespaceIDs []int64) error
 	ReadEventBodies(ctx context.Context, refs []EventRef) (map[int64][]byte, error)
+	// SweepInactiveWorkers deletes one batch (at most batch rows, oldest first) of the partition's
+	// worker rows that went down before cutoff, behind the grant's fence, and returns how many it
+	// deleted. It never waits on a worker row lock (SKIP LOCKED); only the fence can wait.
+	SweepInactiveWorkers(ctx context.Context, grant Grant, processID uuid.UUID, cutoff time.Time, batch int32) (int, error)
 
 	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
 	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.

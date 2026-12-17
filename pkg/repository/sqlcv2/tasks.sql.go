@@ -421,7 +421,13 @@ SELECT
     v.execution_timeout,
     t.sticky,
     t.desired_worker_id,
-    t.desired_worker_labels
+    t.desired_worker_labels,
+    (
+        SELECT COALESCE(jsonb_object_agg(r.slot_type, r.units), '{}'::jsonb)
+        FROM v2_task_version_slot_request r
+        WHERE r.task_version_id = v.id
+    )::jsonb AS slots,
+    EXISTS (SELECT 1 FROM v2_dag_version dv WHERE dv.task_version_id = v.id)::boolean AS is_dag
 FROM
     v2_active_runs t
 JOIN
@@ -462,6 +468,8 @@ type ListActiveRunsByNamespaceRow struct {
 	Sticky              V2StickyStrategy   `json:"sticky"`
 	DesiredWorkerID     *uuid.UUID         `json:"desired_worker_id"`
 	DesiredWorkerLabels []byte             `json:"desired_worker_labels"`
+	Slots               []byte             `json:"slots"`
+	IsDag               bool               `json:"is_dag"`
 }
 
 // The scheduler's snapshot of a namespace: every live run, in creation order.
@@ -496,6 +504,8 @@ func (q *Queries) ListActiveRunsByNamespace(ctx context.Context, db DBTX, arg Li
 			&i.Sticky,
 			&i.DesiredWorkerID,
 			&i.DesiredWorkerLabels,
+			&i.Slots,
+			&i.IsDag,
 		); err != nil {
 			return nil, err
 		}

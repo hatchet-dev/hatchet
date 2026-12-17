@@ -586,6 +586,93 @@ func (b *DeleteDurableTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const deleteInactiveWorkers = `-- name: DeleteInactiveWorkers :batchone
+WITH candidates AS (
+    SELECT
+        w.id
+    FROM
+        v2_worker w
+    JOIN
+        v2_tenant_namespace tp ON tp.tenant_id = w.tenant_id AND tp.namespace = w.namespace
+    WHERE
+        tp.partition_id = $1::smallint
+        AND NOT w.is_active
+        AND w.updated_at < $2::timestamptz
+    ORDER BY
+        w.updated_at
+    LIMIT $3::integer
+    FOR UPDATE OF w SKIP LOCKED
+), deleted AS (
+    DELETE FROM
+        v2_worker w
+    USING
+        candidates c
+    WHERE
+        w.id = c.id
+    RETURNING w.id
+)
+SELECT
+    count(*)::integer AS deleted
+FROM
+    deleted
+`
+
+type DeleteInactiveWorkersBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type DeleteInactiveWorkersParams struct {
+	PartitionID int16              `json:"partition_id"`
+	Cutoff      pgtype.Timestamptz `json:"cutoff"`
+	Batch       int32              `json:"batch"`
+}
+
+// The scheduler's sweep of a partition's worker rows that have been down longer than the
+// retention window (the API's list stops showing them at 24 hours): one bounded batch, oldest
+// first through v2_worker_inactive_updated_at_idx, taking only rows nobody holds (SKIP LOCKED,
+// so the sweep never waits on a registration, a heartbeat or a WORKER_DOWN and cannot be a party
+// to a deadlock), deleted in the same statement; the actions, labels and slot configs cascade.
+// Runs behind the partition's fence, which locks v2_partition before any worker row, the order
+// every write takes them in.
+func (q *Queries) DeleteInactiveWorkers(ctx context.Context, db DBTX, arg []DeleteInactiveWorkersParams) *DeleteInactiveWorkersBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.PartitionID,
+			a.Cutoff,
+			a.Batch,
+		}
+		batch.Queue(deleteInactiveWorkers, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeleteInactiveWorkersBatchResults{br, len(arg), false}
+}
+
+func (b *DeleteInactiveWorkersBatchResults) QueryRow(f func(int, int32, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var deleted int32
+		if b.closed {
+			if f != nil {
+				f(t, deleted, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&deleted)
+		if f != nil {
+			f(t, deleted, err)
+		}
+	}
+}
+
+func (b *DeleteInactiveWorkersBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const deleteWaitCondition = `-- name: DeleteWaitCondition :batchexec
 DELETE FROM
     v2_wait_condition

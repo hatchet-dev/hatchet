@@ -251,7 +251,7 @@ func (s *scheduler) cancel(t *task, now time.Time) repov2.Cancel {
 	c := repov2.Cancel{
 		TaskID:    t.id,
 		Attempt:   t.attempt,
-		IsDurable: t.slotType == repov2.SlotTypeDurable,
+		IsDurable: t.durable,
 		Waiter:    t.waiter,
 		Reason:    CancelReasonConcurrencyLimit,
 	}

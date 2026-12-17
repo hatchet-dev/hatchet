@@ -80,7 +80,8 @@ func (s *scheduler) releaseUnwritten() {
 
 // verdicts downs the UP workers whose last heartbeat is older than the timeout (design 2.2.1). A
 // gRPC process that dies takes its workers' heartbeats with it, so this is also how a dead process
-// is found.
+// is found; a worker loaded UP on a process already dead (stale) is silent from the start and
+// named as such.
 func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
 	var out []repov2.WorkerDown
 
@@ -90,7 +91,13 @@ func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
 
 	for _, w := range inOrder(s.workers, silent) {
 		w.downing = &pending{kind: pendingDown}
-		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: repov2.WorkerDownHeartbeatTimeout, LastHeartbeatAt: w.lastHeartbeatAt})
+		reason := repov2.WorkerDownHeartbeatTimeout
+
+		if w.stale {
+			reason = repov2.WorkerDownProcessDead
+		}
+
+		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: reason, LastHeartbeatAt: w.lastHeartbeatAt})
 	}
 
 	return out
@@ -191,7 +198,7 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 			continue
 		}
 
-		// a task with no free slot of its type stays queued; the ones behind it may use another
+		// a task whose slots no worker has free stays queued; the ones behind it may fit elsewhere
 		w := pick(workers, t)
 
 		if w == nil {
@@ -256,14 +263,15 @@ func (s *scheduler) unreserve(t *task) {
 }
 
 // pick is the worker the task ranks highest (affinity.rank) among those that take its action with
-// a free slot of its type, then the one with the most free slots, the first in id order among
-// equals. A worker the task ranks lower runs it only when no higher one has room, as in v1.
+// the units it requests free of every slot type, then the one with the most free units over those
+// types, the first in id order among equals. A worker the task ranks lower runs it only when no
+// higher one has room, as in v1.
 func pick(workers []*worker, t *task) *worker {
 	var best *worker
 	bestRank := 0
 
 	for _, w := range workers {
-		if !w.takes(t.actionID, t.slotType) {
+		if !w.takes(t.actionID, t.slots) {
 			continue
 		}
 
@@ -273,7 +281,7 @@ func pick(workers []*worker, t *task) *worker {
 			continue
 		}
 
-		if best == nil || rank > bestRank || (rank == bestRank && w.free(t.slotType) > best.free(t.slotType)) {
+		if best == nil || rank > bestRank || (rank == bestRank && w.room(t.slots) > best.room(t.slots)) {
 			best, bestRank = w, rank
 		}
 	}
