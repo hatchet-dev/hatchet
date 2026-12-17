@@ -367,7 +367,7 @@ type DurableLogEntry struct {
 	ChildID    uuid.UUID
 	Conditions []WaitCondition
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), empty for an entry written
-	// before entries had one; SpawnKey a spawn's child key
+	// before entries had one; SpawnKey a spawn's identity under its parent
 	Key, SpawnKey string
 	// DAG: a DAG run's step; Step is its readable id, Skipped: it was created skipped
 	DAG     bool

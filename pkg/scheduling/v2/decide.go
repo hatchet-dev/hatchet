@@ -42,10 +42,13 @@ func (s *scheduler) pass(now time.Time) decisions {
 	d.Waits = s.wake(now)
 	nextRetry := s.retryDue(now)
 
+	expired, nextExpiry := s.pausedExpired(now)
+
 	a := s.admit(now)
-	d.Cancels = s.cancelAll(a.cancelled, now)
+	d.Cancels = expired
+	d.Cancels = append(d.Cancels, s.cancelAll(a.cancelled, now)...)
 	d.Assignments, d.wakeAt = s.assign(now, a)
-	d.wakeAt = earliest(earliest(d.wakeAt, s.nextSleep()), nextRetry)
+	d.wakeAt = earliest(earliest(earliest(d.wakeAt, s.nextSleep()), nextRetry), nextExpiry)
 	s.giveBack(a)
 
 	d.deliveries = s.route()
@@ -187,7 +190,7 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
 
 	for t := range s.queued() {
-		if !a.allows(t) {
+		if !a.allows(t) || s.held(t) {
 			continue
 		}
 

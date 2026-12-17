@@ -42,6 +42,8 @@ var handlers = map[repov2.EventKind]handler{
 
 	repov2.EventKindRateLimitPut:    on((*scheduler).rateLimitPut),
 	repov2.EventKindRateLimitPaused: on((*scheduler).rateLimitPaused),
+
+	repov2.EventKindTaskVersionPaused: on((*scheduler).taskVersionPaused),
 }
 
 // finalStatuses is the status each final event kind gives a task.
@@ -155,6 +157,7 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 
 	t := &task{
 		id:             row.TopicID,
+		versionID:      h.TaskVersionID,
 		actionID:       h.ActionID,
 		slotType:       h.SlotType,
 		priority:       h.Priority,

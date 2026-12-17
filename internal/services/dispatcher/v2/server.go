@@ -473,6 +473,14 @@ func (d *Dispatcher) end(ctx context.Context, tenantID, taskID uuid.UUID, info *
 	var satisfied *repov2.SatisfiedEntry
 
 	if status == repov2.TaskFinalStatusFailed {
+		// a failed DAG run reports each failed step to its subscribers, as v1 does; its operator's
+		// report names only the step the run fails with
+		if info.isDurable {
+			if opts.StepErrors, err = d.dagStepErrors(ctx, tenantID, taskID); err != nil {
+				return err
+			}
+		}
+
 		failed := info.attempt
 
 		if attempt != nil {
@@ -507,6 +515,32 @@ func (d *Dispatcher) end(ctx context.Context, tenantID, taskID uuid.UUID, info *
 	}
 
 	return nil
+}
+
+// dagStepErrors are the errors of a DAG run's failed steps, by readable id; nil for a run that
+// is not a DAG.
+func (d *Dispatcher) dagStepErrors(ctx context.Context, tenantID, runID uuid.UUID) (map[string]string, error) {
+	log, err := d.repo.Views().ReadDurableLog(ctx, tenantID, runID)
+
+	if err != nil {
+		return nil, err
+	}
+
+	var errs map[string]string
+
+	for _, e := range log {
+		if !e.DAG || e.Superseded || !e.Satisfied || e.Status != string(repov2.TaskFinalStatusFailed) {
+			continue
+		}
+
+		if errs == nil {
+			errs = make(map[string]string)
+		}
+
+		errs[e.Step] = string(e.Payload)
+	}
+
+	return errs, nil
 }
 
 func wrapOutput(name, output string) []byte {

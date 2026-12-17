@@ -264,6 +264,8 @@ type ConfigRepository interface {
 	PutTaskConfig(ctx context.Context, tenantID uuid.UUID, namespace string, opts PutTaskConfigOpts) (*TaskConfig, error)
 	GetLatest(ctx context.Context, tenantID uuid.UUID, namespace, name string) (*TaskConfig, error)
 	Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error)
+	// GetRow is a version's row as it is now, uncached; nil when no version has the id.
+	GetRow(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error)
 	ListForEventKey(ctx context.Context, tenantID uuid.UUID, namespace, eventKey string) ([]*TaskConfig, error)
 }
 
@@ -1052,6 +1054,16 @@ func (r *configRepository) GetLatest(ctx context.Context, tenantID uuid.UUID, na
 
 func (r *configRepository) Get(ctx context.Context, id uuid.UUID) (*TaskConfig, error) {
 	return r.getIn(ctx, r.pool, id)
+}
+
+func (r *configRepository) GetRow(ctx context.Context, id uuid.UUID) (*sqlcv2.V2TaskVersion, error) {
+	row, err := r.queries.GetTaskVersionByID(ctx, r.pool, id)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+
+	return row, err
 }
 
 // getIn is Get reading through db: a transaction that needs a config reads it itself, as one

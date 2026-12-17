@@ -48,6 +48,18 @@ type TaskCreatedHeader struct {
 	MaxReassignments *int32 `json:"max_reassignments,omitempty"`
 }
 
+// TaskVersionPausedHeader is a TASK_VERSION_PAUSED's header: the versions a pause or a resume of a
+// definition changed, its DAG steps' included. A paused version's queued tasks stay queued, and are
+// cancelled once queued for QueueTTL since the later of their creation and At; zero keeps them.
+type TaskVersionPausedHeader struct {
+	Namespace  string        `json:"namespace"`
+	Name       string        `json:"name"`
+	VersionIDs []uuid.UUID   `json:"version_ids"`
+	Paused     bool          `json:"paused"`
+	At         time.Time     `json:"at"`
+	QueueTTL   time.Duration `json:"queue_ttl,omitempty"`
+}
+
 // TaskConcurrency is one concurrency strategy of a task, evaluated when the task was created.
 type TaskConcurrency struct {
 	// StrategyID is the strategy the key is a group of, from ConcurrencyStrategyID
@@ -229,7 +241,7 @@ type DurableEntryHeader struct {
 	// Conditions are a wait's, on its DURABLE_ENTRY_CREATED
 	Conditions []WaitCondition `json:"conditions,omitempty"`
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), on its
-	// DURABLE_ENTRY_CREATED; SpawnKey a spawn's child key, when it named one
+	// DURABLE_ENTRY_CREATED; SpawnKey a spawn's identity under its parent (SpawnKey), when it named a key or an index
 	Key      string `json:"key,omitempty"`
 	SpawnKey string `json:"spawn_key,omitempty"`
 }

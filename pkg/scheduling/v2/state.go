@@ -49,12 +49,14 @@ func (p *pending) is(kind pendingKind) bool {
 }
 
 type task struct {
-	id       uuid.UUID
-	actionID string
-	slotType string
-	priority int32
-	state    taskState
-	workerID uuid.UUID
+	id uuid.UUID
+	// versionID is the task's definition version, which a pause holds
+	versionID uuid.UUID
+	actionID  string
+	slotType  string
+	priority  int32
+	state     taskState
+	workerID  uuid.UUID
 	// the gRPC process the current assignment was sent through: the one that held the worker's
 	// stream when the decision was made, whichever process the worker listens on now
 	processID uuid.UUID

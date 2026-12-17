@@ -627,6 +627,53 @@ func (q *Queries) ListLatestTaskVersions(ctx context.Context, db DBTX, arg ListL
 	return items, nil
 }
 
+const listPausedTaskVersions = `-- name: ListPausedTaskVersions :many
+SELECT
+    id,
+    paused_at,
+    paused_queue_ttl
+FROM
+    v2_task_version
+WHERE
+    tenant_id = $1::uuid
+    AND namespace = $2::text
+    AND paused_at IS NOT NULL
+    AND deleted_at IS NULL
+`
+
+type ListPausedTaskVersionsParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+}
+
+type ListPausedTaskVersionsRow struct {
+	ID             uuid.UUID          `json:"id"`
+	PausedAt       pgtype.Timestamptz `json:"paused_at"`
+	PausedQueueTtl pgtype.Interval    `json:"paused_queue_ttl"`
+}
+
+// The scheduler's snapshot of a namespace's paused definitions: their tasks stay queued, and are
+// cancelled once queued past the pause's queue TTL.
+func (q *Queries) ListPausedTaskVersions(ctx context.Context, db DBTX, arg ListPausedTaskVersionsParams) ([]*ListPausedTaskVersionsRow, error) {
+	rows, err := db.Query(ctx, listPausedTaskVersions, arg.TenantID, arg.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListPausedTaskVersionsRow
+	for rows.Next() {
+		var i ListPausedTaskVersionsRow
+		if err := rows.Scan(&i.ID, &i.PausedAt, &i.PausedQueueTtl); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTaskVersionConcurrency = `-- name: ListTaskVersionConcurrency :many
 SELECT
     c.position,
@@ -951,7 +998,7 @@ func (q *Queries) LockTaskVersionName(ctx context.Context, db DBTX, arg LockTask
 	return err
 }
 
-const pauseTaskVersion = `-- name: PauseTaskVersion :exec
+const pauseTaskVersion = `-- name: PauseTaskVersion :many
 WITH roots AS (
     SELECT
         id
@@ -973,6 +1020,8 @@ SET
 WHERE
     id IN (SELECT id FROM roots)
     OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots))
+RETURNING
+    id
 `
 
 type PauseTaskVersionParams struct {
@@ -986,8 +1035,8 @@ type PauseTaskVersionParams struct {
 
 // Pause is state of the definition: every version row of the name and the definitions of their steps. Run under
 // LockTaskVersionName in the same transaction, so a registration cannot add rows it misses.
-func (q *Queries) PauseTaskVersion(ctx context.Context, db DBTX, arg PauseTaskVersionParams) error {
-	_, err := db.Exec(ctx, pauseTaskVersion,
+func (q *Queries) PauseTaskVersion(ctx context.Context, db DBTX, arg PauseTaskVersionParams) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, pauseTaskVersion,
 		arg.PausedCronBehavior,
 		arg.PausedScheduledBehavior,
 		arg.PausedQueueTtl,
@@ -995,7 +1044,22 @@ func (q *Queries) PauseTaskVersion(ctx context.Context, db DBTX, arg PauseTaskVe
 		arg.Namespace,
 		arg.Name,
 	)
-	return err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const replaceEventTriggers = `-- name: ReplaceEventTriggers :exec
@@ -1074,7 +1138,7 @@ func (q *Queries) TombstoneDAGStepDefinitions(ctx context.Context, db DBTX, arg 
 	return err
 }
 
-const unpauseTaskVersion = `-- name: UnpauseTaskVersion :exec
+const unpauseTaskVersion = `-- name: UnpauseTaskVersion :many
 WITH roots AS (
     SELECT
         id
@@ -1096,6 +1160,8 @@ SET
 WHERE
     id IN (SELECT id FROM roots)
     OR id IN (SELECT task_version_id FROM v2_dag_step WHERE dag_task_version_id IN (SELECT id FROM roots))
+RETURNING
+    id
 `
 
 type UnpauseTaskVersionParams struct {
@@ -1105,9 +1171,24 @@ type UnpauseTaskVersionParams struct {
 }
 
 // Run under LockTaskVersionName in the same transaction, as PauseTaskVersion.
-func (q *Queries) UnpauseTaskVersion(ctx context.Context, db DBTX, arg UnpauseTaskVersionParams) error {
-	_, err := db.Exec(ctx, unpauseTaskVersion, arg.TenantID, arg.Namespace, arg.Name)
-	return err
+func (q *Queries) UnpauseTaskVersion(ctx context.Context, db DBTX, arg UnpauseTaskVersionParams) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, unpauseTaskVersion, arg.TenantID, arg.Namespace, arg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateTaskVersion = `-- name: UpdateTaskVersion :one

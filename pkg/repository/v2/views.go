@@ -146,8 +146,10 @@ type ViewController interface {
 	// reports how many it added and removed. A change past maxActions across the worker's operator
 	// returns an *ActionBudgetError; negative is no bound.
 	PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, add, remove []string, maxActions int64) (int, int, error)
-	// PauseWorker stops the scheduler assigning to an operator worker, or lets it assign again.
+	// PauseWorker stops the scheduler assigning to a worker, or lets it assign again.
 	PauseWorker(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, paused bool) error
+	// PauseTaskVersions pauses or resumes a definition: its tasks stay queued while it is paused.
+	PauseTaskVersions(ctx context.Context, tenantID uuid.UUID, namespace, name string, opts PauseTaskVersionOpts) error
 
 	// PutRateLimit appends RATE_LIMIT_PUT and sets the key's limit and window.
 	PutRateLimit(ctx context.Context, tenantID uuid.UUID, namespace, key string, limit int32, window time.Duration) error

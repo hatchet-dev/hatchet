@@ -9,12 +9,18 @@ import (
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
 func (t *WorkflowService) WorkflowUpdate(echoCtx echo.Context, request gen.WorkflowUpdateRequestObject) (gen.WorkflowUpdateResponseObject, error) {
 	tenant := echoCtx.Get("tenant").(*sqlcv1.Tenant)
-	workflow := echoCtx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
 	ctx := echoCtx.Request().Context()
+
+	if row, ok := echoCtx.Get("workflow").(*sqlcv2.V2TaskVersion); ok {
+		return t.workflowUpdateV2(ctx, tenant.ID, row, request)
+	}
+
+	workflow := echoCtx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
 
 	var result *sqlcv1.Workflow
 	var err error

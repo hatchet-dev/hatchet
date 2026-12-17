@@ -11,7 +11,12 @@ import (
 func (t *WorkflowService) WorkflowDelete(ctx echo.Context, request gen.WorkflowDeleteRequestObject) (gen.WorkflowDeleteResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
-	workflow := ctx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
+	workflow, ok := ctx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
+
+	// deleting a v2 definition is not served yet
+	if !ok {
+		return gen.WorkflowDelete404JSONResponse(gen.APIErrors{}), nil
+	}
 
 	_, err := t.config.V1.Workflows().DeleteWorkflow(ctx.Request().Context(), tenantId, workflow.Workflow.ID)
 

@@ -227,6 +227,7 @@ FROM
 SELECT
     t.id,
     t.status,
+    t.task_version_id,
     t.action_id,
     t.priority,
     t.worker_id,

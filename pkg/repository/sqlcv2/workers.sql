@@ -251,6 +251,7 @@ SELECT
     w.created_at,
     w.updated_at,
     w.is_active,
+    w.is_paused,
     w.language,
     w.language_version,
     w.os,

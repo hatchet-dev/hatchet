@@ -6,9 +6,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/labstack/echo/v4"
 
+	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -48,12 +51,45 @@ func contains(statuses []gen.WorkerStatus, s gen.WorkerStatus) bool {
 	return false
 }
 
-// workerV2 is a v2 worker in the API's shape. A worker is ACTIVE while it has an action stream;
-// pausing is not part of v2 yet.
+// workerUpdateV2 pauses a v2 worker or lets it take assignments again.
+func (t *WorkerService) workerUpdateV2(ctx echo.Context, row *sqlcv2.ListTenantWorkersRow, request gen.WorkerUpdateRequestObject) (gen.WorkerUpdateResponseObject, error) {
+	if apiErrors, err := t.config.Validator.ValidateAPI(request.Body); err != nil {
+		return nil, err
+	} else if apiErrors != nil {
+		return gen.WorkerUpdate400JSONResponse(*apiErrors), nil
+	}
+
+	tenantID := ctx.Get("tenant").(*sqlcv1.Tenant).ID
+	reqCtx := ctx.Request().Context()
+
+	if request.Body.IsPaused != nil {
+		if err := t.config.V2.Views().PauseWorker(reqCtx, tenantID, row.Namespace, row.ID, *request.Body.IsPaused); err != nil {
+			return nil, err
+		}
+	}
+
+	rows, err := t.config.V2.Views().ListWorkers(reqCtx, tenantID, []uuid.UUID{row.ID})
+
+	if err != nil {
+		return nil, err
+	}
+
+	if len(rows) == 0 {
+		return gen.WorkerUpdate400JSONResponse(apierrors.NewAPIErrors("worker not found")), nil
+	}
+
+	return gen.WorkerUpdate200JSONResponse(workerV2(rows[0])), nil
+}
+
+// workerV2 is a v2 worker in the API's shape: PAUSED while paused, else ACTIVE while it has an
+// action stream.
 func workerV2(row *sqlcv2.ListTenantWorkersRow) gen.Worker {
 	status := gen.INACTIVE
 
-	if row.IsActive {
+	switch {
+	case row.IsPaused:
+		status = gen.PAUSED
+	case row.IsActive:
 		status = gen.ACTIVE
 	}
 

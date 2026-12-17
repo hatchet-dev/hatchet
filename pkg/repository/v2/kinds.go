@@ -31,6 +31,9 @@ const (
 	EventKindRateLimitPut    EventKind = 60
 	EventKindRateLimitPaused EventKind = 61
 
+	// EventKindTaskVersionPaused pauses or resumes a definition's versions (PauseTaskVersions)
+	EventKindTaskVersionPaused EventKind = 70
+
 	EventKindWorkerRegistered EventKind = 80
 	EventKindWorkerUp         EventKind = 81
 	EventKindWorkerDown       EventKind = 82

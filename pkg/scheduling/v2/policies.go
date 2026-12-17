@@ -229,16 +229,16 @@ func (s *scheduler) cancelAll(tasks []*task, now time.Time) []repov2.Cancel {
 
 	for _, t := range tasks {
 		if !t.pending.is(pendingCancel) {
-			out = append(out, s.cancel(t, now))
+			out = append(out, s.cancelFor(t, CancelReasonConcurrencyLimit))
 		}
 	}
 
 	return out
 }
 
-// cancel decides to cancel a task its strategy turned away. It leaves its groups and its queue
-// now; a worker running it keeps its slot until the task's final event.
-func (s *scheduler) cancel(t *task, now time.Time) repov2.Cancel {
+// cancelFor decides to cancel a task for the reason. It leaves its groups and its queue now; a
+// worker running it keeps its slot until the task's final event.
+func (s *scheduler) cancelFor(t *task, reason string) repov2.Cancel {
 	// the cancel takes the place of an assignment not read back, as if it had timed out
 	if t.pending.is(pendingAssign) {
 		s.unreserve(t)
@@ -253,7 +253,7 @@ func (s *scheduler) cancel(t *task, now time.Time) repov2.Cancel {
 		Attempt:   t.attempt,
 		IsDurable: t.slotType == repov2.SlotTypeDurable,
 		Waiter:    t.waiter,
-		Reason:    CancelReasonConcurrencyLimit,
+		Reason:    reason,
 	}
 
 	if t.state == taskAssigned {

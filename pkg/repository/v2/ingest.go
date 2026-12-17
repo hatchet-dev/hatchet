@@ -828,8 +828,11 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 			created.Skipped = t.Final.Skipped
 		}
 
-		if t.ChildKey != nil {
+		switch {
+		case t.ChildKey != nil:
 			created.SpawnKey = *t.ChildKey
+		case t.ChildIndex != nil:
+			created.SpawnKey = SpawnKey(*t.ChildIndex, nil)
 		}
 
 		if err := w.append(ctx, r.log, p, entry.TaskID, EventKindDurableEntryCreated, created, nil); err != nil {

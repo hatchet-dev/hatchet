@@ -17,7 +17,12 @@ import (
 func (t *WorkflowService) WorkflowVersionGet(ctx echo.Context, request gen.WorkflowVersionGetRequestObject) (gen.WorkflowVersionGetResponseObject, error) {
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
-	workflow := ctx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
+	workflow, ok := ctx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
+
+	// a v2 definition's versions are not served yet
+	if !ok {
+		return gen.WorkflowVersionGet404JSONResponse(gen.APIErrors{}), nil
+	}
 
 	var workflowVersionId uuid.UUID
 

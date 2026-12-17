@@ -227,18 +227,37 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 
 	for i, opt := range req.TriggerOpts {
 		key := repov2.RunEntryKey(opt.Name, []byte(opt.Input))
+		spawnKey := durableSpawnKey(opt)
 
-		if opt.ChildKey != nil {
-			if ack, ok := inBatch[*opt.ChildKey]; ok {
+		if spawnKey != "" {
+			if ack, ok := inBatch[spawnKey]; ok {
 				acks[i] = ack
 				continue
 			}
 
-			if parent.spawned[*opt.ChildKey] {
-				e, err := d.spawnedEntry(ctx, tenantID, taskID, parent, *opt.ChildKey)
+			if parent.spawned[spawnKey] {
+				e, err := d.spawnedEntry(ctx, tenantID, taskID, parent, spawnKey)
 
 				if err != nil {
 					return true, err
+				}
+
+				// a spawn key names one child whatever the input, as in v1; asking it of another task
+				// is non-determinism. The entry's key is over the task and the input it was spawned
+				// with, so it is compared over that input.
+				if e.Key != "" && e.Key != key {
+					spawnedInput, err := d.repo.Views().ReadRunInput(ctx, tenantID, e.ChildID)
+
+					if err != nil {
+						return true, err
+					}
+
+					if e.Key != repov2.RunEntryKey(opt.Name, spawnedInput) {
+						return true, &nonDeterminism{
+							node: e.NodeID,
+							msg:  fmt.Sprintf("non-determinism detected: node %d of durable task %s spawned a different task under spawn key %q, and this invocation asked it of %s", e.NodeID, taskID, spawnKey, opt.Name),
+						}
+					}
 				}
 
 				acks[i] = &contracts.DurableTaskRunAckEntry{NodeId: e.NodeID, BranchId: durableBranchID, WorkflowRunExternalId: e.ChildID.String()}
@@ -322,8 +341,8 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		tasks = append(tasks, create)
 		acks[i] = &contracts.DurableTaskRunAckEntry{NodeId: nodeID, BranchId: durableBranchID, WorkflowRunExternalId: childID.String()}
 
-		if opt.ChildKey != nil {
-			inBatch[*opt.ChildKey] = acks[i]
+		if spawnKey != "" {
+			inBatch[spawnKey] = acks[i]
 		}
 	}
 
@@ -589,6 +608,16 @@ func (t *inflightTask) current(taskID uuid.UUID, invocation int32) error {
 	return nil
 }
 
+// durableSpawnKey is a durable spawn's identity under its parent, v1's: its child key, else its
+// child index; empty for a spawn that names neither.
+func durableSpawnKey(opt *contracts.TriggerWorkflowRequest) string {
+	if opt.ChildKey == nil && opt.ChildIndex == nil {
+		return ""
+	}
+
+	return repov2.SpawnKey(opt.GetChildIndex(), opt.ChildKey)
+}
+
 // markSpawned records a child key the current invocation has spawned under. Called with t.mu held.
 func (t *inflightTask) markSpawned(key string) {
 	if t.spawned == nil {
@@ -833,6 +862,12 @@ func (d *Dispatcher) sendSatisfied(ctx context.Context, e *repov2.SatisfiedEntry
 
 	if e.Status != "COMPLETED" {
 		msg := string(e.Payload)
+
+		// the DAG operator tells a cancelled step from a failed one by this message alone
+		if e.DAG && e.Status == string(repov2.TaskFinalStatusCancelled) {
+			msg = v1.TaskCancelledErrorMessage
+		}
+
 		resp.Payload = nil
 		resp.IsFailure = true
 		resp.ErrorMessage = &msg

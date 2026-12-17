@@ -67,8 +67,8 @@ type inflightTask struct {
 	replays  bool
 	log      map[int64]*repov2.DurableLogEntry
 	replayed int64
-	// spawned are the child keys this invocation has spawned under: a spawn that names one of
-	// them again resolves to that spawn's entry
+	// spawned are the spawn keys (durableSpawnKey) this invocation has spawned under: a spawn that
+	// names one of them again resolves to that spawn's entry
 	spawned map[string]bool
 	// inherited: the log held entries when the task came to this process, which an earlier
 	// invocation or a replay wrote

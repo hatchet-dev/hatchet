@@ -163,6 +163,7 @@ SELECT
     w.created_at,
     w.updated_at,
     w.is_active,
+    w.is_paused,
     w.language,
     w.language_version,
     w.os,
@@ -196,6 +197,7 @@ type ListTenantWorkersRow struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	IsActive        bool               `json:"is_active"`
+	IsPaused        bool               `json:"is_paused"`
 	Language        NullV2WorkerSdks   `json:"language"`
 	LanguageVersion pgtype.Text        `json:"language_version"`
 	Os              pgtype.Text        `json:"os"`
@@ -223,6 +225,7 @@ func (q *Queries) ListTenantWorkers(ctx context.Context, db DBTX, arg ListTenant
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.IsActive,
+			&i.IsPaused,
 			&i.Language,
 			&i.LanguageVersion,
 			&i.Os,

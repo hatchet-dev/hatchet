@@ -4,7 +4,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
-	"github.com/hatchet-dev/hatchet/api/v1/server/oas/apierrors"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/transformers"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -13,8 +12,8 @@ import (
 )
 
 func (t *WorkerService) WorkerUpdate(ctx echo.Context, request gen.WorkerUpdateRequestObject) (gen.WorkerUpdateResponseObject, error) {
-	if _, ok := ctx.Get("worker").(*sqlcv2.ListTenantWorkersRow); ok {
-		return gen.WorkerUpdate400JSONResponse(apierrors.NewAPIErrors("pausing a worker is not supported by the v2 engine yet")), nil
+	if row, ok := ctx.Get("worker").(*sqlcv2.ListTenantWorkersRow); ok {
+		return t.workerUpdateV2(ctx, row, request)
 	}
 
 	worker := ctx.Get("worker").(*sqlcv1.GetWorkerByIdRow)

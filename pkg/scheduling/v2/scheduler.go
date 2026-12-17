@@ -46,6 +46,8 @@ type scheduler struct {
 	bySlot map[int64]*task
 	// rateLimits are by key
 	rateLimits map[string]*rateLimit
+	// pauses are the definition versions' pause states, by version
+	pauses map[uuid.UUID]versionPause
 
 	// waits are the durable waits on sleeps and user events held in memory, by task then node:
 	// every wait with an event condition, and the waits on sleeps alone whose first sleep is due
@@ -108,6 +110,8 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	for _, row := range snap.RateLimits {
 		s.loadRateLimit(row)
 	}
+
+	s.loadPauses(snap.PausedVersions)
 
 	concurrency := concurrencyByTask(snap.Concurrency)
 
@@ -173,6 +177,7 @@ func concurrencyByTask(rows []*sqlcv2.ListActiveRunConcurrencyRow) map[uuid.UUID
 func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrency []repov2.TaskConcurrency) {
 	t := &task{
 		id:             row.ID,
+		versionID:      row.TaskVersionID,
 		actionID:       row.ActionID.String,
 		slotType:       repov2.SlotTypeDefault,
 		priority:       row.Priority,

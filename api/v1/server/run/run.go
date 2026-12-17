@@ -503,6 +503,19 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		workflow, err := config.V1.Workflows().GetWorkflowById(context.Background(), idUuid)
 
 		if err != nil {
+			// a workflow of the v2 engine is a task version, not in the v1 tables
+			if config.V2 != nil {
+				row, v2Err := config.V2.Configs().GetRow(context.Background(), idUuid)
+
+				if v2Err != nil {
+					return nil, "", v2Err
+				}
+
+				if row != nil && !row.DeletedAt.Valid {
+					return row, row.TenantID.String(), nil
+				}
+			}
+
 			return nil, "", err
 		}
 
