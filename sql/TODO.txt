@@ -1,0 +1,5 @@
+- Add namespace to the protos
+- How will migrations between databases work? If the chunk ids are different and the event log is huge. Curious how adding a kafka partition works.
+
+- no table of user events? seems really bad for query performance, especially while paging, should probably revert that.
+- can crons have a uuidv7? I think we might need to migrate them from v1 and we return the cron uuids. also not sure why it needs to be uuidv7...same with scheduled triggers.
