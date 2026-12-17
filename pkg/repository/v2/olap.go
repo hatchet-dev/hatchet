@@ -37,6 +37,9 @@ type OLAPRepository interface {
 	Hold(tenantNamespaceID int64) int64
 	// EnsurePartitions creates the OLAP tables' day partitions around today.
 	EnsurePartitions(ctx context.Context) error
+	// CompactMinuteDeltas folds up to batchSize aggregate deltas into v2_olap_run_minute (5c of
+	// sql/schema/v2.sql) and returns how many it claimed; the OLAP controller's compactor calls it.
+	CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error)
 
 	// GetRun is a run by id from the core views, nil when there is none. Its input, output and (for a
 	// finalized run) additional metadata are read from the log when asked.

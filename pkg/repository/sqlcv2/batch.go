@@ -1658,39 +1658,52 @@ func (b *InsertOLAPEventBatchResults) Close() error {
 
 const insertOLAPRun = `-- name: InsertOLAPRun :batchexec
 
-INSERT INTO v2_olap_run (
+WITH inserted AS (
+    INSERT INTO v2_olap_run (
+        tenant_id,
+        tenant_namespace_id,
+        last_event_id,
+        created_chunk_id,
+        id,
+        task_version_id,
+        is_dag,
+        is_durable,
+        is_root,
+        status,
+        parent_task_id,
+        triggering_event_id,
+        created_event_id,
+        idempotency_key,
+        additional_metadata
+    ) VALUES (
+        $1::uuid,
+        $2::bigint,
+        $3::bigint,
+        $4::bigint,
+        $5::uuid,
+        $6::uuid,
+        $7::boolean,
+        $8::boolean,
+        $9::boolean,
+        'QUEUED',
+        $10::uuid,
+        $11::uuid,
+        $3::bigint,
+        $12::text,
+        $13::jsonb
+    ) ON CONFLICT (id) DO NOTHING
+    RETURNING tenant_id, tenant_namespace_id, id, task_version_id, is_dag
+)
+INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_dag, queued_count)
+SELECT
     tenant_id,
     tenant_namespace_id,
-    last_event_id,
-    created_chunk_id,
-    id,
+    date_bin('1 minute', v2_uuid7_timestamp(id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     task_version_id,
     is_dag,
-    is_durable,
-    is_root,
-    status,
-    parent_task_id,
-    triggering_event_id,
-    created_event_id,
-    idempotency_key,
-    additional_metadata
-) VALUES (
-    $1::uuid,
-    $2::bigint,
-    $3::bigint,
-    $4::bigint,
-    $5::uuid,
-    $6::uuid,
-    $7::boolean,
-    $8::boolean,
-    $9::boolean,
-    'QUEUED',
-    $10::uuid,
-    $11::uuid,
-    $3::bigint,
-    $12::text,
-    $13::jsonb
-) ON CONFLICT (id) DO NOTHING
+    1
+FROM
+    inserted
 `
 
 type InsertOLAPRunBatchResults struct {
@@ -1725,7 +1738,15 @@ type InsertOLAPRunParams struct {
 // shows are joined from v2_task_version and the task's lifecycle headers in the log
 // (ReadTopicLifecycle), one pipelined batch per page. The event row holds the search columns and the
 // locator of its one log row, whose header (webhook name, scope) and body are read by primary key.
-// Projection of TASK_CREATED. The conflict is a replay.
+//
+// The continuous aggregates (5c of sql/schema/v2.sql): every statement below that inserts a run row
+// or changes its status writes the change to v2_olap_run_minute_delta in the same statement, from
+// what the statement actually did (the insert's RETURNING row; the row's status read under lock
+// before the update against the status the update returns), so a replay or a guarded no-op writes
+// nothing. The compactor (CompactOLAPRunMinuteDeltas) folds the deltas into v2_olap_run_minute; the
+// metrics read the two with UNION ALL and merge the tail in Go.
+// Projection of TASK_CREATED. The conflict is a replay, and writes no delta: a run enters the
+// aggregate once, as QUEUED in the minute of its creation.
 func (q *Queries) InsertOLAPRun(ctx context.Context, db DBTX, arg []InsertOLAPRunParams) *InsertOLAPRunBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
@@ -4979,14 +5000,41 @@ func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
 
 const updateOLAPRunAssigned = `-- name: UpdateOLAPRunAssigned :batchexec
 
-UPDATE
-    v2_olap_run
-SET
-    status = CASE WHEN last_event_id < $1::bigint THEN 'RUNNING'::v2_olap_run_status ELSE status END,
-    worker_id = CASE WHEN last_event_id < $1::bigint THEN $2::uuid ELSE COALESCE(worker_id, $2::uuid) END,
-    last_event_id = GREATEST(last_event_id, $1::bigint)
+WITH before AS (
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_dag, status
+    FROM v2_olap_run
+    WHERE id = $1::uuid
+    FOR UPDATE
+), updated AS (
+    UPDATE
+        v2_olap_run r
+    SET
+        status = CASE WHEN r.last_event_id < $2::bigint THEN 'RUNNING'::v2_olap_run_status ELSE r.status END,
+        worker_id = CASE WHEN r.last_event_id < $2::bigint THEN $3::uuid ELSE COALESCE(r.worker_id, $3::uuid) END,
+        last_event_id = GREATEST(r.last_event_id, $2::bigint)
+    FROM
+        before b
+    WHERE
+        r.id = b.id
+    RETURNING r.status
+)
+INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_dag, queued_count, running_count, completed_count, failed_count, cancelled_count)
+SELECT
+    b.tenant_id,
+    b.tenant_namespace_id,
+    date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    b.task_version_id,
+    b.is_dag,
+    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+FROM
+    before b,
+    updated u
 WHERE
-    id = $3::uuid
+    b.status <> u.status
 `
 
 type UpdateOLAPRunAssignedBatchResults struct {
@@ -4996,23 +5044,30 @@ type UpdateOLAPRunAssignedBatchResults struct {
 }
 
 type UpdateOLAPRunAssignedParams struct {
+	ID       uuid.UUID `json:"id"`
 	EventID  int64     `json:"event_id"`
 	WorkerID uuid.UUID `json:"worker_id"`
-	ID       uuid.UUID `json:"id"`
 }
 
 // The lifecycle updates below are order-independent and idempotent (Codex, 2026-12-11): a wake-up can
 // deliver a task's completion before its assignment, so the status, the worker and the pointer move
 // only for an event above the row's pointer, while started_at, which the earliest start owns, is
 // filled whatever the order (LEAST), and a replayed or late event is a no-op.
+//
+// Each one is three parts of one statement: `before` locks the row and reads its status (the lock
+// comes first so that, under a concurrent writer such as a predecessor's late batch, the status it
+// reports is the one this update replaces; measured on 2026-12-17: without it the same transition
+// applied twice concurrently was counted twice), `updated` is the guarded update joined to `before`
+// and returns the new status, and the delta insert writes -1 under the old status and +1 under the
+// new one when they differ. A statement whose guard changes nothing writes no delta.
 // Projection of TASK_ASSIGNED: the task is on its way to a worker (v1 reads ASSIGNED as RUNNING).
 func (q *Queries) UpdateOLAPRunAssigned(ctx context.Context, db DBTX, arg []UpdateOLAPRunAssignedParams) *UpdateOLAPRunAssignedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
+			a.ID,
 			a.EventID,
 			a.WorkerID,
-			a.ID,
 		}
 		batch.Queue(updateOLAPRunAssigned, vals...)
 	}
@@ -5042,17 +5097,44 @@ func (b *UpdateOLAPRunAssignedBatchResults) Close() error {
 }
 
 const updateOLAPRunFinal = `-- name: UpdateOLAPRunFinal :batchexec
-UPDATE
-    v2_olap_run
-SET
-    status = $1::v2_olap_run_status,
-    finished_at = $2::timestamptz,
-    finalized_event_id = $3::bigint,
-    finalized_chunk_id = $4::bigint,
-    last_event_id = GREATEST(last_event_id, $3::bigint)
+WITH before AS (
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_dag, status
+    FROM v2_olap_run
+    WHERE id = $1::uuid
+    FOR UPDATE
+), updated AS (
+    UPDATE
+        v2_olap_run r
+    SET
+        status = $2::v2_olap_run_status,
+        finished_at = $3::timestamptz,
+        finalized_event_id = $4::bigint,
+        finalized_chunk_id = $5::bigint,
+        last_event_id = GREATEST(r.last_event_id, $4::bigint)
+    FROM
+        before b
+    WHERE
+        r.id = b.id
+        AND r.finalized_event_id IS NULL
+    RETURNING r.status
+)
+INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_dag, queued_count, running_count, completed_count, failed_count, cancelled_count)
+SELECT
+    b.tenant_id,
+    b.tenant_namespace_id,
+    date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    b.task_version_id,
+    b.is_dag,
+    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+FROM
+    before b,
+    updated u
 WHERE
-    id = $5::uuid
-    AND finalized_event_id IS NULL
+    b.status <> u.status
 `
 
 type UpdateOLAPRunFinalBatchResults struct {
@@ -5062,11 +5144,11 @@ type UpdateOLAPRunFinalBatchResults struct {
 }
 
 type UpdateOLAPRunFinalParams struct {
+	ID      uuid.UUID          `json:"id"`
 	Status  V2OlapRunStatus    `json:"status"`
 	At      pgtype.Timestamptz `json:"at"`
 	EventID int64              `json:"event_id"`
 	ChunkID int64              `json:"chunk_id"`
-	ID      uuid.UUID          `json:"id"`
 }
 
 // Projection of TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED and TASK_SKIPPED: the final event is
@@ -5076,11 +5158,11 @@ func (q *Queries) UpdateOLAPRunFinal(ctx context.Context, db DBTX, arg []UpdateO
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
+			a.ID,
 			a.Status,
 			a.At,
 			a.EventID,
 			a.ChunkID,
-			a.ID,
 		}
 		batch.Queue(updateOLAPRunFinal, vals...)
 	}
@@ -5110,14 +5192,41 @@ func (b *UpdateOLAPRunFinalBatchResults) Close() error {
 }
 
 const updateOLAPRunRequeued = `-- name: UpdateOLAPRunRequeued :batchexec
-UPDATE
-    v2_olap_run
-SET
-    status = CASE WHEN last_event_id < $1::bigint THEN 'QUEUED'::v2_olap_run_status ELSE status END,
-    worker_id = CASE WHEN last_event_id < $1::bigint THEN NULL ELSE worker_id END,
-    last_event_id = GREATEST(last_event_id, $1::bigint)
+WITH before AS (
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_dag, status
+    FROM v2_olap_run
+    WHERE id = $1::uuid
+    FOR UPDATE
+), updated AS (
+    UPDATE
+        v2_olap_run r
+    SET
+        status = CASE WHEN r.last_event_id < $2::bigint THEN 'QUEUED'::v2_olap_run_status ELSE r.status END,
+        worker_id = CASE WHEN r.last_event_id < $2::bigint THEN NULL ELSE r.worker_id END,
+        last_event_id = GREATEST(r.last_event_id, $2::bigint)
+    FROM
+        before b
+    WHERE
+        r.id = b.id
+    RETURNING r.status
+)
+INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_dag, queued_count, running_count, completed_count, failed_count, cancelled_count)
+SELECT
+    b.tenant_id,
+    b.tenant_namespace_id,
+    date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    b.task_version_id,
+    b.is_dag,
+    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+FROM
+    before b,
+    updated u
 WHERE
-    id = $2::uuid
+    b.status <> u.status
 `
 
 type UpdateOLAPRunRequeuedBatchResults struct {
@@ -5127,8 +5236,8 @@ type UpdateOLAPRunRequeuedBatchResults struct {
 }
 
 type UpdateOLAPRunRequeuedParams struct {
-	EventID int64     `json:"event_id"`
 	ID      uuid.UUID `json:"id"`
+	EventID int64     `json:"event_id"`
 }
 
 // Projection of TASK_REQUEUED: back in the queue on the next attempt, no worker.
@@ -5136,8 +5245,8 @@ func (q *Queries) UpdateOLAPRunRequeued(ctx context.Context, db DBTX, arg []Upda
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.EventID,
 			a.ID,
+			a.EventID,
 		}
 		batch.Queue(updateOLAPRunRequeued, vals...)
 	}
@@ -5167,14 +5276,41 @@ func (b *UpdateOLAPRunRequeuedBatchResults) Close() error {
 }
 
 const updateOLAPRunStarted = `-- name: UpdateOLAPRunStarted :batchexec
-UPDATE
-    v2_olap_run
-SET
-    status = CASE WHEN last_event_id < $1::bigint THEN 'RUNNING'::v2_olap_run_status ELSE status END,
-    started_at = LEAST(started_at, $2::timestamptz),
-    last_event_id = GREATEST(last_event_id, $1::bigint)
+WITH before AS (
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_dag, status
+    FROM v2_olap_run
+    WHERE id = $1::uuid
+    FOR UPDATE
+), updated AS (
+    UPDATE
+        v2_olap_run r
+    SET
+        status = CASE WHEN r.last_event_id < $2::bigint THEN 'RUNNING'::v2_olap_run_status ELSE r.status END,
+        started_at = LEAST(r.started_at, $3::timestamptz),
+        last_event_id = GREATEST(r.last_event_id, $2::bigint)
+    FROM
+        before b
+    WHERE
+        r.id = b.id
+    RETURNING r.status
+)
+INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_dag, queued_count, running_count, completed_count, failed_count, cancelled_count)
+SELECT
+    b.tenant_id,
+    b.tenant_namespace_id,
+    date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    b.task_version_id,
+    b.is_dag,
+    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+FROM
+    before b,
+    updated u
 WHERE
-    id = $3::uuid
+    b.status <> u.status
 `
 
 type UpdateOLAPRunStartedBatchResults struct {
@@ -5184,9 +5320,9 @@ type UpdateOLAPRunStartedBatchResults struct {
 }
 
 type UpdateOLAPRunStartedParams struct {
+	ID      uuid.UUID          `json:"id"`
 	EventID int64              `json:"event_id"`
 	At      pgtype.Timestamptz `json:"at"`
-	ID      uuid.UUID          `json:"id"`
 }
 
 // Projection of TASK_STARTED.
@@ -5194,9 +5330,9 @@ func (q *Queries) UpdateOLAPRunStarted(ctx context.Context, db DBTX, arg []Updat
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
+			a.ID,
 			a.EventID,
 			a.At,
-			a.ID,
 		}
 		batch.Queue(updateOLAPRunStarted, vals...)
 	}

@@ -1580,41 +1580,55 @@ func (r *olapRepository) CountChildren(ctx context.Context, tenantID uuid.UUID, 
 	return out, nil
 }
 
+// The metrics (5c of sql/schema/v2.sql): the aggregate and its unfolded deltas summed over the
+// window in the tail's snapshot, then the tail merged: the table rows of the tail's topics leave the
+// sums (the aggregate counted them in their table state) and the same rows with the tail laid over
+// enter them, so the current minute is exact up to the snapshot. Both count the tasks (NOT is_dag),
+// as the range counts over the run table did.
+
 func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) (map[sqlcv2.V2OlapRunStatus]int64, error) {
 	counts := make(map[sqlcv2.V2OlapRunStatus]int64)
+	window := newMinuteWindow(opts.Since, opts.Until)
+
+	in := func(row *RunRow) bool {
+		return !row.IsDAG && window.holds(row) && (len(opts.TaskVersionIDs) == 0 || slices.Contains(opts.TaskVersionIDs, row.TaskVersionID))
+	}
 
 	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
-		from, to := bounds(opts.Since, opts.Until)
-		exclude := tailTopicIDs(tails)
+		since, until := window.bounds()
 
-		rows, err := r.queries.CountOLAPRunsByStatus(ctx, tx, sqlcv2.CountOLAPRunsByStatusParams{
+		sums, err := r.queries.SumOLAPRunMinutes(ctx, tx, sqlcv2.SumOLAPRunMinutesParams{
 			TenantNamespaceIds: namespaceIDs,
 			TenantID:           tenantID,
-			IDFrom:             from,
-			IDTo:               to,
+			Since:              since,
+			Until:              until,
 			TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
-			ExcludeIds:         exclude,
 		})
 
 		if err != nil {
-			return fmt.Errorf("could not count runs: %w", err)
+			return fmt.Errorf("could not sum the run aggregates: %w", err)
 		}
 
-		for _, row := range rows {
-			counts[row.Status] = row.Count
-		}
+		counts[sqlcv2.V2OlapRunStatusQUEUED] = sums.Queued
+		counts[sqlcv2.V2OlapRunStatusRUNNING] = sums.Running
+		counts[sqlcv2.V2OlapRunStatusCOMPLETED] = sums.Completed
+		counts[sqlcv2.V2OlapRunStatusFAILED] = sums.Failed
+		counts[sqlcv2.V2OlapRunStatusCANCELLED] = sums.Cancelled
 
-		tailRows, err := r.tailRows(ctx, tx, tenantID, tails, exclude)
+		table, err := r.tailTable(ctx, tx, tenantID, tailTopicIDs(tails))
 
 		if err != nil {
 			return err
 		}
 
-		opts.OnlyTasks = true
-		opts.Statuses = nil
+		for _, row := range table {
+			if in(row) {
+				counts[row.Status]--
+			}
+		}
 
-		for _, row := range tailRows {
-			if opts.matches(row) {
+		for _, row := range mergeTails(tails, table) {
+			if in(row) {
 				counts[row.Status]++
 			}
 		}
@@ -1630,37 +1644,83 @@ func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, s
 		return []*Point{}, nil
 	}
 
-	// the id bounds are whole milliseconds (v2_uuid7_lower_bound rounds): the window's start down,
-	// its end up, so [since, until) loses nothing at either edge
-	since = since.Truncate(time.Millisecond)
+	window := newMinuteWindow(since, &until)
+	points := make(map[time.Time]*Point)
 
-	if t := until.Truncate(time.Millisecond); !t.Equal(until) {
-		until = t.Add(time.Millisecond)
+	point := func(t time.Time) *Point {
+		p, ok := points[t]
+
+		if !ok {
+			p = &Point{Time: t}
+			points[t] = p
+		}
+
+		return p
 	}
 
-	namespaceIDs, err := r.queries.ListTenantNamespaceIDs(ctx, r.pool, tenantID)
+	adjust := func(row *RunRow, by int64) {
+		if row.IsDAG || !window.holds(row) {
+			return
+		}
 
-	if err != nil {
-		return nil, fmt.Errorf("could not list the tenant's namespace ids: %w", err)
+		switch row.Status {
+		case sqlcv2.V2OlapRunStatusCOMPLETED:
+			point(binTime(row.CreatedAt(), bucket)).Succeeded += by
+		case sqlcv2.V2OlapRunStatusFAILED:
+			point(binTime(row.CreatedAt(), bucket)).Failed += by
+		}
 	}
 
-	rows, err := r.queries.CountOLAPRunPoints(ctx, r.pool, sqlcv2.CountOLAPRunPointsParams{
-		TenantNamespaceIds: namespaceIDs,
-		TenantID:           tenantID,
-		Since:              pgtype.Timestamptz{Time: since, Valid: true},
-		Until:              pgtype.Timestamptz{Time: until, Valid: true},
-		BucketWidth:        pgtype.Interval{Microseconds: bucket.Microseconds(), Valid: true},
+	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
+		from, to := window.bounds()
+
+		rows, err := r.queries.SumOLAPRunMinutePoints(ctx, tx, sqlcv2.SumOLAPRunMinutePointsParams{
+			BucketWidth:        pgtype.Interval{Microseconds: bucket.Microseconds(), Valid: true},
+			TenantNamespaceIds: namespaceIDs,
+			TenantID:           tenantID,
+			Since:              from,
+			Until:              to,
+		})
+
+		if err != nil {
+			return fmt.Errorf("could not sum the run aggregates per bucket: %w", err)
+		}
+
+		for _, row := range rows {
+			p := point(row.Bucket.Time.UTC())
+			p.Succeeded, p.Failed = row.Succeeded, row.Failed
+		}
+
+		table, err := r.tailTable(ctx, tx, tenantID, tailTopicIDs(tails))
+
+		if err != nil {
+			return err
+		}
+
+		for _, row := range table {
+			adjust(row, -1)
+		}
+
+		for _, row := range mergeTails(tails, table) {
+			adjust(row, 1)
+		}
+
+		return nil
 	})
 
 	if err != nil {
 		return nil, err
 	}
 
-	out := make([]*Point, 0, len(rows))
+	out := make([]*Point, 0, len(points))
 
-	for _, row := range rows {
-		out = append(out, &Point{Time: row.Bucket.Time, Succeeded: row.Succeeded, Failed: row.Failed})
+	for _, p := range points {
+		if p.Succeeded != 0 || p.Failed != 0 {
+			out = append(out, p)
+		}
 	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 
 	return out, nil
 }
