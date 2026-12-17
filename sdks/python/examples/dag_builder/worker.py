@@ -27,34 +27,34 @@ class CrmRecord(BaseModel):
 
 
 @hatchet.task(input_validator=LeadInput)
-def look_up_company(input: LeadInput, ctx: Context) -> Company:
+async def look_up_company(input: LeadInput, ctx: Context) -> Company:
     return Company(employees=5000 if input.email.endswith("@bigco.com") else 10)
 
 
 @hatchet.task(input_validator=LeadInput)
-def check_crm(input: LeadInput, ctx: Context) -> CustomerHistory:
+async def check_crm(input: LeadInput, ctx: Context) -> CustomerHistory:
     return CustomerHistory(
         previous_deals=2 if input.email.endswith("@smallco.com") else 0
     )
 
 
 @hatchet.task(input_validator=LeadInput)
-def notify_sales(input: LeadInput, ctx: Context) -> SentMessage:
+async def notify_sales(input: LeadInput, ctx: Context) -> SentMessage:
     return SentMessage(message=f"New lead: {input.email}")
 
 
 @hatchet.task(input_validator=LeadInput)
-def send_welcome_email(input: LeadInput, ctx: Context) -> SentMessage:
+async def send_welcome_email(input: LeadInput, ctx: Context) -> SentMessage:
     return SentMessage(message=f"Welcome, {input.email}!")
 
 
 @hatchet.task(input_validator=LeadInput)
-def send_follow_up_email(input: LeadInput, ctx: Context) -> SentMessage:
+async def send_follow_up_email(input: LeadInput, ctx: Context) -> SentMessage:
     return SentMessage(message=f"Any questions, {input.email}?")
 
 
 @hatchet.task(input_validator=LeadInput)
-def update_crm(input: LeadInput, ctx: Context) -> CrmRecord:
+async def update_crm(input: LeadInput, ctx: Context) -> CrmRecord:
     return CrmRecord(email=input.email)
 
 
