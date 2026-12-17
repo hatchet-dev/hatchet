@@ -4,12 +4,16 @@
 // scheduler's reader with decide off) and projects each batch into v2_olap_run and v2_olap_event
 // through the v2 OLAP repository, which the API's LIST endpoints read for v2 tenants. It also runs
 // the compactor of the OLAP continuous aggregates (5c of sql/schema/v2.sql): the writer's statements
-// append deltas, the compactor folds them into v2_olap_run_minute.
+// append deltas, the compactor folds them into v2_olap_run_minute. And it maintains the OLAP
+// tables' day partitions as v1's controller does (runOLAPTablePartition): a pass at start and
+// every maintenanceInterval creates the upcoming days and drops the days older than the retention.
 package v2
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/rand"
 	"sync"
 	"time"
 
@@ -32,12 +36,17 @@ type OLAPControllerOpts struct {
 	// compactor waits after a fold that found fewer than a batch (under load it folds back to back)
 	compactBatch    int
 	compactInterval time.Duration
+	// retention is how long the OLAP tables keep a day of runs, events and counts; the partition
+	// maintenance runs at start and every maintenanceInterval (v1's 15 minutes), from a random
+	// phase so the controllers of a deployment do not all run it at once
+	retention           time.Duration
+	maintenanceInterval time.Duration
 }
 
 func defaultOLAPControllerOpts() *OLAPControllerOpts {
 	l := logger.NewDefaultLogger("olap-controller-v2")
 
-	return &OLAPControllerOpts{l: &l, compactBatch: 10_000, compactInterval: time.Second}
+	return &OLAPControllerOpts{l: &l, compactBatch: 10_000, compactInterval: time.Second, retention: 30 * 24 * time.Hour, maintenanceInterval: 15 * time.Minute}
 }
 
 func WithRepositoryV2(r repov2.Repository) OLAPControllerOpt {
@@ -73,6 +82,14 @@ func WithCompactor(batch int, interval time.Duration) OLAPControllerOpt {
 	}
 }
 
+// WithRetention sets how long the OLAP tables keep a day (SERVER_V2_OLAP_RETENTION) and how often
+// the partition maintenance runs.
+func WithRetention(retention, interval time.Duration) OLAPControllerOpt {
+	return func(opts *OLAPControllerOpts) {
+		opts.retention, opts.maintenanceInterval = retention, interval
+	}
+}
+
 type OLAPController struct {
 	follower *schedulingv2.Follower
 	repo     repov2.Repository
@@ -80,6 +97,9 @@ type OLAPController struct {
 
 	compactBatch    int
 	compactInterval time.Duration
+
+	retention           time.Duration
+	maintenanceInterval time.Duration
 }
 
 func New(fs ...OLAPControllerOpt) (*OLAPController, error) {
@@ -105,6 +125,10 @@ func New(fs ...OLAPControllerOpt) (*OLAPController, error) {
 		return nil, fmt.Errorf("the v2 OLAP compactor's batch and interval must be positive")
 	}
 
+	if opts.retention <= 0 || opts.maintenanceInterval <= 0 {
+		return nil, fmt.Errorf("the v2 OLAP retention and maintenance interval must be positive")
+	}
+
 	newLogger := opts.l.With().Str("service", "olap-controller-v2").Logger()
 	opts.l = &newLogger
 
@@ -112,11 +136,13 @@ func New(fs ...OLAPControllerOpt) (*OLAPController, error) {
 	fo.Apply, fo.Hold = opts.v2.OLAP().Apply, opts.v2.OLAP().Hold
 
 	return &OLAPController{
-		follower:        schedulingv2.NewFollower(opts.v2, opts.pubsub, opts.l, fo),
-		repo:            opts.v2,
-		l:               opts.l,
-		compactBatch:    opts.compactBatch,
-		compactInterval: opts.compactInterval,
+		follower:            schedulingv2.NewFollower(opts.v2, opts.pubsub, opts.l, fo),
+		repo:                opts.v2,
+		l:                   opts.l,
+		compactBatch:        opts.compactBatch,
+		compactInterval:     opts.compactInterval,
+		retention:           opts.retention,
+		maintenanceInterval: opts.maintenanceInterval,
 	}, nil
 }
 
@@ -124,11 +150,10 @@ func New(fs ...OLAPControllerOpt) (*OLAPController, error) {
 func (c *OLAPController) Start() (func() error, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// the day partitions, in case this process runs ahead of the scheduler pool's tick
+	// the day partitions, in case this process runs ahead of the scheduler pool's tick, and the
+	// first retention pass; the follower starts whether or not the pass got through
 	if c.repo.Tenants().Any(ctx) {
-		if err := c.repo.OLAP().EnsurePartitions(ctx); err != nil {
-			c.l.Warn().Err(err).Msg("v2 olap: could not create the OLAP partitions (the scheduler pool's tick will)")
-		}
+		c.maintainPartitions(ctx)
 	}
 
 	cleanup, err := c.follower.Start(ctx)
@@ -140,11 +165,16 @@ func (c *OLAPController) Start() (func() error, error) {
 
 	var wg sync.WaitGroup
 
-	wg.Add(1)
+	wg.Add(2)
 
 	go func() {
 		defer wg.Done()
 		c.compact(ctx)
+	}()
+
+	go func() {
+		defer wg.Done()
+		c.maintain(ctx)
 	}()
 
 	c.l.Info().Str("process_id", c.follower.ProcessID().String()).Msg("v2 olap controller started")
@@ -156,6 +186,62 @@ func (c *OLAPController) Start() (func() error, error) {
 
 		return err
 	}, nil
+}
+
+// maintain runs the partition maintenance every maintenanceInterval until ctx ends, from a random
+// phase of the interval (v1's jittered job): every OLAP controller runs it, the repository's lock
+// lets one pass run at a time, the others find nothing to do. Like the compactor it touches no v2
+// object until a tenant is on v2.
+func (c *OLAPController) maintain(ctx context.Context) {
+	phase := time.Duration(rand.Int63n(int64(c.maintenanceInterval))) // nolint:gosec // a phase, not a secret
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(phase):
+	}
+
+	ticker := time.NewTicker(c.maintenanceInterval)
+	defer ticker.Stop()
+
+	for {
+		if c.repo.Tenants().Any(ctx) {
+			c.maintainPartitions(ctx)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// maintainPartitions is one pass: the upcoming day partitions created, the days older than the
+// retention dropped, both logged. A pass that could not get a lock within the timeout stands as far
+// as it got; the next one continues.
+func (c *OLAPController) maintainPartitions(ctx context.Context) {
+	passCtx, cancel := context.WithTimeout(ctx, c.maintenanceInterval)
+	defer cancel()
+
+	created, dropped, err := c.repo.OLAP().MaintainPartitions(passCtx, c.retention)
+
+	if len(created) > 0 {
+		c.l.Info().Strs("partitions", created).Msg("v2 olap: created OLAP partitions")
+	}
+
+	if len(dropped) > 0 {
+		c.l.Warn().Strs("partitions", dropped).Str("retention", c.retention.String()).Msg("v2 olap: dropped OLAP partitions older than the retention")
+	}
+
+	if err != nil && ctx.Err() == nil {
+		if errors.Is(err, repov2.ErrOLAPPartitionLockConflict) {
+			c.l.Warn().Err(err).Msg("v2 olap: partition maintenance gave up on a lock, continuing at the next pass")
+			return
+		}
+
+		c.l.Error().Err(err).Msg("v2 olap: partition maintenance failed")
+	}
 }
 
 // compact folds the aggregate deltas until ctx ends: back to back while a fold claims a whole batch,

@@ -866,6 +866,7 @@ SELECT
     v.name,
     v.is_durable,
     EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id)::boolean AS is_dag,
+    EXISTS (SELECT 1 FROM v2_dag_step s WHERE s.task_version_id = v.id)::boolean AS is_step,
     v.action_id,
     v.schedule_timeout,
     v.execution_timeout,
@@ -885,14 +886,15 @@ type ListTaskVersionsByIDsRow struct {
 	Name             string          `json:"name"`
 	IsDurable        bool            `json:"is_durable"`
 	IsDag            bool            `json:"is_dag"`
+	IsStep           bool            `json:"is_step"`
 	ActionID         string          `json:"action_id"`
 	ScheduleTimeout  pgtype.Interval `json:"schedule_timeout"`
 	ExecutionTimeout pgtype.Interval `json:"execution_timeout"`
 	Steps            int32           `json:"steps"`
 }
 
-// What the OLAP writer projects of a version: its name, whether it is a DAG or durable, and how
-// many steps a DAG has.
+// What the OLAP writer projects of a version: its name, whether it is a DAG, a DAG's step or
+// durable, and how many steps a DAG has.
 func (q *Queries) ListTaskVersionsByIDs(ctx context.Context, db DBTX, ids []uuid.UUID) ([]*ListTaskVersionsByIDsRow, error) {
 	rows, err := db.Query(ctx, listTaskVersionsByIDs, ids)
 	if err != nil {
@@ -907,6 +909,7 @@ func (q *Queries) ListTaskVersionsByIDs(ctx context.Context, db DBTX, ids []uuid
 			&i.Name,
 			&i.IsDurable,
 			&i.IsDag,
+			&i.IsStep,
 			&i.ActionID,
 			&i.ScheduleTimeout,
 			&i.ExecutionTimeout,

@@ -62,6 +62,7 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 		TenantNamespaceID:  place.TenantNamespaceID,
 		TaskVersionID:      row.TaskVersionID,
 		IsDAG:              v.IsDAG,
+		IsStep:             isStep(v, row.ParentTaskID),
 		IsDurable:          v.IsDurable,
 		IsRoot:             row.RootTaskID == row.ID,
 		Status:             coreStatus(row.Status, row.Finalized),
@@ -621,7 +622,7 @@ func (r *olapRepository) fillVersions(ctx context.Context, db sqlcv2.DBTX, rows 
 
 		if !ok {
 			// the version row is gone: the id as the name, as the writer projects it
-			v = &TaskVersionInfo{ID: row.TaskVersionID, Name: row.TaskVersionID.String(), IsDAG: row.IsDAG}
+			v = &TaskVersionInfo{ID: row.TaskVersionID, Name: row.TaskVersionID.String(), IsDAG: row.IsDAG, IsStep: row.IsStep}
 		}
 
 		row.setVersion(v)
@@ -1487,15 +1488,15 @@ func (r *olapRepository) CountChildren(ctx context.Context, tenantID uuid.UUID, 
 // The metrics (5c of sql/schema/v2.sql): the aggregate and its unfolded deltas summed over the
 // window in the tail's snapshot, then the tail merged: the table rows of the tail's topics leave the
 // sums (the aggregate counted them in their table state) and the same rows with the tail laid over
-// enter them, so the current minute is exact up to the snapshot. Both count the task rows (NOT
-// is_dag; 5c of sql/schema/v2.sql on how that differs from v1).
+// enter them, so the current minute is exact up to the snapshot. Both count the rows that are not
+// a DAG's step (NOT is_step: a DAG of n steps counts 1, as in v1; 5c of sql/schema/v2.sql).
 
 func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) (map[sqlcv2.V2OlapRunStatus]int64, error) {
 	counts := make(map[sqlcv2.V2OlapRunStatus]int64)
 	window := newMinuteWindow(opts.Since, opts.Until)
 
 	in := func(row *RunRow) bool {
-		return !row.IsDAG && window.holds(row) && (len(opts.TaskVersionIDs) == 0 || slices.Contains(opts.TaskVersionIDs, row.TaskVersionID))
+		return !row.IsStep && window.holds(row) && (len(opts.TaskVersionIDs) == 0 || slices.Contains(opts.TaskVersionIDs, row.TaskVersionID))
 	}
 
 	err := r.withTails(ctx, tenantID, func(tx pgx.Tx, tails []*tail, namespaceIDs []int64) error {
@@ -1563,7 +1564,7 @@ func (r *olapRepository) PointMetrics(ctx context.Context, tenantID uuid.UUID, s
 	}
 
 	adjust := func(row *RunRow, by int64) {
-		if row.IsDAG || !window.holds(row) {
+		if row.IsStep || !window.holds(row) {
 			return
 		}
 

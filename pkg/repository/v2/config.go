@@ -280,8 +280,11 @@ type ConfigRepository interface {
 type TaskVersionInfo struct {
 	ID   uuid.UUID
 	Name string
-	// IsDAG: the version has a v2_dag_version row
+	// IsDAG: the version has a v2_dag_version row. IsStep: the version is a step definition of a
+	// DAG (a v2_dag_step row names it); a run of it under its DAG run is a DAG's step, which the
+	// OLAP metrics leave out (5c of sql/schema/v2.sql)
 	IsDAG            bool
+	IsStep           bool
 	IsDurable        bool
 	ActionID         string
 	ScheduleTimeout  time.Duration
@@ -1207,6 +1210,7 @@ func taskVersionInfoOf(row *sqlcv2.ListTaskVersionsByIDsRow) *TaskVersionInfo {
 		ID:               row.ID,
 		Name:             row.Name,
 		IsDAG:            row.IsDag,
+		IsStep:           row.IsStep,
 		IsDurable:        row.IsDurable,
 		ActionID:         row.ActionID,
 		ScheduleTimeout:  fromInterval(row.ScheduleTimeout),

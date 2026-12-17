@@ -452,7 +452,7 @@ func (r *schedulerRepository) EnsureFinalizedPartitions(ctx context.Context) err
 		}
 
 		// the OLAP read tables' partitions (05b-olap-core.md) live by the same calendar
-		if err := r.queries.CreateOLAPPartitions(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
+		if _, err := r.queries.CreateOLAPPartitions(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
 			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day.Format(time.DateOnly), err)
 		}
 	}

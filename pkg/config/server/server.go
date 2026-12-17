@@ -402,6 +402,12 @@ type ConfigFileRuntime struct {
 	// backstop of the wake-ups; its backstop can be slower than the scheduler's.
 	V2OLAPTailInterval time.Duration `mapstructure:"v2OLAPTailInterval" json:"v2OLAPTailInterval,omitempty" default:"1s"`
 
+	// V2OLAPRetention is how long the v2 OLAP tables keep a day of runs, events and per-minute
+	// counts (5b and 5c of sql/schema/v2.sql): the v2 OLAP controller drops the day partitions
+	// whose day ended before now minus this, every 15 minutes, as v1's OLAP partition retention
+	// does with its own setting. v1's default is the default tenant retention period, 30 days.
+	V2OLAPRetention time.Duration `mapstructure:"v2OLAPRetention" json:"v2OLAPRetention,omitempty" default:"720h"`
+
 	// V2OLAPChunkParallelism is how many chunks of the v2 log an API read (the user events list, a
 	// task's activity) reads at once.
 	V2OLAPChunkParallelism int `mapstructure:"v2OLAPChunkParallelism" json:"v2OLAPChunkParallelism,omitempty" default:"10"`
@@ -1171,6 +1177,7 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2TailPage", "SERVER_V2_TAIL_PAGE")
 	_ = v.BindEnv("runtime.v2OLAPTailInterval", "SERVER_V2_OLAP_TAIL_INTERVAL")
 	_ = v.BindEnv("runtime.v2OLAPChunkParallelism", "SERVER_V2_OLAP_CHUNK_PARALLELISM")
+	_ = v.BindEnv("runtime.v2OLAPRetention", "SERVER_V2_OLAP_RETENTION")
 
 	_ = v.BindEnv("runtime.v2SchedulerWriter", "SERVER_V2_SCHEDULER_WRITER")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")

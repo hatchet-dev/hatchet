@@ -35,8 +35,15 @@ type OLAPRepository interface {
 	// Hold is the follower's Hold: the lowest event id of the namespace waiting for its task's
 	// TASK_CREATED, zero when none.
 	Hold(tenantNamespaceID int64) int64
-	// EnsurePartitions creates the OLAP tables' day partitions around today.
-	EnsurePartitions(ctx context.Context) error
+	// EnsurePartitions creates the OLAP tables' day partitions around today (yesterday through the
+	// day after tomorrow) and returns the names of the ones it created.
+	EnsurePartitions(ctx context.Context) ([]string, error)
+	// MaintainPartitions is the OLAP controller's partition maintenance pass: EnsurePartitions, then
+	// the drop of the day partitions of the three OLAP tables (run, event and the aggregate of 5c,
+	// a day's together) whose day ended before now minus retention. One pass runs at a time across
+	// the controllers; a pass that finds another running returns nothing. It returns what it
+	// created and what it dropped.
+	MaintainPartitions(ctx context.Context, retention time.Duration) (created, dropped []string, err error)
 	// CompactMinuteDeltas folds up to batchSize aggregate deltas into v2_olap_run_minute (5c of
 	// sql/schema/v2.sql) and returns how many it claimed; the OLAP controller's compactor calls it.
 	CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error)
@@ -140,6 +147,9 @@ type RunRow struct {
 	// IsDAG: a DAG run (the version has a DAG shape); IsDurable: the API's isDurable
 	IsDAG     bool
 	IsDurable bool
+	// IsStep is a DAG's step: a run of a step definition under its DAG run. The metrics count the
+	// rows that are not (a DAG of n steps counts 1, as in v1; 5c of sql/schema/v2.sql)
+	IsStep bool
 	// IsRoot is a root of the spawn tree (root_task_id = id in the header): what the default run
 	// list shows; a DAG's steps are not roots
 	IsRoot            bool
@@ -437,20 +447,6 @@ func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, parti
 	return &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask)}
 }
 
-func (r *olapRepository) EnsurePartitions(ctx context.Context) error {
-	today := time.Now().UTC().Truncate(24 * time.Hour)
-
-	for d := -1; d <= 2; d++ {
-		day := today.AddDate(0, 0, d)
-
-		if err := r.queries.CreateOLAPPartitions(ctx, r.pool, pgtype.Date{Time: day, Valid: true}); err != nil {
-			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day.Format(time.DateOnly), err)
-		}
-	}
-
-	return nil
-}
-
 // Status of each lifecycle kind, and whether it is the final one.
 var lifecycleStatus = map[EventKind]sqlcv2.V2OlapRunStatus{
 	EventKindTaskAssigned:  sqlcv2.V2OlapRunStatusRUNNING,
@@ -601,6 +597,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 			ID:                 row.TopicID,
 			TaskVersionID:      h.TaskVersionID,
 			IsDag:              v.IsDAG,
+			IsStep:             isStep(v, h.ParentTaskID),
 			IsDurable:          v.IsDurable,
 			IsRoot:             h.RootTaskID == row.TopicID,
 			ParentTaskID:       h.ParentTaskID,
@@ -640,6 +637,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 				ID:                 run.ID,
 				TaskVersionID:      run.TaskVersionID,
 				IsDag:              run.IsDAG,
+				IsStep:             run.IsStep,
 				IsDurable:          run.IsDurable,
 				IsRoot:             run.IsRoot,
 				ParentTaskID:       run.ParentTaskID,
@@ -1071,6 +1069,7 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 				TenantNamespaceID:  t.ns.ID,
 				TaskVersionID:      h.TaskVersionID,
 				IsDAG:              v.IsDAG,
+				IsStep:             isStep(v, h.ParentTaskID),
 				IsDurable:          v.IsDurable,
 				IsRoot:             h.RootTaskID == row.TopicID,
 				Status:             sqlcv2.V2OlapRunStatusQUEUED,
@@ -1255,6 +1254,12 @@ func (t *tail) merged(table map[uuid.UUID]*RunRow) []*RunRow {
 // Helpers.
 
 // rowOf is an OLAP row as read: its columns; the display name, root, attempt and error come with fill.
+// isStep says a run of version v with this parent is a DAG's step: a run of a step definition under
+// a parent (its DAG run). A step definition run on its own, with no parent, is not one, and counts.
+func isStep(v *TaskVersionInfo, parentTaskID *uuid.UUID) bool {
+	return v.IsStep && parentTaskID != nil
+}
+
 func rowOf(r *sqlcv2.V2OlapRun) *RunRow {
 	return &RunRow{
 		ID:                 r.ID,
@@ -1262,6 +1267,7 @@ func rowOf(r *sqlcv2.V2OlapRun) *RunRow {
 		TenantNamespaceID:  r.TenantNamespaceID,
 		TaskVersionID:      r.TaskVersionID,
 		IsDAG:              r.IsDag,
+		IsStep:             r.IsStep,
 		IsDurable:          r.IsDurable,
 		IsRoot:             r.IsRoot,
 		Status:             r.Status,

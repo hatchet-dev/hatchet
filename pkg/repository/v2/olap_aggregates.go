@@ -27,9 +27,10 @@ var olapCompactionLockKey = sqlchelpers.AdvisoryLockKey("v2-olap-aggregate-compa
 // CompactMinuteDeltas folds up to batchSize of the oldest aggregate deltas into v2_olap_run_minute
 // and deletes them, in one transaction under the compaction lock; it returns how many it claimed
 // (zero when another compactor holds the lock or there is nothing to fold). Deltas whose day has no
-// aggregate partition any more are discarded. A delta whose day has no partition yet (the writer ran
-// ahead of the partition tick) fails the fold: the partitions are created, after the failed
-// transaction has released its connection, and the next tick folds.
+// aggregate partition any more (retention dropped it, MaintainPartitions) are discarded by the fold
+// that claims them, so a dropped day never fails the oldest batch. A delta whose day has no
+// partition yet (the writer ran ahead of the partition tick) fails the fold: the partitions are
+// created, after the failed transaction has released its connection, and the next tick folds.
 func (r *olapRepository) CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error) {
 	if batchSize <= 0 || batchSize > math.MaxInt32 {
 		return 0, fmt.Errorf("compaction batch size %d is out of range", batchSize)
@@ -41,7 +42,7 @@ func (r *olapRepository) CompactMinuteDeltas(ctx context.Context, batchSize int)
 
 	if errors.As(err, &pgErr) && pgErr.Code == "23514" {
 		// no partition of relation found for a row: a bucket ahead of the aggregate's partitions
-		if ensureErr := r.EnsurePartitions(ctx); ensureErr != nil {
+		if _, ensureErr := r.EnsurePartitions(ctx); ensureErr != nil {
 			r.l.Warn().Err(ensureErr).Msg("v2 olap: could not create the OLAP partitions after a delta found none")
 		}
 	}

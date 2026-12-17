@@ -961,6 +961,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 					TailInterval: sc.Runtime.V2OLAPTailInterval,
 					TailPage:     sc.Runtime.V2TailPage,
 				}),
+				olapv2.WithRetention(sc.Runtime.V2OLAPRetention, 15*time.Minute),
 			)
 
 			if err != nil {
