@@ -175,16 +175,26 @@ func (q *Queries) ListDAGOperators(ctx context.Context, db DBTX) ([]*V2Operator,
 }
 
 const releaseDeadOperatorWorkerActions = `-- name: ReleaseDeadOperatorWorkerActions :execrows
+WITH dead AS (
+    SELECT
+        w.id
+    FROM
+        v2_worker w
+    WHERE
+        w.tenant_id = $1::uuid
+        AND w.operator_id = $2::uuid
+        AND w.id <> $3::uuid
+        AND NOT w.is_active
+    ORDER BY
+        w.id
+    FOR UPDATE
+)
 DELETE FROM
     v2_worker_action a
 USING
-    v2_worker w
+    dead
 WHERE
-    w.id = a.worker_id
-    AND w.tenant_id = $1::uuid
-    AND w.operator_id = $2::uuid
-    AND w.id <> $3::uuid
-    AND NOT w.is_active
+    a.worker_id = dead.id
 `
 
 type ReleaseDeadOperatorWorkerActionsParams struct {
@@ -193,7 +203,11 @@ type ReleaseDeadOperatorWorkerActionsParams struct {
 	KeepWorkerID uuid.UUID `json:"keep_worker_id"`
 }
 
-// The actions of the operator's workers that are down, other than keep_worker_id's.
+// The actions of the operator's workers that are down, other than keep_worker_id's. The worker
+// rows are locked first, in id order, as every writer of a worker's child rows does (the
+// scheduler's retention sweep deletes a down worker's actions through its row's cascade), so two
+// deleters of the same actions take the parent before its children and never wait on each other's
+// child rows.
 func (q *Queries) ReleaseDeadOperatorWorkerActions(ctx context.Context, db DBTX, arg ReleaseDeadOperatorWorkerActionsParams) (int64, error) {
 	result, err := db.Exec(ctx, releaseDeadOperatorWorkerActions, arg.TenantID, arg.OperatorID, arg.KeepWorkerID)
 	if err != nil {

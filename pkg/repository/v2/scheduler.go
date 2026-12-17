@@ -34,6 +34,10 @@ type NamespaceWorker struct {
 	Slots            map[string]int32
 	Labels           []WorkerLabel
 	LastEventID      int64
+	// ProcessLive: the process holding the worker's action stream had a live lease at the snapshot.
+	// A worker whose process is gone is stranded UP (nothing wrote its WORKER_DOWN) and the
+	// scheduler downs it on its first pass.
+	ProcessLive bool
 }
 
 // NamespaceSnapshot is everything a namespace's scheduler holds in memory, read from the views.
@@ -139,7 +143,13 @@ func (r *schedulerRepository) loadNamespace(ctx context.Context, tx pgx.Tx, ns N
 	for _, row := range workerRows {
 		paused[row.ID] = row.IsPaused
 
-		workers[row.ID] = &NamespaceWorker{ID: row.ID, ProcessID: *row.ProcessID, DurableProcessID: row.DurableProcessID, Slots: make(map[string]int32), LastEventID: row.LastEventID}
+		w := &NamespaceWorker{ID: row.ID, DurableProcessID: row.DurableProcessID, Slots: make(map[string]int32), LastEventID: row.LastEventID, ProcessLive: row.ProcessLive}
+
+		if row.ProcessID != nil {
+			w.ProcessID = *row.ProcessID
+		}
+
+		workers[row.ID] = w
 		ids = append(ids, row.ID)
 	}
 
@@ -459,6 +469,42 @@ func (r *schedulerRepository) Checkpoint(ctx context.Context, grant Grant, posit
 	}
 
 	return err
+}
+
+// SweepInactiveWorkers deletes, behind the partition's fence, one batch of the partition's worker
+// rows that went down before cutoff, and returns how many it deleted: fewer than batch means the
+// partition has no more. The batch is one short implicit transaction that never waits on a worker
+// row lock (DeleteInactiveWorkers); the fence, taken first while it holds nothing, can.
+func (r *schedulerRepository) SweepInactiveWorkers(ctx context.Context, grant Grant, processID uuid.UUID, cutoff time.Time, batch int32) (int, error) {
+	p := NewPipeline()
+	fence := r.queueFence(ctx, p, grant, processID)
+	res := r.queries.DeleteInactiveWorkers(ctx, p.DB(), []sqlcv2.DeleteInactiveWorkersParams{{PartitionID: grant.PartitionID, Cutoff: pgtype.Timestamptz{Time: cutoff, Valid: true}, Batch: batch}})
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return 0, err
+	}
+
+	err := fence()
+
+	var deleted int32
+
+	res.QueryRow(func(_ int, n int32, e error) {
+		deleted = n
+
+		if err == nil {
+			err = e
+		}
+	})
+
+	if closeErr := p.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		return 0, err
+	}
+
+	return int(deleted), nil
 }
 
 func (r *schedulerRepository) DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error {
