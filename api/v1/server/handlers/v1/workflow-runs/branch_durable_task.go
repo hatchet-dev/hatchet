@@ -27,7 +27,9 @@ func (t *V1WorkflowRunsService) V1DurableTaskBranch(ctx echo.Context, request ge
 	)
 
 	if err != nil {
-		if e, ok := status.FromError(err); ok && e.Code() == codes.InvalidArgument {
+		// a v2 engine refuses a reset of a task that is still running, or that was replayed while
+		// the request read its log, as a FailedPrecondition: the caller's to retry, not a fault
+		if e, ok := status.FromError(err); ok && (e.Code() == codes.InvalidArgument || e.Code() == codes.FailedPrecondition) {
 			return gen.V1DurableTaskBranch400JSONResponse(
 				apierrors.NewAPIErrors(e.Message()),
 			), nil

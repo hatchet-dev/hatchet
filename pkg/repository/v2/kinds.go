@@ -6,7 +6,8 @@ import "github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 // scheduler design, 7.9); the comment on v2_stream_event in sql/schema/v2.sql is the reference
 // copy. Unused numbers: 2 (QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate
 // limited, concurrency held and released, paused and resumed: row projections or final-event
-// reasons), 23 and 24 (sleeps: WAIT_* entries).
+// reasons), 23 and 24 (sleeps: WAIT_* entries), 32 to 34 (durable kinds the prototype reserved;
+// an invocation starts with TASK_ASSIGNED, which carries the invocation count).
 type EventKind int16
 
 const (
@@ -22,9 +23,8 @@ const (
 	// EventKindTaskTimeoutRefreshed moves the current attempt's execution deadline (RefreshTimeout)
 	EventKindTaskTimeoutRefreshed EventKind = 19
 
-	EventKindDurableEntryCreated      EventKind = 30
-	EventKindDurableEntrySatisfied    EventKind = 31
-	EventKindDurableInvocationStarted EventKind = 34
+	EventKindDurableEntryCreated   EventKind = 30
+	EventKindDurableEntrySatisfied EventKind = 31
 
 	EventKindUserEventReceived EventKind = 50
 

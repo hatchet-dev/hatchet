@@ -62,17 +62,37 @@ type inflightTask struct {
 	invocationCount int32
 	nextNodeID      int64
 	// replays: an earlier invocation wrote to the task's log, so this one has to replay it. Its
-	// requests resolve against log, read on the first of them, in node order: replayed is the
-	// last node resolved, and nextNodeID the log's last node until the replay reaches it.
-	replays  bool
-	log      map[int64]*repov2.DurableLogEntry
-	replayed int64
+	// requests resolve against log, read on the first of them, in node order over replayOrder
+	// (the current generation's log: the entries that are not superseded): replayAt is the next
+	// one to resolve, and nextNodeID the log's last node until the replay reaches its end.
+	replays     bool
+	log         map[int64]*repov2.DurableLogEntry
+	replayOrder []int64
+	replayAt    int
 	// spawned are the child keys this invocation has spawned under: a spawn that names one of
-	// them again resolves to that spawn's entry
+	// them again resolves to that spawn's entry. indexed are the child indices spawned under, by
+	// this invocation or in the log: a spawn naming one again resolves to that spawn's entry, or
+	// is a non-determinism when it asks for something else (v1's child index)
 	spawned map[string]bool
+	indexed map[int32]bool
 	// inherited: the log held entries when the task came to this process, which an earlier
 	// invocation or a replay wrote
 	inherited bool
+	// handed are the nodes the current invocation has been handed: every ack this process sent
+	// it, and the entries it wrote before the task came to this process (loadLog). pending are
+	// the results the log held for the entries it replays, in the order they were satisfied in
+	// (their DURABLE_ENTRY_SATISFIED event): one is delivered once its node is handed and every
+	// result before it is delivered (release), as v1's deliverOrdered released by satisfied
+	// order, since the SDK resumes its coroutines in the order completions arrive and a replay
+	// has to resume them in the order the first run did. early are the completions routed here
+	// live for nodes not handed yet, by node: delivered when the node is, in arrival order; one
+	// for a node the invocation never asks for (a node a reset superseded, whose child finished
+	// late) is never delivered and blocks nothing, as v1 delivers only what the invocation
+	// registered
+	handed   map[int64]bool
+	pending  []*pendingDelivery
+	early    map[int64]*pendingDelivery
+	arrivals int64
 
 	// start is the worker's start report while it is held back (see startLinger)
 	startMu sync.Mutex

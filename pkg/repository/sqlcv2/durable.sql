@@ -16,7 +16,9 @@ INSERT INTO v2_durable_task (
 
 -- name: ReopenDurableTask :batchexec
 -- A replayed run's log row, right after its TASK_CREATED: the log goes on from where the run left
--- it, at its last invocation and node.
+-- it, at its last invocation and node, and its satisfied order goes on from the number of
+-- DURABLE_ENTRY_SATISFIED events on the topic (the kept entries a replay appends again included), so
+-- the next satisfaction is not delivered under an order the topic has already used.
 INSERT INTO v2_durable_task (
     task_id,
     tenant_id,
@@ -24,7 +26,8 @@ INSERT INTO v2_durable_task (
     last_event_id,
     chunk_ranges,
     invocation_count,
-    latest_node_id
+    latest_node_id,
+    latest_satisfied_order
 ) VALUES (
     @task_id::uuid,
     @tenant_id::uuid,
@@ -32,12 +35,14 @@ INSERT INTO v2_durable_task (
     currval((@event_sequence::text)::regclass),
     COALESCE((SELECT range_agg(int8range(c, c, '[]')) FROM unnest(@chunk_ids::bigint[]) AS c), '{}'::int8multirange),
     @invocation_count::integer,
-    @latest_node_id::bigint
+    @latest_node_id::bigint,
+    @latest_satisfied_order::bigint
 ) ON CONFLICT (task_id) DO UPDATE SET
     last_event_id = EXCLUDED.last_event_id,
     chunk_ranges = EXCLUDED.chunk_ranges,
     invocation_count = EXCLUDED.invocation_count,
-    latest_node_id = EXCLUDED.latest_node_id;
+    latest_node_id = EXCLUDED.latest_node_id,
+    latest_satisfied_order = EXCLUDED.latest_satisfied_order;
 
 -- name: UpdateDurableTaskEntryCreated :batchexec
 -- Projection of DURABLE_ENTRY_CREATED.
@@ -63,6 +68,29 @@ WHERE
     task_id = @task_id::uuid
     AND last_event_id < currval((@event_sequence::text)::regclass)
 RETURNING latest_satisfied_order, invocation_count, chunk_ranges;
+
+-- name: UpdateDurableTaskPointer :batchexec
+-- The pointer of an event on the task's topic that projects nothing else onto the row (a memo's
+-- DURABLE_ENTRY_SATISFIED, which takes no place in the satisfied order), so that chunk_ranges
+-- names every chunk the log's entries are in.
+UPDATE
+    v2_durable_task
+SET
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    task_id = @task_id::uuid
+    AND last_event_id < currval((@event_sequence::text)::regclass);
+
+-- name: GetDurableTaskChunks :one
+-- The chunks a live durable task's log entries were written to: what a replaying invocation reads
+-- (ReadDurableLog), tighter than the run's row, which does not track them.
+SELECT
+    chunk_ranges
+FROM
+    v2_durable_task
+WHERE
+    task_id = @task_id::uuid;
 
 -- name: DeleteDurableTask :batchexec
 DELETE FROM

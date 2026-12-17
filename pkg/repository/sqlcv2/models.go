@@ -2269,6 +2269,7 @@ type V2OlapRun struct {
 	ID                 uuid.UUID          `json:"id"`
 	TaskVersionID      uuid.UUID          `json:"task_version_id"`
 	IsDag              bool               `json:"is_dag"`
+	IsStep             bool               `json:"is_step"`
 	IsDurable          bool               `json:"is_durable"`
 	IsRoot             bool               `json:"is_root"`
 	Status             V2OlapRunStatus    `json:"status"`
@@ -2288,7 +2289,7 @@ type V2OlapRunMinute struct {
 	TenantNamespaceID int64              `json:"tenant_namespace_id"`
 	Bucket            pgtype.Timestamptz `json:"bucket"`
 	TaskVersionID     uuid.UUID          `json:"task_version_id"`
-	IsDag             bool               `json:"is_dag"`
+	IsStep            bool               `json:"is_step"`
 	QueuedCount       int64              `json:"queued_count"`
 	RunningCount      int64              `json:"running_count"`
 	CompletedCount    int64              `json:"completed_count"`
@@ -2302,7 +2303,7 @@ type V2OlapRunMinuteDelta struct {
 	TenantNamespaceID int64              `json:"tenant_namespace_id"`
 	Bucket            pgtype.Timestamptz `json:"bucket"`
 	TaskVersionID     uuid.UUID          `json:"task_version_id"`
-	IsDag             bool               `json:"is_dag"`
+	IsStep            bool               `json:"is_step"`
 	QueuedCount       int32              `json:"queued_count"`
 	RunningCount      int32              `json:"running_count"`
 	CompletedCount    int32              `json:"completed_count"`

@@ -3905,7 +3905,8 @@ INSERT INTO v2_durable_task (
     last_event_id,
     chunk_ranges,
     invocation_count,
-    latest_node_id
+    latest_node_id,
+    latest_satisfied_order
 ) VALUES (
     $1::uuid,
     $2::uuid,
@@ -3913,12 +3914,14 @@ INSERT INTO v2_durable_task (
     currval(($4::text)::regclass),
     COALESCE((SELECT range_agg(int8range(c, c, '[]')) FROM unnest($5::bigint[]) AS c), '{}'::int8multirange),
     $6::integer,
-    $7::bigint
+    $7::bigint,
+    $8::bigint
 ) ON CONFLICT (task_id) DO UPDATE SET
     last_event_id = EXCLUDED.last_event_id,
     chunk_ranges = EXCLUDED.chunk_ranges,
     invocation_count = EXCLUDED.invocation_count,
-    latest_node_id = EXCLUDED.latest_node_id
+    latest_node_id = EXCLUDED.latest_node_id,
+    latest_satisfied_order = EXCLUDED.latest_satisfied_order
 `
 
 type ReopenDurableTaskBatchResults struct {
@@ -3928,17 +3931,20 @@ type ReopenDurableTaskBatchResults struct {
 }
 
 type ReopenDurableTaskParams struct {
-	TaskID            uuid.UUID `json:"task_id"`
-	TenantID          uuid.UUID `json:"tenant_id"`
-	TenantNamespaceID int64     `json:"tenant_namespace_id"`
-	EventSequence     string    `json:"event_sequence"`
-	ChunkIds          []int64   `json:"chunk_ids"`
-	InvocationCount   int32     `json:"invocation_count"`
-	LatestNodeID      int64     `json:"latest_node_id"`
+	TaskID               uuid.UUID `json:"task_id"`
+	TenantID             uuid.UUID `json:"tenant_id"`
+	TenantNamespaceID    int64     `json:"tenant_namespace_id"`
+	EventSequence        string    `json:"event_sequence"`
+	ChunkIds             []int64   `json:"chunk_ids"`
+	InvocationCount      int32     `json:"invocation_count"`
+	LatestNodeID         int64     `json:"latest_node_id"`
+	LatestSatisfiedOrder int64     `json:"latest_satisfied_order"`
 }
 
 // A replayed run's log row, right after its TASK_CREATED: the log goes on from where the run left
-// it, at its last invocation and node.
+// it, at its last invocation and node, and its satisfied order goes on from the number of
+// DURABLE_ENTRY_SATISFIED events on the topic (the kept entries a replay appends again included), so
+// the next satisfaction is not delivered under an order the topic has already used.
 func (q *Queries) ReopenDurableTask(ctx context.Context, db DBTX, arg []ReopenDurableTaskParams) *ReopenDurableTaskBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
@@ -3950,6 +3956,7 @@ func (q *Queries) ReopenDurableTask(ctx context.Context, db DBTX, arg []ReopenDu
 			a.ChunkIds,
 			a.InvocationCount,
 			a.LatestNodeID,
+			a.LatestSatisfiedOrder,
 		}
 		batch.Queue(reopenDurableTask, vals...)
 	}
@@ -4862,6 +4869,67 @@ func (b *UpdateDurableTaskInvocationStartedBatchResults) Exec(f func(int, error)
 }
 
 func (b *UpdateDurableTaskInvocationStartedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const updateDurableTaskPointer = `-- name: UpdateDurableTaskPointer :batchexec
+UPDATE
+    v2_durable_task
+SET
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    task_id = $3::uuid
+    AND last_event_id < currval(($1::text)::regclass)
+`
+
+type UpdateDurableTaskPointerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpdateDurableTaskPointerParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	TaskID        uuid.UUID `json:"task_id"`
+}
+
+// The pointer of an event on the task's topic that projects nothing else onto the row (a memo's
+// DURABLE_ENTRY_SATISFIED, which takes no place in the satisfied order), so that chunk_ranges
+// names every chunk the log's entries are in.
+func (q *Queries) UpdateDurableTaskPointer(ctx context.Context, db DBTX, arg []UpdateDurableTaskPointerParams) *UpdateDurableTaskPointerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.TaskID,
+		}
+		batch.Queue(updateDurableTaskPointer, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpdateDurableTaskPointerBatchResults{br, len(arg), false}
+}
+
+func (b *UpdateDurableTaskPointerBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpdateDurableTaskPointerBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
