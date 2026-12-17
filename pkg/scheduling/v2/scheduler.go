@@ -2,6 +2,7 @@ package v2
 
 import (
 	"container/list"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -174,7 +175,8 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 	t := &task{
 		id:             row.ID,
 		actionID:       row.ActionID.String,
-		slotType:       repov2.SlotTypeDefault,
+		durable:        row.IsDurable,
+		slots:          slotsOf(decodeSlots(row.Slots), row.IsDurable),
 		priority:       row.Priority,
 		createdChunkID: row.CreatedChunkID,
 		createdEventID: row.CreatedEventID,
@@ -194,11 +196,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		t.rateLimits = append(t.rateLimits, repov2.TaskRateLimit{Key: key, Units: row.RateLimitUnits[i]})
 	}
 
-	if row.IsDurable {
-		t.slotType = repov2.SlotTypeDurable
-	}
-
-	t.execTimeout = execTimeout(t.slotType, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
+	t.execTimeout = execTimeout(t.durable, time.Duration(row.ExecutionTimeout.Microseconds)*time.Microsecond+time.Duration(row.ExecutionTimeout.Days)*24*time.Hour)
 
 	if row.TimeoutAt.Valid {
 		t.timeoutAt = row.TimeoutAt.Time
@@ -382,28 +380,64 @@ func (s *scheduler) dequeue(t *task) {
 	}
 }
 
-// hold gives the task a slot on the worker, giving up the one it held. A worker that is not UP has
-// no slots to count; up counts the tasks still assigned to it when it comes back.
+// hold gives the task its slots on the worker (the units of every type it requests), giving up the
+// ones it held. A worker that is not UP has no slots to count; up counts the tasks still assigned
+// to it when it comes back.
 func (s *scheduler) hold(t *task, workerID uuid.UUID) {
 	s.release(t)
 
 	if w, ok := s.workers[workerID]; ok {
-		w.used[t.slotType]++
+		w.take(t.slots)
 		t.slotWorker = workerID
 	}
 }
 
-// release frees the slot the task holds, if any.
+// release frees the slots the task holds, if any.
 func (s *scheduler) release(t *task) {
 	if t.slotWorker == uuid.Nil {
 		return
 	}
 
-	if w, ok := s.workers[t.slotWorker]; ok && w.used[t.slotType] > 0 {
-		w.used[t.slotType]--
+	if w, ok := s.workers[t.slotWorker]; ok {
+		w.give(t.slots)
 	}
 
 	t.slotWorker = uuid.Nil
+}
+
+// take counts the units of each slot type as used; give counts them as free again, never below
+// zero (a worker's config may have shrunk under a task it still runs).
+func (w *worker) take(slots map[string]int32) {
+	for slotType, units := range slots {
+		w.used[slotType] += units
+	}
+}
+
+func (w *worker) give(slots map[string]int32) {
+	for slotType, units := range slots {
+		w.used[slotType] = max(w.used[slotType]-units, 0)
+	}
+}
+
+// slotsOf is a task's slot demand: what its version requests, or DefaultSlots when it requests
+// nothing (one unit of the type its durability implies).
+func slotsOf(requested map[string]int32, durable bool) map[string]int32 {
+	if len(requested) == 0 {
+		return repov2.DefaultSlots(durable)
+	}
+
+	return requested
+}
+
+// decodeSlots reads the snapshot's jsonb slot map; an unreadable one is empty.
+func decodeSlots(b []byte) map[string]int32 {
+	var slots map[string]int32
+
+	if len(b) > 0 {
+		_ = json.Unmarshal(b, &slots)
+	}
+
+	return slots
 }
 
 // up brings the worker UP, or updates it, with what its WORKER_UP carries.
@@ -435,7 +469,7 @@ func (s *scheduler) up(id, processID uuid.UUID, durableProcessID *uuid.UUID, act
 func (s *scheduler) reclaim(w *worker) {
 	for _, t := range s.tasks {
 		if t.state == taskAssigned && t.workerID == w.id && t.slotWorker == uuid.Nil {
-			w.used[t.slotType]++
+			w.take(t.slots)
 			t.slotWorker = w.id
 		}
 	}

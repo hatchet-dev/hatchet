@@ -245,7 +245,12 @@ SELECT
     v.execution_timeout,
     t.sticky,
     t.desired_worker_id,
-    t.desired_worker_labels
+    t.desired_worker_labels,
+    (
+        SELECT COALESCE(jsonb_object_agg(r.slot_type, r.units), '{}'::jsonb)
+        FROM v2_task_version_slot_request r
+        WHERE r.task_version_id = v.id
+    )::jsonb AS slots
 FROM
     v2_active_runs t
 JOIN

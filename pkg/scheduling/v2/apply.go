@@ -156,7 +156,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 	t := &task{
 		id:             row.TopicID,
 		actionID:       h.ActionID,
-		slotType:       h.SlotType,
+		durable:        h.IsDurable,
+		slots:          slotsOf(h.Slots, h.IsDurable),
 		priority:       h.Priority,
 		createdChunkID: row.ChunkID,
 		createdEventID: row.ID,
@@ -165,7 +166,7 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		concurrency:    h.Concurrency,
 		rateLimits:     h.RateLimits,
 		attempt:        h.Attempt,
-		execTimeout:    execTimeout(h.SlotType, h.ExecutionTimeout),
+		execTimeout:    execTimeout(h.IsDurable, h.ExecutionTimeout),
 		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
 		maxReassigns:   h.MaxReassignments,
 	}
@@ -261,8 +262,8 @@ func (s *scheduler) timeoutRefreshed(t *task, h repov2.TimeoutRefreshedHeader) {
 
 // execTimeout is the deadline a task's assignments run under. A durable task is held by its
 // worker while it waits, which its execution timeout does not count, so it has none.
-func execTimeout(slotType string, d time.Duration) time.Duration {
-	if slotType == repov2.SlotTypeDurable {
+func execTimeout(durable bool, d time.Duration) time.Duration {
+	if durable {
 		return 0
 	}
 
