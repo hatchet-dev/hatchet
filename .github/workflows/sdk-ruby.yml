@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "hack/oas/bundle.sh"
+      - "hack/ci/compose.sh"
+      - "hack/ci/wait-for-http.sh"
       - "api/**"
       - "api-contracts/**"
       - "internal/**"
@@ -21,7 +24,7 @@ defaults:
 
 jobs:
   lint:
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,11 +42,6 @@ jobs:
       - name: Run RBS validate
         run: rbs -I sig validate
 
-      - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
 
@@ -59,7 +57,7 @@ jobs:
 
       - name: Generate OpenAPI spec
         working-directory: .
-        run: sh hack/oas/generate-server.sh
+        run: sh hack/oas/bundle.sh
 
       - name: Generate protobuf & REST client bindings
         run: bundle exec bash ../generate.sh
@@ -77,198 +75,15 @@ jobs:
       - name: Test gem build
         run: gem build hatchet-sdk.gemspec
 
+  # PRs share one build across all SDKs in sdk-e2e.yml. Keep release
+  # checks in this workflow so publishing still depends on these suites.
+  binaries:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/sdk-binaries.yml
+
   test:
-    runs-on: ubicloud-standard-4
-    strategy:
-      matrix:
-        ruby-version: ${{ github.event_name == 'pull_request' && fromJSON('["3.2"]') || fromJSON('["3.2", "3.3"]') }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "25.1"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
-      - name: Start Docker dependencies
-        working-directory: .
-        run: docker compose up -d
-
-      - name: Generate
-        working-directory: .
-        run: |
-          export DATABASE_URL="postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet"
-          go run ./cmd/hatchet-migrate
-
-      - name: Setup
-        working-directory: .
-        run: |
-          export SERVER_PORT=8080
-          export SERVER_URL=http://localhost:8080
-          export SERVER_AUTH_COOKIE_DOMAIN=localhost
-          export SERVER_AUTH_COOKIE_INSECURE=true
-          export SERVER_MSGQUEUE_RABBITMQ_URL="amqp://user:password@localhost:5672/"
-          export SERVER_SECURITY_CHECK_ENABLED=false
-          export SERVER_PAYLOAD_STORE_WRAP_TASK_INPUT_IN_STEP_RUN_DATA=false
-          export SERVER_PAYLOAD_STORE_ENABLE_PAYLOAD_CONSOLIDATION=true
-
-          go run ./cmd/hatchet-admin quickstart
-
-          # the durable streams e2e suites need the tenant entitled to durable streams
-          docker compose exec -T postgres psql -U hatchet -d hatchet -v ON_ERROR_STOP=1 <<'SQL'
-          INSERT INTO tenant_entitlement (tenant_id, durable_streams)
-          SELECT id, TRUE
-          FROM "Tenant"
-          ON CONFLICT (tenant_id) DO UPDATE SET durable_streams = TRUE;
-          SQL
-
-          go run ./cmd/hatchet-engine --config ./generated/ > engine.log 2>&1 &
-          go run ./cmd/hatchet-api --config ./generated/ > api.log 2>&1 &
-
-          sleep 30
-
-      - name: Set up Ruby ${{ matrix.ruby-version }}
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
-        with:
-          ruby-version: ${{ matrix.ruby-version }}
-          bundler-cache: true
-          working-directory: ./sdks/ruby/src
-
-      - name: Display Ruby version
-        run: ruby -v
-
-      - name: Generate Env File
-        working-directory: .
-        run: |
-          echo "HATCHET_CLIENT_TOKEN=$(go run ./cmd/hatchet-admin token create --config ./generated/ --tenant-id 707d0855-80ab-4e1f-a156-f1c4546cbf52)" >> $GITHUB_ENV
-          echo "HATCHET_CLIENT_TLS_ROOT_CA_FILE=../../../certs/ca.cert" >> $GITHUB_ENV
-          echo "HATCHET_CLIENT_WORKER_HEALTHCHECK_ENABLED=true" >> $GITHUB_ENV
-
-      - name: Set HATCHET_CLIENT_NAMESPACE
-        run: |
-          RUBY_VER=$(ruby -e "puts \"rb#{RUBY_VERSION.gsub('.','')[0..1]}\"")
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          echo "HATCHET_CLIENT_NAMESPACE=${RUBY_VER}-${SHORT_SHA}" >> $GITHUB_ENV
-
-      - name: Run unit tests
-        run: |
-          echo "Using HATCHET_CLIENT_NAMESPACE: $HATCHET_CLIENT_NAMESPACE"
-          bundle exec rspec --format documentation --tag ~integration
-
-      - name: Run integration tests
-        run: bundle exec rspec spec/integration/ --format documentation --tag integration
-
-      - name: Set up Ruby for examples
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
-        with:
-          ruby-version: ${{ matrix.ruby-version }}
-          bundler-cache: true
-          working-directory: ./sdks/ruby/examples
-
-      - name: Wait for API readiness
-        working-directory: .
-        run: |
-          echo "Waiting for API at http://localhost:8080/api/ready..."
-          for i in $(seq 1 60); do
-            if curl -sf http://localhost:8080/api/ready > /dev/null 2>&1; then
-              echo "API ready after ${i}s"
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "API did not become ready within 60s"
-              tail -n 50 engine.log 2>/dev/null || true
-              tail -n 50 api.log 2>/dev/null || true
-              exit 1
-            fi
-            sleep 1
-          done
-          sleep 5
-
-      - name: Start example worker and wait for health
-        working-directory: ./sdks/ruby/examples
-        run: |
-          export HATCHET_CLIENT_WORKER_HEALTHCHECK_PORT=8001
-          stdbuf -o0 -e0 bundle exec ruby worker.rb > worker.log 2>&1 &
-          WORKER_PID=$!
-          echo "Worker started with PID $WORKER_PID"
-
-          MAX_WAIT=45
-          POLL_INTERVAL=1
-          echo "Waiting 5s for worker to initialize..."
-          sleep 5
-
-          for i in $(seq 1 $MAX_WAIT); do
-            if ! kill -0 "$WORKER_PID" 2>/dev/null; then
-              echo "Worker process (PID $WORKER_PID) exited before becoming healthy"
-              echo "=== worker.log ==="
-              cat worker.log || true
-              echo "=== tail engine.log ==="
-              tail -n 80 "$GITHUB_WORKSPACE/engine.log" 2>/dev/null || true
-              echo "=== tail api.log ==="
-              tail -n 80 "$GITHUB_WORKSPACE/api.log" 2>/dev/null || true
-              exit 1
-            fi
-            if curl -sf http://localhost:8001/health > /dev/null 2>&1; then
-              echo "Worker is healthy after ${i}s"
-              exit 0
-            fi
-            if [ $((i % 5)) -eq 0 ]; then
-              echo "Still waiting for worker health... ${i}s/${MAX_WAIT}s"
-              echo "--- worker.log (last 25 lines) ---"
-              tail -n 25 worker.log 2>/dev/null || true
-              echo "--- engine.log (last 25 lines) ---"
-              tail -n 25 "$GITHUB_WORKSPACE/engine.log" 2>/dev/null || true
-              echo "--- api.log (last 25 lines) ---"
-              tail -n 25 "$GITHUB_WORKSPACE/api.log" 2>/dev/null || true
-            fi
-            sleep $POLL_INTERVAL
-          done
-
-          echo "Worker failed to become healthy within ${MAX_WAIT}s"
-          echo "=== worker.log ==="
-          cat worker.log || true
-          echo "=== tail engine.log ==="
-          tail -n 80 "$GITHUB_WORKSPACE/engine.log" 2>/dev/null || true
-          echo "=== tail api.log ==="
-          tail -n 80 "$GITHUB_WORKSPACE/api.log" 2>/dev/null || true
-          exit 1
-
-      - name: Run e2e tests
-        working-directory: ./sdks/ruby/examples
-        run: bundle exec rspec -f d --fail-fast
-
-      - name: Upload worker logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-worker-logs
-          path: ./sdks/ruby/examples/worker.log
-
-      - name: Upload engine logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-engine-logs
-          path: engine.log
-
-      - name: Upload API logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-api-logs
-          path: api.log
+    needs: binaries
+    uses: ./.github/workflows/sdk-ruby-e2e.yml
 
   publish:
     runs-on: ubicloud-standard-4

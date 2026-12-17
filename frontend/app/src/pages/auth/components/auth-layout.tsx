@@ -1,11 +1,12 @@
 import { HeroPanel } from './hero-panel';
 import { config } from '@/config';
-import type { CSSProperties, PropsWithChildren } from 'react';
+import { cssVariables } from '@/lib/utils';
+import type { PropsWithChildren } from 'react';
 
 export function AuthLayout({ children }: PropsWithChildren) {
-  const bgContentStyle = {
+  const bgContentStyle = cssVariables({
     '--noise-url': `url("${config.BASE_PATH.replace(/\/+$/, '')}/noise.png")`,
-  } as CSSProperties;
+  });
 
   return (
     <div className="min-h-screen w-full lg:grid lg:grid-cols-[1fr_round(nearest,50%,24px)]">

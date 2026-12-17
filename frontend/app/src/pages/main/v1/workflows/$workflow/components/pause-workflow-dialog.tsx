@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from '@/components/v1/ui/select';
 import { WorkflowPauseScheduledCronRunQueueBehavior } from '@/lib/api';
+import { isOneOf } from '@/lib/utils';
 import { useState } from 'react';
 
 const DEFAULT_QUEUE_TTL = '24h';
@@ -56,9 +57,16 @@ function QueueBehaviorSelect({
   return (
     <Select
       value={value}
-      onValueChange={(value) =>
-        onValueChange(value as WorkflowPauseScheduledCronRunQueueBehavior)
-      }
+      onValueChange={(value) => {
+        if (
+          isOneOf(
+            Object.values(WorkflowPauseScheduledCronRunQueueBehavior),
+            value,
+          )
+        ) {
+          onValueChange(value);
+        }
+      }}
     >
       <SelectTrigger id={id}>
         <SelectValue placeholder="Select a behavior" />

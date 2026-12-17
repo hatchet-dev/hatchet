@@ -27,7 +27,9 @@ export function TagList({ tags }: { tags: string[] }) {
         return;
       }
 
-      const items = Array.from(measure.children) as HTMLElement[];
+      const items = Array.from(measure.children).filter(
+        (child): child is HTMLElement => child instanceof HTMLElement,
+      );
       const GAP = 4; // gap-1 = 4px
       const ELLIPSIS_W = 20; // width reserved for "…" + gap
 

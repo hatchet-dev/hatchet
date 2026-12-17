@@ -18,6 +18,9 @@ const isNode = (value: unknown): value is SchemaNode =>
 
 const isNullType = (value: unknown) => isNode(value) && value.type === 'null';
 
+const isNonNullNode = (value: unknown): value is SchemaNode =>
+  isNode(value) && value.type !== 'null';
+
 const PRIMITIVE_TYPES = new Set(['string', 'number', 'integer', 'boolean']);
 
 // Values under these keys are input data rather than schemas, so the walks
@@ -101,8 +104,8 @@ function collapseNullable(node: SchemaNode, required = false): SchemaNode {
     return {
       ...walked,
       anyOf: walked.anyOf.map((option) =>
-        isNullType(option)
-          ? { ...(option as SchemaNode), default: null }
+        isNode(option) && isNullType(option)
+          ? { ...option, default: null }
           : option,
       ),
     };
@@ -112,7 +115,7 @@ function collapseNullable(node: SchemaNode, required = false): SchemaNode {
   // `rest` holds the field-level keys (title, description, default) that sit
   // next to the anyOf, and they win over the inner type's own
   const merged = {
-    ...(anyOf.find((option) => !isNullType(option)) as SchemaNode),
+    ...anyOf.find(isNonNullNode),
     ...rest,
   };
   // pydantic gives optional fields `default: null`, which no longer matches the
@@ -151,7 +154,7 @@ function seedStringDefaults(node: SchemaNode): SchemaNode {
     }
     // '' is not an allowed value of an enum (e.g. a list of Literals), so
     // those start on their first allowed value instead
-    const seeded =
+    const seeded: unknown =
       'const' in child
         ? child.const
         : Array.isArray(child.enum) && child.enum.length > 0
@@ -236,7 +239,7 @@ function buildUiSchema(
   if (isNode(resolved.items)) {
     const items = resolveRef(resolved.items, root);
     const itemsUi = buildUiSchema(items, root, depth + 1);
-    if (PRIMITIVE_TYPES.has(items.type as string)) {
+    if (typeof items.type === 'string' && PRIMITIVE_TYPES.has(items.type)) {
       ui.items = withoutLabel(itemsUi, items);
     } else if (hasKeys(itemsUi)) {
       ui.items = itemsUi;

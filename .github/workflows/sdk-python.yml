@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - ".github/**"
+      - "hack/oas/bundle.sh"
+      - "hack/ci/compose.sh"
+      - "hack/ci/wait-for-http.sh"
+      - "hack/ci/pytest_shard.py"
       - "api/**"
       - "api-contracts/**"
       - "internal/**"
@@ -20,7 +24,7 @@ defaults:
 
 jobs:
   lint:
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
@@ -61,12 +65,6 @@ jobs:
       - name: Run Pydoclint
         run: poetry run pydoclint .
 
-      - name: Setup Go
-        if: matrix.python-version == '3.14'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
       - name: Generate protobuf & REST client bindings
         if: matrix.python-version == '3.14'
         run: ./generate.sh
@@ -83,132 +81,15 @@ jobs:
       - name: Test install
         run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" pip install -e .
 
+  # PRs share one build across all SDKs in sdk-e2e.yml. Keep release
+  # checks in this workflow so publishing still depends on these suites.
+  binaries:
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/sdk-binaries.yml
+
   test:
-    runs-on: ubicloud-standard-8
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ${{ github.event_name == 'pull_request' && fromJSON('["3.14"]') || fromJSON('["3.11", "3.12", "3.13", "3.14"]') }}
-        concurrency-in-memory-index: ["true", "false"]
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "25.1"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Task
-        uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-
-      - name: Start Docker dependencies
-        working-directory: .
-        run: docker compose up -d
-
-      - name: Generate
-        working-directory: .
-        run: |
-          export DATABASE_URL="postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet"
-          go run ./cmd/hatchet-migrate
-
-      - name: Setup
-        working-directory: .
-        run: |
-          export SERVER_PORT=8080
-          export SERVER_URL=http://localhost:8080
-          export SERVER_AUTH_COOKIE_DOMAIN=localhost
-          export SERVER_AUTH_COOKIE_INSECURE=true
-          export SERVER_MSGQUEUE_RABBITMQ_URL="amqp://user:password@localhost:5672/"
-          export SERVER_CONCURRENCY_IN_MEMORY_INDEX_ENABLED=${{ matrix.concurrency-in-memory-index }}
-          export SERVER_OBSERVABILITY_ENABLED=true
-          export SERVER_SECURITY_CHECK_ENABLED=false
-          export SERVER_PAYLOAD_STORE_WRAP_TASK_INPUT_IN_STEP_RUN_DATA=false
-          export SERVER_PAYLOAD_STORE_ENABLE_PAYLOAD_CONSOLIDATION=true
-          export SERVER_CHILD_RUN_DIRECT_SPAWN=true
-
-          go run ./cmd/hatchet-admin quickstart
-
-          docker compose exec -T postgres psql -U hatchet -d hatchet -v ON_ERROR_STOP=1 <<'SQL'
-          INSERT INTO tenant_entitlement (tenant_id)
-          SELECT id
-          FROM "Tenant"
-          ON CONFLICT (tenant_id) DO NOTHING;
-
-          UPDATE tenant_entitlement
-          SET durable_streams = TRUE;
-          SQL
-
-          go run ./cmd/hatchet-engine --config ./generated/ > engine.log 2>&1 &
-          go run ./cmd/hatchet-api --config ./generated/ > api.log 2>&1 &
-
-          sleep 30
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Display Python version
-        run: python -c "import sys; print(sys.version)"
-
-      - name: Install Poetry
-        uses: snok/install-poetry@a783c322200f0519c7926aa6faa857c4e23e9263 # v1.4.2
-        with:
-          version: 2.3.0
-          virtualenvs-create: true
-          virtualenvs-in-project: true
-
-      - name: Install dependencies
-        run: sh "${GITHUB_WORKSPACE:?}/hack/ci/retry.sh" poetry install --no-interaction --all-extras
-
-      - name: Generate Env File
-        working-directory: .
-        run: |
-          echo "HATCHET_CLIENT_TOKEN=$(go run ./cmd/hatchet-admin token create --config ./generated/ --tenant-id 707d0855-80ab-4e1f-a156-f1c4546cbf52)" >> $GITHUB_ENV
-          echo "HATCHET_CLIENT_TLS_ROOT_CA_FILE=../../certs/ca.cert" >> $GITHUB_ENV
-          echo "HATCHET_CLIENT_WORKER_HEALTHCHECK_ENABLED=True" >> $GITHUB_ENV
-
-      - name: Set HATCHET_CLIENT_NAMESPACE
-        run: |
-          PYTHON_VERSION=$(python -c "import sys; print(f'py{sys.version_info.major}{sys.version_info.minor}')")
-          SHORT_SHA=$(git rev-parse --short HEAD)
-          echo "HATCHET_CLIENT_NAMESPACE=${PYTHON_VERSION}-${SHORT_SHA}" >> $GITHUB_ENV
-
-      - name: Run pytest
-        run: |
-          echo "Using HATCHET_CLIENT_NAMESPACE: $HATCHET_CLIENT_NAMESPACE"
-          export HATCHET_CLIENT_SERVER_URL=http://localhost:8080
-          poetry run pytest -s -vvv --maxfail=5 --capture=no --retries 3 --retry-delay 2 -n 12 --timeout 180 -o timeout_func_only=true
-
-      - name: Test with wheel
-        run: |
-          poetry build
-          poetry run pip uninstall hatchet_sdk -y
-          poetry run pip install --no-cache-dir --no-index --find-links dist/  hatchet_sdk -v
-          poetry run python -c "from hatchet_sdk import Workflow;"
-
-      - name: Upload engine logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-cimi-${{ matrix.concurrency-in-memory-index }}-engine-logs
-          path: engine.log
-
-      - name: Upload API logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.HATCHET_CLIENT_NAMESPACE }}-cimi-${{ matrix.concurrency-in-memory-index }}-api-logs
-          path: api.log
+    needs: binaries
+    uses: ./.github/workflows/sdk-python-e2e.yml
 
   publish:
     runs-on: ubicloud-standard-4

@@ -3,6 +3,7 @@ package v1
 import (
 	"bytes"
 	"context"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -998,7 +999,7 @@ func (s *Scheduler) tryAssignBatch(
 	// assignment — so they keep their rate-limit reservation and are skipped below.
 	for i := range res {
 		qi := res[i].qi
-		if qi == nil {
+		if qi == nil || res[i].rateLimitResult != nil {
 			continue
 		}
 
@@ -1493,32 +1494,28 @@ func (s *Scheduler) rankWorkerIds(
 
 	ranked := make([]rankedWorker, 0, len(workerIds))
 	for _, workerId := range workerIds {
+		isDesiredWorker := qi.DesiredWorkerID != nil && workerId == *qi.DesiredWorkerID
+		if qi.Sticky == sqlcv1.V1StickyStrategyHARD && qi.DesiredWorkerID != nil && !isDesiredWorker {
+			continue
+		}
+
 		rank := 0
-		switch qi.Sticky {
-		case sqlcv1.V1StickyStrategyHARD:
-			if qi.DesiredWorkerID != nil && workerId != *qi.DesiredWorkerID {
+		if len(labels) > 0 {
+			// Label affinity reads worker metadata from s.workers. Do not
+			// require a poolsByWorker entry — candidates can be listed on
+			// the action before pools are populated.
+			worker := s.workers[workerId]
+			if worker == nil {
 				continue
 			}
-		case sqlcv1.V1StickyStrategySOFT:
-			if qi.DesiredWorkerID != nil && workerId == *qi.DesiredWorkerID {
-				rank = 1
+			rank = worker.computeWeight(labels)
+			if rank < 0 {
+				continue
 			}
-		case sqlcv1.V1StickyStrategyNONE:
-			fallthrough
-		default:
-			if len(labels) > 0 {
-				// Label affinity reads worker metadata from s.workers. Do not
-				// require a poolsByWorker entry — candidates can be listed on
-				// the action before pools are populated.
-				worker := s.workers[workerId]
-				if worker == nil {
-					continue
-				}
-				rank = worker.computeWeight(labels)
-				if rank < 0 {
-					continue
-				}
-			}
+		}
+
+		if qi.Sticky == sqlcv1.V1StickyStrategySOFT && isDesiredWorker {
+			rank = math.MaxInt
 		}
 
 		ranked = append(ranked, rankedWorker{id: workerId, rank: rank})

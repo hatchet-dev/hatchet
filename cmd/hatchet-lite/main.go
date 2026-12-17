@@ -53,7 +53,7 @@ var rootCmd = &cobra.Command{
 }
 
 // Version will be linked by an ldflag during build
-var Version = "v0.1.0-alpha.0"
+var Version = engine.DefaultVersion
 
 // shutdownTimeout bounds how long hatchet-lite waits for the engine and API cleanups after an interrupt.
 const shutdownTimeout = 30 * time.Second

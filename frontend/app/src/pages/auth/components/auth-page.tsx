@@ -2,7 +2,11 @@ import useApiMeta from '../hooks/use-api-meta';
 import useErrorParam from '../hooks/use-error-param';
 import { AuthLayout } from './auth-layout';
 import { AuthLegalText } from './auth-legal-text';
-import { OrContinueWith, SocialAuthButtons } from './social-auth';
+import {
+  OrContinueWith,
+  SOCIAL_AUTH_PROVIDERS,
+  SocialAuthButtons,
+} from './social-auth';
 import { HatchetLogo } from '@/components/v1/ui/hatchet-logo';
 import { Loading } from '@/components/v1/ui/loading';
 import React, { useState } from 'react';
@@ -28,15 +32,9 @@ export function AuthPage({
 
   const schemes = meta?.auth?.schemes || [];
   const basicEnabled = schemes.includes('basic');
-  const googleEnabled = schemes.includes('google');
-  const githubEnabled = schemes.includes('github');
-  const ssoEnabled = schemes.includes('sso');
-
-  const providers = [
-    googleEnabled && 'google',
-    githubEnabled && 'github',
-    ssoEnabled && 'sso',
-  ].filter(Boolean) as ('google' | 'github' | 'sso')[];
+  const providers = SOCIAL_AUTH_PROVIDERS.filter((provider) =>
+    schemes.includes(provider),
+  );
 
   const localAuthVisible = showLocalAuth ?? basicEnabled;
   const sections = [

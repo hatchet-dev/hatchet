@@ -1,18 +1,6 @@
 import cloudflare from '@cloudflare/oxlint-config';
 import { defineConfig } from 'oxlint';
 
-// Temporarily off: each fails on existing code. They get enabled one per
-// commit, with fixes, or stay off with a reason beside them.
-const migrationPending = {
-  'typescript/no-explicit-any': 'off',
-  'typescript/no-unsafe-argument': 'off',
-  'typescript/no-unsafe-assignment': 'off',
-  'typescript/no-unsafe-call': 'off',
-  'typescript/no-unsafe-member-access': 'off',
-  'typescript/no-unsafe-return': 'off',
-  'typescript/no-unsafe-type-assertion': 'off',
-} as const;
-
 export default defineConfig({
   extends: [cloudflare],
   env: cloudflare.env,
@@ -81,7 +69,6 @@ export default defineConfig({
         ],
       },
     ],
-    ...migrationPending,
   },
   overrides: [
     {
@@ -149,6 +136,8 @@ export default defineConfig({
         'storybook/use-storybook-testing-library': 'error',
         // Play functions assert on spied methods, as the preset allows in tests.
         'typescript/unbound-method': 'off',
+        // Stories cast partial fixtures, as tests do.
+        'typescript/no-unsafe-type-assertion': 'off',
       },
     },
     {
@@ -159,9 +148,6 @@ export default defineConfig({
         'react/rules-of-hooks': 'off',
         'typescript/no-explicit-any': 'off',
         'typescript/no-non-null-assertion': 'off',
-        'typescript/no-unsafe-argument': 'off',
-        'typescript/no-unsafe-assignment': 'off',
-        'typescript/no-unsafe-member-access': 'off',
         'typescript/only-throw-error': 'off',
         'typescript/unbound-method': 'off',
       },
@@ -195,7 +181,5 @@ export default defineConfig({
       files: ['src/components/v1/ui/**'],
       rules: { 'import/no-namespace': 'off' },
     },
-    // The preset re-enables some of these in its own file overrides.
-    { files: ['**/*'], rules: migrationPending },
   ],
 });

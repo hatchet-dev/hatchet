@@ -14,7 +14,7 @@ import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { usePagination } from '@/hooks/use-pagination';
 import { useZodColumnFilters } from '@/hooks/use-zod-column-filters';
 import { queries } from '@/lib/api';
-import type { WorkerStatus } from '@/lib/api/generated/data-contracts';
+import { WorkerStatus } from '@/lib/api/generated/data-contracts';
 import { docsPages } from '@/lib/generated/docs';
 import { appRoutes } from '@/router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -25,12 +25,12 @@ import { z } from 'zod';
 
 const workersQuerySchema = z
   .object({
-    s: z.array(z.enum(['ACTIVE', 'INACTIVE', 'PAUSED'])).optional(), // status
+    s: z.array(z.nativeEnum(WorkerStatus)).optional(), // status
     l: z.array(z.string()).optional(), // labels
   })
   .default({})
   .transform((data) => ({
-    s: data.s ?? ['ACTIVE', 'PAUSED'],
+    s: data.s ?? [WorkerStatus.ACTIVE, WorkerStatus.PAUSED],
     l: data.l ?? [],
   }));
 
@@ -96,7 +96,7 @@ function WorkersTable() {
     ...queries.workers.list(tenantId, {
       offset,
       limit,
-      statuses: statuses as WorkerStatus[],
+      statuses,
       labels: labels.length > 0 ? labels : undefined,
       includeOperators: showOperators || undefined,
     }),

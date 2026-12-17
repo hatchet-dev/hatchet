@@ -1,0 +1,47 @@
+name: SDK E2E
+on:
+  pull_request:
+    paths:
+      - ".github/**"
+      - "hack/ci/compose.sh"
+      - "hack/ci/wait-for-http.sh"
+      - "hack/ci/pytest_shard.py"
+      - "api/**"
+      - "api-contracts/**"
+      - "internal/**"
+      - "pkg/**"
+      - "sdks/python/**"
+      - "sdks/ruby/**"
+      - "hack/ci/typescript-e2e.sh"
+      - "sdks/typescript/**"
+      - "sdks/typescript-serverless/**"
+      - "sdks/typescript-sandbox/**"
+      - "sdks/typescript-pi-durable/**"
+      - "examples/serverless/cloudflare-workers/**"
+
+permissions:
+  contents: read
+
+jobs:
+  binaries:
+    uses: ./.github/workflows/sdk-binaries.yml
+
+  python:
+    needs: binaries
+    if: needs.binaries.outputs.python == 'true'
+    uses: ./.github/workflows/sdk-python-e2e.yml
+
+  ruby:
+    needs: binaries
+    if: needs.binaries.outputs.ruby == 'true'
+    uses: ./.github/workflows/sdk-ruby-e2e.yml
+
+  typescript:
+    needs: binaries
+    if: needs.binaries.outputs.typescript == 'true'
+    uses: ./.github/workflows/sdk-typescript-e2e.yml
+
+  pi-durable:
+    needs: binaries
+    if: needs.binaries.outputs.typescript == 'true'
+    uses: ./.github/workflows/sdk-pi-durable-e2e.yml

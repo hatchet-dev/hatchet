@@ -1,7 +1,7 @@
 import styles from './banana-mode.module.css';
 import { useBananaMode, useBananaRain } from './use-banana-mode';
+import { cssVariables } from '@/lib/utils';
 import { useEffect, useState } from 'react';
-import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 
 type Raindrop = {
@@ -35,14 +35,12 @@ function Rain({ drops }: { drops: Raindrop[] }) {
     <span
       key={drop.id}
       className={styles.banana}
-      style={
-        {
-          '--left': drop.left,
-          '--delay': drop.delay,
-          '--duration': drop.duration,
-          '--size': drop.size,
-        } as CSSProperties
-      }
+      style={cssVariables({
+        '--left': drop.left,
+        '--delay': drop.delay,
+        '--duration': drop.duration,
+        '--size': drop.size,
+      })}
     >
       🍌
     </span>
