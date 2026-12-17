@@ -317,6 +317,20 @@ INSERT INTO v2_task_version_slot_request (
     @units::integer
 );
 
+-- name: ListTaskVersionSlotRequests :many
+-- The slot types a version needs free on its worker, with the units of each. Every registered
+-- version has at least one row: the SDKs send {default: 1} or {durable: 1} when the user declares
+-- nothing, and registration writes the same when a client sends none.
+SELECT
+    slot_type,
+    units
+FROM
+    v2_task_version_slot_request
+WHERE
+    task_version_id = @task_version_id::uuid
+ORDER BY
+    slot_type;
+
 -- name: DeleteTaskVersionWaitConditions :exec
 DELETE FROM
     v2_task_version_wait_condition
