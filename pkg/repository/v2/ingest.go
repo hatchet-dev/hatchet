@@ -1,7 +1,6 @@
 package v2
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -274,6 +273,8 @@ type RunLookup struct {
 	RetryCount int32
 	// StartedAt is nil until the run starts, FinishedAt until it is final
 	StartedAt, FinishedAt *time.Time
+	// FirstStepStartedAt is a live DAG run's: nil until a step starts or ends
+	FirstStepStartedAt *time.Time
 	// Final is nil while the run is live.
 	Final *FinalRun
 }
@@ -300,43 +301,6 @@ func nullTimestamptz(t *time.Time) pgtype.Timestamptz {
 	}
 
 	return pgtype.Timestamptz{Time: *t, Valid: true}
-}
-
-// run sends a batch whose only reads are its events, reads them back, closes the pipeline and
-// publishes the wake-up once the batch has committed: on its own, or as the last statements of tx
-// when the caller opened one.
-func (r *viewController) run(ctx context.Context, p *Pipeline, w *wakeup, tx pgx.Tx) error {
-	var db sqlcv2.DBTX = r.pool
-
-	if tx != nil {
-		db = tx
-	}
-
-	if err := p.Send(ctx, db); err != nil {
-		return err
-	}
-
-	readErr := w.read()
-
-	if err := p.Close(); err != nil {
-		return err
-	}
-
-	if tx != nil {
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
-	}
-
-	if readErr != nil {
-		// committed, but the events could not be read back: the scheduler's tail finds them
-		r.l.Error().Err(readErr).Msg("v2 ingest: batch committed but its events could not be read back")
-		return nil
-	}
-
-	w.publish(ctx)
-
-	return nil
 }
 
 func (r *viewController) CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) ([]IdempotencyCollision, error) {
@@ -482,7 +446,7 @@ func childClaimKey(parentID uuid.UUID, spawnKey string) string {
 // that loses its idempotency key is not created and gives its spawn key back
 // (ReleaseIdempotencyKeyClaims), so no key names a run that does not exist. Two statements only
 // when a batch carries both kinds of key.
-func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	winners := tasks
 
 	var collisions []IdempotencyCollision
@@ -559,7 +523,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 // and returns the tasks that hold theirs and a collision for each task that lost (child marks a
 // spawn key's). Two tasks of the batch asking for one key are one claim, for the one whose claim
 // expires later; the other collides with it.
-func (r *viewController) claimKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, keyOf func(*CreateTaskOpts) (string, pgtype.Timestamptz, bool), child bool) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+func (r *viewController) claimKeys(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, keyOf func(*CreateTaskOpts) (string, pgtype.Timestamptz, bool), child bool) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	type candidate struct {
 		task      *CreateTaskOpts
 		expiresAt pgtype.Timestamptz
@@ -709,134 +673,141 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 		keyed++
 	}
 
-	// a batch with keys to claim is an explicit transaction: the claim is its first round trip,
-	// the events and the views its second
 	var (
-		tx         pgx.Tx
 		collisions []IdempotencyCollision
+		op         = &writeOp{}
+		// started: the spawn carries its parent's start, and the parent has not started yet
+		started bool
 	)
-
-	if keyed > 0 {
-		if tx, err = r.pool.Begin(ctx); err != nil {
-			return nil, err
-		}
-
-		defer tx.Rollback(ctx) // nolint:errcheck
-
-		if tasks, collisions, err = r.claimIdempotencyKeys(ctx, tx, tenantID, namespace, tasks, now); err != nil {
-			return nil, err
-		}
-
-		// a durable spawn's ack has no place for a child that was not created: the spawn fails
-		// whole, and the rollback gives the claims back. A collision with a sibling of the same
-		// spawn names a run the rollback removes, so it is refused as such.
-		if spawn != nil && len(collisions) > 0 {
-			siblings := make(map[uuid.UUID]struct{}, len(tasks))
-
-			for _, t := range tasks {
-				siblings[t.ID] = struct{}{}
-			}
-
-			for _, c := range collisions {
-				if _, ok := siblings[c.ExistingTaskID]; ok {
-					return nil, fmt.Errorf("%w: %q", ErrIdempotencyKeyShared, c.Key)
-				}
-			}
-
-			return nil, &IdempotencyCollisionError{Collisions: collisions}
-		}
-	}
-
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
 
 	if spawn != nil {
-		if spawn.StartedAt != nil {
-			// the active row before the durable log row: the order every writer locks them in. A
-			// worker's held start applies to an assigned task; a DAG run's start is the scheduler's,
-			// on a run no worker holds (QUEUED).
-			lock := sqlcv2.LockTaskParams{TenantID: tenantID, TaskID: spawn.TaskID, Attempt: nullInt4(spawn.Attempt)}
+		op.locks = extendLocks(*spawn)
+	}
 
-			if !spawn.DAG {
-				lock.Statuses = workerStatuses
-			}
-
-			r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{lock})
-		}
-
-		// the parent's log row: the current invocation, extending the log at its end. Locked before
-		// any event of the parent's topic takes an id.
-		r.queries.LockDurableTask(ctx, p.DB(), []sqlcv2.LockDurableTaskParams{{
-			TenantID:        tenantID,
-			TaskID:          spawn.TaskID,
-			InvocationCount: spawn.InvocationCount,
-			LatestNodeID:    tasks[0].NodeID - 1,
-		}})
-
-		if spawn.StartedAt != nil {
-			appendStarted := r.appendTaskStarted
-
-			if spawn.DAG {
-				appendStarted = r.appendDAGRunStarted
-			}
-
-			if err := appendStarted(ctx, p, w, spawn.TaskID, spawn.Attempt, *spawn.StartedAt); err != nil {
-				return nil, err
-			}
+	for _, t := range tasks {
+		if t.replay != nil {
+			op.locks.finals = append(op.locks.finals, t.ID)
 		}
 	}
 
-	// the events ahead of the tasks they triggered: a reader of the log sees the cause first
-	for _, event := range events {
-		header := UserEventHeader{Namespace: namespace, Key: event.Key, AdditionalMetadata: event.AdditionalMetadata, TriggeringWebhookName: event.TriggeringWebhookName, Scope: event.Scope}
+	if keyed > 0 {
+		// the claims are a round trip of their own, inside the write's transaction
+		op.prepare = func(ctx context.Context, db sqlcv2.DBTX, _ *lockedRows) error {
+			var err error
 
-		if enumerables.HasKey(filtered, event.Key) && json.Valid(event.Payload) {
-			header.Payload = event.Payload
-		}
+			if tasks, collisions, err = r.claimIdempotencyKeys(ctx, db, tenantID, namespace, tasks, now); err != nil {
+				return err
+			}
 
-		if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, header, event.Payload); err != nil {
-			return nil, err
+			// a durable spawn's ack has no place for a child that was not created: the spawn fails
+			// whole, and the rollback gives the claims back. A collision with a sibling of the same
+			// spawn names a run the rollback removes, so it is refused as such.
+			if spawn != nil && len(collisions) > 0 {
+				siblings := make(map[uuid.UUID]struct{}, len(tasks))
+
+				for _, t := range tasks {
+					siblings[t.ID] = struct{}{}
+				}
+
+				for _, c := range collisions {
+					if _, ok := siblings[c.ExistingTaskID]; ok {
+						return fmt.Errorf("%w: %q", ErrIdempotencyKeyShared, c.Key)
+					}
+				}
+
+				return &IdempotencyCollisionError{Collisions: collisions}
+			}
+
+			return nil
 		}
 	}
 
-	for i := range tasks {
-		t := &tasks[i]
+	op.guard = func(s *lockedRows) error {
+		if spawn != nil && len(tasks) > 0 {
+			var err error
 
-		var entry *entryOf
-
-		if spawn != nil {
-			entry = &entryOf{TaskID: spawn.TaskID, InvocationCount: spawn.InvocationCount, DAG: spawn.DAG}
-		}
-
-		if err := r.queueTask(ctx, p, w, tenantID, namespace, place, now, t, entry); err != nil {
-			return nil, err
-		}
-
-		if t.Final != nil && spawn != nil {
-			// its entry is satisfied in the same batch; the scheduler routes it to the parent
-			_, err := r.queueFinal(ctx, p, w, tenantID, place, FinalizeTaskOpts{
-				TaskID:       t.ID,
-				Status:       t.Final.Status,
-				Payload:      t.Final.Payload,
-				ErrorMessage: t.Final.Error,
-				Reason:       "created_final",
-				Waiter:       &Waiter{TaskID: spawn.TaskID, NodeID: t.NodeID, DAG: spawn.DAG},
-			})
-
-			if err != nil {
-				return nil, err
+			if started, err = s.extend(*spawn, tasks[0].NodeID-1, tasks[len(tasks)-1].NodeID); err != nil {
+				return err
 			}
 		}
+
+		for _, t := range tasks {
+			if t.replay == nil {
+				continue
+			}
+
+			// a DAG step run again under its own id: it must still be final
+			if err := s.replay(t.ID, t.replay.attempt); err != nil {
+				return err
+			}
+		}
+
+		return nil
 	}
 
-	telemetry.WithAttributes(span,
-		telemetry.AttributeKV{Key: "v2.events", Value: len(events)},
-		telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
-		telemetry.AttributeKV{Key: "v2.idempotency_collisions", Value: len(collisions)},
-		telemetry.AttributeKV{Key: "v2.statements", Value: p.Len()},
-	)
+	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
+		if started {
+			if err := r.queueTaskStarted(ctx, p, w, place, spawn.TaskID, spawn.Attempt, *spawn.StartedAt); err != nil {
+				return err
+			}
+		}
 
-	if err := r.run(ctx, p, w, tx); err != nil {
+		// the events ahead of the tasks they triggered: a reader of the log sees the cause first
+		for _, event := range events {
+			header := UserEventHeader{Namespace: namespace, Key: event.Key, AdditionalMetadata: event.AdditionalMetadata, TriggeringWebhookName: event.TriggeringWebhookName, Scope: event.Scope}
+
+			if enumerables.HasKey(filtered, event.Key) && json.Valid(event.Payload) {
+				header.Payload = event.Payload
+			}
+
+			if err := w.append(ctx, r.log, p, event.ID, EventKindUserEventReceived, header, event.Payload); err != nil {
+				return err
+			}
+		}
+
+		for i := range tasks {
+			t := &tasks[i]
+
+			var entry *entryOf
+
+			if spawn != nil {
+				entry = &entryOf{TaskID: spawn.TaskID, InvocationCount: spawn.InvocationCount, DAG: spawn.DAG}
+			}
+
+			if err := r.queueTask(ctx, p, w, tenantID, namespace, place, now, t, entry); err != nil {
+				return err
+			}
+
+			if t.Final != nil && spawn != nil {
+				// its entry is satisfied in the same batch; the scheduler routes it to the parent
+				_, err := r.queueFinal(ctx, s, p, w, place, FinalizeTaskOpts{
+					TaskID:       t.ID,
+					Status:       t.Final.Status,
+					Payload:      t.Final.Payload,
+					ErrorMessage: t.Final.Error,
+					Reason:       "created_final",
+					Waiter:       &Waiter{TaskID: spawn.TaskID, NodeID: t.NodeID, DAG: spawn.DAG},
+				}, false)
+
+				if err != nil {
+					return err
+				}
+			}
+		}
+
+		telemetry.WithAttributes(span,
+			telemetry.AttributeKV{Key: "v2.events", Value: len(events)},
+			telemetry.AttributeKV{Key: "v2.tasks", Value: len(tasks)},
+			telemetry.AttributeKV{Key: "v2.idempotency_collisions", Value: len(collisions)},
+			telemetry.AttributeKV{Key: "v2.statements", Value: p.Len()},
+		)
+
+		return nil
+	}
+
+	// a refusal (another invocation, a log extended since, a parent no longer with its worker, a
+	// replayed step no longer final) comes back as is
+	if err := r.one(ctx, tenantID, place, op); err != nil {
 		return nil, fmt.Errorf("could not create tasks: %w", err)
 	}
 
@@ -1132,62 +1103,9 @@ func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, name
 		return err
 	}
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
-
-	// the active row, then the durable log row (a durable task's; nothing for a plain one): the
-	// order every writer of a task's topic locks them in
-	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{{TenantID: tenantID, TaskID: taskID, Statuses: workerStatuses, Attempt: nullInt4(attempt)}})
-	r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: taskID, TenantID: tenantID}})
-
-	if err := r.appendTaskStarted(ctx, p, w, taskID, attempt, time.Now()); err != nil {
-		return err
-	}
-
-	// a refused lock (the task finished before its start was recorded, is not assigned, or the
-	// attempt is not the worker's) comes back as is: IsTaskNotActive
-	return r.run(ctx, p, w, nil)
-}
-
-// workerStatuses are the statuses in which a task is assigned to a worker. A worker's report
-// applies only then: a task that is queued again, because Postgres lost its assignment in a crash,
-// refuses the report of the worker that still runs it (V2T02).
-var workerStatuses = []string{string(sqlcv2.V2RunActiveStatusASSIGNED), string(sqlcv2.V2RunActiveStatusRUNNING)}
-
-// appendTaskStarted queues TASK_STARTED and its projection, for a task whose active row the batch has
-// locked. A task has one start: both apply only while the row is ASSIGNED, so a start that is
-// reported twice, or that a later request carries after it was written, adds nothing and the batch
-// goes on. started_at is the time in the event's header.
-func (r *viewController) appendTaskStarted(ctx context.Context, p *Pipeline, w *wakeup, taskID uuid.UUID, attempt *int32, at time.Time) error {
-	if err := w.appendWhileAssigned(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: at}, nil); err != nil {
-		return err
-	}
-
-	r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
-		StartedAt:     pgtype.Timestamptz{Time: at, Valid: true},
-		EventSequence: w.place.EventSequence,
-		ChunkID:       w.place.ChunkID,
-		ID:            taskID,
-	}})
-
-	return nil
-}
-
-// appendDAGRunStarted queues a DAG run's TASK_STARTED and its projection, QUEUED to RUNNING, for a
-// run whose active row the batch has locked: the scheduler writes it with the run's first steps.
-func (r *viewController) appendDAGRunStarted(ctx context.Context, p *Pipeline, w *wakeup, taskID uuid.UUID, attempt *int32, at time.Time) error {
-	if err := w.append(ctx, r.log, p, taskID, EventKindTaskStarted, ReportHeader{Attempt: attempt, At: at}, nil); err != nil {
-		return err
-	}
-
-	r.queries.UpdateActiveDAGRunStarted(ctx, p.DB(), []sqlcv2.UpdateActiveDAGRunStartedParams{{
-		StartedAt:     pgtype.Timestamptz{Time: at, Valid: true},
-		EventSequence: w.place.EventSequence,
-		ChunkID:       w.place.ChunkID,
-		ID:            taskID,
-	}})
-
-	return nil
+	// a refusal (the task finished before its start was recorded, is not assigned, or the attempt
+	// is not the worker's) comes back as is: IsTaskNotActive
+	return r.one(ctx, tenantID, place, r.startOp(ctx, place, taskID, attempt, time.Now()))
 }
 
 func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (entry *SatisfiedEntry, err error) {
@@ -1203,13 +1121,6 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-finalize-task")
 	defer span.End()
 
-	// a NUL in the worker's error message is rejected by a text column and would fail the whole
-	// batch (v1 strips it too since #5774)
-	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
-		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
-		opts.ErrorMessage = &msg
-	}
-
 	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
 
 	if err != nil {
@@ -1223,167 +1134,18 @@ func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, n
 
 // finalize writes the task's final event and its projections, and returns the rows it appended.
 func (r *viewController) finalize(ctx context.Context, tenantID uuid.UUID, place Placement, opts FinalizeTaskOpts) (*SatisfiedEntry, []EventRow, error) {
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
-
-	// a task is finalized once: a second attempt finds no active row and the batch fails whole.
-	// The active row, then the task's own durable log row when it has one, then the waiter's.
-	lock := sqlcv2.LockTaskParams{TenantID: tenantID, TaskID: opts.TaskID, Attempt: nullInt4(opts.Attempt)}
-
-	if opts.FromWorker {
-		lock.Statuses = workerStatuses
-	}
-
-	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{lock})
-
-	satisfied, err := r.queueFinal(ctx, p, w, tenantID, place, opts)
+	op, entry, err := r.finalizeOp(ctx, tenantID, place, opts)
 
 	if err != nil {
 		return nil, nil, err
 	}
 
-	if err := p.Send(ctx, r.pool); err != nil {
-		return nil, nil, err
-	}
-
-	var res *SatisfiedEntry
-
-	// in queue order: the events come before the satisfied update
-	readErr := w.read()
-
-	if satisfied != nil {
-		satisfied.QueryRow(func(_ int, row *sqlcv2.UpdateDurableTaskEntrySatisfiedRow, err error) {
-			if err != nil {
-				// no row: the waiting task is already final and nobody is left to tell
-				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
-					readErr = err
-				}
-
-				return
-			}
-
-			res = &SatisfiedEntry{
-				Waiter:          *opts.Waiter,
-				TenantID:        tenantID,
-				InvocationCount: row.InvocationCount,
-				SatisfiedOrder:  row.LatestSatisfiedOrder,
-				Status:          string(opts.Status),
-				Payload:         opts.Payload,
-				Trace:           telemetry.GetCarrier(ctx),
-			}
-		})
-	}
-
-	if err := p.Close(); err != nil {
-		// a refused lock (already final, not assigned, or not the worker's attempt) comes back as is: IsTaskNotActive
+	// a refusal (already final, not assigned, or not the worker's attempt) comes back as is: IsTaskNotActive
+	if err := r.one(ctx, tenantID, place, op); err != nil {
 		return nil, nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
 	}
 
-	if readErr != nil {
-		return nil, nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, readErr)
-	}
-
-	rows := w.rows()
-
-	w.publish(ctx)
-
-	if opts.DeliveredBy == nil {
-		// routed by the scheduler
-		return nil, rows, nil
-	}
-
-	return res, rows, nil
-}
-
-// queueFinal queues the task's final event and its projections, after the caller's lock of the
-// task's active row: the task's own durable log row, then the waiter's. It returns the waiter's
-// satisfied update when there is a waiter.
-func (r *viewController) queueFinal(ctx context.Context, p *Pipeline, w *wakeup, tenantID uuid.UUID, place Placement, opts FinalizeTaskOpts) (*sqlcv2.UpdateDurableTaskEntrySatisfiedBatchResults, error) {
-	kind, ok := finalEventKinds[opts.Status]
-
-	if !ok {
-		return nil, fmt.Errorf("no event kind for final status %s", opts.Status)
-	}
-
-	r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.TaskID, TenantID: tenantID}})
-
-	if opts.StartedAt != nil {
-		// the carried start, unless the task's start is already written. The row leaves with this
-		// batch, so the start has no projection of its own: the finalized row takes started_at below.
-		if err := w.appendWhileAssigned(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
-			return nil, err
-		}
-	}
-
-	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: cmp.Or(opts.Reason, "worker_report"), Error: opts.ErrorMessage, StepErrors: opts.StepErrors}
-
-	if opts.Waiter != nil {
-		header.SatisfiedWaiter = &SatisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
-	}
-
-	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
-		return nil, err
-	}
-
-	// a key claimed under the STATUS method is released by the final status (v1's
-	// ReleaseIdempotencyKeys): while the active row, which holds the key, is still there
-	r.queries.ReleaseIdempotencyKey(ctx, p.DB(), []uuid.UUID{opts.TaskID})
-
-	r.queries.FinalizeTask(ctx, p.DB(), []sqlcv2.FinalizeTaskParams{{
-		ID:            opts.TaskID,
-		Status:        sqlcv2.V2RunFinalStatus(opts.Status),
-		StartedAt:     nullTimestamptz(opts.StartedAt),
-		ErrorMessage:  nullTextPtr(opts.ErrorMessage),
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-	}})
-
-	if opts.IsDurable {
-		// the durable log row before its wait conditions: the order every writer locks them in
-		r.queries.DeleteDurableTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
-		r.queries.DeleteWaitConditionsForTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
-	}
-
-	if opts.Waiter == nil {
-		return nil, nil
-	}
-
-	// The task's end satisfies the entry of the task that waits on it. Both events commit
-	// together, so there is no state in which the child is final and the parent's entry is
-	// not. The waiter's row is locked before its event takes an id, so two children ending at
-	// once satisfy its entries in commit order. The entry references the task that satisfied
-	// it; the body is copied for a DAG run only. A waiter that is already final (the dispatcher still holds
-	// the waiter from the assignment) has no row: nothing is appended to its topic, so its
-	// final event stays its last, and the update below finds no row.
-	r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
-
-	entry := DurableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID, DAG: opts.Waiter.DAG}
-
-	var body []byte
-
-	if opts.Waiter.DAG {
-		// a DAG run is moved on from its own topic alone: the step's output and error go with it
-		entry.Error = opts.ErrorMessage
-		body = opts.Payload
-	}
-
-	if err := w.appendWhileWaiting(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, body); err != nil {
-		return nil, err
-	}
-
-	satisfied := r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
-		EventSequence: place.EventSequence,
-		ChunkID:       place.ChunkID,
-		TaskID:        opts.Waiter.TaskID,
-	}})
-
-	r.queries.DeleteWaitCondition(ctx, p.DB(), []sqlcv2.DeleteWaitConditionParams{{
-		TaskID:        opts.Waiter.TaskID,
-		DurableNodeID: opts.Waiter.NodeID,
-		WaitForTaskID: opts.TaskID,
-	}})
-
-	return satisfied, nil
+	return delivery(op, entry, opts), op.rows(), nil
 }
 
 func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error) {
@@ -1488,6 +1250,7 @@ func (r *viewController) LookupRuns(ctx context.Context, tenantID uuid.UUID, ids
 	for _, row := range rows {
 		run := &RunLookup{ID: row.ID, Namespace: row.Namespace, DisplayName: row.DisplayName, ActionID: row.ActionID.String, Status: row.Status, CreatedEventID: row.CreatedEventID, RetryCount: row.RetryCount}
 		run.StartedAt, run.FinishedAt = timestamptzPtr(row.StartedAt), timestamptzPtr(row.FinishedAt)
+		run.FirstStepStartedAt = timestamptzPtr(row.FirstStepStartedAt)
 
 		// every chunk of the ranges, in order; the ranges are canonical [lower, upper)
 		for _, rg := range row.ChunkRanges {

@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -21,22 +20,32 @@ func (r *viewController) CreateMemo(ctx context.Context, tenantID uuid.UUID, nam
 		return err
 	}
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
-
 	entry := DurableEntryHeader{NodeID: nodeID, InvocationCount: parent.InvocationCount, Kind: DurableEntryKindMemo, TaskID: parent.TaskID, Key: MemoEntryKey(key)}
 
-	if err := r.appendEntry(ctx, p, w, place, tenantID, parent, nodeID-1, entry); err != nil {
+	op := &writeOp{locks: extendLocks(parent)}
+
+	var started bool
+
+	op.guard = func(s *lockedRows) error {
+		var err error
+		started, err = s.extend(parent, nodeID-1, nodeID)
+
 		return err
 	}
 
-	if payload != nil {
-		if err := r.appendMemoResult(ctx, p, w, place, parent.TaskID, nodeID, payload); err != nil {
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if err := r.queueEntry(ctx, p, w, place, parent, nodeID-1, entry, started); err != nil {
 			return err
 		}
+
+		if payload == nil {
+			return nil
+		}
+
+		return r.appendMemoResult(ctx, p, w, place, parent.TaskID, nodeID, payload)
 	}
 
-	return r.run(ctx, p, w, nil)
+	return r.one(ctx, tenantID, place, op)
 }
 
 // CompleteMemo records the value the worker computed for a memo entry of its current invocation.
@@ -50,16 +59,17 @@ func (r *viewController) CompleteMemo(ctx context.Context, tenantID uuid.UUID, n
 		return err
 	}
 
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
+	op := &writeOp{locks: locks{durables: []uuid.UUID{taskID}}}
 
-	r.queries.LockDurableInvocation(ctx, p.DB(), []sqlcv2.LockDurableInvocationParams{{TenantID: tenantID, TaskID: taskID, InvocationCount: invocation}})
-
-	if err := r.appendMemoResult(ctx, p, w, place, taskID, nodeID, payload); err != nil {
-		return err
+	op.guard = func(s *lockedRows) error {
+		return s.durable(taskID, durableComplete, invocation, 0, 0)
 	}
 
-	return r.run(ctx, p, w, nil)
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		return r.appendMemoResult(ctx, p, w, place, taskID, nodeID, payload)
+	}
+
+	return r.one(ctx, tenantID, place, op)
 }
 
 // appendMemoResult satisfies a memo entry with its value. The worker that computed it has it

@@ -551,7 +551,9 @@ WITH candidates AS (
         a.id,
         a.task_version_id,
         a.root_task_id,
-        CASE WHEN a.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING' ELSE 'QUEUED' END AS status,
+        a.status::text AS status,
+        false AS is_final,
+        a.first_step_started_at,
         a.parent_task_id,
         a.triggering_event_id,
         a.additional_metadata,
@@ -568,6 +570,8 @@ WITH candidates AS (
         f.task_version_id,
         f.root_task_id,
         CASE WHEN f.status = 'SKIPPED' THEN 'COMPLETED' ELSE f.status::text END,
+        true,
+        NULL::timestamptz,
         f.parent_task_id,
         f.triggering_event_id,
         f.additional_metadata,
@@ -591,7 +595,16 @@ LEFT JOIN
     v2_task_version pv ON pv.id = ds.dag_task_version_id
 WHERE
     (CASE WHEN $1::boolean THEN NOT EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id) ELSE c.root_task_id = c.id END)
-    AND ($2::text[] IS NULL OR c.status = ANY($2::text[]))
+    AND (
+        $2::text[] IS NULL
+        OR CASE
+            WHEN c.is_final THEN c.status
+            -- a DAG run is held by its operator from its assignment on, and queued until a step starts
+            WHEN c.root_task_id = c.id AND EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id) THEN CASE WHEN c.first_step_started_at IS NULL THEN 'QUEUED' ELSE 'RUNNING' END
+            WHEN c.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING'
+            ELSE 'QUEUED'
+        END = ANY($2::text[])
+    )
     AND ($3::jsonb IS NULL OR c.additional_metadata @> $3::jsonb)
     AND ($4::uuid IS NULL OR c.parent_task_id = $4::uuid)
     AND ($5::uuid IS NULL OR c.triggering_event_id = $5::uuid)
@@ -673,7 +686,8 @@ SELECT
     t.chunk_ranges,
     t.retry_count,
     t.started_at,
-    NULL::timestamptz AS finished_at
+    NULL::timestamptz AS finished_at,
+    t.first_step_started_at
 FROM
     v2_active_runs t
 JOIN
@@ -695,7 +709,8 @@ SELECT
     f.chunk_ranges,
     f.retry_count,
     f.started_at,
-    f.finalized_at AS finished_at
+    f.finalized_at AS finished_at,
+    NULL::timestamptz AS first_step_started_at
 FROM
     v2_finalized_runs f
 JOIN
@@ -711,19 +726,20 @@ type ListRunsParams struct {
 }
 
 type ListRunsRow struct {
-	ID               uuid.UUID                                    `json:"id"`
-	Namespace        string                                       `json:"namespace"`
-	DisplayName      string                                       `json:"display_name"`
-	ActionID         pgtype.Text                                  `json:"action_id"`
-	Status           string                                       `json:"status"`
-	IsFinal          bool                                         `json:"is_final"`
-	ErrorMessage     pgtype.Text                                  `json:"error_message"`
-	CreatedEventID   int64                                        `json:"created_event_id"`
-	FinalizedEventID pgtype.Int8                                  `json:"finalized_event_id"`
-	ChunkRanges      pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
-	RetryCount       int32                                        `json:"retry_count"`
-	StartedAt        pgtype.Timestamptz                           `json:"started_at"`
-	FinishedAt       pgtype.Timestamptz                           `json:"finished_at"`
+	ID                 uuid.UUID                                    `json:"id"`
+	Namespace          string                                       `json:"namespace"`
+	DisplayName        string                                       `json:"display_name"`
+	ActionID           pgtype.Text                                  `json:"action_id"`
+	Status             string                                       `json:"status"`
+	IsFinal            bool                                         `json:"is_final"`
+	ErrorMessage       pgtype.Text                                  `json:"error_message"`
+	CreatedEventID     int64                                        `json:"created_event_id"`
+	FinalizedEventID   pgtype.Int8                                  `json:"finalized_event_id"`
+	ChunkRanges        pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
+	RetryCount         int32                                        `json:"retry_count"`
+	StartedAt          pgtype.Timestamptz                           `json:"started_at"`
+	FinishedAt         pgtype.Timestamptz                           `json:"finished_at"`
+	FirstStepStartedAt pgtype.Timestamptz                           `json:"first_step_started_at"`
 }
 
 // The runs a run subscription (SubscribeToWorkflowRuns, SubscribeToWorkflowEvents) or GetRunDetails
@@ -760,6 +776,7 @@ func (q *Queries) ListRuns(ctx context.Context, db DBTX, arg ListRunsParams) ([]
 			&i.RetryCount,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.FirstStepStartedAt,
 		); err != nil {
 			return nil, err
 		}

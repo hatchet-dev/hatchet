@@ -20,6 +20,8 @@ type Repository interface {
 	Operators() OperatorRepository
 	// OLAP is the API's read model of v2 tenants and the writer that keeps it (05b-olap-core.md).
 	OLAP() OLAPRepository
+	// MaxConns is the size of the repository's connection pool.
+	MaxConns() int32
 }
 
 type sharedRepository struct {
@@ -39,6 +41,7 @@ type repositoryImpl struct {
 	views      ViewController
 	operators  OperatorRepository
 	olap       OLAPRepository
+	pool       *pgxpool.Pool
 }
 
 // RepositoryOpt tunes the repository.
@@ -80,6 +83,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
 		partitions: partitions,
 		views:      views,
+		pool:       pool,
 		operators:  newOperatorRepository(shared),
 		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism),
 	}
@@ -92,3 +96,4 @@ func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
 func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
 func (r *repositoryImpl) OLAP() OLAPRepository           { return r.olap }
+func (r *repositoryImpl) MaxConns() int32                { return r.pool.Config().MaxConns }

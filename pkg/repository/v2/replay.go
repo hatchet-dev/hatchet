@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
@@ -46,6 +47,84 @@ func (r *viewController) ReplayRuns(ctx context.Context, tenantID uuid.UUID, ids
 	}
 
 	return replayed, nil
+}
+
+// replayChunks are the chunks a replayed run's topic may hold events in: from its first to the
+// partition's current one.
+func replayChunks(place Placement, run *RunLookup) []int64 {
+	var chunks []int64
+
+	for chunk := run.Chunks[0]; chunk <= max(place.ChunkID, run.Chunks[len(run.Chunks)-1]); chunk++ {
+		chunks = append(chunks, chunk)
+	}
+
+	return chunks
+}
+
+// observe moves where a replay goes on from past one of the run's events: the attempt after every
+// one it was assigned on, its last invocation and its durable log's last node.
+func (from *replayOf) observe(kind EventKind, header []byte) error {
+	switch kind { // nolint: exhaustive // the events a replay goes on from
+	case EventKindTaskAssigned:
+		var h TaskAssignedHeader
+
+		if err := json.Unmarshal(header, &h); err != nil {
+			return err
+		}
+
+		from.invocationCount = max(from.invocationCount, h.InvocationCount)
+		from.attempt = max(from.attempt, h.Attempt+1)
+	case EventKindTaskCreated:
+		var h TaskCreatedHeader
+
+		if err := json.Unmarshal(header, &h); err != nil {
+			return err
+		}
+
+		// a run that ended without being assigned goes on past the attempt it was created on
+		from.attempt = max(from.attempt, h.Attempt+1)
+	case EventKindDurableEntryCreated:
+		var h DurableEntryHeader
+
+		if err := json.Unmarshal(header, &h); err != nil {
+			return err
+		}
+
+		from.latestNode = max(from.latestNode, h.NodeID)
+	}
+
+	return nil
+}
+
+// replayPoint is where a finalized run's replay goes on from, read from its topic.
+func (r *viewController) replayPoint(ctx context.Context, tenantID uuid.UUID, run *RunLookup) (*replayOf, error) {
+	place, err := r.partitions.Resolve(ctx, tenantID, run.Namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	events, err := r.topicEvents(ctx, place, run)
+
+	if err != nil {
+		return nil, err
+	}
+
+	from := &replayOf{chunks: replayChunks(place, run)}
+
+	for _, ev := range events {
+		header, err := HeaderOf(ev.Payload)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if err := from.observe(EventKind(ev.Kind), header); err != nil {
+			return nil, err
+		}
+	}
+
+	return from, nil
 }
 
 // replayRun replays the run; fromStep, for a DAG run, is the task of the step it is replayed from.
@@ -88,14 +167,16 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 		steps = make(map[int64]*keptStep)
 	)
 
-	for chunk := run.Chunks[0]; chunk <= max(place.ChunkID, run.Chunks[len(run.Chunks)-1]); chunk++ {
-		from.chunks = append(from.chunks, chunk)
-	}
+	from.chunks = replayChunks(place, run)
 
 	for _, ev := range events {
 		header, err := HeaderOf(ev.Payload)
 
 		if err != nil {
+			return id, false, err
+		}
+
+		if err := from.observe(EventKind(ev.Kind), header); err != nil {
 			return id, false, err
 		}
 
@@ -112,23 +193,12 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 			}
 
 			clear(steps)
-		case EventKindTaskAssigned:
-			var h TaskAssignedHeader
-
-			if err := json.Unmarshal(header, &h); err != nil {
-				return id, false, err
-			}
-
-			from.invocationCount = max(from.invocationCount, h.InvocationCount)
-			from.attempt = max(from.attempt, h.Attempt+1)
 		case EventKindDurableEntryCreated:
 			var h DurableEntryHeader
 
 			if err := json.Unmarshal(header, &h); err != nil {
 				return id, false, err
 			}
-
-			from.latestNode = max(from.latestNode, h.NodeID)
 
 			if h.DAG && h.Kind != DurableEntryKindWait {
 				steps[h.NodeID] = &keptStep{entry: h}
@@ -192,33 +262,42 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 	}
 
 	now := time.Now()
-	p := NewPipeline()
-	w := r.newWakeup(tenantID, place)
+	op := &writeOp{locks: locks{finals: []uuid.UUID{id}}}
 
-	r.queries.LockFinalRun(ctx, p.DB(), []sqlcv2.LockFinalRunParams{{TenantID: tenantID, TaskID: id}})
-
-	if err := r.queueTask(ctx, p, w, tenantID, run.Namespace, place, now, t, nil); err != nil {
-		return id, false, err
+	op.guard = func(s *lockedRows) error {
+		return s.replay(id, from.attempt)
 	}
 
-	// the kept steps' entries go on the new run, after its TASK_CREATED, under the nodes the log
-	// view was reopened up to
-	for i, step := range kept {
-		node := from.latestNode - int64(len(kept)) + int64(i) + 1
-		createdEntry, satisfiedEntry := step.entry, *step.satisfied
-		createdEntry.NodeID, satisfiedEntry.NodeID = node, node
-		createdEntry.Kept = true
-
-		if err := w.append(ctx, r.log, p, id, EventKindDurableEntryCreated, createdEntry, nil); err != nil {
-			return id, false, err
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		if err := r.queueTask(ctx, p, w, tenantID, run.Namespace, place, now, t, nil); err != nil {
+			return err
 		}
 
-		if err := w.append(ctx, r.log, p, id, EventKindDurableEntrySatisfied, satisfiedEntry, step.body); err != nil {
-			return id, false, err
+		// the kept steps' entries go on the new run, after its TASK_CREATED, under the nodes the log
+		// view was reopened up to
+		for i, step := range kept {
+			node := from.latestNode - int64(len(kept)) + int64(i) + 1
+			createdEntry, satisfiedEntry := step.entry, *step.satisfied
+			createdEntry.NodeID, satisfiedEntry.NodeID = node, node
+			createdEntry.Kept = true
+
+			if err := w.append(ctx, r.log, p, id, EventKindDurableEntryCreated, createdEntry, nil); err != nil {
+				return err
+			}
+
+			if err := w.append(ctx, r.log, p, id, EventKindDurableEntrySatisfied, satisfiedEntry, step.body); err != nil {
+				return err
+			}
 		}
+
+		if len(kept) > 0 {
+			r.queries.MarkDAGRunStepEnded(ctx, p.DB(), []sqlcv2.MarkDAGRunStepEndedParams{{ID: id, At: pgtype.Timestamptz{Time: now, Valid: true}}})
+		}
+
+		return nil
 	}
 
-	if err := r.run(ctx, p, w, nil); err != nil {
+	if err := r.one(ctx, tenantID, place, op); err != nil {
 		if IsTaskNotFinal(err) {
 			return id, false, nil
 		}

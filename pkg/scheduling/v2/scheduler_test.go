@@ -94,7 +94,7 @@ func TestUnwrittenAssignmentIsDecidedAgain(t *testing.T) {
 	require.Len(t, s.pass(t0).Assignments, 1)
 
 	// no TASK_ASSIGNED came back: its guard did not hold or its pass failed
-	s.releaseUnwritten(nil)
+	s.releaseUnwritten()
 	d := s.pass(t0)
 	require.Len(t, d.Assignments, 1)
 	require.Equal(t, int32(0), d.Assignments[0].Attempt)
@@ -269,7 +269,7 @@ func TestSilentWorkerGetsNothingAndLosesItsAssignments(t *testing.T) {
 	require.Equal(t, taskID(1), d.Requeues[0].TaskID)
 
 	// a heartbeat brings it back once the verdict was refused, without a WORKER_UP
-	s.releaseUnwritten(nil)
+	s.releaseUnwritten()
 	s.apply(heartbeat(5, workerID(1), late))
 	d = s.pass(late)
 	require.Empty(t, d.Verdicts)
@@ -352,13 +352,6 @@ func TestRunningTaskIsTimedOutAtItsDeadline(t *testing.T) {
 	require.Len(t, d.Fails, 1)
 	require.Equal(t, int32(0), d.Fails[0].Attempt)
 
-	// committed in its own transaction: pending until its event is read, through passes that
-	// write nothing
-	s.releaseUnwritten([]uuid.UUID{taskID(1)})
-	require.Empty(t, s.pass(deadline.Add(11*time.Second)).Fails)
-	s.releaseUnwritten(nil)
-	require.Empty(t, s.pass(deadline.Add(12*time.Second)).Fails)
-
 	s.apply(row(7, taskID(1), repov2.EventKindTaskFailed, map[string]any{"attempt": 0, "at": deadline}))
 	require.NotContains(t, s.tasks, taskID(1))
 }
@@ -375,7 +368,7 @@ func TestFailNotWrittenIsDecidedAgain(t *testing.T) {
 	require.Len(t, s.pass(deadline).Fails, 1)
 
 	// refused, or its transaction failed: the next pass decides it again, with no wait
-	s.releaseUnwritten(nil)
+	s.releaseUnwritten()
 	require.Len(t, s.pass(deadline).Fails, 1)
 }
 

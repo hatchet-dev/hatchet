@@ -13,6 +13,7 @@ sql:
       - tail.sql
       - tasks.sql
       - workers.sql
+      - writes.sql
     schema:
       - ../../../sql/schema/v2.sql
     strict_order_by: false

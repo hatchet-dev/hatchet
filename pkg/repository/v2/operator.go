@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -82,7 +81,7 @@ func (e *ActionBudgetError) Error() string {
 // the full set, which a paused worker advertises none of. maxActions bounds what the worker's
 // operator holds across its workers; negative is no bound.
 func (r *viewController) PutWorkerActions(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, add, remove []string, maxActions int64) (added, removed int, err error) {
-	err = r.inTx(ctx, tenantID, namespace, workerID, func(tx pgx.Tx, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkerRow) error {
+	err = r.inTx(ctx, tenantID, namespace, workerID, func(tx sqlcv2.DBTX, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkersForWriteRow) error {
 		current, err := r.listActions(ctx, tx, tenantID, namespace, workerID)
 
 		if err != nil {
@@ -138,7 +137,7 @@ func (r *viewController) PutWorkerActions(ctx context.Context, tenantID uuid.UUI
 // PauseWorker stops the scheduler assigning to the worker, or lets it assign again: a paused
 // worker advertises no actions and keeps what it runs. It returns once the change is committed.
 func (r *viewController) PauseWorker(ctx context.Context, tenantID uuid.UUID, namespace string, workerID uuid.UUID, paused bool) error {
-	return r.inTx(ctx, tenantID, namespace, workerID, func(tx pgx.Tx, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkerRow) error {
+	return r.inTx(ctx, tenantID, namespace, workerID, func(tx sqlcv2.DBTX, p *Pipeline, w *wakeup, locked *sqlcv2.LockWorkersForWriteRow) error {
 		if locked.IsPaused == paused {
 			return nil
 		}
@@ -206,7 +205,7 @@ func (r *viewController) putActions(ctx context.Context, p *Pipeline, w *wakeup,
 	return nil
 }
 
-func (r *viewController) listActions(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, workerID uuid.UUID) ([]string, error) {
+func (r *viewController) listActions(ctx context.Context, tx sqlcv2.DBTX, tenantID uuid.UUID, namespace string, workerID uuid.UUID) ([]string, error) {
 	rows, err := r.queries.ListWorkerActions(ctx, tx, sqlcv2.ListWorkerActionsParams{TenantID: tenantID, Namespace: namespace, WorkerIds: []uuid.UUID{workerID}})
 
 	if err != nil {

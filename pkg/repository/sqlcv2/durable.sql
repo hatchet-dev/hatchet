@@ -1,29 +1,3 @@
--- name: LockDurableTask :batchexec
--- First statement of a batch that extends a durable task's log: locks its log row and fails the
--- batch unless the caller is the current invocation and extends the log at its end.
-SELECT
-    v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, @latest_node_id::bigint);
-
--- name: LockDurableInvocation :batchexec
--- Like LockDurableTask, for a batch that completes an entry of the log rather than extending it:
--- the caller must be the current invocation, wherever the log ends.
-SELECT
-    v2_lock_durable_task(@tenant_id::uuid, @task_id::uuid, @invocation_count::integer, NULL::bigint);
-
--- name: LockDurableTaskRow :batchexec
--- Locks a durable task's log row ahead of an event on its topic, after v2_lock_task when the batch
--- locks the active row too: every writer of the topic takes this lock (the task's own lifecycle
--- events, a child's DURABLE_ENTRY_SATISFIED), so the topic's ids are handed out in commit order. No
--- row (not a durable task, or already final) locks nothing and the batch goes on.
-SELECT
-    task_id
-FROM
-    v2_durable_task
-WHERE
-    task_id = @task_id::uuid
-    AND tenant_id = @tenant_id::uuid
-FOR UPDATE;
-
 -- name: InsertDurableTask :batchexec
 -- Created with the durable task, right after its TASK_CREATED event.
 INSERT INTO v2_durable_task (
@@ -66,7 +40,7 @@ INSERT INTO v2_durable_task (
     latest_node_id = EXCLUDED.latest_node_id;
 
 -- name: UpdateDurableTaskEntryCreated :batchexec
--- Projection of DURABLE_ENTRY_CREATED. LockDurableTask has checked the invocation and the node.
+-- Projection of DURABLE_ENTRY_CREATED.
 UPDATE
     v2_durable_task
 SET
@@ -256,57 +230,6 @@ INSERT INTO v2_wait_condition (
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
-
--- name: SatisfyWaitGuarded :batchone
--- The scheduler's DURABLE_ENTRY_SATISFIED for a wait as one statement: the task's log row is locked
--- first, then the wait's conditions are deleted, and the event is appended and projected only if
--- they were still there. No row: the task is final or the wait was satisfied already, and nothing
--- is written.
-WITH locked AS (
-    SELECT
-        task_id
-    FROM
-        v2_durable_task
-    WHERE
-        task_id = @task_id::uuid
-        AND tenant_id = @tenant_id::uuid
-    FOR UPDATE
-), satisfied AS (
-    DELETE FROM
-        v2_wait_condition w
-    USING
-        locked
-    WHERE
-        w.task_id = locked.task_id
-        AND w.durable_node_id = @node_id::bigint
-    RETURNING w.task_id
-), e AS (
-    INSERT INTO v2_stream_event (
-        tenant_namespace_id,
-        topic_id,
-        kind,
-        payload
-    )
-    SELECT
-        @tenant_namespace_id::bigint,
-        @task_id::uuid,
-        @kind::smallint,
-        @payload::bytea
-    WHERE
-        EXISTS (SELECT 1 FROM satisfied)
-    RETURNING id, inserted_at
-)
-UPDATE
-    v2_durable_task d
-SET
-    latest_satisfied_order = d.latest_satisfied_order + 1,
-    last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(d.chunk_ranges, @chunk_id::bigint)
-FROM
-    e
-WHERE
-    d.task_id = @task_id::uuid
-RETURNING e.id, e.inserted_at;
 
 -- name: GetDurableInvocation :batchone
 -- The current invocation of a durable task, for delivering an entry satisfied by another process.
