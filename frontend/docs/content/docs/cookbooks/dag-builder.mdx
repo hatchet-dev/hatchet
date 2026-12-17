@@ -22,8 +22,8 @@ We'll use two customers as an example. Acme mostly sells to big companies, so th
 
 ```mermaid
 flowchart TD
-    A[look_up_company] -->|1000 employees or more| B[notify_sales]
-    A -->|fewer than 1000 employees| C[send_welcome_email]
+    A[look_up_company] -->|1000+ employees| B[notify_sales]
+    A -->|under 1000 employees| C[send_welcome_email]
     B --> D[update_crm]
     C --> D
 ```
@@ -33,10 +33,10 @@ Globex welcomes everybody and follows up later, and only wants their sales team 
 ```mermaid
 flowchart TD
     A[send_welcome_email] -->|after a delay| B[send_follow_up_email]
-    C[check_crm] -->|at least one previous deal| D[notify_sales]
+    C[check_crm] -->|has a previous deal| D[notify_sales]
 ```
 
-Both workflows are made from the same steps, but they use different ones, in a different order, with different conditions. We don't want to write or deploy any code when a customer comes up with a third.
+Both workflows are made from the same steps, but they use different ones, in a different order, with different conditions. We don't want to write or deploy any code when another customer comes up with a third.
 
 ## Setup
 
