@@ -28,8 +28,11 @@ type scheduler struct {
 	queues map[string]*list.List // action id -> queued tasks, by priority then age
 	// backoff are the retried tasks waiting for their retryAt, out of their queues
 	backoff map[uuid.UUID]*task
+	// workers are the UP workers by topic, the key their events arrive under; byID is the same
+	// workers by their public id, the key tasks hold them by (task.workerID, task.slotWorker)
 	workers map[uuid.UUID]*worker
-	// gone is the pointer of a worker that was downed: the WORKER_DOWN event that removed it. A
+	byID    map[uuid.UUID]*worker
+	// gone is the pointer of a worker that was downed, by topic: the WORKER_DOWN event that removed it. A
 	// WORKER_UP at or below it, delivered later (a wake-up the re-read fills in), is stale and does
 	// not bring the worker back; a newer WORKER_UP clears the entry.
 	gone map[uuid.UUID]int64
@@ -84,6 +87,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		queues:            make(map[string]*list.List),
 		backoff:           make(map[uuid.UUID]*task),
 		workers:           make(map[uuid.UUID]*worker),
+		byID:              make(map[uuid.UUID]*worker),
 		gone:              make(map[uuid.UUID]int64),
 		tombstones:        make(map[uuid.UUID]int64),
 		groups:            make(map[groupKey]*concurrency.Group),
@@ -101,7 +105,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 // load builds the state from the snapshot's views; the pointers come with the rows.
 func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	for _, w := range snap.Workers {
-		up := s.up(w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots)
+		up := s.up(w.TopicID, w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots)
 		up.setLabels(w.Labels)
 		up.lastEventID = w.LastEventID
 		up.stale = !w.ProcessLive
@@ -223,7 +227,7 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		t.workerID = *row.WorkerID
 		s.hold(t, t.workerID)
 
-		if w, ok := s.workers[t.workerID]; ok {
+		if w, ok := s.byID[t.workerID]; ok {
 			t.processID = w.processID
 		}
 	}
@@ -394,7 +398,7 @@ func (s *scheduler) dequeue(t *task) {
 func (s *scheduler) hold(t *task, workerID uuid.UUID) {
 	s.release(t)
 
-	if w, ok := s.workers[workerID]; ok {
+	if w, ok := s.byID[workerID]; ok {
 		w.take(t.slots)
 		t.slotWorker = workerID
 	}
@@ -406,7 +410,7 @@ func (s *scheduler) release(t *task) {
 		return
 	}
 
-	if w, ok := s.workers[t.slotWorker]; ok {
+	if w, ok := s.byID[t.slotWorker]; ok {
 		w.give(t.slots)
 	}
 
@@ -448,13 +452,15 @@ func decodeSlots(b []byte) map[string]int32 {
 	return slots
 }
 
-// up brings the worker UP, or updates it, with what its WORKER_UP carries.
-func (s *scheduler) up(id, processID uuid.UUID, durableProcessID *uuid.UUID, actions []string, slots map[string]int32) *worker {
-	w, ok := s.workers[id]
+// up brings the worker UP, or updates it, with what its WORKER_UP carries: topic is the event's
+// topic, id the public handle the header names (the topic itself when the header has none).
+func (s *scheduler) up(topic, id, processID uuid.UUID, durableProcessID *uuid.UUID, actions []string, slots map[string]int32) *worker {
+	w, ok := s.workers[topic]
 
 	if !ok {
-		w = &worker{id: id, used: make(map[string]int32)}
-		s.workers[id] = w
+		w = &worker{id: id, topic: topic, used: make(map[string]int32)}
+		s.workers[topic] = w
+		s.byID[id] = w
 		s.reclaim(w)
 	}
 
@@ -485,8 +491,9 @@ func (s *scheduler) reclaim(w *worker) {
 
 // remove takes a downed worker out, with the slot counts it held.
 func (s *scheduler) remove(w *worker) {
-	delete(s.workers, w.id)
-	s.gone[w.id] = max(s.gone[w.id], w.lastEventID)
+	delete(s.workers, w.topic)
+	delete(s.byID, w.id)
+	s.gone[w.topic] = max(s.gone[w.topic], w.lastEventID)
 
 	for _, t := range s.tasks {
 		if t.slotWorker == w.id {
@@ -503,7 +510,7 @@ func (s *scheduler) durableProcessFor(taskID uuid.UUID) (uuid.UUID, bool) {
 		return uuid.Nil, false
 	}
 
-	w, ok := s.workers[t.workerID]
+	w, ok := s.byID[t.workerID]
 
 	if !ok {
 		return uuid.Nil, false

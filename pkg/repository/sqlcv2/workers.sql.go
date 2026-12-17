@@ -15,6 +15,7 @@ import (
 const getWorker = `-- name: GetWorker :one
 SELECT
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
@@ -37,6 +38,7 @@ type GetWorkerParams struct {
 
 type GetWorkerRow struct {
 	ID               uuid.UUID  `json:"id"`
+	TopicID          uuid.UUID  `json:"topic_id"`
 	TenantID         uuid.UUID  `json:"tenant_id"`
 	Namespace        string     `json:"namespace"`
 	Name             string     `json:"name"`
@@ -52,6 +54,7 @@ func (q *Queries) GetWorker(ctx context.Context, db DBTX, arg GetWorkerParams) (
 	var i GetWorkerRow
 	err := row.Scan(
 		&i.ID,
+		&i.TopicID,
 		&i.TenantID,
 		&i.Namespace,
 		&i.Name,
@@ -156,6 +159,7 @@ func (q *Queries) GetWorkerTenant(ctx context.Context, db DBTX, id uuid.UUID) (u
 const listActiveWorkersByNamespace = `-- name: ListActiveWorkersByNamespace :many
 SELECT
     w.id,
+    w.topic_id,
     w.process_id,
     w.durable_process_id,
     w.last_event_id,
@@ -179,6 +183,7 @@ type ListActiveWorkersByNamespaceParams struct {
 
 type ListActiveWorkersByNamespaceRow struct {
 	ID               uuid.UUID  `json:"id"`
+	TopicID          uuid.UUID  `json:"topic_id"`
 	ProcessID        *uuid.UUID `json:"process_id"`
 	DurableProcessID *uuid.UUID `json:"durable_process_id"`
 	LastEventID      int64      `json:"last_event_id"`
@@ -186,7 +191,8 @@ type ListActiveWorkersByNamespaceRow struct {
 	ProcessLive      bool       `json:"process_live"`
 }
 
-// The scheduler's snapshot of a namespace: its UP workers, with whether the dispatcher process
+// The scheduler's snapshot of a namespace: its UP workers, each with its topic (the key its
+// events arrive under) and with whether the dispatcher process
 // holding each one's stream is live. A worker UP on a dead process (the process died without
 // writing WORKER_DOWN) is loaded too: it is already silent, and the owner's first pass downs it
 // through the ordinary heartbeat verdict, so its row does not stay is_active forever. A row UP
@@ -203,6 +209,7 @@ func (q *Queries) ListActiveWorkersByNamespace(ctx context.Context, db DBTX, arg
 		var i ListActiveWorkersByNamespaceRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.TopicID,
 			&i.ProcessID,
 			&i.DurableProcessID,
 			&i.LastEventID,

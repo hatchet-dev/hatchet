@@ -124,7 +124,7 @@ func (s *scheduler) timeouts(now time.Time, given *givenUp) (lost []repov2.Assig
 // report on them. Unacknowledged ones are given up on by timeouts.
 func (s *scheduler) orphaned(now time.Time, given *givenUp) {
 	dead := func(t *task) bool {
-		_, up := s.workers[t.workerID]
+		_, up := s.byID[t.workerID]
 
 		return t.state == taskAssigned && t.acked && t.pending == nil && !up
 	}
@@ -180,7 +180,7 @@ func (s *scheduler) timedOut(now time.Time) []repov2.Fail {
 // down or silent, or when its delivery was in doubt already. Otherwise the delivery is only in
 // doubt now: TASK_ASSIGNMENT_LOST is written and the assignment pushed once more.
 func (s *scheduler) shouldRequeue(t *task, now time.Time) bool {
-	w, up := s.workers[t.workerID]
+	w, up := s.byID[t.workerID]
 
 	return !up || t.suspect || w.silent(now, s.heartbeatTimeout)
 }

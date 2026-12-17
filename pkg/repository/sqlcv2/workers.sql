@@ -1,28 +1,36 @@
 -- name: InsertWorker :batchexec
 -- Projection of WORKER_REGISTERED. Runs right after the InsertEvent for the worker's topic in the
--- same batch; the actions, slot configs and labels follow it.
+-- same batch; the actions, slot configs and labels follow it. id is the public handle (a v4), topic_id
+-- the topic the event went to (a v7 the writer minted). A worker imported from v1 (ImportWorker) has
+-- no process yet and keeps its v1 created_at and pause; a registration has the registering process
+-- and neither. A second row for the same id fails the batch on the primary key, so nothing of it is
+-- written.
 INSERT INTO v2_worker (
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
     process_id,
-    max_runs,
     is_active,
     operator_id,
     is_exempt_from_limits,
+    is_paused,
+    created_at,
     last_event_id,
     chunk_ranges
 ) VALUES (
     @id::uuid,
+    @topic_id::uuid,
     @tenant_id::uuid,
     @namespace::text,
     @name::text,
-    @process_id::uuid,
-    @max_runs::integer,
+    sqlc.narg('process_id')::uuid,
     false,
     sqlc.narg('operator_id')::uuid,
     @is_exempt_from_limits::boolean,
+    @is_paused::boolean,
+    COALESCE(sqlc.narg('created_at')::timestamptz, now()),
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
@@ -85,6 +93,7 @@ INSERT INTO v2_worker_label (
 -- name: GetWorker :one
 SELECT
     id,
+    topic_id,
     tenant_id,
     namespace,
     name,
@@ -167,7 +176,8 @@ WHERE
     AND last_event_id < currval((@event_sequence::text)::regclass);
 
 -- name: ListActiveWorkersByNamespace :many
--- The scheduler's snapshot of a namespace: its UP workers, with whether the dispatcher process
+-- The scheduler's snapshot of a namespace: its UP workers, each with its topic (the key its
+-- events arrive under) and with whether the dispatcher process
 -- holding each one's stream is live. A worker UP on a dead process (the process died without
 -- writing WORKER_DOWN) is loaded too: it is already silent, and the owner's first pass downs it
 -- through the ordinary heartbeat verdict, so its row does not stay is_active forever. A row UP
@@ -175,6 +185,7 @@ WHERE
 -- verdict's guard needs the process, and such a worker takes no assignment.
 SELECT
     w.id,
+    w.topic_id,
     w.process_id,
     w.durable_process_id,
     w.last_event_id,
