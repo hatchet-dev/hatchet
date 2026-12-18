@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/streams"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/enums"
@@ -141,7 +142,7 @@ func TestPublishBillsTheStoredMessagesPayloadBytes(t *testing.T) {
 	require.NoError(t, err)
 
 	tokenID := uuid.New()
-	ctx := context.WithValue(context.Background(), "tenant", &sqlcv1.Tenant{ID: tenantId}) // nolint:staticcheck
+	ctx := context.WithValue(routing.WithV2(context.Background(), false), "tenant", &sqlcv1.Tenant{ID: tenantId}) // nolint:staticcheck
 	ctx = context.WithValue(ctx, analytics.APITokenIDKey, tokenID)
 	ctx = context.WithValue(ctx, analytics.SourceKey, analytics.SourceGRPC)
 
@@ -241,7 +242,7 @@ func TestInProcessSubscribersAreNotBilled(t *testing.T) {
 	}
 	t.Cleanup(func() { require.NoError(t, s.topicPollers.Close()) })
 
-	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), "tenant", &sqlcv1.Tenant{ID: tenantId})) // nolint:staticcheck
+	ctx, cancel := context.WithCancel(context.WithValue(routing.WithV2(context.Background(), false), "tenant", &sqlcv1.Tenant{ID: tenantId})) // nolint:staticcheck
 	defer cancel()
 
 	cs, err := s.RegisterSubscribe(ctx, &contracts.SubscribeStreamRequest{Topic: "topic"})

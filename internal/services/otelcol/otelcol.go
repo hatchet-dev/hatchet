@@ -7,6 +7,7 @@ import (
 	"github.com/rs/zerolog"
 	collectortracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 
+	otelcolv2 "github.com/hatchet-dev/hatchet/internal/services/otelcol/v2"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
@@ -85,5 +86,6 @@ func NewOTelCollector(fs ...OTelCollectorOpt) (OTelCollector, error) {
 		maxBatchSize: opts.maxBatchSize,
 		a:            opts.a,
 		o11yUsage:    opts.o11yUsage,
+		v2:           &otelcolv2.Collector{},
 	}, nil
 }
