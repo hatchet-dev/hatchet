@@ -756,6 +756,10 @@ func (r *RunRow) fillFrom(rows []EventRow) error {
 			r.RootTaskID = h.RootTaskID
 			r.setAction(h.ActionID)
 
+			// a second TASK_CREATED is a durable replay's restart: the previous generation's
+			// final and error are not this one's (as project resets the tail's topic)
+			tt = &tailTopic{}
+
 			continue
 		}
 

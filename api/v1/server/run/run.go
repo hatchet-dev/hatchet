@@ -146,17 +146,13 @@ type APIServer struct {
 }
 
 func NewAPIServer(config *server.ServerConfig) *APIServer {
-	var usageV2 *o11yusage.Aggregator
-
-	if config.Runtime.V2Engine && config.V2 != nil {
-		usageV2 = repov2.NewStreamUsage(config.V2, config.Logger, config.Runtime.O11yUsageFlushInterval)
-	}
-
 	return &APIServer{
 		config: config,
 		// a no-op without a flush callback, as in OSS
-		usage:   o11yusage.NewAggregator(config.Logger, config.Runtime.O11yUsageFlushInterval, config.O11yUsageFlush),
-		usageV2: usageV2,
+		usage: o11yusage.NewAggregator(config.Logger, config.Runtime.O11yUsageFlushInterval, config.O11yUsageFlush),
+		// nil without the v2 repository (the API serves v2 tenants whenever it has one, whatever
+		// the engine flag says)
+		usageV2: repov2.NewStreamUsage(config.V2, config.Logger, config.Runtime.O11yUsageFlushInterval),
 	}
 }
 
