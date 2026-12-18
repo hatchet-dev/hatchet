@@ -1536,6 +1536,83 @@ CREATE TABLE v2_olap_stream_bytes_minute (
 ) PARTITION BY RANGE (bucket);
 
 -- -----------------------------------------------------------------------------------------------------
+-- 5d. Logs
+-- -----------------------------------------------------------------------------------------------------
+
+CREATE TYPE v2_log_line_level AS ENUM (
+    'DEBUG',
+    'INFO',
+    'WARN',
+    'ERROR'
+);
+
+-- v2_log_line is the lines a task logs through the SDK (PutLog). it is not a projection of the event log:
+-- the ingest process inserts the lines directly, in batches, best effort. a batch that fails is logged
+-- and dropped, nothing retries it and nothing points at it from the log. a line's time is its id.
+CREATE TABLE v2_log_line (
+    tenant_id            uuid              NOT NULL,  -- the authorization filter of every query
+    -- v2_tenant_namespace.id; the first column of the tenant-wide index
+    tenant_namespace_id  bigint            NOT NULL,
+    task_id              uuid              NOT NULL,  -- the run the line belongs to
+    task_version_id      uuid              NOT NULL,  -- the run's version: workflow_ids
+    -- UUIDv7 minted at ingest: the line's time and the sort key; since / until are id bounds
+    id                   uuid              NOT NULL,
+    level                v2_log_line_level NOT NULL DEFAULT 'INFO',
+    message              text              NOT NULL,
+    metadata             jsonb,
+    -- the task's retry count when the line was put; the API's attempt is retry_count + 1
+    retry_count          integer           NOT NULL DEFAULT 0,
+    CONSTRAINT v2_log_line_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_log_line_id_uuid7_check CHECK (v2_is_uuid7(id))
+) PARTITION BY RANGE (id);
+
+-- a task's page of lines, oldest or newest first, since / until as id bounds
+CREATE INDEX v2_log_line_task_idx ON v2_log_line (task_id, id);
+-- the tenant's logs page: the namespace's lines newest first (a tenant-wide page merges one range per
+-- namespace, as the run list does). the level, search and version filters are predicates on the walk
+-- of the window, not index columns: a page reads the lines of its window once, and a level column
+-- would serve only the level-only filter.
+CREATE INDEX v2_log_line_namespace_idx ON v2_log_line (tenant_namespace_id, id);
+
+-- v2_log_line_minute counts a namespace's lines per level in the minute of their id, per task version.
+-- +1 per line inserted, written by the insert statement itself. the logs point metrics read it when
+-- their filters are levels and workflow ids, and count the table when they search or name tasks.
+CREATE TABLE v2_log_line_minute (
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    -- date_bin('1 minute', v2_uuid7_timestamp(line id), epoch)
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    debug_count          bigint      NOT NULL DEFAULT 0,
+    info_count           bigint      NOT NULL DEFAULT 0,
+    warn_count           bigint      NOT NULL DEFAULT 0,
+    error_count          bigint      NOT NULL DEFAULT 0,
+    CONSTRAINT v2_log_line_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id)
+) PARTITION BY RANGE (bucket);
+
+-- deltas that get applied to v2_log_line_minute periodically. readers should union with it
+CREATE TABLE v2_log_line_minute_delta (
+    id                   bigint      GENERATED ALWAYS AS IDENTITY,
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    debug_count          integer     NOT NULL DEFAULT 0,
+    info_count           integer     NOT NULL DEFAULT 0,
+    warn_count           integer     NOT NULL DEFAULT 0,
+    error_count          integer     NOT NULL DEFAULT 0,
+    CONSTRAINT v2_log_line_minute_delta_pkey PRIMARY KEY (id)
+) WITH (
+    autovacuum_vacuum_scale_factor = 0,
+    autovacuum_vacuum_threshold = 1000,
+    autovacuum_analyze_scale_factor = 0,
+    autovacuum_analyze_threshold = 1000,
+    autovacuum_vacuum_cost_delay = 0
+);
+
+CREATE INDEX v2_log_line_minute_delta_namespace_idx ON v2_log_line_minute_delta (tenant_namespace_id, bucket);
+
+-- -----------------------------------------------------------------------------------------------------
 -- 6. Durable streams
 -- -----------------------------------------------------------------------------------------------------
 --

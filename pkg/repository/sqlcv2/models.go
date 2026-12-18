@@ -670,6 +670,70 @@ func AllV2LimitResourceValues() []V2LimitResource {
 	}
 }
 
+type V2LogLineLevel string
+
+const (
+	V2LogLineLevelDEBUG V2LogLineLevel = "DEBUG"
+	V2LogLineLevelINFO  V2LogLineLevel = "INFO"
+	V2LogLineLevelWARN  V2LogLineLevel = "WARN"
+	V2LogLineLevelERROR V2LogLineLevel = "ERROR"
+)
+
+func (e *V2LogLineLevel) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2LogLineLevel(s)
+	case string:
+		*e = V2LogLineLevel(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2LogLineLevel: %T", src)
+	}
+	return nil
+}
+
+type NullV2LogLineLevel struct {
+	V2LogLineLevel V2LogLineLevel `json:"v2_log_line_level"`
+	Valid          bool           `json:"valid"` // Valid is true if V2LogLineLevel is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2LogLineLevel) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2LogLineLevel, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2LogLineLevel.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2LogLineLevel) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2LogLineLevel), nil
+}
+
+func (e V2LogLineLevel) Valid() bool {
+	switch e {
+	case V2LogLineLevelDEBUG,
+		V2LogLineLevelINFO,
+		V2LogLineLevelWARN,
+		V2LogLineLevelERROR:
+		return true
+	}
+	return false
+}
+
+func AllV2LogLineLevelValues() []V2LogLineLevel {
+	return []V2LogLineLevel{
+		V2LogLineLevelDEBUG,
+		V2LogLineLevelINFO,
+		V2LogLineLevelWARN,
+		V2LogLineLevelERROR,
+	}
+}
+
 type V2NamespaceState string
 
 const (
@@ -2237,6 +2301,41 @@ type V2IncomingWebhook struct {
 	AuthHmacWebhookSigningSecret []byte                             `json:"auth__hmac__webhook_signing_secret"`
 	CreatedAt                    pgtype.Timestamptz                 `json:"created_at"`
 	UpdatedAt                    pgtype.Timestamptz                 `json:"updated_at"`
+}
+
+type V2LogLine struct {
+	TenantID          uuid.UUID      `json:"tenant_id"`
+	TenantNamespaceID int64          `json:"tenant_namespace_id"`
+	TaskID            uuid.UUID      `json:"task_id"`
+	TaskVersionID     uuid.UUID      `json:"task_version_id"`
+	ID                uuid.UUID      `json:"id"`
+	Level             V2LogLineLevel `json:"level"`
+	Message           string         `json:"message"`
+	Metadata          []byte         `json:"metadata"`
+	RetryCount        int32          `json:"retry_count"`
+}
+
+type V2LogLineMinute struct {
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	Bucket            pgtype.Timestamptz `json:"bucket"`
+	TaskVersionID     uuid.UUID          `json:"task_version_id"`
+	DebugCount        int64              `json:"debug_count"`
+	InfoCount         int64              `json:"info_count"`
+	WarnCount         int64              `json:"warn_count"`
+	ErrorCount        int64              `json:"error_count"`
+}
+
+type V2LogLineMinuteDelta struct {
+	ID                int64              `json:"id"`
+	TenantID          uuid.UUID          `json:"tenant_id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	Bucket            pgtype.Timestamptz `json:"bucket"`
+	TaskVersionID     uuid.UUID          `json:"task_version_id"`
+	DebugCount        int32              `json:"debug_count"`
+	InfoCount         int32              `json:"info_count"`
+	WarnCount         int32              `json:"warn_count"`
+	ErrorCount        int32              `json:"error_count"`
 }
 
 type V2NamespaceConsumer struct {
