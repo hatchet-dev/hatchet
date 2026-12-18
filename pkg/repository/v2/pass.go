@@ -187,7 +187,7 @@ func (r *schedulerRepository) WriteDecisionsMany(ctx context.Context, writes []P
 
 	fence := &writeFence{grant: first.Grant, processID: first.ProcessID, oneTrip: first.OneTrip}
 
-	if err := r.views.writeGroups(ctx, fence, groups); err != nil {
+	if err := r.views.writeGroupsOn(ctx, r.writePool, fence, groups); err != nil {
 		return nil, err
 	}
 

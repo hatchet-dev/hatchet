@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
@@ -149,10 +150,16 @@ type schedulerRepository struct {
 	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
 	views  *viewController
 	pubsub msgqueue.PubSub
+	// writePool is the pool the pass writes run on (WithPassWritePool), the shared one by default
+	writePool *pgxpool.Pool
 }
 
-func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
-	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub}
+func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub, writePool *pgxpool.Pool) SchedulerRepository {
+	if writePool == nil {
+		writePool = shared.pool
+	}
+
+	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub, writePool: writePool}
 }
 
 func (r *schedulerRepository) HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error {

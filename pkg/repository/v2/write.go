@@ -136,11 +136,18 @@ func (r *viewController) write(ctx context.Context, tenantID uuid.UUID, place Pl
 // fence: each group's ops are locked, guarded and woken up as their own write would, and all of
 // them commit or none do.
 func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, groups []*writeGroup) error {
-	conn, err := r.pool.Acquire(ctx)
+	return r.writeGroupsOn(ctx, r.pool, fence, groups)
+}
+
+// writeGroupsOn is writeGroups on a connection of pool: the scheduler's passes have their own
+// (WithPassWritePool), so that a pass never waits behind the RPC handlers for one.
+func (r *viewController) writeGroupsOn(ctx context.Context, pool *pgxpool.Pool, fence *writeFence, groups []*writeGroup) error {
+	conn, err := pool.Acquire(ctx)
 
 	if err != nil {
 		return err
 	}
+
 
 	defer conn.Release()
 

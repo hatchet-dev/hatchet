@@ -49,6 +49,15 @@ type RepositoryOpt func(*repositoryOpts)
 
 type repositoryOpts struct {
 	olapChunkParallelism int
+	passWritePool        *pgxpool.Pool
+}
+
+// WithPassWritePool is the pool the scheduler's pass writes use, apart from the repository's own:
+// a pass that queues behind the RPC handlers for a connection of the shared pool waits tens of
+// milliseconds under load, and nothing else in the pass is that slow. nil uses the repository's
+// pool.
+func WithPassWritePool(pool *pgxpool.Pool) RepositoryOpt {
+	return func(o *repositoryOpts) { o.passWritePool = pool }
 }
 
 // WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
@@ -80,7 +89,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 	return &repositoryImpl{
 		tenants:    tenants,
 		configs:    configs,
-		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
+		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups, o.passWritePool),
 		partitions: partitions,
 		views:      views,
 		pool:       pool,
