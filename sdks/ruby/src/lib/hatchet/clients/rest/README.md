@@ -180,6 +180,7 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::TenantApi* | [**alert_email_group_list**](docs/TenantApi.md#alert_email_group_list) | **GET** /api/v1/tenants/{tenant}/alerting-email-groups | List tenant alert email groups
 *HatchetSdkRest::TenantApi* | [**alert_email_group_update**](docs/TenantApi.md#alert_email_group_update) | **PATCH** /api/v1/alerting-email-groups/{alert-email-group} | Update tenant alert email group
 *HatchetSdkRest::TenantApi* | [**tenant_alerting_settings_get**](docs/TenantApi.md#tenant_alerting_settings_get) | **GET** /api/v1/tenants/{tenant}/alerting/settings | Get tenant alerting settings
+*HatchetSdkRest::TenantApi* | [**tenant_cloud_enrollment_get**](docs/TenantApi.md#tenant_cloud_enrollment_get) | **GET** /api/v1/tenants/{tenant}/cloud-enrollment | Get the installation's Cloud pairing information and client endpoints
 *HatchetSdkRest::TenantApi* | [**tenant_create**](docs/TenantApi.md#tenant_create) | **POST** /api/v1/tenants | Create tenant
 *HatchetSdkRest::TenantApi* | [**tenant_entitlements_get**](docs/TenantApi.md#tenant_entitlements_get) | **GET** /api/v1/tenants/{tenant}/entitlements | Get tenant entitlements
 *HatchetSdkRest::TenantApi* | [**tenant_entitlements_update**](docs/TenantApi.md#tenant_entitlements_update) | **PATCH** /api/v1/tenants/{tenant}/entitlements | Update tenant entitlements
@@ -372,6 +373,7 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::TenantAlertEmailGroup](docs/TenantAlertEmailGroup.md)
  - [HatchetSdkRest::TenantAlertEmailGroupList](docs/TenantAlertEmailGroupList.md)
  - [HatchetSdkRest::TenantAlertingSettings](docs/TenantAlertingSettings.md)
+ - [HatchetSdkRest::TenantCloudEnrollmentGet200Response](docs/TenantCloudEnrollmentGet200Response.md)
  - [HatchetSdkRest::TenantEntitlements](docs/TenantEntitlements.md)
  - [HatchetSdkRest::TenantEnvironment](docs/TenantEnvironment.md)
  - [HatchetSdkRest::TenantInvite](docs/TenantInvite.md)
