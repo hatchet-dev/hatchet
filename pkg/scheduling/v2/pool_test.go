@@ -44,7 +44,7 @@ func newTestPool(t testing.TB, db *pgxpool.Pool, interval time.Duration) *Schedu
 	opts.OwnershipInterval = interval
 	opts.RollInterval = time.Hour
 
-	return NewSchedulingPool(repov2.NewRepository(db, &l), &l, opts)
+	return NewSchedulingPool(repov2.NewRepository(db, nil, &l), &l, opts)
 }
 
 func mustExec(t testing.TB, db *pgxpool.Pool, sql string, args ...any) {
