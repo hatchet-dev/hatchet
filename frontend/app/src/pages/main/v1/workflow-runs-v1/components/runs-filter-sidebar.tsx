@@ -16,6 +16,13 @@ import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { SegmentedControl } from '@/components/v1/ui/segmented-control';
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/v1/ui/tooltip';
+import { useResizableWidth } from '@/hooks/use-resizable-width';
+import {
   V1AdditionalMetadataOperator,
   V1RunningFilter,
   V1TaskStatus,
@@ -114,6 +121,43 @@ function RemovableRow({
         <Cross2Icon className="size-3" />
       </Button>
     </div>
+  );
+}
+
+function TruncatedLabel({
+  htmlFor,
+  children,
+}: {
+  htmlFor: string;
+  children: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLLabelElement>(null);
+
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) =>
+        setOpen(
+          next &&
+            !!ref.current &&
+            ref.current.scrollWidth > ref.current.clientWidth,
+        )
+      }
+    >
+      <TooltipTrigger asChild>
+        <Label
+          ref={ref}
+          htmlFor={htmlFor}
+          className="min-w-0 flex-1 cursor-pointer truncate text-[13px] font-normal"
+        >
+          {children}
+        </Label>
+      </TooltipTrigger>
+      <TooltipContent side="top" align="start" className="max-w-md break-all">
+        {children}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -395,43 +439,40 @@ function WorkflowBlock() {
           className="h-7 pl-7 text-xs"
         />
       </div>
-      <div className="max-h-56 space-y-0.5 overflow-y-auto">
-        {options.length === 0 ? (
-          <p className="py-2 text-center text-xs text-muted-foreground">
-            No workflows found
-          </p>
-        ) : (
-          options.map((option) => {
-            const id = `runs-sidebar-workflow-${option.value}`;
-            const checked = selected.includes(option.value);
-            return (
-              <div
-                key={option.value}
-                className="flex h-7 items-center gap-2 rounded px-1 hover:bg-muted/50"
-              >
-                <Checkbox
-                  id={id}
-                  checked={checked}
-                  onCheckedChange={() =>
-                    setFilter(
-                      workflowKey,
-                      checked
-                        ? selected.filter((v) => v !== option.value)
-                        : [...selected, option.value],
-                    )
-                  }
-                />
-                <Label
-                  htmlFor={id}
-                  className="flex-1 cursor-pointer truncate text-[13px] font-normal"
+      <TooltipProvider delayDuration={300}>
+        <div className="max-h-56 space-y-0.5 overflow-y-auto">
+          {options.length === 0 ? (
+            <p className="py-2 text-center text-xs text-muted-foreground">
+              No workflows found
+            </p>
+          ) : (
+            options.map((option) => {
+              const id = `runs-sidebar-workflow-${option.value}`;
+              const checked = selected.includes(option.value);
+              return (
+                <div
+                  key={option.value}
+                  className="flex h-7 items-center gap-2 rounded px-1 hover:bg-muted/50"
                 >
-                  {option.label}
-                </Label>
-              </div>
-            );
-          })
-        )}
-      </div>
+                  <Checkbox
+                    id={id}
+                    checked={checked}
+                    onCheckedChange={() =>
+                      setFilter(
+                        workflowKey,
+                        checked
+                          ? selected.filter((v) => v !== option.value)
+                          : [...selected, option.value],
+                      )
+                    }
+                  />
+                  <TruncatedLabel htmlFor={id}>{option.label}</TruncatedLabel>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </TooltipProvider>
     </FilterBlock>
   );
 }
@@ -607,6 +648,12 @@ export function RunsFilterSidebar() {
     display: { hiddenFilters = [], hideDateFilter },
   } = useRunsContext();
   const [open, setOpen] = useState(false);
+  const { width, handleProps } = useResizableWidth({
+    defaultWidth: 252,
+    minWidth: 220,
+    maxWidth: 480,
+    label: 'Resize filters',
+  });
   const ToggleIcon = open ? PanelLeftClose : PanelLeftOpen;
   const drawerId = useId();
   const pointerInsideRef = useRef(false);
@@ -723,38 +770,48 @@ export function RunsFilterSidebar() {
         )}
       >
         <div
-          className="pointer-events-auto sticky top-0 h-full max-h-dvh w-[252px] max-w-full overflow-y-auto rounded-lg border bg-background shadow-lg shadow-black/25 @4xl:static @4xl:max-h-none @4xl:shadow-none"
+          className="pointer-events-auto sticky top-0 h-full max-h-dvh max-w-full @4xl:relative @4xl:max-h-none"
+          style={{ width }}
           onPointerDownCapture={markPointerInside}
         >
-          <div className="flex items-center justify-between border-b px-3.5 py-2.5">
-            <h2 className="text-[13px] font-semibold">Filters</h2>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs"
-                onClick={filters.resetFilters}
-              >
-                Reset
-              </Button>
-              <Button
-                ref={closeButtonRef}
-                variant="icon"
-                size="xs"
-                className="@4xl:hidden"
-                aria-label="Close filters"
-                onClick={closeAndFocusRail}
-              >
-                <PanelLeftClose className="size-3.5" />
-              </Button>
-            </div>
+          <div
+            {...handleProps}
+            title="Drag to resize, double-click to reset"
+            className="group absolute inset-y-0 -right-2 z-10 flex w-4 cursor-col-resize touch-none justify-center focus-visible:outline-none"
+          >
+            <span className="my-3 w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-border group-focus-visible:bg-ring group-data-[resizing=true]:bg-ring" />
           </div>
-          {showTimeRange && <TimeRangeBlock />}
-          {visible(statusKey) && <StatusBlock />}
-          {visible(workflowKey) && <WorkflowBlock />}
-          {visible(additionalMetadataKey) && <MetadataBlock />}
-          {visible(idempotencyKeyKey) && <IdempotencyKeyBlock />}
-          {visible(flattenDAGsKey) && <FlattenDAGsBlock />}
+          <div className="h-full overflow-y-auto rounded-lg border bg-background shadow-lg shadow-black/25 @4xl:shadow-none">
+            <div className="flex items-center justify-between border-b px-3.5 py-2.5">
+              <h2 className="text-[13px] font-semibold">Filters</h2>
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  onClick={filters.resetFilters}
+                >
+                  Reset
+                </Button>
+                <Button
+                  ref={closeButtonRef}
+                  variant="icon"
+                  size="xs"
+                  className="@4xl:hidden"
+                  aria-label="Close filters"
+                  onClick={closeAndFocusRail}
+                >
+                  <PanelLeftClose className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+            {showTimeRange && <TimeRangeBlock />}
+            {visible(statusKey) && <StatusBlock />}
+            {visible(workflowKey) && <WorkflowBlock />}
+            {visible(additionalMetadataKey) && <MetadataBlock />}
+            {visible(idempotencyKeyKey) && <IdempotencyKeyBlock />}
+            {visible(flattenDAGsKey) && <FlattenDAGsBlock />}
+          </div>
         </div>
       </aside>
     </>
