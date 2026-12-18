@@ -3,7 +3,7 @@ import type { IssuedToken } from './api';
 import {
   enrollmentSchema,
   fingerprint,
-  regions,
+  maxShardNameLength,
   setupDefaults,
 } from './enrollment';
 import { EnrollmentProgress } from './progress';
@@ -152,7 +152,7 @@ function Approval({
   onIssued: (attempt: Attempt) => void;
 }) {
   const [organization, setOrganization] = useState('');
-  const [region, setRegion] = useState('');
+  const [shardName, setShardName] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
@@ -163,13 +163,19 @@ function Approval({
   });
   const selected = owners.find((org) => org.metadata.id === organization);
 
+  function resetApproval() {
+    setConfirmed(false);
+    if (errors.length) {
+      setErrors([]);
+    }
+  }
+
   async function approve(form: HTMLFormElement) {
     if (pending || !selected || !key.data || !confirmed) {
       return;
     }
     const input = enrollmentSchema.safeParse({
       ...Object.fromEntries(new FormData(form)),
-      region,
       publicKey,
     });
     if (!input.success) {
@@ -184,8 +190,8 @@ function Approval({
       setPending(false);
       setErrors([
         getApiErrorStatus(error) === 409
-          ? 'Setup conflicts with an existing installation. Check for an earlier enrollment before trying again.'
-          : 'Could not approve setup. Check your owner access, region and endpoint addresses, then try again.',
+          ? 'That shard name is already in use. Choose a different name and try again.'
+          : 'Could not approve setup. Check your owner access and endpoint addresses, then try again.',
       ]);
     }
   }
@@ -215,7 +221,7 @@ function Approval({
       <fieldset
         disabled={pending}
         className="grid gap-4"
-        onChange={() => setConfirmed(false)}
+        onChange={resetApproval}
       >
         <div className="grid gap-2">
           <Label htmlFor="organization">Destination organization</Label>
@@ -223,7 +229,7 @@ function Approval({
             value={organization}
             onValueChange={(value) => {
               setOrganization(value);
-              setConfirmed(false);
+              resetApproval();
             }}
           >
             <SelectTrigger id="organization">
@@ -239,29 +245,15 @@ function Approval({
           </Select>
         </div>
         <div className="grid gap-2">
-          <Label htmlFor="region">Region</Label>
-          <Select
-            value={region}
-            onValueChange={(value) => {
-              setRegion(value);
-              setConfirmed(false);
-            }}
-          >
-            <SelectTrigger id="region">
-              <SelectValue placeholder="Select a region" />
-            </SelectTrigger>
-            <SelectContent>
-              {regions.map((value) => (
-                <SelectItem key={value} value={value}>
-                  {value}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="grid gap-2">
-          <Label htmlFor="shardName">Shard name (optional)</Label>
-          <Input id="shardName" name="shardName" />
+          <Label htmlFor="shardName">Shard name</Label>
+          <Input
+            id="shardName"
+            name="shardName"
+            value={shardName}
+            onChange={(event) => setShardName(event.target.value)}
+            required
+            maxLength={maxShardNameLength}
+          />
         </div>
         <div className="grid gap-2">
           <Label htmlFor="apiUrl">Private HTTPS API origin</Label>
@@ -293,7 +285,7 @@ function Approval({
           id="approval"
           checked={confirmed}
           onCheckedChange={(value) => setConfirmed(value === true)}
-          disabled={!selected || !region || !key.data || pending}
+          disabled={!selected || !shardName.trim() || !key.data || pending}
         />
         <Label htmlFor="approval" className="leading-5">
           The fingerprint matches and I trust these addresses. I approve moving

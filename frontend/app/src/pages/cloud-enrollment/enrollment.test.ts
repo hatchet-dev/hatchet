@@ -27,9 +27,8 @@ const apiUrl = 'https://api.example:8443';
 const input = {
   publicKey,
   apiUrl,
-  region: 'aws:us-west-2',
   grpcHostPort: 'grpc.example:443',
-  shardName: '',
+  shardName: 'private-cluster',
 };
 
 afterEach(() => queryClient.clear());
@@ -88,10 +87,23 @@ test('malformed or missing hints leave the matching field empty without losing v
   assert.equal('token' in tampered, false);
 });
 
-test('approval requires an allowed region, HTTPS origin and host:port', () => {
+test('approval requires a nonblank shard name of at most 128 characters after trimming', () => {
+  for (const shardName of [undefined, '', ' \t ', 'x'.repeat(129)]) {
+    assert.equal(
+      enrollmentSchema.safeParse({ ...input, shardName }).success,
+      false,
+    );
+  }
+  const name = 'x'.repeat(128);
+  assert.equal(
+    enrollmentSchema.parse({ ...input, shardName: ` ${name} ` }).shardName,
+    name,
+  );
+});
+
+test('approval requires an HTTPS origin and host:port', () => {
   const parsed = enrollmentSchema.parse({ ...input, apiUrl: `${apiUrl}/` });
   assert.equal(parsed.apiUrl, apiUrl);
-  assert.equal(parsed.shardName, undefined);
   for (const address of [
     'http://api.example',
     'https://user@api.example',
@@ -115,10 +127,6 @@ test('approval requires an allowed region, HTTPS origin and host:port', () => {
       false,
     );
   }
-  assert.equal(
-    enrollmentSchema.safeParse({ ...input, region: 'other' }).success,
-    false,
-  );
 });
 
 test('enrollment requests use scoped paths and never send the bootstrap token back', async (t) => {
@@ -158,7 +166,11 @@ test('enrollment requests use scoped paths and never send the bootstrap token ba
     calls.push(['get', url]);
     return { data: { ...status, token: issued.token } };
   });
-  const approval = enrollmentSchema.parse(input);
+  const approval = enrollmentSchema.parse({
+    ...input,
+    shardName: ` ${input.shardName} `,
+    region: 'aws:us-west-2',
+  });
   assert.deepEqual(await getInstallation(tenant), installation);
   assert.deepEqual(await createEnrollment(organization, approval), issued);
   assert.deepEqual(await getEnrollment(organization, shard), status);
@@ -166,7 +178,7 @@ test('enrollment requests use scoped paths and never send the bootstrap token ba
   await cancelEnrollment(organization, shard);
   assert.deepEqual(calls, [
     ['get', `/api/v1/tenants/${tenant}/cloud-enrollment`],
-    ['post', path, approval],
+    ['post', path, input],
     ['get', `${path}/${shard}`],
     ['post', `${path}/${shard}/reissue`, undefined],
     ['post', `${path}/${shard}/cancel`, undefined],

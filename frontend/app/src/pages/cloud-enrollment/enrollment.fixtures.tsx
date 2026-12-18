@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 
 export const publicKey = '__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA';
+export const shardName = 'private-cluster';
+export const takenShardName = 'existing-cluster';
 export const endpoints = {
   apiUrl: 'https://api.private.test',
   grpcHostPort: 'grpc.private.test:7070',

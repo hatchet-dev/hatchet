@@ -1,9 +1,15 @@
 import type { EnrollmentStatus } from './api';
-import { cloudSetupUrl, enrollmentSearch } from './enrollment';
+import {
+  cloudSetupUrl,
+  enrollmentSchema,
+  enrollmentSearch,
+} from './enrollment';
 import {
   controlPlane,
   endpoints,
   publicKey,
+  shardName,
+  takenShardName,
   tenant,
   withEnrollment,
 } from './enrollment.fixtures';
@@ -171,16 +177,16 @@ function scenario(initial: Stage, failFirstCheck = false) {
             HttpResponse.json({ rows: [] }),
           ),
           http.post(shards, async ({ request }) => {
-            const body = await request.json();
-            if (
-              !body ||
-              typeof body !== 'object' ||
-              !('apiUrl' in body) ||
-              typeof body.apiUrl !== 'string'
-            ) {
+            const body = enrollmentSchema
+              .strict()
+              .safeParse(await request.json());
+            if (!body.success) {
               return new HttpResponse(null, { status: 400 });
             }
-            apiUrl = body.apiUrl;
+            if (body.data.shardName === takenShardName) {
+              return new HttpResponse(null, { status: 409 });
+            }
+            apiUrl = body.data.apiUrl;
             return issue();
           }),
           http.get(`${shards}/${shard}`, () =>
@@ -221,6 +227,10 @@ export const Approve: Story = {
   ...scenario('approval'),
   play: async ({ canvas }) => {
     await canvas.findByText('1865c00831e73f7e');
+    await expect(canvas.queryByLabelText('Region')).not.toBeInTheDocument();
+    const name = canvas.getByLabelText('Shard name');
+    await expect(name).toBeRequired();
+    await expect(name).toHaveAttribute('maxlength', '128');
     await expect(canvas.getByLabelText('Private HTTPS API origin')).toHaveValue(
       endpoints.apiUrl,
     );
@@ -234,22 +244,27 @@ export const Approve: Story = {
   },
 };
 
+async function submitApproval(canvasElement: HTMLElement, name: string) {
+  const canvas = within(canvasElement);
+  const body = within(canvasElement.ownerDocument.body);
+  await canvas.findByText('1865c00831e73f7e');
+  await userEvent.click(canvas.getByLabelText('Destination organization'));
+  await userEvent.click(await body.findByRole('option', { name: 'Acme' }));
+  const input = canvas.getByLabelText('Shard name');
+  await userEvent.type(input, '  ');
+  await expect(canvas.getByRole('checkbox')).toBeDisabled();
+  await userEvent.type(input, name);
+  await userEvent.click(canvas.getByRole('checkbox'));
+  await userEvent.click(
+    canvas.getByRole('button', { name: 'Approve and issue token' }),
+  );
+}
+
 export const Token: Story = {
   name: '2. Copy the one-time token',
   ...scenario('approval'),
   play: async ({ canvas, canvasElement }) => {
-    const body = within(canvasElement.ownerDocument.body);
-    for (const [field, option] of [
-      ['Destination organization', 'Acme'],
-      ['Region', 'aws:us-east-1'],
-    ]) {
-      await userEvent.click(await canvas.findByLabelText(field));
-      await userEvent.click(await body.findByRole('option', { name: option }));
-    }
-    await userEvent.click(canvas.getByRole('checkbox'));
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Approve and issue token' }),
-    );
+    await submitApproval(canvasElement, shardName);
     await canvas.findByLabelText('HATCHET_CLOUD_ENROLLMENT_TOKEN');
   },
 };
@@ -313,6 +328,16 @@ export const Expired: Story = {
   ...scenario('expired'),
   play: async ({ canvas }) => {
     await canvas.findByText(/The token expired/);
+  },
+};
+
+export const NameConflict: Story = {
+  name: 'Recovery: shard name already in use',
+  ...scenario('approval'),
+  play: async ({ canvas, canvasElement }) => {
+    await submitApproval(canvasElement, takenShardName);
+    await canvas.findByText(/That shard name is already in use/);
+    await expect(canvas.getByLabelText('Shard name')).toBeEnabled();
   },
 };
 

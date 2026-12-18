@@ -84,6 +84,16 @@ describe('shard-deployment-key rendering', () => {
         want: 'us-west-2 / west',
       },
       {
+        name: 'self-hosted shard',
+        region: 'self-hosted:private-cluster',
+        want: 'Self-hosted / private-cluster',
+      },
+      {
+        name: 'self-hosted shard with a colon in its name',
+        region: 'self-hosted:office:west',
+        want: 'Self-hosted / office:west',
+      },
+      {
         name: 'region-only fallback',
         region: 'us-west-2',
         want: 'us-west-2',
