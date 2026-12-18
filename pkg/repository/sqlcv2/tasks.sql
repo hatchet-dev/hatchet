@@ -1,0 +1,234 @@
+-- name: LockTask :batchexec
+-- First statement of a batch that writes a lifecycle event of an existing task: locks the task's
+-- active row and fails the batch when the task is not active or not in one of the statuses.
+SELECT
+    v2_lock_task(@tenant_id::uuid, @task_id::uuid, (sqlc.narg('statuses')::text[])::v2_run_active_status[], sqlc.narg('attempt')::integer);
+
+-- name: InsertActiveTask :batchexec
+-- Projection of TASK_CREATED. Runs right after the InsertEvent for the same topic in the same batch.
+INSERT INTO v2_active_runs (
+    id,
+    tenant_id,
+    tenant_namespace_id,
+    task_version_id,
+    status,
+    root_task_id,
+    parent_task_id,
+    child_index,
+    child_key,
+    display_name,
+    action_id,
+    queue,
+    priority,
+    sticky,
+    desired_worker_id,
+    desired_worker_labels,
+    schedule_timeout_at,
+    triggering_event_id,
+    additional_metadata,
+    idempotency_key,
+    created_event_id,
+    last_event_id,
+    chunk_ranges
+) VALUES (
+    @id::uuid,
+    @tenant_id::uuid,
+    @tenant_namespace_id::bigint,
+    @task_version_id::uuid,
+    'QUEUED',
+    @root_task_id::uuid,
+    sqlc.narg('parent_task_id')::uuid,
+    sqlc.narg('child_index')::integer,
+    sqlc.narg('child_key')::text,
+    @display_name::text,
+    @action_id::text,
+    @queue::text,
+    @priority::integer,
+    @sticky::v2_sticky_strategy,
+    sqlc.narg('desired_worker_id')::uuid,
+    sqlc.narg('desired_worker_labels')::jsonb,
+    @schedule_timeout_at::timestamptz,
+    sqlc.narg('triggering_event_id')::uuid,
+    sqlc.narg('additional_metadata')::jsonb,
+    sqlc.narg('idempotency_key')::text,
+    currval((@event_sequence::text)::regclass),
+    currval((@event_sequence::text)::regclass),
+    int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
+);
+
+-- name: UpdateActiveTaskStarted :batchexec
+-- Projection of TASK_STARTED, right after InsertEventWhileAssigned in the same batch: it applies
+-- exactly when that insert did, to the row that is still ASSIGNED. started_at is the time in the
+-- event's header. The CASE keeps currval from being evaluated when nothing was inserted: the
+-- session may not have taken an id from the sequence yet.
+UPDATE
+    v2_active_runs
+SET
+    status = 'RUNNING',
+    started_at = @started_at::timestamptz,
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    id = @id::uuid
+    AND CASE
+        WHEN status = 'ASSIGNED' THEN COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
+        ELSE false
+    END;
+
+-- name: GetActiveTaskInfo :one
+-- What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
+-- what a child spawned through the trigger RPCs takes from its parent (its run, its metadata, the
+-- durable log). The row carries the namespace's surrogate; the name comes from v2_tenant_namespace.
+SELECT
+    ns.namespace,
+    t.root_task_id,
+    t.additional_metadata,
+    (t.retry_count + t.internal_retry_count)::integer AS attempt,
+    v.is_durable,
+    v.name AS version_name,
+    t.action_id,
+    d.invocation_count,
+    d.latest_node_id
+FROM
+    v2_active_runs t
+JOIN
+    v2_task_version v ON v.id = t.task_version_id
+JOIN
+    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id AND ns.tenant_id = t.tenant_id
+LEFT JOIN
+    v2_durable_task d ON d.task_id = t.id
+WHERE
+    t.id = @id::uuid
+    AND t.tenant_id = @tenant_id::uuid;
+
+-- name: GetTaskWaiter :one
+-- The durable log entry waiting on a task, if any: read when a task is finalized by a process that
+-- did not assign it and so does not hold this in memory.
+SELECT
+    task_id,
+    durable_node_id
+FROM
+    v2_wait_condition
+WHERE
+    wait_for_task_id = @wait_for_task_id::uuid
+    AND tenant_id = @tenant_id::uuid
+    AND kind = 'TASK_COMPLETION'
+LIMIT 1;
+
+-- name: ClaimIdempotencyKeys :many
+-- v1's ClaimIdempotencyKeys (sqlcv1/idempotency-keys.sql) on the v2 row: the first round trip of a
+-- CreateTasks transaction whose tasks carry a key, ahead of the batch that appends TASK_CREATED. A
+-- task may carry two: its version's idempotency key, and the spawn key of a child the trigger RPCs
+-- dedupe under its parent ("<parent id>/<spawn key>", v1's childSpawnKey: the child's key, else its
+-- index in decimal). A key with no row, or whose row has expired, goes to the task that asks for it; a held key stays
+-- with its holder. Every key comes back with its holder, so a task that lost learns the run that
+-- holds it. Unlike v1, expiry is read off the conflicting row itself (the version the conflict
+-- waited for, which a snapshot CTE could not see), so an expired row committed after this
+-- statement's snapshot is reclaimed too; the caller passes distinct keys in sorted order, so two
+-- batches asking for the same keys lock them in one order. The pointer columns are placeholders
+-- until UpdateIdempotencyKeyClaimed sets them from the claiming task's TASK_CREATED, in the same
+-- transaction; a row is never visible without them.
+WITH inputs AS (
+    SELECT
+        UNNEST(@keys::text[]) AS key,
+        UNNEST(@expires_ats::timestamptz[]) AS expires_at,
+        UNNEST(@task_ids::uuid[]) AS task_id
+), claims AS (
+    INSERT INTO v2_idempotency_key (
+        tenant_id,
+        namespace,
+        last_event_id,
+        chunk_ranges,
+        key,
+        expires_at,
+        claimed_by_task_id
+    )
+    SELECT
+        @tenant_id::uuid,
+        @namespace::text,
+        0,
+        '{}'::int8multirange,
+        key,
+        expires_at,
+        task_id
+    FROM
+        inputs
+    ON CONFLICT (tenant_id, namespace, key) DO UPDATE
+    SET
+        expires_at = CASE
+            WHEN v2_idempotency_key.expires_at <= NOW() THEN EXCLUDED.expires_at
+            ELSE v2_idempotency_key.expires_at
+        END,
+        claimed_by_task_id = CASE
+            WHEN v2_idempotency_key.expires_at <= NOW() THEN EXCLUDED.claimed_by_task_id
+            ELSE v2_idempotency_key.claimed_by_task_id
+        END,
+        created_at = CASE
+            WHEN v2_idempotency_key.expires_at <= NOW() THEN NOW()
+            ELSE v2_idempotency_key.created_at
+        END
+    RETURNING key, claimed_by_task_id
+)
+SELECT
+    i.key::text AS key,
+    c.claimed_by_task_id
+FROM
+    inputs i
+LEFT JOIN
+    claims c USING (key);
+
+-- name: UpdateIdempotencyKeyClaimed :batchexec
+-- The pointer of a key ClaimIdempotencyKeys gave this task: the TASK_CREATED just appended on its
+-- topic, in the same transaction as the claim (the key row's comment in v2.sql).
+UPDATE
+    v2_idempotency_key
+SET
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND key = @key::text
+    AND claimed_by_task_id = @task_id::uuid
+    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
+
+-- name: ReleaseIdempotencyKeyClaims :exec
+-- The claims ClaimIdempotencyKeys gave tasks of this transaction that are not created after all: a
+-- child spawn that won its spawn key but lost its version's idempotency key. Its spawn key must
+-- not name a run that does not exist, so the claim goes before the batch commits. Same
+-- transaction as the claim; only this transaction's own claims match.
+DELETE FROM
+    v2_idempotency_key
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND key = ANY(@keys::text[])
+    AND claimed_by_task_id = ANY(@task_ids::uuid[]);
+
+-- name: GetIdempotencyKeyHolder :one
+-- The run that holds a key: the child a parent spawned under a spawn key, for a trigger that
+-- repeats the spawn after the parent ended (FindChild). An expired key holds nothing.
+SELECT
+    claimed_by_task_id
+FROM
+    v2_idempotency_key
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND namespace = @namespace::text
+    AND key = @key::text
+    AND expires_at > NOW();
+
+-- name: EvictExpiredIdempotencyKeys :exec
+-- v1's CleanUpExpiredIdempotencyKeys, for the (tenant, namespace) pairs placed on the partitions a
+-- roller tick owns, through v2_idempotency_key_expires_at_idx (tenant_id, namespace, expires_at): a
+-- roller touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept
+-- once per namespace.
+DELETE FROM
+    v2_idempotency_key k
+USING
+    v2_tenant_namespace n
+WHERE
+    n.partition_id = ANY(@partition_ids::smallint[])
+    AND k.tenant_id = n.tenant_id
+    AND k.namespace = n.namespace
+    AND k.expires_at < NOW();

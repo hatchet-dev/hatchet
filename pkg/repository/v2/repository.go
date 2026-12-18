@@ -6,6 +6,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/cel"
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -14,12 +16,14 @@ type Repository interface {
 	Configs() ConfigRepository
 	Scheduler() SchedulerRepository
 	Partitions() *PartitionCache
+	Views() ViewController
 }
 
 type sharedRepository struct {
-	pool    *pgxpool.Pool
-	queries *sqlcv2.Queries
-	l       *zerolog.Logger
+	pool      *pgxpool.Pool
+	queries   *sqlcv2.Queries
+	l         *zerolog.Logger
+	celParser *cel.CELParser
 }
 
 type repositoryImpl struct {
@@ -27,18 +31,23 @@ type repositoryImpl struct {
 	configs    ConfigRepository
 	scheduler  SchedulerRepository
 	partitions *PartitionCache
+	views      ViewController
 }
 
-func NewRepository(pool *pgxpool.Pool, l *zerolog.Logger) Repository {
-	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l}
+// NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
+// write batch publishes its events once committed; nil publishes nothing (tools).
+func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger) Repository {
+	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
 
 	tenants := newTenantRepository(shared)
+	partitions := newPartitionCache(shared, tenants)
 
 	return &repositoryImpl{
 		tenants:    tenants,
 		configs:    newConfigRepository(shared),
 		scheduler:  newSchedulerRepository(shared),
-		partitions: newPartitionCache(shared, tenants),
+		partitions: partitions,
+		views:      newViewController(shared, newEventLog(shared), partitions, wakeups),
 	}
 }
 
@@ -46,3 +55,4 @@ func (r *repositoryImpl) Tenants() TenantRepository      { return r.tenants }
 func (r *repositoryImpl) Configs() ConfigRepository      { return r.configs }
 func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
+func (r *repositoryImpl) Views() ViewController          { return r.views }

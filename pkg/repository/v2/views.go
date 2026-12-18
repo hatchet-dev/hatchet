@@ -1,0 +1,67 @@
+package v2
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+)
+
+// ViewController projects what users and workers do onto the views. Every write is one pipelined
+// batch (task writes: one implicit transaction; worker writes: inside one explicit transaction
+// that first locks the worker's row) that appends the events through the EventLog and writes the
+// view rows, each row's last_event_id and chunk_ranges with them, then publishes the batch's
+// events as the partition's wake-up once it has committed. The gRPC services depend on this
+// interface only.
+type ViewController interface {
+	// CreateTasks appends USER_EVENT_RECEIVED for each event and TASK_CREATED for each task, in
+	// one batch, and projects the views. A task names the event that triggered it, or none when a
+	// trigger RPC created it (a standalone run, or a child of a task that is not durable). A task
+	// whose version has an idempotency key expression claims its key first (one transaction with
+	// the batch): a task whose key another run holds is not created and comes back as a collision
+	// naming that run; the events and the other tasks are written. An expression that does not
+	// evaluate over the task's input fails the call with ErrIdempotencyKeyExpression.
+	CreateTasks(ctx context.Context, tenantID uuid.UUID, namespace string, events []*UserEvent, tasks []CreateTaskOpts) ([]IdempotencyCollision, error)
+
+	// SpawnDurable appends DURABLE_ENTRY_CREATED on the parent for each child, registers the
+	// parent's wait on it, and creates the children as CreateTasks does, in one batch. A child
+	// whose idempotency key another run holds fails the spawn whole with an
+	// *IdempotencyCollisionError: nothing is written (the parent's log has no entry for a child
+	// that was not created).
+	SpawnDurable(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, tasks []CreateTaskOpts) error
+
+	// StartTask appends TASK_STARTED, unless the task has one already. attempt, when the worker
+	// named one, must be the task's current attempt. A report the task's state refuses (already
+	// final, not assigned to a worker, another attempt) returns an error IsTaskNotActive accepts;
+	// nothing was written.
+	StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error
+
+	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver, and
+	// what a child spawned through the trigger RPCs takes from its parent. A task of another tenant
+	// is not found.
+	GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error)
+
+	// FindChild reads the child a parent spawned under spawnKey (SpawnKey), from the spawn key its
+	// creation claimed, in namespace (the parent's; empty resolves it from the parent's own row):
+	// the trigger RPCs return it instead of spawning again.
+	FindChild(ctx context.Context, tenantID, parentID uuid.UUID, spawnKey, namespace string) (uuid.UUID, bool, error)
+
+	// ReadInput reads a task's input from the log, for an assignment whose message did not carry
+	// it: the TASK_CREATED event by primary key, (tenant_namespace_id, task id, created_event_id), in the
+	// chunk the message names.
+	ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error)
+}
+
+// viewController is the Postgres implementation: the prototype's ingest (tasks, ingest.go) and
+// worker (worker.go) repositories behind one interface.
+type viewController struct {
+	*sharedRepository
+	log        EventLog
+	partitions *PartitionCache
+	pubsub     msgqueue.PubSub
+}
+
+func newViewController(shared *sharedRepository, log EventLog, partitions *PartitionCache, pubsub msgqueue.PubSub) ViewController {
+	return &viewController{sharedRepository: shared, log: log, partitions: partitions, pubsub: pubsub}
+}

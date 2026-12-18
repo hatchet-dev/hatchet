@@ -40,6 +40,10 @@ type wakeup struct {
 	events   []*AppendedEvent
 }
 
+func (r *viewController) newWakeup(tenantID uuid.UUID, place Placement) *wakeup {
+	return &wakeup{pubsub: r.pubsub, l: r.l, tenantID: tenantID, place: place}
+}
+
 // append frames the header and the body, queues the event onto p and records it for the wake-up.
 func (w *wakeup) append(ctx context.Context, log EventLog, p *Pipeline, topicID uuid.UUID, kind EventKind, header any, body []byte) error {
 	payload, err := Frame(header, body)
