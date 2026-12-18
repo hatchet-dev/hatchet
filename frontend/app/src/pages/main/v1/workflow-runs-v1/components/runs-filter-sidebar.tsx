@@ -16,6 +16,12 @@ import { Input } from '@/components/v1/ui/input';
 import { Label } from '@/components/v1/ui/label';
 import { SegmentedControl } from '@/components/v1/ui/segmented-control';
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/v1/ui/tooltip';
+import {
   V1AdditionalMetadataOperator,
   V1RunningFilter,
   V1TaskStatus,
@@ -41,6 +47,72 @@ import {
   useRef,
   useState,
 } from 'react';
+
+const DEFAULT_WIDTH = 252;
+const MIN_WIDTH = 220;
+const MAX_WIDTH = 480;
+const KEYBOARD_STEP = 16;
+
+const clampWidth = (w: number) =>
+  Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(w)));
+
+function ResizeHandle({
+  width,
+  onWidthChange,
+}: {
+  width: number;
+  onWidthChange: (width: number) => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  const startRef = useRef({ x: 0, width });
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize filters"
+      aria-valuenow={width}
+      aria-valuemin={MIN_WIDTH}
+      aria-valuemax={MAX_WIDTH}
+      tabIndex={0}
+      title="Drag to resize, double-click to reset"
+      data-dragging={dragging}
+      className="group absolute inset-y-0 -right-2 z-10 flex w-4 cursor-col-resize touch-none justify-center focus-visible:outline-none"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        startRef.current = { x: e.clientX, width };
+        setDragging(true);
+      }}
+      onPointerMove={(e) => {
+        if (dragging) {
+          onWidthChange(
+            clampWidth(startRef.current.width + e.clientX - startRef.current.x),
+          );
+        }
+      }}
+      onPointerUp={() => setDragging(false)}
+      onPointerCancel={() => setDragging(false)}
+      onDoubleClick={() => onWidthChange(DEFAULT_WIDTH)}
+      onKeyDown={(e) => {
+        const next =
+          e.key === 'ArrowLeft'
+            ? width - KEYBOARD_STEP
+            : e.key === 'ArrowRight'
+              ? width + KEYBOARD_STEP
+              : e.key === 'Home'
+                ? DEFAULT_WIDTH
+                : undefined;
+        if (next !== undefined) {
+          e.preventDefault();
+          onWidthChange(clampWidth(next));
+        }
+      }}
+    >
+      <span className="my-3 w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-border group-focus-visible:bg-ring group-data-[dragging=true]:bg-ring" />
+    </div>
+  );
+}
 
 const RUN_STATUS_META: Record<V1TaskStatus, { label: string; dot: string }> = {
   [V1TaskStatus.COMPLETED]: { label: 'Succeeded', dot: 'bg-green-500' },
@@ -114,6 +186,43 @@ function RemovableRow({
         <Cross2Icon className="size-3" />
       </Button>
     </div>
+  );
+}
+
+function TruncatedLabel({
+  htmlFor,
+  children,
+}: {
+  htmlFor: string;
+  children: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLLabelElement>(null);
+
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) =>
+        setOpen(
+          next &&
+            !!ref.current &&
+            ref.current.scrollWidth > ref.current.clientWidth,
+        )
+      }
+    >
+      <TooltipTrigger asChild>
+        <Label
+          ref={ref}
+          htmlFor={htmlFor}
+          className="min-w-0 flex-1 cursor-pointer truncate text-[13px] font-normal"
+        >
+          {children}
+        </Label>
+      </TooltipTrigger>
+      <TooltipContent side="top" align="start" className="max-w-md break-all">
+        {children}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -395,43 +504,40 @@ function WorkflowBlock() {
           className="h-7 pl-7 text-xs"
         />
       </div>
-      <div className="max-h-56 space-y-0.5 overflow-y-auto">
-        {options.length === 0 ? (
-          <p className="py-2 text-center text-xs text-muted-foreground">
-            No workflows found
-          </p>
-        ) : (
-          options.map((option) => {
-            const id = `runs-sidebar-workflow-${option.value}`;
-            const checked = selected.includes(option.value);
-            return (
-              <div
-                key={option.value}
-                className="flex h-7 items-center gap-2 rounded px-1 hover:bg-muted/50"
-              >
-                <Checkbox
-                  id={id}
-                  checked={checked}
-                  onCheckedChange={() =>
-                    setFilter(
-                      workflowKey,
-                      checked
-                        ? selected.filter((v) => v !== option.value)
-                        : [...selected, option.value],
-                    )
-                  }
-                />
-                <Label
-                  htmlFor={id}
-                  className="flex-1 cursor-pointer truncate text-[13px] font-normal"
+      <TooltipProvider delayDuration={300}>
+        <div className="max-h-56 space-y-0.5 overflow-y-auto">
+          {options.length === 0 ? (
+            <p className="py-2 text-center text-xs text-muted-foreground">
+              No workflows found
+            </p>
+          ) : (
+            options.map((option) => {
+              const id = `runs-sidebar-workflow-${option.value}`;
+              const checked = selected.includes(option.value);
+              return (
+                <div
+                  key={option.value}
+                  className="flex h-7 items-center gap-2 rounded px-1 hover:bg-muted/50"
                 >
-                  {option.label}
-                </Label>
-              </div>
-            );
-          })
-        )}
-      </div>
+                  <Checkbox
+                    id={id}
+                    checked={checked}
+                    onCheckedChange={() =>
+                      setFilter(
+                        workflowKey,
+                        checked
+                          ? selected.filter((v) => v !== option.value)
+                          : [...selected, option.value],
+                      )
+                    }
+                  />
+                  <TruncatedLabel htmlFor={id}>{option.label}</TruncatedLabel>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </TooltipProvider>
     </FilterBlock>
   );
 }
@@ -607,6 +713,7 @@ export function RunsFilterSidebar() {
     display: { hiddenFilters = [], hideDateFilter },
   } = useRunsContext();
   const [open, setOpen] = useState(false);
+  const [width, setWidth] = useState(DEFAULT_WIDTH);
   const ToggleIcon = open ? PanelLeftClose : PanelLeftOpen;
   const drawerId = useId();
   const pointerInsideRef = useRef(false);
@@ -723,38 +830,42 @@ export function RunsFilterSidebar() {
         )}
       >
         <div
-          className="pointer-events-auto sticky top-0 h-full max-h-dvh w-[252px] max-w-full overflow-y-auto rounded-lg border bg-background shadow-lg shadow-black/25 @4xl:static @4xl:max-h-none @4xl:shadow-none"
+          className="pointer-events-auto sticky top-0 h-full max-h-dvh max-w-full @4xl:relative @4xl:max-h-none"
+          style={{ width }}
           onPointerDownCapture={markPointerInside}
         >
-          <div className="flex items-center justify-between border-b px-3.5 py-2.5">
-            <h2 className="text-[13px] font-semibold">Filters</h2>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs"
-                onClick={filters.resetFilters}
-              >
-                Reset
-              </Button>
-              <Button
-                ref={closeButtonRef}
-                variant="icon"
-                size="xs"
-                className="@4xl:hidden"
-                aria-label="Close filters"
-                onClick={closeAndFocusRail}
-              >
-                <PanelLeftClose className="size-3.5" />
-              </Button>
+          <ResizeHandle width={width} onWidthChange={setWidth} />
+          <div className="h-full overflow-y-auto rounded-lg border bg-background shadow-lg shadow-black/25 @4xl:shadow-none">
+            <div className="flex items-center justify-between border-b px-3.5 py-2.5">
+              <h2 className="text-[13px] font-semibold">Filters</h2>
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  onClick={filters.resetFilters}
+                >
+                  Reset
+                </Button>
+                <Button
+                  ref={closeButtonRef}
+                  variant="icon"
+                  size="xs"
+                  className="@4xl:hidden"
+                  aria-label="Close filters"
+                  onClick={closeAndFocusRail}
+                >
+                  <PanelLeftClose className="size-3.5" />
+                </Button>
+              </div>
             </div>
+            {showTimeRange && <TimeRangeBlock />}
+            {visible(statusKey) && <StatusBlock />}
+            {visible(workflowKey) && <WorkflowBlock />}
+            {visible(additionalMetadataKey) && <MetadataBlock />}
+            {visible(idempotencyKeyKey) && <IdempotencyKeyBlock />}
+            {visible(flattenDAGsKey) && <FlattenDAGsBlock />}
           </div>
-          {showTimeRange && <TimeRangeBlock />}
-          {visible(statusKey) && <StatusBlock />}
-          {visible(workflowKey) && <WorkflowBlock />}
-          {visible(additionalMetadataKey) && <MetadataBlock />}
-          {visible(idempotencyKeyKey) && <IdempotencyKeyBlock />}
-          {visible(flattenDAGsKey) && <FlattenDAGsBlock />}
         </div>
       </aside>
     </>
