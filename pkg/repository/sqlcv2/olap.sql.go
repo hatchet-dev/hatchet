@@ -424,6 +424,49 @@ func (q *Queries) CountOLAPRuns(ctx context.Context, db DBTX, arg CountOLAPRunsP
 	return count, err
 }
 
+const countQueuedRunsByQueue = `-- name: CountQueuedRunsByQueue :many
+SELECT
+    queue::text AS queue,
+    count(*) AS queued
+FROM
+    v2_active_runs
+WHERE
+    tenant_namespace_id = ANY($1::bigint[])
+    AND status = 'QUEUED'
+    AND queue IS NOT NULL
+GROUP BY
+    queue
+ORDER BY
+    queue
+`
+
+type CountQueuedRunsByQueueRow struct {
+	Queue  string `json:"queue"`
+	Queued int64  `json:"queued"`
+}
+
+// The queue metrics: how many runs wait in each queue of the tenant (v1 counts v1_queue_item per
+// queue); the active table is the live set, so this is a scan of the tenant's namespaces' rows.
+func (q *Queries) CountQueuedRunsByQueue(ctx context.Context, db DBTX, tenantNamespaceIds []int64) ([]*CountQueuedRunsByQueueRow, error) {
+	rows, err := db.Query(ctx, countQueuedRunsByQueue, tenantNamespaceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*CountQueuedRunsByQueueRow
+	for rows.Next() {
+		var i CountQueuedRunsByQueueRow
+		if err := rows.Scan(&i.Queue, &i.Queued); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createOLAPPartitions = `-- name: CreateOLAPPartitions :one
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70)::integer AS run_created,
@@ -433,7 +476,9 @@ SELECT
     create_v2_range_partition('v2_olap_event_minute', $1::date, 70)::integer AS event_minute_created,
     create_v2_range_partition('v2_olap_stream_bytes_minute', $1::date, 70)::integer AS stream_bytes_minute_created,
     create_v2_uuid7_range_partition('v2_log_line', $1::date)::integer AS log_created,
-    create_v2_range_partition('v2_log_line_minute', $1::date, 70)::integer AS log_minute_created
+    create_v2_range_partition('v2_log_line_minute', $1::date, 70)::integer AS log_minute_created,
+    create_v2_range_partition('v2_otel_span', $1::date)::integer AS span_created,
+    create_v2_uuid7_range_partition('v2_otel_trace_lookup', $1::date)::integer AS trace_lookup_created
 `
 
 type CreateOLAPPartitionsRow struct {
@@ -445,13 +490,16 @@ type CreateOLAPPartitionsRow struct {
 	StreamBytesMinuteCreated int32 `json:"stream_bytes_minute_created"`
 	LogCreated               int32 `json:"log_created"`
 	LogMinuteCreated         int32 `json:"log_minute_created"`
+	SpanCreated              int32 `json:"span_created"`
+	TraceLookupCreated       int32 `json:"trace_lookup_created"`
 }
 
 // The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
 // few times each and the aggregate rows on every compaction of their minute (the stream bytes on
-// every flush), so their partitions keep room for the updates; an event row and a log line never
-// are. An aggregate's day is its rows' (a run's or a line's bucket is in the day its id falls in).
-// Each function returns 1 when this call created the partition, 0 when it existed.
+// every flush), so their partitions keep room for the updates; an event row, a log line, a span and a
+// trace lookup row never are. An aggregate's day is its rows' (a run's or a line's bucket is in the
+// day its id falls in); a span's day is its start time's, a lookup row's the run id's. Each function
+// returns 1 when this call created the partition, 0 when it existed.
 func (q *Queries) CreateOLAPPartitions(ctx context.Context, db DBTX, targetDate pgtype.Date) (*CreateOLAPPartitionsRow, error) {
 	row := db.QueryRow(ctx, createOLAPPartitions, targetDate)
 	var i CreateOLAPPartitionsRow
@@ -464,6 +512,8 @@ func (q *Queries) CreateOLAPPartitions(ctx context.Context, db DBTX, targetDate 
 		&i.StreamBytesMinuteCreated,
 		&i.LogCreated,
 		&i.LogMinuteCreated,
+		&i.SpanCreated,
+		&i.TraceLookupCreated,
 	)
 	return &i, err
 }
@@ -895,7 +945,7 @@ func (q *Queries) ListExistingOLAPRuns(ctx context.Context, db DBTX, ids []uuid.
 
 const listOLAPChildren = `-- name: ListOLAPChildren :many
 SELECT
-    tenant_id, tenant_namespace_id, last_event_id, created_chunk_id, finalized_chunk_id, id, task_version_id, is_dag, is_step, is_durable, is_root, status, parent_task_id, worker_id, triggering_event_id, created_event_id, finalized_event_id, idempotency_key, additional_metadata, started_at, finished_at
+    tenant_id, tenant_namespace_id, last_event_id, created_chunk_id, created_event_id, finalized_chunk_id, finalized_event_id, id, task_version_id, is_dag, is_step, is_durable, is_root, status, parent_task_id, worker_id, triggering_event_id, idempotency_key, additional_metadata, started_at, finished_at
 FROM
     v2_olap_run
 WHERE
@@ -929,7 +979,9 @@ func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChi
 			&i.TenantNamespaceID,
 			&i.LastEventID,
 			&i.CreatedChunkID,
+			&i.CreatedEventID,
 			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
 			&i.ID,
 			&i.TaskVersionID,
 			&i.IsDag,
@@ -940,8 +992,6 @@ func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChi
 			&i.ParentTaskID,
 			&i.WorkerID,
 			&i.TriggeringEventID,
-			&i.CreatedEventID,
-			&i.FinalizedEventID,
 			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
@@ -1150,10 +1200,127 @@ func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEvent
 	return items, nil
 }
 
+const listOLAPEventsByIDs = `-- name: ListOLAPEventsByIDs :many
+SELECT
+    tenant_id, tenant_namespace_id, last_event_id, chunk_id, id, key, scope, additional_metadata
+FROM
+    v2_olap_event
+WHERE
+    tenant_id = $1::uuid
+    AND id = ANY($2::uuid[])
+`
+
+type ListOLAPEventsByIDsParams struct {
+	TenantID uuid.UUID   `json:"tenant_id"`
+	Ids      []uuid.UUID `json:"ids"`
+}
+
+// Event rows by id (the writer's engine spans of the runs an event triggered: its key and metadata).
+func (q *Queries) ListOLAPEventsByIDs(ctx context.Context, db DBTX, arg ListOLAPEventsByIDsParams) ([]*V2OlapEvent, error) {
+	rows, err := db.Query(ctx, listOLAPEventsByIDs, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2OlapEvent
+	for rows.Next() {
+		var i V2OlapEvent
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.TenantNamespaceID,
+			&i.LastEventID,
+			&i.ChunkID,
+			&i.ID,
+			&i.Key,
+			&i.Scope,
+			&i.AdditionalMetadata,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOLAPFailedRuns = `-- name: ListOLAPFailedRuns :many
+SELECT
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.created_event_id, r.finalized_chunk_id, r.finalized_event_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_namespace_id = ANY($1::bigint[])
+    AND r.status = 'FAILED'
+    AND NOT r.is_step
+    AND r.finished_at > $2::timestamptz
+    AND r.finished_at <= $3::timestamptz
+ORDER BY
+    r.finished_at DESC
+LIMIT $4::integer
+`
+
+type ListOLAPFailedRunsParams struct {
+	TenantNamespaceIds []int64            `json:"tenant_namespace_ids"`
+	FinishedAfter      pgtype.Timestamptz `json:"finished_after"`
+	FinishedThrough    pgtype.Timestamptz `json:"finished_through"`
+	RowLimit           int32              `json:"row_limit"`
+}
+
+// The failure alerts: the runs that are not a DAG's step (the DAG run is the alerted one) and ended
+// FAILED in the window, newest first, through the status index of each namespace.
+func (q *Queries) ListOLAPFailedRuns(ctx context.Context, db DBTX, arg ListOLAPFailedRunsParams) ([]*V2OlapRun, error) {
+	rows, err := db.Query(ctx, listOLAPFailedRuns,
+		arg.TenantNamespaceIds,
+		arg.FinishedAfter,
+		arg.FinishedThrough,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2OlapRun
+	for rows.Next() {
+		var i V2OlapRun
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.TenantNamespaceID,
+			&i.LastEventID,
+			&i.CreatedChunkID,
+			&i.CreatedEventID,
+			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
+			&i.ID,
+			&i.TaskVersionID,
+			&i.IsDag,
+			&i.IsStep,
+			&i.IsDurable,
+			&i.IsRoot,
+			&i.Status,
+			&i.ParentTaskID,
+			&i.WorkerID,
+			&i.TriggeringEventID,
+			&i.IdempotencyKey,
+			&i.AdditionalMetadata,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOLAPPartitionsBefore = `-- name: ListOLAPPartitionsBefore :many
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event', 'v2_log_line_minute', 'v2_log_line']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event', 'v2_log_line_minute', 'v2_log_line', 'v2_otel_span', 'v2_otel_trace_lookup']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,
@@ -1192,12 +1359,13 @@ type ListOLAPPartitionsBeforeRow struct {
 	Detached      bool   `json:"detached"`
 }
 
-// Retention: the day partitions of the OLAP tables and the log tables whose day ended at or before
-// the date, by day, a day's in the order aggregates (run, run event, user event, stream bytes), run,
-// event, log aggregate, log, so that a pass that stops short leaves a day of rows (runs, events or
-// lines) without its counts (uncounted until the next pass) rather than a day of counts without its
-// rows; then, detached, the day tables a previous pass detached and did not get to drop (they are
-// not in pg_inherits any more, whatever their day).
+// Retention: the day partitions of the OLAP tables, the log tables and the trace tables whose day
+// ended at or before the date, by day, a day's in the order aggregates (run, run event, user event,
+// stream bytes), run, event, log aggregate, log, spans, trace lookups, so that a pass that stops
+// short leaves a day of rows (runs, events or lines) without its counts (uncounted until the next
+// pass) rather than a day of counts without its rows, and a day of spans without their lookups rather
+// than lookups that name no span; then, detached, the day tables a previous pass detached and did not
+// get to drop (they are not in pg_inherits any more, whatever their day).
 func (q *Queries) ListOLAPPartitionsBefore(ctx context.Context, db DBTX, before pgtype.Date) ([]*ListOLAPPartitionsBeforeRow, error) {
 	rows, err := db.Query(ctx, listOLAPPartitionsBefore, before)
 	if err != nil {
@@ -1281,7 +1449,7 @@ func (q *Queries) ListOLAPRunIDs(ctx context.Context, db DBTX, arg ListOLAPRunID
 
 const listOLAPRuns = `-- name: ListOLAPRuns :many
 SELECT
-    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.created_event_id, r.finalized_chunk_id, r.finalized_event_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
 JOIN (
@@ -1393,7 +1561,9 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 			&i.TenantNamespaceID,
 			&i.LastEventID,
 			&i.CreatedChunkID,
+			&i.CreatedEventID,
 			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
 			&i.ID,
 			&i.TaskVersionID,
 			&i.IsDag,
@@ -1404,8 +1574,6 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 			&i.ParentTaskID,
 			&i.WorkerID,
 			&i.TriggeringEventID,
-			&i.CreatedEventID,
-			&i.FinalizedEventID,
 			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
@@ -1423,7 +1591,7 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 
 const listOLAPRunsByIDs = `-- name: ListOLAPRunsByIDs :many
 SELECT
-    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.created_event_id, r.finalized_chunk_id, r.finalized_event_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
 WHERE
@@ -1451,7 +1619,9 @@ func (q *Queries) ListOLAPRunsByIDs(ctx context.Context, db DBTX, arg ListOLAPRu
 			&i.TenantNamespaceID,
 			&i.LastEventID,
 			&i.CreatedChunkID,
+			&i.CreatedEventID,
 			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
 			&i.ID,
 			&i.TaskVersionID,
 			&i.IsDag,
@@ -1462,8 +1632,6 @@ func (q *Queries) ListOLAPRunsByIDs(ctx context.Context, db DBTX, arg ListOLAPRu
 			&i.ParentTaskID,
 			&i.WorkerID,
 			&i.TriggeringEventID,
-			&i.CreatedEventID,
-			&i.FinalizedEventID,
 			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,

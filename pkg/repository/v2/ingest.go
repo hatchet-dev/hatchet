@@ -20,6 +20,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/pkg/constants"
+	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -845,6 +846,10 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		return err
 	}
 
+	if r.traces {
+		t.AdditionalMetadata = withTraceparent(t, entry != nil && entry.DAG)
+	}
+
 	header := TaskCreatedHeader{
 		Namespace:           namespace,
 		TaskVersionID:       t.Config.ID,
@@ -1397,4 +1402,50 @@ func splitFrame(payload []byte) ([]byte, []byte, error) {
 	}
 
 	return header, body, nil
+}
+
+// withTraceparent is v1's ensureTraceparent: when the engine keeps traces, a run whose metadata names
+// no W3C traceparent gets one for the engine's trace, under the root span of its workflow run, so an
+// instrumented worker continues the engine's trace instead of starting its own. The trace is the one
+// the run's root span joins (olap_traces.go rootSpanLinks): the parent task's for a DAG step or a
+// spawned child, the source run's for a run an event a task pushed triggered, else the run's own.
+func withTraceparent(t *CreateTaskOpts, isStep bool) []byte {
+	meta := make(map[string]interface{})
+
+	if len(t.AdditionalMetadata) > 0 {
+		if err := json.Unmarshal(t.AdditionalMetadata, &meta); err != nil {
+			return t.AdditionalMetadata
+		}
+	}
+
+	if repository.TraceIDFromTraceparent(t.AdditionalMetadata) != nil {
+		return t.AdditionalMetadata
+	}
+
+	owner, workflowRun := t.ID, t.ID
+
+	switch {
+	case t.ParentTaskID != nil:
+		owner = *t.ParentTaskID
+
+		if isStep {
+			workflowRun = *t.ParentTaskID
+		}
+	default:
+		if s, ok := meta["hatchet__source_workflow_run_id"].(string); ok {
+			if id, err := uuid.Parse(s); err == nil {
+				owner = id
+			}
+		}
+	}
+
+	meta["traceparent"] = fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(repository.DeriveWorkflowRunTraceID(owner)), hex.EncodeToString(repository.DeriveWorkflowRunSpanID(workflowRun)))
+
+	out, err := json.Marshal(meta)
+
+	if err != nil {
+		return t.AdditionalMetadata
+	}
+
+	return out
 }

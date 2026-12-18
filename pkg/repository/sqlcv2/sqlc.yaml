@@ -15,6 +15,7 @@ sql:
       - streams.sql
       - tail.sql
       - tasks.sql
+      - traces.sql
       - workers.sql
       - writes.sql
     schema:

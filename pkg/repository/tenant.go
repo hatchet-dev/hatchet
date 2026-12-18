@@ -148,6 +148,11 @@ type TenantRepository interface {
 	// ListTenantsByPartition lists all tenants in the given partition
 	ListTenantsByControllerPartition(ctx context.Context, controllerPartitionId string) ([]uuid.UUID, error)
 
+	// ListV2TenantsByControllerPartition is the tenants of the controller partition that are opted
+	// into v2 (the ones ListTenantsByControllerPartition leaves out), for the per-tenant jobs that
+	// serve both engines (the failure alerts).
+	ListV2TenantsByControllerPartition(ctx context.Context, controllerPartitionId string) ([]uuid.UUID, error)
+
 	ListTenantsByWorkerPartition(ctx context.Context, workerPartitionId string) ([]*sqlcv1.Tenant, error)
 
 	ListTenantsBySchedulerPartition(ctx context.Context, schedulerPartitionId string) ([]*sqlcv1.Tenant, error)
@@ -921,6 +926,27 @@ func (r *tenantRepository) ListTenantsBySchedulerPartition(ctx context.Context, 
 	}
 
 	return withoutV2Tenants(ctx, r, tenants, func(t *sqlcv1.Tenant) uuid.UUID { return t.ID })
+}
+
+func (r *tenantRepository) ListV2TenantsByControllerPartition(ctx context.Context, controllerPartitionId string) ([]uuid.UUID, error) {
+	if controllerPartitionId == "" {
+		return nil, fmt.Errorf("partitionId is required")
+	}
+
+	ids, err := r.queries.ListTenantsByControllerPartitionId(ctx, r.pool.ForShared(), controllerPartitionId)
+
+	if err != nil {
+		return nil, err
+	}
+
+	// withoutV2Tenants deletes in place; the filter runs on a copy and ids stays whole
+	v1, err := withoutV2Tenants(ctx, r, slices.Clone(ids), func(id uuid.UUID) uuid.UUID { return id })
+
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(ids, func(id uuid.UUID) bool { return slices.Contains(v1, id) }), nil
 }
 
 // withoutV2Tenants drops the tenants opted into v2 (they have a v2_tenant row): the v2 engine runs

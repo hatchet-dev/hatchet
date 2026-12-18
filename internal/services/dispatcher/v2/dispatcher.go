@@ -463,18 +463,22 @@ func buildAssignedAction(msg *repov2.DispatchMessage, input []byte) *contracts.A
 		payload = append(payload, `,"parents":{},"triggers":{}}`...)
 	}
 
+	// the task's name as the SDKs know it (v1's step readable id: "fetch_data", not the step
+	// version's "<dag>/fetch_data"), which the SDKs show and put on their spans
+	taskName := repov2.TaskName(row.DisplayName, row.ActionID)
+
 	action := &contracts.AssignedAction{
 		TenantId:          msg.TenantID.String(),
 		WorkflowRunId:     row.RootTaskID.String(),
 		JobId:             versionID,
-		JobName:           row.DisplayName,
+		JobName:           taskName,
 		JobRunId:          taskID,
 		TaskId:            versionID,
 		TaskRunExternalId: taskID,
 		ActionId:          row.ActionID,
 		ActionType:        contracts.ActionType_START_STEP_RUN,
 		ActionPayload:     string(payload),
-		TaskName:          row.DisplayName,
+		TaskName:          taskName,
 		// the attempt: the worker's reports carry it back, and one from an attempt that has since
 		// been requeued is refused
 		RetryCount:        msg.Attempt,

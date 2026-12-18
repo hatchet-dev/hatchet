@@ -644,6 +644,24 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		}
 	}()
 
+	promGate := prometheus.NewGate(func(ctx context.Context, tenantId uuid.UUID) (bool, error) {
+		return dc.V1.TenantEntitlement().HasEntitlement(ctx, tenantId, repov1.EntitlementPrometheusMetrics)
+	}, cf.Prometheus.TenantScoped, &l)
+
+	// the v2 OLAP writer observes the tenant series for the tenants the gate admits, when the
+	// engine exports Prometheus metrics at all, and derives the engine spans when observability is on
+	var v2TenantMetrics *prometheus.Gate
+
+	if cf.Prometheus.Enabled {
+		v2TenantMetrics = promGate
+	}
+
+	v2RepoOpts := []repov2.RepositoryOpt{
+		repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism),
+		repov2.WithTraces(cf.Observability.Enabled),
+		repov2.WithTenantMetrics(v2TenantMetrics),
+	}
+
 	// the v2 repository, which the API's ingestor needs for the REST event paths of a v2 tenant
 	var v2Repo repov2.Repository
 
@@ -702,7 +720,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 			return nil, nil, err
 		}
 
-		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism))
+		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, v2RepoOpts...)
 
 		ing, err = ingestor.NewIngestor(
 			ingestor.WithMessageQueueV1(mqv1),
@@ -717,7 +735,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	}
 
 	if v2Repo == nil {
-		v2Repo = repov2.NewRepository(v2Pool, nil, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism))
+		v2Repo = repov2.NewRepository(v2Pool, nil, &l, v2RepoOpts...)
 	}
 
 	// the object store the v2 chunk exporter writes and the cold reads read (06-offload.md)
@@ -1020,10 +1038,6 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	}
 
 	v := validator.NewDefaultValidator()
-
-	promGate := prometheus.NewGate(func(ctx context.Context, tenantId uuid.UUID) (bool, error) {
-		return dc.V1.TenantEntitlement().HasEntitlement(ctx, tenantId, repov1.EntitlementPrometheusMetrics)
-	}, cf.Prometheus.TenantScoped, &l)
 
 	outbox, cleanupOutbox, err := newOutbox(dc.Pool, l)
 

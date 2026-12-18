@@ -497,9 +497,10 @@ WHERE
 -- name: CreateOLAPPartitions :one
 -- The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
 -- few times each and the aggregate rows on every compaction of their minute (the stream bytes on
--- every flush), so their partitions keep room for the updates; an event row and a log line never
--- are. An aggregate's day is its rows' (a run's or a line's bucket is in the day its id falls in).
--- Each function returns 1 when this call created the partition, 0 when it existed.
+-- every flush), so their partitions keep room for the updates; an event row, a log line, a span and a
+-- trace lookup row never are. An aggregate's day is its rows' (a run's or a line's bucket is in the
+-- day its id falls in); a span's day is its start time's, a lookup row's the run id's. Each function
+-- returns 1 when this call created the partition, 0 when it existed.
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', @target_date::date, 70)::integer AS run_created,
     create_v2_uuid7_range_partition('v2_olap_event', @target_date::date)::integer AS event_created,
@@ -508,18 +509,21 @@ SELECT
     create_v2_range_partition('v2_olap_event_minute', @target_date::date, 70)::integer AS event_minute_created,
     create_v2_range_partition('v2_olap_stream_bytes_minute', @target_date::date, 70)::integer AS stream_bytes_minute_created,
     create_v2_uuid7_range_partition('v2_log_line', @target_date::date)::integer AS log_created,
-    create_v2_range_partition('v2_log_line_minute', @target_date::date, 70)::integer AS log_minute_created;
+    create_v2_range_partition('v2_log_line_minute', @target_date::date, 70)::integer AS log_minute_created,
+    create_v2_range_partition('v2_otel_span', @target_date::date)::integer AS span_created,
+    create_v2_uuid7_range_partition('v2_otel_trace_lookup', @target_date::date)::integer AS trace_lookup_created;
 
 -- name: ListOLAPPartitionsBefore :many
--- Retention: the day partitions of the OLAP tables and the log tables whose day ended at or before
--- the date, by day, a day's in the order aggregates (run, run event, user event, stream bytes), run,
--- event, log aggregate, log, so that a pass that stops short leaves a day of rows (runs, events or
--- lines) without its counts (uncounted until the next pass) rather than a day of counts without its
--- rows; then, detached, the day tables a previous pass detached and did not get to drop (they are
--- not in pg_inherits any more, whatever their day).
+-- Retention: the day partitions of the OLAP tables, the log tables and the trace tables whose day
+-- ended at or before the date, by day, a day's in the order aggregates (run, run event, user event,
+-- stream bytes), run, event, log aggregate, log, spans, trace lookups, so that a pass that stops
+-- short leaves a day of rows (runs, events or lines) without its counts (uncounted until the next
+-- pass) rather than a day of counts without its rows, and a day of spans without their lookups rather
+-- than lookups that name no span; then, detached, the day tables a previous pass detached and did not
+-- get to drop (they are not in pg_inherits any more, whatever their day).
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event', 'v2_log_line_minute', 'v2_log_line']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event', 'v2_log_line_minute', 'v2_log_line', 'v2_otel_span', 'v2_otel_trace_lookup']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,
@@ -1277,6 +1281,50 @@ FROM
 WHERE
     id = @id::uuid
     AND tenant_id = @tenant_id::uuid;
+
+-- name: ListOLAPEventsByIDs :many
+-- Event rows by id (the writer's engine spans of the runs an event triggered: its key and metadata).
+SELECT
+    *
+FROM
+    v2_olap_event
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND id = ANY(@ids::uuid[]);
+
+-- name: ListOLAPFailedRuns :many
+-- The failure alerts: the runs that are not a DAG's step (the DAG run is the alerted one) and ended
+-- FAILED in the window, newest first, through the status index of each namespace.
+SELECT
+    r.*
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND r.status = 'FAILED'
+    AND NOT r.is_step
+    AND r.finished_at > @finished_after::timestamptz
+    AND r.finished_at <= @finished_through::timestamptz
+ORDER BY
+    r.finished_at DESC
+LIMIT @row_limit::integer;
+
+-- name: CountQueuedRunsByQueue :many
+-- The queue metrics: how many runs wait in each queue of the tenant (v1 counts v1_queue_item per
+-- queue); the active table is the live set, so this is a scan of the tenant's namespaces' rows.
+SELECT
+    queue::text AS queue,
+    count(*) AS queued
+FROM
+    v2_active_runs
+WHERE
+    tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND status = 'QUEUED'
+    AND queue IS NOT NULL
+GROUP BY
+    queue
+ORDER BY
+    queue;
 
 -- name: ListOLAPEvents :many
 -- The events list, newest first: since / until are id bounds, keys and event_ids are optional

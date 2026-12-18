@@ -10,6 +10,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	hatchetprom "github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -44,6 +45,9 @@ type sharedRepository struct {
 	store atomic.Pointer[ObjectStore]
 	// cold reads a chunk whose Postgres copy is gone from its object (06-offload.md)
 	cold *chunkReader
+	// traces: the engine keeps traces (WithTraces); the ingest then names the engine's trace in a
+	// run's metadata when the caller named none
+	traces bool
 }
 
 func (s *sharedRepository) objectStore() ObjectStore {
@@ -73,12 +77,26 @@ type RepositoryOpt func(*repositoryOpts)
 
 type repositoryOpts struct {
 	olapChunkParallelism int
+	observers            olapObservers
 }
 
 // WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
 // (V2OLAPChunkParallelism); the default is defaultChunkParallelism.
 func WithOLAPChunkParallelism(n int) RepositoryOpt {
 	return func(o *repositoryOpts) { o.olapChunkParallelism = n }
+}
+
+// WithTraces has the OLAP writer derive the engine spans of the runs it projects (the engine's
+// observability is enabled, SERVER_OBSERVABILITY_ENABLED); off, the trace tables hold the SDKs'
+// spans alone.
+func WithTraces(enabled bool) RepositoryOpt {
+	return func(o *repositoryOpts) { o.observers.traces = enabled }
+}
+
+// WithTenantMetrics has the OLAP writer observe the tenant's Prometheus series for the runs it
+// projects, for the tenants the gate admits; nil observes nothing (SERVER_PROMETHEUS_ENABLED off).
+func WithTenantMetrics(gate *hatchetprom.Gate) RepositoryOpt {
+	return func(o *repositoryOpts) { o.observers.metrics = gate }
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
@@ -91,7 +109,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		f(&o)
 	}
 
-	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
+	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser(), traces: o.observers.traces}
 
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)
@@ -112,7 +130,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		views:      views,
 		pool:       pool,
 		operators:  newOperatorRepository(shared),
-		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism),
+		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism, o.observers),
 		offload:    newOffloadRepository(shared),
 		chunks:     chunks,
 		shared:     shared,

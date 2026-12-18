@@ -10,6 +10,7 @@
     "welcome-email",
     "durable-tasks-vs-dags",
     "pdf-pipeline",
+    "dag-builder",
     "workflow-aws-s3",
     "---Agent Patterns---",
     "hatchet-and-mcp",
