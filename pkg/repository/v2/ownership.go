@@ -49,6 +49,10 @@ type SchedulerRepository interface {
 	HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error
 	// DeleteProcess removes the process's row on shutdown. Partitions it still owns become unowned.
 	DeleteProcess(ctx context.Context, processID uuid.UUID) error
+	// DeleteExpiredProcesses removes the rows of processes whose lease has been expired for at
+	// least expiredFor on the database clock (crashed processes; a graceful stop deletes its own
+	// row) and returns how many it removed. Partitions they still owned become unowned.
+	DeleteExpiredProcesses(ctx context.Context, expiredFor time.Duration) (int, error)
 
 	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
 	// partitions and returns everything it owns afterwards, ordered by partition, in one
@@ -100,6 +104,27 @@ func (r *schedulerRepository) HeartbeatProcess(ctx context.Context, processID uu
 
 func (r *schedulerRepository) DeleteProcess(ctx context.Context, processID uuid.UUID) error {
 	return r.queries.DeleteProcess(ctx, r.pool, processID)
+}
+
+// ErrSweepContended is DeleteExpiredProcesses giving up for this tick: a partition row the delete's
+// cascade would touch is held by someone else (the expired owner's last batch, a claim, a roll,
+// another sweep), and the sweep never waits for a lock (v2_delete_expired_processes, NOWAIT).
+var ErrSweepContended = errors.New("a partition the sweep needs is locked")
+
+func (r *schedulerRepository) DeleteExpiredProcesses(ctx context.Context, expiredFor time.Duration) (int, error) {
+	deleted, err := r.queries.DeleteExpiredProcesses(ctx, r.pool, interval(expiredFor))
+
+	if err != nil {
+		var pgErr *pgconn.PgError
+
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return 0, ErrSweepContended
+		}
+
+		return 0, err
+	}
+
+	return int(deleted), nil
 }
 
 func (r *schedulerRepository) ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error) {

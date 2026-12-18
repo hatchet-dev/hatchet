@@ -110,6 +110,22 @@ func (q *Queries) CreateFinalizedPartition(ctx context.Context, db DBTX, targetD
 	return create_v2_uuid7_range_partition, err
 }
 
+const deleteExpiredProcesses = `-- name: DeleteExpiredProcesses :one
+SELECT
+    v2_delete_expired_processes(now() - $1::interval)
+`
+
+// Garbage collection of the rows crashed processes leave behind (a graceful stop deletes its own
+// row); the partitions they still owned are released by the ON DELETE SET NULL. The cutoff is well
+// behind the lease, so a paused process that is still alive renews before it is swept. It is taken
+// from the database clock, the clock v2_heartbeat_process writes the leases with.
+func (q *Queries) DeleteExpiredProcesses(ctx context.Context, db DBTX, expiredFor pgtype.Interval) (int32, error) {
+	row := db.QueryRow(ctx, deleteExpiredProcesses, expiredFor)
+	var v2_delete_expired_processes int32
+	err := row.Scan(&v2_delete_expired_processes)
+	return v2_delete_expired_processes, err
+}
+
 const deleteProcess = `-- name: DeleteProcess :exec
 DELETE FROM
     v2_process

@@ -338,6 +338,73 @@ func TestClaimPartitions_ConcurrentFirstClaims_DoNotTakeFromALiveOwner(t *testin
 		"invariant: a claim never takes a partition from a live owner; B came away with %d of the 64 partitions A had claimed and committed", len(got.held))
 }
 
+// Deleting an expired process releases its partitions, so an owner always names a process row and a
+// claim never has to read a missing row as an expired owner. The sweep measures expiry on the
+// database clock, keeps a lease that is live or only recently expired, and gives up without waiting
+// while a batch holds one of the partitions it would release.
+func TestDeleteExpiredProcesses_ReleasesTheirPartitions(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	pool := startPostgres(t)
+	sched := newTestRepository(pool).Scheduler()
+
+	a, b, live := uuid.New(), uuid.New(), uuid.New()
+
+	heldByA, err := claimRaw(ctx, pool, a)
+	require.NoError(t, err)
+	require.Len(t, heldByA, 64)
+
+	// a dispatcher that heartbeats normally, with the 6s lease the pool uses
+	require.NoError(t, sched.HeartbeatProcess(ctx, live, sqlcv2.V2ProcessKindDISPATCHER, 6*time.Second))
+
+	// A stalls: its lease ran out a minute ago
+	mustExec(t, pool, `UPDATE v2_process SET expires_at = now() - INTERVAL '1 minute' WHERE process_id = $1`, a)
+
+	deleted, err := sched.DeleteExpiredProcesses(ctx, 2*time.Minute)
+	require.NoError(t, err)
+	assert.Zero(t, deleted, "invariant: a lease expired for less than the cutoff is kept; A's expired a minute ago and the cutoff is two")
+
+	// a batch of A's is still in flight on partition 0
+	generation := queryOne[int64](t, pool, `SELECT generation FROM v2_partition WHERE id = 0`)
+	batch, err := pool.Begin(ctx)
+	require.NoError(t, err)
+
+	defer batch.Rollback(ctx) // nolint: errcheck
+
+	mustExec(t, batch, `SELECT v2_assert_partition_owner(0::smallint, $1, $2)`, a, generation)
+
+	_, err = sched.DeleteExpiredProcesses(ctx, 18*time.Second)
+	require.ErrorIs(t, err, ErrSweepContended, "invariant: the sweep does not wait for a partition a batch holds")
+
+	stillOwned := queryOne[int64](t, pool, `SELECT count(*) FROM v2_partition WHERE owner_process_id = $1`, a)
+	assert.EqualValues(t, 64, stillOwned,
+		"invariant: a sweep that gives up releases nothing; A owns %d of its 64 partitions", stillOwned)
+
+	require.NoError(t, batch.Rollback(ctx))
+
+	deleted, err = sched.DeleteExpiredProcesses(ctx, 18*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, deleted, "invariant: the sweep deletes A, expired for a minute, and keeps the live dispatcher")
+
+	liveRows := queryOne[int64](t, pool, `SELECT count(*) FROM v2_process WHERE process_id = $1`, live)
+	assert.EqualValues(t, 1, liveRows, "invariant: a process whose lease is live is never swept")
+
+	orphaned := queryOne[int64](t, pool, `
+		SELECT count(*) FROM v2_partition p
+		WHERE p.owner_process_id IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM v2_process s WHERE s.process_id = p.owner_process_id)`)
+
+	assert.Zero(t, orphaned,
+		"invariant: every partition owner names a process row; %d partitions still name A after its row was deleted", orphaned)
+
+	heldByB, err := claimRaw(ctx, pool, b)
+	require.NoError(t, err)
+
+	assert.Len(t, heldByB, 64,
+		"invariant: a deleted process's partitions are claimable; B claimed %d of the 64 A held", len(heldByB))
+}
+
 // Sealing a chunk waits for the inserts in flight into it and refuses every later one.
 func TestSealChunks_TimeoutIsPerPartitionAndRetryRejectsLateInserts(t *testing.T) {
 	t.Parallel()
