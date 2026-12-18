@@ -210,3 +210,23 @@ func (m *multiplexedListener) notify(ctx context.Context, wrappedPayload []byte)
 	_, err := m.pool.Exec(ctx, "select pg_notify($1,$2)", multiplexChannel, string(wrappedPayload))
 	return err
 }
+
+// notifyMany sends several notifications through the Postgres channel in one round trip, as one
+// pipelined batch on one connection, in order. The batch is one implicit transaction, so the
+// notifications are delivered together when it commits.
+func (m *multiplexedListener) notifyMany(ctx context.Context, wrappedPayloads [][]byte) error {
+	switch len(wrappedPayloads) {
+	case 0:
+		return nil
+	case 1:
+		return m.notify(ctx, wrappedPayloads[0])
+	}
+
+	batch := &pgx.Batch{}
+
+	for _, w := range wrappedPayloads {
+		batch.Queue("select pg_notify($1,$2)", multiplexChannel, string(w))
+	}
+
+	return m.pool.SendBatch(ctx, batch).Close()
+}
