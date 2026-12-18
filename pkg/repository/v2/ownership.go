@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -152,6 +153,8 @@ type schedulerRepository struct {
 	pubsub msgqueue.PubSub
 	// writePool is the pool the pass writes run on (WithPassWritePool), the shared one by default
 	writePool *pgxpool.Pool
+	// pushers are the dispatch pushers by process (push)
+	pushers sync.Map
 }
 
 func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub, writePool *pgxpool.Pool) SchedulerRepository {
