@@ -8,6 +8,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/cel"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	hatchetprom "github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
@@ -63,6 +64,12 @@ func WithOLAPChunkParallelism(n int) RepositoryOpt {
 // spans alone.
 func WithTraces(enabled bool) RepositoryOpt {
 	return func(o *repositoryOpts) { o.observers.traces = enabled }
+}
+
+// WithTenantMetrics has the OLAP writer observe the tenant's Prometheus series for the runs it
+// projects, for the tenants the gate admits; nil observes nothing (SERVER_PROMETHEUS_ENABLED off).
+func WithTenantMetrics(gate *hatchetprom.Gate) RepositoryOpt {
+	return func(o *repositoryOpts) { o.observers.metrics = gate }
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every

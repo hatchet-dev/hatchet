@@ -14,6 +14,7 @@ import (
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	"github.com/hatchet-dev/hatchet/pkg/enums"
+	hatchetprom "github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -26,20 +27,22 @@ import (
 // derives them from the task events (internal/services/controllers/olap/engine_spans.go), with the
 // same ids. The engine spans are written after the batch and outside its transaction, best effort: a
 // span write that fails is logged and the batch stands, and a replayed batch writes the same rows into
-// the conflict.
+// the conflict. The same pass observes the tenant's Prometheus series (hatchet_tenant_*), which v1's
+// controllers observe along their own writes.
 //
 // A run's spans are in the trace of its workflow run: the trace the SDK's traceparent names when the
 // run's metadata carries one, else the trace of the run that spawned it or of the event's source,
 // else one derived from the workflow run id. The root span decides, and names the trace in the
 // lookup table; the lifecycle spans of a later batch find it there.
 
-// olapObservers is what Apply reports beyond the tables, off unless the engine is configured for it
-// (WithTraces).
+// olapObservers is what Apply reports beyond the tables. Both are off unless the engine is configured
+// for them (WithTraces, WithTenantMetrics).
 type olapObservers struct {
-	traces bool
+	traces  bool
+	metrics *hatchetprom.Gate
 }
 
-// spanBatch is what one Apply collects for the trace writer: the created runs with their headers and
+// spanBatch is what one Apply collects for the observers: the created runs with their headers and
 // versions, the user events of the batch, and the lifecycle events it applied.
 type spanBatch struct {
 	ns       Namespace
@@ -73,7 +76,7 @@ type taskAttempt struct {
 }
 
 func (r *olapRepository) newSpanBatch(ns Namespace) *spanBatch {
-	if !r.observers.traces {
+	if !r.observers.traces && r.observers.metrics == nil {
 		return nil
 	}
 
@@ -131,7 +134,7 @@ func (r *olapRepository) observe(ctx context.Context, sb *spanBatch) {
 	runs, err := r.observedRuns(ctx, sb)
 
 	if err != nil {
-		r.l.Warn().Err(err).Int64("tenant_namespace_id", sb.ns.ID).Msg("v2 olap: could not read the runs of a batch for its spans")
+		r.l.Warn().Err(err).Int64("tenant_namespace_id", sb.ns.ID).Msg("v2 olap: could not read the runs of a batch for its spans and metrics")
 		return
 	}
 
@@ -139,6 +142,10 @@ func (r *olapRepository) observe(ctx context.Context, sb *spanBatch) {
 		if err := r.writeEngineSpans(ctx, sb, runs); err != nil {
 			r.l.Warn().Err(err).Int64("tenant_namespace_id", sb.ns.ID).Msg("v2 olap: could not write the engine spans of a batch")
 		}
+	}
+
+	if r.observers.metrics != nil && r.observers.metrics.Enabled(ctx, sb.ns.TenantID) {
+		observeTenantMetrics(sb, runs)
 	}
 }
 
@@ -843,4 +850,67 @@ func derefInt32(i *int32) int32 {
 	}
 
 	return *i
+}
+
+// observeTenantMetrics observes the tenant's Prometheus series for the batch, as v1's controllers
+// observe them along their writes: the task counters (a DAG run is not a task, its steps are) and the
+// duration histogram of the workflow runs that ended (a standalone task's or a DAG run's, by the
+// workflow's name and final status).
+func observeTenantMetrics(sb *spanBatch, runs map[uuid.UUID]*RunRow) {
+	tenant := sb.ns.TenantID.String()
+
+	for _, c := range sb.created {
+		if run := runs[c.row.TopicID]; run != nil && !run.IsDAG {
+			hatchetprom.TenantCreatedTasks.WithLabelValues(tenant).Inc()
+		}
+	}
+
+	for _, e := range sb.assigned {
+		if run := runs[e.row.TopicID]; run != nil && !run.IsDAG {
+			hatchetprom.TenantAssignedTasks.WithLabelValues(tenant).Inc()
+		}
+	}
+
+	for _, e := range sb.requeued {
+		if run := runs[e.row.TopicID]; run != nil && !run.IsDAG {
+			hatchetprom.TenantRetriedTasks.WithLabelValues(tenant).Inc()
+		}
+	}
+
+	for _, e := range sb.final {
+		run := runs[e.row.TopicID]
+
+		if run == nil {
+			continue
+		}
+
+		if !run.IsDAG {
+			switch e.row.Kind { // nolint:exhaustive
+			case EventKindTaskCompleted:
+				hatchetprom.TenantSucceededTasks.WithLabelValues(tenant).Inc()
+			case EventKindTaskFailed:
+				hatchetprom.TenantFailedTasks.WithLabelValues(tenant).Inc()
+			case EventKindTaskCancelled:
+				hatchetprom.TenantCancelledTasks.WithLabelValues(tenant).Inc()
+			case EventKindTaskSkipped:
+				hatchetprom.TenantSkippedTasks.WithLabelValues(tenant).Inc()
+			}
+		}
+
+		if run.IsStep || e.row.Kind == EventKindTaskSkipped {
+			continue
+		}
+
+		start, ok := sb.started[taskAttempt{run.ID, e.attempt}]
+
+		if !ok && run.StartedAt != nil {
+			start, ok = *run.StartedAt, true
+		}
+
+		if !ok || run.WorkflowName() == "" {
+			continue
+		}
+
+		hatchetprom.TenantWorkflowDurationBuckets.WithLabelValues(tenant, run.WorkflowName(), string(lifecycleStatus[e.row.Kind])).Observe(float64(e.at.Sub(start).Milliseconds()))
+	}
 }
