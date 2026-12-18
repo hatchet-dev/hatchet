@@ -116,7 +116,7 @@ func run(reset, bootstrap bool, schemaPath string) error {
 			return fmt.Errorf("could not create the finalized view partition for %s: %w", day, err)
 		}
 
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70), create_v2_uuid7_range_partition('v2_olap_event', $1::date), create_v2_range_partition('v2_olap_run_minute', $1::date, 70)`, day); err != nil {
+		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70), create_v2_uuid7_range_partition('v2_olap_event', $1::date), create_v2_range_partition('v2_olap_run_minute', $1::date, 70), create_v2_range_partition('v2_olap_run_event_minute', $1::date, 70), create_v2_range_partition('v2_olap_event_minute', $1::date, 70), create_v2_range_partition('v2_olap_stream_bytes_minute', $1::date, 70)`, day); err != nil {
 			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day, err)
 		}
 	}
