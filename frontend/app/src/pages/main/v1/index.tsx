@@ -1,5 +1,6 @@
 import { SideNav } from '../../../components/v1/nav/side-nav';
 import { sideNavItems } from './side-nav-items';
+import { MainContent } from '@/components/layout/main-content';
 import { ThreeColumnLayout } from '@/components/layout/three-column-layout';
 import { SidePanel } from '@/components/v1/nav/side-panel';
 import { Loading } from '@/components/v1/ui/loading';
@@ -12,6 +13,7 @@ import type { MembershipsContextType, UserContextType } from '@/lib/outlet';
 import { useContextFromParent } from '@/lib/outlet';
 import { OutletWithContext, useOutletContext } from '@/lib/router-helpers';
 import { useQueryClient } from '@tanstack/react-query';
+import { useMatches } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { useEffect, useMemo } from 'react';
 
@@ -63,6 +65,10 @@ export function MainShell({ children }: { children?: ReactNode }) {
     ],
   );
 
+  const flush = useMatches({
+    select: (matches) => matches.some((m) => m.staticData.flushContent),
+  });
+
   const childCtx = useContextFromParent({
     user,
     memberships,
@@ -80,9 +86,7 @@ export function MainShell({ children }: { children?: ReactNode }) {
       // mainClassName="overflow-auto"
       mainContainerType="inline-size"
     >
-      <div className="shadow-[inset_1px_0_0_0_hsl(var(--border)/0.5),inset_0_1px_0_0_hsl(var(--border)/0.5)] md:rounded-tl-xl p-4 h-full dark:bg-[#050A23] bg-background overflow-y-auto [scrollbar-gutter:stable_both-edges]">
-        {content}
-      </div>
+      <MainContent flush={flush}>{content}</MainContent>
     </ThreeColumnLayout>
   );
 }

@@ -6,6 +6,7 @@ import {
   runsHandlers,
   STORY_TENANT_ID,
 } from './runs-table.fixtures';
+import { MainContent } from '@/components/layout/main-content';
 import { RefetchIntervalProvider } from '@/contexts/refetch-interval-context';
 import { SidePanelProvider } from '@/hooks/use-side-panel';
 import { AppContextProvider } from '@/providers/app-context';
@@ -27,9 +28,11 @@ import { useState } from 'react';
 function RunsPageHarness({
   children,
   width,
+  flush,
 }: {
   children: ReactNode;
   width?: number;
+  flush: boolean;
 }) {
   // A client per story, so one variant's cached runs never show in another.
   const [queryClient] = useState(
@@ -65,7 +68,9 @@ function RunsPageHarness({
   return (
     <QueryClientProvider client={queryClient}>
       <div className="h-[860px]" style={{ width }}>
-        <RouterProvider router={router} />
+        <MainContent flush={flush}>
+          <RouterProvider router={router} />
+        </MainContent>
       </div>
     </QueryClientProvider>
   );
@@ -74,7 +79,10 @@ function RunsPageHarness({
 const withRunsPage: Decorator = (Story, context) => {
   const width: unknown = context.args.width;
   return (
-    <RunsPageHarness width={typeof width === 'number' ? width : undefined}>
+    <RunsPageHarness
+      width={typeof width === 'number' ? width : undefined}
+      flush={context.args.flush !== false}
+    >
       <Story />
     </RunsPageHarness>
   );
@@ -84,11 +92,12 @@ const meta = {
   title: 'Pages/Runs/RunsTable',
   component: RunsTable,
   decorators: [withRunsPage],
-  render: () => (
+  render: ({ flush }) => (
     <RunsProvider tableKey="workflow-runs-story">
-      <RunsTable />
+      <RunsTable flush={flush} />
     </RunsProvider>
   ),
+  args: { flush: true },
   argTypes: {
     leftLabel: { table: { disable: true } },
   },
@@ -101,6 +110,11 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const WithRuns: Story = {};
+
+export const Embedded: Story = {
+  tags: ['!test'],
+  args: { flush: false },
+};
 
 export const Empty: Story = {
   parameters: {
@@ -115,8 +129,8 @@ export const Loading: Story = {
 };
 
 // Below the 900px container breakpoint the filters collapse into a rail.
-export const NarrowWidth: StoryObj<{ width: number }> = {
-  args: { width: 760 },
+export const NarrowWidth: StoryObj<{ width: number; flush: boolean }> = {
+  args: { width: 760, flush: true },
   argTypes: {
     width: { control: { type: 'range', min: 320, max: 1400, step: 10 } },
   },
