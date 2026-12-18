@@ -139,10 +139,6 @@ type PassContext struct {
 	ProcessID uuid.UUID
 	Grant     Grant
 	Now       time.Time
-
-	// OneTrip: the pass's assignments guard themselves in SQL and the write goes in one round trip
-	// when nothing else in it guards in Go (writeFence.oneTrip)
-	OneTrip bool
 }
 
 // Written is what a pass wrote: the events of its decisions that were written, in id order.
@@ -185,7 +181,7 @@ func (r *schedulerRepository) WriteDecisionsMany(ctx context.Context, writes []P
 	groups := make([]*writeGroup, len(writes))
 
 	for i, pw := range writes {
-		if pw.Pass.Grant != first.Grant || pw.Pass.ProcessID != first.ProcessID || pw.Pass.OneTrip != first.OneTrip {
+		if pw.Pass.Grant != first.Grant || pw.Pass.ProcessID != first.ProcessID {
 			return nil, errors.New("the passes of one write must share their partition's claim")
 		}
 
@@ -199,7 +195,7 @@ func (r *schedulerRepository) WriteDecisionsMany(ctx context.Context, writes []P
 		groups[i] = &writeGroup{tenantID: pw.Pass.Namespace.TenantID, place: pw.Pass.Placement, ops: ops}
 	}
 
-	fence := &writeFence{grant: first.Grant, processID: first.ProcessID, oneTrip: first.OneTrip}
+	fence := &writeFence{grant: first.Grant, processID: first.ProcessID}
 
 	if err := r.views.writeGroups(ctx, fence, groups); err != nil {
 		return nil, err
@@ -237,11 +233,7 @@ func (r *schedulerRepository) passOps(ctx context.Context, pc PassContext, d Dec
 	}
 
 	for _, a := range d.Lost {
-		if pc.OneTrip {
-			ops = append(ops, ps.assignmentLostGuarded(ctx, a))
-		} else {
-			ops = append(ops, ps.assignmentLost(ctx, a))
-		}
+		ops = append(ops, ps.assignmentLostGuarded(ctx, a))
 	}
 
 	for _, q := range d.Requeues {
@@ -262,11 +254,11 @@ func (r *schedulerRepository) passOps(ctx context.Context, pc PassContext, d Dec
 		ops = append(ops, ps.matchWait(ctx, wm))
 	}
 
-	// in one trip, the assignments that consume no rate limit go in one statement
+	// the assignments that consume no rate limit go in one statement
 	var guarded []Assignment
 
 	for _, a := range d.Assignments {
-		if pc.OneTrip && len(a.RateLimits) == 0 {
+		if len(a.RateLimits) == 0 {
 			guarded = append(guarded, a)
 		} else {
 			ops = append(ops, ps.assign(ctx, a))
@@ -402,39 +394,6 @@ func (ps *pass) assign(ctx context.Context, a Assignment) *writeOp {
 				Key:           u.Key,
 			}})
 		}
-
-		build = ps.queueDispatch(ctx, p, a)
-
-		return nil
-	}
-
-	op.read = ps.readDispatch(a, &build)
-
-	return op
-}
-
-// assignmentLost records that the delivery of the assignment is in doubt, and pushes it once more.
-func (ps *pass) assignmentLost(ctx context.Context, a Assignment) *writeOp {
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{a.TaskID}}, quiet: true}
-
-	op.guard = func(s *lockedRows) error {
-		return s.task(a.TaskID, taskAssignmentLost, &a.Attempt)
-	}
-
-	var build *sqlcv2.BuildDispatchMessageBatchResults
-
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		header := AssignmentLostHeader{Attempt: a.Attempt, WorkerID: a.WorkerID, ProcessID: a.ProcessID, At: ps.Now}
-
-		if err := w.append(ctx, ps.vc.log, p, a.TaskID, EventKindTaskAssignmentLost, header, nil); err != nil {
-			return err
-		}
-
-		ps.r.queries.UpdateActiveTaskPointer(ctx, p.DB(), []sqlcv2.UpdateActiveTaskPointerParams{{
-			EventSequence: ps.Placement.EventSequence,
-			ChunkID:       ps.Placement.ChunkID,
-			ID:            a.TaskID,
-		}})
 
 		build = ps.queueDispatch(ctx, p, a)
 
@@ -807,7 +766,7 @@ func (ps *pass) assignedHeader(a Assignment) TaskAssignedHeader {
 	return h
 }
 
-// assignAllGuarded is assign for a write sent in one round trip (PassContext.OneTrip): every
+// assignAllGuarded is assign for a write sent in one round trip: every
 // assignment goes in one statement (AssignTasksGuarded) that guards itself against the rows the
 // write locked earlier in the batch, so no guard runs in Go and the pass is planned and executed
 // once. An assignment whose guard did not hold appends nothing, sends nothing and is left out of
@@ -903,7 +862,8 @@ func (ps *pass) assignAllGuarded(ctx context.Context, as []Assignment) *writeOp 
 	return op
 }
 
-// assignmentLostGuarded is assignmentLost for a write sent in one round trip (assignAllGuarded).
+// assignmentLostGuarded records that the delivery of the assignment is in doubt, and pushes it once
+// more. The statement guards itself in SQL, so the write can go in one round trip (assignAllGuarded).
 func (ps *pass) assignmentLostGuarded(ctx context.Context, a Assignment) *writeOp {
 	op := &writeOp{locks: locks{tasks: []uuid.UUID{a.TaskID}}, quiet: true}
 

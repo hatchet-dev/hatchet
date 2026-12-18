@@ -492,7 +492,7 @@ func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubS
 		return
 	}
 
-	payloads, err := packDispatch(msgs)
+	payloads, err := packJSON(msgs)
 
 	if err != nil {
 		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")

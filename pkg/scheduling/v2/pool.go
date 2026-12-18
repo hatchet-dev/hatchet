@@ -50,8 +50,6 @@ type PoolOpts struct {
 	TailInterval time.Duration
 	// TailPage is how many rows one tail read returns at most.
 	TailPage int32
-	// WritePath is how passes are written; empty is repov2.WritePathPartition.
-	WritePath repov2.WritePath
 }
 
 func DefaultPoolOpts() PoolOpts {
@@ -93,8 +91,6 @@ type SchedulingPool struct {
 
 	// writes is what the partitions' writers wrote since the last report
 	writes writeStats
-	// writeSlots bounds the writes in flight across the partitions, under the slots write path
-	writeSlots chan struct{}
 }
 
 // NewSchedulingPool builds the pool. pubsub carries the partitions' wake-ups to it and its pushes
@@ -107,7 +103,6 @@ func NewSchedulingPool(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolo
 		opts:       opts,
 		processID:  uuid.New(),
 		partitions: make(map[int16]*partitionManager),
-		writeSlots: make(chan struct{}, max(repo.MaxConns(), 1)),
 	}
 
 	// a partition this process gives up is reported before it changes hands: its loops stop first
@@ -314,7 +309,7 @@ func (p *SchedulingPool) startManagers(ctx context.Context, owned []repov2.Grant
 
 	for _, grant := range owned {
 		if _, ok := p.partitions[grant.PartitionID]; !ok {
-			pm := newPartitionManager(grant, p.processID, p.repo, p.pubsub, p.l, p.opts, &p.writes, p.writeSlots)
+			pm := newPartitionManager(grant, p.processID, p.repo, p.pubsub, p.l, p.opts, &p.writes)
 			p.partitions[grant.PartitionID] = pm
 			pm.start(ctx)
 		}

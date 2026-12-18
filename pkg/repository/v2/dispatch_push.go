@@ -11,27 +11,27 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 )
 
-// dispatchPayloadBytes bounds one payload of packed dispatch messages. pg_notify takes 8000 bytes
-// and the payload travels base64 inside two JSON envelopes; a larger one falls back to a table the
-// subscriber polls.
-const dispatchPayloadBytes = 4000
+// packedPayloadBytes bounds one payload of a packed message (dispatch pushes, wake-ups). pg_notify
+// takes 8000 bytes and the payload travels base64 inside two JSON envelopes; a larger one falls
+// back to a table the subscriber polls.
+const packedPayloadBytes = 4000
 
-// packDispatch packs the messages, in order, into JSON arrays of at most dispatchPayloadBytes; a
-// message larger than that goes alone.
-func packDispatch(msgs []*DispatchMessage) ([][]byte, error) {
+// packJSON packs the items, in order, into JSON arrays of at most packedPayloadBytes; an item
+// larger than that goes alone.
+func packJSON[T any](items []T) ([][]byte, error) {
 	var (
 		payloads [][]byte
 		cur      []byte
 	)
 
-	for _, m := range msgs {
-		b, err := json.Marshal(m)
+	for _, item := range items {
+		b, err := json.Marshal(item)
 
 		if err != nil {
 			return nil, err
 		}
 
-		if len(cur) > 0 && len(cur)+1+len(b)+1 > dispatchPayloadBytes {
+		if len(cur) > 0 && len(cur)+1+len(b)+1 > packedPayloadBytes {
 			payloads = append(payloads, append(cur, ']'))
 			cur = nil
 		}
@@ -50,24 +50,13 @@ func packDispatch(msgs []*DispatchMessage) ([][]byte, error) {
 	return payloads, nil
 }
 
-// DecodeDispatchPayload is the dispatch messages of one payload: a packed array, or a single
-// message from a process that pushes them one per payload.
+// DecodeDispatchPayload is the dispatch messages of one payload, packed by packJSON.
 func DecodeDispatchPayload(payload []byte) ([]*DispatchMessage, error) {
-	if len(payload) > 0 && payload[0] == '[' {
-		var msgs []*DispatchMessage
+	var msgs []*DispatchMessage
 
-		err := json.Unmarshal(payload, &msgs)
+	err := json.Unmarshal(payload, &msgs)
 
-		return msgs, err
-	}
-
-	dm := &DispatchMessage{}
-
-	if err := json.Unmarshal(payload, dm); err != nil {
-		return nil, err
-	}
-
-	return []*DispatchMessage{dm}, nil
+	return msgs, err
 }
 
 // dispatchQueue publishes the scheduler's pushes off the pass: a pass waiting on each notify's

@@ -86,27 +86,20 @@ func TestWriteContention(t *testing.T) {
 	t.Logf("%-8s %-6s | %9s %8s %8s %9s %7s | %8s %7s %7s | %9s %9s | %8s",
 		"mode", "batch", "decided/s", "pass p50", "pass p99", "lost/pass", "lost ok", "report/s", "rep p50", "rep p99", "sched lk%", "work lk%", "WAL B/wr")
 
-	for _, mode := range []string{"wait", "sqlguard"} {
-		pc := PassContext{
-			Placement: place,
-			Namespace: Namespace{TenantID: tenantID, Namespace: DefaultNamespace},
-			ProcessID: processID,
-			Grant:     grant,
-		}
+	mode := "pass"
 
-		switch mode {
+	pc := PassContext{
+		Placement: place,
+		Namespace: Namespace{TenantID: tenantID, Namespace: DefaultNamespace},
+		ProcessID: processID,
+		Grant:     grant,
+	}
 
-		case "sqlguard":
-			WritePathSQLGuard.Configure(&pc)
+	for _, batch := range []int{1, 10, 50, 200, 1000} {
+		r := runContention(t, ctx, sched, workers, pool, pc, cfg, batch, time.Duration(seconds)*time.Second)
 
-		}
-
-		for _, batch := range []int{1, 10, 50, 200, 1000} {
-			r := runContention(t, ctx, sched, workers, pool, pc, cfg, batch, time.Duration(seconds)*time.Second)
-
-			t.Logf("%-8s %-6d | %9.0f %6.1fms %6.1fms %9.1f %6.1f%% | %8.0f %5.1fms %5.1fms | %8.1f%% %8.1f%% | %8.0f",
-				mode, batch, r.decided, r.passP50, r.passP99, r.lostPerPass, r.lostApplied, r.reports, r.repP50, r.repP99, r.schedLock, r.workLock, r.walPerWrite)
-		}
+		t.Logf("%-8s %-6d | %9.0f %6.1fms %6.1fms %9.1f %6.1f%% | %8.0f %5.1fms %5.1fms | %8.1f%% %8.1f%% | %8.0f",
+			mode, batch, r.decided, r.passP50, r.passP99, r.lostPerPass, r.lostApplied, r.reports, r.repP50, r.repP99, r.schedLock, r.workLock, r.walPerWrite)
 	}
 }
 

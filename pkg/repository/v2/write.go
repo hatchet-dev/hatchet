@@ -109,10 +109,6 @@ func (op *writeOp) rows() []EventRow {
 type writeFence struct {
 	grant     Grant
 	processID uuid.UUID
-
-	// oneTrip sends the write in one round trip, locks and statements together, when none of its
-	// ops guards in Go: their statements guard themselves (assignAllGuarded)
-	oneTrip bool
 }
 
 // writeGroup is the ops of one namespace in a write: they share its tenant, its placement and the
@@ -154,10 +150,11 @@ func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, gro
 
 	p := NewPipeline()
 
-	// finishLocks reads the locks' results of a write sent in one round trip
+	// a scheduler's write whose ops all guard themselves in SQL goes in one round trip, locks and
+	// statements together; finishLocks reads the locks' results then
 	var finishLocks func() error
 
-	if fence != nil && fence.oneTrip && guardsInSQL(groups) {
+	if fence != nil && guardsInSQL(groups) {
 		if finishLocks, err = r.queueLocks(ctx, p, fence, groups); err != nil {
 			return err
 		}
@@ -280,7 +277,7 @@ func (r *viewController) writeGroups(ctx context.Context, fence *writeFence, gro
 		}
 
 		wakeups[i].events = published
-		wakeups[i].publish(ctx)
+		wakeups[i].publish()
 	}
 
 	return nil

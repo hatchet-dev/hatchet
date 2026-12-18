@@ -3,7 +3,6 @@ package v2
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"slices"
 	"sync"
 	"time"
@@ -13,9 +12,6 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 )
-
-// wakePayloadBytes bounds one wake-up payload, as dispatchPayloadBytes does a push's.
-const wakePayloadBytes = 4000
 
 // wakeQueue publishes the process's wake-ups with what queued while the last publish ran packed
 // into one message per partition. On Postgres every notify commits under a database-wide lock and
@@ -81,7 +77,7 @@ func (q *wakeQueue) drain() {
 func (q *wakeQueue) publish(k wakeKey, rows []EventRow) {
 	slices.SortFunc(rows, func(a, b EventRow) int { return cmp.Compare(a.ID, b.ID) })
 
-	payloads, err := packRows(rows)
+	payloads, err := packJSON(rows)
 
 	if err != nil {
 		q.l.Error().Err(err).Msg("v2: could not encode wake-up")
@@ -96,38 +92,4 @@ func (q *wakeQueue) publish(k wakeKey, rows []EventRow) {
 	if err := q.pubsub.Pub(ctx, msgqueue.V2PartitionTopic(k.partitionID), msg); err != nil {
 		q.l.Warn().Err(err).Int16("partition_id", k.partitionID).Msg("v2: could not publish wake-up")
 	}
-}
-
-// packRows packs the rows, in order, into JSON arrays of at most wakePayloadBytes; a row larger
-// than that goes alone.
-func packRows(rows []EventRow) ([][]byte, error) {
-	var (
-		payloads [][]byte
-		cur      []byte
-	)
-
-	for _, row := range rows {
-		b, err := json.Marshal(row)
-
-		if err != nil {
-			return nil, err
-		}
-
-		if len(cur) > 0 && len(cur)+1+len(b)+1 > wakePayloadBytes {
-			payloads = append(payloads, append(cur, ']'))
-			cur = nil
-		}
-
-		if len(cur) == 0 {
-			cur = append([]byte{'['}, b...)
-		} else {
-			cur = append(append(cur, ','), b...)
-		}
-	}
-
-	if len(cur) > 0 {
-		payloads = append(payloads, append(cur, ']'))
-	}
-
-	return payloads, nil
 }

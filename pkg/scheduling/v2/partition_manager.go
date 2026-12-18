@@ -33,9 +33,8 @@ type partitionManager struct {
 	pubsub    msgqueue.PubSub
 	l         *zerolog.Logger
 	opts      PoolOpts
-	// writer writes the passes of the partition's namespaces, under the partition write path
+	// writer writes the passes of the partition's namespaces
 	writer *passWriter
-	stats  *writeStats
 
 	// tendMu keeps an upkeep pass and stop apart: stop deletes the process's consumer rows, which a
 	// checkpoint finishing after it would write back
@@ -58,10 +57,9 @@ type partitionManager struct {
 	done   chan struct{}
 }
 
-func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts, stats *writeStats, slots chan struct{}) *partitionManager {
+func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger, opts PoolOpts, stats *writeStats) *partitionManager {
 	return &partitionManager{
-		writer:    newPassWriterFor(opts.WritePath, repo, stats, slots),
-		stats:     stats,
+		writer:    newPassWriter(repo, stats),
 		id:        grant.PartitionID,
 		grant:     grant,
 		processID: processID,
@@ -79,9 +77,7 @@ func newPartitionManager(grant repov2.Grant, processID uuid.UUID, repo repov2.Re
 func (p *partitionManager) start(ctx context.Context) {
 	ctx, p.cancel = context.WithCancel(ctx)
 
-	if p.writer != nil {
-		go p.writer.run(ctx)
-	}
+	go p.writer.run(ctx)
 
 	go func() {
 		defer close(p.done)
@@ -375,7 +371,6 @@ func (p *partitionManager) register(namespaces []repov2.Namespace) []*namespaceM
 		}
 
 		m := newNamespaceManager(ns, p.grant, p.processID, p.repo, p.l, p.opts, p.writer, p.wake.signal)
-		m.stats = p.stats
 		p.loops[ns.ID] = m
 		created = append(created, m)
 	}

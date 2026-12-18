@@ -18,8 +18,6 @@ type Repository interface {
 	Partitions() *PartitionCache
 	Views() ViewController
 	Operators() OperatorRepository
-	// MaxConns is the size of the repository's connection pool.
-	MaxConns() int32
 }
 
 type sharedRepository struct {
@@ -72,4 +70,3 @@ func (r *repositoryImpl) Scheduler() SchedulerRepository { return r.scheduler }
 func (r *repositoryImpl) Partitions() *PartitionCache    { return r.partitions }
 func (r *repositoryImpl) Views() ViewController          { return r.views }
 func (r *repositoryImpl) Operators() OperatorRepository  { return r.operators }
-func (r *repositoryImpl) MaxConns() int32                { return r.pool.Config().MaxConns }

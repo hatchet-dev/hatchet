@@ -29,9 +29,8 @@ type namespaceManager struct {
 	repo      repov2.Repository
 	l         *zerolog.Logger
 	opts      PoolOpts
-	// writer is the partition's pass writer, nil when the loop writes its own passes
+	// writer is the partition's pass writer
 	writer *passWriter
-	stats  *writeStats
 
 	sched *scheduler
 	// horizon is the snapshot's position: the loop decides nothing before it has applied it
@@ -307,18 +306,6 @@ func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.De
 	}
 
 	pc := repov2.PassContext{Placement: place, Namespace: m.ns, ProcessID: m.processID, Grant: m.grant, Now: now}
-	m.opts.WritePath.Configure(&pc)
-
-	if m.writer == nil {
-		start := time.Now()
-		written, err := m.repo.Scheduler().WriteDecisions(ctx, pc, d)
-
-		if m.stats != nil {
-			m.stats.wrote(1, d.Len(), time.Since(start))
-		}
-
-		return written, err
-	}
 
 	if len(d.Assignments) <= splitAssignments {
 		return m.writer.write(ctx, repov2.PassWrite{Pass: pc, Decisions: d})

@@ -28,8 +28,6 @@ var errWriterStopped = errors.New("the partition's writer has stopped")
 type passWriter struct {
 	repo  repov2.Repository
 	stats *writeStats
-	// slots, when set, is shared by the process's writers: a writer holds one while it writes
-	slots chan struct{}
 	in    chan *passRequest
 	done  chan struct{}
 }
@@ -42,24 +40,6 @@ type passRequest struct {
 type passResult struct {
 	written repov2.Written
 	err     error
-}
-
-// newPassWriterFor is the partition's writer under the partition write path, and nil under any
-// other: the loops then write their own passes.
-func newPassWriterFor(path repov2.WritePath, repo repov2.Repository, stats *writeStats, slots chan struct{}) *passWriter {
-	switch path {
-	case repov2.WritePathPartition, "":
-		return newPassWriter(repo, stats)
-	case repov2.WritePathSlots:
-		w := newPassWriter(repo, stats)
-		w.slots = slots
-
-		return w
-	case repov2.WritePathNamespace, repov2.WritePathSQLGuard:
-		return nil
-	default:
-		return nil
-	}
 }
 
 func newPassWriter(repo repov2.Repository, stats *writeStats) *passWriter {
@@ -90,17 +70,6 @@ func (w *passWriter) loop(ctx context.Context) {
 			batch = append(batch, req)
 		}
 
-		if w.slots != nil {
-			// waiting for a slot is what makes the write larger: the passes that queue meanwhile
-			// are drained into it
-			select {
-			case w.slots <- struct{}{}:
-			case <-ctx.Done():
-				batch[0].result <- passResult{err: ctx.Err()}
-				return
-			}
-		}
-
 		decisions := batch[0].write.Decisions.Len()
 
 	drain:
@@ -123,10 +92,6 @@ func (w *passWriter) loop(ctx context.Context) {
 		start := time.Now()
 		written, err := w.repo.Scheduler().WriteDecisionsMany(ctx, writes)
 		w.stats.wrote(len(batch), decisions, time.Since(start))
-
-		if w.slots != nil {
-			<-w.slots
-		}
 
 		for i, req := range batch {
 			if err != nil {
