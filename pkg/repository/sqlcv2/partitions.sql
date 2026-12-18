@@ -55,6 +55,7 @@ ORDER BY
 
 -- name: ListTenantPartitions :many
 SELECT
+    id,
     tenant_id,
     namespace,
     partition_id,

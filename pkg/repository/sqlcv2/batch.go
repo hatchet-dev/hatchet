@@ -72,6 +72,73 @@ func (b *AssertPartitionOwnerBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const getEventPayload = `-- name: GetEventPayload :batchone
+SELECT
+    kind,
+    payload
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND topic_id = $2::uuid
+    AND id = $3::bigint
+`
+
+type GetEventPayloadBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type GetEventPayloadParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	ID                int64     `json:"id"`
+}
+
+type GetEventPayloadRow struct {
+	Kind    int16  `json:"kind"`
+	Payload []byte `json:"payload"`
+}
+
+// A body reference (chunk_id, tenant_namespace_id, topic_id, event_id) resolved in the same batch as a write.
+func (q *Queries) GetEventPayload(ctx context.Context, db DBTX, arg []GetEventPayloadParams) *GetEventPayloadBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.ID,
+		}
+		batch.Queue(getEventPayload, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &GetEventPayloadBatchResults{br, len(arg), false}
+}
+
+func (b *GetEventPayloadBatchResults) QueryRow(f func(int, *GetEventPayloadRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i GetEventPayloadRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.Kind, &i.Payload)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *GetEventPayloadBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const insertDAGStep = `-- name: InsertDAGStep :batchexec
 INSERT INTO v2_dag_step (
     dag_task_version_id,
@@ -139,6 +206,252 @@ func (b *InsertDAGStepBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *InsertDAGStepBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertEvent = `-- name: InsertEvent :batchone
+
+INSERT INTO v2_stream_event (
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    payload
+) VALUES (
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
+)
+RETURNING id, inserted_at
+`
+
+type InsertEventBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertEventParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+}
+
+type InsertEventRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// The queries in this file are written against the v2_stream_event TEMPLATE table. A chunk-bound
+// DBTX (Pipeline.Chunk, ChunkDB) rewrites the table name to the chunk's own table
+// (v2_stream_event_c{chunk_id}) before the statement is sent.
+// The one write to the log. id comes from the chunk table's default (the partition sequence), so the
+// statements that follow it in the same batch read it back with currval; the writer reads the row
+// back for the wake-up it publishes once the batch has committed.
+func (q *Queries) InsertEvent(ctx context.Context, db DBTX, arg []InsertEventParams) *InsertEventBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.Kind,
+			a.Payload,
+		}
+		batch.Queue(insertEvent, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertEventBatchResults{br, len(arg), false}
+}
+
+func (b *InsertEventBatchResults) QueryRow(f func(int, *InsertEventRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i InsertEventRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *InsertEventBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertEventWhileAssigned = `-- name: InsertEventWhileAssigned :batchone
+INSERT INTO v2_stream_event (
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    payload
+)
+SELECT
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
+WHERE EXISTS (
+    SELECT 1
+    FROM v2_active_runs
+    WHERE
+        id = $2::uuid
+        AND tenant_id = $5::uuid
+        AND status = 'ASSIGNED'
+)
+RETURNING id, inserted_at
+`
+
+type InsertEventWhileAssignedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertEventWhileAssignedParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+}
+
+type InsertEventWhileAssignedRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// TASK_STARTED on a task's topic, written only while the task's active row is ASSIGNED (LockTask
+// holds it, earlier in the batch). A task has one start: a second report of it, or one that a later
+// request of the worker carries, inserts nothing, and the batch goes on with no row to read back.
+func (q *Queries) InsertEventWhileAssigned(ctx context.Context, db DBTX, arg []InsertEventWhileAssignedParams) *InsertEventWhileAssignedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.Kind,
+			a.Payload,
+			a.TenantID,
+		}
+		batch.Queue(insertEventWhileAssigned, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertEventWhileAssignedBatchResults{br, len(arg), false}
+}
+
+func (b *InsertEventWhileAssignedBatchResults) QueryRow(f func(int, *InsertEventWhileAssignedRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i InsertEventWhileAssignedRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *InsertEventWhileAssignedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertEventWhileWaiting = `-- name: InsertEventWhileWaiting :batchone
+INSERT INTO v2_stream_event (
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    payload
+)
+SELECT
+    $1::bigint,
+    $2::uuid,
+    $3::smallint,
+    $4::bytea
+WHERE EXISTS (
+    SELECT 1
+    FROM v2_durable_task
+    WHERE
+        task_id = $2::uuid
+        AND tenant_id = $5::uuid
+)
+RETURNING id, inserted_at
+`
+
+type InsertEventWhileWaitingBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertEventWhileWaitingParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	Payload           []byte    `json:"payload"`
+	TenantID          uuid.UUID `json:"tenant_id"`
+}
+
+type InsertEventWhileWaitingRow struct {
+	ID         int64              `json:"id"`
+	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+}
+
+// DURABLE_ENTRY_SATISFIED on a waiting task's topic, written only while that task's durable log row
+// still exists (LockDurableTaskRow holds it, earlier in the batch). A child that ends after its
+// parent inserts nothing: the parent's final event stays the last event of its topic, and the
+// batch goes on with no row to read back.
+func (q *Queries) InsertEventWhileWaiting(ctx context.Context, db DBTX, arg []InsertEventWhileWaitingParams) *InsertEventWhileWaitingBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.TopicID,
+			a.Kind,
+			a.Payload,
+			a.TenantID,
+		}
+		batch.Queue(insertEventWhileWaiting, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertEventWhileWaitingBatchResults{br, len(arg), false}
+}
+
+func (b *InsertEventWhileWaitingBatchResults) QueryRow(f func(int, *InsertEventWhileWaitingRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i InsertEventWhileWaitingRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.InsertedAt)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *InsertEventWhileWaitingBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

@@ -30,7 +30,17 @@ const (
 
 	// TopicKindWorkflowVersionCreated fans new workflow versions out to every engine.
 	TopicKindWorkflowVersionCreated TopicKind = "workflow-version-created"
+
+	// TopicKindV2Partition carries the v2 engine's wake-ups: the event rows a write batch
+	// appended to a partition's log, published once the batch has committed. Fan-out, so the
+	// partition's owner and a standby both hear it. The log is the source of truth: the owner
+	// tails it as the backstop, and a lost wake-up costs nothing but latency.
+	TopicKindV2Partition TopicKind = "v2-partition"
 )
+
+// MsgIDV2Events is the message ID of a v2 wake-up; its one payload is the batch's event rows, in
+// id order.
+const MsgIDV2Events = "v2-events"
 
 // Fanout reports whether every subscriber of a topic of this kind gets its own
 // copy of each message. A scheduler partition topic has a single subscriber.
@@ -38,7 +48,7 @@ const (
 // The switch names every kind so that the exhaustive linter flags a new one.
 func (k TopicKind) Fanout() bool {
 	switch k {
-	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated:
+	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated, TopicKindV2Partition:
 		return true
 	case TopicKindSchedulerPartition:
 		return false
@@ -106,6 +116,14 @@ func WorkflowVersionCreatedTopic() Topic {
 	return Topic{
 		name: "workflow_version_created_v1",
 		kind: TopicKindWorkflowVersionCreated,
+	}
+}
+
+// V2PartitionTopic is the wake-up subject of a v2 log partition.
+func V2PartitionTopic(partitionID int16) Topic {
+	return Topic{
+		name: fmt.Sprintf("v2_partition.%d", partitionID),
+		kind: TopicKindV2Partition,
 	}
 }
 
