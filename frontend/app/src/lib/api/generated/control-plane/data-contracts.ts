@@ -27,6 +27,16 @@ export enum CouponFrequency {
   Recurring = "recurring",
 }
 
+export enum ReservationInterval {
+  Month = "month",
+  Year = "year",
+}
+
+export enum ReservationTerm {
+  Quarterly = "quarterly",
+  Yearly = "yearly",
+}
+
 export enum SubscriptionStatus {
   Current = "current",
   Upcoming = "upcoming",
@@ -806,6 +816,7 @@ export interface OrganizationBillingStateSubscription {
    * @format date-time
    */
   endsAt?: string;
+  reservation?: OrganizationReservation;
 }
 
 export interface UpdateOrganizationSubscriptionState {
@@ -823,6 +834,7 @@ export interface UpdateOrganizationSubscriptionState {
    * @format date-time
    */
   endsAt?: string;
+  reservation?: OrganizationReservation;
 }
 
 export interface SubscriptionPlanFeatureDisplay {
@@ -909,6 +921,8 @@ export interface SubscriptionPlanList {
   plans: SubscriptionPlan[];
   /** Abbreviated daily limits for the free plan. */
   freeLimits: SubscriptionPlanFreeLimit[];
+  /** Run reservations available on pay-as-you-go. */
+  reservations?: ReservationPlan[];
 }
 
 export interface UpdateOrganizationSubscriptionRequest {
@@ -923,6 +937,77 @@ export interface UpdateOrganizationSubscriptionResponse {
   checkoutUrl?: string;
   currentSubscription?: UpdateOrganizationSubscriptionState;
   upcomingSubscription?: UpdateOrganizationSubscriptionState;
+}
+
+export interface OrganizationReservation {
+  /**
+   * The number of task runs reserved each month.
+   * @format int64
+   */
+  reservedRuns: number;
+  term: ReservationTerm;
+  /**
+   * Until this date the reservation can only be raised. Absent when the reservation has no commitment.
+   * @format date-time
+   */
+  committedUntil?: string;
+}
+
+export interface UpdateOrganizationReservationRequest {
+  /**
+   * The number of task runs to reserve each month. 0 removes the reservation.
+   * @format int64
+   * @min 0
+   */
+  reservedRuns: number;
+  term?: ReservationTerm;
+}
+
+export interface ReservationPlan {
+  planCode: string;
+  /**
+   * The number of task runs reserved each month.
+   * @format int64
+   */
+  reservedRuns: number;
+  term: ReservationTerm;
+  /**
+   * The base price charged each interval, in cents.
+   * @format int64
+   */
+  amountCents: number;
+  interval: ReservationInterval;
+  runOverage?: SubscriptionPlanFeatureOverage;
+  eventOverage?: SubscriptionPlanFeatureOverage;
+  /**
+   * The number of external events included each month.
+   * @format int64
+   */
+  includedEvents?: number;
+}
+
+export interface ReservationPreview {
+  /**
+   * The amount invoiced when the change is applied, in cents.
+   * @format int64
+   */
+  dueTodayCents: number;
+  /**
+   * The reservation's base price for each following interval, in cents. 0 without a reservation.
+   * @format int64
+   */
+  recurringCents: number;
+  recurringInterval: ReservationInterval;
+  /**
+   * When the change takes effect.
+   * @format date-time
+   */
+  effectiveAt?: string;
+  /**
+   * Until this date the reservation can only be raised. Absent without a reservation.
+   * @format date-time
+   */
+  commitmentEndsAt?: string;
 }
 
 export interface CheckoutURLResponse {

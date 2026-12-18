@@ -1,4 +1,5 @@
 import { formatInvoiceAmount, formatInvoiceDate } from './invoice-formatters';
+import { ReservedRunsPlan } from './reserved-runs/reserved-runs-plan';
 import {
   canSelfServePayAsYouGoUpgrade,
   isPayAsYouGoPlanCode,
@@ -307,7 +308,20 @@ export const Subscription: React.FC<SubscriptionProps> = ({
               </Card>
             )}
 
-            {currentPlanSummary && (
+            {currentPlanSummary && isUsageBasedCurrentPlan && organizationId ? (
+              <div className="mb-6">
+                <ReservedRunsPlan
+                  organizationId={organizationId}
+                  plans={plans}
+                  reservation={active?.reservation}
+                  periodToDateCents={nextInvoice?.totalCents}
+                  nextChargeAt={nextInvoice?.invoiceAt}
+                  contactSalesUrl={enterpriseContactUrl}
+                  onManageBilling={manageClicked}
+                  onViewBreakdown={() => setInvoicePreviewOpen(true)}
+                />
+              </div>
+            ) : currentPlanSummary ? (
               <Card
                 variant="light"
                 className="mb-6 bg-transparent ring-1 ring-border/50 border-none"
@@ -408,7 +422,7 @@ export const Subscription: React.FC<SubscriptionProps> = ({
                   ) : null}
                 </CardContent>
               </Card>
-            )}
+            ) : null}
 
             {upcoming && upcoming.plan && (
               <Card
