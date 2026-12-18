@@ -24,14 +24,18 @@ import (
 // run aggregate and its unfolded deltas in the snapshot that also reads the tail, and the usage
 // readers below sum the three over whole minutes in a snapshot of their own. The fourth aggregate,
 // v2_olap_stream_bytes_minute, has no deltas: the stream usage flush upserts it (olap_stream_bytes.go).
+// The log aggregate of section 8 (v2_log_line_minute, written by the log writer's inserts, read by
+// LogPointMetrics in olap_logs.go) is folded by the same compactor, after the others, under the same lock.
 
 // olapCompactionLockKey is the advisory lock one compactor holds while it folds: every OLAP
 // controller runs a compactor, one of them folds at a time.
 var olapCompactionLockKey = sqlchelpers.AdvisoryLockKey("v2-olap-aggregate-compaction")
 
 // CompactMinuteDeltas folds up to batchSize of the oldest deltas of each delta table into its
-// aggregate and deletes them, in one transaction under the compaction lock; it returns the largest
-// claim among the tables (zero when another compactor holds the lock or there is nothing to fold). Deltas whose day has no
+// aggregate (the log lines' too) and deletes them, in one transaction under the compaction lock; it
+// returns how many it claimed in all (zero when another compactor holds the lock or there is nothing
+// to fold; a caller that compares it with batchSize to go again does so when any queue filled its
+// batch). Deltas whose day has no
 // aggregate partition any more (retention dropped it, MaintainPartitions) are discarded by the fold
 // that claims them, so a dropped day never fails the oldest batch. A delta whose day has no
 // partition yet (the writer ran ahead of the partition tick) fails the fold: the partitions are
@@ -105,7 +109,23 @@ func (r *olapRepository) compactMinuteDeltas(ctx context.Context, batchSize int)
 		return 0, fmt.Errorf("could not fold the OLAP event aggregate deltas: %w", err)
 	}
 
-	return max(runs, transitions, events), tx.Commit(ctx)
+	logRetainedFrom, err := r.queries.GetLogLineAggregateRetainedFrom(ctx, tx)
+
+	if err != nil {
+		return 0, fmt.Errorf("could not read the log aggregate's retained day: %w", err)
+	}
+
+	var logs int64
+
+	if logRetainedFrom.Valid {
+		logs, err = r.queries.CompactLogLineMinuteDeltas(ctx, tx, sqlcv2.CompactLogLineMinuteDeltasParams{BatchSize: batch, RetainedFrom: logRetainedFrom})
+
+		if err != nil {
+			return 0, fmt.Errorf("could not fold the log aggregate deltas: %w", err)
+		}
+	}
+
+	return runs + transitions + events + logs, tx.Commit(ctx)
 }
 
 // RunEventCounts is a window's status transitions of a tenant's task rows (v2_olap_run_event_minute):

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -44,9 +45,10 @@ type OLAPRepository interface {
 	// the controllers; a pass that finds another running returns nothing. It returns what it
 	// created and what it dropped.
 	MaintainPartitions(ctx context.Context, retention time.Duration) (created, dropped []string, err error)
-	// CompactMinuteDeltas folds up to batchSize deltas of each delta table into its aggregate (5c of
-	// sql/schema/v2.sql) and returns the largest claim among them (a whole batch means there is more
-	// to fold); the OLAP controller's compactor calls it.
+	// CompactMinuteDeltas folds up to batchSize deltas of each delta table into its aggregate (section
+	// 7 of sql/schema/v2.sql; the log lines' of section 8 with them) and returns how many it claimed
+	// in all (a caller that compares it with batchSize to go again does so when any queue filled its
+	// batch); the OLAP controller's compactor calls it.
 	CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error)
 	// SumRunEventMinutes is the status transitions of the tenant's task rows over a window of whole
 	// minutes of creation (v2_olap_run_event_minute and its unfolded deltas in one snapshot, without
@@ -61,6 +63,15 @@ type OLAPRepository interface {
 	// AddStreamBytes adds each tenant's durable stream bytes since the last flush to the current
 	// minute of v2_olap_stream_bytes_minute; the stream usage flush calls it.
 	AddStreamBytes(ctx context.Context, usage []TenantStreamBytes) error
+
+	// PutLog queues a task's log line for the log writer (section 8 of sql/schema/v2.sql, olap_logs.go):
+	// best effort, the line is inserted with the writer's next flush or dropped. ErrNoLogTask when
+	// the tenant has no such task.
+	PutLog(ctx context.Context, tenantID uuid.UUID, opts PutLogOpts) error
+	// ListLogLines is a page of log lines with v1's filters, with the display name of each line's task.
+	ListLogLines(ctx context.Context, tenantID uuid.UUID, opts ListLogLinesOpts) ([]*LogLineRow, error)
+	// LogPointMetrics is lines per bucket by level over a window.
+	LogPointMetrics(ctx context.Context, tenantID uuid.UUID, opts LogPointMetricsOpts) ([]*LogPoint, error)
 
 	// GetRun is a run by id from the core views, nil when there is none. Its input, output and (for a
 	// finalized run) additional metadata are read from the log when asked.
@@ -457,6 +468,10 @@ type olapRepository struct {
 	retainedReadAt time.Time
 
 	offloadedOnce sync.Once
+
+	// logs is the log writer and logTargets the tasks it resolved (olap_logs.go)
+	logs       *logWriter
+	logTargets *expirable.LRU[logTargetKey, logTarget]
 }
 
 func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, partitions *PartitionCache, chunkParallelism int) OLAPRepository {
@@ -466,7 +481,10 @@ func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, parti
 		chunkParallelism = defaultChunkParallelism
 	}
 
-	return &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask)}
+	r := &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask), logTargets: newLogTargets()}
+	r.logs = newLogWriter(r)
+
+	return r
 }
 
 // Status of each lifecycle kind (an evicted durable task reads RUNNING, as the API tells its

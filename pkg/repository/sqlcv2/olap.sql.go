@@ -431,7 +431,9 @@ SELECT
     create_v2_range_partition('v2_olap_run_minute', $1::date, 70)::integer AS minute_created,
     create_v2_range_partition('v2_olap_run_event_minute', $1::date, 70)::integer AS run_event_minute_created,
     create_v2_range_partition('v2_olap_event_minute', $1::date, 70)::integer AS event_minute_created,
-    create_v2_range_partition('v2_olap_stream_bytes_minute', $1::date, 70)::integer AS stream_bytes_minute_created
+    create_v2_range_partition('v2_olap_stream_bytes_minute', $1::date, 70)::integer AS stream_bytes_minute_created,
+    create_v2_uuid7_range_partition('v2_log_line', $1::date)::integer AS log_created,
+    create_v2_range_partition('v2_log_line_minute', $1::date, 70)::integer AS log_minute_created
 `
 
 type CreateOLAPPartitionsRow struct {
@@ -441,13 +443,15 @@ type CreateOLAPPartitionsRow struct {
 	RunEventMinuteCreated    int32 `json:"run_event_minute_created"`
 	EventMinuteCreated       int32 `json:"event_minute_created"`
 	StreamBytesMinuteCreated int32 `json:"stream_bytes_minute_created"`
+	LogCreated               int32 `json:"log_created"`
+	LogMinuteCreated         int32 `json:"log_minute_created"`
 }
 
 // The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
 // few times each and the aggregate rows on every compaction of their minute (the stream bytes on
-// every flush), so their partitions keep room for the updates; an event row never is. An
-// aggregate's day is its rows' (a run's bucket is in the day its id falls in). Each function
-// returns 1 when this call created the partition, 0 when it existed.
+// every flush), so their partitions keep room for the updates; an event row and a log line never
+// are. An aggregate's day is its rows' (a run's or a line's bucket is in the day its id falls in).
+// Each function returns 1 when this call created the partition, 0 when it existed.
 func (q *Queries) CreateOLAPPartitions(ctx context.Context, db DBTX, targetDate pgtype.Date) (*CreateOLAPPartitionsRow, error) {
 	row := db.QueryRow(ctx, createOLAPPartitions, targetDate)
 	var i CreateOLAPPartitionsRow
@@ -458,6 +462,8 @@ func (q *Queries) CreateOLAPPartitions(ctx context.Context, db DBTX, targetDate 
 		&i.RunEventMinuteCreated,
 		&i.EventMinuteCreated,
 		&i.StreamBytesMinuteCreated,
+		&i.LogCreated,
+		&i.LogMinuteCreated,
 	)
 	return &i, err
 }
@@ -1147,7 +1153,7 @@ func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEvent
 const listOLAPPartitionsBefore = `-- name: ListOLAPPartitionsBefore :many
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event', 'v2_log_line_minute', 'v2_log_line']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,
@@ -1186,11 +1192,12 @@ type ListOLAPPartitionsBeforeRow struct {
 	Detached      bool   `json:"detached"`
 }
 
-// Retention: the day partitions of the OLAP tables whose day ended at or before the date, by day, a
-// day's six in the order aggregates (run, run event, user event, stream bytes), run, event, so that
-// a pass that stops short leaves a day of rows without its counts (uncounted until the next pass)
-// rather than a day of counts without its rows; then, detached, the day tables a previous pass
-// detached and did not get to drop (they are not in pg_inherits any more, whatever their day).
+// Retention: the day partitions of the OLAP tables and the log tables whose day ended at or before
+// the date, by day, a day's in the order aggregates (run, run event, user event, stream bytes), run,
+// event, log aggregate, log, so that a pass that stops short leaves a day of rows (runs, events or
+// lines) without its counts (uncounted until the next pass) rather than a day of counts without its
+// rows; then, detached, the day tables a previous pass detached and did not get to drop (they are
+// not in pg_inherits any more, whatever their day).
 func (q *Queries) ListOLAPPartitionsBefore(ctx context.Context, db DBTX, before pgtype.Date) ([]*ListOLAPPartitionsBeforeRow, error) {
 	rows, err := db.Query(ctx, listOLAPPartitionsBefore, before)
 	if err != nil {

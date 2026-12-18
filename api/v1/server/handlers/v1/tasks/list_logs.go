@@ -19,9 +19,8 @@ func (t *TasksService) V1LogLineList(ctx echo.Context, request gen.V1LogLineList
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
-	// the v2 engine does not store task logs yet
-	if v2Task(ctx) != nil {
-		return gen.V1LogLineList200JSONResponse(gen.V1LogLineList{Rows: &[]gen.V1LogLine{}}), nil
+	if run := v2Task(ctx); run != nil {
+		return t.listLogsV2(ctx, run, request)
 	}
 
 	task := ctx.Get("task").(*sqlcv1.V1TasksOlap)

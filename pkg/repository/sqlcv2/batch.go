@@ -1849,7 +1849,8 @@ type InsertOLAPRunParams struct {
 // DAG's step (a DAG of n steps counts 1, as in v1); the usage readers (SumOLAPRunEventMinutes,
 // SumOLAPEventMinutes, SumOLAPStreamBytesMinutes) read the two over whole minutes without the tail.
 // Retention (ListOLAPPartitionsBefore and the DDL in olap_partitions.go) drops the day partitions
-// of the six tables together.
+// of the six tables together, and with them the day's task log lines and their aggregate (logs.sql,
+// section 8).
 // Projection of TASK_CREATED. A new row enters the status aggregate as QUEUED in the minute of its
 // creation, under its step flag (a DAG's step is a row the metrics leave out; the readers count
 // WHERE NOT is_step), and a task row (NOT is_dag) enters the transition aggregate with one queued
