@@ -264,6 +264,11 @@ tasks:
   generate-proto:
     cmds:
       - bash ./hack/proto/proto.sh
+  generate-shardstream-proto:
+    desc: Regenerate the shard stream Go bindings
+    dir: pkg/shardstream
+    cmds:
+      - PATH="$PATH:$(go env GOPATH)/bin" protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. stream.proto
   generate-serverless-proto:
     desc: Regenerate the TypeScript bindings for the serverless wire contract
     dir: sdks/typescript-serverless
