@@ -108,14 +108,16 @@ function RedirectDialog({
           <div className="space-y-2">
             <DialogTitle className="text-center text-2xl">
               {enrolled
-                ? 'Your dashboard is now managed by Hatchet Cloud'
+                ? 'Sign in through Hatchet Cloud'
                 : 'We moved Hatchet Cloud'}
             </DialogTitle>
             <DialogDescription className="text-center text-base text-muted-foreground">
               {enrolled ? (
                 <>
-                  This installation is connected to {target.host}. Sign in there
-                  to manage your tenants and workflows.
+                  Your organization now manages sign-in at{' '}
+                  <strong>{target.host}</strong>. Your workflows still run on
+                  your infrastructure. Stay connected to your private network to
+                  access them.
                 </>
               ) : (
                 <>
