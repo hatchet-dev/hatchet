@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -92,7 +93,7 @@ func TestSubscribeRejectsInvalidAddress(t *testing.T) {
 		repo: &entitlementRepository{entitlements: &fakeEntitlements{entitled: map[uuid.UUID]bool{tenantId: true}}},
 	}
 
-	ctx := context.WithValue(context.Background(), "tenant", &sqlcv1.Tenant{ID: tenantId}) // nolint:staticcheck
+	ctx := context.WithValue(routing.WithV2(context.Background(), false), "tenant", &sqlcv1.Tenant{ID: tenantId}) // nolint:staticcheck
 
 	rejected := map[string]struct {
 		req     *contracts.SubscribeStreamRequest
