@@ -8,6 +8,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/authz"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 
@@ -18,7 +19,7 @@ import (
 // tenant on the v2 engine reads v2_log_line and its minute aggregate through the v2 OLAP
 // repository, in v1's response shapes. Each handler splits after it parsed v1's filters; the v1
 // path is unchanged. workflow_ids and step_ids both name task versions in v2 (a step's version is
-// its task version), so they are one filter.
+// its task version); the repository expands a workflow to its DAG's steps and applies both.
 
 func (t *LogsService) isV2(ctx context.Context, tenantID uuid.UUID) bool {
 	return t.config.V2 != nil && t.config.V2.Tenants().IsV2(ctx, tenantID)
@@ -26,15 +27,24 @@ func (t *LogsService) isV2(ctx context.Context, tenantID uuid.UUID) bool {
 
 func (t *LogsService) listV2(ctx echo.Context, reqCtx context.Context, tenantID uuid.UUID, opts *v1.ListLogsOpts) (gen.V1TenantLogLineListResponseObject, error) {
 	v2opts := repov2.ListLogLinesOpts{
-		TaskIDs:        opts.TaskExternalIds,
-		TaskVersionIDs: append(append([]uuid.UUID{}, opts.WorkflowIds...), opts.StepIds...),
-		Levels:         opts.Levels,
-		Search:         opts.Search,
-		Since:          opts.Since,
-		Until:          opts.Until,
-		Attempt:        opts.Attempt,
-		Descending:     opts.OrderByDirection != nil && *opts.OrderByDirection == "DESC",
+		TaskIDs:     opts.TaskExternalIds,
+		WorkflowIDs: opts.WorkflowIds,
+		StepIDs:     opts.StepIds,
+		Levels:      opts.Levels,
+		Search:      opts.Search,
+		Since:       opts.Since,
+		Until:       opts.Until,
+		Attempt:     opts.Attempt,
+		Descending:  opts.OrderByDirection != nil && *opts.OrderByDirection == "DESC",
 	}
+
+	t.config.Analytics.Count(reqCtx, analytics.Log, analytics.List, analytics.Properties{
+		"has_search":            opts.Search != nil,
+		"has_levels":            len(opts.Levels) > 0,
+		"has_task_external_ids": len(opts.TaskExternalIds) > 0,
+		"has_workflow_ids":      len(opts.WorkflowIds) > 0,
+		"has_step_ids":          len(opts.StepIds) > 0,
+	})
 
 	if opts.Limit != nil {
 		v2opts.Limit = int64(*opts.Limit)
@@ -62,14 +72,23 @@ func (t *LogsService) listV2(ctx echo.Context, reqCtx context.Context, tenantID 
 }
 
 func (t *LogsService) pointMetricsV2(ctx context.Context, tenantID uuid.UUID, opts *v1.GetLogLinePointMetricsOpts) (gen.V1TenantLogLineGetPointMetricsResponseObject, error) {
+	t.config.Analytics.Count(ctx, analytics.Log, analytics.Get, analytics.Properties{
+		"has_search":            opts.Search != nil,
+		"has_levels":            len(opts.Levels) > 0,
+		"has_task_external_ids": len(opts.TaskExternalIds) > 0,
+		"has_workflow_ids":      len(opts.WorkflowIds) > 0,
+		"has_step_ids":          len(opts.StepIds) > 0,
+	})
+
 	points, err := t.config.V2.OLAP().LogPointMetrics(ctx, tenantID, repov2.LogPointMetricsOpts{
-		Since:          opts.StartTimestamp,
-		Until:          opts.EndTimestamp,
-		Bucket:         opts.BucketInterval,
-		Levels:         opts.Levels,
-		Search:         opts.Search,
-		TaskIDs:        opts.TaskExternalIds,
-		TaskVersionIDs: append(append([]uuid.UUID{}, opts.WorkflowIds...), opts.StepIds...),
+		Since:       opts.StartTimestamp,
+		Until:       opts.EndTimestamp,
+		Bucket:      opts.BucketInterval,
+		Levels:      opts.Levels,
+		Search:      opts.Search,
+		TaskIDs:     opts.TaskExternalIds,
+		WorkflowIDs: opts.WorkflowIds,
+		StepIDs:     opts.StepIds,
 	})
 
 	if err != nil {

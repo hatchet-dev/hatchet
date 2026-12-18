@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -14,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/hatchet-dev/hatchet/internal/services/ingestor/contracts"
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
@@ -266,13 +269,18 @@ func (i *IngestorImpl) putLogV2(ctx context.Context, tenant *sqlcv1.Tenant, req 
 		return &contracts.PutLogResponse{}, nil
 	}
 
-	if n := len(req.Message); n == 0 || n > 10000 {
+	if n := utf8.RuneCountInString(req.Message); n == 0 || n > 10000 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("Invalid request: message must be 1 to 10000 characters, got %d", n))
+	}
+
+	// Postgres rejects a NUL in text, and the line travels in a batch with other tenants' lines
+	if strings.ContainsRune(req.Message, 0) || strings.ContainsRune(req.Metadata, 0) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("Invalid request: message and metadata cannot contain a NUL character"))
 	}
 
 	level := sqlcv2.V2LogLineLevelINFO
 
-	if req.Level != nil && *req.Level != "" {
+	if req.Level != nil {
 		level = sqlcv2.V2LogLineLevel(*req.Level)
 
 		if !level.Valid() {
@@ -344,6 +352,8 @@ func (i *IngestorV2) PutStreamEvent(ctx context.Context, req *contracts.PutStrea
 
 func (i *IngestorV2) PutLog(ctx context.Context, req *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	i.analytics.Count(ctx, analytics.Log, analytics.Create)
 
 	return i.putLogV2(ctx, tenant, req)
 }

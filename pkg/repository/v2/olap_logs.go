@@ -26,13 +26,14 @@ import (
 // batch whose insert fails is logged and dropped: nothing retries it, nothing records it in the
 // event log, and a line queued when the queue is full is dropped as well. The readers (the task's
 // and the tenant's log pages, the logs point metrics) read the table alone: there is no tail to
-// merge, a line is visible once its batch committed, which is within a flush interval of its RPC.
+// merge, a line is visible once its batch committed, normally within a flush interval of its RPC
+// (longer under a backlog: the flushes are sequential).
 
 // ErrNoLogTask: the task putting a line does not exist for the tenant.
 var ErrNoLogTask = errors.New("task run not found")
 
 const (
-	// logFlushInterval is how long a queued line waits at most before its batch is inserted.
+	// logFlushInterval is how long a queued line nominally waits before its batch is inserted.
 	logFlushInterval = 100 * time.Millisecond
 	// logFlushRows is the queue depth that triggers a flush ahead of the interval.
 	logFlushRows = 500
@@ -42,11 +43,10 @@ const (
 	// logQueueMax is the most lines the queue holds; past it PutLog drops the line and the next
 	// flush reports how many.
 	logQueueMax = 50000
-	// logFlushTimeout bounds one flush's statements.
+	// logFlushTimeout bounds each statement of a flush.
 	logFlushTimeout = 10 * time.Second
-	// logTargetTTL is how long a task's resolution (its namespace, version and retry count) is
-	// kept; a task logs many lines in a row and none of the three changes but the retry count,
-	// which the SDK sends with every line.
+	// logTargetTTL is how long a task's resolution (its namespace and version, which never change)
+	// is kept; the retry count is the SDK's, or read for the line when the SDK sends none.
 	logTargetTTL = time.Minute
 	// logTargetCacheSize is how many tasks' resolutions are kept.
 	logTargetCacheSize = 10000
@@ -93,13 +93,17 @@ type LogLineRow struct {
 // ListLogLinesOpts are v1's log list filters (ListLogsOpts in pkg/repository).
 type ListLogLinesOpts struct {
 	TaskIDs []uuid.UUID
-	// TaskVersionIDs is workflow_ids (and step_ids, which name the same rows for v2)
-	TaskVersionIDs []uuid.UUID
+	// WorkflowIDs are task versions: a DAG's version names its steps' versions too. StepIDs are
+	// step versions (a step's id in v2 is its task version id); given both, a line must match both.
+	WorkflowIDs []uuid.UUID
+	StepIDs     []uuid.UUID
 	// Levels as the API spells them; empty is every level
 	Levels []string
 	// Search is a case-insensitive substring of the message
 	Search *string
-	// Since and Until bound the lines' time, to the millisecond of the id, both inclusive
+	// Since and Until bound the lines' time as v1 does, exclusive on both sides, at the millisecond
+	// of the id: the dashboard pages with until = the last line's time and polls with since = the
+	// newest line's time, and either bound inclusive would return that line again
 	Since *time.Time
 	Until *time.Time
 	// Attempt is the API's attempt: lines put at retry count attempt - 1
@@ -110,15 +114,17 @@ type ListLogLinesOpts struct {
 	Limit int64
 }
 
-// LogPointMetricsOpts is the logs point metrics window and filters (GetLogLinePointMetricsOpts).
+// LogPointMetricsOpts is the logs point metrics window and filters (GetLogLinePointMetricsOpts);
+// the window is inclusive on both sides, as v1's BETWEEN.
 type LogPointMetricsOpts struct {
 	Since, Until time.Time
 	Bucket       time.Duration
 	Levels       []string
 	Search       *string
 	TaskIDs      []uuid.UUID
-	// TaskVersionIDs is workflow_ids and step_ids
-	TaskVersionIDs []uuid.UUID
+	// WorkflowIDs and StepIDs as ListLogLinesOpts
+	WorkflowIDs []uuid.UUID
+	StepIDs     []uuid.UUID
 }
 
 // LogPoint is one bucket of the logs point metrics: lines per level.
@@ -131,7 +137,6 @@ type LogPoint struct {
 type logTarget struct {
 	tenantNamespaceID int64
 	taskVersionID     uuid.UUID
-	retryCount        int32
 }
 
 type logTargetKey struct {
@@ -161,7 +166,7 @@ func newLogTargets() *expirable.LRU[logTargetKey, logTarget] {
 }
 
 func (r *olapRepository) PutLog(ctx context.Context, tenantID uuid.UUID, opts PutLogOpts) error {
-	target, err := r.logTarget(ctx, tenantID, opts.TaskID)
+	target, retryCount, err := r.logTarget(ctx, tenantID, opts.TaskID, opts.RetryCount == nil)
 
 	if err != nil {
 		return err
@@ -178,8 +183,6 @@ func (r *olapRepository) PutLog(ctx context.Context, tenantID uuid.UUID, opts Pu
 	if level == "" {
 		level = sqlcv2.V2LogLineLevelINFO
 	}
-
-	retryCount := target.retryCount
 
 	if opts.RetryCount != nil {
 		retryCount = *opts.RetryCount
@@ -200,30 +203,78 @@ func (r *olapRepository) PutLog(ctx context.Context, tenantID uuid.UUID, opts Pu
 	return nil
 }
 
-// logTarget is the task's namespace, version and retry count, from the active then the finalized
-// view, kept logTargetTTL. A task that is in neither is ErrNoLogTask (and is not cached: the
-// task may be created a moment later).
-func (r *olapRepository) logTarget(ctx context.Context, tenantID, taskID uuid.UUID) (logTarget, error) {
+// logTarget is the task's namespace and version, from the active then the finalized view, kept
+// logTargetTTL, and its retry count as the row has it now when the caller needs it (an SDK that
+// sends none: the row is read for every such line, so a retry within the TTL is not misattributed).
+// A task that is in neither view is ErrNoLogTask (and is not cached: the task may be created a
+// moment later).
+func (r *olapRepository) logTarget(ctx context.Context, tenantID, taskID uuid.UUID, withRetryCount bool) (logTarget, int32, error) {
 	key := logTargetKey{tenantID: tenantID, taskID: taskID}
 
-	if target, ok := r.logTargets.Get(key); ok {
-		return target, nil
+	if target, ok := r.logTargets.Get(key); ok && !withRetryCount {
+		return target, 0, nil
 	}
 
 	row, err := r.queries.GetLogTask(ctx, r.pool, sqlcv2.GetLogTaskParams{ID: taskID, TenantID: tenantID})
 
 	if errors.Is(err, pgx.ErrNoRows) {
-		return logTarget{}, ErrNoLogTask
+		return logTarget{}, 0, ErrNoLogTask
 	}
 
 	if err != nil {
-		return logTarget{}, fmt.Errorf("could not resolve the task of a log line: %w", err)
+		return logTarget{}, 0, fmt.Errorf("could not resolve the task of a log line: %w", err)
 	}
 
-	target := logTarget{tenantNamespaceID: row.TenantNamespaceID, taskVersionID: row.TaskVersionID, retryCount: row.RetryCount}
+	target := logTarget{tenantNamespaceID: row.TenantNamespaceID, taskVersionID: row.TaskVersionID}
 	r.logTargets.Add(key, target)
 
-	return target, nil
+	return target, row.RetryCount, nil
+}
+
+// logBounds is v1's list window as id bounds: since and until both exclusive, at the millisecond.
+func logBounds(since, until *time.Time) (uuid.UUID, uuid.UUID) {
+	from, to := uuid.UUID{}, uuid.Max
+
+	if since != nil {
+		from = uuidv7LowerBound(since.Add(time.Millisecond))
+	}
+
+	if until != nil {
+		to = uuidv7LowerBound(*until)
+	}
+
+	return from, to
+}
+
+// logVersionFilter is the task versions a workflow and step filter names: each workflow id and
+// the step versions of its DAG (one query), intersected with the step ids when both are given (v1
+// applies both). none says the filter can match nothing; nil versions is no filter.
+func (r *olapRepository) logVersionFilter(ctx context.Context, db sqlcv2.DBTX, workflowIDs, stepIDs []uuid.UUID) (versions []uuid.UUID, none bool, err error) {
+	if len(workflowIDs) == 0 {
+		return nullUUIDs(stepIDs), false, nil
+	}
+
+	steps, err := r.queries.ListDAGStepVersions(ctx, db, workflowIDs)
+
+	if err != nil {
+		return nil, false, fmt.Errorf("could not list the step versions of the workflow filter: %w", err)
+	}
+
+	versions = append(append([]uuid.UUID{}, workflowIDs...), steps...)
+
+	if len(stepIDs) == 0 {
+		return versions, false, nil
+	}
+
+	both := make([]uuid.UUID, 0, len(stepIDs))
+
+	for _, id := range stepIDs {
+		if slices.Contains(versions, id) {
+			both = append(both, id)
+		}
+	}
+
+	return both, len(both) == 0, nil
 }
 
 // put queues a line, or drops it when the queue is full, and wakes the writer when the queue is
@@ -337,13 +388,17 @@ func (r *olapRepository) ListLogLines(ctx context.Context, tenantID uuid.UUID, o
 		return nil, fmt.Errorf("could not list the tenant's namespace ids: %w", err)
 	}
 
-	since := time.Time{}
+	versions, none, err := r.logVersionFilter(ctx, r.pool, opts.WorkflowIDs, opts.StepIDs)
 
-	if opts.Since != nil {
-		since = *opts.Since
+	if err != nil {
+		return nil, err
 	}
 
-	from, to := bounds(since, opts.Until)
+	if none {
+		return []*LogLineRow{}, nil
+	}
+
+	from, to := logBounds(opts.Since, opts.Until)
 	limit := opts.Limit
 
 	if limit <= 0 {
@@ -375,7 +430,7 @@ func (r *olapRepository) ListLogLines(ctx context.Context, tenantID uuid.UUID, o
 			IDFrom:             from,
 			IDTo:               to,
 			TaskIds:            nullUUIDs(opts.TaskIDs),
-			TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
+			TaskVersionIds:     versions,
 			Levels:             nullStrings(opts.Levels),
 			Search:             search,
 			RetryCount:         retryCount,
@@ -388,7 +443,7 @@ func (r *olapRepository) ListLogLines(ctx context.Context, tenantID uuid.UUID, o
 			IDFrom:             from,
 			IDTo:               to,
 			TaskIds:            nullUUIDs(opts.TaskIDs),
-			TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
+			TaskVersionIds:     versions,
 			Levels:             nullStrings(opts.Levels),
 			Search:             search,
 			RetryCount:         retryCount,
@@ -459,15 +514,36 @@ func (r *olapRepository) LogPointMetrics(ctx context.Context, tenantID uuid.UUID
 		return nil, fmt.Errorf("could not list the tenant's namespace ids: %w", err)
 	}
 
+	versions, none, err := r.logVersionFilter(ctx, r.pool, opts.WorkflowIDs, opts.StepIDs)
+
+	if err != nil {
+		return nil, err
+	}
+
+	if none {
+		return []*LogPoint{}, nil
+	}
+
 	width := pgtype.Interval{Microseconds: opts.Bucket.Microseconds(), Valid: true}
 	out := make([]*LogPoint, 0)
 
 	if opts.Search == nil && len(opts.TaskIDs) == 0 {
+		// the aggregate is read on whole minutes (the window's until rounded up, as the run metrics);
+		// the buckets below the aggregate's first retained day are a dropped day's: their lines are
+		// gone and their deltas, until the fold or the maintenance pass discards them, would count.
+		// The retained day and the sums are read in one snapshot, so a pass between them cannot
+		// move the cutoff under the sums
 		window := newMinuteWindow(opts.Since, &opts.Until)
 
-		// the buckets below the aggregate's first retained day are a dropped day's: their lines are
-		// gone and their deltas, until the fold or the maintenance pass discards them, would count
-		retainedFrom, err := r.queries.GetLogLineAggregateRetainedFrom(ctx, r.pool)
+		tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+
+		if err != nil {
+			return nil, err
+		}
+
+		defer tx.Rollback(ctx) // nolint:errcheck
+
+		retainedFrom, err := r.queries.GetLogLineAggregateRetainedFrom(ctx, tx)
 
 		if err != nil {
 			return nil, fmt.Errorf("could not read the log aggregate's retained day: %w", err)
@@ -479,13 +555,13 @@ func (r *olapRepository) LogPointMetrics(ctx context.Context, tenantID uuid.UUID
 
 		since, until := window.bounds()
 
-		rows, err := r.queries.SumLogLineMinutePoints(ctx, r.pool, sqlcv2.SumLogLineMinutePointsParams{
+		rows, err := r.queries.SumLogLineMinutePoints(ctx, tx, sqlcv2.SumLogLineMinutePointsParams{
 			BucketWidth:        width,
 			TenantNamespaceIds: namespaceIDs,
 			TenantID:           tenantID,
 			Since:              since,
 			Until:              until,
-			TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
+			TaskVersionIds:     versions,
 		})
 
 		if err != nil {
@@ -515,7 +591,7 @@ func (r *olapRepository) LogPointMetrics(ctx context.Context, tenantID uuid.UUID
 		IDFrom:             from,
 		IDTo:               to,
 		TaskIds:            nullUUIDs(opts.TaskIDs),
-		TaskVersionIds:     nullUUIDs(opts.TaskVersionIDs),
+		TaskVersionIds:     versions,
 		Levels:             nullStrings(opts.Levels),
 		Search:             search,
 	})
