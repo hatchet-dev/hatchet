@@ -124,7 +124,8 @@ async def test_non_evictable_task_not_evicted(hatchet: Hatchet) -> None:
     ref = await non_evictable_sleep.aio_run(wait_for_result=False)
 
     await _poll_until_status(hatchet, ref.workflow_run_id, "RUNNING")
-    await asyncio.sleep(20)
+    # the worker only capacity-evicts a run that has been waiting for at least 10 seconds
+    await asyncio.sleep(12)
     details = await hatchet.runs.aio_get_details(ref.workflow_run_id)
     assert not _has_evicted_task(
         details
