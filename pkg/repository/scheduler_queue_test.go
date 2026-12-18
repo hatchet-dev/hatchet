@@ -180,8 +180,8 @@ func TestMarkQueueItemsProcessedDuplicateTaskKey(t *testing.T) {
 }
 
 // Queue item ids are allocated at insert but become visible at commit. An item whose insert
-// commits after later items were assigned has an id below the bound those assignments left
-// behind, and it must still be listed.
+// commits after the bound was computed from a later item has an id below that bound, and it
+// must still be listed once the later item is assigned.
 func TestListQueueItemsIncludesItemCommittedBelowMinId(t *testing.T) {
 	pool, cleanup := setupPostgresWithMigration(t)
 	t.Cleanup(cleanup)
@@ -192,32 +192,30 @@ func TestListQueueItemsIncludesItemCommittedBelowMinId(t *testing.T) {
 	shared := createSharedRepositoryForTest(pool)
 	tenantID := uuid.New()
 	queue := newQueueRepository(shared, tenantID, "q")
+	t.Cleanup(queue.Cleanup)
 
 	slowTx, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer slowTx.Rollback(ctx) // nolint: errcheck
 
 	committedLate := insertQueuedTaskForTest(t, ctx, slowTx, tenantID, 900001, "1h")
-	first := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900002, "1h")
-	second := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900003, "1h")
+	assigned := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900002, "1h")
+	require.Less(t, committedLate.ID, assigned.ID)
 
-	require.Less(t, committedLate.ID, first.ID)
+	queue.updateMinId()
+	require.Equal(t, assigned.ID, queue.getMinId().Int64)
 
-	for _, qi := range []*sqlcv1.V1QueueItem{first, second} {
-		tx, err := pool.Begin(ctx)
-		require.NoError(t, err)
+	assignTx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer assignTx.Rollback(ctx) // nolint: errcheck
 
-		succeeded, _, err := shared.markQueueItemsProcessed(ctx, tenantID, &AssignResults{
-			Assigned: []*AssignedItem{{WorkerId: uuid.New(), QueueItem: qi}},
-		}, tx)
-		require.NoError(t, err)
-		require.Len(t, succeeded, 1)
-		require.NoError(t, tx.Commit(ctx))
+	succeeded, _, err := shared.markQueueItemsProcessed(ctx, tenantID, &AssignResults{
+		Assigned: []*AssignedItem{{WorkerId: uuid.New(), QueueItem: assigned}},
+	}, assignTx)
+	require.NoError(t, err)
+	require.Len(t, succeeded, 1)
+	require.NoError(t, assignTx.Commit(ctx))
 
-		queue.updateMinId()
-	}
-
-	require.Equal(t, second.ID, queue.getMinId().Int64)
 	require.NoError(t, slowTx.Commit(ctx))
 
 	// The first empty read recomputes the bound in the background, and a later read uses it.
