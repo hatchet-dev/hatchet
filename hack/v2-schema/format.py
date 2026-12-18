@@ -2,7 +2,8 @@
 """House formatter for sql/schema/v2.sql.
 
 Aligns the column definitions inside CREATE TABLE blocks (name, type, the rest) and the trailing
-comments inside CREATE TABLE and CREATE TYPE ... AS ENUM blocks. A trailing comment that would push a
+comments inside CREATE TABLE and CREATE TYPE ... AS ENUM blocks. The body of a multi-line constraint
+(a CHECK over several lines) is indented one level deeper with single spaces between tokens. A trailing comment that would push a
 line past the width limit moves to its own line above the column. Everything outside those blocks is
 left as it is, apart from trailing whitespace and the final newline.
 
@@ -60,8 +61,17 @@ def split_column(code):
 def format_table(lines, width):
     """lines: the body lines between 'CREATE TABLE (' and ')'. Returns new body lines."""
     cols = []  # (index, name, type, rest, comma, comment)
+    continuation = set()  # lines inside a multi-line constraint, e.g. the body of a CHECK (...)
+    depth = 0
     for idx, line in enumerate(lines):
-        if not line.strip() or line.strip().startswith("--") or NON_COLUMN.match(line):
+        code, _ = split_comment(line)
+        if depth > 0:
+            continuation.add(idx)
+        if NON_COLUMN.match(line) or depth > 0:
+            depth += code.count("(") - code.count(")")
+            continue
+    for idx, line in enumerate(lines):
+        if idx in continuation or not line.strip() or line.strip().startswith("--") or NON_COLUMN.match(line):
             continue
         code, comment = split_comment(line)
         if not code.strip():
@@ -101,9 +111,15 @@ def format_table(lines, width):
         else:
             out[idx] = code.ljust(col) + "-- " + comment
     flat = []
-    for item in out:
+    for idx, item in enumerate(out):
         if isinstance(item, list):
             flat.extend(item)
+        elif idx in continuation:
+            # the body of a multi-line constraint: one space between tokens, indented one level deeper
+            code, comment = split_comment(item)
+            body = re.sub(r"\s{2,}", " ", code.strip())
+            indent = INDENT if body in (")", "),") else INDENT * 2
+            flat.append(indent + body + ("  -- " + comment if comment else ""))
         else:
             flat.append(item.rstrip())
     return flat
