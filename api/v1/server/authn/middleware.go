@@ -288,10 +288,14 @@ func (a *AuthN) handleBearerAuth(c echo.Context) error {
 			if !isTenantScoped {
 				return forbidden
 			}
-			client, err = EnrollmentClient(c, a.config)
+			binding, err := EnrollmentClient(c, a.config)
 			if err != nil {
 				return err
 			}
+			if binding == nil {
+				return forbidden
+			}
+			client = binding.ExchangeTokenClient
 		}
 		if client == nil {
 			a.l.Error().Msgf("exchange token client is not configured")

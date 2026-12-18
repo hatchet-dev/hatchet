@@ -9,6 +9,9 @@ import (
 )
 
 func (u *MetadataService) MetadataGet(ctx echo.Context, request gen.MetadataGetRequestObject) (gen.MetadataGetResponseObject, error) {
+	if u.config.Auth.CloudEnrollment != nil {
+		ctx.Response().Header().Set("Cache-Control", "no-store")
+	}
 	client, err := authn.EnrollmentClient(ctx, u.config)
 	if err != nil {
 		return nil, err
@@ -63,6 +66,9 @@ func (u *MetadataService) MetadataGet(ctx echo.Context, request gen.MetadataGetR
 		Embedded:                &u.config.Runtime.Embedded,
 	}
 
+	if client != nil {
+		meta.CloudFrontendUrl = &client.FrontendURL
+	}
 	if authDisabled {
 		if embeddedToken := authmode.EmbeddedToken(); embeddedToken != "" {
 			meta.AuthDisabledToken = &embeddedToken

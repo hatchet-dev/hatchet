@@ -2807,6 +2807,7 @@ type ShardIdentityWriteLock struct {
 	ExchangePublicKeyset pgtype.Text `json:"exchange_public_keyset"`
 	ExchangeIssuer       pgtype.Text `json:"exchange_issuer"`
 	ExchangeAudience     pgtype.Text `json:"exchange_audience"`
+	CloudFrontendUrl     pgtype.Text `json:"cloud_frontend_url"`
 }
 
 type ShardStreamCredential struct {

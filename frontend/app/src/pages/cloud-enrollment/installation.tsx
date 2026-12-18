@@ -10,7 +10,11 @@ import { useAppContext } from '@/providers/app-context';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
 
-export default function Installation() {
+export default function Installation({
+  setupUrl = cloudSetupUrl,
+}: {
+  setupUrl?: (publicKey: string) => string;
+}) {
   const { tenant } = appRoutes.tenantRoute.useParams();
   const { membership } = useAppContext();
   const { isSelfHosted, isControlPlaneLoading } = useControlPlane();
@@ -76,7 +80,7 @@ export default function Installation() {
             </p>
             <Button asChild>
               <a
-                href={cloudSetupUrl(publicKey)}
+                href={setupUrl(publicKey)}
                 target="_blank"
                 rel="noopener noreferrer"
               >

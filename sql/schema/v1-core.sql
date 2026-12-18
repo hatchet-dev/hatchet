@@ -3813,6 +3813,7 @@ CREATE TABLE shard_identity_write_lock (
     exchange_public_keyset text,
     exchange_issuer text,
     exchange_audience text,
+    cloud_frontend_url text,
     CONSTRAINT shard_identity_write_lock_singleton CHECK (id),
     CONSTRAINT shard_identity_write_lock_state CHECK (state IN ('standalone', 'importing', 'bound')),
     CONSTRAINT shard_identity_write_lock_proof CHECK ((state = 'importing') = (enrollment_proof IS NOT NULL))

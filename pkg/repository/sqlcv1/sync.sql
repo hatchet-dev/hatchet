@@ -210,7 +210,7 @@ WHERE id = true
 
 -- name: GetCloudInstallation :one
 SELECT state, installation_seed_enc, enrollment_proof,
-       exchange_public_keyset, exchange_issuer, exchange_audience
+       exchange_public_keyset, exchange_issuer, exchange_audience, cloud_frontend_url
 FROM shard_identity_write_lock WHERE id = true;
 
 -- name: InitializeCloudInstallation :exec
@@ -223,7 +223,8 @@ SET state = 'bound', enrollment_proof = NULL,
     cloud_shard_id = @shard_id::uuid,
     exchange_public_keyset = @public_keyset::text,
     exchange_issuer = @issuer::text,
-    exchange_audience = @audience::text
+    exchange_audience = @audience::text,
+    cloud_frontend_url = @frontend_url::text
 WHERE id = true AND state = 'importing' AND enrollment_proof = @attempt::text;
 
 -- name: UnlockShardIdentity :execrows

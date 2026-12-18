@@ -1,3 +1,4 @@
+import { EnrollmentGate } from './components/modals/domain-redirect-modal';
 import './index.css';
 import { REFERRAL_CODE_KEY, sanitizeReferralCode } from './lib/referral';
 import { captureUtmParams } from './lib/utm';
@@ -49,6 +50,8 @@ if (!root) {
 
 ReactDOM.createRoot(root).render(
   <QueryClientProvider client={queryClient}>
-    <Router />
+    <EnrollmentGate>
+      <Router />
+    </EnrollmentGate>
   </QueryClientProvider>,
 );
