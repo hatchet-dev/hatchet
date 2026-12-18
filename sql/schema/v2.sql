@@ -1414,6 +1414,9 @@ CREATE TABLE v2_olap_run_minute (
     completed_count      bigint      NOT NULL DEFAULT 0,
     failed_count         bigint      NOT NULL DEFAULT 0,
     cancelled_count      bigint      NOT NULL DEFAULT 0,
+    -- the rows in EVICTED. v2_olap_run_status has no EVICTED yet (an evicted durable task reads RUNNING),
+    -- so nothing writes this until it does
+    evicted_count        bigint      NOT NULL DEFAULT 0,
     CONSTRAINT v2_olap_run_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id, is_step)
 ) PARTITION BY RANGE (bucket);
 
@@ -1430,6 +1433,7 @@ CREATE TABLE v2_olap_run_minute_delta (
     completed_count      integer     NOT NULL DEFAULT 0,
     failed_count         integer     NOT NULL DEFAULT 0,
     cancelled_count      integer     NOT NULL DEFAULT 0,
+    evicted_count        integer     NOT NULL DEFAULT 0,
     CONSTRAINT v2_olap_run_minute_delta_pkey PRIMARY KEY (id)
 ) WITH (
     autovacuum_vacuum_scale_factor = 0,
@@ -1441,6 +1445,95 @@ CREATE TABLE v2_olap_run_minute_delta (
 
 -- a read sums the unfolded deltas of its window beside the aggregate rows
 CREATE INDEX v2_olap_run_minute_delta_namespace_idx ON v2_olap_run_minute_delta (tenant_namespace_id, bucket);
+
+-- v2_olap_run_event_minute counts the status transitions of the task rows of v2_olap_run (NOT is_dag: a DAG
+-- run's own transitions are not counted, its steps' are), in the minute of the run's creation, as v1 buckets
+-- task events by task_inserted_at. a column is +1 for every transition into that status the writer applied:
+-- queued is the creation and every requeue, running every assignment, completed / failed / cancelled the one
+-- final event, evicted every eviction. counts only go up: a replay or a guarded no-op writes nothing and
+-- nothing is subtracted. the billable runs of a window are completed + failed + cancelled.
+CREATE TABLE v2_olap_run_event_minute (
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    -- date_bin('1 minute', v2_uuid7_timestamp(run id), epoch)
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    is_step              boolean     NOT NULL,
+    queued_count         bigint      NOT NULL DEFAULT 0,
+    running_count        bigint      NOT NULL DEFAULT 0,
+    completed_count      bigint      NOT NULL DEFAULT 0,
+    failed_count         bigint      NOT NULL DEFAULT 0,
+    cancelled_count      bigint      NOT NULL DEFAULT 0,
+    evicted_count        bigint      NOT NULL DEFAULT 0,
+    CONSTRAINT v2_olap_run_event_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id, is_step)
+) PARTITION BY RANGE (bucket);
+
+-- deltas that get applied to v2_olap_run_event_minute periodically. readers should union with it
+CREATE TABLE v2_olap_run_event_minute_delta (
+    id                   bigint      GENERATED ALWAYS AS IDENTITY,
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    is_step              boolean     NOT NULL,
+    queued_count         integer     NOT NULL DEFAULT 0,
+    running_count        integer     NOT NULL DEFAULT 0,
+    completed_count      integer     NOT NULL DEFAULT 0,
+    failed_count         integer     NOT NULL DEFAULT 0,
+    cancelled_count      integer     NOT NULL DEFAULT 0,
+    evicted_count        integer     NOT NULL DEFAULT 0,
+    CONSTRAINT v2_olap_run_event_minute_delta_pkey PRIMARY KEY (id)
+) WITH (
+    autovacuum_vacuum_scale_factor = 0,
+    autovacuum_vacuum_threshold = 1000,
+    autovacuum_analyze_scale_factor = 0,
+    autovacuum_analyze_threshold = 1000,
+    autovacuum_vacuum_cost_delay = 0
+);
+
+CREATE INDEX v2_olap_run_event_minute_delta_namespace_idx ON v2_olap_run_event_minute_delta (tenant_namespace_id, bucket);
+
+-- v2_olap_event_minute counts the user events of v2_olap_event in the minute of their creation. +1 per event
+-- row inserted; a replay writes nothing.
+CREATE TABLE v2_olap_event_minute (
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    -- date_bin('1 minute', v2_uuid7_timestamp(event id), epoch)
+    bucket               timestamptz NOT NULL,
+    event_count          bigint      NOT NULL DEFAULT 0,
+    CONSTRAINT v2_olap_event_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket)
+) PARTITION BY RANGE (bucket);
+
+-- deltas that get applied to v2_olap_event_minute periodically. readers should union with it
+CREATE TABLE v2_olap_event_minute_delta (
+    id                   bigint      GENERATED ALWAYS AS IDENTITY,
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    bucket               timestamptz NOT NULL,
+    event_count          integer     NOT NULL DEFAULT 0,
+    CONSTRAINT v2_olap_event_minute_delta_pkey PRIMARY KEY (id)
+) WITH (
+    autovacuum_vacuum_scale_factor = 0,
+    autovacuum_vacuum_threshold = 1000,
+    autovacuum_analyze_scale_factor = 0,
+    autovacuum_analyze_threshold = 1000,
+    autovacuum_vacuum_cost_delay = 0
+);
+
+CREATE INDEX v2_olap_event_minute_delta_namespace_idx ON v2_olap_event_minute_delta (tenant_namespace_id, bucket);
+
+-- v2_olap_stream_bytes_minute is the durable stream payload bytes a tenant published and was delivered, per
+-- minute, on the tenant's default namespace (where a stream's events are). the stream service counts in
+-- memory and each process adds its totals once per flush interval, in the minute of the flush, so there is
+-- no delta table.
+CREATE TABLE v2_olap_stream_bytes_minute (
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    bucket               timestamptz NOT NULL,
+    published_bytes      bigint      NOT NULL DEFAULT 0,
+    delivered_bytes      bigint      NOT NULL DEFAULT 0,
+    CONSTRAINT v2_olap_stream_bytes_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket)
+) PARTITION BY RANGE (bucket);
 
 -- -----------------------------------------------------------------------------------------------------
 -- 6. Durable streams
