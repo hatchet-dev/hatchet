@@ -1306,7 +1306,7 @@ CREATE TYPE v2_olap_run_status AS ENUM (
     'COMPLETED',
     'FAILED',
     'CANCELLED',
-    'EVICTED'  -- a durable task its worker evicted, until its restore; counted apart from QUEUED, as in v1
+    'EVICTED'
 );
 
 -- v2_olap_run is a range-partitioned search index of all tenant runs. it doesn't store payloads, the columns
@@ -1766,7 +1766,6 @@ CREATE TABLE v2_rate_limit (
     CONSTRAINT v2_rate_limit_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 ) WITH (fillfactor = 70);
 
--- keyed on the namespace surrogate like the run tables; tenant_id is the guard column
 CREATE TABLE v2_idempotency_key (
     tenant_id            uuid           NOT NULL,
     tenant_namespace_id  bigint         NOT NULL,
@@ -1779,7 +1778,6 @@ CREATE TABLE v2_idempotency_key (
     CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_namespace_id, key)
 );
 
--- the expiry sweep, per namespace a roller owns
 CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_namespace_id, expires_at);
 
 -- -----------------------------------------------------------------------------------------------------
