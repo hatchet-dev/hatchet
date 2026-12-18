@@ -40,6 +40,10 @@ func (t *TasksService) V1DagListTasks(ctx echo.Context, request gen.V1DagListTas
 
 	dagIds := request.Params.DagIds
 
+	if t.isV2(ctx.Request().Context(), tenantId) {
+		return t.dagChildrenV2(ctx, tenantId, dagIds)
+	}
+
 	tasks, taskIdToDagExternalId, err := t.config.V1.OLAP().ListTasksByDAGId(
 		ctx.Request().Context(),
 		tenantId,

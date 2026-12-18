@@ -19,9 +19,8 @@ func (t *WorkflowService) WorkflowVersionGet(ctx echo.Context, request gen.Workf
 	tenantId := tenant.ID
 	workflow, ok := ctx.Get("workflow").(*sqlcv1.GetWorkflowByIdRow)
 
-	// a v2 definition's versions are not served yet
 	if !ok {
-		return gen.WorkflowVersionGet404JSONResponse(gen.APIErrors{}), nil
+		return gen.WorkflowVersionGet400JSONResponse(apierrors.NewAPIErrors(errV2WorkflowWrite)), nil
 	}
 
 	var workflowVersionId uuid.UUID

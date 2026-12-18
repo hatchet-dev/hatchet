@@ -3,6 +3,7 @@ package v2
 import (
 	"bytes"
 	"container/list"
+	"encoding/json"
 	"iter"
 	"maps"
 	"slices"
@@ -11,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
@@ -74,7 +74,7 @@ func (t *task) current() repov2.Assignment {
 		WorkerID:         t.workerID,
 		ProcessID:        t.processID,
 		Attempt:          t.attempt,
-		IsDurable:        t.durable(),
+		IsDurable:        t.durable,
 		InvocationCount:  t.invocation,
 		CreatedChunkID:   t.createdChunkID,
 		CreatedEventID:   t.createdEventID,
@@ -95,10 +95,6 @@ func (t *task) next(w *worker) repov2.Assignment {
 	return a
 }
 
-func (t *task) durable() bool {
-	return t.slotType == repov2.SlotTypeDurable
-}
-
 // overdue: assigned, unacknowledged past its window, and not decided on.
 func (t *task) overdue(now time.Time) bool {
 	return t.state == taskAssigned && !t.acked && t.pending == pendingNone && !t.ackBy.IsZero() && !now.Before(t.ackBy)
@@ -113,14 +109,47 @@ func (s *scheduler) reassignLimit(t *task) int32 {
 	return s.maxReassignments
 }
 
-// execTimeout is the deadline a task's assignments run under. A DAG run's operator holds its task
-// for as long as the steps run, which the DAG's own timeout does not limit.
-func execTimeout(actionID string, d time.Duration) time.Duration {
-	if repository.IsDAGOrchestratorActionId(actionID) {
+// execTimeout is the deadline a task's assignments run under. A durable task's counts its waits,
+// evicted or not, as in v1. A DAG run's operator holds its task for as long as the steps run,
+// which the DAG's own timeout, the default one steps inherit, does not limit, so it has none.
+func execTimeout(isDAG bool, d time.Duration) time.Duration {
+	if isDAG {
 		return 0
 	}
 
 	return d
+}
+
+// affinityOf is the affinity a task's own assignment is ranked by. A DAG run's sticky strategy,
+// desired worker and labels steer its steps (the run itself goes to the namespace's DAG operator,
+// which no label of a user's worker names), so the run has none.
+func affinityOf(isDAG bool, sticky sqlcv2.V2StickyStrategy, desiredWorker *uuid.UUID, labels json.RawMessage) affinity {
+	if isDAG {
+		return newAffinity(sqlcv2.V2StickyStrategyNONE, nil, nil)
+	}
+
+	return newAffinity(sticky, desiredWorker, labels)
+}
+
+// slotsOf is a task's slot demand: what its version requests, or DefaultSlots when it requests
+// nothing (one unit of the type its durability implies).
+func slotsOf(requested map[string]int32, durable bool) map[string]int32 {
+	if len(requested) == 0 {
+		return repov2.DefaultSlots(durable)
+	}
+
+	return requested
+}
+
+// decodeSlots reads the snapshot's jsonb slot map; an unreadable one is empty.
+func decodeSlots(b []byte) map[string]int32 {
+	var slots map[string]int32
+
+	if len(b) > 0 {
+		_ = json.Unmarshal(b, &slots)
+	}
+
+	return slots
 }
 
 // Queues.
@@ -138,7 +167,9 @@ func (s *scheduler) enqueue(t *task) {
 		s.slotTypes[t.actionID] = make(map[string]int)
 	}
 
-	s.slotTypes[t.actionID][t.slotType]++
+	for slotType := range t.slots {
+		s.slotTypes[t.actionID][slotType]++
+	}
 }
 
 // requeue queues the task, or holds it in backoff until its retryAt.
@@ -173,12 +204,14 @@ func (s *scheduler) dequeue(t *task) {
 
 	types := s.slotTypes[t.actionID]
 
-	if types[t.slotType]--; types[t.slotType] == 0 {
-		delete(types, t.slotType)
-
-		if len(types) == 0 {
-			delete(s.slotTypes, t.actionID)
+	for slotType := range t.slots {
+		if types[slotType]--; types[slotType] == 0 {
+			delete(types, slotType)
 		}
+	}
+
+	if len(types) == 0 {
+		delete(s.slotTypes, t.actionID)
 	}
 }
 
@@ -272,13 +305,15 @@ func queuedBefore(a, b *task) bool {
 
 // Workers and their slots.
 
-// up brings the worker UP, or updates it, with what its WORKER_UP carries.
-func (s *scheduler) up(id, processID uuid.UUID, durableProcessID *uuid.UUID, actions []string, slots map[string]int32) *worker {
-	w, ok := s.workers[id]
+// up brings the worker UP, or updates it, with what its WORKER_UP carries: topic is the event's
+// topic, id the public handle the header names (the topic itself when the header has none).
+func (s *scheduler) up(topic, id, processID uuid.UUID, durableProcessID *uuid.UUID, actions []string, slots map[string]int32) *worker {
+	w, ok := s.workers[topic]
 
 	if !ok {
-		w = &worker{id: id, used: make(map[string]int32)}
-		s.workers[id] = w
+		w = &worker{id: id, topic: topic, used: make(map[string]int32)}
+		s.workers[topic] = w
+		s.byID[id] = w
 		s.reclaim(w)
 	}
 
@@ -300,7 +335,7 @@ func (s *scheduler) up(id, processID uuid.UUID, durableProcessID *uuid.UUID, act
 func (s *scheduler) reclaim(w *worker) {
 	for _, t := range s.tasks {
 		if t.state == taskAssigned && t.workerID == w.id && t.slotWorker == uuid.Nil {
-			w.used[t.slotType]++
+			w.take(t.slots)
 			t.slotWorker = w.id
 		}
 	}
@@ -308,8 +343,9 @@ func (s *scheduler) reclaim(w *worker) {
 
 // remove takes a downed worker out, with the slot counts it held.
 func (s *scheduler) remove(w *worker) {
-	delete(s.workers, w.id)
-	s.gone[w.id] = max(s.gone[w.id], w.lastEventID)
+	delete(s.workers, w.topic)
+	delete(s.byID, w.id)
+	s.gone[w.topic] = max(s.gone[w.topic], w.lastEventID)
 
 	for _, t := range s.tasks {
 		if t.slotWorker == w.id {
@@ -318,27 +354,43 @@ func (s *scheduler) remove(w *worker) {
 	}
 }
 
-// hold gives the task a slot on the worker instead of the one it held. A worker that is not UP
-// has no slots to count; reclaim counts them when it comes back.
+// hold gives the task its slots on the worker (the units of every type it requests) instead of
+// the ones it held. A worker that is not UP has no slots to count; reclaim counts them when it
+// comes back.
 func (s *scheduler) hold(t *task, workerID uuid.UUID) {
 	s.release(t)
 
-	if w, ok := s.workers[workerID]; ok {
-		w.used[t.slotType]++
+	if w, ok := s.byID[workerID]; ok {
+		w.take(t.slots)
 		t.slotWorker = workerID
 	}
 }
 
+// release frees the slots the task holds, if any.
 func (s *scheduler) release(t *task) {
 	if t.slotWorker == uuid.Nil {
 		return
 	}
 
-	if w, ok := s.workers[t.slotWorker]; ok && w.used[t.slotType] > 0 {
-		w.used[t.slotType]--
+	if w, ok := s.byID[t.slotWorker]; ok {
+		w.give(t.slots)
 	}
 
 	t.slotWorker = uuid.Nil
+}
+
+// take counts the units of each slot type as used; give counts them as free again, never below
+// zero (a worker's config may have shrunk under a task it still runs).
+func (w *worker) take(slots map[string]int32) {
+	for slotType, units := range slots {
+		w.used[slotType] += units
+	}
+}
+
+func (w *worker) give(slots map[string]int32) {
+	for slotType, units := range slots {
+		w.used[slotType] = max(w.used[slotType]-units, 0)
+	}
 }
 
 // reachable: the worker can be given work now. A silent worker gets nothing before its verdict
@@ -355,7 +407,7 @@ func (s *scheduler) durableProcessFor(taskID uuid.UUID) (uuid.UUID, bool) {
 		return uuid.Nil, false
 	}
 
-	w, ok := s.workers[t.workerID]
+	w, ok := s.byID[t.workerID]
 
 	if !ok {
 		return uuid.Nil, false
@@ -368,11 +420,35 @@ func (w *worker) free(slotType string) int32 {
 	return w.max[slotType] - w.used[slotType]
 }
 
-// takes: the worker runs the action and has a free slot of the type.
-func (w *worker) takes(actionID, slotType string) bool {
+// takes: the worker runs the action and has the units free of every slot type the task requests.
+func (w *worker) takes(actionID string, slots map[string]int32) bool {
 	_, runs := w.actions[actionID]
 
-	return runs && w.free(slotType) > 0
+	return runs && w.fits(slots)
+}
+
+// fits: the worker has the units free of every slot type requested. A type the worker has no
+// config for has no free units.
+func (w *worker) fits(slots map[string]int32) bool {
+	for slotType, units := range slots {
+		if w.free(slotType) < units {
+			return false
+		}
+	}
+
+	return true
+}
+
+// room is how many units the worker has free over the slot types the task requests: the tiebreak
+// among the workers that take it.
+func (w *worker) room(slots map[string]int32) int64 {
+	var free int64
+
+	for slotType := range slots {
+		free += int64(w.free(slotType))
+	}
+
+	return free
 }
 
 func (w *worker) silent(now time.Time, timeout time.Duration) bool {
@@ -411,7 +487,8 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		id:             row.ID,
 		versionID:      row.TaskVersionID,
 		actionID:       row.ActionID.String,
-		slotType:       repov2.SlotTypeDefault,
+		durable:        row.IsDurable,
+		slots:          slotsOf(decodeSlots(row.Slots), row.IsDurable),
 		priority:       row.Priority,
 		createdChunkID: row.CreatedChunkID,
 		createdEventID: row.CreatedEventID,
@@ -419,9 +496,9 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		invocation:     row.InvocationCount.Int32,
 		lastEventID:    row.LastEventID,
 		concurrency:    concurrency,
-		affinity:       newAffinity(row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
+		affinity:       affinityOf(row.IsDag, row.Sticky, row.DesiredWorkerID, row.DesiredWorkerLabels),
 		reassigns:      row.InternalRetryCount,
-		execTimeout:    execTimeout(row.ActionID.String, intervalDuration(row.ExecutionTimeout)),
+		execTimeout:    execTimeout(row.IsDag, intervalDuration(row.ExecutionTimeout)),
 		timeoutAt:      row.TimeoutAt.Time,
 	}
 
@@ -433,15 +510,14 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 		t.rateLimits = append(t.rateLimits, repov2.TaskRateLimit{Key: key, Units: row.RateLimitUnits[i]})
 	}
 
-	if row.IsDurable {
-		t.slotType = repov2.SlotTypeDurable
-	}
-
 	s.add(t)
 
 	switch row.Status {
 	case sqlcv2.V2RunActiveStatusEVICTED:
+		// an evicted task holds no worker, but its deadline still runs (failTimedOut scans
+		// assigned) and its concurrency groups still count it, as after a live TASK_EVICTED
 		s.setState(t, taskEvicted)
+		s.holdSlots(t)
 	case sqlcv2.V2RunActiveStatusASSIGNED, sqlcv2.V2RunActiveStatusRUNNING:
 		s.setState(t, taskAssigned)
 		t.acked = row.Status == sqlcv2.V2RunActiveStatusRUNNING
@@ -451,12 +527,12 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 			t.workerID = *row.WorkerID
 			s.hold(t, t.workerID)
 
-			if w, ok := s.workers[t.workerID]; ok {
+			if w, ok := s.byID[t.workerID]; ok {
 				t.processID = w.processID
 			}
 		}
-	case sqlcv2.V2RunActiveStatusQUEUED, sqlcv2.V2RunActiveStatusBLOCKEDBYCONCURRENCY, sqlcv2.V2RunActiveStatusBLOCKEDBYRATELIMIT,
-		sqlcv2.V2RunActiveStatusWAITINGFORRETRY, sqlcv2.V2RunActiveStatusWAITINGFORCONDITIONS, sqlcv2.V2RunActiveStatusPAUSED:
+	default:
+		// QUEUED and every blocked, waiting or paused status: the pass decides on it again
 		t.retryAt = row.RetryAfter.Time
 		s.requeue(t)
 	}

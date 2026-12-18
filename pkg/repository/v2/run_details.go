@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
@@ -245,27 +244,27 @@ func (r *viewController) runTask(ctx context.Context, place Placement, run *RunL
 	return task, nil
 }
 
-// ListRunsOpts are the API's run list filters. Statuses are v1's task statuses.
-type ListRunsOpts struct {
-	Since, Until       time.Time
-	OnlyTasks          bool
-	Statuses           []string
-	AdditionalMetadata map[string]string
-	ParentTaskID       *uuid.UUID
-	TriggeringEventID  *uuid.UUID
-	WorkerID           *uuid.UUID
-	TaskVersionIDs     []uuid.UUID
-	Limit, Offset      int64
-}
-
-// ListRuns returns a tenant's runs created in [Since, Until), newest first.
+// ListRuns returns a tenant's runs created in [Since, Until), newest first, from the core views.
+// opts is the OLAP list's filter type (olap.go); Until nil is now.
 func (r *viewController) ListRuns(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) ([]*RunTask, error) {
+	until := time.Now().Add(time.Minute)
+
+	if opts.Until != nil {
+		until = *opts.Until
+	}
+
+	statuses := make([]string, 0, len(opts.Statuses))
+
+	for _, s := range opts.Statuses {
+		statuses = append(statuses, string(s))
+	}
+
 	params := sqlcv2.ListRunIDsParams{
 		TenantID:          tenantID,
 		IDFrom:            uuidv7At(opts.Since),
-		IDUntil:           uuidv7At(opts.Until),
+		IDUntil:           uuidv7At(until),
 		OnlyTasks:         opts.OnlyTasks,
-		Statuses:          opts.Statuses,
+		Statuses:          statuses,
 		ParentTaskID:      opts.ParentTaskID,
 		TriggeringEventID: opts.TriggeringEventID,
 		WorkerID:          opts.WorkerID,
@@ -335,16 +334,4 @@ func uuidv7At(t time.Time) uuid.UUID {
 	id[8] = 0x80
 
 	return id
-}
-
-// ListWorkflows is the API's workflow list: the latest version of each DAG and standalone task of
-// the tenant, its id standing for the workflow.
-func (r *viewController) ListWorkflows(ctx context.Context, tenantID uuid.UUID, name *string, limit, offset int64) ([]*sqlcv2.ListLatestTaskVersionsRow, error) {
-	params := sqlcv2.ListLatestTaskVersionsParams{TenantID: tenantID, Lim: limit, Off: offset}
-
-	if name != nil {
-		params.NameFilter = pgtype.Text{String: *name, Valid: true}
-	}
-
-	return r.queries.ListLatestTaskVersions(ctx, r.pool, params)
 }

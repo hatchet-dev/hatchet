@@ -13,7 +13,6 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -67,6 +66,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 type apiService struct {
@@ -102,7 +102,7 @@ type apiService struct {
 	*streamsv1.V1StreamsService
 }
 
-func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *apiService {
+func newAPIService(config *server.ServerConfig, usage, usageV2 *o11yusage.Aggregator) *apiService {
 	return &apiService{
 		UserService:            users.NewUserService(config),
 		TenantService:          tenants.NewTenantService(config),
@@ -133,7 +133,7 @@ func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *ap
 		V1FeatureFlagsService:  featureflagsv1.NewV1FeatureFlagsService(config),
 		DurableTasksService:    durabletasksv1.NewDurableTasksService(config),
 		V1DynamicDagsService:   dynamicdagsv1.NewV1DynamicDagsService(config),
-		V1StreamsService:       streamsv1.NewV1StreamsService(config, usage),
+		V1StreamsService:       streamsv1.NewV1StreamsService(config, usage, usageV2),
 	}
 }
 
@@ -141,6 +141,8 @@ type APIServer struct {
 	config                *server.ServerConfig
 	additionalMiddlewares []hatchetmiddleware.MiddlewareFunc
 	usage                 *o11yusage.Aggregator
+	// usageV2 is the v2 tenants' durable stream bytes (repov2.NewStreamUsage); nil without the v2 engine
+	usageV2 *o11yusage.Aggregator
 }
 
 func NewAPIServer(config *server.ServerConfig) *APIServer {
@@ -148,6 +150,9 @@ func NewAPIServer(config *server.ServerConfig) *APIServer {
 		config: config,
 		// a no-op without a flush callback, as in OSS
 		usage: o11yusage.NewAggregator(config.Logger, config.Runtime.O11yUsageFlushInterval, config.O11yUsageFlush),
+		// nil without the v2 repository (the API serves v2 tenants whenever it has one, whatever
+		// the engine flag says)
+		usageV2: repov2.NewStreamUsage(config.V2, config.Logger, config.Runtime.O11yUsageFlushInterval),
 	}
 }
 
@@ -212,6 +217,7 @@ func (t *APIServer) RunWithServer(e *echo.Echo) (func() error, error) {
 	}()
 
 	t.usage.Start()
+	t.usageV2.Start()
 
 	cleanup := func() error {
 		err := e.Shutdown(context.Background())
@@ -221,7 +227,7 @@ func (t *APIServer) RunWithServer(e *echo.Echo) (func() error, error) {
 		}
 
 		// after the server, so bytes from requests that were still finishing are flushed
-		return errors.Join(err, t.usage.Shutdown())
+		return errors.Join(err, t.usage.Shutdown(), t.usageV2.Shutdown())
 	}
 
 	return cleanup, nil
@@ -340,7 +346,7 @@ func (t *APIServer) getCoreEchoService() (*echo.Echo, error) {
 		return nil, err
 	}
 
-	service := newAPIService(t.config, t.usage)
+	service := newAPIService(t.config, t.usage, t.usageV2)
 
 	myStrictApiHandler := gen.NewStrictHandler(service)
 
@@ -498,6 +504,20 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 
 		if err != nil {
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid workflow id")
+		}
+
+		// a v2 tenant's workflow is its root task version row (05b-olap-core.md): one primary-key
+		// probe, taken only while some tenant is on v2
+		if config.V2 != nil && config.V2.Tenants().Any(context.Background()) {
+			v, err := config.V2.Configs().GetVersion(context.Background(), idUuid)
+
+			if err != nil {
+				return nil, "", err
+			}
+
+			if v != nil && config.V2.Tenants().IsV2(context.Background(), v.TenantID) {
+				return v, v.TenantID.String(), nil
+			}
 		}
 
 		workflow, err := config.V1.Workflows().GetWorkflowById(context.Background(), idUuid)
@@ -664,22 +684,23 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid worker id")
 		}
 
+		// a v2 tenant's worker is a v2_worker row (05b-olap-core.md): one primary-key probe, taken
+		// only while some tenant is on v2
+		if config.V2 != nil && config.V2.Tenants().Any(ctx) {
+			w, err := config.V2.OLAP().GetWorker(ctx, idUuid)
+
+			if err != nil {
+				return nil, "", err
+			}
+
+			if w != nil && config.V2.Tenants().IsV2(ctx, w.TenantID) {
+				return w, w.TenantID.String(), nil
+			}
+		}
+
 		worker, err := config.V1.Workers().GetWorkerById(ctx, idUuid)
 
 		if err != nil {
-			// a worker of the v2 engine is not in the v1 tables
-			if config.V2 != nil {
-				row, tenantID, v2Err := config.V2.Views().FindWorker(ctx, idUuid)
-
-				if v2Err != nil {
-					return nil, "", v2Err
-				}
-
-				if row != nil {
-					return row, tenantID.String(), nil
-				}
-			}
-
 			return nil, "", err
 		}
 
@@ -701,23 +722,16 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid task id")
 		}
 
-		task, err := config.V1.OLAP().ReadTaskRun(ctx, taskID)
-
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, "", err
+		// a v2 tenant's task is a core view row (05b-olap-core.md): one primary-key probe,
+		// taken only while some tenant is on v2
+		if run, tenantID, err := v2RunGetter(ctx, config, taskID); err != nil || run != nil {
+			return run, tenantID, err
 		}
 
-		if task == nil && config.V2 != nil {
-			// a v2 run is not in the OLAP tables: the handlers read it from the v2 views
-			details, v2Err := config.V2.Views().GetRunDetails(ctx, taskID)
+		task, err := config.V1.OLAP().ReadTaskRun(ctx, taskID)
 
-			if v2Err != nil {
-				return nil, "", v2Err
-			}
-
-			if details != nil {
-				return details, details.TenantID.String(), nil
-			}
+		if err != nil {
+			return nil, "", err
 		}
 
 		if task == nil {
@@ -739,6 +753,10 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 		var tenantId uuid.UUID
 		if err := tenantId.Scan(parentId); err != nil {
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid tenant id")
+		}
+
+		if run, tenantID, err := v2RunGetter(ctx, config, taskID); err != nil || run != nil {
+			return run, tenantID, err
 		}
 
 		// lookup here to see if the task is a dag orchestrator
@@ -778,22 +796,13 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid workflow run id")
 		}
 
+		if run, tenantID, err := v2RunGetter(context.Background(), config, workflowRunID); err != nil || run != nil {
+			return run, tenantID, err
+		}
+
 		workflowRun, err := t.config.V1.OLAP().ReadWorkflowRun(context.Background(), workflowRunID)
 
 		if err != nil {
-			// a run of the v2 engine is not in the v1 tables
-			if t.config.V2 != nil {
-				details, v2Err := t.config.V2.Views().GetRunDetails(context.Background(), workflowRunID)
-
-				if v2Err != nil {
-					return nil, "", v2Err
-				}
-
-				if details != nil {
-					return details, details.TenantID.String(), nil
-				}
-			}
-
 			return nil, "", err
 		}
 
@@ -837,6 +846,21 @@ func (t *APIServer) registerSpec(g *echo.Group, spec *openapi3.T) (*populator.Po
 
 		if err != nil {
 			return nil, "", echo.NewHTTPError(http.StatusBadRequest, "invalid tenant id")
+		}
+
+		// a v2 tenant's event: from the log, the chunks around its id's time
+		if config.V2 != nil && config.V2.Tenants().IsV2(context.Background(), parentIdUuid) {
+			ev, err := config.V2.OLAP().GetEvent(context.Background(), parentIdUuid, idUuid, true)
+
+			if err != nil {
+				return nil, "", err
+			}
+
+			if ev == nil {
+				return nil, "", echo.NewHTTPError(http.StatusNotFound, "event not found")
+			}
+
+			return ev, ev.TenantID.String(), nil
 		}
 
 		event, err := t.config.V1.OLAP().GetEventWithPayload(
@@ -1016,4 +1040,25 @@ func accessLogLevel(status int) zerolog.Level {
 	default:
 		return zerolog.InfoLevel
 	}
+}
+
+// v2RunGetter is the populator's v2 path for a task or workflow run id (05b-olap-core.md): the run
+// from the core views when some tenant is on v2 and the row's tenant is one of them; (nil, "", nil)
+// otherwise, and the v1 lookup follows.
+func v2RunGetter(ctx context.Context, config *server.ServerConfig, id uuid.UUID) (interface{}, string, error) {
+	if config.V2 == nil || !config.V2.Tenants().Any(ctx) {
+		return nil, "", nil
+	}
+
+	run, err := config.V2.OLAP().GetRun(ctx, id, false)
+
+	if err != nil {
+		return nil, "", err
+	}
+
+	if run == nil || !config.V2.Tenants().IsV2(ctx, run.TenantID) {
+		return nil, "", nil
+	}
+
+	return run, run.TenantID.String(), nil
 }

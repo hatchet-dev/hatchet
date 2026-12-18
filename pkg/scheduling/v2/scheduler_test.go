@@ -36,7 +36,7 @@ func row(eventID int64, topic uuid.UUID, kind repov2.EventKind, header map[strin
 }
 
 func created(eventID int64, task uuid.UUID, action string) repov2.EventRow {
-	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": action, "queue": action, "priority": 1, "slot_type": repov2.SlotTypeDefault})
+	return row(eventID, task, repov2.EventKindTaskCreated, map[string]any{"action_id": action, "queue": action, "priority": 1, "slots": map[string]int32{repov2.SlotTypeDefault: 1}})
 }
 
 func workerUp(eventID int64, worker uuid.UUID, slots int32, actions ...string) repov2.EventRow {
@@ -153,7 +153,7 @@ func TestReplayReopensAFinalTaskOnItsNextAttempt(t *testing.T) {
 	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
 	s.apply(row(4, taskID(1), repov2.EventKindTaskCompleted, map[string]any{}))
 
-	s.apply(row(6, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "attempt": 1}))
+	s.apply(row(6, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slots": map[string]int32{repov2.SlotTypeDefault: 1}, "attempt": 1}))
 
 	d := s.pass(t0)
 	require.Len(t, d.Assignments, 1)
@@ -332,7 +332,7 @@ func TestFinalTaskLeavesBackoff(t *testing.T) {
 func TestRunningTaskIsTimedOutAtItsDeadline(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(workerUp(1, workerID(1), 1, "a"))
-	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "execution_timeout": 5 * time.Second}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slots": map[string]int32{repov2.SlotTypeDefault: 1}, "execution_timeout": 5 * time.Second}))
 
 	d := s.pass(t0)
 	require.Len(t, d.Assignments, 1)
@@ -360,7 +360,7 @@ func TestRunningTaskIsTimedOutAtItsDeadline(t *testing.T) {
 func TestFailNotWrittenIsDecidedAgain(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(workerUp(1, workerID(1), 1, "a"))
-	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "execution_timeout": 5 * time.Second}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slots": map[string]int32{repov2.SlotTypeDefault: 1}, "execution_timeout": 5 * time.Second}))
 	s.pass(t0)
 
 	deadline := t0.Add(5 * time.Second)
@@ -375,10 +375,10 @@ func TestFailNotWrittenIsDecidedAgain(t *testing.T) {
 
 func TestOnlyADAGRunHasNoExecutionTimeout(t *testing.T) {
 	s := newTestScheduler()
-	s.apply(row(1, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDurable, "execution_timeout": 5 * time.Second}))
+	s.apply(row(1, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "is_durable": true, "slots": map[string]int32{repov2.SlotTypeDurable: 1}, "execution_timeout": 5 * time.Second}))
 
 	dag := repository.DAGOrchestratorActionId("my-dag")
-	s.apply(row(2, taskID(2), repov2.EventKindTaskCreated, map[string]any{"action_id": dag, "queue": dag, "priority": 1, "slot_type": repov2.SlotTypeDurable, "execution_timeout": 5 * time.Second}))
+	s.apply(row(2, taskID(2), repov2.EventKindTaskCreated, map[string]any{"action_id": dag, "queue": dag, "priority": 1, "is_dag": true, "is_durable": true, "slots": map[string]int32{repov2.SlotTypeDurable: 1}, "execution_timeout": 5 * time.Second}))
 
 	require.Equal(t, 5*time.Second, s.tasks[taskID(1)].execTimeout)
 	require.Zero(t, s.tasks[taskID(2)].execTimeout)
@@ -391,7 +391,7 @@ func workerDown(eventID int64, worker uuid.UUID) repov2.EventRow {
 func TestRunningTaskOfADeadWorkerIsRequeued(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(workerUp(1, workerID(1), 1, "a"))
-	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDurable}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "is_durable": true, "slots": map[string]int32{repov2.SlotTypeDurable: 1}}))
 	s.pass(t0)
 	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
 	s.apply(started(4, taskID(1)))
@@ -415,7 +415,7 @@ func TestRunningTaskOfADeadWorkerIsRequeued(t *testing.T) {
 func TestTaskOutOfReassignmentsIsFailedNotRequeued(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(workerUp(1, workerID(1), 1, "a"))
-	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDefault, "max_reassignments": 0}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slots": map[string]int32{repov2.SlotTypeDefault: 1}, "max_reassignments": 0}))
 	s.pass(t0)
 	s.apply(assigned(3, taskID(1), workerID(1), 0, t0))
 	s.apply(started(4, taskID(1)))
@@ -431,7 +431,7 @@ func TestTaskOutOfReassignmentsIsFailedNotRequeued(t *testing.T) {
 func TestReplayedDurableTaskStartsTheInvocationAfterItsLast(t *testing.T) {
 	s := newTestScheduler()
 	s.apply(row(1, workerID(1), repov2.EventKindWorkerUp, map[string]any{"process_id": processA, "actions": []string{"a"}, "slots": map[string]int32{repov2.SlotTypeDurable: 1}, "at": t0}))
-	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "slot_type": repov2.SlotTypeDurable, "invocation_count": 2}))
+	s.apply(row(2, taskID(1), repov2.EventKindTaskCreated, map[string]any{"action_id": "a", "queue": "a", "priority": 1, "is_durable": true, "slots": map[string]int32{repov2.SlotTypeDurable: 1}, "invocation_count": 2}))
 
 	d := s.pass(t0)
 	require.Len(t, d.Assignments, 1)

@@ -39,7 +39,8 @@ type scheduler struct {
 	// plain counts each action's queued tasks in no concurrency group; a queue with none is
 	// served from what the groups admitted
 	plain map[string]int
-	// slotTypes counts each action's queued tasks by slot type
+	// slotTypes counts each action's queued tasks by slot type; a task counts under each type it
+	// requests
 	slotTypes map[string]map[string]int
 	// backoff are the retried tasks waiting for their retryAt, outside their queues
 	backoff map[uuid.UUID]*task
@@ -48,8 +49,11 @@ type scheduler struct {
 	// tombstones are the final tasks, by their final event's id
 	tombstones map[uuid.UUID]int64
 
+	// workers are the UP workers by topic, the key their events arrive under; byID is the same
+	// workers by their public id, the key tasks hold them by (task.workerID, task.slotWorker)
 	workers map[uuid.UUID]*worker
-	// gone are the downed workers, by their WORKER_DOWN's id
+	byID    map[uuid.UUID]*worker
+	// gone are the downed workers by topic, by their WORKER_DOWN's id
 	gone map[uuid.UUID]int64
 
 	// unrouted are the satisfied entries whose task has no routable durable stream yet
@@ -110,10 +114,13 @@ type task struct {
 	// versionID is the task's definition version, which a pause holds
 	versionID uuid.UUID
 	actionID  string
-	slotType  string
-	priority  int32
-	state     taskState
-	pending   pendingKind
+	// slots is what the task needs free on its worker: units by slot type (the version's slot
+	// request rows); durable: the task keeps a durable log
+	slots    map[string]int32
+	durable  bool
+	priority int32
+	state    taskState
+	pending  pendingKind
 
 	// lastEventID is the last event of the task's topic applied
 	lastEventID int64
@@ -156,7 +163,11 @@ type task struct {
 }
 
 type worker struct {
-	id uuid.UUID
+	// id is the worker's public handle (v2_worker.id): what assignments, the views and the
+	// dispatcher name. topic is its topic in the log (v2_worker.topic_id): what its events arrive
+	// under. The scheduler keeps the worker under both (scheduler.workers, scheduler.byID).
+	id    uuid.UUID
+	topic uuid.UUID
 	// processID holds the worker's action stream, Nil while only its durable stream is up
 	processID        uuid.UUID
 	durableProcessID *uuid.UUID
@@ -166,8 +177,11 @@ type worker struct {
 	max         map[string]int32
 	used        map[string]int32
 	lastEventID int64
-	// lastHeartbeatAt is the newest inserted_at of its UP and HEARTBEAT events
+	// lastHeartbeatAt is the newest inserted_at of its UP and HEARTBEAT events, seeded with the
+	// instant the loop went live, or a timeout before it for a worker loaded UP on a dead process
+	// (stale), which the first pass then downs
 	lastHeartbeatAt time.Time
+	stale           bool
 	// downing: a WORKER_DOWN verdict on it has not been read back
 	downing bool
 }
@@ -305,27 +319,29 @@ type picker struct {
 	openAt map[string]int
 }
 
-// demand is what decides how a task that is not sticky ranks the workers: its action, slot type
-// and desired labels (labelsKey).
+// demand is what decides how a task that is not sticky ranks the workers: its action, its slot
+// demand (slotsKey) and its desired labels (labelsKey).
 type demand struct {
 	actionID string
-	slotType string
+	slots    string
 	labels   string
 }
 
 // workerHeap is a max-heap of the workers that run an action and that a label set allows, by the
-// labels' rank of them, then free slots of one type, then position in id order.
+// labels' rank of them, then free units over the slot types the demand requests, then position in
+// id order.
 type workerHeap struct {
-	slotType string
-	entries  []heapEntry
+	slots   map[string]int32
+	entries []heapEntry
 }
 
 type heapEntry struct {
 	w    *worker
 	rank int
-	// pos is the worker's position in id order; room its free slots when last looked at
+	// pos is the worker's position in id order; room its free units over the demand's slot types
+	// when last looked at
 	pos  int
-	room int32
+	room int64
 }
 
 // versionPause is a definition version's pause state as of the event that last set it (a

@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -73,9 +74,20 @@ func (r *viewController) CompleteMemo(ctx context.Context, tenantID uuid.UUID, n
 }
 
 // appendMemoResult satisfies a memo entry with its value. The worker that computed it has it
-// already, so the entry takes no place in the order completions are delivered in.
+// already, so the entry takes no place in the order completions are delivered in; the log row's
+// pointer moves so that its chunks name the one the value is in (ReadDurableLog reads them).
 func (r *viewController) appendMemoResult(ctx context.Context, p *Pipeline, w *wakeup, place Placement, taskID uuid.UUID, nodeID int64, payload []byte) error {
 	header := DurableEntryHeader{NodeID: nodeID, Kind: DurableEntryKindMemo, TaskID: taskID, Status: string(TaskFinalStatusCompleted), ChunkID: place.ChunkID}
 
-	return w.append(ctx, r.log, p, taskID, EventKindDurableEntrySatisfied, header, payload)
+	if err := w.append(ctx, r.log, p, taskID, EventKindDurableEntrySatisfied, header, payload); err != nil {
+		return err
+	}
+
+	r.queries.UpdateDurableTaskPointer(ctx, p.DB(), []sqlcv2.UpdateDurableTaskPointerParams{{
+		EventSequence: place.EventSequence,
+		ChunkID:       place.ChunkID,
+		TaskID:        taskID,
+	}})
+
+	return nil
 }

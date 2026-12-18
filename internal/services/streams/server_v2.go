@@ -85,8 +85,10 @@ func (s *ServiceImpl) publishEntriesV2(ctx context.Context, tenant *sqlcv1.Tenan
 	pub := repov2.StreamPublish{StreamAddress: repov2.StreamAddress{Namespace: namespace, Topic: topic}, ProducerID: producerID, FirstSeq: firstSeq}
 
 	for i, e := range entries {
-		// a ref is checked against the uploads, which v2 shares with v1
-		if _, _, err := s.validatePublishEntry(ctx, tenant.ID, e); err != nil {
+		// a ref is checked against the uploads, which v2 shares with v1; its size is the upload's
+		ref, size, err := s.validatePublishEntry(ctx, tenant.ID, e)
+
+		if err != nil {
 			if len(entries) > 1 {
 				return wrapEntryError(i, err)
 			}
@@ -94,10 +96,16 @@ func (s *ServiceImpl) publishEntriesV2(ctx context.Context, tenant *sqlcv1.Tenan
 			return err
 		}
 
-		pub.Messages = append(pub.Messages, repov2.StreamMessageBody{Payload: e.Payload, PayloadRef: e.PayloadRef})
+		body := repov2.StreamMessageBody{Payload: e.Payload, PayloadRef: e.PayloadRef}
+
+		if ref != nil {
+			body.RefSize = size
+		}
+
+		pub.Messages = append(pub.Messages, body)
 	}
 
-	err := s.repov2.Views().PublishStream(ctx, tenant.ID, pub)
+	stored, err := s.repov2.Views().PublishStream(ctx, tenant.ID, pub)
 
 	var gap *repov2.StreamGapError
 
@@ -109,6 +117,9 @@ func (s *ServiceImpl) publishEntriesV2(ctx context.Context, tenant *sqlcv1.Tenan
 		s.l.Error().Err(err).Msg("v2 streams: could not publish")
 		return connect.NewError(connect.CodeUnavailable, errors.New("could not persist stream message"))
 	}
+
+	// the stored payload bytes, into the v2 stream bytes aggregate at the next flush
+	s.usageV2.AddStreamPublished(tenant.ID, stored)
 
 	return nil
 }
@@ -190,8 +201,13 @@ func (s *ServiceImpl) sendPageV2(ctx context.Context, tenant *sqlcv1.Tenant, add
 
 	msg := &contracts.StreamMessage{Entries: make([]*contracts.StreamEntry, len(entries))}
 
+	// the inline payload bytes sent, into the v2 stream bytes aggregate at the next flush (a payload
+	// fetched by reference is counted where it is fetched)
+	var delivered int64
+
 	for i, e := range entries {
 		msg.Entries[i] = &contracts.StreamEntry{Payload: e.Payload, PayloadRef: e.PayloadRef, Cursor: e.Cursor.String(), CreatedAt: timestamppb.New(e.CreatedAt)}
+		delivered += int64(len(e.Payload))
 	}
 
 	last := entries[len(entries)-1].Cursor
@@ -201,6 +217,7 @@ func (s *ServiceImpl) sendPageV2(ctx context.Context, tenant *sqlcv1.Tenant, add
 		return 0, err
 	}
 
+	s.usageV2.AddStreamDelivered(tenant.ID, delivered)
 	*cursor = &last
 
 	return len(entries), nil

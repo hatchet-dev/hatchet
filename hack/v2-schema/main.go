@@ -4,7 +4,7 @@
 // migrations, which do not exist yet: the schema is under review and nothing deployed depends on it.
 //
 //	DATABASE_URL=postgresql://hatchet:hatchet@127.0.0.1:5431/hatchet go run ./hack/v2-schema
-//	go run ./hack/v2-schema --reset        # drop every v2_* object first, then load again
+//	go run ./hack/v2-schema --reset        # drop every v2_* object (and the hatchet_* domains) first, then load again
 //	go run ./hack/v2-schema --no-bootstrap # load the file only
 //
 // The database must be reachable with DATABASE_URL. Nothing outside objects named v2_* is touched.
@@ -26,7 +26,7 @@ import (
 const partitionCount = 64
 
 func main() {
-	reset := flag.Bool("reset", false, "drop every object named v2_* before loading the schema")
+	reset := flag.Bool("reset", false, "drop every object named v2_* and the hatchet_* domains before loading the schema")
 	bootstrap := flag.Bool("bootstrap", true, "create the 64 partitions and the finalized view's daily partitions after loading")
 	schemaPath := flag.String("schema", defaultSchemaPath(), "path to v2.sql")
 	flag.Parse()
@@ -116,11 +116,7 @@ func run(reset, bootstrap bool, schemaPath string) error {
 			return fmt.Errorf("could not create the finalized view partition for %s: %w", day, err)
 		}
 
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_olap_event', $1::date)`, day); err != nil {
-			return fmt.Errorf("could not create the event list partition for %s: %w", day, err)
-		}
-
-		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70), create_v2_uuid7_range_partition('v2_olap_event', $1::date)`, day); err != nil {
+		if _, err := conn.Exec(ctx, `SELECT create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70), create_v2_uuid7_range_partition('v2_olap_event', $1::date), create_v2_range_partition('v2_olap_run_minute', $1::date, 70), create_v2_range_partition('v2_olap_run_event_minute', $1::date, 70), create_v2_range_partition('v2_olap_event_minute', $1::date, 70), create_v2_range_partition('v2_olap_stream_bytes_minute', $1::date, 70), create_v2_uuid7_range_partition('v2_log_line', $1::date), create_v2_range_partition('v2_log_line_minute', $1::date, 70), create_v2_range_partition('v2_otel_span', $1::date), create_v2_uuid7_range_partition('v2_otel_trace_lookup', $1::date)`, day); err != nil {
 			return fmt.Errorf("could not create the OLAP partitions for %s: %w", day, err)
 		}
 	}
@@ -143,6 +139,9 @@ func dropV2Objects(ctx context.Context, conn *pgx.Conn) (int, error) {
 		{`SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = current_schema() AND (p.proname LIKE 'v2\_%' OR p.proname LIKE '%\_v2\_%')`, `DROP FUNCTION IF EXISTS %s CASCADE`},
 		{`SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = current_schema() AND t.typtype = 'e' AND t.typname LIKE 'v2\_%'`, `DROP TYPE IF EXISTS %s CASCADE`},
 		{`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'S' AND c.relname LIKE 'v2\_%'`, `DROP SEQUENCE IF EXISTS %s CASCADE`},
+		// the domains the schema declares for its identifiers (hatchet_resource_id, hatchet_key); without
+		// this step a reset fails at their unconditional CREATE DOMAIN with the tables already gone
+		{`SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = current_schema() AND t.typtype = 'd' AND t.typname LIKE 'hatchet\_%'`, `DROP DOMAIN IF EXISTS %s CASCADE`},
 	}
 
 	for _, step := range steps {

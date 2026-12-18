@@ -30,21 +30,20 @@ type event struct {
 }
 
 var kindNames = map[v2.EventKind]string{
-	v2.EventKindTaskCreated:              "TASK_CREATED",
-	v2.EventKindTaskAssigned:             "TASK_ASSIGNED",
-	v2.EventKindTaskStarted:              "TASK_STARTED",
-	v2.EventKindTaskCompleted:            "TASK_COMPLETED",
-	v2.EventKindTaskFailed:               "TASK_FAILED",
-	v2.EventKindTaskCancelled:            "TASK_CANCELLED",
-	v2.EventKindTaskSkipped:              "TASK_SKIPPED",
-	v2.EventKindTaskRequeued:             "TASK_REQUEUED",
-	v2.EventKindTaskAssignmentLost:       "TASK_ASSIGNMENT_LOST",
-	v2.EventKindDurableEntryCreated:      "DURABLE_ENTRY_CREATED",
-	v2.EventKindDurableEntrySatisfied:    "DURABLE_ENTRY_SATISFIED",
-	v2.EventKindDurableInvocationStarted: "DURABLE_INVOCATION_STARTED",
-	v2.EventKindUserEventReceived:        "USER_EVENT_RECEIVED",
-	v2.EventKindWorkerRegistered:         "WORKER_REGISTERED",
-	v2.EventKindWorkerHeartbeat:          "WORKER_HEARTBEAT",
+	v2.EventKindTaskCreated:           "TASK_CREATED",
+	v2.EventKindTaskAssigned:          "TASK_ASSIGNED",
+	v2.EventKindTaskStarted:           "TASK_STARTED",
+	v2.EventKindTaskCompleted:         "TASK_COMPLETED",
+	v2.EventKindTaskFailed:            "TASK_FAILED",
+	v2.EventKindTaskCancelled:         "TASK_CANCELLED",
+	v2.EventKindTaskSkipped:           "TASK_SKIPPED",
+	v2.EventKindTaskRequeued:          "TASK_REQUEUED",
+	v2.EventKindTaskAssignmentLost:    "TASK_ASSIGNMENT_LOST",
+	v2.EventKindDurableEntryCreated:   "DURABLE_ENTRY_CREATED",
+	v2.EventKindDurableEntrySatisfied: "DURABLE_ENTRY_SATISFIED",
+	v2.EventKindUserEventReceived:     "USER_EVENT_RECEIVED",
+	v2.EventKindWorkerRegistered:      "WORKER_REGISTERED",
+	v2.EventKindWorkerHeartbeat:       "WORKER_HEARTBEAT",
 }
 
 func kindName(k v2.EventKind) string {

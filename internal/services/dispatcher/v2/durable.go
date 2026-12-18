@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +16,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
-	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
@@ -181,6 +179,8 @@ func (d *Dispatcher) serve(ctx context.Context, tenantID uuid.UUID, session *dur
 type nonDeterminism struct {
 	node int64
 	msg  string
+	// entry is the entry at node, when the log it was read from is not the one held for the task
+	entry *repov2.DurableLogEntry
 }
 
 func (e *nonDeterminism) Error() string { return e.msg }
@@ -220,6 +220,13 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 	// validated: completions of this task's entries go to this stream from here on
 	d.durableByTask.Store(taskID, session)
 
+	// the keys and indices the log spawned under are known before a child is resolved by them
+	if parent.replays {
+		if err := d.loadLog(ctx, tenantID, taskID, parent); err != nil {
+			return true, err
+		}
+	}
+
 	// Each child resolves to an entry of the log. A replaying invocation's resolve to the entries
 	// already there, in node order, until the replay reaches the log's end. A child key the task
 	// already spawned under resolves to that spawn's entry and takes no node, as in v1. The rest
@@ -228,22 +235,21 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 	var known []*repov2.DurableLogEntry
 	var tasks []repov2.CreateTaskOpts
 	inBatch := make(map[string]*contracts.DurableTaskRunAckEntry)
+	inBatchIndex := make(map[int32]*indexedSpawn)
 	nodeID := parent.nextNodeID
 
 	spawn := repov2.DurableSpawn{TaskID: taskID, InvocationCount: req.InvocationCount}
 
 	for i, opt := range req.TriggerOpts {
 		key := repov2.RunEntryKey(opt.Name, []byte(opt.Input))
-		spawnKey := durableSpawnKey(opt)
-
-		if spawnKey != "" {
-			if ack, ok := inBatch[spawnKey]; ok {
+		if opt.ChildKey != nil {
+			if ack, ok := inBatch[*opt.ChildKey]; ok {
 				acks[i] = ack
 				continue
 			}
 
-			if parent.spawned[spawnKey] {
-				e, err := d.spawnedEntry(ctx, tenantID, taskID, parent, spawnKey)
+			if parent.spawned[*opt.ChildKey] {
+				e, err := d.spawnedEntry(ctx, tenantID, taskID, *opt.ChildKey)
 
 				if err != nil {
 					return true, err
@@ -262,7 +268,7 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 					if e.Key != repov2.RunEntryKey(opt.Name, spawnedInput) {
 						return true, &nonDeterminism{
 							node: e.NodeID,
-							msg:  fmt.Sprintf("non-determinism detected: node %d of durable task %s spawned a different task under spawn key %q, and this invocation asked it of %s", e.NodeID, taskID, spawnKey, opt.Name),
+							msg:  fmt.Sprintf("non-determinism detected: node %d of durable task %s spawned a different task under child key %q, and this invocation asked it of %s", e.NodeID, taskID, *opt.ChildKey, opt.Name),
 						}
 					}
 				}
@@ -271,6 +277,40 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 				known = append(known, e)
 
 				continue
+			}
+		}
+
+		// A spawn under a child index the task already spawned under (the SDK counts its spawns;
+		// one counted again is the same spawn) resolves to that spawn, as in v1: the same run again
+		// gets its result and takes no node, another run is a non-determinism. A repeat is resolved
+		// before the replay's next entry, which it does not consume.
+		if opt.ChildIndex != nil {
+			if prior, ok := inBatchIndex[*opt.ChildIndex]; ok {
+				if prior.key != key {
+					return true, &nonDeterminism{
+						node: prior.ack.NodeId,
+						msg:  fmt.Sprintf("non-determinism detected: child index %d of durable task %s is spawned under twice in one request, for different runs", *opt.ChildIndex, taskID),
+					}
+				}
+
+				acks[i] = prior.ack
+
+				continue
+			}
+
+			if parent.indexed[*opt.ChildIndex] {
+				e, err := d.indexedEntry(ctx, tenantID, taskID, *opt.ChildIndex, key)
+
+				if err != nil {
+					return true, d.withInputDifference(ctx, tenantID, parent, err, []byte(opt.Input))
+				}
+
+				if e != nil {
+					acks[i] = &contracts.DurableTaskRunAckEntry{NodeId: e.NodeID, BranchId: durableBranchID, WorkflowRunExternalId: e.ChildID.String()}
+					known = append(known, e)
+
+					continue
+				}
 			}
 		}
 
@@ -284,10 +324,7 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 			if e != nil {
 				acks[i] = &contracts.DurableTaskRunAckEntry{NodeId: e.NodeID, BranchId: durableBranchID, WorkflowRunExternalId: e.ChildID.String()}
 				known = append(known, e)
-
-				if e.SpawnKey != "" {
-					parent.markSpawned(e.SpawnKey)
-				}
+				parent.markEntry(e)
 
 				continue
 			}
@@ -348,8 +385,12 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		tasks = append(tasks, create)
 		acks[i] = &contracts.DurableTaskRunAckEntry{NodeId: nodeID, BranchId: durableBranchID, WorkflowRunExternalId: childID.String()}
 
-		if spawnKey != "" {
-			inBatch[spawnKey] = acks[i]
+		if opt.ChildKey != nil {
+			inBatch[*opt.ChildKey] = acks[i]
+		}
+
+		if opt.ChildIndex != nil {
+			inBatchIndex[*opt.ChildIndex] = &indexedSpawn{ack: acks[i], key: key}
 		}
 	}
 
@@ -368,6 +409,12 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		for key := range inBatch {
 			parent.markSpawned(key)
 		}
+
+		for _, t := range tasks {
+			if t.ChildIndex != nil {
+				parent.markIndexed(*t.ChildIndex)
+			}
+		}
 	}
 
 	err = session.send(&contracts.DurableTaskResponse{
@@ -384,9 +431,23 @@ func (d *Dispatcher) handleTriggerRuns(ctx context.Context, tenantID, taskID uui
 		return true, err
 	}
 
-	d.sendKnown(ctx, tenantID, taskID, req.InvocationCount, enumerables.Filter(known, func(e *repov2.DurableLogEntry) bool { return !parent.unreleasedNode[e.NodeID] }))
+	nodes := make([]int64, len(acks))
+
+	for i, ack := range acks {
+		nodes[i] = ack.NodeId
+	}
+
+	d.sendKnown(ctx, tenantID, taskID, parent, known)
+	d.deliverAll(ctx, parent.hand(nodes...))
 
 	return true, nil
+}
+
+// indexedSpawn is a spawn of one trigger_runs request by its child index: a later option of the
+// request under the same index is the same spawn.
+type indexedSpawn struct {
+	ack *contracts.DurableTaskRunAckEntry
+	key string
 }
 
 // carryStart has the request's batch write the task's start report when the request overtook it.
@@ -523,9 +584,11 @@ func (d *Dispatcher) handleWaitFor(ctx context.Context, tenantID, taskID uuid.UU
 		return true, err
 	}
 
-	if known != nil && !parent.unreleasedNode[known.NodeID] {
-		d.sendKnown(ctx, tenantID, taskID, req.InvocationCount, []*repov2.DurableLogEntry{known})
+	if known != nil {
+		d.sendKnown(ctx, tenantID, taskID, parent, []*repov2.DurableLogEntry{known})
 	}
+
+	d.deliverAll(ctx, parent.hand(nodeID))
 
 	return true, nil
 }
@@ -587,7 +650,13 @@ func (d *Dispatcher) handleMemo(ctx context.Context, tenantID, taskID uuid.UUID,
 		ack.Ref.NodeId = nodeID
 	}
 
-	return true, session.send(&contracts.DurableTaskResponse{Message: &contracts.DurableTaskResponse_MemoAck{MemoAck: ack}})
+	if err := session.send(&contracts.DurableTaskResponse{Message: &contracts.DurableTaskResponse_MemoAck{MemoAck: ack}}); err != nil {
+		return true, err
+	}
+
+	d.deliverAll(ctx, parent.hand(ack.Ref.NodeId))
+
+	return true, nil
 }
 
 // handleCompleteMemo records the value the worker computed for a memo entry.
@@ -615,16 +684,6 @@ func (t *inflightTask) current(taskID uuid.UUID, invocation int32) error {
 	return nil
 }
 
-// durableSpawnKey is a durable spawn's identity under its parent, v1's: its child key, else its
-// child index; empty for a spawn that names neither.
-func durableSpawnKey(opt *contracts.TriggerWorkflowRequest) string {
-	if opt.ChildKey == nil && opt.ChildIndex == nil {
-		return ""
-	}
-
-	return repov2.SpawnKey(opt.GetChildIndex(), opt.ChildKey)
-}
-
 // markSpawned records a child key the current invocation has spawned under. Called with t.mu held.
 func (t *inflightTask) markSpawned(key string) {
 	if t.spawned == nil {
@@ -634,32 +693,203 @@ func (t *inflightTask) markSpawned(key string) {
 	t.spawned[key] = true
 }
 
-// replayNext resolves a replaying invocation's next request to the entry at the next node of the
-// task's log, read on its first request. It is nil once the replay has reached the log's end:
-// from there on the invocation extends the log like a first one. Called with parent.mu held.
+// markIndexed records a child index spawned under. Called with t.mu held.
+func (t *inflightTask) markIndexed(index int32) {
+	if t.indexed == nil {
+		t.indexed = make(map[int32]bool)
+	}
+
+	t.indexed[index] = true
+}
+
+// markEntry records what a spawn entry of the log was spawned under. Called with t.mu held.
+func (t *inflightTask) markEntry(e *repov2.DurableLogEntry) {
+	if e.Kind != repov2.DurableEntryKindRun {
+		return
+	}
+
+	if e.SpawnKey != "" {
+		t.markSpawned(e.SpawnKey)
+	}
+
+	if e.ChildIndex != nil {
+		t.markIndexed(*e.ChildIndex)
+	}
+}
+
+// pendingDelivery is a completion waiting for its turn on the task's durable stream: a replayed
+// result's seq is its DURABLE_ENTRY_SATISFIED event id, a live completion's its arrival.
+type pendingDelivery struct {
+	seq   int64
+	entry *repov2.SatisfiedEntry
+}
+
+// byTurn orders pending deliveries by seq, then by node.
+func byTurn(a, b *pendingDelivery) int {
+	return cmp.Or(cmp.Compare(a.seq, b.seq), cmp.Compare(a.entry.NodeID, b.entry.NodeID))
+}
+
+// knownEntry is the completion of an entry the log holds satisfied, as the worker gets it.
+func knownEntry(tenantID, taskID uuid.UUID, invocation int32, e *repov2.DurableLogEntry) *repov2.SatisfiedEntry {
+	return &repov2.SatisfiedEntry{
+		Waiter:          repov2.Waiter{TaskID: taskID, NodeID: e.NodeID, DAG: e.DAG},
+		TenantID:        tenantID,
+		InvocationCount: invocation,
+		Status:          e.Status,
+		Payload:         e.Payload,
+	}
+}
+
+// enqueue puts a completion in pending at its place. Called with t.mu held.
+func (t *inflightTask) enqueue(seq int64, e *repov2.SatisfiedEntry) {
+	p := &pendingDelivery{seq: seq, entry: e}
+	i, _ := slices.BinarySearchFunc(t.pending, p, byTurn)
+	t.pending = slices.Insert(t.pending, i, p)
+}
+
+// arrived takes a completion routed to this process live: due now when its node is handed, else
+// kept in early until the node is (the latest one for the node). One for an entry whose replayed
+// result is pending (a duplicate of what the log holds, routed again) is dropped: that result is
+// delivered in its turn. Called with t.mu held.
+func (t *inflightTask) arrived(e *repov2.SatisfiedEntry) []*repov2.SatisfiedEntry {
+	if t.queued(e.NodeID) {
+		return nil
+	}
+
+	if t.handed[e.NodeID] {
+		return []*repov2.SatisfiedEntry{e}
+	}
+
+	if t.early == nil {
+		t.early = make(map[int64]*pendingDelivery)
+	}
+
+	// a duplicate keeps the place of the first arrival
+	if p, ok := t.early[e.NodeID]; ok {
+		p.entry = e
+		return nil
+	}
+
+	t.arrivals++
+	t.early[e.NodeID] = &pendingDelivery{seq: t.arrivals, entry: e}
+
+	return nil
+}
+
+// hand records the nodes the current invocation has just been handed (acked), and returns the
+// completions due now: the replayed results released by it, then the live completions that
+// arrived for the nodes before they were handed, in arrival order. Called with t.mu held.
+func (t *inflightTask) hand(nodes ...int64) []*repov2.SatisfiedEntry {
+	if t.handed == nil {
+		t.handed = make(map[int64]bool)
+	}
+
+	var arrived []*pendingDelivery
+
+	for _, node := range nodes {
+		t.handed[node] = true
+
+		if p, ok := t.early[node]; ok {
+			delete(t.early, node)
+			arrived = append(arrived, p)
+		}
+	}
+
+	due := t.release()
+
+	slices.SortFunc(arrived, func(a, b *pendingDelivery) int { return cmp.Compare(a.seq, b.seq) })
+
+	for _, p := range arrived {
+		due = append(due, p.entry)
+	}
+
+	return due
+}
+
+// release takes the replayed results due off pending: from its head, while the head's node is
+// handed. A result whose entry the replay has not asked for yet waits, and holds the ones behind
+// it, which were satisfied after it. Called with t.mu held.
+func (t *inflightTask) release() []*repov2.SatisfiedEntry {
+	var due []*repov2.SatisfiedEntry
+
+	for len(t.pending) > 0 && t.handed[t.pending[0].entry.NodeID] {
+		due = append(due, t.pending[0].entry)
+		t.pending = t.pending[1:]
+	}
+
+	return due
+}
+
+// queued reports whether a completion for the node is pending. Called with t.mu held.
+func (t *inflightTask) queued(node int64) bool {
+	return slices.ContainsFunc(t.pending, func(p *pendingDelivery) bool { return p.entry.NodeID == node })
+}
+
+// deliverAll sends completions on the task's durable stream, in order.
+func (d *Dispatcher) deliverAll(ctx context.Context, entries []*repov2.SatisfiedEntry) {
+	for _, e := range entries {
+		d.deliver(ctx, e)
+	}
+}
+
+// indexedEntry resolves a spawn under a child index the current generation's log already holds a
+// spawn under: that spawn's entry when it asked for the same run, a non-determinism when not, nil
+// when the log has no such spawn after all. The log is read now, since the entry may have been
+// satisfied since the log held for the replay was read (the worker gets the result again). Called
+// with the task's mu held.
+func (d *Dispatcher) indexedEntry(ctx context.Context, tenantID, taskID uuid.UUID, index int32, key string) (*repov2.DurableLogEntry, error) {
+	log, err := d.repo.Views().ReadDurableLog(ctx, tenantID, taskID)
+
+	if err != nil {
+		return nil, fmt.Errorf("could not read the log of durable task %s: %w", taskID, err)
+	}
+
+	var found *repov2.DurableLogEntry
+
+	for _, e := range log {
+		if e.Kind == repov2.DurableEntryKindRun && !e.Superseded && e.ChildIndex != nil && *e.ChildIndex == index && (found == nil || e.NodeID > found.NodeID) {
+			found = e
+		}
+	}
+
+	if found == nil {
+		return nil, nil
+	}
+
+	if found.Key != "" && found.Key != key {
+		return nil, &nonDeterminism{
+			node:  found.NodeID,
+			entry: found,
+			msg:   fmt.Sprintf("non-determinism detected: child index %d of durable task %s was spawned at node %d, and this spawn under it asks for a different run", index, taskID, found.NodeID),
+		}
+	}
+
+	return found, nil
+}
+
+// replayNext resolves a replaying invocation's next request to the next entry of the task's log,
+// read on its first request: the entries of the current generation (a replay from a node leaves
+// the ones from that node on superseded, ReadDurableLog), in node order. It is nil once the
+// replay has reached the log's end: from there on the invocation extends the log like a first one,
+// at the nodes after the last one the topic has. Called with parent.mu held.
 func (d *Dispatcher) replayNext(ctx context.Context, tenantID, taskID uuid.UUID, parent *inflightTask, kind, key string) (*repov2.DurableLogEntry, error) {
 	if err := d.loadLog(ctx, tenantID, taskID, parent); err != nil {
 		return nil, err
 	}
 
-	if parent.unreleasedNode == nil {
-		orderLog(parent)
+	// an entry the invocation was handed by another resolution (a DAG run's step, resolved by its
+	// key in TriggerDAGSteps) is not replayed again
+	for parent.replayAt < len(parent.replayOrder) && parent.handed[parent.replayOrder[parent.replayAt]] {
+		parent.replayAt++
 	}
 
-	node := parent.replayed + 1
-
-	if node > parent.nextNodeID {
-		parent.replays, parent.log = false, nil
-		d.releaseInOrder(ctx, tenantID, taskID, parent, node)
-
+	if parent.replayAt >= len(parent.replayOrder) {
+		parent.replays = false
 		return nil, nil
 	}
 
-	e, ok := parent.log[node]
-
-	if !ok {
-		return nil, fmt.Errorf("the log of durable task %s has no node %d", taskID, node)
-	}
+	node := parent.replayOrder[parent.replayAt]
+	e := parent.log[node]
 
 	if e.Kind != kind || (e.Key != "" && e.Key != key) {
 		return nil, &nonDeterminism{
@@ -668,12 +898,19 @@ func (d *Dispatcher) replayNext(ctx context.Context, tenantID, taskID uuid.UUID,
 		}
 	}
 
-	parent.replayed = node
-	d.releaseInOrder(ctx, tenantID, taskID, parent, node)
+	parent.replayAt++
 
 	return e, nil
 }
 
+// loadLog reads the task's log once for the process: the entries by node, the current
+// generation's entries in replay order, and the results it holds for them, queued for delivery in
+// the order they were satisfied in. The entries the current invocation wrote itself (before this
+// process lost its view of the task, or on the process the assignment went through) are behind the
+// replay: handed to it already, their child keys and indices spawned under, and a completion that
+// arrived for one of them before this read is delivered now. The rest, written by the invocations
+// before it, are what it replays; their keys and indices are marked as the replay resolves them, so
+// that a repeat resolves to the entry and a first use takes its turn. Called with parent.mu held.
 func (d *Dispatcher) loadLog(ctx context.Context, tenantID, taskID uuid.UUID, parent *inflightTask) error {
 	if parent.log != nil {
 		return nil
@@ -686,6 +923,33 @@ func (d *Dispatcher) loadLog(ctx context.Context, tenantID, taskID uuid.UUID, pa
 	}
 
 	parent.log = log
+	parent.replayOrder, parent.replayAt = nil, 0
+
+	var own []int64
+
+	for _, e := range log {
+		if e.Superseded {
+			continue
+		}
+
+		if e.InvocationCount == parent.invocationCount {
+			own = append(own, e.NodeID)
+			parent.markEntry(e)
+
+			continue
+		}
+
+		parent.replayOrder = append(parent.replayOrder, e.NodeID)
+
+		// its result is delivered once the replay asks for the entry, in its turn (release)
+		if e.Satisfied {
+			parent.pending = append(parent.pending, &pendingDelivery{seq: e.SatisfiedSeq, entry: knownEntry(tenantID, taskID, parent.invocationCount, e)})
+		}
+	}
+
+	slices.Sort(parent.replayOrder)
+	slices.SortFunc(parent.pending, byTurn)
+	d.deliverAll(ctx, parent.hand(own...))
 
 	return nil
 }
@@ -699,7 +963,11 @@ func (d *Dispatcher) withInputDifference(ctx context.Context, tenantID uuid.UUID
 		return err
 	}
 
-	e := parent.log[nde.node]
+	e := nde.entry
+
+	if e == nil {
+		e = parent.log[nde.node]
+	}
 
 	if e == nil || e.Kind != repov2.DurableEntryKindRun {
 		return err
@@ -726,48 +994,55 @@ func (d *Dispatcher) withInputDifference(ctx context.Context, tenantID uuid.UUID
 	return nde
 }
 
-// spawnedEntry is the entry of the task's log that spawned under the child key, as the log has
-// it now. Called with parent.mu held.
-func (d *Dispatcher) spawnedEntry(ctx context.Context, tenantID, taskID uuid.UUID, parent *inflightTask, childKey string) (*repov2.DurableLogEntry, error) {
-	log := parent.log
+// spawnedEntry is the entry of the task's log that spawned under the child key, as the log has it
+// now: the latest one of the current generation, else the latest at all. The log is read now, not
+// taken from the one held for the replay, which was read before this invocation's own spawns and
+// before the children it resolved to finished. Called with the task's mu held.
+func (d *Dispatcher) spawnedEntry(ctx context.Context, tenantID, taskID uuid.UUID, childKey string) (*repov2.DurableLogEntry, error) {
+	log, err := d.repo.Views().ReadDurableLog(ctx, tenantID, taskID)
 
-	if log == nil {
-		var err error
-
-		if log, err = d.repo.Views().ReadDurableLog(ctx, tenantID, taskID); err != nil {
-			return nil, fmt.Errorf("could not read the log of durable task %s: %w", taskID, err)
-		}
+	if err != nil {
+		return nil, fmt.Errorf("could not read the log of durable task %s: %w", taskID, err)
 	}
 
+	if found := spawnedUnder(log, childKey); found != nil {
+		return found, nil
+	}
+
+	return nil, fmt.Errorf("the log of durable task %s holds no child spawned under key %q", taskID, childKey)
+}
+
+// spawnedUnder is the log's latest spawn under the child key, a current one before a superseded one.
+func spawnedUnder(log map[int64]*repov2.DurableLogEntry, childKey string) *repov2.DurableLogEntry {
 	var found *repov2.DurableLogEntry
 
 	for _, e := range log {
-		if e.Kind == repov2.DurableEntryKindRun && e.SpawnKey == childKey && (found == nil || e.NodeID > found.NodeID) {
+		if e.Kind != repov2.DurableEntryKindRun || e.SpawnKey != childKey {
+			continue
+		}
+
+		if found == nil || (found.Superseded && !e.Superseded) || (found.Superseded == e.Superseded && e.NodeID > found.NodeID) {
 			found = e
 		}
 	}
 
-	if found == nil {
-		return nil, fmt.Errorf("the log of durable task %s holds no child spawned under key %q", taskID, childKey)
-	}
-
-	return found, nil
+	return found
 }
 
-// sendKnown sends the worker the results the log already holds for entries it resolved to.
-func (d *Dispatcher) sendKnown(ctx context.Context, tenantID, taskID uuid.UUID, invocation int32, entries []*repov2.DurableLogEntry) {
+// sendKnown sends the worker the results the log holds for entries a request resolved to, in the
+// order they were satisfied in, unless the result is pending its turn already (a replayed entry,
+// queued when the log was read, delivered by release). What it sends is the result of an entry
+// resolved to again: a child key or index spawned under before, whose first result the worker has
+// consumed. Called with the task's mu held.
+func (d *Dispatcher) sendKnown(ctx context.Context, tenantID, taskID uuid.UUID, parent *inflightTask, entries []*repov2.DurableLogEntry) {
+	entries = slices.SortedStableFunc(slices.Values(entries), func(a, b *repov2.DurableLogEntry) int { return cmp.Compare(a.SatisfiedSeq, b.SatisfiedSeq) })
+
 	for _, e := range entries {
-		if !e.Satisfied {
+		if !e.Satisfied || parent.queued(e.NodeID) {
 			continue
 		}
 
-		d.sendSatisfied(ctx, &repov2.SatisfiedEntry{
-			Waiter:          repov2.Waiter{TaskID: taskID, NodeID: e.NodeID, DAG: e.DAG},
-			TenantID:        tenantID,
-			InvocationCount: invocation,
-			Status:          e.Status,
-			Payload:         e.Payload,
-		})
+		d.deliver(ctx, knownEntry(tenantID, taskID, parent.invocationCount, e))
 	}
 }
 
@@ -836,9 +1111,37 @@ func waitConditions(req *contracts.DurableEventListenerConditions, now time.Time
 	return out, nil
 }
 
-// sendSatisfied tells the worker that a durable log entry is satisfied. The entry's
-// DURABLE_ENTRY_SATISFIED event is committed by the time this runs.
+// sendSatisfied tells the worker that a durable log entry is satisfied, once its node is handed
+// (inflightTask.early). The entry's DURABLE_ENTRY_SATISFIED event is committed by the time this
+// runs. Not to be called with the task's mu held.
 func (d *Dispatcher) sendSatisfied(ctx context.Context, e *repov2.SatisfiedEntry) {
+	t, ok := d.tasks.Load(e.TaskID)
+
+	if !ok || t.tenantID != e.TenantID {
+		// a task this process holds nothing for yet (reset, its assignment not here yet; its
+		// stream moved here, its requests not come yet) is read, so that the completion waits
+		// for its node like any other instead of reaching the worker ahead of the invocation
+		var err error
+
+		if t, err = d.taskInfo(ctx, e.TenantID, e.TaskID); err != nil {
+			d.deliver(ctx, e)
+			return
+		}
+	}
+
+	t.mu.Lock()
+	due := t.arrived(e)
+	t.mu.Unlock()
+
+	if len(due) == 0 {
+		d.l.Debug().Str("task_id", e.TaskID.String()).Int64("node_id", e.NodeID).Int32("invocation", e.InvocationCount).Msg("v2 dispatcher: satisfied entry held for a node the invocation was not handed")
+	}
+
+	d.deliverAll(ctx, due)
+}
+
+// deliver sends a satisfied entry on the task's durable stream.
+func (d *Dispatcher) deliver(ctx context.Context, e *repov2.SatisfiedEntry) {
 	_, span := telemetry.NewSpanWithCarrier(ctx, "v2-send-entry-completed", e.Trace)
 	defer span.End()
 
@@ -943,50 +1246,6 @@ func (d *Dispatcher) handleEvictInvocation(ctx context.Context, tenantID uuid.UU
 	}}})
 }
 
-// orderLog queues a replaying invocation's satisfied entries in the order they were first
-// satisfied. The worker hands each result to its waiter in the order it got them, so releasing them
-// in that order, each once the replay has created the nodes that existed when it was satisfied,
-// resumes coroutines that ran concurrently as they did, and they spawn and wait in the same node
-// order. Called with parent.mu held.
-func orderLog(parent *inflightTask) {
-	parent.unreleasedNode = make(map[int64]bool)
-
-	parent.unreleased = enumerables.Filter(slices.Collect(maps.Values(parent.log)), func(e *repov2.DurableLogEntry) bool {
-		// a memo's value comes with its ack; a node past the log's end is no part of this branch
-		return e.Satisfied && e.Kind != repov2.DurableEntryKindMemo && e.NodeID <= parent.nextNodeID
-	})
-
-	slices.SortFunc(parent.unreleased, func(a, b *repov2.DurableLogEntry) int {
-		return cmp.Compare(a.SatisfiedEventID, b.SatisfiedEventID)
-	})
-
-	for _, e := range parent.unreleased {
-		parent.unreleasedNode[e.NodeID] = true
-	}
-}
-
-// releaseInOrder sends the queued results the replay has reached, having created node. Called with
-// parent.mu held.
-func (d *Dispatcher) releaseInOrder(ctx context.Context, tenantID, taskID uuid.UUID, parent *inflightTask, node int64) {
-	for len(parent.unreleased) > 0 && parent.unreleased[0].SatisfiedAfterNode <= node {
-		e := parent.unreleased[0]
-		parent.unreleased = parent.unreleased[1:]
-		delete(parent.unreleasedNode, e.NodeID)
-
-		d.sendSatisfied(ctx, &repov2.SatisfiedEntry{
-			Waiter:          repov2.Waiter{TaskID: taskID, NodeID: e.NodeID, DAG: e.DAG},
-			TenantID:        tenantID,
-			InvocationCount: parent.invocationCount,
-			Status:          e.Status,
-			Payload:         e.Payload,
-		})
-	}
-
-	if len(parent.unreleased) == 0 {
-		d.flushHeld(ctx, parent)
-	}
-}
-
 // handleWorkerStatus takes over the durable tasks a worker waits on, as it reports them on a
 // stream it reconnected: their completions go to this stream from here on, and an entry satisfied
 // while the worker was away, whose delivery found no stream, is sent now.
@@ -1037,106 +1296,31 @@ func (d *Dispatcher) resendWaiting(ctx context.Context, tenantID uuid.UUID, sess
 		return nil
 	}
 
-	d.durableByTask.Store(taskID, session)
-
-	*registered = append(*registered, taskID)
-
 	log, err := d.repo.Views().ReadDurableLog(ctx, tenantID, taskID)
 
+	// the stream takes the task over only once the log was read: a failed read leaves the next
+	// status to try again
 	if err != nil {
 		return err
 	}
 
+	d.durableByTask.Store(taskID, session)
+
+	*registered = append(*registered, taskID)
+
 	var known []*repov2.DurableLogEntry
 
 	for _, node := range nodes {
-		// a replay's results go out in their recorded order, which releaseInOrder keeps
-		if e, ok := log[node]; ok && !parent.unreleasedNode[node] {
+		// a replayed result goes out in its recorded order (release), not here
+		if e, ok := log[node]; ok && !parent.queued(node) {
 			known = append(known, e)
 		}
 	}
 
-	d.sendKnown(ctx, tenantID, taskID, count, known)
+	d.sendKnown(ctx, tenantID, taskID, parent, known)
+	// the worker holds these nodes already: a completion that arrives for one of them, or came
+	// early, is due
+	d.deliverAll(ctx, parent.hand(nodes...))
 
 	return nil
-}
-
-// orderGapWait is how long a completion that came ahead of its satisfied order waits for the ones
-// before it. They come from other processes through pubsub, a few milliseconds behind; one that
-// never comes (its delivery found no stream) holds the rest back no longer than this.
-const orderGapWait = 250 * time.Millisecond
-
-// deliverInOrder sends a live completion to its worker in the order the task's entries were
-// satisfied. The worker resumes waiters in the order it gets their results, which decides the order
-// concurrent branches append to the log in; a replay releases the results in satisfied order
-// (releaseInOrder), so it resumes them as the first run did only if the first run got them so.
-func (d *Dispatcher) deliverInOrder(ctx context.Context, e *repov2.SatisfiedEntry) {
-	t, ok := d.tasks.Load(e.TaskID)
-
-	if !ok || e.SatisfiedOrder == 0 {
-		d.sendSatisfied(ctx, e)
-		return
-	}
-
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	if !t.ordersKnown || e.InvocationCount != t.invocationCount || e.SatisfiedOrder <= t.sentOrder {
-		d.sendSatisfied(ctx, e)
-		return
-	}
-
-	if t.held == nil {
-		t.held = make(map[int64]*repov2.SatisfiedEntry)
-	}
-
-	t.held[e.SatisfiedOrder] = e
-	d.flushHeld(ctx, t)
-}
-
-// replayPending: the invocation replays a log whose earlier results it has yet to release, which
-// were satisfied before any completion that comes live, including before its first request has
-// read the log. A DAG run's operator replays its log by other means (operator.go). Called with
-// t.mu held.
-func (t *inflightTask) replayPending() bool {
-	return !t.dagRun && t.replays && (t.unreleasedNode == nil || len(t.unreleased) > 0)
-}
-
-// flushHeld sends the held completions that are next in order, once the replay has released the
-// results before them; releaseInOrder calls it again when it has. One that came ahead of a gap
-// waits for the gap no longer than orderGapWait. Called with t.mu held.
-func (d *Dispatcher) flushHeld(ctx context.Context, t *inflightTask) {
-	if t.replayPending() {
-		return
-	}
-
-	for e, ok := t.held[t.sentOrder+1]; ok; e, ok = t.held[t.sentOrder+1] {
-		d.sendSatisfied(ctx, e)
-		delete(t.held, e.SatisfiedOrder)
-		t.sentOrder = e.SatisfiedOrder
-	}
-
-	if len(t.held) == 0 || t.gapWait {
-		return
-	}
-
-	t.gapWait = true
-
-	// detached: the wait outlives the request that delivered the completion
-	time.AfterFunc(orderGapWait, func() {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-
-		t.gapWait = false
-
-		if t.replayPending() {
-			return
-		}
-
-		for _, order := range slices.Sorted(maps.Keys(t.held)) {
-			d.sendSatisfied(context.WithoutCancel(ctx), t.held[order])
-			delete(t.held, order)
-			t.sentOrder = max(t.sentOrder, order)
-		}
-	})
 }

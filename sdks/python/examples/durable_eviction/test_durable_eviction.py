@@ -18,6 +18,8 @@ import pytest
 
 from examples.durable_eviction.worker import (
     EVENT_KEY,
+    EVICTION_TTL_SECONDS,
+    LONG_SLEEP_SECONDS,
     MEMO_EVENT_KEY,
     capacity_evictable_sleep,
     concurrent_branches,
@@ -122,7 +124,8 @@ async def test_non_evictable_task_not_evicted(hatchet: Hatchet) -> None:
     ref = await non_evictable_sleep.aio_run(wait_for_result=False)
 
     await _poll_until_status(hatchet, ref.workflow_run_id, "RUNNING")
-    await asyncio.sleep(20)  # Past EVICTION_TTL (5s), task still sleeping (10s total)
+    # the worker only capacity-evicts a run that has been waiting for at least 10 seconds
+    await asyncio.sleep(12)
     details = await hatchet.runs.aio_get_details(ref.workflow_run_id)
     assert not _has_evicted_task(
         details
@@ -175,7 +178,7 @@ async def test_evictable_task_restore_completes(hatchet: Hatchet) -> None:
     result = await ref.aio_result()
     elapsed = time.time() - start
     assert result["status"] == "completed"
-    assert elapsed >= 15
+    assert elapsed >= LONG_SLEEP_SECONDS
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -286,9 +289,8 @@ async def test_evictable_child_bulk_spawn_restore_completes(hatchet: Hatchet) ->
     result = await ref.aio_result()
     assert eviction_count == 3, f"Expected 3 evictions, got {eviction_count}"
     assert result["child_results"] == [
-        {"sleep_for": 10, "status": "completed"},
-        {"sleep_for": 20, "status": "completed"},
-        {"sleep_for": 30, "status": "completed"},
+        {"sleep_for": (EVICTION_TTL_SECONDS + 5) * (i + 1), "status": "completed"}
+        for i in range(3)
     ]
 
 
@@ -318,7 +320,7 @@ async def test_multiple_eviction_cycle(hatchet: Hatchet) -> None:
     result = await ref.aio_result()
     elapsed = time.time() - start
     assert result["status"] == "completed"
-    assert elapsed >= 30
+    assert elapsed >= 2 * LONG_SLEEP_SECONDS
 
 
 @pytest.mark.parametrize(

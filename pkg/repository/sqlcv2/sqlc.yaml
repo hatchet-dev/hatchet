@@ -6,12 +6,15 @@ sql:
       - config.sql
       - durable.sql
       - log.sql
+      - logs.sql
       - operators.sql
+      - olap.sql
       - partitions.sql
       - rate_limits.sql
       - streams.sql
       - tail.sql
       - tasks.sql
+      - traces.sql
       - workers.sql
       - writes.sql
     schema:

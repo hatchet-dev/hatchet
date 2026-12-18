@@ -45,11 +45,18 @@ type namespaceManager struct {
 	// turnedAway: rows were kept from the loop while busy, so it calls onIdle once idle
 	turnedAway atomic.Bool
 	onIdle     func()
-	// registered: a checkpoint has written this process's consumer row for the namespace
-	registered bool
+	// registered: a checkpoint has written this process's consumer row for the namespace;
+	// checkpointed is the position it last wrote
+	registered   bool
+	checkpointed int64
 	// applied is the reader's confirmed position as of the last batch applied, which the
 	// checkpoint writes
 	applied atomic.Int64
+	// quiet: the loop is live with nothing queued, assigned or waiting, so the reader may poll its
+	// log on the idle schedule; hasWorkers bounds that schedule by the heartbeat timeout. Both are
+	// set by the loop after every batch and pass and read by the partition's input loop.
+	quiet      atomic.Bool
+	hasWorkers atomic.Bool
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -158,17 +165,27 @@ func (m *namespaceManager) run(ctx context.Context) {
 				pass()
 			}
 
+			m.note()
 			m.idle()
 		case <-ticker.C:
 			if m.live {
 				pass()
+				m.note()
 			}
 		case <-window.C:
 			if m.live {
 				pass()
+				m.note()
 			}
 		}
 	}
+}
+
+// note publishes what the reader's idle tier asks of the loop: whether it has anything to decide
+// on, and whether it has workers.
+func (m *namespaceManager) note() {
+	m.quiet.Store(m.live && len(m.sched.tasks) == 0 && len(m.sched.unrouted) == 0 && len(m.sched.ready) == 0)
+	m.hasWorkers.Store(len(m.sched.workers) > 0)
 }
 
 // applyInbound applies what the loop was handed and reports whether a pass is due.
@@ -334,7 +351,9 @@ const splitAssignments = 64
 
 // writeSplit writes the pass's assignments in chunks of splitAssignments, the other decisions with
 // the first, all at once. A pass decides each task once, so the writes touch different rows. A
-// chunk that fails leaves its decisions unwritten, and the next pass decides them again.
+// chunk that fails, the first included, leaves its decisions unwritten, and the next pass decides
+// them again; what the other chunks committed is still applied, or a worker's report on one of
+// those assignments would move the task's pointer past a TASK_ASSIGNED never applied.
 func (m *namespaceManager) writeSplit(ctx context.Context, pc repov2.PassContext, d repov2.Decisions) (repov2.Written, error) {
 	var parts []repov2.Decisions
 
@@ -358,20 +377,25 @@ func (m *namespaceManager) writeSplit(ctx context.Context, pc repov2.PassContext
 	wg.Wait()
 
 	var written repov2.Written
+	failed := 0
 
 	for i, r := range results {
 		if errs[i] != nil {
-			// the first write carries the pass's other decisions: without it the pass has failed
-			if i == 0 {
-				return repov2.Written{}, errs[i]
-			}
+			failed++
 
-			m.log(m.l.Warn()).Err(errs[i]).Msg("v2 scheduler: a write of the pass failed, its assignments are decided again")
+			if ctx.Err() == nil {
+				m.log(m.l.Warn()).Err(errs[i]).Msg("v2 scheduler: a write of the pass failed, its decisions are decided again")
+			}
 
 			continue
 		}
 
 		written.Events = append(written.Events, r.Events...)
+	}
+
+	// nothing was written: the pass failed as a whole
+	if failed == len(results) {
+		return repov2.Written{}, errs[0]
 	}
 
 	slices.SortFunc(written.Events, func(a, b repov2.EventRow) int { return cmp.Compare(a.ID, b.ID) })

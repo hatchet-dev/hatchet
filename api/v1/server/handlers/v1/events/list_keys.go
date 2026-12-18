@@ -11,6 +11,10 @@ func (t *V1EventsService) V1EventKeyList(ctx echo.Context, request gen.V1EventKe
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if t.isV2(ctx.Request().Context(), tenantId) {
+		return t.keysV2(ctx.Request().Context(), tenantId)
+	}
+
 	eventKeys, err := t.config.V1.OLAP().ListEventKeys(ctx.Request().Context(), tenantId)
 
 	if err != nil {

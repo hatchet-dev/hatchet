@@ -20,7 +20,8 @@ func (d *decisions) wakeBy(at time.Time) {
 }
 
 // downSilentWorkers downs the UP workers with no heartbeat within the timeout. A dead gRPC process
-// takes its workers' heartbeats with it, so this is also how one is found.
+// takes its workers' heartbeats with it, so this is also how one is found; a worker loaded UP on a
+// process already dead (stale) is silent from the start and named as such.
 func (s *scheduler) downSilentWorkers(now time.Time, d *decisions) {
 	silent := func(w *worker) bool {
 		return w.processID != uuid.Nil && !w.downing && w.silent(now, s.heartbeatTimeout)
@@ -28,7 +29,13 @@ func (s *scheduler) downSilentWorkers(now time.Time, d *decisions) {
 
 	for _, w := range inOrder(s.workers, silent) {
 		w.downing = true
-		d.Verdicts = append(d.Verdicts, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: repov2.WorkerDownHeartbeatTimeout, LastHeartbeatAt: w.lastHeartbeatAt})
+		reason := repov2.WorkerDownHeartbeatTimeout
+
+		if w.stale {
+			reason = repov2.WorkerDownProcessDead
+		}
+
+		d.Verdicts = append(d.Verdicts, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: reason, LastHeartbeatAt: w.lastHeartbeatAt})
 	}
 }
 
@@ -38,7 +45,7 @@ func (s *scheduler) downSilentWorkers(now time.Time, d *decisions) {
 // report on, in an event not read yet, is a no-op at the writer.
 func (s *scheduler) giveUpOverdue(now time.Time, d *decisions) {
 	for _, t := range inOrder(s.assigned, func(t *task) bool { return t.overdue(now) }) {
-		w, up := s.workers[t.workerID]
+		w, up := s.byID[t.workerID]
 
 		if !up || t.suspect || w.silent(now, s.heartbeatTimeout) {
 			s.giveUp(t, repov2.RequeueUnacknowledged, d)
@@ -54,7 +61,7 @@ func (s *scheduler) giveUpOverdue(now time.Time, d *decisions) {
 // to report on them.
 func (s *scheduler) giveUpOrphaned(d *decisions) {
 	orphaned := func(t *task) bool {
-		_, up := s.workers[t.workerID]
+		_, up := s.byID[t.workerID]
 
 		return t.state == taskAssigned && t.acked && t.pending == pendingNone && !up
 	}
@@ -125,16 +132,17 @@ func (s *scheduler) queueRetries(now time.Time, d *decisions) {
 	}
 }
 
-// assign gives the queued tasks the concurrency strategies admitted a free slot each.
+// assign gives the queued tasks the concurrency strategies admitted the slots each requests.
 func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
 	p := newPicker(workers)
+	// free is the units free over every slot type; a task takes its own units off it
 	free := freeSlots(workers)
 
 	for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
 		for t := range s.candidates(a, actionID) {
 			// every slot is taken: the rest of the backlog waits for the next pass
-			if free == 0 {
+			if free <= 0 {
 				return
 			}
 
@@ -144,8 +152,8 @@ func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 
 			w := p.pick(t)
 
-			// with no free slot of its type the task stays queued; the ones behind it may use
-			// another, unless no worker of the action has a slot of a type the queue needs
+			// a task whose slots no worker has free stays queued; the ones behind it may fit
+			// elsewhere, unless no worker of the action has a free slot of a type the queue needs
 			if w == nil {
 				if !p.open(actionID, s.slotTypes[actionID]) {
 					break
@@ -159,34 +167,46 @@ func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 				continue
 			}
 
-			free--
+			free -= units(t.slots)
 			p.taken++
 			d.Assignments = append(d.Assignments, s.reserve(t, w, now))
 		}
 	}
 }
 
-func freeSlots(workers []*worker) int32 {
-	var n int32
+// freeSlots is the units free over every slot type of the workers.
+func freeSlots(workers []*worker) int64 {
+	var n int64
 
 	for _, w := range workers {
 		for slotType := range w.max {
-			n += max(w.free(slotType), 0)
+			n += int64(max(w.free(slotType), 0))
 		}
 	}
 
 	return n
 }
 
-// pick is the worker the task ranks highest among those that take it, then the one with the most
-// free slots, then the first by id. A worker ranked lower runs the task only when no higher one
-// has room, as in v1.
+// units is the units a task's slot demand sums to over its types.
+func units(slots map[string]int32) int64 {
+	var n int64
+
+	for _, u := range slots {
+		n += int64(u)
+	}
+
+	return n
+}
+
+// pick is the worker the task ranks highest among those that take it (the units it requests free
+// of every slot type), then the one with the most free units over those types, then the first by
+// id. A worker ranked lower runs the task only when no higher one has room, as in v1.
 func pick(workers []*worker, t *task) *worker {
 	var best *worker
 	bestRank := 0
 
 	for _, w := range workers {
-		if !w.takes(t.actionID, t.slotType) {
+		if !w.takes(t.actionID, t.slots) {
 			continue
 		}
 
@@ -196,7 +216,7 @@ func pick(workers []*worker, t *task) *worker {
 			continue
 		}
 
-		if best == nil || rank > bestRank || (rank == bestRank && w.free(t.slotType) > best.free(t.slotType)) {
+		if best == nil || rank > bestRank || (rank == bestRank && w.room(t.slots) > best.room(t.slots)) {
 			best, bestRank = w, rank
 		}
 	}

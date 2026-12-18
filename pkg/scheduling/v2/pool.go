@@ -22,6 +22,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
+	"github.com/hatchet-dev/hatchet/pkg/integrations/metrics/prometheus"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
@@ -52,6 +53,15 @@ type PoolOpts struct {
 	TailPage int32
 	// WritePath is how passes are written; empty is repov2.WritePathPartition.
 	WritePath repov2.WritePath
+	// WorkerRetention is how long a worker row that went down is kept before the owner of its
+	// namespace's partition deletes it (the API's worker list stops showing a down worker after 24
+	// hours, so a shorter window hides rows the list would still show). Zero disables the sweep.
+	WorkerRetention time.Duration
+	// IdlePollMax caps the backstop poll interval of an idle namespace (one with nothing queued,
+	// assigned or waiting whose last polls returned nothing): the interval doubles from
+	// TailInterval up to it while the namespace stays idle, and any wake-up for the namespace
+	// resets it. Zero polls every namespace at TailInterval.
+	IdlePollMax time.Duration
 }
 
 func DefaultPoolOpts() PoolOpts {
@@ -64,6 +74,8 @@ func DefaultPoolOpts() PoolOpts {
 		MaxReassignments:  10,
 		TailInterval:      250 * time.Millisecond,
 		TailPage:          1000,
+		WorkerRetention:   24 * time.Hour,
+		IdlePollMax:       30 * time.Second,
 		Roll: repov2.RollPolicy{
 			MaxRows:   1 << 22,
 			SealGrace: 30 * time.Second,
@@ -269,6 +281,36 @@ func (p *SchedulingPool) reconcile(ctx context.Context) {
 	owned = p.releaseExcess(ctx, owned)
 	p.setOwned(owned)
 	p.startManagers(ctx, owned)
+
+	p.sweepProcesses(ctx)
+}
+
+// sweepProcesses deletes the process rows crashed processes left behind (a graceful stop deletes its
+// own row, and a claim already treats an expired owner as claimable, so this is garbage collection).
+// The cutoff is three leases behind now: a process that is merely paused renews within one, and a
+// deleted process that still runs would register again and race a claim on its previous partitions.
+// Every scheduler runs it on its ownership tick, and it must not delay the next tick's claim, which
+// is this process's lease renewal: the statement never waits for a row lock (a held partition is
+// ErrSweepContended, tried again next tick) and the call is bounded by one interval.
+func (p *SchedulingPool) sweepProcesses(ctx context.Context) {
+	sweepCtx, cancel := context.WithTimeout(ctx, p.opts.OwnershipInterval)
+	defer cancel()
+
+	deleted, err := p.repo.Scheduler().DeleteExpiredProcesses(sweepCtx, time.Now().Add(-3*p.ttl()))
+
+	if errors.Is(err, repov2.ErrSweepContended) {
+		p.l.Debug().Msg("v2 scheduler: expired-process sweep skipped, a partition is locked")
+		return
+	}
+
+	if err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not delete expired processes")
+		return
+	}
+
+	if deleted > 0 {
+		p.l.Info().Int("deleted", deleted).Msg("v2 scheduler: deleted expired processes")
+	}
 }
 
 // tend is the partitions' upkeep tick: a loop for every namespace placed on a held partition,
@@ -439,6 +481,14 @@ func (p *SchedulingPool) releaseExcess(ctx context.Context, owned []repov2.Grant
 
 // roll is the roller tick for the partitions this process owns.
 func (p *SchedulingPool) roll(ctx context.Context) {
+	// every scheduler reports this for all partitions, so a chunk whose owner is not sealing it
+	// still shows up
+	if age, err := p.repo.Scheduler().OldestClosingChunkAge(ctx); err != nil {
+		p.l.Error().Err(err).Msg("v2 scheduler: could not read oldest closing chunk")
+	} else {
+		prometheus.V2OldestClosingChunkAge.Set(age.Seconds())
+	}
+
 	owned := p.Owned()
 
 	if len(owned) == 0 {

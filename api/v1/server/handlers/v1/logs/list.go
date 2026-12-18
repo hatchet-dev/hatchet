@@ -106,6 +106,10 @@ func (t *LogsService) V1TenantLogLineList(ctx echo.Context, request gen.V1Tenant
 		StepIds:          stepIds,
 	}
 
+	if t.isV2(reqCtx, tenantId) {
+		return t.listV2(ctx, reqCtx, tenantId, opts)
+	}
+
 	logLines, err := t.config.V1.Logs().ListLogLines(reqCtx, tenantId, opts)
 
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
+	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
 	"github.com/hatchet-dev/hatchet/pkg/client/types"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
@@ -98,10 +100,20 @@ func (a *AdminServiceImpl) selectRunsV2(ctx context.Context, tenantID uuid.UUID,
 		return ids, nil
 	}
 
-	opts := repov2.ListRunsOpts{Since: filter.GetSince().AsTime(), Until: time.Now().Add(time.Minute), Statuses: filter.Statuses, Limit: 10000}
+	opts := repov2.ListRunsOpts{Since: filter.GetSince().AsTime(), Limit: 10000}
 
 	if filter.Until != nil {
-		opts.Until = filter.Until.AsTime()
+		until := filter.Until.AsTime()
+		opts.Until = &until
+	}
+
+	// as v1 (ReadableStatusesForFilter with RunningStatusFilterAll): RUNNING names the evicted too
+	for _, s := range filter.Statuses {
+		opts.Statuses = append(opts.Statuses, sqlcv2.V2OlapRunStatus(s))
+
+		if s == string(sqlcv2.V2OlapRunStatusRUNNING) {
+			opts.Statuses = append(opts.Statuses, sqlcv2.V2OlapRunStatusEVICTED)
+		}
 	}
 
 	for _, s := range filter.WorkflowIds {
@@ -252,28 +264,44 @@ func (a *AdminServiceImpl) triggerWorkflowRunV2(ctx context.Context, tenant *sql
 	return &contracts.TriggerWorkflowRunResponse{ExternalId: taskID.String()}, nil
 }
 
-// branchDurableTaskV2 resets a finalized durable task from a node of its current branch. v2 keeps one
-// history per task, so only the current branch can be branched off.
+// branchDurableTaskV2 resets a finalized durable task from a node of its log (the SDKs'
+// reset_durable_task, the REST durable-tasks/branch path). v1's (node_id, branch_id) names an
+// entry by its position on a branch; v2 has generations instead of branches (one per replay,
+// repov2.ReplayPoint) and node ids that never restart, so the request's branch_id is read as the
+// generation (0 for the current one) and its node_id as the position in that generation's log,
+// which is what v1's node ids were. The response's branch_id is the new generation.
 func (a *AdminServiceImpl) branchDurableTaskV2(ctx context.Context, tenant *sqlcv1.Tenant, req *contracts.BranchDurableTaskRequest) (*contracts.BranchDurableTaskResponse, error) {
 	taskID, err := uuid.Parse(req.TaskExternalId)
 
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid task external id"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid task_external_id"))
 	}
 
-	branch, err := a.repov2.Views().ResetDurableTask(ctx, tenant.ID, taskID, repov2.DurableReset{NodeID: req.NodeId, BranchID: req.BranchId})
-
-	var invalid *repov2.InvalidResetError
-
-	if errors.As(err, &invalid) {
-		return nil, connect.NewError(connect.CodeInvalidArgument, invalid)
+	if req.BranchId < 0 || req.BranchId > math.MaxInt32 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid branch_id %d", req.BranchId))
 	}
 
-	if err != nil {
-		return nil, err
+	a.analytics.Count(ctx, analytics.DurableTask, analytics.Branch)
+
+	generation, err := a.repov2.Views().BranchDurableTask(ctx, tenant.ID, taskID, int32(req.BranchId), req.NodeId) // nolint: gosec // bounded above
+
+	switch {
+	case err == nil:
+	case errors.Is(err, repov2.ErrNotDurableTask), errors.Is(err, repov2.ErrNoSuchBranch):
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	case repov2.IsTaskNotFinal(err):
+		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("durable task %s is still running: cancel it or wait for it to finish before resetting it", taskID))
+	case errors.Is(err, repov2.ErrReplayedSince):
+		return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+	default:
+		return nil, fmt.Errorf("could not reset durable task %s: %w", taskID, err)
 	}
 
-	return &contracts.BranchDurableTaskResponse{TaskExternalId: req.TaskExternalId, NodeId: req.NodeId, BranchId: branch}, nil
+	return &contracts.BranchDurableTaskResponse{
+		TaskExternalId: taskID.String(),
+		NodeId:         req.NodeId,
+		BranchId:       int64(generation),
+	}, nil
 }
 
 // getRunDetailsV2 is GetRunDetails for a v2 run, which the Python SDK's run() and result() poll
@@ -734,6 +762,18 @@ func taskConfigOpts(task *contracts.CreateTaskOpts, concurrency []*contracts.Con
 		Retries:          task.Retries,
 		MaxReassignments: task.MaxReassignmentsAllowed,
 		SlotRequests:     task.SlotRequests,
+	}
+
+	// the slot types are resource names (the column's domain); a request of no units is refused
+	// here, where the message names the task, before the writer and the table's CHECK do
+	for slotType, units := range task.SlotRequests {
+		if err := validateResourceName("slot type", slotType); err != nil {
+			return opts, fmt.Errorf("task %q: %w", task.ReadableId, err)
+		}
+
+		if units <= 0 {
+			return opts, fmt.Errorf("task %q requests %d units of slot type %q: a slot request must be a positive number of units", task.ReadableId, units, slotType)
+		}
 	}
 
 	if task.Timeout != "" {

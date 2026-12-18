@@ -1,8 +1,8 @@
 # V2 partition models
 
-Each model checks the code at the commits below. **Holds** means TLC found no violation within the config's bounds. **Breaks** identifies an open bug or an accepted trade-off, as marked. A green `check.sh` means all five verdicts match `expected.txt`, including the one that breaks.
+Each model checks the code at the commits below. **Holds** means TLC found no violation within the config's bounds. A green `check.sh` means all four verdicts match `expected.txt`.
 
-The models of the scheduler pass, the tail reader, the graceful release and asynchronous commit live with that code in #5779.
+The models of the scheduler pass, stalled partition loops, the tail reader, the graceful release and asynchronous commit live with that code in #5779.
 
 ## PartitionOwnership
 
@@ -12,11 +12,11 @@ At `535ff2cdf` (#5777), `pkg/scheduling/v2/pool.go` reconciles ownership through
 
 ## LeaseLiveness
 
-**Does every partition eventually have a live owner that keeps polling it?** `healthy` and `claim-fails` **hold**. In `stuck-loops`, `EventuallyServed` **breaks**.
+**Does every partition eventually have a live owner that keeps polling it?** `healthy` and `claim-fails` **hold**.
 
 At `535ff2cdf`, `v2_claim_partitions` in `sql/schema/v2.sql` renews the lease in the claim itself. A process whose claims always fail never counts toward `FairShare` in `pkg/repository/v2/ownership.go`. The model checks `reconcile` and `releaseExcess` in `pkg/scheduling/v2/pool.go` with bounded churn, fair ticks and lease expiry. Its `OneManager` check assumes claims read current leases atomically.
 
-**Accepted liveness trade-off in #5777 and #5779.** C claims partitions but its managers never poll. The ownership tick keeps renewing C's lease independently of the partition loops in `pkg/scheduling/v2/partition_manager.go` at `a2a22bef8`. Healthy peers cannot take C's share, so those partitions stay idle until C restarts. Nothing is lost or duplicated. A stalled partition is left to monitoring: whatever stalled C's loop may stall a new owner too, so handing the partition over is not a fix.
+The lease proves that a process is alive, not that its loops are progressing. #5779 models a scheduler whose partition loops stall while its lease keeps renewing.
 
 ## Handover
 
@@ -33,7 +33,7 @@ Use Java 11 or later and [tla2tools.jar 1.7.4](https://github.com/tlaplus/tlaplu
 ```sh
 ./check.sh             # all configs
 ./check.sh Handover    # filter by config name
-# Print a counterexample
+# Run one config with full TLC output
 "${JAVA:-java}" -cp "${TLA2TOOLS_JAR:-tla2tools.jar}" tlc2.TLC -workers 1 \
-  -config LeaseLiveness.stuck-loops.cfg LeaseLiveness.tla
+  -config LeaseLiveness.healthy.cfg LeaseLiveness.tla
 ```

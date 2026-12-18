@@ -98,7 +98,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		id:             row.TopicID,
 		versionID:      h.TaskVersionID,
 		actionID:       h.ActionID,
-		slotType:       h.SlotType,
+		durable:        h.IsDurable,
+		slots:          slotsOf(h.Slots, h.IsDurable),
 		priority:       h.Priority,
 		createdChunkID: row.ChunkID,
 		createdEventID: row.ID,
@@ -108,8 +109,8 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 		rateLimits:     h.RateLimits,
 		attempt:        h.Attempt,
 		invocation:     h.InvocationCount,
-		execTimeout:    execTimeout(h.ActionID, h.ExecutionTimeout),
-		affinity:       newAffinity(h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
+		execTimeout:    execTimeout(h.IsDAG, h.ExecutionTimeout),
+		affinity:       affinityOf(h.IsDAG, h.Sticky, h.DesiredWorker, h.DesiredWorkerLabels),
 		maxReassigns:   h.MaxReassignments,
 	}
 
@@ -223,17 +224,32 @@ func (s *scheduler) workerUp(row repov2.EventRow, h repov2.WorkerHeader) {
 		processID = *h.ProcessID
 	}
 
-	w := s.up(row.TopicID, processID, h.DurableProcessID, h.Actions, h.Slots)
+	// the header names the worker's public id (v2_worker.id); the topic is the event's
+	id := row.TopicID
+
+	if h.WorkerID != nil {
+		id = *h.WorkerID
+	}
+
+	w := s.up(row.TopicID, id, processID, h.DurableProcessID, h.Actions, h.Slots)
 	w.setLabels(h.Labels)
 	w.lastEventID = row.ID
 	w.downing = false
+	w.stale = false
 	w.heard(row.InsertedAt)
 }
 
 // workerHeartbeat does not move the pointer, so a WORKER_UP read after it still applies. Its
-// instant is the database's, so the gRPC hosts' clocks do not bend the timeout.
+// instant is the database's, so the gRPC hosts' clocks do not bend the timeout. Only a heartbeat
+// newer than the worker's row pointer is evidence that a worker loaded UP on a dead process is
+// alive after all (the heartbeat projection moves the pointer, so one at or below it was in the
+// snapshot already).
 func (s *scheduler) workerHeartbeat(row repov2.EventRow, _ repov2.WorkerHeader) {
 	if w, ok := s.workers[row.TopicID]; ok {
+		if row.ID > w.lastEventID {
+			w.stale = false
+		}
+
 		w.heard(row.InsertedAt)
 	}
 }

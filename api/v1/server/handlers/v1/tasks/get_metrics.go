@@ -16,6 +16,10 @@ func (t *TasksService) V1TaskListStatusMetrics(ctx echo.Context, request gen.V1T
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if t.isV2(ctx.Request().Context(), tenantId) {
+		return t.statusMetricsV2(ctx.Request().Context(), tenantId, request)
+	}
+
 	var workflowIds []uuid.UUID
 
 	if request.Params.WorkflowIds != nil {

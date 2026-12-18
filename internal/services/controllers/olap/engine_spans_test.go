@@ -93,7 +93,7 @@ func Test_buildWorkflowRunRootSpan_child_with_synthetic_traceparent_nests_under_
 	span := buildWorkflowRunRootSpan(tenantID, childWfRunID, wfID, "child-wf", now, meta)
 
 	assert.Equal(t, v1.DeriveWorkflowRunSpanID(childWfRunID), span.SpanID)
-	assert.Equal(t, deriveStepRunSpanID(parentStepRunID, 0, "step_run"), span.ParentSpanID,
+	assert.Equal(t, v1.DeriveStepRunSpanID(parentStepRunID, 0, "step_run"), span.ParentSpanID,
 		"child must nest under parent's step_run span, not self-reference via synthetic traceparent")
 }
 
@@ -117,7 +117,7 @@ func Test_buildWorkflowRunRootSpan_child_with_inherited_parent_traceparent_nests
 	span := buildWorkflowRunRootSpan(tenantID, childWfRunID, wfID, "child-wf", now, meta)
 
 	assert.Equal(t, v1.DeriveWorkflowRunSpanID(childWfRunID), span.SpanID)
-	assert.Equal(t, deriveStepRunSpanID(parentStepRunID, 0, "step_run"), span.ParentSpanID,
+	assert.Equal(t, v1.DeriveStepRunSpanID(parentStepRunID, 0, "step_run"), span.ParentSpanID,
 		"child must nest under parent's step_run span, not the parent's workflow_run root via inherited traceparent")
 }
 
@@ -141,7 +141,7 @@ func Test_buildWorkflowRunRootSpan_child_with_grandparent_traceparent_nests_unde
 
 	span := buildWorkflowRunRootSpan(tenantID, childWfRunID, wfID, "child-wf", now, meta)
 
-	assert.Equal(t, deriveStepRunSpanID(parentStepRunID, 0, "step_run"), span.ParentSpanID,
+	assert.Equal(t, v1.DeriveStepRunSpanID(parentStepRunID, 0, "step_run"), span.ParentSpanID,
 		"child must nest under parent's step_run span even when traceparent is from a grandparent workflow")
 }
 

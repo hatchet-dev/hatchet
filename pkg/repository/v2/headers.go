@@ -17,12 +17,18 @@ import (
 // version, so the views can be rebuilt from the log (the finalized row does not copy
 // additional_metadata: it is read from here through created_event_id).
 type TaskCreatedHeader struct {
-	Namespace           string                  `json:"namespace"`
-	TaskVersionID       uuid.UUID               `json:"task_version_id"`
-	ActionID            string                  `json:"action_id"`
-	Queue               string                  `json:"queue"`
-	Priority            int32                   `json:"priority"`
-	SlotType            string                  `json:"slot_type"`
+	Namespace     string    `json:"namespace"`
+	TaskVersionID uuid.UUID `json:"task_version_id"`
+	ActionID      string    `json:"action_id"`
+	Queue         string    `json:"queue"`
+	Priority      int32     `json:"priority"`
+	// IsDurable: the task keeps a durable log (the version's is_durable); Slots is what it needs
+	// free on its worker, units by slot type (the version's slot request rows, never empty)
+	IsDurable bool             `json:"is_durable,omitempty"`
+	Slots     map[string]int32 `json:"slots,omitempty"`
+	// IsDAG: the run is a DAG's, which the namespace's DAG operator runs; its sticky strategy,
+	// desired worker and desired worker labels below are its steps' (dagStepTask), not its own
+	IsDAG               bool                    `json:"is_dag,omitempty"`
 	Sticky              sqlcv2.V2StickyStrategy `json:"sticky"`
 	DesiredWorker       *uuid.UUID              `json:"desired_worker_id,omitempty"`
 	DesiredWorkerLabels json.RawMessage         `json:"desired_worker_labels,omitempty"`
@@ -41,9 +47,9 @@ type TaskCreatedHeader struct {
 	Attempt int32 `json:"attempt,omitempty"`
 	// LatestNodeID is where a replayed durable task's log goes on from
 	LatestNodeID int64 `json:"latest_node_id,omitempty"`
-	// BranchedFrom is the node a durable task was reset from: its log is reopened before it, and
-	// the run is the next branch of the task
-	BranchedFrom int64 `json:"branched_from,omitempty"`
+	// Replay is where a replayed run's log goes on from (durable replay, 03-ingest.md); nil on a
+	// first run
+	Replay *ReplayPoint `json:"replay,omitempty"`
 	// InvocationCount is the last invocation of the run a replay goes on from, which its log row is
 	// reopened at: its next assignment starts the one after
 	InvocationCount int32 `json:"invocation_count,omitempty"`
@@ -52,6 +58,26 @@ type TaskCreatedHeader struct {
 	// MaxReassignments is how many times the task may be taken off a worker that died, nil for the
 	// server's limit
 	MaxReassignments *int32 `json:"max_reassignments,omitempty"`
+}
+
+// isStep says the task is a DAG's step: its creation names a waiter that is a DAG run (the DAG
+// operator spawned it as one of its steps; Waiter.DAG). It is a fact of the invocation, written once:
+// what the version is now (a step definition or not) does not enter. The OLAP metrics leave a step
+// out of their counts (section 7 of sql/schema/v2.sql).
+func (h *TaskCreatedHeader) isStep() bool {
+	return h.Waiter != nil && h.Waiter.DAG
+}
+
+// ReplayPoint is on a replayed run's TASK_CREATED: the generation of the log the replay goes on
+// from and the first node it does again. A generation is one TASK_CREATED of the topic, counted
+// from 1; its log is the nodes its invocations replay and extend. The new generation's log is the
+// nodes of FromGeneration's log below FromNode, plus what it writes itself; every other entry of
+// the topic is superseded. A plain replay of a durable task keeps everything (FromNode above the
+// log's last node), a reset from a node keeps what came before it, a DAG run's replay keeps nothing
+// (its kept steps are appended again under fresh nodes).
+type ReplayPoint struct {
+	FromGeneration int32 `json:"from_generation"`
+	FromNode       int64 `json:"from_node"`
 }
 
 // TaskVersionPausedHeader is a TASK_VERSION_PAUSED's header: the versions a pause or a resume of a
@@ -196,12 +222,19 @@ const (
 	WorkerDownUnsubscribed WorkerDownReason = "unsubscribed"
 	// the scheduler's verdict
 	WorkerDownHeartbeatTimeout WorkerDownReason = "heartbeat_timeout"
+	// WorkerDownProcessDead: the scheduler loaded the worker UP on a dispatcher process whose
+	// lease had expired, so nothing would ever write its WORKER_DOWN
+	WorkerDownProcessDead WorkerDownReason = "process_dead"
 )
 
-// WorkerHeader is the header of every WORKER_* event (design 2.2).
+// WorkerHeader is the header of every WORKER_* event (design 2.2). The events are on the worker's
+// topic (v2_worker.topic_id), not its id: WORKER_REGISTERED and WORKER_UP carry WorkerID, the
+// public handle, so a reader of the log names the worker as everything outside the log does
+// (assignments, v2_active_runs.worker_id, the OLAP rows, the dispatcher's streams).
 type WorkerHeader struct {
 	Namespace        string           `json:"namespace,omitempty"`
 	Name             string           `json:"name,omitempty"`
+	WorkerID         *uuid.UUID       `json:"worker_id,omitempty"`
 	At               time.Time        `json:"at,omitzero"`
 	ProcessID        *uuid.UUID       `json:"process_id,omitempty"`
 	DurableProcessID *uuid.UUID       `json:"durable_process_id,omitempty"`
@@ -223,14 +256,21 @@ type RateLimitHeader struct {
 	PausedUntil *time.Time    `json:"paused_until,omitempty"`
 }
 
-// UserEventHeader is a USER_EVENT_RECEIVED's header.
+// UserEventHeader is the header of USER_EVENT_RECEIVED; the body is the event's payload. The
+// metadata, webhook name and scope are here because the event's OLAP row (05b-olap-core.md) is
+// projected from the header.
 type UserEventHeader struct {
 	Namespace string `json:"namespace"`
 	Key       string `json:"key"`
-	Scope     string `json:"scope,omitempty"`
 	// Payload is the event's, when a wait has a condition with an expression on its key: the
 	// scheduler reads headers only
-	Payload json.RawMessage `json:"payload,omitempty"`
+	Payload            json.RawMessage `json:"payload,omitempty"`
+	AdditionalMetadata json.RawMessage `json:"additional_metadata,omitempty"`
+	// TriggeringWebhookName is set for an event an incoming webhook received (v1_event.triggering_webhook_name)
+	TriggeringWebhookName *string `json:"triggering_webhook_name,omitempty"`
+	// Scope is the event's filter scope as the caller sent or a webhook's expression evaluated it
+	// (v1_event.scope); recorded on the event, evaluated by no filter in phase 1
+	Scope *string `json:"scope,omitempty"`
 }
 
 // The kinds of durable log entry: a spawned run, a wait for sleeps and user events, a memoized value.
@@ -280,9 +320,12 @@ type DurableEntryHeader struct {
 	// Conditions are a wait's, on its DURABLE_ENTRY_CREATED
 	Conditions []WaitCondition `json:"conditions,omitempty"`
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), on its
-	// DURABLE_ENTRY_CREATED; SpawnKey a spawn's identity under its parent (SpawnKey), when it named a key or an index
+	// DURABLE_ENTRY_CREATED; SpawnKey a spawn's child key, when it named one (ChildIndex carries an index)
 	Key      string `json:"key,omitempty"`
 	SpawnKey string `json:"spawn_key,omitempty"`
+	// ChildIndex is a spawn's index among its parent's spawns, as the SDK counts them, when it
+	// sent one: a later spawn under the same index resolves to this entry (v1's child index)
+	ChildIndex *int32 `json:"child_index,omitempty"`
 }
 
 // WaitCondition is one condition of a durable task's wait. Conditions that share an or-group are

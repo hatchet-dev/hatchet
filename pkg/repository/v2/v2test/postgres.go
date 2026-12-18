@@ -21,13 +21,14 @@ import (
 // Start runs a Postgres container, loads the v2 schema as `go run ./hack/v2-schema` does on an empty
 // database, and returns a pool. stop closes the pool and removes the container.
 //
-// With checkTransactionIDs, every event insert fails unless its transaction already has its
-// transaction id: the rule the scheduler's tail reader depends on (a writer takes its transaction
-// id before its first event id). The check misses an insert now and then: a sequence writes to the
-// log once in about 33 values, and that write gives the transaction its id as the insert asks for
-// the event's. A writer that breaks the rule on every insert is caught; one insert on its own may
-// not be. A benchmark leaves the check off.
-func Start(ctx context.Context, checkTransactionIDs bool) (pool *pgxpool.Pool, stop func(), err error) {
+// requireTransactionIDs installs a trigger that fails an event insert when its transaction has no
+// transaction id yet. The scheduler's tail reader needs every writer to take a transaction id
+// before its first event id, and the trigger catches a writer that does not.
+//
+// The trigger misses about 1 insert in 33: drawing an event id from the sequence sometimes writes
+// to the WAL, which gives the transaction an id just before the trigger looks. A writer that
+// always skips the step still fails on its other inserts. Benchmarks pass false.
+func Start(ctx context.Context, requireTransactionIDs bool) (pool *pgxpool.Pool, stop func(), err error) {
 	container, err := postgres.Run(ctx,
 		"postgres:15.6",
 		postgres.WithDatabase("hatchet"),
@@ -53,7 +54,7 @@ func Start(ctx context.Context, checkTransactionIDs bool) (pool *pgxpool.Pool, s
 		return nil, nil, err
 	}
 
-	if err := loadSchema(ctx, url, checkTransactionIDs); err != nil {
+	if err := loadSchema(ctx, url, requireTransactionIDs); err != nil {
 		terminate()
 		return nil, nil, fmt.Errorf("could not load the v2 schema: %w", err)
 	}
@@ -98,7 +99,7 @@ BEGIN
 END;
 $$`
 
-func loadSchema(ctx context.Context, url string, checkTransactionIDs bool) error {
+func loadSchema(ctx context.Context, url string, requireTransactionIDs bool) error {
 	_, file, _, _ := runtime.Caller(0)
 
 	schema, err := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "..", "..", "..", "sql", "schema", "v2.sql"))
@@ -131,7 +132,7 @@ func loadSchema(ctx context.Context, url string, checkTransactionIDs bool) error
 		}
 	}
 
-	if !checkTransactionIDs {
+	if !requireTransactionIDs {
 		return nil
 	}
 

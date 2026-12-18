@@ -42,6 +42,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		restores:          make(map[uuid.UUID]struct{}),
 		tombstones:        make(map[uuid.UUID]int64),
 		workers:           make(map[uuid.UUID]*worker),
+		byID:              make(map[uuid.UUID]*worker),
 		gone:              make(map[uuid.UUID]int64),
 		groups:            make(map[groupKey]*concurrency.Group),
 		bySlot:            make(map[int64]*task),
@@ -60,9 +61,10 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 // load builds the state from the snapshot's views; the pointers come with the rows.
 func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	for _, w := range snap.Workers {
-		up := s.up(w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots)
+		up := s.up(w.TopicID, w.ID, w.ProcessID, w.DurableProcessID, w.Actions, w.Slots)
 		up.setLabels(w.Labels)
 		up.lastEventID = w.LastEventID
+		up.stale = !w.ProcessLive
 	}
 
 	for _, row := range snap.RateLimits {
@@ -94,10 +96,17 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 	s.loadWaits(waits)
 }
 
-// goLive starts the clocks that only run once the namespace has caught up with its log.
+// goLive starts the clocks that only run once the namespace has caught up with its log. A worker
+// loaded UP on a dead process is stranded (its WORKER_DOWN was never written): its clock starts a
+// timeout ago, so it gets nothing and the first pass downs it through the one verdict path, unless
+// its process came back and a heartbeat was read meanwhile.
 func (s *scheduler) goLive(now time.Time) {
 	for _, w := range s.workers {
 		w.lastHeartbeatAt = now
+
+		if w.stale {
+			w.lastHeartbeatAt = now.Add(-s.heartbeatTimeout)
+		}
 	}
 
 	// whatever made the load necessary may have lost these deliveries

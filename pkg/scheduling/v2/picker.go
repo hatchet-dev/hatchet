@@ -1,6 +1,8 @@
 package v2
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,15 +47,29 @@ func (p *picker) pick(t *task) *worker {
 		return pick(p.workers, t)
 	}
 
-	d := demand{actionID: t.actionID, slotType: t.slotType, labels: labelsKey(t.affinity)}
+	d := demand{actionID: t.actionID, slots: slotsKey(t.slots), labels: labelsKey(t.affinity)}
 	h, ok := p.heaps[d]
 
 	if !ok {
-		h = newWorkerHeap(p.workers, d, t.affinity)
+		h = newWorkerHeap(p.workers, d, t.slots, t.affinity)
 		p.heaps[d] = h
 	}
 
 	return h.top()
+}
+
+// slotsKey names a task's slot demand: its slot types with their units, in type order.
+func slotsKey(slots map[string]int32) string {
+	var b strings.Builder
+
+	for _, slotType := range slices.Sorted(maps.Keys(slots)) {
+		b.WriteString(slotType)
+		b.WriteByte('=')
+		b.WriteString(strconv.FormatInt(int64(slots[slotType]), 10))
+		b.WriteByte(0)
+	}
+
+	return b.String()
 }
 
 // labelsKey names a task's desired labels: tasks with the same key rank every worker the same.
@@ -90,8 +106,8 @@ func labelsKey(a affinity) string {
 	return b.String()
 }
 
-func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
-	h := &workerHeap{slotType: d.slotType}
+func newWorkerHeap(workers []*worker, d demand, slots map[string]int32, a affinity) *workerHeap {
+	h := &workerHeap{slots: slots}
 
 	for i, w := range workers {
 		if _, runs := w.actions[d.actionID]; !runs {
@@ -104,7 +120,7 @@ func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
 			continue
 		}
 
-		h.entries = append(h.entries, heapEntry{w: w, rank: rank, pos: i, room: w.free(d.slotType)})
+		h.entries = append(h.entries, heapEntry{w: w, rank: rank, pos: i, room: w.room(slots)})
 	}
 
 	for i := len(h.entries)/2 - 1; i >= 0; i-- {
@@ -114,20 +130,21 @@ func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
 	return h
 }
 
-// top is the worker of highest rank with a free slot, then the one with the most free, then the
-// first in id order; nil when none has one.
+// top is the worker of highest rank with the demand's slots free, then the one with the most free
+// units over its types, then the first in id order; nil when none has them. A pass only takes
+// slots, so a worker that does not fit the demand never fits it again this pass.
 func (h *workerHeap) top() *worker {
 	for len(h.entries) > 0 {
 		e := &h.entries[0]
 
-		if room := e.w.free(h.slotType); room != e.room {
+		if room := e.w.room(h.slots); room != e.room {
 			e.room = room
 			h.down(0)
 
 			continue
 		}
 
-		if e.room > 0 {
+		if e.w.fits(h.slots) {
 			return e.w
 		}
 

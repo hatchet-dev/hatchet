@@ -26,6 +26,13 @@ SELECT
 SELECT
     v2_release_partitions(@process_id::uuid, @partition_ids::smallint[]);
 
+-- name: DeleteExpiredProcesses :one
+-- Garbage collection of the rows crashed processes leave behind (a graceful stop deletes its own
+-- row); the partitions they still owned are released by the ON DELETE SET NULL. The cutoff is well
+-- behind the lease, so a paused process that is still alive renews before it is swept.
+SELECT
+    v2_delete_expired_processes(@expired_before::timestamptz);
+
 -- name: CountLiveSchedulers :one
 SELECT
     count(*)
@@ -110,7 +117,8 @@ SELECT
 
 -- name: DeleteDeadNamespaceConsumers :exec
 -- The rows of processes that are gone, on the partitions this process owns: a takeover has read
--- its predecessor's position by the time its owner runs this.
+-- its predecessor's position by the time its owner runs this. CONSUMER rows are left to the OLAP
+-- writers (DeleteDeadOLAPNamespaceConsumers): their successor may start later than this tick.
 DELETE FROM
     v2_namespace_consumer c
 USING
@@ -119,6 +127,7 @@ WHERE
     tp.tenant_id = c.tenant_id
     AND tp.namespace = c.namespace
     AND tp.partition_id = ANY(@partition_ids::smallint[])
+    AND c.role <> 'CONSUMER'
     AND NOT EXISTS (
         SELECT 1
         FROM v2_process p
@@ -138,6 +147,56 @@ WHERE
     AND tp.namespace = c.namespace
     AND tp.partition_id = ANY(@partition_ids::smallint[])
     AND c.process_id = @process_id::uuid;
+
+-- name: ListLiveProcessesOfKind :many
+-- The live processes of one kind, in process id order: the OLAP writers divide the namespaces
+-- between themselves by their position in this list.
+SELECT
+    process_id
+FROM
+    v2_process
+WHERE
+    kind = @kind::v2_process_kind
+    AND expires_at > now()
+ORDER BY
+    process_id;
+
+-- name: ListOLAPNamespaceStarts :many
+-- Where an OLAP writer starts each namespace's cursor on a partition: the position the
+-- namespace's CONSUMER rows hold (a predecessor's, live or dead). ListNamespaceStarts for role CONSUMER.
+SELECT
+    tp.id AS tenant_namespace_id,
+    max(c.applied_event_id)::bigint AS applied_event_id
+FROM
+    v2_namespace_consumer c
+JOIN
+    v2_tenant_namespace tp ON tp.tenant_id = c.tenant_id AND tp.namespace = c.namespace
+WHERE
+    tp.partition_id = @partition_id::smallint
+    AND c.role = 'CONSUMER'
+    AND c.applied_event_id IS NOT NULL
+GROUP BY
+    tp.id;
+
+-- name: DeleteDeadOLAPNamespaceConsumers :exec
+-- The CONSUMER rows of processes that are gone, for the namespaces this writer follows: it has read
+-- their positions by the time it runs this.
+DELETE FROM
+    v2_namespace_consumer c
+USING
+    v2_tenant_namespace tp
+WHERE
+    tp.tenant_id = c.tenant_id
+    AND tp.namespace = c.namespace
+    AND tp.id = ANY(@tenant_namespace_ids::bigint[])
+    AND c.role = 'CONSUMER'
+    AND NOT EXISTS (
+        SELECT 1
+        FROM v2_process p
+        WHERE
+            p.process_id = c.process_id
+            AND p.expires_at > now()
+    );
 
 -- name: ListUnplacedTenants :many
 -- v2 tenants whose default namespace has no partition yet. Placement is the scheduler's job.
@@ -178,6 +237,15 @@ WHERE
 SELECT
     v2_seal_chunks(@partition_ids::smallint[], @grace::interval)::bigint;
 
+-- name: OldestClosingChunkAge :one
+-- Seconds the oldest CLOSING chunk of any partition has waited for its seal; zero when there is none.
+SELECT
+    COALESCE(EXTRACT(EPOCH FROM now() - min(closed_at)), 0)::double precision AS seconds
+FROM
+    v2_stream_chunk
+WHERE
+    state = 'CLOSING';
+
 -- name: CreateFinalizedPartition :one
 SELECT
     create_v2_uuid7_range_partition('v2_finalized_runs', @target_date::date);
@@ -191,3 +259,40 @@ SELECT
 -- generation its claim gave it.
 SELECT
     v2_assert_partition_owner(@partition_id::smallint, @process_id::uuid, @generation::bigint);
+
+-- name: ListRetainedChunksFrom :many
+-- The partition's chunks whose Postgres copy may hold an event with id above @after_id: the last
+-- chunk activated at or below it, the one before it (a writer that cached the previous chunk commits
+-- into it through the seal grace, so ids interleave across one roll and that chunk can hold ids above
+-- the next chunk's first; chunk ids are consecutive within a partition), and every later one still in
+-- Postgres. An OLAP writer starting from a checkpoint reads these, not only the open and closing
+-- ones: what it missed may be sealed.
+SELECT
+    c.id
+FROM
+    v2_stream_chunk c
+WHERE
+    c.partition_id = @partition_id::smallint
+    AND c.state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
+    AND c.id + 1 >= COALESCE((
+        SELECT max(o.id)
+        FROM v2_stream_chunk o
+        WHERE
+            o.partition_id = @partition_id::smallint
+            AND o.state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
+            AND o.first_event_id <= @after_id::bigint
+    ), 0)
+ORDER BY
+    c.id;
+
+-- name: OldestRetainedEventID :one
+-- The position below which the partition's log is no longer in Postgres: where a consumer with no
+-- checkpoint starts, so that it projects everything still retained.
+SELECT
+    COALESCE(min(first_event_id), 0)::bigint AS oldest
+FROM
+    v2_stream_chunk
+WHERE
+    partition_id = @partition_id::smallint
+    AND state IN ('OPEN', 'CLOSING', 'SEALED', 'UPLOADED')
+    AND first_event_id IS NOT NULL;

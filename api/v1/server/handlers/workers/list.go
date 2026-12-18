@@ -23,7 +23,7 @@ func (t *WorkerService) WorkerList(ctx echo.Context, request gen.WorkerListReque
 	tenant := ctx.Get("tenant").(*sqlcv1.Tenant)
 
 	if t.isV2(ctx.Request().Context(), tenant.ID) {
-		return t.workerListV2(ctx.Request().Context(), tenant.ID, request.Params.Statuses)
+		return t.listV2(ctx, tenant.ID, request)
 	}
 
 	switch tenant.Version {
