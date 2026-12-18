@@ -87,7 +87,7 @@ func TestStickyTaskGoesToItsDesiredWorker(t *testing.T) {
 	// SOFT falls back once its worker is full; HARD waits for it
 	require.Equal(t, []int{2, 1}, assignedTo(t, s.pass(t0)))
 	require.Equal(t, taskQueued, s.tasks[taskID(3)].state)
-	require.Nil(t, s.tasks[taskID(3)].pending)
+	require.Equal(t, pendingNone, s.tasks[taskID(3)].pending)
 }
 
 func TestWorkerLabelsPutChangesWhereTasksGo(t *testing.T) {

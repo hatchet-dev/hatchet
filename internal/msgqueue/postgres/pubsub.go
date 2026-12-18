@@ -245,7 +245,15 @@ func (p *PubSub) Sub(topic msgqueue.Topic, handler msgqueue.MsgHandler) (func() 
 	newMsgCh := make(chan struct{}, 1)
 
 	go func() {
-		err := p.repo.Listen(subscribeCtx, topic.Name(), func(ctx context.Context, notification *v1.PubSubMessage) error {
+		// a wake-up's handler only merges it into what the scheduler holds, so it runs inline and
+		// a burst is never dropped
+		listen := p.repo.Listen
+
+		if topic.Kind() == msgqueue.TopicKindV2Partition {
+			listen = p.repo.ListenInline
+		}
+
+		err := listen(subscribeCtx, topic.Name(), func(ctx context.Context, notification *v1.PubSubMessage) error {
 			// messages small enough for pg_notify arrive inline as JSON
 			if len(notification.Payload) >= 1 && notification.Payload[0] == '{' {
 				var task msgqueue.Message

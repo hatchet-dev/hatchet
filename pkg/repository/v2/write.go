@@ -111,7 +111,7 @@ type writeFence struct {
 	processID uuid.UUID
 
 	// oneTrip sends the write in one round trip, locks and statements together, when none of its
-	// ops guards in Go: their statements guard themselves (assignGuarded)
+	// ops guards in Go: their statements guard themselves (assignAllGuarded)
 	oneTrip bool
 }
 
@@ -335,6 +335,9 @@ func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, fence *wr
 		return err
 	}
 
+	// the next round trip's pipeline starts from the pool's mode
+	p.planCache(false)
+
 	if err := p.Send(ctx, conn); err != nil {
 		return err
 	}
@@ -356,7 +359,7 @@ func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *wri
 	var fenced func() error
 
 	if fence != nil {
-		res := r.queries.AssertPartitionOwner(ctx, p.DB(), []sqlcv2.AssertPartitionOwnerParams{{PartitionID: fence.grant.PartitionID, ProcessID: fence.processID, Generation: fence.grant.Generation}})
+		res := r.queries.AssertPartitionOwner(ctx, p.GenericDB(), []sqlcv2.AssertPartitionOwnerParams{{PartitionID: fence.grant.PartitionID, ProcessID: fence.processID, Generation: fence.grant.Generation}})
 
 		fenced = func() error {
 			var err error
@@ -436,7 +439,7 @@ func (r *viewController) lockWaiting(ctx context.Context, p *Pipeline, groups []
 
 	for i, g := range groups {
 		if ids := uniq(alls[i].workers); len(ids) > 0 {
-			res := r.queries.LockWorkersForWrite(ctx, p.DB(), []sqlcv2.LockWorkersForWriteParams{{TenantID: g.tenantID, Ids: ids}})
+			res := r.queries.LockWorkersForWrite(ctx, p.GenericDB(), []sqlcv2.LockWorkersForWriteParams{{TenantID: g.tenantID, Ids: ids}})
 			s := g.locked
 
 			reads = append(reads, func() error {
@@ -447,7 +450,7 @@ func (r *viewController) lockWaiting(ctx context.Context, p *Pipeline, groups []
 
 	for i, g := range groups {
 		if ids, steps := uniq(alls[i].tasks), uniq(alls[i].dagSteps); len(ids) > 0 || len(steps) > 0 {
-			res := r.queries.LockActiveRunsForWrite(ctx, p.DB(), []sqlcv2.LockActiveRunsForWriteParams{{TenantID: g.tenantID, Ids: ids, DagSteps: steps}})
+			res := r.queries.LockActiveRunsForWrite(ctx, p.GenericDB(), []sqlcv2.LockActiveRunsForWriteParams{{TenantID: g.tenantID, Ids: ids, DagSteps: steps}})
 			s := g.locked
 
 			reads = append(reads, func() error {
@@ -460,7 +463,7 @@ func (r *viewController) lockWaiting(ctx context.Context, p *Pipeline, groups []
 
 	for i, g := range groups {
 		if ids := uniq(alls[i].finals); len(ids) > 0 {
-			res := r.queries.LockFinalizedRunsForWrite(ctx, p.DB(), []sqlcv2.LockFinalizedRunsForWriteParams{{TenantID: g.tenantID, Ids: ids}})
+			res := r.queries.LockFinalizedRunsForWrite(ctx, p.GenericDB(), []sqlcv2.LockFinalizedRunsForWriteParams{{TenantID: g.tenantID, Ids: ids}})
 			s := g.locked
 
 			reads = append(reads, func() error {
@@ -471,7 +474,7 @@ func (r *viewController) lockWaiting(ctx context.Context, p *Pipeline, groups []
 
 	for i, g := range groups {
 		if ids := uniq(alls[i].durables); len(ids) > 0 {
-			res := r.queries.LockDurableLogsForWrite(ctx, p.DB(), []sqlcv2.LockDurableLogsForWriteParams{{TenantID: g.tenantID, TaskIds: ids}})
+			res := r.queries.LockDurableLogsForWrite(ctx, p.GenericDB(), []sqlcv2.LockDurableLogsForWriteParams{{TenantID: g.tenantID, TaskIds: ids}})
 			s := g.locked
 
 			reads = append(reads, func() error {

@@ -6,7 +6,7 @@ import "github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 // scheduler design, 7.9); the comment on v2_stream_event in sql/schema/v2.sql is the reference
 // copy. Unused numbers: 2 (QUEUED is a row status), 9 (retry scheduled), 11 to 17 (timeouts, rate
 // limited, concurrency held and released, paused and resumed: row projections or final-event
-// reasons), 23 and 24 (sleeps: WAIT_* entries), 32 to 34 (durable kinds the prototype reserved;
+// reasons), 23 and 24 (sleeps: WAIT_* entries), 33 and 34 (durable kinds the prototype reserved;
 // an invocation starts with TASK_ASSIGNED, which carries the invocation count).
 type EventKind int16
 
@@ -27,6 +27,9 @@ const (
 
 	EventKindDurableEntryCreated   EventKind = 30
 	EventKindDurableEntrySatisfied EventKind = 31
+	// EventKindWaitConditionMatched: a user event satisfied a condition of a wait with an or-group
+	// still open
+	EventKindWaitConditionMatched EventKind = 32
 
 	// EventKindStreamMessage is a durable stream's message (PublishStream)
 	EventKindStreamMessage EventKind = 40

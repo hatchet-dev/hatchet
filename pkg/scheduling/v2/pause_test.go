@@ -65,7 +65,7 @@ func TestPausedTaskIsCancelledPastTheQueueTTL(t *testing.T) {
 
 func TestSnapshotPausesHoldUntilANewerResume(t *testing.T) {
 	s := withWorker()
-	s.loadPauses([]repov2.PausedTaskVersion{{ID: versionA, PausedAt: t0}})
+	s.setPause(versionA, versionPause{paused: true, at: t0})
 	s.apply(createdOf(10, taskID(1), versionA))
 
 	require.Empty(t, s.pass(t0).Assignments)

@@ -38,10 +38,12 @@ type wakeup struct {
 	tenantID uuid.UUID
 	place    Placement
 	events   []*AppendedEvent
+	// queue, when set, publishes it packed with the process's other wake-ups
+	queue *wakeQueue
 }
 
 func (r *viewController) newWakeup(tenantID uuid.UUID, place Placement) *wakeup {
-	return &wakeup{pubsub: r.pubsub, l: r.l, tenantID: tenantID, place: place}
+	return &wakeup{pubsub: r.pubsub, l: r.l, tenantID: tenantID, place: place, queue: r.wakes}
 }
 
 // append frames the header and the body, queues the event onto p and records it for the wake-up.
@@ -64,6 +66,11 @@ func (w *wakeup) append(ctx context.Context, log EventLog, p *Pipeline, topicID 
 // pointer rule), and a wake-up that is lost is the tail's to recover, as before.
 func (w *wakeup) publish(ctx context.Context) {
 	if w.pubsub == nil || len(w.rows()) == 0 {
+		return
+	}
+
+	if w.queue != nil {
+		w.queue.add(w.tenantID, w.place.PartitionID, w.rows())
 		return
 	}
 

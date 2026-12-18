@@ -67,7 +67,7 @@ func (l *eventLog) Append(ctx context.Context, p *Pipeline, place Placement, top
 
 	e := newAppendedEvent(place, topicID, kind, payload)
 
-	e.res = l.queries.InsertEvent(ctx, p.Chunk(place.ChunkID), []sqlcv2.InsertEventParams{{
+	e.res = l.queries.InsertEvent(ctx, p.GenericChunk(place.ChunkID), []sqlcv2.InsertEventParams{{
 		TenantNamespaceID: place.TenantNamespaceID,
 		TopicID:           topicID,
 		Kind:              int16(kind),

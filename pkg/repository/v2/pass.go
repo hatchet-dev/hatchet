@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -91,6 +92,19 @@ type WaitSatisfied struct {
 	Events []WaitEvent
 }
 
+// WaitMatched is the scheduler recording that a user event satisfied a condition of a wait that
+// stays open, so a scheduler taking over has the condition's or-group satisfied.
+type WaitMatched struct {
+	TaskID    uuid.UUID
+	NodeID    int64
+	OrGroupID uuid.UUID
+	// Action, ReadableDataKey and EventKey are the condition's, which the row is found by
+	Action          string
+	ReadableDataKey string
+	EventKey        string
+	Event           WaitEvent
+}
+
 // WaitEvent is a user event that satisfied a wait's condition.
 type WaitEvent struct {
 	Action          string
@@ -106,13 +120,14 @@ type Decisions struct {
 	Lost        []Assignment
 	Requeues    []Requeue
 	Waits       []WaitSatisfied
+	Matches     []WaitMatched
 	Assignments []Assignment
 	Cancels     []Cancel
 	Fails       []Fail
 }
 
 func (d Decisions) Len() int {
-	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels) + len(d.Fails)
+	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Matches) + len(d.Assignments) + len(d.Cancels) + len(d.Fails)
 }
 
 // PassContext is where and for whom a pass writes. Now is the instant its decisions were made for:
@@ -279,12 +294,38 @@ func (r *schedulerRepository) passOps(ctx context.Context, pc PassContext, d Dec
 		ops = append(ops, op)
 	}
 
+	for _, wm := range d.Matches {
+		ops = append(ops, ps.matchWait(ctx, wm))
+	}
+
+	// in one trip, the assignments that consume no rate limit go in one statement
+	var guarded []Assignment
+
 	for _, a := range d.Assignments {
 		if pc.OneTrip && len(a.RateLimits) == 0 {
-			ops = append(ops, ps.assignGuarded(ctx, a))
+			guarded = append(guarded, a)
 		} else {
 			ops = append(ops, ps.assign(ctx, a))
 		}
+	}
+
+	// a task may appear once per statement: a repeat goes in a later statement, which finds the
+	// task assigned by the earlier one and writes nothing
+	for len(guarded) > 0 {
+		var round, repeats []Assignment
+		seen := make(map[uuid.UUID]bool, len(guarded))
+
+		for _, a := range guarded {
+			if seen[a.TaskID] {
+				repeats = append(repeats, a)
+			} else {
+				seen[a.TaskID] = true
+				round = append(round, a)
+			}
+		}
+
+		ops = append(ops, ps.assignAllGuarded(ctx, round))
+		guarded = repeats
 	}
 
 	for _, c := range d.Cancels {
@@ -334,12 +375,8 @@ func (ps *pass) ifApplied(op *writeOp, f func()) {
 }
 
 func (ps *pass) assign(ctx context.Context, a Assignment) *writeOp {
-	var timeoutAt *time.Time
-
-	if a.ExecutionTimeout > 0 {
-		at := ps.Now.Add(a.ExecutionTimeout)
-		timeoutAt = &at
-	}
+	header := ps.assignedHeader(a)
+	timeoutAt := header.TimeoutAt
 
 	op := &writeOp{locks: locks{tasks: []uuid.UUID{a.TaskID}}, quiet: true}
 
@@ -367,16 +404,7 @@ func (ps *pass) assign(ctx context.Context, a Assignment) *writeOp {
 	var build *dispatchRead
 
 	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		err := w.append(ctx, ps.vc.log, p, a.TaskID, EventKindTaskAssigned, TaskAssignedHeader{
-			WorkerID:        a.WorkerID,
-			ProcessID:       a.ProcessID,
-			Attempt:         a.Attempt,
-			At:              ps.Now,
-			InvocationCount: a.InvocationCount,
-			TimeoutAt:       timeoutAt,
-			ConcurrencyHeld: nonNil(a.ConcurrencyHeld),
-			RateLimits:      nonNil(a.RateLimits),
-		}, nil)
+		err := w.append(ctx, ps.vc.log, p, a.TaskID, EventKindTaskAssigned, header, nil)
 
 		if err != nil {
 			return err
@@ -534,6 +562,49 @@ func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, er
 	return op, nil
 }
 
+// matchWait writes the WAIT_CONDITION_MATCHED, which holds only while the wait still has
+// conditions: the task is not final and the wait was not satisfied.
+func (ps *pass) matchWait(ctx context.Context, wm WaitMatched) *writeOp {
+	op := &writeOp{locks: locks{durables: []uuid.UUID{wm.TaskID}, waits: []waitNode{{taskID: wm.TaskID, nodeID: wm.NodeID}}}, quiet: true}
+
+	op.guard = func(s *lockedRows) error {
+		return s.matchWait(wm.TaskID, wm.NodeID)
+	}
+
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		header := WaitConditionMatchedHeader{
+			NodeID:          wm.NodeID,
+			OrGroupID:       wm.OrGroupID,
+			Action:          wm.Action,
+			ReadableDataKey: wm.ReadableDataKey,
+			EventKey:        wm.EventKey,
+			ChunkID:         wm.Event.ChunkID,
+			TopicID:         wm.Event.TopicID,
+			EventID:         wm.Event.EventID,
+		}
+
+		if err := w.append(ctx, ps.vc.log, p, wm.TaskID, EventKindWaitConditionMatched, header, nil); err != nil {
+			return err
+		}
+
+		ps.r.queries.MarkWaitConditionMatched(ctx, p.DB(), []sqlcv2.MarkWaitConditionMatchedParams{{
+			MatchedChunkID:  wm.Event.ChunkID,
+			MatchedTopicID:  wm.Event.TopicID,
+			MatchedEventID:  wm.Event.EventID,
+			TaskID:          wm.TaskID,
+			NodeID:          wm.NodeID,
+			OrGroupID:       wm.OrGroupID,
+			Action:          sqlcv2.V2WaitAction(wm.Action),
+			ReadableDataKey: wm.ReadableDataKey,
+			EventKey:        wm.EventKey,
+		}})
+
+		return nil
+	}
+
+	return op
+}
+
 // waitResult is the wait's result with the payload of each user event that satisfied it, in v1's
 // shape: under the condition's action and readable key.
 func (ps *pass) waitResult(ctx context.Context, ws WaitSatisfied) ([]byte, error) {
@@ -670,10 +741,10 @@ func (ps *pass) stop(op *writeOp, taskID, workerID, processID uuid.UUID, attempt
 // object store (06-offload.md).
 func (ps *pass) queueDispatch(ctx context.Context, p *Pipeline, a Assignment) *dispatchRead {
 	if ps.r.chunkDropped(a.CreatedChunkID) {
-		return &dispatchRead{withoutInput: ps.r.queries.BuildDispatchMessageWithoutInput(ctx, p.DB(), []uuid.UUID{a.TaskID})}
+		return &dispatchRead{withoutInput: ps.r.queries.BuildDispatchMessageWithoutInput(ctx, p.GenericDB(), []uuid.UUID{a.TaskID})}
 	}
 
-	return &dispatchRead{withInput: ps.r.queries.BuildDispatchMessage(ctx, p.Chunk(a.CreatedChunkID), []sqlcv2.BuildDispatchMessageParams{{TenantNamespaceID: ps.Placement.TenantNamespaceID, MaxInlineInput: MaxInlineInput, TaskID: a.TaskID}})}
+	return &dispatchRead{withInput: ps.r.queries.BuildDispatchMessage(ctx, p.GenericChunk(a.CreatedChunkID), []sqlcv2.BuildDispatchMessageParams{{TenantNamespaceID: ps.Placement.TenantNamespaceID, MaxInlineInput: MaxInlineInput, TaskID: a.TaskID}})}
 }
 
 // dispatchRead is the queued read of one assignment's dispatch message: the row with the task's
@@ -793,81 +864,115 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
-// assignGuarded is assign for a write sent in one round trip (PassContext.OneTrip): no guard runs
-// in Go, the statement guards itself against the row the write has locked earlier in the batch,
-// and an assignment that finds its task moved on is refused once the batch has run.
-func (ps *pass) assignGuarded(ctx context.Context, a Assignment) *writeOp {
-	var timeoutAt *time.Time
+// assignedHeader is the TASK_ASSIGNED of a new assignment; its deadline runs from the pass's instant.
+func (ps *pass) assignedHeader(a Assignment) TaskAssignedHeader {
+	h := TaskAssignedHeader{
+		WorkerID:        a.WorkerID,
+		ProcessID:       a.ProcessID,
+		Attempt:         a.Attempt,
+		At:              ps.Now,
+		InvocationCount: a.InvocationCount,
+		ConcurrencyHeld: nonNil(a.ConcurrencyHeld),
+		RateLimits:      nonNil(a.RateLimits),
+	}
 
 	if a.ExecutionTimeout > 0 {
 		at := ps.Now.Add(a.ExecutionTimeout)
-		timeoutAt = &at
+		h.TimeoutAt = &at
 	}
 
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{a.TaskID}}, quiet: true}
+	return h
+}
 
-	if a.IsDurable {
-		op.locks.durables = []uuid.UUID{a.TaskID}
+// assignAllGuarded is assign for a write sent in one round trip (PassContext.OneTrip): every
+// assignment goes in one statement (AssignTasksGuarded) that guards itself against the rows the
+// write locked earlier in the batch, so no guard runs in Go and the pass is planned and executed
+// once. An assignment whose guard did not hold appends nothing, sends nothing and is left out of
+// what the pass wrote.
+func (ps *pass) assignAllGuarded(ctx context.Context, as []Assignment) *writeOp {
+	op := &writeOp{quiet: true}
+
+	for _, a := range as {
+		op.locks.tasks = append(op.locks.tasks, a.TaskID)
+
+		if a.IsDurable {
+			op.locks.durables = append(op.locks.durables, a.TaskID)
+		}
 	}
 
-	var (
-		event *AppendedEvent
-		build *dispatchRead
-	)
+	events := make([]*AppendedEvent, len(as))
+	builds := make([]*dispatchRead, len(as))
 
 	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		payload, err := Frame(TaskAssignedHeader{
-			WorkerID:        a.WorkerID,
-			ProcessID:       a.ProcessID,
-			Attempt:         a.Attempt,
-			At:              ps.Now,
-			InvocationCount: a.InvocationCount,
-			TimeoutAt:       timeoutAt,
-			ConcurrencyHeld: nonNil(a.ConcurrencyHeld),
-			RateLimits:      nonNil(a.RateLimits),
-		}, nil)
+		params := sqlcv2.AssignTasksGuardedParams{
+			TenantID:          ps.Namespace.TenantID,
+			TenantNamespaceID: ps.Placement.TenantNamespaceID,
+			Kind:              int16(EventKindTaskAssigned),
+			ChunkID:           ps.Placement.ChunkID,
+		}
 
-		if err != nil {
-			return err
+		for i, a := range as {
+			header := ps.assignedHeader(a)
+			payload, err := Frame(header, nil)
+
+			if err != nil {
+				return err
+			}
+
+			params.Ids = append(params.Ids, a.TaskID)
+			params.Attempts = append(params.Attempts, a.Attempt)
+			params.IsDurables = append(params.IsDurables, a.IsDurable)
+			params.WorkerIds = append(params.WorkerIds, a.WorkerID)
+			params.TimeoutAts = append(params.TimeoutAts, nullTimestamptz(header.TimeoutAt))
+			params.Payloads = append(params.Payloads, payload)
+			events[i] = newAppendedEvent(ps.Placement, a.TaskID, EventKindTaskAssigned, payload)
 		}
 
 		p.takeTransactionID()
+		res := ps.r.queries.AssignTasksGuarded(ctx, p.GenericChunk(ps.Placement.ChunkID), []sqlcv2.AssignTasksGuardedParams{params})
 
-		event = newAppendedEvent(ps.Placement, a.TaskID, EventKindTaskAssigned, payload)
-		res := ps.r.queries.AssignTaskGuarded(ctx, p.Chunk(ps.Placement.ChunkID), []sqlcv2.AssignTaskGuardedParams{{
-			WorkerID:          a.WorkerID,
-			TimeoutAt:         nullTimestamptz(timeoutAt),
-			ChunkID:           ps.Placement.ChunkID,
-			ID:                a.TaskID,
-			TenantID:          ps.Namespace.TenantID,
-			Attempt:           a.Attempt,
-			IsDurable:         a.IsDurable,
-			TenantNamespaceID: ps.Placement.TenantNamespaceID,
-			Kind:              int16(EventKindTaskAssigned),
-			Payload:           payload,
-		}})
-		event.guarded = func(e *AppendedEvent) (found bool, err error) {
-			err = readMany(res.Query, func(row *sqlcv2.AssignTaskGuardedRow) {
-				e.ID, e.InsertedAt, found = row.ID, row.InsertedAt.Time, true
-			})
+		// the statement's one result is read with the first event, the rest look theirs up in it
+		var written map[uuid.UUID]*sqlcv2.AssignTasksGuardedRow
 
-			return found, err
+		for _, e := range events {
+			e.guarded = func(e *AppendedEvent) (bool, error) {
+				var err error
+
+				if written == nil {
+					written = make(map[uuid.UUID]*sqlcv2.AssignTasksGuardedRow, len(events))
+					err = readMany(res.Query, func(row *sqlcv2.AssignTasksGuardedRow) { written[row.TopicID] = row })
+				}
+
+				row, ok := written[e.TopicID]
+
+				if ok {
+					e.ID, e.InsertedAt = row.ID, row.InsertedAt.Time
+				}
+
+				return ok, err
+			}
 		}
-		w.events = append(w.events, event)
 
-		build = ps.queueDispatch(ctx, p, a)
+		w.events = append(w.events, events...)
+
+		for i, a := range as {
+			builds[i] = ps.queueDispatch(ctx, p, a)
+		}
 
 		return nil
 	}
 
-	dispatch := ps.readDispatchIf(a, &build, func() bool { return !event.missing })
-
 	op.read = func() error {
-		err := dispatch()
+		var err error
 
-		if event.missing {
-			op.err = refused(codeTaskNotActive, "task %s is no longer queued on attempt %d", a.TaskID, a.Attempt)
+		for i, a := range as {
+			e := events[i]
+			err = firstErr(err, ps.readDispatchIf(a, &builds[i], func() bool { return !e.missing })())
 		}
+
+		// what the pass wrote is what it applies, in id order
+		op.events = slices.DeleteFunc(op.events, func(e *AppendedEvent) bool { return e.missing })
+		slices.SortFunc(op.events, func(a, b *AppendedEvent) int { return cmp.Compare(a.ID, b.ID) })
 
 		return err
 	}
@@ -875,7 +980,7 @@ func (ps *pass) assignGuarded(ctx context.Context, a Assignment) *writeOp {
 	return op
 }
 
-// assignmentLostGuarded is assignmentLost for a write sent in one round trip (assignGuarded).
+// assignmentLostGuarded is assignmentLost for a write sent in one round trip (assignAllGuarded).
 func (ps *pass) assignmentLostGuarded(ctx context.Context, a Assignment) *writeOp {
 	op := &writeOp{locks: locks{tasks: []uuid.UUID{a.TaskID}}, quiet: true}
 

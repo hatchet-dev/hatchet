@@ -19,28 +19,41 @@ INSERT INTO v2_stream_event (
 )
 RETURNING id, inserted_at;
 
--- name: AssignTaskGuarded :batchmany
--- The scheduler's TASK_ASSIGNED with its guard in SQL, for a write that is sent in one round trip:
--- the event is appended and the rows projected only while the task is still QUEUED on the attempt
--- the decision was made for (and, durable, still has its log). The write locks the rows earlier in
--- the same batch, so the guard reads them as this transaction holds them. No row: the decision was
--- stale and nothing was written.
-WITH guarded AS (
+-- name: AssignTasksGuarded :batchmany
+-- The scheduler's TASK_ASSIGNED for every assignment of a pass, with its guard in SQL, in one
+-- statement, so the pass is planned and executed once instead of once per task: each task's event
+-- is appended and its rows projected only while it is still QUEUED on the attempt the decision was
+-- made for (and, durable, still has its log). The write locks the rows earlier in the same batch,
+-- in id order. A task missing from the result was stale and nothing was written for it.
+WITH input AS (
     SELECT
-        t.id
+        unnest(@ids::uuid[]) AS id,
+        unnest(@attempts::integer[]) AS attempt,
+        unnest(@is_durables::boolean[]) AS is_durable,
+        unnest(@worker_ids::uuid[]) AS worker_id,
+        unnest(@timeout_ats::timestamptz[]) AS timeout_at,
+        unnest(@payloads::bytea[]) AS payload
+), guarded AS (
+    SELECT
+        t.id,
+        input.is_durable,
+        input.worker_id,
+        input.timeout_at,
+        input.payload
     FROM
         v2_active_runs t
+    JOIN
+        input ON input.id = t.id
     WHERE
-        t.id = @id::uuid
-        AND t.tenant_id = @tenant_id::uuid
+        t.tenant_id = @tenant_id::uuid
         AND t.status = 'QUEUED'
-        AND t.retry_count + t.internal_retry_count = @attempt::integer
+        AND t.retry_count + t.internal_retry_count = input.attempt
         AND (
-            NOT @is_durable::boolean
+            NOT input.is_durable
             OR EXISTS (
                 SELECT 1
                 FROM v2_durable_task d
-                WHERE d.task_id = @id::uuid AND d.tenant_id = @tenant_id::uuid
+                WHERE d.task_id = t.id AND d.tenant_id = @tenant_id::uuid
             )
         )
 ), e AS (
@@ -54,10 +67,12 @@ WITH guarded AS (
         @tenant_namespace_id::bigint,
         guarded.id,
         @kind::smallint,
-        @payload::bytea
+        guarded.payload
     FROM
         guarded
-    RETURNING id, inserted_at
+    ORDER BY
+        guarded.id
+    RETURNING id, topic_id, inserted_at
 ), invocation AS (
     UPDATE
         v2_durable_task d
@@ -67,27 +82,32 @@ WITH guarded AS (
         chunk_ranges = v2_append_chunk(d.chunk_ranges, @chunk_id::bigint)
     FROM
         e
+    JOIN
+        guarded ON guarded.id = e.topic_id
     WHERE
-        d.task_id = @id::uuid
-        AND @is_durable::boolean
+        d.task_id = e.topic_id
+        AND guarded.is_durable
+), assigned AS (
+    UPDATE
+        v2_active_runs t
+    SET
+        status = 'ASSIGNED',
+        worker_id = guarded.worker_id,
+        assigned_at = now(),
+        timeout_at = guarded.timeout_at,
+        last_event_id = e.id,
+        chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
+    FROM
+        e
+    JOIN
+        guarded ON guarded.id = e.topic_id
+    WHERE
+        t.id = e.topic_id
 )
-UPDATE
-    v2_active_runs t
-SET
-    status = 'ASSIGNED',
-    worker_id = @worker_id::uuid,
-    assigned_at = now(),
-    timeout_at = sqlc.narg('timeout_at')::timestamptz,
-    last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(t.chunk_ranges, @chunk_id::bigint)
-FROM
-    e
-WHERE
-    t.id = @id::uuid
-RETURNING e.id, e.inserted_at;
+SELECT e.topic_id, e.id, e.inserted_at FROM e;
 
 -- name: AssignmentLostGuarded :batchmany
--- The scheduler's TASK_ASSIGNMENT_LOST with its guard in SQL (AssignTaskGuarded): appended only
+-- The scheduler's TASK_ASSIGNMENT_LOST with its guard in SQL (AssignTasksGuarded): appended only
 -- while the task is still ASSIGNED on the attempt the decision was made for. No row: stale.
 WITH guarded AS (
     SELECT

@@ -3,7 +3,10 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -12,252 +15,123 @@ import (
 	"github.com/rs/zerolog"
 )
 
-func TestMultiplexedListener_SubscribeUnsubscribe(t *testing.T) {
+func newTestListener() *multiplexedListener {
 	logger := zerolog.Nop()
-	m := &multiplexedListener{
-		subscribers: make(map[string][]chan *PubSubMessage),
-		l:           &logger,
-	}
 
-	// Test subscribing to a queue
-	queueName := "test-queue"
-	ch := m.subscribe(queueName)
+	return &multiplexedListener{subscribers: make(map[string][]*subscriber), l: &logger}
+}
 
-	if ch == nil {
-		t.Fatal("Expected channel to be returned")
-	}
+// collector is a subscriber that keeps the payloads it is handed.
+type collector struct {
+	mu  sync.Mutex
+	got []string
+}
 
-	// Check that the subscriber was added
-	m.subscribersMu.RLock()
-	subscribers, exists := m.subscribers[queueName]
-	m.subscribersMu.RUnlock()
+func (c *collector) subscriber(inline bool) *subscriber {
+	return &subscriber{ctx: context.Background(), inline: inline, f: func(_ context.Context, msg *PubSubMessage) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 
-	if !exists {
-		t.Fatal("Expected queue to exist in subscribers map")
-	}
+		c.got = append(c.got, string(msg.Payload))
 
-	if len(subscribers) != 1 {
-		t.Fatalf("Expected 1 subscriber, got %d", len(subscribers))
-	}
+		return nil
+	}}
+}
 
-	// Test unsubscribing
-	m.unsubscribe(queueName, ch)
+func (c *collector) waitFor(t *testing.T, n int) []string {
+	t.Helper()
 
-	m.subscribersMu.RLock()
-	_, exists = m.subscribers[queueName]
-	m.subscribersMu.RUnlock()
+	deadline := time.Now().Add(5 * time.Second)
 
-	if exists {
-		t.Fatal("Expected queue to be removed from subscribers map after unsubscribe")
-	}
+	for {
+		c.mu.Lock()
+		got := slices.Clone(c.got)
+		c.mu.Unlock()
 
-	// Channel should be closed
-	select {
-	case _, ok := <-ch:
-		if ok {
-			t.Fatal("Expected channel to be closed")
+		if len(got) >= n || time.Now().After(deadline) {
+			if len(got) != n {
+				t.Fatalf("expected %d messages, got %d", n, len(got))
+			}
+
+			return got
 		}
-	default:
-		t.Fatal("Expected channel to be closed")
+
+		time.Sleep(time.Millisecond)
 	}
 }
 
-func TestMultiplexedListener_MultipleSubscribers(t *testing.T) {
-	logger := zerolog.Nop()
-	m := &multiplexedListener{
-		subscribers: make(map[string][]chan *PubSubMessage),
-		l:           &logger,
+func TestMultiplexedListener_SubscribeUnsubscribe(t *testing.T) {
+	m := newTestListener()
+	a, b := (&collector{}).subscriber(false), (&collector{}).subscriber(true)
+
+	m.subscribe(testQueueName, a)
+	m.subscribe(testQueueName, b)
+
+	if len(m.subscribers[testQueueName]) != 2 {
+		t.Fatalf("expected 2 subscribers, got %d", len(m.subscribers[testQueueName]))
 	}
 
-	queueName := "test-queue"
+	m.unsubscribe(testQueueName, a)
 
-	// Subscribe multiple channels to the same queue
-	ch1 := m.subscribe(queueName)
-	ch2 := m.subscribe(queueName)
-	ch3 := m.subscribe(queueName)
-
-	// Check that all subscribers were added
-	m.subscribersMu.RLock()
-	subscribers, exists := m.subscribers[queueName]
-	m.subscribersMu.RUnlock()
-
-	if !exists {
-		t.Fatal("Expected queue to exist in subscribers map")
+	if len(m.subscribers[testQueueName]) != 1 || m.subscribers[testQueueName][0] != b {
+		t.Fatal("expected only the other subscriber to remain")
 	}
 
-	if len(subscribers) != 3 {
-		t.Fatalf("Expected 3 subscribers, got %d", len(subscribers))
-	}
+	m.unsubscribe(testQueueName, b)
 
-	// Unsubscribe one channel
-	m.unsubscribe(queueName, ch2)
-
-	m.subscribersMu.RLock()
-	subscribers, exists = m.subscribers[queueName]
-	m.subscribersMu.RUnlock()
-
-	if !exists {
-		t.Fatal("Expected queue to still exist in subscribers map")
-	}
-
-	if len(subscribers) != 2 {
-		t.Fatalf("Expected 2 subscribers after unsubscribe, got %d", len(subscribers))
-	}
-
-	// Clean up remaining channels
-	m.unsubscribe(queueName, ch1)
-	m.unsubscribe(queueName, ch3)
-
-	m.subscribersMu.RLock()
-	_, exists = m.subscribers[queueName]
-	m.subscribersMu.RUnlock()
-
-	if exists {
-		t.Fatal("Expected queue to be removed from subscribers map after all unsubscribes")
+	if _, ok := m.subscribers[testQueueName]; ok {
+		t.Fatal("expected the queue to be removed after its last unsubscribe")
 	}
 }
 
 func TestMultiplexedListener_PublishToSubscribers(t *testing.T) {
-	logger := zerolog.Nop()
-	m := &multiplexedListener{
-		subscribers: make(map[string][]chan *PubSubMessage),
-		l:           &logger,
+	m := newTestListener()
+	var async, inline collector
+
+	m.subscribe(testQueueName, async.subscriber(false))
+	m.subscribe(testQueueName, inline.subscriber(true))
+	m.subscribe("other-queue", (&collector{}).subscriber(true))
+
+	m.publishToSubscribers(&PubSubMessage{QueueName: testQueueName, Payload: []byte("test-payload")})
+
+	if got := inline.waitFor(t, 1); got[0] != "test-payload" {
+		t.Fatalf("inline subscriber got %q", got[0])
 	}
 
-	queueName := "test-queue"
-	testPayload := []byte("test-payload")
-
-	// Subscribe to the queue
-	ch1 := m.subscribe(queueName)
-	ch2 := m.subscribe(queueName)
-
-	// Create a test message
-	msg := &PubSubMessage{
-		QueueName: queueName,
-		Payload:   testPayload,
+	if got := async.waitFor(t, 1); got[0] != "test-payload" {
+		t.Fatalf("subscriber got %q", got[0])
 	}
-
-	// Publish the message
-	m.publishToSubscribers(msg)
-
-	// Both subscribers should receive the message
-	select {
-	case receivedMsg := <-ch1:
-		if receivedMsg.QueueName != queueName {
-			t.Errorf("Expected queue name %s, got %s", queueName, receivedMsg.QueueName)
-		}
-		if string(receivedMsg.Payload) != string(testPayload) {
-			t.Errorf("Expected payload %s, got %s", string(testPayload), string(receivedMsg.Payload))
-		}
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("Expected to receive message on ch1")
-	}
-
-	select {
-	case receivedMsg := <-ch2:
-		if receivedMsg.QueueName != queueName {
-			t.Errorf("Expected queue name %s, got %s", queueName, receivedMsg.QueueName)
-		}
-		if string(receivedMsg.Payload) != string(testPayload) {
-			t.Errorf("Expected payload %s, got %s", string(testPayload), string(receivedMsg.Payload))
-		}
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("Expected to receive message on ch2")
-	}
-
-	// Clean up
-	m.unsubscribe(queueName, ch1)
-	m.unsubscribe(queueName, ch2)
 }
 
 func TestMultiplexedListener_PublishToNonExistentQueue(t *testing.T) {
-	logger := zerolog.Nop()
-	m := &multiplexedListener{
-		subscribers: make(map[string][]chan *PubSubMessage),
-		l:           &logger,
-	}
-
-	// Create a test message for a queue with no subscribers
-	msg := &PubSubMessage{
-		QueueName: "non-existent-queue",
-		Payload:   []byte("test-payload"),
-	}
-
-	// This should not panic or error
-	m.publishToSubscribers(msg)
+	newTestListener().publishToSubscribers(&PubSubMessage{QueueName: "non-existent-queue", Payload: []byte("test-payload")})
 }
 
-func TestMultiplexedListener_ConcurrentAccess(t *testing.T) {
-	logger := zerolog.Nop()
-	m := &multiplexedListener{
-		subscribers: make(map[string][]chan *PubSubMessage),
-		l:           &logger,
-	}
-
-	queueName := "test-queue"
-	numGoroutines := 10
-	messagesPerGoroutine := 10 // Reduced for faster test
+func TestMultiplexedListener_ConcurrentSubscribersAndPublishers(t *testing.T) {
+	m := newTestListener()
+	collectors := make([]*collector, 10)
 
 	var wg sync.WaitGroup
-	var setupWg sync.WaitGroup
-	receivedCount := int64(0)
-	var mu sync.Mutex
 
-	// Start multiple subscribers
-	for i := range numGoroutines {
-		_ = i // Use the variable to avoid unused variable warning
-		wg.Add(1)
-		setupWg.Add(1)
-		go func() {
-			defer wg.Done()
-			ch := m.subscribe(queueName)
-			defer m.unsubscribe(queueName, ch)
-
-			// Signal that this subscriber is ready
-			setupWg.Done()
-
-			for range messagesPerGoroutine {
-				select {
-				case <-ch:
-					mu.Lock()
-					receivedCount++
-					mu.Unlock()
-				case <-time.After(1 * time.Second):
-					t.Errorf("Timeout waiting for message")
-					return
-				}
-			}
-		}()
+	for i := range collectors {
+		collectors[i] = &collector{}
+		wg.Go(func() { m.subscribe(testQueueName, collectors[i].subscriber(i%2 == 0)) })
 	}
-
-	// Wait for all subscribers to be set up
-	setupWg.Wait()
-
-	// Start publisher
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for range messagesPerGoroutine {
-			msg := &PubSubMessage{
-				QueueName: queueName,
-				Payload:   []byte("test-payload"),
-			}
-			m.publishToSubscribers(msg)
-			// Small delay to allow message processing
-			time.Sleep(time.Millisecond)
-		}
-	}()
 
 	wg.Wait()
 
-	// Each message should be received by all subscribers
-	expectedCount := int64(numGoroutines * messagesPerGoroutine)
-	mu.Lock()
-	actualCount := receivedCount
-	mu.Unlock()
+	for range 10 {
+		wg.Go(func() {
+			for range 10 {
+				m.publishToSubscribers(&PubSubMessage{QueueName: testQueueName, Payload: []byte("test-payload")})
+			}
+		})
+	}
 
-	if actualCount != expectedCount {
-		t.Errorf("Expected %d messages received, got %d", expectedCount, actualCount)
+	wg.Wait()
+
+	for _, c := range collectors {
+		c.waitFor(t, 100)
 	}
 }
 
@@ -373,4 +247,24 @@ func createJSONPayload(size int) string {
 	}
 	bytes, _ := json.Marshal(payload)
 	return string(bytes)
+}
+
+func TestMultiplexedListener_NoSubscriberDropsABurst(t *testing.T) {
+	m := newTestListener()
+	var async, inline collector
+
+	m.subscribe("wakeups", async.subscriber(false))
+	m.subscribe("wakeups", inline.subscriber(true))
+
+	for i := range 1000 {
+		m.publishToSubscribers(&PubSubMessage{QueueName: "wakeups", Payload: json.RawMessage(strconv.Itoa(i))})
+	}
+
+	async.waitFor(t, 1000)
+
+	for i, payload := range inline.waitFor(t, 1000) {
+		if payload != strconv.Itoa(i) {
+			t.Fatalf("inline message %d out of order: %s", i, payload)
+		}
+	}
 }

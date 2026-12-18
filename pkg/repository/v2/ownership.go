@@ -150,6 +150,8 @@ type schedulerRepository struct {
 	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
 	views  *viewController
 	pubsub msgqueue.PubSub
+	// dispatch publishes the scheduler's pushes off the pass, packed (dispatchQueue)
+	dispatch dispatchQueue
 	// dropped is the set of chunk ids this process has found without a Postgres copy (06-offload.md):
 	// an assignment of a task created in one of them is built without the inline input read
 	dropped sync.Map
