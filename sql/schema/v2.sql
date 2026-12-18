@@ -1536,6 +1536,146 @@ CREATE TABLE v2_olap_stream_bytes_minute (
 ) PARTITION BY RANGE (bucket);
 
 -- -----------------------------------------------------------------------------------------------------
+-- 5d. Logs
+-- -----------------------------------------------------------------------------------------------------
+
+CREATE TYPE v2_log_line_level AS ENUM (
+    'DEBUG',
+    'INFO',
+    'WARN',
+    'ERROR'
+);
+
+-- v2_log_line is the lines a task logs through the SDK (PutLog). it is not a projection of the event log:
+-- the ingest process inserts the lines directly, in batches, best effort. a batch that fails is logged
+-- and dropped, nothing retries it and nothing points at it from the log. a line's time is its id.
+CREATE TABLE v2_log_line (
+    tenant_id            uuid              NOT NULL,  -- the authorization filter of every query
+    -- v2_tenant_namespace.id; the first column of the tenant-wide index
+    tenant_namespace_id  bigint            NOT NULL,
+    task_id              uuid              NOT NULL,  -- the run the line belongs to
+    task_version_id      uuid              NOT NULL,  -- the run's version: workflow_ids
+    -- UUIDv7 minted at ingest: the line's time and the sort key; since / until are id bounds
+    id                   uuid              NOT NULL,
+    level                v2_log_line_level NOT NULL DEFAULT 'INFO',
+    message              text              NOT NULL,
+    metadata             jsonb,
+    -- the task's retry count when the line was put; the API's attempt is retry_count + 1
+    retry_count          integer           NOT NULL DEFAULT 0,
+    CONSTRAINT v2_log_line_pkey PRIMARY KEY (id),
+    CONSTRAINT v2_log_line_id_uuid7_check CHECK (v2_is_uuid7(id))
+) PARTITION BY RANGE (id);
+
+-- a task's page of lines, oldest or newest first, since / until as id bounds
+CREATE INDEX v2_log_line_task_idx ON v2_log_line (task_id, id);
+-- the tenant's logs page: the namespace's lines newest first (a tenant-wide page merges one range per
+-- namespace, as the run list does). the level, search and version filters are predicates on the walk
+-- of the window, not index columns: a page reads the lines of its window once, and a level column
+-- would serve only the level-only filter.
+CREATE INDEX v2_log_line_namespace_idx ON v2_log_line (tenant_namespace_id, id);
+
+-- v2_log_line_minute counts a namespace's lines per level in the minute of their id, per task version.
+-- +1 per line inserted, written by the insert statement itself. the logs point metrics read it when
+-- their filters are levels and workflow ids, and count the table when they search or name tasks.
+CREATE TABLE v2_log_line_minute (
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    -- date_bin('1 minute', v2_uuid7_timestamp(line id), epoch)
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    debug_count          bigint      NOT NULL DEFAULT 0,
+    info_count           bigint      NOT NULL DEFAULT 0,
+    warn_count           bigint      NOT NULL DEFAULT 0,
+    error_count          bigint      NOT NULL DEFAULT 0,
+    CONSTRAINT v2_log_line_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id)
+) PARTITION BY RANGE (bucket);
+
+-- deltas that get applied to v2_log_line_minute periodically. readers should union with it
+CREATE TABLE v2_log_line_minute_delta (
+    id                   bigint      GENERATED ALWAYS AS IDENTITY,
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    debug_count          integer     NOT NULL DEFAULT 0,
+    info_count           integer     NOT NULL DEFAULT 0,
+    warn_count           integer     NOT NULL DEFAULT 0,
+    error_count          integer     NOT NULL DEFAULT 0,
+    CONSTRAINT v2_log_line_minute_delta_pkey PRIMARY KEY (id)
+) WITH (
+    autovacuum_vacuum_scale_factor = 0,
+    autovacuum_vacuum_threshold = 1000,
+    autovacuum_analyze_scale_factor = 0,
+    autovacuum_analyze_threshold = 1000,
+    autovacuum_vacuum_cost_delay = 0
+);
+
+CREATE INDEX v2_log_line_minute_delta_namespace_idx ON v2_log_line_minute_delta (tenant_namespace_id, bucket);
+
+-- -----------------------------------------------------------------------------------------------------
+-- 5e. Traces
+-- -----------------------------------------------------------------------------------------------------
+
+CREATE TYPE v2_otel_span_kind AS ENUM (
+    'UNSPECIFIED',
+    'INTERNAL',
+    'SERVER',
+    'CLIENT',
+    'PRODUCER',
+    'CONSUMER'
+);
+
+CREATE TYPE v2_otel_status_code AS ENUM (
+    'UNSET',
+    'OK',
+    'ERROR'
+);
+
+-- v2_otel_span is one span of a tenant's traces: the spans the SDKs export to the engine's OTLP endpoint,
+-- and the engine's own spans of a run's lifecycle (hatchet.engine.*), which the OLAP writer derives from
+-- the log after each batch it applies, with ids derived from the run id and attempt, so a replay writes
+-- the same rows. spans are the tenant's, not a namespace's: an export carries a tenant alone. writes are
+-- best effort and not guarded by a pointer: a duplicate is the conflict, a lost span stays lost. a span is
+-- read by trace, found through the lookup below. range-partitioned by day on start_time, created and
+-- dropped with the OLAP tables.
+CREATE TABLE v2_otel_span (
+    tenant_id            uuid                NOT NULL,
+    trace_id             bytea               NOT NULL,                    -- 16 bytes
+    span_id              bytea               NOT NULL,                    -- 8 bytes
+    parent_span_id       bytea,                                           -- NULL on a root span
+    name                 text                NOT NULL,
+    kind                 v2_otel_span_kind   NOT NULL DEFAULT 'UNSPECIFIED',
+    service_name         text                NOT NULL DEFAULT 'unknown',  -- the resource's service.name
+    status_code          v2_otel_status_code NOT NULL DEFAULT 'UNSET',
+    status_message       text,
+    duration_ns          bigint              NOT NULL DEFAULT 0,
+    resource_attributes  jsonb,
+    span_attributes      jsonb,
+    scope_name           text,
+    scope_version        text,
+    -- the task the span is about (hatchet.step_run_id)
+    run_id               uuid,
+    -- what the API calls the run: a step's DAG run, else the task itself
+    workflow_run_id      uuid,
+    attempt              integer             NOT NULL DEFAULT 0,
+    start_time           timestamptz         NOT NULL,
+    CONSTRAINT v2_otel_span_pkey PRIMARY KEY (tenant_id, trace_id, start_time, span_id)
+) PARTITION BY RANGE (start_time);
+
+-- v2_otel_trace_lookup finds a run's trace: one row per (run, attempt, trace) a span named, under the task
+-- id and under the workflow run id. the read takes the highest attempt's newest trace. range-partitioned by
+-- the run id's day, so a run's rows go with its day.
+CREATE TABLE v2_otel_trace_lookup (
+    tenant_id   uuid        NOT NULL,
+    run_id      uuid        NOT NULL,  -- UUIDv7
+    attempt     integer     NOT NULL,
+    trace_id    bytea       NOT NULL,
+    start_time  timestamptz NOT NULL,  -- the first span's start that named the trace
+    CONSTRAINT v2_otel_trace_lookup_pkey PRIMARY KEY (run_id, attempt, trace_id),
+    CONSTRAINT v2_otel_trace_lookup_run_id_uuid7_check CHECK (v2_is_uuid7(run_id))
+) PARTITION BY RANGE (run_id);
+
+-- -----------------------------------------------------------------------------------------------------
 -- 6. Durable streams
 -- -----------------------------------------------------------------------------------------------------
 --
