@@ -1487,11 +1487,11 @@ func (r *olapRepository) CountChildren(ctx context.Context, tenantID uuid.UUID, 
 	return out, nil
 }
 
-// The metrics (5c of sql/schema/v2.sql): the aggregate and its unfolded deltas summed over the
+// The metrics (section 7 of sql/schema/v2.sql): the aggregate and its unfolded deltas summed over the
 // window in the tail's snapshot, then the tail merged: the table rows of the tail's topics leave the
 // sums (the aggregate counted them in their table state) and the same rows with the tail laid over
 // enter them, so the current minute is exact up to the snapshot. Both count the rows that are not
-// a DAG's step (NOT is_step: a DAG of n steps counts 1, as in v1; 5c of sql/schema/v2.sql).
+// a DAG's step (NOT is_step: a DAG of n steps counts 1, as in v1; section 7 of sql/schema/v2.sql).
 
 func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, opts ListRunsOpts) (map[sqlcv2.V2OlapRunStatus]int64, error) {
 	counts := make(map[sqlcv2.V2OlapRunStatus]int64)

@@ -1902,10 +1902,10 @@ type SumOLAPRunMinutesRow struct {
 	Evicted   int64 `json:"evicted"`
 }
 
-// The metrics (5c of sql/schema/v2.sql): the aggregate rows and the unfolded deltas of the window,
+// The metrics (section 7 of sql/schema/v2.sql): the aggregate rows and the unfolded deltas of the window,
 // summed in one snapshot, over whole minutes of creation [since, until) as v1 rounds its window
 // (since down, until up); the counted rows only (NOT is_step: a DAG run counts once and its steps not
-// at all, as v1 counts the rows of v1_runs_olap; 5c of sql/schema/v2.sql).
+// at all, as v1 counts the rows of v1_runs_olap; section 7 of sql/schema/v2.sql).
 // The tail is merged by the caller: the table rows of its topics leave the sums, the merged rows
 // enter them (StatusCounts, PointMetrics in olap_read.go).
 func (q *Queries) SumOLAPRunMinutes(ctx context.Context, db DBTX, arg SumOLAPRunMinutesParams) (*SumOLAPRunMinutesRow, error) {

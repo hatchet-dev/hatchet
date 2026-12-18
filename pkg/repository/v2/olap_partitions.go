@@ -15,7 +15,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// The day partitions of the OLAP tables (5b and 5c of sql/schema/v2.sql): v2_olap_run and
+// The day partitions of the OLAP tables (sections 6 and 7 of sql/schema/v2.sql): v2_olap_run and
 // v2_olap_event by the UUIDv7 day of their id, the four minute aggregates by the day of their
 // bucket, which for the run and event aggregates is the day of the row's id. They are created
 // ahead of time by EnsurePartitions (the OLAP controller at start, its maintenance pass, the

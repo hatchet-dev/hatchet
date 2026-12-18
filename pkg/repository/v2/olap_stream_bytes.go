@@ -24,7 +24,7 @@ type TenantStreamBytes struct {
 }
 
 // AddStreamBytes adds each tenant's bytes to the current minute's row of v2_olap_stream_bytes_minute
-// on the tenant's default namespace, where a stream's events are (5c of sql/schema/v2.sql; the one
+// on the tenant's default namespace, where a stream's events are (section 7 of sql/schema/v2.sql; the one
 // aggregate without a delta table: each process adds its totals once per flush interval, as v1's
 // AddStreamBytes). A tenant whose default namespace is not placed is no v2 tenant and is dropped
 // with a warning; a minute whose day partition does not exist yet has it created and the flush

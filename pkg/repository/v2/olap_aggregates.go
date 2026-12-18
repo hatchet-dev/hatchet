@@ -16,7 +16,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// The continuous aggregates of the OLAP tables (5c of sql/schema/v2.sql, 05b-olap-core.md): the
+// The continuous aggregates of the OLAP tables (section 7 of sql/schema/v2.sql, 05b-olap-core.md): the
 // writer's statements append a delta per inserted row and per status change (v2_olap_run_minute,
 // the runs of a creation minute by status; v2_olap_run_event_minute, the transitions of a creation
 // minute's task rows) and per user event (v2_olap_event_minute), the compactor below folds each

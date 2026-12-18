@@ -162,7 +162,7 @@ type RunRow struct {
 	IsDAG     bool
 	IsDurable bool
 	// IsStep is a DAG's step: a run of a step definition under its DAG run. The metrics count the
-	// rows that are not (a DAG of n steps counts 1, as in v1; 5c of sql/schema/v2.sql)
+	// rows that are not (a DAG of n steps counts 1, as in v1; section 7 of sql/schema/v2.sql)
 	IsStep bool
 	// IsRoot is a root of the spawn tree (root_task_id = id in the header): what the default run
 	// list shows; a DAG's steps are not roots
@@ -1134,6 +1134,15 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 			}
 
 			tt := t.topic(row.TopicID)
+
+			// a second TASK_CREATED on a topic is a durable replay: the task restarts, and what
+			// the first generation's events left on the topic no longer holds (the earliest start
+			// does, as in the writer's row)
+			if tt.lastID != 0 {
+				tt.status, tt.worker, tt.workerSet, tt.attempt = nil, nil, false, nil
+				tt.finish, tt.err, tt.finalID, tt.finalChunk = nil, nil, nil, nil
+			}
+
 			tt.created = &RunRow{
 				ID:                 row.TopicID,
 				TenantID:           t.ns.TenantID,
@@ -1226,6 +1235,12 @@ func (tt *tailTopic) lifecycle(row EventRow) error {
 		return nil
 	}
 
+	if row.Kind == EventKindTaskEvicted {
+		// not a final event: the task reads RUNNING (set above) and its worker stays until the
+		// restore's TASK_REQUEUED
+		return nil
+	}
+
 	// TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED, TASK_SKIPPED: the final event
 	var h ReportHeader
 
@@ -1267,6 +1282,13 @@ func (tt *tailTopic) apply(row *RunRow) *RunRow {
 	}
 
 	out := *row
+
+	// a TASK_CREATED above the row's pointer re-created the task (a durable replay): the row
+	// restarts as the writer's InsertOLAPRun restarts it, before the tail's later events apply
+	if tt.created != nil && tt.created.CreatedEventID > row.LastEventID {
+		out.Status = sqlcv2.V2OlapRunStatusQUEUED
+		out.WorkerID, out.FinishedAt, out.ErrorMessage, out.FinalizedEventID, out.FinalizedChunkID = nil, nil, nil, nil, nil
+	}
 
 	if tt.status != nil {
 		out.Status = *tt.status

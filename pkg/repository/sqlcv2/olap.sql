@@ -9,7 +9,7 @@
 -- (ReadTopicLifecycle), one pipelined batch per page. The event row holds the search columns and the
 -- locator of its one log row, whose header (webhook name, scope) and body are read by primary key.
 --
--- The continuous aggregates (5c of sql/schema/v2.sql): every statement below that inserts a run row
+-- The continuous aggregates (section 7 of sql/schema/v2.sql): every statement below that inserts a run row
 -- or changes its status writes the change to v2_olap_run_minute_delta (the runs of a creation minute
 -- by their current status) and the transition to v2_olap_run_event_minute_delta (how many runs of a
 -- creation minute entered each status, plus-one only, task rows only) in the same statement, from
@@ -24,11 +24,26 @@
 -- of the six tables together.
 
 -- name: InsertOLAPRun :batchexec
--- Projection of TASK_CREATED. The conflict is a replay, and writes no delta: a run enters the status
--- aggregate once, as QUEUED in the minute of its creation, under its step flag (a DAG's step is a
--- row the metrics leave out; the readers count WHERE NOT is_step), and a task row (NOT is_dag) enters
--- the transition aggregate with one queued transition.
-WITH inserted AS (
+-- Projection of TASK_CREATED. A new row enters the status aggregate as QUEUED in the minute of its
+-- creation, under its step flag (a DAG's step is a row the metrics leave out; the readers count
+-- WHERE NOT is_step), and a task row (NOT is_dag) enters the transition aggregate with one queued
+-- transition. A row that exists is one of two things: a replay of the batch (the event is at or
+-- below the row's pointer), which changes nothing and writes no delta; or a durable replay, which
+-- re-creates the task on its topic with a new TASK_CREATED above the pointer: the row restarts as
+-- QUEUED with its final fields cleared (its next final event applies again), the status aggregate
+-- moves it from its status back to queued, the transition aggregate counts one more queued
+-- transition. `before` locks the row, as the lifecycle statements do, and both the insert and the
+-- restart are written against it (the insert WHERE NOT EXISTS, the restart a join) rather than as
+-- one ON CONFLICT upsert, because the CTEs of a statement run in no set order and a FOR UPDATE that
+-- runs after the upsert skips the row the statement itself changed, so the old status went
+-- unsubtracted. A concurrent writer inserting the same row (a predecessor's late batch) hits the
+-- insert's DO NOTHING; the other writer's row is the one.
+WITH before AS (
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status, last_event_id
+    FROM v2_olap_run
+    WHERE id = @id::uuid
+    FOR UPDATE
+), inserted AS (
     INSERT INTO v2_olap_run (
         tenant_id,
         tenant_namespace_id,
@@ -46,7 +61,8 @@ WITH inserted AS (
         created_event_id,
         idempotency_key,
         additional_metadata
-    ) VALUES (
+    )
+    SELECT
         @tenant_id::uuid,
         @tenant_namespace_id::bigint,
         @event_id::bigint,
@@ -63,19 +79,50 @@ WITH inserted AS (
         @event_id::bigint,
         sqlc.narg('idempotency_key')::text,
         sqlc.narg('additional_metadata')::jsonb
-    ) ON CONFLICT (id) DO NOTHING
+    WHERE
+        NOT EXISTS (SELECT 1 FROM before)
+    ON CONFLICT (id) DO NOTHING
     RETURNING tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag
+), restarted AS (
+    UPDATE
+        v2_olap_run r
+    SET
+        status = 'QUEUED',
+        worker_id = NULL,
+        finalized_event_id = NULL,
+        finalized_chunk_id = NULL,
+        finished_at = NULL,
+        last_event_id = @event_id::bigint
+    FROM
+        before b
+    WHERE
+        r.id = b.id
+        AND b.last_event_id < @event_id::bigint
+    RETURNING r.tenant_id, r.tenant_namespace_id, r.id, r.task_version_id, r.is_step, r.is_dag, b.status AS old_status
+), entered AS (
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, NULL::v2_olap_run_status AS old_status
+    FROM inserted
+    UNION ALL
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, old_status
+    FROM restarted
 ), status_delta AS (
-    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count)
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
     SELECT
         tenant_id,
         tenant_namespace_id,
         date_bin('1 minute', v2_uuid7_timestamp(id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
         task_version_id,
         is_step,
-        1
+        1 - COALESCE((old_status = 'QUEUED')::integer, 0),
+        -COALESCE((old_status = 'RUNNING')::integer, 0),
+        -COALESCE((old_status = 'COMPLETED')::integer, 0),
+        -COALESCE((old_status = 'FAILED')::integer, 0),
+        -COALESCE((old_status = 'CANCELLED')::integer, 0)
     FROM
-        inserted
+        entered
+    WHERE
+        old_status IS NULL
+        OR old_status <> 'QUEUED'
 )
 INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count)
 SELECT
@@ -86,7 +133,7 @@ SELECT
     is_step,
     1
 FROM
-    inserted
+    entered
 WHERE
     NOT is_dag;
 
@@ -340,12 +387,14 @@ WHERE
     AND NOT b.is_dag;
 
 -- name: UpdateOLAPRunEvicted :batchexec
--- Projection of TASK_EVICTED: the durable task's worker gave it up while it waits. The row keeps its
--- status (v2_olap_run_status has no EVICTED; the task reads RUNNING, as the API tells its clients),
--- so the status aggregate does not move; the transition aggregate counts one eviction for an event
--- above the pointer, which the event then moves.
+-- Projection of TASK_EVICTED: the durable task's worker gave it up while it waits. The task reads
+-- RUNNING (v2_olap_run_status has no EVICTED; the API tells its clients RUNNING), and an eviction
+-- follows an assignment, so an event above the pointer sets RUNNING as the assignment would (a
+-- delayed TASK_ASSIGNED behind it is then a no-op, as the pointer rule means it to be) and the
+-- transition aggregate counts the eviction, and the running transition when this is the event that
+-- made the row RUNNING. The worker stays on the row until the restore's TASK_REQUEUED clears it.
 WITH before AS (
-    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, last_event_id
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status, last_event_id
     FROM v2_olap_run
     WHERE id = @id::uuid
     FOR UPDATE
@@ -353,20 +402,40 @@ WITH before AS (
     UPDATE
         v2_olap_run r
     SET
+        status = CASE WHEN r.last_event_id < @event_id::bigint THEN 'RUNNING'::v2_olap_run_status ELSE r.status END,
         last_event_id = GREATEST(r.last_event_id, @event_id::bigint)
     FROM
         before b
     WHERE
         r.id = b.id
-    RETURNING r.id
+    RETURNING r.status
+), status_delta AS (
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    SELECT
+        b.tenant_id,
+        b.tenant_namespace_id,
+        date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        b.task_version_id,
+        b.is_step,
+        (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+        (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+        (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+        (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    FROM
+        before b,
+        updated u
+    WHERE
+        b.status <> u.status
 )
-INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, evicted_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, running_count, evicted_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
     date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     b.task_version_id,
     b.is_step,
+    (b.status <> u.status)::integer,
     1
 FROM
     before b,
@@ -377,8 +446,10 @@ WHERE
 
 -- name: InsertOLAPEvent :batchexec
 -- Projection of USER_EVENT_RECEIVED: the event is a topic of one event, so the row's pointer is the
--- event's own log id and, with chunk_id, the primary key of its header and body. The conflict is a
--- replay, and writes no delta; an inserted row is one event in the minute of its creation.
+-- event's own log id and, with chunk_id, the primary key of its header and body. The push wrote the
+-- row already (log.sql InsertOlapEvent, with its delta), so the conflict is the rule and writes no
+-- delta; a row the push did not write (a log replayed from before it did) is one event in the
+-- minute of its creation.
 WITH inserted AS (
     INSERT INTO v2_olap_event (
         tenant_id,
@@ -760,10 +831,10 @@ WHERE
 ORDER BY
     r.id DESC;
 
--- The metrics (5c of sql/schema/v2.sql): the aggregate rows and the unfolded deltas of the window,
+-- The metrics (section 7 of sql/schema/v2.sql): the aggregate rows and the unfolded deltas of the window,
 -- summed in one snapshot, over whole minutes of creation [since, until) as v1 rounds its window
 -- (since down, until up); the counted rows only (NOT is_step: a DAG run counts once and its steps not
--- at all, as v1 counts the rows of v1_runs_olap; 5c of sql/schema/v2.sql).
+-- at all, as v1 counts the rows of v1_runs_olap; section 7 of sql/schema/v2.sql).
 -- The tail is merged by the caller: the table rows of its topics leave the sums, the merged rows
 -- enter them (StatusCounts, PointMetrics in olap_read.go).
 

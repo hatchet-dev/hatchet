@@ -403,7 +403,7 @@ type ConfigFileRuntime struct {
 	V2OLAPTailInterval time.Duration `mapstructure:"v2OLAPTailInterval" json:"v2OLAPTailInterval,omitempty" default:"1s"`
 
 	// V2OLAPRetention is how long the v2 OLAP tables keep a day of runs, events and per-minute
-	// counts (5b and 5c of sql/schema/v2.sql): the v2 OLAP controller drops the day partitions
+	// counts (sections 6 and 7 of sql/schema/v2.sql): the v2 OLAP controller drops the day partitions
 	// whose day ended before now minus this, every 15 minutes, as v1's OLAP partition retention
 	// does with its own setting. v1's default is the default tenant retention period, 30 days.
 	V2OLAPRetention time.Duration `mapstructure:"v2OLAPRetention" json:"v2OLAPRetention,omitempty" default:"720h"`

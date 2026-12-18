@@ -42,10 +42,12 @@ type StreamPublish struct {
 	Messages   []StreamMessageBody
 }
 
-// StreamMessageBody is a message's payload, or the ref of one uploaded on its own.
+// StreamMessageBody is a message's payload, or the ref of one uploaded on its own, with the
+// uploaded payload's size (what the ref stands for; the usage counts it as published).
 type StreamMessageBody struct {
 	Payload    []byte
 	PayloadRef string
+	RefSize    int64
 }
 
 // StreamMessageHeader is STREAM_MESSAGE's.
@@ -108,8 +110,8 @@ type StreamState struct {
 }
 
 // PublishStream stores a producer's messages on the stream, created on its first publish, and
-// returns the payload bytes it stored. A message at or below the producer's last stored sequence is
-// a retry, and is skipped (and not counted).
+// returns the payload bytes it stored (an inline payload's length, a reference's RefSize). A message
+// at or below the producer's last stored sequence is a retry, and is skipped (and not counted).
 func (r *viewController) PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) (int64, error) {
 	// a stream's events are on the tenant's default namespace: its own namespace is part of its name
 	place, err := r.partitions.Resolve(ctx, tenantID, DefaultNamespace)
@@ -188,7 +190,7 @@ func (r *viewController) PublishStream(ctx context.Context, tenantID uuid.UUID, 
 				return err
 			}
 
-			stored += int64(len(m.Payload))
+			stored += int64(len(m.Payload)) + m.RefSize
 		}
 
 		r.queries.UpdateStreamPointer(ctx, p.DB(), []sqlcv2.UpdateStreamPointerParams{{EventSequence: place.EventSequence, ChunkID: place.ChunkID, TopicID: topicID}})

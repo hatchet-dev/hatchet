@@ -190,37 +190,15 @@ func startO11yUsage(sc *server.ServerConfig, cleanup *cleanup.Cleanup) (*o11yusa
 	return agg, func() { cleanup.Add(agg.Shutdown, "o11y-usage") }
 }
 
-// startV2StreamUsage is startO11yUsage's counterpart for the durable stream bytes of v2 tenants: the
-// stream service counts what they publish and are sent, and the aggregator flushes the counts into
-// v2_olap_stream_bytes_minute (OLAPRepository.AddStreamBytes) on the o11y usage interval. Nothing
-// runs without the v2 engine.
+// startV2StreamUsage is startO11yUsage's counterpart for the durable stream bytes of v2 tenants
+// (repov2.NewStreamUsage: the stream service counts what they publish and are sent, the flush
+// writes v2_olap_stream_bytes_minute on the o11y usage interval). Nothing runs without the v2 engine.
 func startV2StreamUsage(sc *server.ServerConfig, cleanup *cleanup.Cleanup) (*o11yusage.Aggregator, func()) {
 	if !sc.Runtime.V2Engine || sc.V2 == nil {
 		return nil, func() {}
 	}
 
-	flush := func(tenants map[uuid.UUID]o11yusage.TenantBytes) error {
-		usage := make([]repov2.TenantStreamBytes, 0, len(tenants))
-
-		for id, b := range tenants {
-			if b.StreamPublished == 0 && b.StreamDelivered == 0 {
-				continue
-			}
-
-			usage = append(usage, repov2.TenantStreamBytes{TenantID: id, PublishedBytes: b.StreamPublished, DeliveredBytes: b.StreamDelivered})
-		}
-
-		if len(usage) == 0 {
-			return nil
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		return sc.V2.OLAP().AddStreamBytes(ctx, usage)
-	}
-
-	agg := o11yusage.NewAggregator(sc.Logger, sc.Runtime.O11yUsageFlushInterval, flush)
+	agg := repov2.NewStreamUsage(sc.V2, sc.Logger, sc.Runtime.O11yUsageFlushInterval)
 	agg.Start()
 
 	return agg, func() { cleanup.Add(agg.Shutdown, "v2-stream-usage") }

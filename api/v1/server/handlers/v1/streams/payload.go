@@ -109,12 +109,20 @@ func (s *V1StreamsService) V1StreamPayloadGet(ctx echo.Context, request gen.V1St
 		return nil, err
 	}
 
+	// a v2 tenant's download is a delivery of its v2 stream (the inline ones are counted by the
+	// stream service, in the same aggregate)
+	usage := s.usage
+
+	if s.isV2(ctx.Request().Context(), tenant.ID) {
+		usage = s.usageV2
+	}
+
 	return meteredPayloadResponse{
 		V1StreamPayloadGet200ApplicationoctetStreamResponse: gen.V1StreamPayloadGet200ApplicationoctetStreamResponse{
 			Body:          bytes.NewReader(payload),
 			ContentLength: int64(len(payload)),
 		},
-		usage:    s.usage,
+		usage:    usage,
 		tenantId: tenant.ID,
 	}, nil
 }
