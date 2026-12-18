@@ -107,8 +107,13 @@ func (a *AdminServiceImpl) selectRunsV2(ctx context.Context, tenantID uuid.UUID,
 		opts.Until = &until
 	}
 
+	// as v1 (ReadableStatusesForFilter with RunningStatusFilterAll): RUNNING names the evicted too
 	for _, s := range filter.Statuses {
 		opts.Statuses = append(opts.Statuses, sqlcv2.V2OlapRunStatus(s))
+
+		if s == string(sqlcv2.V2OlapRunStatusRUNNING) {
+			opts.Statuses = append(opts.Statuses, sqlcv2.V2OlapRunStatusEVICTED)
+		}
 	}
 
 	for _, s := range filter.WorkflowIds {
