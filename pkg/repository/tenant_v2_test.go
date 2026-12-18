@@ -1,0 +1,60 @@
+//go:build !e2e && !load && !rampup && !integration
+
+package repository
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
+)
+
+func TestOptInRemovesDeletedMember(t *testing.T) {
+	pool, cleanup := setupPostgresWithMigration(t)
+	defer cleanup()
+
+	ctx := ctx(t)
+	schema, err := os.ReadFile("../../sql/schema/v2.sql")
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, string(schema))
+	require.NoError(t, err)
+
+	tenantID := createLimitTestTenant(t, pool)
+	userID := createTestUser(t, pool)
+	_, err = pool.Exec(ctx, `INSERT INTO "TenantMember" (id, "tenantId", "userId", role)
+		VALUES (gen_random_uuid(), $1, $2, 'MEMBER')`, tenantID, userID)
+	require.NoError(t, err)
+
+	logger := zerolog.Nop()
+	repo, stop, err := repov2.NewRepository(ctx, pool, &logger)
+	require.NoError(t, err)
+
+	// Stop the ticker so only explicit refreshes can change the set.
+	stop()
+	tenants := repo.Tenants()
+	refresh := tenants.(interface{ Refresh(context.Context) error }).Refresh
+	require.False(t, tenants.IsV2(tenantID))
+
+	checkMembers := func(want int) {
+		t.Helper()
+		require.NoError(t, repo.Tenants().OptIn(ctx, tenantID))
+		var count int
+		require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM v2_tenant_member WHERE tenant_id = $1", tenantID).Scan(&count))
+		require.Equal(t, want, count)
+	}
+
+	checkMembers(1)
+	_, err = pool.Exec(ctx, `DELETE FROM "TenantMember" WHERE "tenantId" = $1`, tenantID)
+	require.NoError(t, err)
+	checkMembers(0)
+
+	require.NoError(t, refresh(ctx))
+	require.True(t, tenants.IsV2(tenantID))
+	_, err = pool.Exec(ctx, "DELETE FROM v2_tenant WHERE id = $1", tenantID)
+	require.NoError(t, err)
+	require.NoError(t, refresh(ctx))
+	require.True(t, tenants.IsV2(tenantID))
+}
