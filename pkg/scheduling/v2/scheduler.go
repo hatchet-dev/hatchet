@@ -26,6 +26,9 @@ type scheduler struct {
 
 	tasks  map[uuid.UUID]*task
 	queues map[string]*list.List // action id -> queued tasks, by priority then age
+	// plain counts the queued tasks of each action that are in no concurrency group: a queue with
+	// none is served from what the groups admitted (candidates)
+	plain map[string]int
 	// assigned are the tasks in state taskAssigned or taskEvicted (the only ones the per-pass
 	// timeout, orphan and overrun scans can act on); pendingTasks are the tasks with a decision
 	// pending. Both make the pass O(decisions + assigned) instead of O(tasks in memory).
@@ -94,6 +97,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		maxReassignments:  opts.MaxReassignments,
 		tasks:             make(map[uuid.UUID]*task),
 		queues:            make(map[string]*list.List),
+		plain:             make(map[string]int),
 		assigned:          make(map[uuid.UUID]*task),
 		pendingTasks:      make(map[uuid.UUID]*task),
 		backoff:           make(map[uuid.UUID]*task),
@@ -339,6 +343,10 @@ func (s *scheduler) enqueue(t *task) {
 	delete(s.assigned, t.id)
 	s.queueSlots(t)
 	t.elem = insertInOrder(s.queue(t.actionID), t)
+
+	if len(t.concurrency) == 0 {
+		s.plain[t.actionID]++
+	}
 }
 
 // requeue queues the task, or holds it until its retryAt when it has one.
@@ -419,6 +427,14 @@ func (s *scheduler) dequeue(t *task) {
 
 	if q.Len() == 0 {
 		delete(s.queues, t.actionID)
+	}
+
+	if len(t.concurrency) == 0 {
+		s.plain[t.actionID]--
+
+		if s.plain[t.actionID] == 0 {
+			delete(s.plain, t.actionID)
+		}
 	}
 }
 

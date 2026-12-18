@@ -111,8 +111,10 @@ func (s *scheduler) dropSlots(t *task) {
 
 // admission is what the concurrency strategies decided in one pass.
 type admission struct {
-	// admitted are the queued tasks every group of theirs has a slot for
+	// admitted are the queued tasks every group of theirs has a slot for; byAction has the same
+	// tasks by action, in the order they were admitted
 	admitted map[*task]bool
+	byAction map[string][]*task
 	// filled are the tasks a group gave a slot this pass, admitted or not; the ones not assigned
 	// give them back
 	filled []*task
@@ -124,7 +126,7 @@ type admission struct {
 // put in line at its next group for the next round, and is admitted once its last group has. The
 // groups of a round are decided in key order, so the outcome is the state's alone.
 func (s *scheduler) admit(now time.Time) admission {
-	a := admission{admitted: make(map[*task]bool)}
+	a := admission{admitted: make(map[*task]bool), byAction: make(map[string][]*task)}
 
 	for waiting := s.groupsWithQueued(); len(waiting) > 0; {
 		next := make(map[groupKey]bool)
@@ -141,6 +143,7 @@ func (s *scheduler) admit(now time.Time) admission {
 					next[after] = true
 				} else {
 					a.admitted[t] = true
+					a.byAction[t.actionID] = append(a.byAction[t.actionID], t)
 				}
 			}
 		}

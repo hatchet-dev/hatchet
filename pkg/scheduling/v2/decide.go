@@ -213,7 +213,7 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 
 	p := newPicker(workers)
 
-	for t := range s.queued() {
+	for t := range s.candidates(a) {
 		if free <= 0 {
 			break
 		}
@@ -446,14 +446,34 @@ func units(slots map[string]int32) int64 {
 	return n
 }
 
-// queued yields the queued tasks action by action in id order, each queue by priority then age. A
-// yielded task may leave its queue.
-func (s *scheduler) queued() iter.Seq[*task] {
+// candidates yields the queued tasks a pass may assign, action by action in id order, each queue by
+// priority then age. A queue whose every task is in a concurrency group yields the tasks the groups
+// admitted, in that same order: none of the others can be assigned this pass, and walking them
+// would be O(queued) for nothing. Any other queue is walked. A yielded task may leave its queue.
+func (s *scheduler) candidates(a admission) iter.Seq[*task] {
 	return func(yield func(*task) bool) {
 		for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
 			q, ok := s.queues[actionID]
 
 			if !ok {
+				continue
+			}
+
+			if s.plain[actionID] == 0 {
+				admitted := a.byAction[actionID]
+				slices.SortFunc(admitted, compareQueued)
+
+				for _, t := range admitted {
+					// left its queue since it was admitted (a strategy cancelled it)
+					if t.elem == nil {
+						continue
+					}
+
+					if !yield(t) {
+						return
+					}
+				}
+
 				continue
 			}
 
@@ -468,6 +488,18 @@ func (s *scheduler) queued() iter.Seq[*task] {
 			}
 		}
 	}
+}
+
+// compareQueued orders tasks as their queue does (queuedBefore).
+func compareQueued(a, b *task) int {
+	switch {
+	case queuedBefore(a, b):
+		return -1
+	case queuedBefore(b, a):
+		return 1
+	}
+
+	return 0
 }
 
 // reserve decides to assign the task to the worker. Until its TASK_ASSIGNED is read back the task
