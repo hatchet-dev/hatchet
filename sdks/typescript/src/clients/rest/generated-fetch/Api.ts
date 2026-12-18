@@ -89,10 +89,12 @@ import {
   UpdateTenantInviteRequest,
   UpdateTenantMemberRequest,
   UpdateTenantRequest,
+  UpdateUserPreferencesRequest,
   UpdateWorkerRequest,
   User,
   UserChangePasswordRequest,
   UserLoginRequest,
+  UserPreferences,
   UserRegisterRequest,
   UserTenantMembershipsList,
   V1AdditionalMetadataOperator,
@@ -2263,6 +2265,42 @@ export class Api<SecurityDataType = unknown> extends HttpClient<SecurityDataType
       path: `/api/v1/users/current`,
       method: 'GET',
       secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Gets the preferences of the current user.
+   *
+   * @tags User
+   * @name UserGetPreferences
+   * @summary Get current user preferences
+   * @request GET:/api/v1/users/current/preferences
+   * @secure
+   */
+  userGetPreferences = (params: RequestParams = {}) =>
+    this.request<UserPreferences, APIErrors>({
+      path: `/api/v1/users/current/preferences`,
+      method: 'GET',
+      secure: true,
+      format: 'json',
+      ...params,
+    });
+  /**
+   * @description Updates the preferences of the current user. Omitted preferences are left unchanged.
+   *
+   * @tags User
+   * @name UserUpdatePreferences
+   * @summary Update current user preferences
+   * @request PATCH:/api/v1/users/current/preferences
+   * @secure
+   */
+  userUpdatePreferences = (data: UpdateUserPreferencesRequest, params: RequestParams = {}) =>
+    this.request<UserPreferences, APIErrors>({
+      path: `/api/v1/users/current/preferences`,
+      method: 'PATCH',
+      body: data,
+      secure: true,
+      type: ContentType.Json,
       format: 'json',
       ...params,
     });

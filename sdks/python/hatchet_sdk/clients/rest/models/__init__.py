@@ -272,6 +272,9 @@ if TYPE_CHECKING:
     from hatchet_sdk.clients.rest.models.update_tenant_request import (
         UpdateTenantRequest,
     )
+    from hatchet_sdk.clients.rest.models.update_user_preferences_request import (
+        UpdateUserPreferencesRequest,
+    )
     from hatchet_sdk.clients.rest.models.update_worker_request import (
         UpdateWorkerRequest,
     )
@@ -280,6 +283,7 @@ if TYPE_CHECKING:
         UserChangePasswordRequest,
     )
     from hatchet_sdk.clients.rest.models.user_login_request import UserLoginRequest
+    from hatchet_sdk.clients.rest.models.user_preferences import UserPreferences
     from hatchet_sdk.clients.rest.models.user_register_request import (
         UserRegisterRequest,
     )
@@ -287,6 +291,7 @@ if TYPE_CHECKING:
         UserTenantMembershipsList,
     )
     from hatchet_sdk.clients.rest.models.user_tenant_public import UserTenantPublic
+    from hatchet_sdk.clients.rest.models.user_theme import UserTheme
     from hatchet_sdk.clients.rest.models.v1_additional_metadata_operator import (
         V1AdditionalMetadataOperator,
     )
@@ -739,13 +744,16 @@ _LAZY_IMPORTS: dict[str, str] = {
     "UpdateTenantInviteRequest": "hatchet_sdk.clients.rest.models.update_tenant_invite_request",
     "UpdateTenantMemberRequest": "hatchet_sdk.clients.rest.models.update_tenant_member_request",
     "UpdateTenantRequest": "hatchet_sdk.clients.rest.models.update_tenant_request",
+    "UpdateUserPreferencesRequest": "hatchet_sdk.clients.rest.models.update_user_preferences_request",
     "UpdateWorkerRequest": "hatchet_sdk.clients.rest.models.update_worker_request",
     "User": "hatchet_sdk.clients.rest.models.user",
     "UserChangePasswordRequest": "hatchet_sdk.clients.rest.models.user_change_password_request",
     "UserLoginRequest": "hatchet_sdk.clients.rest.models.user_login_request",
+    "UserPreferences": "hatchet_sdk.clients.rest.models.user_preferences",
     "UserRegisterRequest": "hatchet_sdk.clients.rest.models.user_register_request",
     "UserTenantMembershipsList": "hatchet_sdk.clients.rest.models.user_tenant_memberships_list",
     "UserTenantPublic": "hatchet_sdk.clients.rest.models.user_tenant_public",
+    "UserTheme": "hatchet_sdk.clients.rest.models.user_theme",
     "V1AdditionalMetadataOperator": "hatchet_sdk.clients.rest.models.v1_additional_metadata_operator",
     "V1BranchDurableTaskRequest": "hatchet_sdk.clients.rest.models.v1_branch_durable_task_request",
     "V1BranchDurableTaskResponse": "hatchet_sdk.clients.rest.models.v1_branch_durable_task_response",

@@ -201,6 +201,7 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::UserApi* | [**tenant_memberships_list**](docs/UserApi.md#tenant_memberships_list) | **GET** /api/v1/users/memberships | List tenant memberships
 *HatchetSdkRest::UserApi* | [**user_create**](docs/UserApi.md#user_create) | **POST** /api/v1/users/register | Register user
 *HatchetSdkRest::UserApi* | [**user_get_current**](docs/UserApi.md#user_get_current) | **GET** /api/v1/users/current | Get current user
+*HatchetSdkRest::UserApi* | [**user_get_preferences**](docs/UserApi.md#user_get_preferences) | **GET** /api/v1/users/current/preferences | Get current user preferences
 *HatchetSdkRest::UserApi* | [**user_update_github_oauth_callback**](docs/UserApi.md#user_update_github_oauth_callback) | **GET** /api/v1/users/github/callback | Complete OAuth flow
 *HatchetSdkRest::UserApi* | [**user_update_github_oauth_start**](docs/UserApi.md#user_update_github_oauth_start) | **GET** /api/v1/users/github/start | Start OAuth flow
 *HatchetSdkRest::UserApi* | [**user_update_google_oauth_callback**](docs/UserApi.md#user_update_google_oauth_callback) | **GET** /api/v1/users/google/callback | Complete OAuth flow
@@ -208,6 +209,7 @@ Class | Method | HTTP request | Description
 *HatchetSdkRest::UserApi* | [**user_update_login**](docs/UserApi.md#user_update_login) | **POST** /api/v1/users/login | Login user
 *HatchetSdkRest::UserApi* | [**user_update_logout**](docs/UserApi.md#user_update_logout) | **POST** /api/v1/users/logout | Logout user
 *HatchetSdkRest::UserApi* | [**user_update_password**](docs/UserApi.md#user_update_password) | **POST** /api/v1/users/password | Change user password
+*HatchetSdkRest::UserApi* | [**user_update_preferences**](docs/UserApi.md#user_update_preferences) | **PATCH** /api/v1/users/current/preferences | Update current user preferences
 *HatchetSdkRest::UserApi* | [**user_update_slack_oauth_callback**](docs/UserApi.md#user_update_slack_oauth_callback) | **GET** /api/v1/users/slack/callback | Complete OAuth flow
 *HatchetSdkRest::UserApi* | [**user_update_slack_oauth_start**](docs/UserApi.md#user_update_slack_oauth_start) | **GET** /api/v1/tenants/{tenant}/slack/start | Start OAuth flow
 *HatchetSdkRest::WebhookApi* | [**v1_webhook_create**](docs/WebhookApi.md#v1_webhook_create) | **POST** /api/v1/stable/tenants/{tenant}/webhooks | Create a webhook
@@ -399,13 +401,16 @@ Class | Method | HTTP request | Description
  - [HatchetSdkRest::UpdateTenantInviteRequest](docs/UpdateTenantInviteRequest.md)
  - [HatchetSdkRest::UpdateTenantMemberRequest](docs/UpdateTenantMemberRequest.md)
  - [HatchetSdkRest::UpdateTenantRequest](docs/UpdateTenantRequest.md)
+ - [HatchetSdkRest::UpdateUserPreferencesRequest](docs/UpdateUserPreferencesRequest.md)
  - [HatchetSdkRest::UpdateWorkerRequest](docs/UpdateWorkerRequest.md)
  - [HatchetSdkRest::User](docs/User.md)
  - [HatchetSdkRest::UserChangePasswordRequest](docs/UserChangePasswordRequest.md)
  - [HatchetSdkRest::UserLoginRequest](docs/UserLoginRequest.md)
+ - [HatchetSdkRest::UserPreferences](docs/UserPreferences.md)
  - [HatchetSdkRest::UserRegisterRequest](docs/UserRegisterRequest.md)
  - [HatchetSdkRest::UserTenantMembershipsList](docs/UserTenantMembershipsList.md)
  - [HatchetSdkRest::UserTenantPublic](docs/UserTenantPublic.md)
+ - [HatchetSdkRest::UserTheme](docs/UserTheme.md)
  - [HatchetSdkRest::V1AdditionalMetadataOperator](docs/V1AdditionalMetadataOperator.md)
  - [HatchetSdkRest::V1BranchDurableTaskRequest](docs/V1BranchDurableTaskRequest.md)
  - [HatchetSdkRest::V1BranchDurableTaskResponse](docs/V1BranchDurableTaskResponse.md)

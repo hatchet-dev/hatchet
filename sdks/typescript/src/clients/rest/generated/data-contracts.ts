@@ -225,6 +225,13 @@ export enum TenantMemberRole {
   VIEWER = 'VIEWER',
 }
 
+/** The dashboard color theme. `system` follows the operating system setting. */
+export enum UserTheme {
+  Light = 'light',
+  Dark = 'dark',
+  System = 'system',
+}
+
 export enum TenantResource {
   WORKER = 'WORKER',
   WORKER_SLOT = 'WORKER_SLOT',
@@ -2121,6 +2128,21 @@ export interface SlackWebhook {
 export interface ListSlackWebhooks {
   pagination: PaginationResponse;
   rows: SlackWebhook[];
+}
+
+export interface UserPreferences {
+  /** The dashboard color theme. `system` follows the operating system setting. */
+  theme: UserTheme;
+  /** An IANA time zone name, for example `Europe/Paris`. */
+  timezone: string;
+}
+
+/** Omit a preference to leave it unchanged. */
+export interface UpdateUserPreferencesRequest {
+  /** The dashboard color theme. `system` follows the operating system setting. */
+  theme?: UserTheme;
+  /** An IANA time zone name, for example `Europe/Paris`. */
+  timezone?: string;
 }
 
 export interface UserChangePasswordRequest {

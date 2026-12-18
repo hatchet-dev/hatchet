@@ -160,6 +160,13 @@ const (
 	StepRunStatusSUCCEEDED         StepRunStatus = "SUCCEEDED"
 )
 
+// Defines values for UserTheme.
+const (
+	Dark   UserTheme = "dark"
+	Light  UserTheme = "light"
+	System UserTheme = "system"
+)
+
 // Defines values for V1AdditionalMetadataOperator.
 const (
 	AND V1AdditionalMetadataOperator = "AND"
@@ -1403,6 +1410,15 @@ type UpdateTenantRequest struct {
 	Version *TenantVersion `json:"version,omitempty"`
 }
 
+// UpdateUserPreferencesRequest Omit a preference to leave it unchanged.
+type UpdateUserPreferencesRequest struct {
+	// Theme The dashboard color theme. `system` follows the operating system setting.
+	Theme *UserTheme `json:"theme,omitempty"`
+
+	// Timezone An IANA time zone name, for example `Europe/Paris`.
+	Timezone *string `json:"timezone,omitempty"`
+}
+
 // UpdateWorkerRequest defines model for UpdateWorkerRequest.
 type UpdateWorkerRequest struct {
 	// IsPaused Whether the worker is paused and cannot accept new runs.
@@ -1446,6 +1462,15 @@ type UserLoginRequest struct {
 	Password string `json:"password" validate:"required,password"`
 }
 
+// UserPreferences defines model for UserPreferences.
+type UserPreferences struct {
+	// Theme The dashboard color theme. `system` follows the operating system setting.
+	Theme UserTheme `json:"theme"`
+
+	// Timezone An IANA time zone name, for example `Europe/Paris`.
+	Timezone string `json:"timezone"`
+}
+
 // UserRegisterRequest defines model for UserRegisterRequest.
 type UserRegisterRequest struct {
 	// Email The email address of the user.
@@ -1472,6 +1497,9 @@ type UserTenantPublic struct {
 	// Name The display name of the user.
 	Name *string `json:"name,omitempty"`
 }
+
+// UserTheme The dashboard color theme. `system` follows the operating system setting.
+type UserTheme string
 
 // V1AdditionalMetadataOperator defines model for V1AdditionalMetadataOperator.
 type V1AdditionalMetadataOperator string
@@ -4069,6 +4097,9 @@ type CronWorkflowTriggerCreateJSONRequestBody = CreateCronWorkflowTriggerRequest
 // ScheduledWorkflowRunCreateJSONRequestBody defines body for ScheduledWorkflowRunCreate for application/json ContentType.
 type ScheduledWorkflowRunCreateJSONRequestBody = ScheduleWorkflowRunRequest
 
+// UserUpdatePreferencesJSONRequestBody defines body for UserUpdatePreferences for application/json ContentType.
+type UserUpdatePreferencesJSONRequestBody = UpdateUserPreferencesRequest
+
 // TenantInviteAcceptJSONRequestBody defines body for TenantInviteAccept for application/json ContentType.
 type TenantInviteAcceptJSONRequestBody = AcceptInviteRequest
 
@@ -4823,6 +4854,14 @@ type ClientInterface interface {
 
 	// UserGetCurrent request
 	UserGetCurrent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UserGetPreferences request
+	UserGetPreferences(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UserUpdatePreferencesWithBody request with any body
+	UserUpdatePreferencesWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UserUpdatePreferences(ctx context.Context, body UserUpdatePreferencesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UserUpdateGithubOauthCallback request
 	UserUpdateGithubOauthCallback(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -7087,6 +7126,42 @@ func (c *Client) WorkflowGetWorkersCount(ctx context.Context, tenant openapi_typ
 
 func (c *Client) UserGetCurrent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUserGetCurrentRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UserGetPreferences(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUserGetPreferencesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UserUpdatePreferencesWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUserUpdatePreferencesRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UserUpdatePreferences(ctx context.Context, body UserUpdatePreferencesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUserUpdatePreferencesRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -16282,6 +16357,73 @@ func NewUserGetCurrentRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
+// NewUserGetPreferencesRequest generates requests for UserGetPreferences
+func NewUserGetPreferencesRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/users/current/preferences")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUserUpdatePreferencesRequest calls the generic UserUpdatePreferences builder with application/json body
+func NewUserUpdatePreferencesRequest(server string, body UserUpdatePreferencesJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUserUpdatePreferencesRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewUserUpdatePreferencesRequestWithBody generates requests for UserUpdatePreferences with any type of body
+func NewUserUpdatePreferencesRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/users/current/preferences")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUserUpdateGithubOauthCallbackRequest generates requests for UserUpdateGithubOauthCallback
 func NewUserUpdateGithubOauthCallbackRequest(server string) (*http.Request, error) {
 	var err error
@@ -17736,6 +17878,14 @@ type ClientWithResponsesInterface interface {
 
 	// UserGetCurrentWithResponse request
 	UserGetCurrentWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UserGetCurrentResponse, error)
+
+	// UserGetPreferencesWithResponse request
+	UserGetPreferencesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UserGetPreferencesResponse, error)
+
+	// UserUpdatePreferencesWithBodyWithResponse request with any body
+	UserUpdatePreferencesWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UserUpdatePreferencesResponse, error)
+
+	UserUpdatePreferencesWithResponse(ctx context.Context, body UserUpdatePreferencesJSONRequestBody, reqEditors ...RequestEditorFn) (*UserUpdatePreferencesResponse, error)
 
 	// UserUpdateGithubOauthCallbackWithResponse request
 	UserUpdateGithubOauthCallbackWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UserUpdateGithubOauthCallbackResponse, error)
@@ -21467,6 +21617,58 @@ func (r UserGetCurrentResponse) StatusCode() int {
 	return 0
 }
 
+type UserGetPreferencesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *UserPreferences
+	JSON400      *APIErrors
+	JSON401      *APIErrors
+	JSON405      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r UserGetPreferencesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UserGetPreferencesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UserUpdatePreferencesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *UserPreferences
+	JSON400      *APIErrors
+	JSON401      *APIErrors
+	JSON405      *APIErrors
+	JSON429      *TooManyRequests
+}
+
+// Status returns HTTPResponse.Status
+func (r UserUpdatePreferencesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UserUpdatePreferencesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UserUpdateGithubOauthCallbackResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -23653,6 +23855,32 @@ func (c *ClientWithResponses) UserGetCurrentWithResponse(ctx context.Context, re
 		return nil, err
 	}
 	return ParseUserGetCurrentResponse(rsp)
+}
+
+// UserGetPreferencesWithResponse request returning *UserGetPreferencesResponse
+func (c *ClientWithResponses) UserGetPreferencesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UserGetPreferencesResponse, error) {
+	rsp, err := c.UserGetPreferences(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUserGetPreferencesResponse(rsp)
+}
+
+// UserUpdatePreferencesWithBodyWithResponse request with arbitrary body returning *UserUpdatePreferencesResponse
+func (c *ClientWithResponses) UserUpdatePreferencesWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UserUpdatePreferencesResponse, error) {
+	rsp, err := c.UserUpdatePreferencesWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUserUpdatePreferencesResponse(rsp)
+}
+
+func (c *ClientWithResponses) UserUpdatePreferencesWithResponse(ctx context.Context, body UserUpdatePreferencesJSONRequestBody, reqEditors ...RequestEditorFn) (*UserUpdatePreferencesResponse, error) {
+	rsp, err := c.UserUpdatePreferences(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUserUpdatePreferencesResponse(rsp)
 }
 
 // UserUpdateGithubOauthCallbackWithResponse request returning *UserUpdateGithubOauthCallbackResponse
@@ -30928,6 +31156,114 @@ func ParseUserGetCurrentResponse(rsp *http.Response) (*UserGetCurrentResponse, e
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest User
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUserGetPreferencesResponse parses an HTTP response from a UserGetPreferencesWithResponse call
+func ParseUserGetPreferencesResponse(rsp *http.Response) (*UserGetPreferencesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UserGetPreferencesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UserPreferences
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 405:
+		var dest APIErrors
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON405 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUserUpdatePreferencesResponse parses an HTTP response from a UserUpdatePreferencesWithResponse call
+func ParseUserUpdatePreferencesResponse(rsp *http.Response) (*UserUpdatePreferencesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UserUpdatePreferencesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest UserPreferences
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
