@@ -52,10 +52,19 @@ function reservationRequest(
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object';
+}
+
 function errorMessage(error: unknown): string {
-  const data = (error as { response?: { data?: unknown } })?.response?.data as
-    { errors?: { description?: string }[] } | undefined;
-  return data?.errors?.[0]?.description ?? getPlanChangeErrorMessage(error);
+  const response = isRecord(error) ? error.response : undefined;
+  const data = isRecord(response) ? response.data : undefined;
+  const errors = isRecord(data) ? data.errors : undefined;
+  const first: unknown = Array.isArray(errors) ? errors[0] : undefined;
+  if (isRecord(first) && typeof first.description === 'string') {
+    return first.description;
+  }
+  return getPlanChangeErrorMessage(error);
 }
 
 export function ReservedRunsPlan({
