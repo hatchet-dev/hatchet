@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
@@ -155,10 +156,18 @@ type schedulerRepository struct {
 	pubsub msgqueue.PubSub
 	// tailPool, when set, is the pool the cursor reads run on (WithTailPool)
 	tailPool *pgxpool.Pool
+	// writePool is the pool the pass writes run on (WithPassWritePool), the shared one by default
+	writePool *pgxpool.Pool
+	// pushers are the dispatch pushers by process (push)
+	pushers sync.Map
 }
 
-func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
-	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub}
+func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub, writePool *pgxpool.Pool) SchedulerRepository {
+	if writePool == nil {
+		writePool = shared.pool
+	}
+
+	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub, writePool: writePool}
 }
 
 // tail is the pool the cursor reads run on: the tail pool when there is one (WithTailPool), else

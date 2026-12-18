@@ -637,10 +637,29 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		return nil, nil, fmt.Errorf("could not create v2 pool: %w", err)
 	}
 
-	// the pool outlives this function through cleanup; a failure before cleanup exists closes it
+	// the scheduler's pass writes have their own small pool, so a pass never queues behind the
+	// RPC handlers for a connection of the v2 pool (repov2.WithPassWritePool)
+	var v2WritePool *pgxpool.Pool
+
+	if cf.Runtime.V2SchedulerWriterConns > 0 {
+		v2WritePoolConfig := v2PoolConfig.Copy()
+		v2WritePoolConfig.MaxConns = int32(cf.Runtime.V2SchedulerWriterConns) // nolint: gosec
+		v2WritePoolConfig.ConnConfig.RuntimeParams["application_name"] = cf.OpenTelemetry.ServiceName + ":v2-writer"
+
+		if v2WritePool, err = pgxpool.NewWithConfig(context.Background(), v2WritePoolConfig); err != nil {
+			v2Pool.Close()
+			return nil, nil, fmt.Errorf("could not create v2 writer pool: %w", err)
+		}
+	}
+
+	// the pools outlive this function through cleanup; a failure before cleanup exists closes them
 	defer func() {
 		if err != nil {
 			v2Pool.Close()
+
+			if v2WritePool != nil {
+				v2WritePool.Close()
+			}
 		}
 	}()
 
@@ -722,7 +741,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 			return nil, nil, err
 		}
 
-		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism), repov2.WithTailPool(v2TailPool))
+		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism), repov2.WithTailPool(v2TailPool), repov2.WithPassWritePool(v2WritePool))
 
 		ing, err = ingestor.NewIngestor(
 			ingestor.WithMessageQueueV1(mqv1),
@@ -737,7 +756,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	}
 
 	if v2Repo == nil {
-		v2Repo = repov2.NewRepository(v2Pool, nil, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism), repov2.WithTailPool(v2TailPool))
+		v2Repo = repov2.NewRepository(v2Pool, nil, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism), repov2.WithTailPool(v2TailPool), repov2.WithPassWritePool(v2WritePool))
 	}
 
 	var alerter errors.Alerter
@@ -1065,6 +1084,10 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 
 		v2Pool.Close()
 		v2TailPool.Close()
+
+		if v2WritePool != nil {
+			v2WritePool.Close()
+		}
 
 		if closeErr := analyticsEmitter.Close(); closeErr != nil {
 			l.Error().Err(closeErr).Msg("error closing analytics emitter")

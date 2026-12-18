@@ -50,6 +50,7 @@ type RepositoryOpt func(*repositoryOpts)
 type repositoryOpts struct {
 	olapChunkParallelism int
 	tailPool             *pgxpool.Pool
+	passWritePool        *pgxpool.Pool
 }
 
 // WithTailPool gives the scheduler's cursor reads (PollNamespaces, FetchNamespaceEvents) a pool of
@@ -59,6 +60,14 @@ type repositoryOpts struct {
 // of every partition of the process runs on them, one at a time per partition.
 func WithTailPool(pool *pgxpool.Pool) RepositoryOpt {
 	return func(o *repositoryOpts) { o.tailPool = pool }
+}
+
+// WithPassWritePool is the pool the scheduler's pass writes use, apart from the repository's own:
+// a pass that queues behind the RPC handlers for a connection of the shared pool waits tens of
+// milliseconds under load, and nothing else in the pass is that slow. nil uses the repository's
+// pool.
+func WithPassWritePool(pool *pgxpool.Pool) RepositoryOpt {
+	return func(o *repositoryOpts) { o.passWritePool = pool }
 }
 
 // WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
@@ -86,7 +95,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 	shared.configs = configs.(*configRepository)
 
 	views := newViewController(shared, log, partitions, wakeups)
-	scheduler := newSchedulerRepository(shared, log, views.(*viewController), wakeups).(*schedulerRepository)
+	scheduler := newSchedulerRepository(shared, log, views.(*viewController), wakeups, o.passWritePool).(*schedulerRepository)
 	scheduler.tailPool = o.tailPool
 
 	return &repositoryImpl{

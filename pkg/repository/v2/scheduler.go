@@ -3,11 +3,13 @@ package v2
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -774,8 +776,129 @@ func (r *schedulerRepository) Push(ctx context.Context, processID, tenantID uuid
 	r.push(ctx, processID, tenantID, msgs)
 }
 
+// push hands the messages to the process's pusher and returns: the loop that wrote the pass goes
+// on to apply it and decide again while the push is on the wire. One pusher per process sends
+// its pushes in the order they were handed over, so a worker gets a namespace's assignments in
+// pass order. A pusher whose queue is full drops the push, as a lost notification would be lost:
+// the acknowledgement timeout covers it.
 func (r *schedulerRepository) push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
-	pushDispatch(ctx, r.sharedRepository, r.pubsub, processID, tenantID, msgs)
+	if r.pubsub == nil || len(msgs) == 0 {
+		return
+	}
+
+	job := pushJob{tenantID: tenantID, msgs: msgs}
+
+	for {
+		p, _ := r.pushers.LoadOrStore(processID, newPusher())
+		pr := p.(*pusher)
+
+		pr.start(func() { r.pushers.CompareAndDelete(processID, pr) }, func(job pushJob) {
+			pushDispatch(context.WithoutCancel(ctx), r.sharedRepository, r.pubsub, processID, job.tenantID, job.msgs)
+		})
+
+		switch pr.offer(job) {
+		case pushQueued:
+			return
+		case pushFull:
+			r.l.Warn().Str("process_id", processID.String()).Int("messages", len(msgs)).Msg("v2: dispatch pusher is full, dropping a push")
+			return
+		case pushClosed:
+			// the pusher ended just now: the next one takes the push
+		}
+	}
+}
+
+// pusherQueue is how many pushes a process's pusher holds before it drops; a push is a pass's
+// messages for one process, so this is seconds of passes.
+const pusherQueue = 1024
+
+// pusherIdle is how long a pusher with nothing to send stays up before it ends.
+const pusherIdle = time.Minute
+
+type pushJob struct {
+	tenantID uuid.UUID
+	msgs     []*DispatchMessage
+}
+
+type pushVerdict int
+
+const (
+	pushQueued pushVerdict = iota
+	pushFull
+	pushClosed
+)
+
+// pusher sends the pushes for one dispatcher process, in order, on its own goroutine.
+type pusher struct {
+	in   chan pushJob
+	once sync.Once
+	// mu orders offers against the pusher's end: once closed is set no offer lands in the
+	// channel, so what the goroutine drains after closing is everything it was ever handed
+	mu     sync.Mutex
+	closed bool
+}
+
+func newPusher() *pusher {
+	return &pusher{in: make(chan pushJob, pusherQueue)}
+}
+
+// offer queues the job unless the pusher has ended or is full.
+func (p *pusher) offer(job pushJob) pushVerdict {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.closed {
+		return pushClosed
+	}
+
+	select {
+	case p.in <- job:
+		return pushQueued
+	default:
+		return pushFull
+	}
+}
+
+// start runs the pusher's goroutine once. It ends after pusherIdle without a push: it closes
+// to offers, calls gone, and sends what it still holds.
+func (p *pusher) start(gone func(), send func(pushJob)) {
+	p.once.Do(func() {
+		go func() {
+			idle := time.NewTimer(pusherIdle)
+			defer idle.Stop()
+
+			for {
+				select {
+				case job := <-p.in:
+					send(job)
+				case <-idle.C:
+					p.mu.Lock()
+					p.closed = true
+					p.mu.Unlock()
+
+					gone()
+
+					for {
+						select {
+						case job := <-p.in:
+							send(job)
+						default:
+							return
+						}
+					}
+				}
+
+				if !idle.Stop() {
+					select {
+					case <-idle.C:
+					default:
+					}
+				}
+
+				idle.Reset(pusherIdle)
+			}
+		}()
+	})
 }
 
 func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubSub, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
@@ -783,7 +906,14 @@ func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubS
 		return
 	}
 
-	msg, err := msgqueue.NewTenantMessage(tenantID, msgqueue.MsgIDV2Dispatch, true, false, msgs...)
+	packs, err := packDispatch(msgs)
+
+	if err != nil {
+		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")
+		return
+	}
+
+	msg, err := msgqueue.NewTenantMessage(tenantID, msgqueue.MsgIDV2Dispatch, true, false, packs...)
 
 	if err != nil {
 		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")
@@ -796,4 +926,51 @@ func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubS
 	if err := pubsub.Pub(ctx, msgqueue.V2DispatchTopic(processID), msg); err != nil {
 		r.l.Warn().Err(err).Str("process_id", processID.String()).Msg("v2: could not push to the dispatcher")
 	}
+}
+
+// dispatchPackBytes is how many bytes of dispatch messages one payload of a push carries at most.
+// On the Postgres pub/sub every payload is one notification, so a pass's push costs one round trip
+// per payload; pg_notify takes 8000 bytes, of which the payload is base64 (4/3 of its size) inside
+// the message envelope (the message's id, tenant, flags and publish time, and the pub/sub's own
+// wrapper around it, under 400 bytes together), so 5600 bytes of messages stay under the limit. A
+// payload over the limit is not lost: it falls to the pub/sub's polled fallback rows, a second late.
+const dispatchPackBytes = 5600
+
+// packDispatch encodes the messages of one push into as few payloads as fit under
+// dispatchPackBytes, each a JSON array of messages in the push's order (the dispatcher decodes an
+// array payload as several messages). A single message over the budget is a payload of its own.
+func packDispatch(msgs []*DispatchMessage) ([]json.RawMessage, error) {
+	packs := make([]json.RawMessage, 0, 1)
+	cur := []byte{'['}
+
+	flush := func() {
+		if len(cur) > 1 {
+			cur = append(cur, ']')
+			packs = append(packs, cur)
+		}
+
+		cur = []byte{'['}
+	}
+
+	for _, m := range msgs {
+		b, err := json.Marshal(m)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if len(cur) > 1 && len(cur)+len(b)+2 > dispatchPackBytes {
+			flush()
+		}
+
+		if len(cur) > 1 {
+			cur = append(cur, ',')
+		}
+
+		cur = append(cur, b...)
+	}
+
+	flush()
+
+	return packs, nil
 }

@@ -1,10 +1,12 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -185,7 +187,7 @@ func (r *schedulerRepository) WriteDecisionsMany(ctx context.Context, writes []P
 
 	fence := &writeFence{grant: first.Grant, processID: first.ProcessID, oneTrip: first.OneTrip}
 
-	if err := r.views.writeGroups(ctx, fence, groups); err != nil {
+	if err := r.views.writeGroupsOn(ctx, r.writePool, fence, groups); err != nil {
 		return nil, err
 	}
 
@@ -242,12 +244,18 @@ func (r *schedulerRepository) passOps(ctx context.Context, pc PassContext, d Dec
 		ops = append(ops, op)
 	}
 
+	var plain []Assignment
+
 	for _, a := range d.Assignments {
 		if pc.OneTrip && len(a.RateLimits) == 0 {
-			ops = append(ops, ps.assignGuarded(ctx, a))
+			plain = append(plain, a)
 		} else {
 			ops = append(ops, ps.assign(ctx, a))
 		}
+	}
+
+	if len(plain) > 0 {
+		ops = append(ops, ps.assignManyGuarded(ctx, plain))
 	}
 
 	for _, c := range d.Cancels {
@@ -715,86 +723,248 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
-// assignGuarded is assign for a write sent in one round trip (PassContext.OneTrip): no guard runs
-// in Go, the statement guards itself against the row the write has locked earlier in the batch,
-// and an assignment that finds its task moved on is refused once the batch has run.
-func (ps *pass) assignGuarded(ctx context.Context, a Assignment) *writeOp {
-	var timeoutAt *time.Time
+// assignManyGuarded is assign for the plain assignments of a write sent in one round trip
+// (PassContext.OneTrip): one statement for all of them, each guarding itself against the row the
+// write has locked earlier in the batch (AssignTasksGuarded), so a pass of n assignments is planned
+// and executed once, not n times. An assignment that finds its task moved on writes nothing and is
+// left out of what the op wrote; the rest go on. The statement returns what the dispatch message
+// needs of each row, and the inputs small enough to ride along are read in one statement per chunk
+// the tasks were created in, so nothing is read per assignment.
+func (ps *pass) assignManyGuarded(ctx context.Context, as []Assignment) *writeOp {
+	op := &writeOp{quiet: true}
 
-	if a.ExecutionTimeout > 0 {
-		at := ps.Now.Add(a.ExecutionTimeout)
-		timeoutAt = &at
-	}
+	for _, a := range as {
+		op.locks.tasks = append(op.locks.tasks, a.TaskID)
 
-	op := &writeOp{locks: locks{tasks: []uuid.UUID{a.TaskID}}, quiet: true}
-
-	if a.IsDurable {
-		op.locks.durables = []uuid.UUID{a.TaskID}
+		if a.IsDurable {
+			op.locks.durables = append(op.locks.durables, a.TaskID)
+		}
 	}
 
 	var (
-		event *AppendedEvent
-		build *sqlcv2.BuildDispatchMessageBatchResults
+		events []*AppendedEvent
+		res    *sqlcv2.AssignTasksGuardedBatchResults
+		inputs []*sqlcv2.ReadInlineInputsBatchResults
+		// rows is the statement's result by task, read once by the first event's Read
+		rows    map[uuid.UUID]*sqlcv2.AssignTasksGuardedRow
+		order   []uuid.UUID
+		readErr error
+		read    bool
+		// claimed: the first of a task's events took its row; a second decision on the same task in
+		// one pass wrote nothing
+		claimed map[uuid.UUID]bool
 	)
 
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		payload, err := Frame(TaskAssignedHeader{
-			WorkerID:        a.WorkerID,
-			ProcessID:       a.ProcessID,
-			Attempt:         a.Attempt,
-			At:              ps.Now,
-			InvocationCount: a.InvocationCount,
-			TimeoutAt:       timeoutAt,
-			ConcurrencyHeld: nonNil(a.ConcurrencyHeld),
-			RateLimits:      nonNil(a.RateLimits),
-		}, nil)
+	load := func() error {
+		if read {
+			return readErr
+		}
 
-		if err != nil {
-			return err
+		read = true
+		rows = make(map[uuid.UUID]*sqlcv2.AssignTasksGuardedRow, len(as))
+		claimed = make(map[uuid.UUID]bool, len(as))
+		readErr = readMany(res.Query, func(row *sqlcv2.AssignTasksGuardedRow) {
+			rows[row.ID] = row
+			order = append(order, row.ID)
+		})
+
+		return readErr
+	}
+
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		params := sqlcv2.AssignTasksGuardedParams{
+			EventSequence:     ps.Placement.EventSequence,
+			TenantID:          ps.Namespace.TenantID,
+			TenantNamespaceID: ps.Placement.TenantNamespaceID,
+			Kind:              int16(EventKindTaskAssigned),
+			ChunkID:           ps.Placement.ChunkID,
+		}
+
+		// the inputs, by the chunk the TASK_CREATED event is in
+		byChunk := make(map[int64]*sqlcv2.ReadInlineInputsParams)
+		var chunks []int64
+
+		events = make([]*AppendedEvent, len(as))
+
+		for i, a := range as {
+			var timeoutAt *time.Time
+
+			if a.ExecutionTimeout > 0 {
+				at := ps.Now.Add(a.ExecutionTimeout)
+				timeoutAt = &at
+			}
+
+			payload, err := Frame(TaskAssignedHeader{
+				WorkerID:        a.WorkerID,
+				ProcessID:       a.ProcessID,
+				Attempt:         a.Attempt,
+				At:              ps.Now,
+				InvocationCount: a.InvocationCount,
+				TimeoutAt:       timeoutAt,
+				ConcurrencyHeld: nonNil(a.ConcurrencyHeld),
+				RateLimits:      nonNil(a.RateLimits),
+			}, nil)
+
+			if err != nil {
+				return err
+			}
+
+			params.Ids = append(params.Ids, a.TaskID)
+			params.Attempts = append(params.Attempts, a.Attempt)
+			params.WorkerIds = append(params.WorkerIds, a.WorkerID)
+			params.TimeoutAts = append(params.TimeoutAts, nullTimestamptz(timeoutAt))
+			params.IsDurables = append(params.IsDurables, a.IsDurable)
+			params.Payloads = append(params.Payloads, payload)
+
+			e := newAppendedEvent(ps.Placement, a.TaskID, EventKindTaskAssigned, payload)
+			e.guarded = func(e *AppendedEvent) (bool, error) {
+				if err := load(); err != nil {
+					return false, err
+				}
+
+				row, ok := rows[e.TopicID]
+
+				if !ok || claimed[e.TopicID] {
+					return false, nil
+				}
+
+				claimed[e.TopicID] = true
+				e.ID, e.InsertedAt = row.EventID, row.InsertedAt.Time
+
+				return true, nil
+			}
+			events[i] = e
+
+			in, ok := byChunk[a.CreatedChunkID]
+
+			if !ok {
+				in = &sqlcv2.ReadInlineInputsParams{TenantNamespaceID: ps.Placement.TenantNamespaceID, MaxInlineInput: MaxInlineInput}
+				byChunk[a.CreatedChunkID] = in
+				chunks = append(chunks, a.CreatedChunkID)
+			}
+
+			in.TopicIds = append(in.TopicIds, a.TaskID)
+			in.EventIds = append(in.EventIds, a.CreatedEventID)
 		}
 
 		p.takeTransactionID()
 
-		event = newAppendedEvent(ps.Placement, a.TaskID, EventKindTaskAssigned, payload)
-		res := ps.r.queries.AssignTaskGuarded(ctx, p.Chunk(ps.Placement.ChunkID), []sqlcv2.AssignTaskGuardedParams{{
-			WorkerID:          a.WorkerID,
-			TimeoutAt:         nullTimestamptz(timeoutAt),
-			ChunkID:           ps.Placement.ChunkID,
-			ID:                a.TaskID,
-			TenantID:          ps.Namespace.TenantID,
-			Attempt:           a.Attempt,
-			IsDurable:         a.IsDurable,
-			TenantNamespaceID: ps.Placement.TenantNamespaceID,
-			Kind:              int16(EventKindTaskAssigned),
-			Payload:           payload,
-		}})
-		event.guarded = func(e *AppendedEvent) (found bool, err error) {
-			err = readMany(res.Query, func(row *sqlcv2.AssignTaskGuardedRow) {
-				e.ID, e.InsertedAt, found = row.ID, row.InsertedAt.Time, true
-			})
+		res = ps.r.queries.AssignTasksGuarded(ctx, p.Chunk(ps.Placement.ChunkID), []sqlcv2.AssignTasksGuardedParams{params})
+		w.events = append(w.events, events...)
 
-			return found, err
+		for _, chunkID := range chunks {
+			inputs = append(inputs, ps.r.queries.ReadInlineInputs(ctx, p.Chunk(chunkID), []sqlcv2.ReadInlineInputsParams{*byChunk[chunkID]}))
 		}
-		w.events = append(w.events, event)
-
-		build = ps.queueDispatch(ctx, p, a)
 
 		return nil
 	}
 
-	dispatch := ps.readDispatchIf(a, &build, func() bool { return !event.missing })
-
 	op.read = func() error {
-		err := dispatch()
+		// the events were read in id order already (writeGroups reads them before this); what
+		// the op wrote is those the guard let through, in that order
+		byTask := make(map[uuid.UUID]Assignment, len(as))
 
-		if event.missing {
-			op.err = refused(codeTaskNotActive, "task %s is no longer queued on attempt %d", a.TaskID, a.Attempt)
+		for _, a := range as {
+			if _, dup := byTask[a.TaskID]; !dup {
+				byTask[a.TaskID] = a
+			}
 		}
 
-		return err
+		written := make([]*AppendedEvent, 0, len(order))
+
+		for _, e := range events {
+			if !e.missing {
+				written = append(written, e)
+			}
+		}
+
+		slices.SortFunc(written, func(a, b *AppendedEvent) int { return cmp.Compare(a.ID, b.ID) })
+		op.events = written
+
+		if len(written) == 0 {
+			op.err = refused(codeTaskNotActive, "no task of the pass is still queued on its attempt")
+		}
+
+		bodies := make(map[uuid.UUID][]byte, len(as))
+
+		for _, in := range inputs {
+			if err := readMany(in.Query, func(row *sqlcv2.ReadInlineInputsRow) { bodies[row.TopicID] = row.Payload }); err != nil {
+				return err
+			}
+		}
+
+		for _, id := range order {
+			a := byTask[id]
+			msg, err := ps.assignMessageFromRow(a, rows[id], bodies[id])
+
+			if err != nil {
+				return err
+			}
+
+			ps.sends = append(ps.sends, func() { ps.push(a.ProcessID, msg) })
+		}
+
+		return nil
 	}
 
 	return op
+}
+
+// assignMessageFromRow builds the dispatch message of an assignment from what AssignTasksGuarded
+// returned of its row and, when it is small enough to ride along, its input.
+func (ps *pass) assignMessageFromRow(a Assignment, row *sqlcv2.AssignTasksGuardedRow, input []byte) (*DispatchMessage, error) {
+	msg := &DispatchMessage{
+		Kind:              DispatchMessageAssign,
+		Trace:             a.Trace,
+		TenantID:          ps.Namespace.TenantID,
+		Namespace:         ps.Namespace.Namespace,
+		TenantNamespaceID: ps.Placement.TenantNamespaceID,
+		TaskID:            a.TaskID,
+		WorkerID:          a.WorkerID,
+		IsDurable:         a.IsDurable,
+		CreatedChunkID:    a.CreatedChunkID,
+		CreatedEventID:    a.CreatedEventID,
+		Attempt:           a.Attempt,
+		Waiter:            a.Waiter,
+		Task: &AssignedRow{
+			ID:                 row.ID,
+			TaskVersionID:      row.TaskVersionID,
+			RootTaskID:         row.RootTaskID,
+			ParentTaskID:       row.ParentTaskID,
+			DisplayName:        row.DisplayName,
+			ActionID:           row.ActionID.String,
+			Priority:           row.Priority,
+			AdditionalMetadata: row.AdditionalMetadata,
+			TriggeringEventID:  row.TriggeringEventID,
+		},
+	}
+
+	if row.ChildIndex.Valid {
+		msg.Task.ChildIndex = &row.ChildIndex.Int32
+	}
+
+	if row.ChildKey.Valid {
+		msg.Task.ChildKey = &row.ChildKey.String
+	}
+
+	if input != nil {
+		body, err := BodyOf(input)
+
+		if err != nil {
+			return nil, err
+		}
+
+		encoded := base64.StdEncoding.EncodeToString(body)
+		msg.Input = &encoded
+	}
+
+	if a.IsDurable {
+		msg.InvocationCount = &row.InvocationCount
+		msg.LatestNodeID = &row.LatestNodeID
+		msg.LatestSatisfiedOrder = &row.LatestSatisfiedOrder
+	}
+
+	return msg, nil
 }
 
 // assignmentLostGuarded is assignmentLost for a write sent in one round trip (assignGuarded).

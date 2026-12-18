@@ -28,6 +28,9 @@ type MessageQueueRepository interface {
 	// PubSub
 	Listen(ctx context.Context, name string, f func(ctx context.Context, notification *PubSubMessage) error) error
 	Notify(ctx context.Context, name string, payload string) error
+	// NotifyMany is Notify for several payloads of one topic in one round trip: every payload
+	// under the pg_notify limit is sent in one batch, the others fall back to queue rows.
+	NotifyMany(ctx context.Context, name string, payloads []string) error
 
 	// Queues
 	BindQueue(ctx context.Context, queue string, durable, autoDeleted, exclusive bool, exclusiveConsumer *string) error
@@ -51,12 +54,12 @@ func newMessageQueueRepository(shared *sharedRepository) (*messageQueueRepositor
 	m := newMultiplexedListener(shared.l, shared.pool.Unwrap())
 
 	return &messageQueueRepository{
-			sharedRepository: shared,
-			m:                m,
-		}, func() error {
-			m.cancel()
-			return nil
-		}
+		sharedRepository: shared,
+		m:                m,
+	}, func() error {
+		m.cancel()
+		return nil
+	}
 }
 
 // NewMessageQueueRepositoryWithPool constructs a standalone MessageQueueRepository
@@ -89,6 +92,31 @@ func (m *messageQueueRepository) Notify(ctx context.Context, name string, payloa
 	}
 
 	return m.m.notify(ctx, wrappedPayload)
+}
+
+func (m *messageQueueRepository) NotifyMany(ctx context.Context, name string, payloads []string) error {
+	wrapped := make([][]byte, 0, len(payloads))
+
+	for _, payload := range payloads {
+		w, err := m.m.wrapMessage(name, payload)
+
+		if err != nil {
+			m.l.Error().Ctx(ctx).Err(err).Msg("error wrapping message")
+			return err
+		}
+
+		if len(w) > 8000 {
+			if err := m.AddMessage(ctx, name, []byte(payload)); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		wrapped = append(wrapped, w)
+	}
+
+	return m.m.notifyMany(ctx, wrapped)
 }
 
 func (m *messageQueueRepository) AddMessage(ctx context.Context, queue string, payload []byte) error {

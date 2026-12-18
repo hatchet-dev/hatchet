@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/hatchet-dev/hatchet/internal/cache"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
@@ -119,8 +118,8 @@ func (p *PubSub) Pub(ctx context.Context, topic msgqueue.Topic, msg *msgqueue.Me
 		return err
 	}
 
-	// send one notification per payload. A message with no payloads is still
-	// sent, once: its ID alone is the signal.
+	// one notification per payload, all of them in one round trip. A message with no payloads
+	// is still sent, once: its ID alone is the signal.
 	msgs := []*msgqueue.Message{msg}
 
 	if len(msg.Payloads) > 0 {
@@ -133,23 +132,21 @@ func (p *PubSub) Pub(ctx context.Context, topic msgqueue.Topic, msg *msgqueue.Me
 		}
 	}
 
-	eg := errgroup.Group{}
+	payloads := make([]string, 0, len(msgs))
 
 	for _, m := range msgs {
 		msgBytes, err := json.Marshal(m)
 
-		if err == nil {
-			eg.Go(func() error {
-				// Notify will automatically fall back to database storage if the
-				// wrapped message exceeds pg_notify's 8KB limit
-				return p.repo.Notify(ctx, topic.Name(), string(msgBytes))
-			})
-		} else {
+		if err != nil {
 			p.l.Error().Ctx(ctx).Err(err).Msg("error marshalling message")
+			continue
 		}
+
+		payloads = append(payloads, string(msgBytes))
 	}
 
-	return eg.Wait()
+	// a wrapped message over pg_notify's 8KB limit falls back to database storage
+	return p.repo.NotifyMany(ctx, topic.Name(), payloads)
 }
 
 // Sub subscribes to a topic. Inline NOTIFY payloads are handled directly;
