@@ -26,37 +26,34 @@ export const OPTIONS: ReservationOption[] = [
   {
     id: 'reserved_20m',
     reservedRuns: 20_000_000,
-    monthlyBaseCents: { quarterly: 55_000, yearly: 50_000 },
+    monthlyBaseCents: { quarterly: 50_000, yearly: 45_000 },
     runRateCents: 2500,
     eventRateCents: 400,
-    monthlyEstimateCents: { quarterly: 137_240, yearly: 132_240 },
+    monthlyEstimateCents: { quarterly: 131_840, yearly: 126_840 },
   },
   {
     id: 'reserved_40m',
     reservedRuns: 40_000_000,
-    monthlyBaseCents: { quarterly: 110_000, yearly: 100_000 },
+    monthlyBaseCents: { quarterly: 100_000, yearly: 90_000 },
     runRateCents: 2000,
     eventRateCents: 400,
-    monthlyEstimateCents: { quarterly: 136_040, yearly: 126_040 },
+    monthlyEstimateCents: { quarterly: 125_640, yearly: 115_640 },
   },
   {
     id: 'reserved_100m',
     reservedRuns: 100_000_000,
-    monthlyBaseCents: { quarterly: 220_000, yearly: 200_000 },
+    monthlyBaseCents: { quarterly: 200_000, yearly: 180_000 },
     runRateCents: 1200,
     eventRateCents: 300,
-    monthlyEstimateCents: { quarterly: 220_930, yearly: 200_930 },
+    monthlyEstimateCents: { quarterly: 200_630, yearly: 180_630 },
   },
 ];
 
-export const SALES_TIER = {
-  reservedRuns: 400_000_000,
-  fromMonthlyCents: 500_000,
-};
+export { SALES_TIER } from './sales-tier';
 
 export const RECOMMENDED_ID = 'reserved_40m';
 
-export const SAVINGS_CENTS = 29_210;
+export const SAVINGS_CENTS = 39_610;
 
 export const COMPLIANCE_ADD_ON: AddOn = {
   id: 'compliance',

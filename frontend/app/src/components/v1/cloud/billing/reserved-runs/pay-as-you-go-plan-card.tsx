@@ -16,8 +16,8 @@ export interface PlanReservation {
 }
 
 export interface PayAsYouGoPlanCardProps {
-  periodToDateCents: number;
-  nextChargeAt: string;
+  periodToDateCents?: number;
+  nextChargeAt?: string;
   reservation?: PlanReservation;
   onReserve: () => void;
   onManageBilling: () => void;
@@ -65,27 +65,37 @@ export function PayAsYouGoPlanCard({
             </p>
           </div>
           <div className="shrink-0 text-right">
-            <span className="text-2xl font-bold tabular-nums text-foreground">
-              {formatDollars(periodToDateCents)}
-            </span>
-            <p className="mt-1 text-sm text-muted-foreground">
-              billing period to date
-            </p>
+            {periodToDateCents !== undefined ? (
+              <>
+                <span className="text-2xl font-bold tabular-nums text-foreground">
+                  {formatDollars(periodToDateCents)}
+                </span>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  billing period to date
+                </p>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Pay only for what you use
+              </p>
+            )}
           </div>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-muted-foreground">
-            Next charge {formatDay(nextChargeAt)}
-          </p>
-          <Button
-            variant="link"
-            size="sm"
-            className="h-auto justify-start p-0 sm:justify-end"
-            onClick={onViewBreakdown}
-          >
-            View breakdown
-          </Button>
-        </div>
+        {nextChargeAt ? (
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">
+              Next charge {formatDay(nextChargeAt)}
+            </p>
+            <Button
+              variant="link"
+              size="sm"
+              className="h-auto justify-start p-0 sm:justify-end"
+              onClick={onViewBreakdown}
+            >
+              View breakdown
+            </Button>
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );
