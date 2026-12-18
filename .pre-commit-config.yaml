@@ -19,6 +19,11 @@ repos:
         language: system
         pass_filenames: false
         files: ^sdks/ruby/src/CHANGELOG\.md$
+      - id: v2-schema-format
+        name: v2 schema formatting
+        entry: python3 hack/v2-schema/format.py --check
+        language: system
+        files: ^sql/(schema/v2.*\.sql|migrations/v2/.*\.sql)$
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
