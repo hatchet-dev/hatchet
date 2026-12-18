@@ -128,12 +128,16 @@ type Dispatcher struct {
 
 	// durable task streams, by the tasks seen on them
 	durableByTask syncx.Map[uuid.UUID, *durableSession]
+
+	// runs serves the run subscriptions off the partition wake-ups
+	runs *runWatcher
 }
 
 // New builds the dispatcher. pubsub carries the scheduler's pushes to this process; nil means
 // no assignment can reach it.
 func New(repo repov2.Repository, pubsub msgqueue.PubSub, l *zerolog.Logger) *Dispatcher {
 	d := &Dispatcher{repo: repo, pubsub: pubsub, l: l, processID: uuid.New(), startLinger: DefaultStartLinger}
+	d.runs = newRunWatcher(d)
 
 	return d
 }
