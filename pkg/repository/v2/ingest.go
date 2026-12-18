@@ -723,7 +723,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 				AdditionalMetadata: event.AdditionalMetadata,
 			}
 
-			r.queries.InsertOlapEvent(ctx, p.DB(), []sqlcv2.InsertOlapEventParams{row})
+			r.queries.InsertOlapEvent(ctx, p.GenericDB(), []sqlcv2.InsertOlapEventParams{row})
 		}
 
 		for i := range tasks {
@@ -885,7 +885,7 @@ func (r *viewController) queueTask(ctx context.Context, p *Pipeline, w *wakeup, 
 		return err
 	}
 
-	r.queries.InsertActiveTask(ctx, p.DB(), []sqlcv2.InsertActiveTaskParams{{
+	r.queries.InsertActiveTask(ctx, p.GenericDB(), []sqlcv2.InsertActiveTaskParams{{
 		ID:                  t.ID,
 		TenantID:            tenantID,
 		TenantNamespaceID:   place.TenantNamespaceID,

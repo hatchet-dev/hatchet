@@ -402,10 +402,6 @@ type ConfigFileRuntime struct {
 	// sqlguard or namespace (repov2.WritePath).
 	V2SchedulerWriter string `mapstructure:"v2SchedulerWriter" json:"v2SchedulerWriter,omitempty" default:"partition"`
 
-	// V2WritePlanCacheAuto lets the v2 write transactions use generic plans instead of the v2 pool's
-	// force_custom_plan (repov2.WithWritePlanCacheAuto).
-	V2WritePlanCacheAuto bool `mapstructure:"v2WritePlanCacheAuto" json:"v2WritePlanCacheAuto,omitempty" default:"false"`
-
 	// V2IdleInTransactionTimeout is the idle_in_transaction_session_timeout of the v2 engine's
 	// database connections.
 	V2IdleInTransactionTimeout time.Duration `mapstructure:"v2IdleInTransactionTimeout" json:"v2IdleInTransactionTimeout,omitempty" default:"10s"`
@@ -1166,7 +1162,6 @@ func BindAllEnv(v *viper.Viper) {
 	_ = v.BindEnv("runtime.v2TailInterval", "SERVER_V2_TAIL_INTERVAL")
 	_ = v.BindEnv("runtime.v2TailPage", "SERVER_V2_TAIL_PAGE")
 	_ = v.BindEnv("runtime.v2SchedulerWriter", "SERVER_V2_SCHEDULER_WRITER")
-	_ = v.BindEnv("runtime.v2WritePlanCacheAuto", "SERVER_V2_WRITE_PLAN_CACHE_AUTO")
 	_ = v.BindEnv("runtime.grpcOperatorsEnabled", "SERVER_GRPC_OPERATORS_ENABLED")
 	_ = v.BindEnv("runtime.grpcOperatorMaxListenStreamsPerOperator", "SERVER_GRPC_OPERATOR_MAX_LISTEN_STREAMS_PER_OPERATOR")
 	_ = v.BindEnv("runtime.grpcOperatorMaxActionsPerOperator", "SERVER_GRPC_OPERATOR_MAX_ACTIONS_PER_OPERATOR")

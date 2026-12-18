@@ -702,7 +702,7 @@ func (ps *pass) stop(op *writeOp, taskID, workerID, processID uuid.UUID, attempt
 // statements before it left it, and the input from the chunk that holds the task's TASK_CREATED
 // event, read by its key (tenant_namespace_id, task id, created_event_id).
 func (ps *pass) queueDispatch(ctx context.Context, p *Pipeline, a Assignment) *sqlcv2.BuildDispatchMessageBatchResults {
-	return ps.r.queries.BuildDispatchMessage(ctx, p.Chunk(a.CreatedChunkID), []sqlcv2.BuildDispatchMessageParams{{TenantNamespaceID: ps.Placement.TenantNamespaceID, MaxInlineInput: MaxInlineInput, TaskID: a.TaskID}})
+	return ps.r.queries.BuildDispatchMessage(ctx, p.GenericChunk(a.CreatedChunkID), []sqlcv2.BuildDispatchMessageParams{{TenantNamespaceID: ps.Placement.TenantNamespaceID, MaxInlineInput: MaxInlineInput, TaskID: a.TaskID}})
 }
 
 // readDispatch reads the message queueDispatch built, for sending once the write has committed.
@@ -852,7 +852,7 @@ func (ps *pass) assignAllGuarded(ctx context.Context, as []Assignment) *writeOp 
 		}
 
 		p.takeTransactionID()
-		res := ps.r.queries.AssignTasksGuarded(ctx, p.Chunk(ps.Placement.ChunkID), []sqlcv2.AssignTasksGuardedParams{params})
+		res := ps.r.queries.AssignTasksGuarded(ctx, p.GenericChunk(ps.Placement.ChunkID), []sqlcv2.AssignTasksGuardedParams{params})
 
 		// the statement's one result is read with the first event, the rest look theirs up in it
 		var written map[uuid.UUID]*sqlcv2.AssignTasksGuardedRow

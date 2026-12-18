@@ -1136,7 +1136,9 @@ CREATE INDEX v2_active_runs_tenant_namespace_idx ON v2_active_runs (tenant_names
 -- Vacuum truncation stays on: a drained backlog returns its pages to the OS. The planner trap it would
 -- otherwise set (a generic plan cached while the table is one page is a sequential scan that outlives
 -- the refill) is closed on the engine side: the v2 pool's connections run with
--- plan_cache_mode = force_custom_plan, so every statement is planned for the table as it is.
+-- plan_cache_mode = force_custom_plan, so every statement is planned for the table as it is. The
+-- write path's hottest statements run under auto instead (pkg/repository/v2 Pipeline.GenericDB), where a
+-- cached generic plan is used only while it costs no more than a custom one.
 ALTER TABLE v2_active_runs SET (
     fillfactor = 70,
     autovacuum_vacuum_scale_factor = '0.05',

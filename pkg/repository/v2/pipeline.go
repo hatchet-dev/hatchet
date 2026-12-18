@@ -34,6 +34,23 @@ type Pipeline struct {
 	skipErr error
 	// hasTransactionID is set once takeTransactionID is queued
 	hasTransactionID bool
+	// genericOn is set while the statements queued last run under plan_cache_mode = auto
+	genericOn bool
+}
+
+// planCache switches plan_cache_mode for the statements queued next, if it is not set so already.
+func (p *Pipeline) planCache(auto bool) {
+	if auto == p.genericOn {
+		return
+	}
+
+	p.genericOn = auto
+
+	if auto {
+		p.batch.Queue("SET LOCAL plan_cache_mode = auto")
+	} else {
+		p.batch.Queue("SET LOCAL plan_cache_mode = force_custom_plan")
+	}
 }
 
 // advanceTo consumes the results of statements before index.
@@ -85,6 +102,22 @@ func (p *Pipeline) Chunk(chunkID int64) sqlcv2.DBTX {
 	return &pipelineDB{p: p, chunkID: chunkID, bound: true}
 }
 
+// GenericDB is DB for a statement that runs under plan_cache_mode = auto instead of the pool's
+// force_custom_plan, which only a pipeline inside a transaction can do (SET LOCAL). It is for the
+// write path's hottest statements: each runs thousands of times a second inside a write
+// transaction, where planning it on every execution cost more server time than running it and held
+// the transaction's row locks for that long; at 5000 tasks/s, custom plans for them halved the
+// throughput. Under auto, Postgres still plans afresh whenever the cached generic plan costs more
+// than the custom ones, so a small batch on a small table gets its own plan.
+func (p *Pipeline) GenericDB() sqlcv2.DBTX {
+	return &pipelineDB{p: p, generic: true}
+}
+
+// GenericChunk is Chunk under plan_cache_mode = auto (see GenericDB).
+func (p *Pipeline) GenericChunk(chunkID int64) sqlcv2.DBTX {
+	return &pipelineDB{p: p, chunkID: chunkID, bound: true, generic: true}
+}
+
 // Send executes everything queued in one round trip.
 func (p *Pipeline) Send(ctx context.Context, db sqlcv2.DBTX) error {
 	if p.sent {
@@ -124,9 +157,13 @@ type pipelineDB struct {
 	p       *Pipeline
 	chunkID int64
 	bound   bool
+	generic bool
 }
 
 func (d *pipelineDB) SendBatch(_ context.Context, b *pgx.Batch) pgx.BatchResults {
+	// the switch goes ahead of the whole batch, so its results stay contiguous from start
+	d.p.planCache(d.generic)
+
 	start := len(d.p.batch.QueuedQueries)
 
 	for _, qq := range b.QueuedQueries {

@@ -974,16 +974,11 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	v2PoolConfig.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(cf.Runtime.V2IdleInTransactionTimeout.Milliseconds(), 10)
 	// every statement is planned for the table as it is: pgx prepares each statement and Postgres would
 	// otherwise cache a generic plan after five runs, and a generic plan built while a hot table is one
-	// page (a drained backlog, truncated by vacuum) is a sequential scan that outlives the refill
+	// page (a drained backlog, truncated by vacuum) is a sequential scan that outlives the refill. The
+	// write path's hottest statements opt out (repov2 Pipeline.GenericDB).
 	v2PoolConfig.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
 
 	v2Pool, err := pgxpool.NewWithConfig(context.Background(), v2PoolConfig)
-
-	var v2RepoOpts []repov2.Option
-
-	if cf.Runtime.V2WritePlanCacheAuto {
-		v2RepoOpts = append(v2RepoOpts, repov2.WithWritePlanCacheAuto())
-	}
 
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not create v2 pool: %w", err)
@@ -1121,7 +1116,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		EnableDataRetention:    cf.EnableDataRetention,
 		EnableWorkerRetention:  cf.EnableWorkerRetention,
 		SchedulingPoolV1:       schedulingPoolV1,
-		V2:                     repov2.NewRepository(v2Pool, pubsubv1, &l, v2RepoOpts...),
+		V2:                     repov2.NewRepository(v2Pool, pubsubv1, &l),
 		AuditLogOutbox:         repov1.NewAuditLogOutbox(outbox, dc.Pool),
 		Version:                version,
 		Sampling:               cf.Sampling,
