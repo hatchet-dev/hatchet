@@ -271,6 +271,49 @@ func (q *Queries) CountOLAPRuns(ctx context.Context, db DBTX, arg CountOLAPRunsP
 	return count, err
 }
 
+const countQueuedRunsByQueue = `-- name: CountQueuedRunsByQueue :many
+SELECT
+    queue::text AS queue,
+    count(*) AS queued
+FROM
+    v2_active_runs
+WHERE
+    tenant_namespace_id = ANY($1::bigint[])
+    AND status = 'QUEUED'
+    AND queue IS NOT NULL
+GROUP BY
+    queue
+ORDER BY
+    queue
+`
+
+type CountQueuedRunsByQueueRow struct {
+	Queue  string `json:"queue"`
+	Queued int64  `json:"queued"`
+}
+
+// The queue metrics: how many runs wait in each queue of the tenant (v1 counts v1_queue_item per
+// queue); the active table is the live set, so this is a scan of the tenant's namespaces' rows.
+func (q *Queries) CountQueuedRunsByQueue(ctx context.Context, db DBTX, tenantNamespaceIds []int64) ([]*CountQueuedRunsByQueueRow, error) {
+	rows, err := db.Query(ctx, countQueuedRunsByQueue, tenantNamespaceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*CountQueuedRunsByQueueRow
+	for rows.Next() {
+		var i CountQueuedRunsByQueueRow
+		if err := rows.Scan(&i.Queue, &i.Queued); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createOLAPPartitions = `-- name: CreateOLAPPartitions :one
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70)::integer AS run_created,

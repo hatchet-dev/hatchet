@@ -99,6 +99,8 @@ type OLAPRepository interface {
 	LookUpTraceID(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error)
 	// ListSpansByTraceID is a page of a trace's spans by start time, as the API renders them.
 	ListSpansByTraceID(ctx context.Context, tenantID uuid.UUID, traceID []byte, offset, limit int64) (*repository.ListSpansResult, error)
+	// CountQueuedByQueue is how many runs wait in each queue of the tenant (the queue metrics).
+	CountQueuedByQueue(ctx context.Context, tenantID uuid.UUID) (map[string]int64, error)
 }
 
 // ListWorkersOpts are v1's worker list filters (ListWorkersOpts in pkg/repository).

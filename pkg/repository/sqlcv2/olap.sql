@@ -889,6 +889,23 @@ WHERE
     tenant_id = @tenant_id::uuid
     AND id = ANY(@ids::uuid[]);
 
+-- name: CountQueuedRunsByQueue :many
+-- The queue metrics: how many runs wait in each queue of the tenant (v1 counts v1_queue_item per
+-- queue); the active table is the live set, so this is a scan of the tenant's namespaces' rows.
+SELECT
+    queue::text AS queue,
+    count(*) AS queued
+FROM
+    v2_active_runs
+WHERE
+    tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND status = 'QUEUED'
+    AND queue IS NOT NULL
+GROUP BY
+    queue
+ORDER BY
+    queue;
+
 -- name: ListOLAPEvents :many
 -- The events list, newest first: since / until are id bounds, keys and event_ids are optional
 -- filters, metadata is one document every pair of which must be in the event's (@>, through the
