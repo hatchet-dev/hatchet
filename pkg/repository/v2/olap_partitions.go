@@ -17,14 +17,15 @@ import (
 
 // The day partitions of the OLAP tables (5b and 5c of sql/schema/v2.sql): v2_olap_run and
 // v2_olap_event by the UUIDv7 day of their id, v2_olap_run_minute by the day of its bucket, which
-// is the day of the run's id. They are created ahead of time by EnsurePartitions (the OLAP
-// controller at start, its maintenance pass, the scheduler pool's daily tick and the compactor's
-// repair) and dropped by MaintainPartitions once their day is older than the retention, the three
-// tables' partitions of one day together: a day of counts kept past its runs would keep counting
-// them, and a day of runs kept past its counts would go uncounted. The writer skips the events of
-// runs created before the run table's first retained day (olapRepository.retained), so a log that
-// reaches back past the retention (a long outage, a retention cut) does not fail its batches on a
-// missing partition.
+// is the day of the run's id; and of the log tables (section 8): v2_log_line by the day of its id,
+// v2_log_line_minute by the day of its bucket. They are created ahead of time by EnsurePartitions
+// (the OLAP controller at start, its maintenance pass, the scheduler pool's daily tick, the
+// compactor's and the log writer's repair) and dropped by MaintainPartitions once their day is
+// older than the retention, the tables' partitions of one day together: a day of counts kept past
+// its runs would keep counting them, and a day of runs kept past its counts would go uncounted.
+// The writer skips the events of runs created before the run table's first retained day
+// (olapRepository.retained), so a log that reaches back past the retention (a long outage, a
+// retention cut) does not fail its batches on a missing partition.
 //
 // A drop is v1's (OLAPRepositoryImpl.UpdateTablePartitions): DETACH PARTITION CONCURRENTLY, then
 // DROP TABLE of the detached table. A plain DROP of an attached partition takes an ACCESS EXCLUSIVE
@@ -88,6 +89,14 @@ func (r *olapRepository) ensurePartitions(ctx context.Context, db sqlcv2.DBTX) (
 
 		if res.MinuteCreated > 0 {
 			created = append(created, "v2_olap_run_minute_"+suffix)
+		}
+
+		if res.LogCreated > 0 {
+			created = append(created, "v2_log_line_"+suffix)
+		}
+
+		if res.LogMinuteCreated > 0 {
+			created = append(created, "v2_log_line_minute_"+suffix)
 		}
 	}
 
@@ -195,6 +204,18 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 	if retainedFrom.Valid {
 		if _, err := r.queries.DeleteOLAPMinuteDeltasBefore(ctx, conn, retainedFrom); err != nil {
 			return created, dropped, fmt.Errorf("could not delete the deltas of the dropped days: %w", err)
+		}
+	}
+
+	logRetainedFrom, err := r.queries.GetLogLineAggregateRetainedFrom(ctx, conn)
+
+	if err != nil {
+		return created, dropped, fmt.Errorf("could not read the log aggregate's first retained day: %w", err)
+	}
+
+	if logRetainedFrom.Valid {
+		if _, err := r.queries.DeleteLogLineMinuteDeltasBefore(ctx, conn, logRetainedFrom); err != nil {
+			return created, dropped, fmt.Errorf("could not delete the log deltas of the dropped days: %w", err)
 		}
 	}
 

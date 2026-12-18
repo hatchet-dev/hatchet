@@ -82,7 +82,7 @@ func (t *LogsService) V1TenantLogLineGetPointMetrics(ctx echo.Context, request g
 		workflowIds = append(workflowIds, *request.Params.WorkflowIds...)
 	}
 
-	rows, err := t.config.V1.Logs().GetLogLinePointMetrics(reqCtx, tenantId, &v1.GetLogLinePointMetricsOpts{
+	opts := &v1.GetLogLinePointMetricsOpts{
 		StartTimestamp:  lowerBound,
 		EndTimestamp:    upperBound,
 		BucketInterval:  bucketInterval,
@@ -91,7 +91,13 @@ func (t *LogsService) V1TenantLogLineGetPointMetrics(ctx echo.Context, request g
 		TaskExternalIds: taskExternalIds,
 		StepIds:         stepIds,
 		WorkflowIds:     workflowIds,
-	})
+	}
+
+	if t.isV2(reqCtx, tenantId) {
+		return t.pointMetricsV2(reqCtx, tenantId, opts)
+	}
+
+	rows, err := t.config.V1.Logs().GetLogLinePointMetrics(reqCtx, tenantId, opts)
 	if err != nil {
 		span.RecordError(err)
 		return nil, err
