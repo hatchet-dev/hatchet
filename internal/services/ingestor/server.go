@@ -21,6 +21,11 @@ import (
 
 func (i *IngestorImpl) Push(ctx context.Context, req *contracts.PushEventRequest) (*contracts.Event, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if i.isV2(ctx, tenant) {
+		return i.pushV2(ctx, tenant, req)
+	}
+
 	i.analytics.Count(ctx, analytics.Event, analytics.Create, analytics.Props(
 		"has_priority", req.Priority != nil,
 		"has_scope", req.Scope != nil,
@@ -76,6 +81,11 @@ func (i *IngestorImpl) Push(ctx context.Context, req *contracts.PushEventRequest
 
 func (i *IngestorImpl) BulkPush(ctx context.Context, req *contracts.BulkPushEventRequest) (*contracts.Events, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if i.isV2(ctx, tenant) {
+		return i.bulkPushV2(ctx, tenant, req)
+	}
+
 	for _, e := range req.Events {
 		i.analytics.Count(ctx, analytics.Event, analytics.Create, analytics.Props(
 			"has_priority", e.Priority != nil,
@@ -176,17 +186,31 @@ func (i *IngestorImpl) BulkPush(ctx context.Context, req *contracts.BulkPushEven
 }
 
 func (i *IngestorImpl) ReplaySingleEvent(ctx context.Context, req *contracts.ReplayEventRequest) (*contracts.Event, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); i.isV2(ctx, tenant) {
+		return i.replaySingleEventV2(ctx, tenant, req)
+	}
+
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("ReplaySingleEvent is not implemented"))
 }
 
 func (i *IngestorImpl) PutStreamEvent(ctx context.Context, req *contracts.PutStreamEventRequest) (*contracts.PutStreamEventResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if i.isV2(ctx, tenant) {
+		return i.putStreamEventV2(ctx, tenant, req)
+	}
+
 	i.analytics.Count(ctx, analytics.StreamEvent, analytics.Create)
 	return i.putStreamEventV1(ctx, tenant, req)
 }
 
 func (i *IngestorImpl) PutLog(ctx context.Context, req *contracts.PutLogRequest) (*contracts.PutLogResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if i.isV2(ctx, tenant) {
+		return i.putLogV2(ctx, tenant, req)
+	}
+
 	i.analytics.Count(ctx, analytics.Log, analytics.Create)
 	return i.putLogV1(ctx, tenant, req)
 }

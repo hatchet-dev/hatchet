@@ -18,6 +18,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 const (
@@ -33,6 +34,7 @@ type otelCollectorImpl struct {
 	maxBatchSize int
 	a            analytics.Analytics
 	o11yUsage    *o11yusage.Aggregator
+	repov2       repov2.Repository
 }
 
 func (oc *otelCollectorImpl) Export(ctx context.Context, req *collectortracev1.ExportTraceServiceRequest) (*collectortracev1.ExportTraceServiceResponse, error) {
@@ -40,6 +42,10 @@ func (oc *otelCollectorImpl) Export(ctx context.Context, req *collectortracev1.E
 	if !ok {
 		oc.l.Warn().Msg("no tenant in context for trace export")
 		return &collectortracev1.ExportTraceServiceResponse{}, nil
+	}
+
+	if oc.isV2(ctx, tenant) {
+		return oc.exportV2(ctx, tenant, req)
 	}
 
 	tenantId := tenant.ID

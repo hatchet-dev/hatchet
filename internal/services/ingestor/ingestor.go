@@ -18,6 +18,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/o11yusage"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/validator"
 
 	"github.com/rs/zerolog"
@@ -53,6 +54,14 @@ type IngestorOpts struct {
 	promGate *prometheus.Gate
 
 	o11yUsage *o11yusage.Aggregator
+
+	repov2 repov2.Repository
+}
+
+func WithRepositoryV2(r repov2.Repository) IngestorOptFunc {
+	return func(opts *IngestorOpts) {
+		opts.repov2 = r
+	}
 }
 
 func WithMessageQueueV1(mq msgqueue.MessageQueue) IngestorOptFunc {
@@ -163,6 +172,8 @@ type IngestorImpl struct {
 	tw        *trigger.TriggerWriter
 	pubBuffer *msgqueue.MQPubBuffer
 	o11yUsage *o11yusage.Aggregator
+
+	repov2 repov2.Repository
 }
 
 func NewIngestor(fs ...IngestorOptFunc) (Ingestor, error) {
@@ -220,6 +231,7 @@ func NewIngestor(fs ...IngestorOptFunc) (Ingestor, error) {
 		tw:                       tw,
 		pubBuffer:                pubBuffer,
 		o11yUsage:                opts.o11yUsage,
+		repov2:                   opts.repov2,
 	}, nil
 }
 
