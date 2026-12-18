@@ -11,6 +11,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	v1 "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
 )
 
@@ -128,6 +129,7 @@ func (s *session) PutWorkflow(ctx context.Context, wf *v1.CreateWorkflowVersionR
 
 	tenant := s.ss.Tenant()
 
+	ctx = routing.WithV2(ctx, s.host.isV2(tenant.ID))
 	resp, err := s.host.admin.PutWorkflow(operatorsvc.WithTenant(ctx, tenant), wf)
 
 	if err != nil {
@@ -171,6 +173,7 @@ func (s *session) SendStepActionEvent(ctx context.Context, ev *contracts.StepAct
 		return operator.ErrSessionClosed
 	}
 
+	ctx = routing.WithV2(ctx, s.host.isV2(s.ss.Tenant().ID))
 	return s.ss.SendStepActionEvent(ctx, ev)
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/runtoken"
 	"github.com/hatchet-dev/hatchet/pkg/analytics"
 	pkgauthz "github.com/hatchet-dev/hatchet/pkg/auth/authz"
@@ -31,8 +32,8 @@ func NewAuthN(config *server.ServerConfig) *GRPCAuthN {
 	}
 }
 
-// Middleware validates the bearer token in header and returns ctx carrying the tenant, the
-// token id and the call source. It runs from the request gate, before any message is read.
+// Middleware validates the bearer token and selects the tenant's engine before
+// the request gate reads any messages. The context also carries the token ID and call source.
 func (a *GRPCAuthN) Middleware(ctx context.Context, header http.Header) (context.Context, error) {
 	forbidden := connect.NewError(connect.CodeUnauthenticated, errors.New("invalid auth token"))
 	token, err := bearerToken(header)
@@ -93,7 +94,7 @@ func (a *GRPCAuthN) Middleware(ctx context.Context, header http.Header) (context
 	}
 
 	ctx = pkgauthz.WithPrincipal(ctx, principal)
-
+	ctx = routing.WithV2(ctx, a.config.V2.Tenants().IsV2(tenantId))
 	return context.WithValue(ctx, "tenant", queriedTenant), nil
 }
 
