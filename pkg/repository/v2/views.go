@@ -172,8 +172,10 @@ type viewController struct {
 	log        EventLog
 	partitions *PartitionCache
 	pubsub     msgqueue.PubSub
+	// wakeups packs the wake-ups of this process's batches before publishing them
+	wakeups *wakeupPacker
 }
 
 func newViewController(shared *sharedRepository, log EventLog, partitions *PartitionCache, pubsub msgqueue.PubSub) ViewController {
-	return &viewController{sharedRepository: shared, log: log, partitions: partitions, pubsub: pubsub}
+	return &viewController{sharedRepository: shared, log: log, partitions: partitions, pubsub: pubsub, wakeups: newWakeupPacker(pubsub, shared.l)}
 }

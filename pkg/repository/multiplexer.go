@@ -133,7 +133,10 @@ func (m *multiplexedListener) subscribe(queueName string) chan *PubSubMessage {
 	m.subscribersMu.Lock()
 	defer m.subscribersMu.Unlock()
 
-	ch := make(chan *PubSubMessage, 100) // Buffered channel
+	// buffered: a burst of notifications (a v2 partition's wake-ups arrive at thousands a second
+	// under load, and every subscriber of the queue gets a copy) must not be dropped while the
+	// subscriber's goroutine is between two receives; a slot is one pointer
+	ch := make(chan *PubSubMessage, 1000)
 	m.subscribers[queueName] = append(m.subscribers[queueName], ch)
 	return ch
 }
