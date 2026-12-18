@@ -334,6 +334,37 @@ func (q *Queries) InsertLogLines(ctx context.Context, db DBTX, arg InsertLogLine
 	return result.RowsAffected(), nil
 }
 
+const listDAGStepVersions = `-- name: ListDAGStepVersions :many
+SELECT
+    task_version_id
+FROM
+    v2_dag_step
+WHERE
+    dag_task_version_id = ANY($1::uuid[])
+`
+
+// The step versions of DAG versions: a workflow filter on the logs names a DAG's version, and its
+// steps' lines carry the step versions.
+func (q *Queries) ListDAGStepVersions(ctx context.Context, db DBTX, dagTaskVersionIds []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, listDAGStepVersions, dagTaskVersionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var task_version_id uuid.UUID
+		if err := rows.Scan(&task_version_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_version_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLogLinesAsc = `-- name: ListLogLinesAsc :many
 SELECT
     l.tenant_id, l.tenant_namespace_id, l.task_id, l.task_version_id, l.id, l.level, l.message, l.metadata, l.retry_count
