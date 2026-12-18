@@ -1,3 +1,4 @@
+import { payAsYouGoPlan } from '../subscription-plan-code';
 import { PayAsYouGoPlanCard } from './pay-as-you-go-plan-card';
 import {
   buildReservationOptions,
@@ -80,7 +81,7 @@ export function ReservedRunsPlan({
       start: usageWindow.start,
       end: usageWindow.end,
     }),
-    enabled: open,
+    enabled: (reservationPlans.data?.length ?? 0) > 0,
   });
 
   const usage = useMemo(() => {
@@ -95,12 +96,14 @@ export function ReservedRunsPlan({
   const options = useMemo(
     () =>
       buildReservationOptions(
-        plans?.find((p) => p.planCode === 'pay-as-you-go'),
+        payAsYouGoPlan(plans),
         reservationPlans.data ?? [],
         usage,
       ),
     [plans, reservationPlans.data, usage],
   );
+
+  const canReserve = options.some((o) => o.reservedRuns > 0);
 
   const current = useMemo(
     () => toCurrentReservation(reservation, now),
@@ -174,15 +177,20 @@ export function ReservedRunsPlan({
               }
             : undefined
         }
-        onReserve={() => {
-          preview.reset();
-          update.reset();
-          setOpen(true);
-        }}
+        onReserve={
+          canReserve
+            ? () => {
+                preview.reset();
+                update.reset();
+                setOpen(true);
+              }
+            : undefined
+        }
+        reserveLoading={usageQuery.isLoading}
         onManageBilling={onManageBilling}
         onViewBreakdown={onViewBreakdown}
       />
-      {open && !usageQuery.isLoading && options.length > 0 ? (
+      {open && canReserve ? (
         <ReserveRunsDialog
           open={open}
           onOpenChange={setOpen}
@@ -193,6 +201,7 @@ export function ReservedRunsPlan({
           }
           quarterlyPremiumPercent={quarterlyPremiumPercent(options)}
           usage={usage}
+          usageUnavailable={usageQuery.isError}
           salesTier={SALES_TIER}
           quote={preview.data ? toReservationQuote(preview.data) : null}
           isSubmitting={update.isPending}

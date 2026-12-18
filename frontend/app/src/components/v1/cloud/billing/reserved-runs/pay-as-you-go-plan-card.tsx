@@ -7,6 +7,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/v1/ui/card';
+import { Spinner } from '@/components/v1/ui/loading';
 
 export interface PlanReservation {
   reservedRuns: number;
@@ -19,7 +20,8 @@ export interface PayAsYouGoPlanCardProps {
   periodToDateCents?: number;
   nextChargeAt?: string;
   reservation?: PlanReservation;
-  onReserve: () => void;
+  onReserve?: () => void;
+  reserveLoading?: boolean;
   onManageBilling: () => void;
   onViewBreakdown: () => void;
 }
@@ -29,6 +31,7 @@ export function PayAsYouGoPlanCard({
   nextChargeAt,
   reservation,
   onReserve,
+  reserveLoading = false,
   onManageBilling,
   onViewBreakdown,
 }: PayAsYouGoPlanCardProps) {
@@ -42,9 +45,22 @@ export function PayAsYouGoPlanCard({
           Current Plan
         </CardTitle>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onReserve}>
-            {reservation ? 'Change reservation' : 'Reserve runs'}
-          </Button>
+          {onReserve ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onReserve}
+              disabled={reserveLoading}
+            >
+              {reserveLoading ? (
+                <Spinner />
+              ) : reservation ? (
+                'Change reservation'
+              ) : (
+                'Reserve runs'
+              )}
+            </Button>
+          ) : null}
           <Button variant="outline" size="sm" onClick={onManageBilling}>
             Manage Billing
           </Button>
