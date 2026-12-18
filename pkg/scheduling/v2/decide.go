@@ -211,12 +211,9 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 		}
 	}
 
-	// once an unconstrained task (no affinity) of an action found no worker with its slot demand
-	// free, every later unconstrained task of that action with the same demand finds none either
-	// in this pass
-	exhausted := make(map[string]bool)
+	p := newPicker(workers)
 
-	for t := range s.queued() {
+	for t := range s.candidates(a) {
 		if free <= 0 {
 			break
 		}
@@ -225,22 +222,10 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 			continue
 		}
 
-		unconstrained := t.affinity.sticky == "" || t.affinity.sticky == sqlcv2.V2StickyStrategyNONE
-		unconstrained = unconstrained && len(t.affinity.labels) == 0 && t.affinity.desiredWorker == nil
-		key := demandKey(t.actionID, t.slots)
-
-		if unconstrained && exhausted[key] {
-			continue
-		}
-
 		// a task whose slots no worker has free stays queued; the ones behind it may fit elsewhere
-		w := pick(workers, t)
+		w, ok := p.pick(t)
 
-		if w == nil {
-			if unconstrained {
-				exhausted[key] = true
-			}
-
+		if !ok {
 			continue
 		}
 
@@ -254,6 +239,211 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 	}
 
 	return out, wakeAt
+}
+
+// picker finds the worker for each task of one pass, over the reachable workers in id order. A
+// task of one slot type that is not sticky (nearly every task) is picked from a heap of the workers
+// that run its action and that its labels allow, by its rank of them, then free units of the type,
+// then id order: O(log workers) a decision instead of a scan of every worker, with the labels
+// weighed once per worker per pass per label set. The heap is lazy: reservations only take units
+// during a pass, so an entry's recorded room is an upper bound, and the top is refreshed until it
+// is exact before it is read, which keeps the pick what the scan gives. Every other task (sticky,
+// or of several slot types) is picked by the scan (pick).
+type picker struct {
+	workers []*worker
+	heaps   map[demand]*workerHeap
+	// once a task found no worker with its demand free, every later task with the same demand
+	// finds none either in this pass
+	exhausted map[demand]bool
+	// exhaustedMulti is the same for demands of several slot types, by demandKey
+	exhaustedMulti map[string]bool
+}
+
+// demand is a task's slot demand when it is of one slot type: its action, the type and the units,
+// and the labels it wants of its worker (labelsKey), which decide the rank of each worker.
+type demand struct {
+	actionID  string
+	slotType  string
+	units     int32
+	labelsKey string
+}
+
+func newPicker(workers []*worker) *picker {
+	return &picker{workers: workers, heaps: make(map[demand]*workerHeap), exhausted: make(map[demand]bool)}
+}
+
+// unsticky: the task's affinity ranks workers by their labels alone, the same for every worker of
+// a pass, so the rank can be computed once per worker.
+func unsticky(t *task) bool {
+	none := t.affinity.sticky == "" || t.affinity.sticky == sqlcv2.V2StickyStrategyNONE
+
+	return none && t.affinity.desiredWorker == nil
+}
+
+// pick is the worker the task goes to, false for none.
+func (p *picker) pick(t *task) (*worker, bool) {
+	if !unsticky(t) {
+		w := pick(p.workers, t)
+
+		return w, w != nil
+	}
+
+	if len(t.slots) != 1 {
+		key := demandKey(t.actionID, t.slots)
+
+		if p.exhaustedMulti[key] {
+			return nil, false
+		}
+
+		w := pick(p.workers, t)
+
+		if w == nil {
+			if p.exhaustedMulti == nil {
+				p.exhaustedMulti = make(map[string]bool)
+			}
+
+			p.exhaustedMulti[key] = true
+		}
+
+		return w, w != nil
+	}
+
+	d := demandOf(t)
+
+	if p.exhausted[d] {
+		return nil, false
+	}
+
+	h, ok := p.heaps[d]
+
+	if !ok {
+		h = newWorkerHeap(p.workers, d, t.affinity)
+		p.heaps[d] = h
+	}
+
+	w := h.top(d.units)
+
+	if w == nil {
+		p.exhausted[d] = true
+	}
+
+	return w, w != nil
+}
+
+func demandOf(t *task) demand {
+	d := demand{actionID: t.actionID, labelsKey: t.affinity.key}
+
+	for slotType, units := range t.slots {
+		d.slotType, d.units = slotType, units
+	}
+
+	return d
+}
+
+// workerHeap is a max-heap of the workers that run an action and that a label set allows, by the
+// rank the labels give them, then free units of one slot type, then position in id order.
+type workerHeap struct {
+	slotType string
+	entries  []heapEntry
+}
+
+type heapEntry struct {
+	w *worker
+	// rank is the task's rank of the worker (affinity.rank); pos the worker's position in id
+	// order; room the free units when last looked at
+	rank int
+	pos  int
+	room int32
+}
+
+func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
+	h := &workerHeap{slotType: d.slotType}
+
+	for i, w := range workers {
+		if _, runs := w.actions[d.actionID]; !runs {
+			continue
+		}
+
+		rank, ok := a.rank(w)
+
+		if !ok {
+			continue
+		}
+
+		h.entries = append(h.entries, heapEntry{w: w, rank: rank, pos: i, room: w.free(d.slotType)})
+	}
+
+	for i := len(h.entries)/2 - 1; i >= 0; i-- {
+		h.down(i)
+	}
+
+	return h
+}
+
+func (h *workerHeap) less(i, j int) bool {
+	a, b := h.entries[i], h.entries[j]
+
+	if a.rank != b.rank {
+		return a.rank > b.rank
+	}
+
+	if a.room != b.room {
+		return a.room > b.room
+	}
+
+	return a.pos < b.pos
+}
+
+func (h *workerHeap) down(i int) {
+	n := len(h.entries)
+
+	for {
+		l, r, best := 2*i+1, 2*i+2, i
+
+		if l < n && h.less(l, best) {
+			best = l
+		}
+
+		if r < n && h.less(r, best) {
+			best = r
+		}
+
+		if best == i {
+			return
+		}
+
+		h.entries[i], h.entries[best] = h.entries[best], h.entries[i]
+		i = best
+	}
+}
+
+// top is the highest ranked worker with the units free, then the one with the most free among
+// them, nil when none has them free: the top's room is refreshed until it is exact, and a top
+// without the units is dropped (it has them for no later task of this demand either, since units
+// are only taken during a pass), so the answer is what a scan of every worker gives.
+func (h *workerHeap) top(units int32) *worker {
+	for len(h.entries) > 0 {
+		e := &h.entries[0]
+		room := e.w.free(h.slotType)
+
+		if room != e.room {
+			e.room = room
+			h.down(0)
+
+			continue
+		}
+
+		if room >= units {
+			return e.w
+		}
+
+		last := len(h.entries) - 1
+		h.entries[0] = h.entries[last]
+		h.entries = h.entries[:last]
+		h.down(0)
+	}
+
+	return nil
 }
 
 // demandKey names a task's slot demand for assign's exhausted set: its action, then its slot
@@ -283,14 +473,34 @@ func units(slots map[string]int32) int64 {
 	return n
 }
 
-// queued yields the queued tasks action by action in id order, each queue by priority then age. A
-// yielded task may leave its queue.
-func (s *scheduler) queued() iter.Seq[*task] {
+// candidates yields the queued tasks a pass may assign, action by action in id order, each queue by
+// priority then age. A queue whose every task is in a concurrency group yields the tasks the groups
+// admitted, in that same order: none of the others can be assigned this pass, and walking them
+// would be O(queued) for nothing. Any other queue is walked. A yielded task may leave its queue.
+func (s *scheduler) candidates(a admission) iter.Seq[*task] {
 	return func(yield func(*task) bool) {
 		for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
 			q, ok := s.queues[actionID]
 
 			if !ok {
+				continue
+			}
+
+			if s.plain[actionID] == 0 {
+				admitted := a.byAction[actionID]
+				slices.SortFunc(admitted, compareQueued)
+
+				for _, t := range admitted {
+					// left its queue since it was admitted (a strategy cancelled it)
+					if t.elem == nil {
+						continue
+					}
+
+					if !yield(t) {
+						return
+					}
+				}
+
 				continue
 			}
 
@@ -305,6 +515,18 @@ func (s *scheduler) queued() iter.Seq[*task] {
 			}
 		}
 	}
+}
+
+// compareQueued orders tasks as their queue does (queuedBefore).
+func compareQueued(a, b *task) int {
+	switch {
+	case queuedBefore(a, b):
+		return -1
+	case queuedBefore(b, a):
+		return 1
+	}
+
+	return 0
 }
 
 // reserve decides to assign the task to the worker. Until its TASK_ASSIGNED is read back the task

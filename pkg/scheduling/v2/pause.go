@@ -55,6 +55,12 @@ func (s *scheduler) held(t *task) bool {
 // pause's queue TTL, counted from the later of the task's creation and the pause. It returns when
 // the next of the others expires.
 func (s *scheduler) pausedExpired(now time.Time) ([]repov2.Cancel, time.Time) {
+	// no paused version has a queue TTL: nothing can expire, and the walk below is over every task
+	// in memory, so it is not worth starting
+	if !s.pauseExpires() {
+		return nil, time.Time{}
+	}
+
 	var out []repov2.Cancel
 	var wakeAt time.Time
 
@@ -75,6 +81,17 @@ func (s *scheduler) pausedExpired(now time.Time) ([]repov2.Cancel, time.Time) {
 	}
 
 	return out, wakeAt
+}
+
+// pauseExpires: some version is paused with a queue TTL, so a queued task of it can expire.
+func (s *scheduler) pauseExpires() bool {
+	for _, p := range s.pauses {
+		if p.paused && p.ttl > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // idTime is when a task was created: its id is a UUIDv7.
