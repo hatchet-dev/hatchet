@@ -945,7 +945,7 @@ CREATE TABLE v2_task_version (
 
     -- execution. A DAG's action is its orchestrator's (repository.DAGOrchestratorActionId), held
     -- by the namespace's DAG operator; a DAG is otherwise a task definition like any other, and
-    -- what makes it a DAG is its v2_dag_version row (section 11).
+    -- what makes it a DAG is its v2_dag_version row (section 15).
     action_id                    hatchet_key                             NOT NULL,
     -- the task runs on a worker's durable slot and keeps a durable log (invocations, spawned
     -- children, waits). DAGs are durable: their log holds their steps.
@@ -1325,7 +1325,7 @@ CREATE INDEX v2_wait_condition_task_completion_idx ON v2_wait_condition (wait_fo
 CREATE INDEX v2_wait_condition_tenant_namespace_idx ON v2_wait_condition (tenant_namespace_id, id);
 
 -- -----------------------------------------------------------------------------------------------------
--- 5b. OLAP read table
+-- 6. OLAP read table
 -- -----------------------------------------------------------------------------------------------------
 
 -- these are the filterable API statuses, derived from v2_run_active_status and v2_run_final_status
@@ -1357,7 +1357,7 @@ CREATE TABLE v2_olap_run (
     task_version_id      uuid               NOT NULL,
     -- only_tasks hides the DAG rows; the API's type
     is_dag               boolean            NOT NULL,
-    -- a DAG's step: the DAG operator spawned it as one (the TASK_CREATED header's waiter is a DAG run); the metrics of 5c leave it out (its DAG run is the counted one, as in v1)
+    -- a DAG's step: the DAG operator spawned it as one (the TASK_CREATED header's waiter is a DAG run); the metrics of 7 leave it out (its DAG run is the counted one, as in v1)
     is_step              boolean            NOT NULL,
     is_durable           boolean            NOT NULL,  -- the API's isDurable
     -- the default list shows the roots of the spawn tree (root_task_id = id in the header): a task, a DAG run, a spawned child; not a DAG's steps
@@ -1416,7 +1416,7 @@ CREATE INDEX v2_olap_event_namespace_key_idx ON v2_olap_event (tenant_namespace_
 CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (additional_metadata jsonb_path_ops);
 
 -- -----------------------------------------------------------------------------------------------------
--- 5c. OLAP continuous aggregates
+-- 7. OLAP continuous aggregates
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TABLE v2_olap_run_minute (
@@ -1553,7 +1553,7 @@ CREATE TABLE v2_olap_stream_bytes_minute (
 ) PARTITION BY RANGE (bucket);
 
 -- -----------------------------------------------------------------------------------------------------
--- 5d. Logs
+-- 8. Logs
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TYPE v2_log_line_level AS ENUM (
@@ -1630,7 +1630,7 @@ CREATE TABLE v2_log_line_minute_delta (
 CREATE INDEX v2_log_line_minute_delta_namespace_idx ON v2_log_line_minute_delta (tenant_namespace_id, bucket);
 
 -- -----------------------------------------------------------------------------------------------------
--- 5e. Traces
+-- 9. Traces
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TYPE v2_otel_span_kind AS ENUM (
@@ -1693,7 +1693,7 @@ CREATE TABLE v2_otel_trace_lookup (
 ) PARTITION BY RANGE (run_id);
 
 -- -----------------------------------------------------------------------------------------------------
--- 6. Durable streams
+-- 10. Durable streams
 -- -----------------------------------------------------------------------------------------------------
 --
 -- A durable stream is a topic (UUIDv7) whose events have kind STREAM_MESSAGE, and this view holds the
@@ -1768,7 +1768,7 @@ CREATE INDEX v2_durable_stream_producer_cursor_idle_idx ON v2_durable_stream_pro
 
 
 -- -----------------------------------------------------------------------------------------------------
--- 7. Triggers and tenant resources
+-- 11. Triggers and tenant resources
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TYPE v2_trigger_method AS ENUM (
@@ -1914,7 +1914,7 @@ CREATE TABLE v2_idempotency_key (
 CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, namespace, expires_at);
 
 -- -----------------------------------------------------------------------------------------------------
--- 8. Tenants, users and auth
+-- 12. Tenants, users and auth
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TYPE v2_tenant_member_role AS ENUM (
@@ -2061,7 +2061,7 @@ CREATE INDEX v2_api_token_tenant_id_idx ON v2_api_token (tenant_id);
 
 
 -- -----------------------------------------------------------------------------------------------------
--- 9. Tenant settings, alerting and integrations
+-- 13. Tenant settings, alerting and integrations
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TYPE v2_limit_resource AS ENUM (
@@ -2280,7 +2280,7 @@ CREATE UNIQUE INDEX v2_sns_integration_tenant_id_topic_arn_key ON v2_sns_integra
 
 
 -- -----------------------------------------------------------------------------------------------------
--- 10. Workers
+-- 14. Workers
 -- -----------------------------------------------------------------------------------------------------
 
 -- v2_worker.language is NULL when the SDK is unknown
@@ -2396,7 +2396,7 @@ CREATE INDEX v2_worker_slot_config_worker_id_idx ON v2_worker_slot_config (worke
 
 
 -- -----------------------------------------------------------------------------------------------------
--- 11. Operators: contract, serverless, sandbox
+-- 15. Operators: contract, serverless, sandbox
 -- -----------------------------------------------------------------------------------------------------
 
 -- INTERNAL operators are managed via the hatchet engine (like the DAG operator) while EXTERNAL operators
@@ -2699,7 +2699,7 @@ CREATE INDEX v2_sandbox_lease_claimable_idx ON v2_sandbox_lease (tenant_id, prov
 
 
 -- -----------------------------------------------------------------------------------------------------
--- 12. Entitlements and resource counts
+-- 16. Entitlements and resource counts
 -- -----------------------------------------------------------------------------------------------------
 
 CREATE TABLE v2_tenant_entitlement (
