@@ -31,7 +31,7 @@ import { atom, createStore, useAtomValue } from 'jotai';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { expect, userEvent, within } from 'storybook/test';
+import { expect, spyOn, userEvent, within } from 'storybook/test';
 
 const organization = '11111111-1111-4111-8111-111111111111';
 const shard = '22222222-2222-4222-8222-222222222222';
@@ -103,7 +103,22 @@ const transitions: Partial<Record<Stage, [string, Stage]>> = {
 
 // Only the operator's actions are simulated. The page still approves, polls,
 // reissues, cancels and checks access through its usual API clients.
-function scenario(initial: Stage, failFirstCheck = false) {
+function scenario(
+  initial: Stage,
+  {
+    failFirstCheck = false,
+    permission = 'granted',
+    mismatch = false,
+    missingTenant = false,
+    endpointTaken = false,
+  }: {
+    failFirstCheck?: boolean;
+    permission?: PermissionState;
+    mismatch?: boolean;
+    missingTenant?: boolean;
+    endpointTaken?: boolean;
+  } = {},
+) {
   const store = createStore();
   const stage = atom<Stage>(initial);
   let apiUrl = privateApi;
@@ -113,7 +128,7 @@ function scenario(initial: Stage, failFirstCheck = false) {
 
   function issue() {
     store.set(stage, 'waiting');
-    expiresAt = new Date(Date.now() + 20 * 60_000).toISOString();
+    expiresAt = new Date(Date.now() + 60 * 60_000).toISOString();
     return HttpResponse.json({
       shardId: shard,
       expiresAt,
@@ -148,9 +163,15 @@ function scenario(initial: Stage, failFirstCheck = false) {
       apiUrl = privateApi;
       attempt = 0;
       offline = failFirstCheck;
-      expiresAt = new Date(Date.now() + 20 * 60_000).toISOString();
+      expiresAt = new Date(Date.now() + 60 * 60_000).toISOString();
       clearRouting();
-      return clearRouting;
+      const query = spyOn(navigator.permissions, 'query').mockResolvedValue({
+        state: permission,
+      } as PermissionStatus);
+      return () => {
+        query.mockRestore();
+        clearRouting();
+      };
     },
     render: () => (
       <CloudPage start={initial === 'approval' ? approval : progress}>
@@ -184,16 +205,31 @@ function scenario(initial: Stage, failFirstCheck = false) {
               return new HttpResponse(null, { status: 400 });
             }
             if (body.data.shardName === takenShardName) {
-              return new HttpResponse(null, { status: 409 });
+              return HttpResponse.json(
+                {
+                  description:
+                    'shard name is already in use in this organization',
+                },
+                { status: 409 },
+              );
+            }
+            if (endpointTaken) {
+              return HttpResponse.json(
+                { description: 'API or gRPC address is already registered' },
+                { status: 409 },
+              );
             }
             apiUrl = body.data.apiUrl;
             return issue();
           }),
           http.get(`${shards}/${shard}`, () =>
             HttpResponse.json({
-              apiUrl,
+              apiUrl:
+                mismatch && store.get(stage) === 'connected'
+                  ? 'https://other.test'
+                  : apiUrl,
               status: store.get(stage),
-              tenantId: tenant,
+              tenantId: missingTenant ? undefined : tenant,
               expiresAt,
             }),
           ),
@@ -239,7 +275,7 @@ export const Approve: Story = {
     );
     await expect(canvas.getByRole('checkbox')).not.toBeChecked();
     await expect(
-      canvas.getByRole('button', { name: 'Approve and issue token' }),
+      canvas.getByRole('button', { name: 'Approve and create token' }),
     ).toBeDisabled();
   },
 };
@@ -256,8 +292,30 @@ async function submitApproval(canvasElement: HTMLElement, name: string) {
   await userEvent.type(input, name);
   await userEvent.click(canvas.getByRole('checkbox'));
   await userEvent.click(
-    canvas.getByRole('button', { name: 'Approve and issue token' }),
+    canvas.getByRole('button', { name: 'Approve and create token' }),
   );
+}
+
+async function expectSteps(canvasElement: HTMLElement, expected: string[]) {
+  const table = await within(canvasElement).findByRole('table', {
+    name: 'Installation setup progress',
+  });
+  await expect(
+    within(table)
+      .getAllByRole('rowheader')
+      .map((cell) => cell.textContent),
+  ).toEqual([
+    'Approve installation',
+    'Restart API with token',
+    'Import users and tenants',
+    'Connect to Cloud',
+    'Verify browser access',
+  ]);
+  await expect(
+    within(table)
+      .getAllByRole('cell')
+      .map((cell) => cell.textContent),
+  ).toEqual(expected);
 }
 
 export const Token: Story = {
@@ -265,7 +323,51 @@ export const Token: Story = {
   ...scenario('approval'),
   play: async ({ canvas, canvasElement }) => {
     await submitApproval(canvasElement, shardName);
-    await canvas.findByLabelText('HATCHET_CLOUD_ENROLLMENT_TOKEN');
+    await canvas.findByLabelText('One-time setup token');
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Waiting',
+      'Pending',
+      'Pending',
+      'Pending',
+    ]);
+    await expect(
+      canvas.getByRole('button', { name: 'Copy token' }),
+    ).toBeVisible();
+    await expect(
+      canvas.getByRole('button', { name: 'Copy instructions' }),
+    ).toBeVisible();
+  },
+};
+
+export const OperatorHandoff: Story = {
+  tags: ['test-only'],
+  ...scenario('approval'),
+  play: async ({ canvas, canvasElement }) => {
+    const copy = spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    try {
+      await submitApproval(canvasElement, shardName);
+      await userEvent.click(
+        await canvas.findByRole('button', { name: 'Copy instructions' }),
+      );
+      await expect(copy).toHaveBeenCalledWith(
+        expect.stringContaining('HATCHET_CLOUD_ENROLLMENT_TOKEN'),
+      );
+      await expect(copy).not.toHaveBeenCalledWith(
+        expect.stringContaining('storybook-only-token'),
+      );
+      await userEvent.click(canvas.getByRole('button', { name: 'Copy token' }));
+      await expect(copy).toHaveBeenLastCalledWith('storybook-only-token-1');
+      await userEvent.click(
+        canvas.getByRole('button', { name: 'Hide permanently' }),
+      );
+      await canvas.findByText(/The token cannot be shown again/);
+      await expect(
+        canvas.queryByLabelText('One-time setup token'),
+      ).not.toBeInTheDocument();
+    } finally {
+      copy.mockRestore();
+    }
   },
 };
 
@@ -280,54 +382,181 @@ export const Waiting: Story = {
 export const Importing: Story = {
   name: '4. Import users and tenants',
   ...scenario('importing'),
-  play: async ({ canvas }) => {
-    await canvas.findByText(/Importing users/);
+  play: async ({ canvasElement }) => {
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Complete',
+      'In progress',
+      'Pending',
+      'Pending',
+    ]);
   },
 };
 
 export const Bound: Story = {
   name: '5. Wait for the outbound stream',
   ...scenario('bound'),
-  play: async ({ canvas }) => {
-    await canvas.findByText(/Waiting for the outbound stream/);
+  play: async ({ canvasElement }) => {
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Complete',
+      'Complete',
+      'In progress',
+      'Pending',
+    ]);
   },
 };
 
 export const Connected: Story = {
-  name: '6. Check browser access',
+  name: '6. Resume from a status link',
   ...scenario('connected'),
-  play: async ({ canvas }) => {
-    await canvas.findByRole('button', { name: 'Check browser access' });
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByRole('button', { name: 'Open tenant' });
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Complete',
+      'Complete',
+      'Complete',
+      'Pending',
+    ]);
+    await expect(canvas.getByText(privateApi)).toBeVisible();
+    await expect(
+      queryClient.getQueryData(exchangeTokenQueryKey(tenant)),
+    ).toBeUndefined();
   },
 };
 
-export const Verified: Story = {
-  name: '7. Open the imported tenant',
-  ...scenario('connected'),
-  play: async ({ canvas }) => {
+async function connect(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement);
+  await submitApproval(canvasElement, shardName);
+  await canvas.findByLabelText('One-time setup token');
+  for (const action of [
+    'Simulate OSS restart',
+    'Finish import',
+    'Connect stream',
+  ]) {
     await userEvent.click(
-      await canvas.findByRole('button', { name: 'Check browser access' }),
+      await canvas.findByRole('button', { name: 'Storybook: ' + action }),
     );
+  }
+}
+
+export const Verified: Story = {
+  name: '7. Verify access automatically',
+  ...scenario('approval'),
+  play: async ({ canvas, canvasElement }) => {
+    await connect(canvasElement);
     await canvas.findByRole('link', { name: 'Open tenant' });
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Complete',
+      'Complete',
+      'Complete',
+      'Complete',
+    ]);
+    await expect(canvas.getByText(/Tenant sign-in verified/)).toBeVisible();
+    await expect(
+      canvas.queryByLabelText('One-time setup token'),
+    ).not.toBeInTheDocument();
+  },
+};
+
+export const PermissionNeeded: Story = {
+  name: 'Browser permission required',
+  ...scenario('approval', { permission: 'prompt' }),
+  play: async ({ canvas, canvasElement }) => {
+    await connect(canvasElement);
+    await canvas.findByText(/Allow local network access when prompted/);
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Complete',
+      'Complete',
+      'Complete',
+      'Waiting',
+    ]);
+    await expect(
+      queryClient.getQueryData(exchangeTokenQueryKey(tenant)),
+    ).toBeUndefined();
+    await userEvent.click(canvas.getByRole('button', { name: 'Open tenant' }));
+    await canvas.findByText(/Opened the imported tenant/);
+  },
+};
+
+export const PermissionDenied: Story = {
+  name: 'Recovery: local network access blocked',
+  ...scenario('approval', { permission: 'denied' }),
+  play: async ({ canvas, canvasElement }) => {
+    await connect(canvasElement);
+    await canvas.findByText(/Local network access is blocked/);
+    await expect(canvas.getByRole('button', { name: 'Retry' })).toBeVisible();
+    await expect(
+      queryClient.getQueryData(exchangeTokenQueryKey(tenant)),
+    ).toBeUndefined();
+  },
+};
+
+export const MissingTenant: Story = {
+  name: 'Recovery: no imported tenant',
+  ...scenario('connected', { missingTenant: true }),
+  play: async ({ canvas }) => {
+    await canvas.findByText(/Waiting for a tenant/);
+    await expect(
+      canvas.getByRole('button', { name: 'Refresh status' }),
+    ).toBeVisible();
+  },
+};
+
+export const UnexpectedOrigin: Story = {
+  name: 'Recovery: API address changed',
+  ...scenario('approval', { mismatch: true }),
+  play: async ({ canvas, canvasElement }) => {
+    await connect(canvasElement);
+    await canvas.findByText(/No sign-in token was sent/);
+    await expect(
+      queryClient.getQueryData(exchangeTokenQueryKey(tenant)),
+    ).toBeUndefined();
   },
 };
 
 export const RetryAccess: Story = {
-  name: 'Recovery: browser cannot reach OSS',
-  ...scenario('connected', true),
-  play: async ({ canvas }) => {
-    await userEvent.click(
-      await canvas.findByRole('button', { name: 'Check browser access' }),
-    );
-    await canvas.findByText(/Could not verify tenant access/);
+  name: 'Recovery: browser cannot reach installation',
+  ...scenario('approval', { failFirstCheck: true }),
+  play: async ({ canvas, canvasElement }) => {
+    await connect(canvasElement);
+    await canvas.findByText(/Check your VPN/);
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Complete',
+      'Complete',
+      'Complete',
+      'Needs attention',
+    ]);
+    await expect(canvas.getByRole('button', { name: 'Retry' })).toBeVisible();
+  },
+};
+
+export const RetrySucceeded: Story = {
+  name: 'Recovery: open tenant after retry',
+  ...scenario('approval', { failFirstCheck: true }),
+  play: async ({ canvas, canvasElement }) => {
+    await connect(canvasElement);
+    await userEvent.click(await canvas.findByRole('button', { name: 'Retry' }));
+    await canvas.findByText(/Opened the imported tenant/);
   },
 };
 
 export const Expired: Story = {
   name: 'Recovery: expired token',
   ...scenario('expired'),
-  play: async ({ canvas }) => {
-    await canvas.findByText(/The token expired/);
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/The setup token expired/);
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Needs attention',
+      'Pending',
+      'Pending',
+      'Pending',
+    ]);
   },
 };
 
@@ -341,11 +570,40 @@ export const NameConflict: Story = {
   },
 };
 
+export const EndpointConflict: Story = {
+  name: 'Recovery: address already registered',
+  ...scenario('approval', { endpointTaken: true }),
+  play: async ({ canvas, canvasElement }) => {
+    await submitApproval(canvasElement, shardName);
+    await canvas.findByText(/The API or gRPC address is already registered/);
+    await expect(canvas.getByRole('checkbox')).not.toBeChecked();
+    await expect(
+      canvas.getByLabelText('Private HTTPS API origin'),
+    ).toBeEnabled();
+    await expect(canvas.getByLabelText('gRPC host and port')).toBeEnabled();
+  },
+};
+
 export const Conflict: Story = {
   name: 'Recovery: identity conflict',
   ...scenario('conflict'),
-  play: async ({ canvas }) => {
-    await canvas.findByText(/Import stopped because identities conflict/);
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/Identity conflict stopped the import/);
+    await expectSteps(canvasElement, [
+      'Complete',
+      'Complete',
+      'Needs attention',
+      'Pending',
+      'Pending',
+    ]);
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Replace token' }),
+    );
+    const dialog = await within(document.body).findByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Replace token' }),
+    );
+    await canvas.findByLabelText('One-time setup token');
   },
 };
 
@@ -353,9 +611,12 @@ export const Cancelled: Story = {
   name: 'Recovery: cancelled setup',
   ...scenario('waiting'),
   play: async ({ canvas }) => {
+    await userEvent.click(await canvas.findByText(/Lost the token/));
+    await userEvent.click(canvas.getByRole('button', { name: 'Cancel setup' }));
+    const dialog = await within(document.body).findByRole('dialog');
     await userEvent.click(
-      await canvas.findByRole('button', { name: 'Cancel setup' }),
+      within(dialog).getByRole('button', { name: 'Cancel setup' }),
     );
-    await canvas.findByText(/Setup was cancelled/);
+    await canvas.findByText(/Setup cancelled/);
   },
 };

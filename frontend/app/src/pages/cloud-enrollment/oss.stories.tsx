@@ -83,6 +83,10 @@ type Story = StoryObj<typeof meta>;
 
 function installation(
   status: Awaited<ReturnType<typeof getInstallation>>['status'],
+  addresses: Pick<
+    Awaited<ReturnType<typeof getInstallation>>,
+    'apiUrl' | 'grpcHostPort'
+  > = endpoints,
 ) {
   const user = { name: 'Alex', email: 'alex@example.test' };
   return {
@@ -120,7 +124,7 @@ function installation(
         http.get(`*/api/v1/tenants/${tenant}/cloud-enrollment`, () =>
           HttpResponse.json({
             publicKey,
-            ...endpoints,
+            ...addresses,
             fingerprint: '1865c00831e73f7e',
             status,
           }),
@@ -131,14 +135,50 @@ function installation(
 }
 
 export const Start: Story = {
-  name: '1. Compare the installation fingerprint',
+  name: '1. Connect to Hatchet Cloud',
   parameters: installation('standalone'),
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByRole('link', { name: 'Continue to Hatchet Cloud' }),
     ).toHaveAttribute('href', approvalStory);
+    await expect(
+      canvas.getByRole('button', { name: 'Copy setup link' }),
+    ).toBeVisible();
+    await expect(
+      canvas.getByText(/only if they have network access/),
+    ).toBeVisible();
+    await expect(
+      canvas.getByRole('heading', { name: 'Managed by Hatchet Cloud' }),
+    ).toBeVisible();
+    await expect(
+      canvas.getByRole('heading', { name: 'Stays on your infrastructure' }),
+    ).toBeVisible();
     await expect(canvas.getByText(endpoints.apiUrl)).toBeVisible();
     await expect(canvas.getByText(endpoints.grpcHostPort)).toBeVisible();
+  },
+};
+
+export const SharingDetails: Story = {
+  name: 'Review what data is shared',
+  parameters: installation('standalone'),
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByText('What data is shared?'));
+    await expect(canvas.getByText('Stored in Cloud on approval')).toBeVisible();
+    await expect(
+      canvas.getByText('Shared during import and identity sync'),
+    ).toBeVisible();
+    await expect(canvas.getByText('Excluded from enrollment')).toBeVisible();
+  },
+};
+
+export const MissingAddresses: Story = {
+  name: 'Enter addresses in Cloud',
+  parameters: installation('standalone', {}),
+  play: async ({ canvas }) => {
+    await expect(await canvas.findAllByText('Enter in Cloud')).toHaveLength(2);
+    await expect(
+      canvas.getByRole('link', { name: 'Continue to Hatchet Cloud' }),
+    ).toHaveAttribute('href', approvalStory);
   },
 };
 
@@ -156,7 +196,7 @@ export const Bound: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const body = within(canvasElement.ownerDocument.body);
     const dialog = await body.findByRole('dialog', {
-      name: 'Your dashboard is now managed by Hatchet Cloud',
+      name: 'Sign in through Hatchet Cloud',
     });
     await expect(
       within(dialog).getByRole('link', { name: /Continue to Hatchet Cloud/ }),

@@ -100,3 +100,22 @@ export function setupDefaults(hash: string) {
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   return endpointDefaults.parse(Object.fromEntries(params));
 }
+
+// Older Chromium releases expose the combined permission. Other browsers may
+// not implement either descriptor and enforce access at request time.
+export async function localNetworkPermission(): Promise<
+  PermissionState | undefined
+> {
+  for (const name of ['local-network', 'local-network-access']) {
+    try {
+      const result = await navigator.permissions.query({
+        // @ts-expect-error The DOM library does not yet include local network permissions.
+        name,
+      });
+      return result.state;
+    } catch {
+      // Unsupported permission name.
+    }
+  }
+  return undefined;
+}
