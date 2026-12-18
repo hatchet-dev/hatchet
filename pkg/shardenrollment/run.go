@@ -52,6 +52,8 @@ func Bind(ctx context.Context, repo repository.SyncRepository, enc encryption.En
 
 var errBusy = errors.New("another replica is enrolling")
 
+const enrollmentLockKey = `hashtextextended('hatchet:cloud-enrollment', 0)`
+
 func bootstrap(ctx context.Context, repo repository.SyncRepository, enc encryption.EncryptionService, token string, transport http.RoundTripper) (bool, error) {
 	q := sqlcv1.New()
 	row, err := q.GetCloudInstallation(ctx, repo.Pool())
@@ -69,13 +71,18 @@ func bootstrap(ctx context.Context, repo repository.SyncRepository, enc encrypti
 		return false, err
 	}
 	session := conn.Hijack()
+	var leader bool
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
+		// Close doesn't wait for PostgreSQL to release session locks. Wait for
+		// the unlock before returning so an immediate retry can acquire it.
+		if leader {
+			_, _ = session.Exec(closeCtx, `SELECT pg_advisory_unlock(`+enrollmentLockKey+`)`)
+		}
 		_ = session.Close(closeCtx)
 	}()
-	var leader bool
-	if err := session.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('hatchet:cloud-enrollment', 0))`).Scan(&leader); err != nil {
+	if err := session.QueryRow(ctx, `SELECT pg_try_advisory_lock(`+enrollmentLockKey+`)`).Scan(&leader); err != nil {
 		return false, err
 	}
 	if !leader {
