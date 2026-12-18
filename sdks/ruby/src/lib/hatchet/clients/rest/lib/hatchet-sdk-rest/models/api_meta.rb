@@ -15,6 +15,9 @@ require 'time'
 
 module HatchetSdkRest
   class APIMeta
+    # Cloud dashboard origin for a bound self-hosted installation. Absent before enrollment commits.
+    attr_accessor :cloud_frontend_url
+
     attr_accessor :auth
 
     # the Pylon app ID for usepylon.com chat support
@@ -52,6 +55,7 @@ module HatchetSdkRest
     # Attribute mapping from ruby-style variable name to JSON key.
     def self.attribute_map
       {
+        :'cloud_frontend_url' => :'cloudFrontendUrl',
         :'auth' => :'auth',
         :'pylon_app_id' => :'pylonAppId',
         :'posthog' => :'posthog',
@@ -80,6 +84,7 @@ module HatchetSdkRest
     # Attribute type mapping.
     def self.openapi_types
       {
+        :'cloud_frontend_url' => :'String',
         :'auth' => :'APIMetaAuth',
         :'pylon_app_id' => :'String',
         :'posthog' => :'APIMetaPosthog',
@@ -116,6 +121,10 @@ module HatchetSdkRest
         end
         h[k.to_sym] = v
       }
+
+      if attributes.key?(:'cloud_frontend_url')
+        self.cloud_frontend_url = attributes[:'cloud_frontend_url']
+      end
 
       if attributes.key?(:'auth')
         self.auth = attributes[:'auth']
@@ -186,6 +195,7 @@ module HatchetSdkRest
     def ==(o)
       return true if self.equal?(o)
       self.class == o.class &&
+          cloud_frontend_url == o.cloud_frontend_url &&
           auth == o.auth &&
           pylon_app_id == o.pylon_app_id &&
           posthog == o.posthog &&
@@ -209,7 +219,7 @@ module HatchetSdkRest
     # Calculates hash code according to all attributes.
     # @return [Integer] Hash code
     def hash
-      [auth, pylon_app_id, posthog, allow_signup, allow_invites, allow_create_tenant, allow_change_password, observability_enabled, prometheus_server_enabled, auth_disabled, auth_disabled_token, embedded].hash
+      [cloud_frontend_url, auth, pylon_app_id, posthog, allow_signup, allow_invites, allow_create_tenant, allow_change_password, observability_enabled, prometheus_server_enabled, auth_disabled, auth_disabled_token, embedded].hash
     end
 
     # Builds the object from hash

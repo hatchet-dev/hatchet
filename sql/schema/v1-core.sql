@@ -3801,3 +3801,20 @@ CREATE TABLE v1_user_preference (
     CONSTRAINT v1_user_preference_pkey PRIMARY KEY (user_id),
     CONSTRAINT v1_user_preference_user_id_fkey FOREIGN KEY (user_id) REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+-- sqlc does not read goose migrations. The row is created by
+-- 20261218120000_shard_identity_write_lock.sql.
+CREATE TABLE shard_identity_write_lock (
+    id boolean PRIMARY KEY DEFAULT true,
+    state text NOT NULL DEFAULT 'standalone',
+    enrollment_proof text,
+    installation_seed_enc text,
+    cloud_shard_id uuid,
+    exchange_public_keyset text,
+    exchange_issuer text,
+    exchange_audience text,
+    cloud_frontend_url text,
+    CONSTRAINT shard_identity_write_lock_singleton CHECK (id),
+    CONSTRAINT shard_identity_write_lock_state CHECK (state IN ('standalone', 'importing', 'bound')),
+    CONSTRAINT shard_identity_write_lock_proof CHECK ((state = 'importing') = (enrollment_proof IS NOT NULL))
+);

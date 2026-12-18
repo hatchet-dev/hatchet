@@ -10,6 +10,8 @@ roles:
     label: "Owner"
     description: "Everything an admin can do, and invite or promote other owners."
     inherits: [ADMIN]
+    permissions:
+      - TenantCloudEnrollmentGet
   NOAUTH:
     inherits: [MEMBER]
     permissions:

@@ -49,6 +49,7 @@ const smallOrg: SwitcherOrganization = {
   tenants: [
     tenant('small-sandbox', 'aws:us-west-2:dedicated-shard', 'sandbox'),
     tenant('small-staging', 'aws:us-west-2', 'staging-secondary'),
+    tenant('small-local', 'self-hosted:private-cluster'),
   ],
 };
 
@@ -140,6 +141,16 @@ export const SearchingByRegionAndShard: Story = {
     await userEvent.type(canvas.getByRole('combobox'), 'west-2 dedicated');
     await expect(canvas.getByText('1 match')).toBeInTheDocument();
     await expect(canvas.getByText('sandbox')).toBeInTheDocument();
+  },
+};
+
+export const SearchingBySelfHostedShard: Story = {
+  play: async ({ canvas }) => {
+    await userEvent.type(canvas.getByRole('combobox'), 'self-hosted private');
+    await expect(canvas.getByText('1 match')).toBeInTheDocument();
+    await expect(
+      canvas.getByText('Self-hosted / private-cluster'),
+    ).toBeVisible();
   },
 };
 

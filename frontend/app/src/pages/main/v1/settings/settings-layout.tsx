@@ -3,6 +3,7 @@ import { Button } from '@/components/v1/ui/button';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
+import { TenantMemberRole } from '@/lib/api';
 import {
   getOptionalStringParam,
   OutletWithContext,
@@ -12,7 +13,7 @@ import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import { Link, useMatchRoute, useParams } from '@tanstack/react-router';
 
 export default function SettingsLayout() {
-  const { tenantId, organizationId } = useTenantDetails();
+  const { tenantId, organizationId, membership } = useTenantDetails();
   const params = useParams({ strict: false });
   const { isControlPlaneEnabled, canBill } = useControlPlane();
   const { organizations } = useOrganizations();
@@ -31,6 +32,7 @@ export default function SettingsLayout() {
 
   const groups = settingsNavGroups({
     tenantId,
+    isTenantOwner: membership === TenantMemberRole.OWNER,
     orgId,
     canBill,
     isControlPlaneEnabled,
@@ -39,16 +41,16 @@ export default function SettingsLayout() {
   });
 
   return (
-    <div className="flex h-full min-w-0 gap-x-6">
-      <aside className="sticky top-0 w-56 shrink-0 self-start py-4">
+    <div className="flex min-w-0 flex-col gap-x-6 md:h-full md:flex-row">
+      <aside className="w-full shrink-0 self-start py-4 md:sticky md:top-0 md:w-56">
         <h2 className="mb-4 px-2 text-lg font-semibold">Settings</h2>
-        <div className="flex flex-col gap-y-6">
+        <div className="flex flex-col gap-6">
           {groups.map((group) => (
-            <div key={group.key}>
+            <div key={group.key} className="shrink-0 max-w-full">
               <h3 className="mb-2 px-2 text-xs font-mono tracking-widest uppercase text-muted-foreground">
                 {group.title}
               </h3>
-              <div className="flex flex-col gap-y-1">
+              <div className="flex flex-wrap gap-1 md:flex-col">
                 {group.items.map((item) => {
                   const selected = Boolean(
                     matchRoute({

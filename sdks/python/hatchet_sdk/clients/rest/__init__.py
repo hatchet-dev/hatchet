@@ -255,6 +255,9 @@ if TYPE_CHECKING:
         TenantAlertingSettings,
     )
     from hatchet_sdk.clients.rest.api.tenant_api import TenantApi
+    from hatchet_sdk.clients.rest.models.tenant_cloud_enrollment_get200_response import (
+        TenantCloudEnrollmentGet200Response,
+    )
     from hatchet_sdk.clients.rest.models.tenant_entitlements import TenantEntitlements
     from hatchet_sdk.clients.rest.models.tenant_environment import TenantEnvironment
     from hatchet_sdk.clients.rest.models.tenant_invite import TenantInvite
@@ -783,6 +786,7 @@ _LAZY_IMPORTS: dict[str, str] = {
     "TenantAlertEmailGroupList": "hatchet_sdk.clients.rest.models.tenant_alert_email_group_list",
     "TenantAlertingSettings": "hatchet_sdk.clients.rest.models.tenant_alerting_settings",
     "TenantApi": "hatchet_sdk.clients.rest.api.tenant_api",
+    "TenantCloudEnrollmentGet200Response": "hatchet_sdk.clients.rest.models.tenant_cloud_enrollment_get200_response",
     "TenantEntitlements": "hatchet_sdk.clients.rest.models.tenant_entitlements",
     "TenantEnvironment": "hatchet_sdk.clients.rest.models.tenant_environment",
     "TenantInvite": "hatchet_sdk.clients.rest.models.tenant_invite",

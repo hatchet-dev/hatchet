@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"time"
 
@@ -892,6 +893,13 @@ type CustomAuthenticator interface {
 	CookieAuthorizerHook(c echo.Context, r *middleware.RouteInfo) error
 }
 
+// CloudBinding is published atomically so auth, CORS and public metadata all
+// refer to the same committed dashboard.
+type CloudBinding struct {
+	exchangetoken.ExchangeTokenClient
+	FrontendURL string
+}
+
 type AuthConfig struct {
 	RestrictedEmailDomains []string
 
@@ -904,6 +912,10 @@ type AuthConfig struct {
 	JWTManager token.JWTManager
 
 	ExchangeTokenClient exchangetoken.ExchangeTokenClient
+
+	// CloudEnrollment resolves the installation's trusted verifier, or nil before binding.
+	// Only the standalone API and Lite install this hook.
+	CloudEnrollment func(context.Context) (*CloudBinding, error)
 
 	CustomAuthenticator CustomAuthenticator
 
