@@ -197,24 +197,30 @@ func (q *Queries) GetActiveTaskInfo(ctx context.Context, db DBTX, arg GetActiveT
 
 const getIdempotencyKeyHolder = `-- name: GetIdempotencyKeyHolder :one
 SELECT
-    claimed_by_task_id
+    k.claimed_by_task_id
 FROM
-    v2_idempotency_key
+    v2_idempotency_key k
+JOIN
+    v2_tenant_namespace ns ON ns.id = k.tenant_namespace_id
 WHERE
-    tenant_namespace_id = $1::bigint
-    AND key = $2::text
-    AND expires_at > NOW()
+    ns.tenant_id = $1::uuid
+    AND ns.namespace = $2::text
+    AND k.key = $3::text
+    AND k.expires_at > NOW()
 `
 
 type GetIdempotencyKeyHolderParams struct {
-	TenantNamespaceID int64  `json:"tenant_namespace_id"`
-	Key               string `json:"key"`
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	Key       string    `json:"key"`
 }
 
 // The run that holds a key: the child a parent spawned under a spawn key, for a trigger that
-// repeats the spawn after the parent ended (FindChild). An expired key holds nothing.
+// repeats the spawn after the parent ended (FindChild). An expired key holds nothing. The namespace
+// row gives the surrogate, not the placement cache: a paused or migrating namespace is not placed
+// but keeps its runs and their keys.
 func (q *Queries) GetIdempotencyKeyHolder(ctx context.Context, db DBTX, arg GetIdempotencyKeyHolderParams) (*uuid.UUID, error) {
-	row := db.QueryRow(ctx, getIdempotencyKeyHolder, arg.TenantNamespaceID, arg.Key)
+	row := db.QueryRow(ctx, getIdempotencyKeyHolder, arg.TenantID, arg.Namespace, arg.Key)
 	var claimed_by_task_id *uuid.UUID
 	err := row.Scan(&claimed_by_task_id)
 	return claimed_by_task_id, err

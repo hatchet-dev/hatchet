@@ -259,15 +259,20 @@ WHERE
 
 -- name: GetIdempotencyKeyHolder :one
 -- The run that holds a key: the child a parent spawned under a spawn key, for a trigger that
--- repeats the spawn after the parent ended (FindChild). An expired key holds nothing.
+-- repeats the spawn after the parent ended (FindChild). An expired key holds nothing. The namespace
+-- row gives the surrogate, not the placement cache: a paused or migrating namespace is not placed
+-- but keeps its runs and their keys.
 SELECT
-    claimed_by_task_id
+    k.claimed_by_task_id
 FROM
-    v2_idempotency_key
+    v2_idempotency_key k
+JOIN
+    v2_tenant_namespace ns ON ns.id = k.tenant_namespace_id
 WHERE
-    tenant_namespace_id = @tenant_namespace_id::bigint
-    AND key = @key::text
-    AND expires_at > NOW();
+    ns.tenant_id = @tenant_id::uuid
+    AND ns.namespace = @namespace::text
+    AND k.key = @key::text
+    AND k.expires_at > NOW();
 
 -- name: ReleaseIdempotencyKey :batchexec
 -- v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
