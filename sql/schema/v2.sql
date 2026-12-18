@@ -1283,17 +1283,12 @@ CREATE TYPE v2_wait_kind AS ENUM (
     'TASK_COMPLETION'
 );
 
--- v2_wait_condition tracks what currently running tasks are waiting for.
--- A row exists while its or-group is open: insert on register, delete the whole group when any of its
--- conditions fires (one DURABLE_ENTRY_SATISFIED per group carries that group's data), never update. A
--- scheduler taking over loads the surviving rows and replays from the namespace checkpoint; the data of
--- groups it never saw is on the task's topic above the row's pointer, read once when the node completes.
+-- v2_wait_condition tracks what currently running tasks are waiting for. a row represents an unresolved OR
+-- group: satisfied groups are an entry in the event log, and the scheduler aggregates satisfied entries
+-- when all OR groups resolve.
 CREATE TABLE v2_wait_condition (
     tenant_id          uuid            NOT NULL,
-    tenant_namespace_id bigint         NOT NULL,          -- v2_tenant_namespace.id
-    -- log pointer: the event on the waiting task's topic that created this row (WAIT_REGISTERED once
-    -- it exists; until then the event of the batch that registered the wait). The row is never
-    -- updated, so this is also the id a replay of that event is a no-op at
+    tenant_namespace_id bigint         NOT NULL,
     last_event_id      bigint          NOT NULL,
     chunk_ranges       int8multirange     NOT NULL,
     task_id            uuid            NOT NULL,          -- the waiting task
@@ -1372,131 +1367,48 @@ CREATE TABLE v2_olap_run (
     CONSTRAINT v2_olap_run_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
 
--- The list indexes lead with tenant_namespace_id, not tenant_id: a bigint key is 9 B smaller per entry
--- than the uuid, a namespace-scoped page is then one index range instead of a walk of the tenant's
--- window (0.035 ms against 0.94 ms for a 1 percent namespace, measured), and a tenant-wide page is a
--- merge of one range per namespace (the list queries take the namespace ids, which the reader already
--- resolves for the tail merge, and union one ordered-and-limited scan per namespace; a bare
--- = ANY (ids) ORDER BY id would sort the whole window). Counts need no order and use = ANY (ids)
--- directly. tenant_id stays on the row and in every WHERE as the authorization guard. Nearly every
--- tenant has one namespace, for which every form is one scan, as a tenant-leading index would be.
---
--- The runs newest first: since / until become id bounds (v2_uuid7_lower_bound), which prune the day
--- partitions, and the status filter is the next column of the second index so a window of one status
--- is one range per partition. Two indexes rather than one because the dashboard's default list has no
--- status filter, and a filtered list would otherwise walk every row of the window. The two columns the
--- list's root / task predicate reads ride along so the page total (include_num_pages) is an index-only
--- walk of the window (the status and point metrics read the aggregates of 5c instead). status is the
--- one mutable indexed column, hence the partitions' fillfactor (CreateOLAPPartitions).
 CREATE INDEX v2_olap_run_namespace_idx ON v2_olap_run (tenant_namespace_id, id) INCLUDE (is_dag, is_root);
 CREATE INDEX v2_olap_run_namespace_status_idx ON v2_olap_run (tenant_namespace_id, status, id) INCLUDE (is_dag, is_root);
--- workflow_ids: a run's version row is its workflow
 CREATE INDEX v2_olap_run_namespace_version_idx ON v2_olap_run (tenant_namespace_id, task_version_id, id);
--- a parent's children: a DAG run's tasks, parent_task_external_id, a fan-out parent's children.
--- Partial: roots are most rows and are never looked up this way.
 CREATE INDEX v2_olap_run_parent_idx ON v2_olap_run (parent_task_id, id) WHERE parent_task_id IS NOT NULL;
--- the runs an event triggered: triggering_event_external_id and the events list's status summary
 CREATE INDEX v2_olap_run_triggering_event_idx ON v2_olap_run (triggering_event_id) WHERE triggering_event_id IS NOT NULL;
--- idempotency_keys: the runs a key was claimed by. Partial: most runs carry none.
 CREATE INDEX v2_olap_run_namespace_idempotency_key_idx ON v2_olap_run (tenant_namespace_id, idempotency_key, id) WHERE idempotency_key IS NOT NULL;
+
 -- additional_metadata @> filters; jsonb_path_ops is the smaller operator class and @>
 -- is the only operator the filters use
 CREATE INDEX v2_olap_run_additional_metadata_idx ON v2_olap_run USING gin (additional_metadata jsonb_path_ops);
 
 -- v2_olap_event is a range-partitioned search index for user events. it also doesn't store payloads.
 CREATE TABLE v2_olap_event (
-    tenant_id            uuid    NOT NULL,            -- every list is one tenant's: the authorization filter of every query, not an index key
-    tenant_namespace_id  bigint  NOT NULL,            -- the chunk tables' key: with chunk_id and last_event_id, the primary key of the event's row in the log; the first column of every list index
-    last_event_id        bigint  NOT NULL,            -- the pointer (rule 10), which is the event's own log id: where its header and body are
-    chunk_id             bigint  NOT NULL,            -- the chunk that holds the event
-    id                   uuid    NOT NULL,            -- UUIDv7; the event id and its topic; the sort key; since / until are id bounds
-    key                  hatchet_key NOT NULL,        -- keys; the key list
-    additional_metadata  jsonb,                       -- additional_metadata (@>), and the document a listed event shows
+    tenant_id            uuid    NOT NULL,
+    tenant_namespace_id  bigint  NOT NULL,
+    last_event_id        bigint  NOT NULL,
+    chunk_id             bigint  NOT NULL,
+    id                   uuid    NOT NULL,
+    key                  hatchet_key NOT NULL,
+    additional_metadata  jsonb,
     CONSTRAINT v2_olap_event_pkey PRIMARY KEY (id),
     CONSTRAINT v2_olap_event_id_uuid7_check CHECK (v2_is_uuid7(id))
 ) PARTITION BY RANGE (id);
 
--- the namespace's events newest first (a tenant-wide page merges one range per namespace, as the run
--- list does); since / until as id bounds prune the day partitions
 CREATE INDEX v2_olap_event_namespace_idx ON v2_olap_event (tenant_namespace_id, id);
--- the keys filter (a window of one key is one range per partition) and the distinct keys, one skip
--- scan per namespace
 CREATE INDEX v2_olap_event_namespace_key_idx ON v2_olap_event (tenant_namespace_id, key, id);
--- additional_metadata @> filters; jsonb_path_ops, @> being the only operator the
--- filter uses (jsonb with a GIN rather than hashed pairs, the decision taken for the run table)
+
+-- additional_metadata @> filters; jsonb_path_ops is the smaller operator class and @>
+-- is the only operator the filters use
 CREATE INDEX v2_olap_event_additional_metadata_idx ON v2_olap_event USING gin (additional_metadata jsonb_path_ops);
 
 -- -----------------------------------------------------------------------------------------------------
 -- 5c. OLAP continuous aggregates
 -- -----------------------------------------------------------------------------------------------------
---
--- Per-minute counts of the runs in v2_olap_run by status, keyed by (tenant_namespace_id, bucket,
--- task_version_id, is_step): v1's v1_agg_task_statuses_minute_olap (tenant_id, bucket, workflow_id) with
--- the namespace leading, as every list index of the run table does (a tenant-wide read is = ANY of
--- the tenant's namespace ids, a namespace-scoped read one range), and the step flag beside the version.
--- They serve the two metrics endpoints the dashboard polls, the status counts over a window and the
--- finished-per-bucket point metrics, at any window for the cost of the window's bucket rows instead
--- of a range count over the run rows (87 ms for a day of 1M rows, 675 ms for its point metrics). A
--- run is counted in the minute of its creation, which its UUIDv7 carries (v1 buckets on inserted_at,
--- the same instant), under its current status: a status change moves it between the counts of its
--- one bucket row, so the status counts of a window are the runs created in the window by their
--- status today, as v1's are. A run's bucket never changes.
---
--- The counting rule (v1 parity): a run counts once. A standalone task, a durable task, a spawned
--- child or a DAG run is counted; a DAG's steps are not (the DAG run is their one count), so a DAG of
--- n steps is 1. v1 counts the rows of v1_runs_olap, which are the DAG runs and the tasks outside a
--- DAG (CreateTasksOLAP inserts a task's run row WHERE dag_id IS NULL). The readers sum the rows
--- WHERE NOT is_step. is_step is the one kind column of the key: the readers only ever need "counted
--- or not", so DAG runs and tasks fold into one row per version and minute, and the flag is in the
--- key rather than a predicate of the writer because a re-registration keeps the version id and may
--- change what it is (a step definition dropped from its DAG and registered on its own, or the
--- reverse), so one version's runs of a minute can be of both kinds. The flag is the invocation's:
--- the TASK_CREATED header names a waiter when a durable parent spawned the task, and the waiter is
--- a DAG run exactly for the DAG operator's steps (TaskCreatedHeader.isStep), so it is written once
--- and never depends on what the version is later.
---
--- Writers never update aggregate rows (one tenant's current minute would be a hot row on the write
--- path): the change to a bucket's counts is appended to v2_olap_run_minute_delta and folded into the
--- aggregate by the OLAP controller's compactor in the transaction that deletes it. A reader sums the
--- aggregate rows and the delta rows of its window in one snapshot and sees exactly the run rows
--- committed in that snapshot; the events above the OLAP writer's checkpoint (the tail) it merges in
--- Go, as the lists do.
---
--- Where v1 writes the deltas from statement-level triggers with transition tables, here each
--- statement of the OLAP writer that inserts a run row or changes its status writes its own delta in
--- the same statement: a data-modifying CTE reads the row's status under lock, the update returns the
--- new one, and a delta row is written for the difference (InsertOLAPRun and the UpdateOLAPRun*
--- statements of pkg/repository/sqlcv2/olap.sql). The v2 writer is one process issuing one guarded
--- single-row statement per event, so the guard's outcome is known where the delta is written: a
--- replayed batch, a late event behind the row's pointer or an out-of-order event that the guard
--- turns into a no-op writes no delta, and a trigger would only add a tuplestore per statement to
--- reach the same. The invariant this rests on: every statement that inserts a v2_olap_run row or
--- changes its status writes the matching delta in the same statement, and nothing else changes
--- the status (a repair that does must write its deltas, or the counts drift; a rebuild is TRUNCATE
--- of both tables and one INSERT ... SELECT ... GROUP BY over the run table, in one transaction). Rows
--- are never deleted one by one: retention drops whole days, and the day it drops of the run table it
--- drops of this one (OLAPRepository.MaintainPartitions, below).
---
--- Partitions: the aggregate by UTC day of the bucket (create_v2_range_partition), created by the
--- same CreateOLAPPartitions statement as the run table's day partitions: a run's bucket is in the
--- day of its own partition, so the aggregate partition a delta folds into exists whenever the run
--- row does. Retention (the v2 OLAP controller's partition maintenance, OLAPRepository.MaintainPartitions,
--- on v1's cadence) drops the day partitions of the three OLAP tables whose day ended before now
--- minus the retention (get_v2_partitions_before_date), the aggregate's day with the run table's: a
--- day of counts kept past its runs would keep counting them, and a day of runs kept past its counts
--- would go uncounted. A delta whose bucket is below the aggregate's first partition belongs to a
--- dropped day and is discarded by the fold that claims it, so a dropped day never fails the oldest
--- batch. The delta table is one small table, as v2_tenant_allocated_resource_count_delta: the
--- compactor claims its oldest rows by id, and a read for a window finds its deltas through
--- (tenant_namespace_id, bucket). It is a queue (every row is inserted once and deleted once),
--- hence the eager autovacuum settings.
 
 CREATE TABLE v2_olap_run_minute (
-    tenant_id            uuid        NOT NULL,            -- the authorization filter of every read, not a key column (as on v2_olap_run)
-    tenant_namespace_id  bigint      NOT NULL,            -- the first key column, as the run table's list indexes
-    bucket               timestamptz NOT NULL,            -- date_bin('1 minute', v2_uuid7_timestamp(run id), epoch)
-    task_version_id      uuid        NOT NULL,            -- workflow_ids: a run's version row is its workflow
-    is_step              boolean     NOT NULL,            -- in the key (the header above): the readers count the rows WHERE NOT is_step
+    tenant_id            uuid        NOT NULL,
+    tenant_namespace_id  bigint      NOT NULL,
+    -- date_bin('1 minute', v2_uuid7_timestamp(run id), epoch)
+    bucket               timestamptz NOT NULL,
+    task_version_id      uuid        NOT NULL,
+    is_step              boolean     NOT NULL,
     queued_count         bigint      NOT NULL DEFAULT 0,
     running_count        bigint      NOT NULL DEFAULT 0,
     completed_count      bigint      NOT NULL DEFAULT 0,
@@ -1505,9 +1417,7 @@ CREATE TABLE v2_olap_run_minute (
     CONSTRAINT v2_olap_run_minute_pkey PRIMARY KEY (tenant_namespace_id, bucket, task_version_id, is_step)
 ) PARTITION BY RANGE (bucket);
 
--- The counts of one writer statement, not yet folded into the aggregate; the columns match the
--- aggregate's so the two are read with UNION ALL. A run's creation is +1 queued; a status change is
--- -1 in the old status's column and +1 in the new one's. A key has many delta rows until compaction.
+-- deltas that get applied to the minute tables periodically. readers should union with v2_olap_run_minute
 CREATE TABLE v2_olap_run_minute_delta (
     id                   bigint      GENERATED ALWAYS AS IDENTITY,
     tenant_id            uuid        NOT NULL,
@@ -1531,8 +1441,6 @@ CREATE TABLE v2_olap_run_minute_delta (
 
 -- a read sums the unfolded deltas of its window beside the aggregate rows
 CREATE INDEX v2_olap_run_minute_delta_namespace_idx ON v2_olap_run_minute_delta (tenant_namespace_id, bucket);
-
-
 
 -- -----------------------------------------------------------------------------------------------------
 -- 6. Durable streams
@@ -2139,21 +2047,13 @@ CREATE TYPE v2_worker_sdks AS ENUM (
 
 -- v2_worker is an event-sourced view of a worker. heartbeat updates are HOT while is_active updates are not,
 -- which allows heartbeats to be written efficiently and often but with fast filtering for the status.
---
--- id is the worker's public handle and topic_id its topic, as the trigger tables (v2_cron_trigger):
--- the cutover is online, so a v1 worker that is connected when its tenant flips keeps its v4 id (its
--- SDK reconnects the stream with the id it was registered under) and its row is copied into this
--- table under that id with a freshly minted topic (ImportWorker, pkg/repository/v2/worker.go).
--- The WORKER_REGISTERED and WORKER_UP headers carry the id, which is how a reader of the log
--- (the scheduler) maps the topic to the id that assignments, v2_active_runs.worker_id and the OLAP
--- rows name. The children stay keyed by id.
 CREATE TABLE v2_worker (
     tenant_id uuid NOT NULL,
     namespace hatchet_resource_id NOT NULL,
     last_event_id bigint NOT NULL,
     chunk_ranges int8multirange NOT NULL,
-    id uuid NOT NULL,                                                -- UUIDv4: copied from v1 at cutover, the public handle
-    -- the worker's topic in the log, a UUIDv7 like every topic, minted by the writer that creates the row
+    -- id is a UUIDv4 for migration compatibility
+    id uuid NOT NULL,
     topic_id uuid NOT NULL DEFAULT v2_uuid7(),
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2304,15 +2204,6 @@ CREATE TYPE v2_sandbox_event_kind AS ENUM (
     'SANDBOX_DESTROYED'
 );
 
--- The namespace's operators. A configuration row written by the registration transaction (the
--- INTERNAL DAG operator's row by the first DAG registered in the namespace, EnsureOperator; an
--- EXTERNAL operator's by its own registration), not a projection of the log: there is no OPERATOR_*
--- event, the row changes only on registration and its readers poll it. Scoped to the namespace
--- because an operator's workers register their actions per namespace. Leasing: an operator's
--- liveness is its workers' process_id through v2_process (ListActiveWorkersByNamespace keeps the
--- workers of live processes, ReleaseDeadOperatorWorkers releases the rest), and kind says who
--- registers those workers. id is the operator_id the operator's worker rows and the OperatorService
--- session key on.
 CREATE TABLE v2_operator (
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL,
@@ -2325,16 +2216,9 @@ CREATE TABLE v2_operator (
     CONSTRAINT v2_operator_pkey PRIMARY KEY (id)
 );
 
--- The DAG operator's configuration. A DAG is a v2_task_version row like any other (its action is the
--- orchestrator's, it is durable, its policies are the workflow-level ones: concurrency, idempotency,
--- priority, triggers); this row marks the version as a DAG the namespace's operator runs, and its
--- v2_dag_step rows are the shape: which task definitions it runs as steps, under which readable id,
--- after which others. Written by the registration transaction, read by the operator once per version
--- per config-cache TTL (ListStepsByWorkflowVersionId) and by the run details' shape; nothing filters
--- on an edge, so the edges are an array of readable ids, the key the proto, the durable log and the
--- PARENT_OVERRIDE conditions already use. Replaced wholesale with the version's other child rows.
+-- the DAG configuration used by the DAG operator to create an execution path.
 CREATE TABLE v2_dag_version (
-    task_version_id  uuid         NOT NULL,                                   -- the DAG's own v2_task_version row
+    task_version_id  uuid         NOT NULL,
     tenant_id        uuid         NOT NULL,
     namespace        hatchet_resource_id NOT NULL,
     created_at       timestamptz  NOT NULL DEFAULT now(),
@@ -2342,16 +2226,11 @@ CREATE TABLE v2_dag_version (
     CONSTRAINT v2_dag_version_pkey PRIMARY KEY (task_version_id)
 );
 
--- One row per step of a DAG version. task_version_id pins
--- the step's definition (a v2_task_version row, today one registered by the same call as
--- "<dag>/<readable_id>"; a later proto may name an existing definition instead, which is how a step
--- is shared between DAGs). parent_readable_ids are the steps it waits for; is_on_failure marks the
--- one step the operator runs when another fails, outside the parent graph.
 CREATE TABLE v2_dag_step (
-    dag_task_version_id  uuid      NOT NULL,                                  -- the v2_dag_version row
-    readable_id          hatchet_resource_id NOT NULL,                        -- the step's name within the DAG: parents, outputs, the durable log entry
-    task_version_id      uuid      NOT NULL,                                  -- the step's definition
-    position             smallint  NOT NULL,                                  -- the order the registration listed the steps in
+    dag_task_version_id  uuid      NOT NULL,
+    readable_id          hatchet_resource_id NOT NULL,
+    task_version_id      uuid      NOT NULL,
+    position             smallint  NOT NULL,
     parent_readable_ids  text[]    NOT NULL DEFAULT '{}',
     is_on_failure        boolean   NOT NULL DEFAULT false,
     CONSTRAINT v2_dag_step_pkey PRIMARY KEY (dag_task_version_id, readable_id),
@@ -2360,13 +2239,9 @@ CREATE TABLE v2_dag_step (
 
 -- at most one on-failure step per DAG version
 CREATE UNIQUE INDEX v2_dag_step_on_failure_idx ON v2_dag_step (dag_task_version_id) WHERE is_on_failure;
--- the DAGs a definition is a step of: the workflow list hides step definitions, a run list filtered
--- by workflow matches a step's run through its DAG, pause and tombstone follow the DAG to its steps
 CREATE INDEX v2_dag_step_task_version_idx ON v2_dag_step (task_version_id);
 
--- Scoped to the namespace because registered_actions are namespaced action ids.
--- Customer configuration. Written by the API server; the operator writes only the status
--- columns, and only on state transitions (never per poll).
+-- Namespace-scoped serverless endpoints, containing configuration given by the user.
 CREATE TABLE v2_serverless_endpoint (
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL,
@@ -2375,7 +2250,6 @@ CREATE TABLE v2_serverless_endpoint (
     kind v2_serverless_endpoint_kind NOT NULL DEFAULT 'CLOUDFLARE_WORKERS',
     healthcheck_url text NOT NULL,
     trigger_url text NOT NULL,
-    -- enc.EncryptString(secret, SigningSecretEncryptionDataID)
     signing_secret_enc text NOT NULL,
     request_timeout_seconds integer NOT NULL DEFAULT 300,
     poll_interval_seconds integer NOT NULL DEFAULT 30,
@@ -2408,10 +2282,8 @@ CREATE TABLE v2_serverless_endpoint (
     CONSTRAINT v2_serverless_endpoint_pkey PRIMARY KEY (id)
 );
 
--- What the serverless operator observed about an endpoint, for the dashboard. Written by the
--- owning process on failure-streak starts, status transitions, catalog changes and rate-limited
--- delivery failures, never once per poll. Partitioned by day like the other core tables, and
--- dropped with them after the core retention period; reads also stop at the tenant's retention.
+-- v2_serverless_endpoint_event are events used for debugging serverless operators via the API and
+-- dashboard.
 CREATE TABLE v2_serverless_endpoint_event (
     id bigint GENERATED ALWAYS AS IDENTITY,
     tenant_id uuid NOT NULL,
