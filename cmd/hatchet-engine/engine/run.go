@@ -190,6 +190,42 @@ func startO11yUsage(sc *server.ServerConfig, cleanup *cleanup.Cleanup) (*o11yusa
 	return agg, func() { cleanup.Add(agg.Shutdown, "o11y-usage") }
 }
 
+// startV2StreamUsage is startO11yUsage's counterpart for the durable stream bytes of v2 tenants: the
+// stream service counts what they publish and are sent, and the aggregator flushes the counts into
+// v2_olap_stream_bytes_minute (OLAPRepository.AddStreamBytes) on the o11y usage interval. Nothing
+// runs without the v2 engine.
+func startV2StreamUsage(sc *server.ServerConfig, cleanup *cleanup.Cleanup) (*o11yusage.Aggregator, func()) {
+	if !sc.Runtime.V2Engine || sc.V2 == nil {
+		return nil, func() {}
+	}
+
+	flush := func(tenants map[uuid.UUID]o11yusage.TenantBytes) error {
+		usage := make([]repov2.TenantStreamBytes, 0, len(tenants))
+
+		for id, b := range tenants {
+			if b.StreamPublished == 0 && b.StreamDelivered == 0 {
+				continue
+			}
+
+			usage = append(usage, repov2.TenantStreamBytes{TenantID: id, PublishedBytes: b.StreamPublished, DeliveredBytes: b.StreamDelivered})
+		}
+
+		if len(usage) == 0 {
+			return nil
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		return sc.V2.OLAP().AddStreamBytes(ctx, usage)
+	}
+
+	agg := o11yusage.NewAggregator(sc.Logger, sc.Runtime.O11yUsageFlushInterval, flush)
+	agg.Start()
+
+	return agg, func() { cleanup.Add(agg.Shutdown, "v2-stream-usage") }
+}
+
 func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.Cleanup) (err error) {
 	var l = sc.Logger
 	o11yUsage, registerO11yUsageShutdown := startO11yUsage(sc, cleanup)
@@ -762,6 +798,9 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 	o11yUsage, registerO11yUsageShutdown := startO11yUsage(sc, cleanup)
 	defer registerO11yUsageShutdown()
 
+	v2StreamUsage, registerV2StreamUsageShutdown := startV2StreamUsage(sc, cleanup)
+	defer registerV2StreamUsageShutdown()
+
 	telemetryShutdown, err := telemetry.InitTracer(&telemetry.TracerOpts{
 		ServiceName:   sc.OpenTelemetry.ServiceName,
 		CollectorURL:  sc.OpenTelemetry.CollectorURL,
@@ -1223,6 +1262,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			streamssvc.WithRepositoryV2(sc.V2),
 			streamssvc.WithLogger(sc.Logger),
 			streamssvc.WithUsage(o11yUsage),
+			streamssvc.WithUsageV2(v2StreamUsage),
 			streamssvc.WithAnalytics(sc.Analytics),
 		)
 

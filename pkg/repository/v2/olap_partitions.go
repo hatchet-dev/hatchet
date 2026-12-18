@@ -16,12 +16,13 @@ import (
 )
 
 // The day partitions of the OLAP tables (5b and 5c of sql/schema/v2.sql): v2_olap_run and
-// v2_olap_event by the UUIDv7 day of their id, v2_olap_run_minute by the day of its bucket, which
-// is the day of the run's id. They are created ahead of time by EnsurePartitions (the OLAP
-// controller at start, its maintenance pass, the scheduler pool's daily tick and the compactor's
-// repair) and dropped by MaintainPartitions once their day is older than the retention, the three
-// tables' partitions of one day together: a day of counts kept past its runs would keep counting
-// them, and a day of runs kept past its counts would go uncounted. The writer skips the events of
+// v2_olap_event by the UUIDv7 day of their id, the four minute aggregates by the day of their
+// bucket, which for the run and event aggregates is the day of the row's id. They are created
+// ahead of time by EnsurePartitions (the OLAP controller at start, its maintenance pass, the
+// scheduler pool's daily tick, the compactor's and the stream usage flush's repair) and dropped by
+// MaintainPartitions once their day is older than the retention, the six tables' partitions of one
+// day together: a day of counts kept past its rows would keep counting them, and a day of rows kept
+// past its counts would go uncounted. The writer skips the events of
 // runs created before the run table's first retained day (olapRepository.retained), so a log that
 // reaches back past the retention (a long outage, a retention cut) does not fail its batches on a
 // missing partition.
@@ -88,6 +89,18 @@ func (r *olapRepository) ensurePartitions(ctx context.Context, db sqlcv2.DBTX) (
 
 		if res.MinuteCreated > 0 {
 			created = append(created, "v2_olap_run_minute_"+suffix)
+		}
+
+		if res.RunEventMinuteCreated > 0 {
+			created = append(created, "v2_olap_run_event_minute_"+suffix)
+		}
+
+		if res.EventMinuteCreated > 0 {
+			created = append(created, "v2_olap_event_minute_"+suffix)
+		}
+
+		if res.StreamBytesMinuteCreated > 0 {
+			created = append(created, "v2_olap_stream_bytes_minute_"+suffix)
 		}
 	}
 
@@ -166,7 +179,7 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 	}
 
 	// the day partitions whose day ended at or before now minus the retention (a partition is
-	// listed by its name's day, get_v2_partitions_before_date), by day, the aggregate's first;
+	// listed by its name's day, get_v2_partitions_before_date), by day, the aggregates' first;
 	// then the tables a previous pass detached and did not get to drop
 	before := time.Now().UTC().Add(-retention)
 
@@ -185,15 +198,16 @@ func (r *olapRepository) MaintainPartitions(ctx context.Context, retention time.
 	}
 
 	// the unfolded deltas of the dropped days (this pass's, or a previous pass's that did not get
-	// here): the fold would discard them, this does it now so they do not sit in a reader's sums
+	// here), in the three delta tables: the fold would discard them, this does it now so they do
+	// not sit in a reader's sums
 	retainedFrom, err := r.queries.GetOLAPAggregateRetainedFrom(ctx, conn)
 
 	if err != nil {
-		return created, dropped, fmt.Errorf("could not read the aggregate's first retained day: %w", err)
+		return created, dropped, fmt.Errorf("could not read the aggregates' first retained day: %w", err)
 	}
 
 	if retainedFrom.Valid {
-		if _, err := r.queries.DeleteOLAPMinuteDeltasBefore(ctx, conn, retainedFrom); err != nil {
+		if err := r.queries.DeleteOLAPMinuteDeltasBefore(ctx, conn, retainedFrom); err != nil {
 			return created, dropped, fmt.Errorf("could not delete the deltas of the dropped days: %w", err)
 		}
 	}

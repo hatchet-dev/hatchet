@@ -107,26 +107,28 @@ type StreamState struct {
 	LastPublishedAt time.Time
 }
 
-// PublishStream stores a producer's messages on the stream, created on its first publish. A
-// message at or below the producer's last stored sequence is a retry, and is skipped.
-func (r *viewController) PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) error {
+// PublishStream stores a producer's messages on the stream, created on its first publish, and
+// returns the payload bytes it stored. A message at or below the producer's last stored sequence is
+// a retry, and is skipped (and not counted).
+func (r *viewController) PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) (int64, error) {
 	// a stream's events are on the tenant's default namespace: its own namespace is part of its name
 	place, err := r.partitions.Resolve(ctx, tenantID, DefaultNamespace)
 
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	topicID, err := uuid.NewV7()
 
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	var (
 		fresh    []StreamMessageBody
 		firstSeq int64
 		offset   int64
+		stored   int64
 	)
 
 	op := &writeOp{}
@@ -185,6 +187,8 @@ func (r *viewController) PublishStream(ctx context.Context, tenantID uuid.UUID, 
 			if err := w.append(ctx, r.log, p, topicID, EventKindStreamMessage, header, m.Payload); err != nil {
 				return err
 			}
+
+			stored += int64(len(m.Payload))
 		}
 
 		r.queries.UpdateStreamPointer(ctx, p.DB(), []sqlcv2.UpdateStreamPointerParams{{EventSequence: place.EventSequence, ChunkID: place.ChunkID, TopicID: topicID}})
@@ -192,7 +196,11 @@ func (r *viewController) PublishStream(ctx context.Context, tenantID uuid.UUID, 
 		return nil
 	}
 
-	return r.one(ctx, tenantID, place, op)
+	if err := r.one(ctx, tenantID, place, op); err != nil {
+		return 0, err
+	}
+
+	return stored, nil
 }
 
 // GetStream reads a stream's row.

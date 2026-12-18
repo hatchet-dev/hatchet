@@ -12,19 +12,102 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const compactOLAPRunMinuteDeltas = `-- name: CompactOLAPRunMinuteDeltas :one
+const addOLAPStreamBytes = `-- name: AddOLAPStreamBytes :exec
+INSERT INTO v2_olap_stream_bytes_minute AS a (tenant_id, tenant_namespace_id, bucket, published_bytes, delivered_bytes)
+SELECT
+    unnest($1::uuid[]),
+    unnest($2::bigint[]),
+    date_bin('1 minute', now(), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    unnest($3::bigint[]),
+    unnest($4::bigint[])
+ON CONFLICT (tenant_namespace_id, bucket) DO UPDATE SET
+    published_bytes = a.published_bytes + EXCLUDED.published_bytes,
+    delivered_bytes = a.delivered_bytes + EXCLUDED.delivered_bytes
+`
+
+type AddOLAPStreamBytesParams struct {
+	TenantIds          []uuid.UUID `json:"tenant_ids"`
+	TenantNamespaceIds []int64     `json:"tenant_namespace_ids"`
+	PublishedBytes     []int64     `json:"published_bytes"`
+	DeliveredBytes     []int64     `json:"delivered_bytes"`
+}
+
+// The stream usage flush (OLAPRepository.AddStreamBytes): each process adds what its stream service
+// counted since its last flush to the current minute's row of each tenant, on the tenant's default
+// namespace (where a stream's events are); the caller sorts by namespace id so concurrent flushes
+// lock the rows in one order.
+func (q *Queries) AddOLAPStreamBytes(ctx context.Context, db DBTX, arg AddOLAPStreamBytesParams) error {
+	_, err := db.Exec(ctx, addOLAPStreamBytes,
+		arg.TenantIds,
+		arg.TenantNamespaceIds,
+		arg.PublishedBytes,
+		arg.DeliveredBytes,
+	)
+	return err
+}
+
+const compactOLAPEventMinuteDeltas = `-- name: CompactOLAPEventMinuteDeltas :one
 WITH claimed AS (
-    DELETE FROM v2_olap_run_minute_delta
+    DELETE FROM v2_olap_event_minute_delta
     WHERE id IN (
         SELECT id
-        FROM v2_olap_run_minute_delta
+        FROM v2_olap_event_minute_delta
         ORDER BY id
         LIMIT $1::integer
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count
+    RETURNING tenant_id, tenant_namespace_id, bucket, event_count
 ), folded AS (
-    INSERT INTO v2_olap_run_minute AS a (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_event_minute AS a (tenant_id, tenant_namespace_id, bucket, event_count)
+    SELECT
+        tenant_id,
+        tenant_namespace_id,
+        bucket,
+        sum(event_count)
+    FROM
+        claimed
+    WHERE
+        bucket >= $2::timestamptz
+    GROUP BY
+        tenant_id, tenant_namespace_id, bucket
+    HAVING
+        sum(event_count) <> 0
+    ORDER BY
+        tenant_namespace_id, bucket
+    ON CONFLICT (tenant_namespace_id, bucket) DO UPDATE SET
+        event_count = a.event_count + EXCLUDED.event_count
+)
+SELECT
+    count(*)::bigint AS claimed
+FROM
+    claimed
+`
+
+type CompactOLAPEventMinuteDeltasParams struct {
+	BatchSize    int32              `json:"batch_size"`
+	RetainedFrom pgtype.Timestamptz `json:"retained_from"`
+}
+
+func (q *Queries) CompactOLAPEventMinuteDeltas(ctx context.Context, db DBTX, arg CompactOLAPEventMinuteDeltasParams) (int64, error) {
+	row := db.QueryRow(ctx, compactOLAPEventMinuteDeltas, arg.BatchSize, arg.RetainedFrom)
+	var claimed int64
+	err := row.Scan(&claimed)
+	return claimed, err
+}
+
+const compactOLAPRunEventMinuteDeltas = `-- name: CompactOLAPRunEventMinuteDeltas :one
+WITH claimed AS (
+    DELETE FROM v2_olap_run_event_minute_delta
+    WHERE id IN (
+        SELECT id
+        FROM v2_olap_run_event_minute_delta
+        ORDER BY id
+        LIMIT $1::integer
+        FOR UPDATE SKIP LOCKED
+    )
+    RETURNING tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
+), folded AS (
+    INSERT INTO v2_olap_run_event_minute AS a (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         tenant_id,
         tenant_namespace_id,
@@ -35,7 +118,8 @@ WITH claimed AS (
         sum(running_count),
         sum(completed_count),
         sum(failed_count),
-        sum(cancelled_count)
+        sum(cancelled_count),
+        sum(evicted_count)
     FROM
         claimed
     WHERE
@@ -48,6 +132,7 @@ WITH claimed AS (
         OR sum(completed_count) <> 0
         OR sum(failed_count) <> 0
         OR sum(cancelled_count) <> 0
+        OR sum(evicted_count) <> 0
     ORDER BY
         tenant_namespace_id, bucket, task_version_id, is_step
     ON CONFLICT (tenant_namespace_id, bucket, task_version_id, is_step) DO UPDATE SET
@@ -55,7 +140,74 @@ WITH claimed AS (
         running_count = a.running_count + EXCLUDED.running_count,
         completed_count = a.completed_count + EXCLUDED.completed_count,
         failed_count = a.failed_count + EXCLUDED.failed_count,
-        cancelled_count = a.cancelled_count + EXCLUDED.cancelled_count
+        cancelled_count = a.cancelled_count + EXCLUDED.cancelled_count,
+        evicted_count = a.evicted_count + EXCLUDED.evicted_count
+)
+SELECT
+    count(*)::bigint AS claimed
+FROM
+    claimed
+`
+
+type CompactOLAPRunEventMinuteDeltasParams struct {
+	BatchSize    int32              `json:"batch_size"`
+	RetainedFrom pgtype.Timestamptz `json:"retained_from"`
+}
+
+func (q *Queries) CompactOLAPRunEventMinuteDeltas(ctx context.Context, db DBTX, arg CompactOLAPRunEventMinuteDeltasParams) (int64, error) {
+	row := db.QueryRow(ctx, compactOLAPRunEventMinuteDeltas, arg.BatchSize, arg.RetainedFrom)
+	var claimed int64
+	err := row.Scan(&claimed)
+	return claimed, err
+}
+
+const compactOLAPRunMinuteDeltas = `-- name: CompactOLAPRunMinuteDeltas :one
+WITH claimed AS (
+    DELETE FROM v2_olap_run_minute_delta
+    WHERE id IN (
+        SELECT id
+        FROM v2_olap_run_minute_delta
+        ORDER BY id
+        LIMIT $1::integer
+        FOR UPDATE SKIP LOCKED
+    )
+    RETURNING tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
+), folded AS (
+    INSERT INTO v2_olap_run_minute AS a (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
+    SELECT
+        tenant_id,
+        tenant_namespace_id,
+        bucket,
+        task_version_id,
+        is_step,
+        sum(queued_count),
+        sum(running_count),
+        sum(completed_count),
+        sum(failed_count),
+        sum(cancelled_count),
+        sum(evicted_count)
+    FROM
+        claimed
+    WHERE
+        bucket >= $2::timestamptz
+    GROUP BY
+        tenant_id, tenant_namespace_id, bucket, task_version_id, is_step
+    HAVING
+        sum(queued_count) <> 0
+        OR sum(running_count) <> 0
+        OR sum(completed_count) <> 0
+        OR sum(failed_count) <> 0
+        OR sum(cancelled_count) <> 0
+        OR sum(evicted_count) <> 0
+    ORDER BY
+        tenant_namespace_id, bucket, task_version_id, is_step
+    ON CONFLICT (tenant_namespace_id, bucket, task_version_id, is_step) DO UPDATE SET
+        queued_count = a.queued_count + EXCLUDED.queued_count,
+        running_count = a.running_count + EXCLUDED.running_count,
+        completed_count = a.completed_count + EXCLUDED.completed_count,
+        failed_count = a.failed_count + EXCLUDED.failed_count,
+        cancelled_count = a.cancelled_count + EXCLUDED.cancelled_count,
+        evicted_count = a.evicted_count + EXCLUDED.evicted_count
 )
 SELECT
     count(*)::bigint AS claimed
@@ -72,7 +224,8 @@ type CompactOLAPRunMinuteDeltasParams struct {
 // returning how many it claimed; a batch folds one row per key (the deltas of a key summed) and
 // skips keys whose sum is zero. The keys are visited in one order so two compactors that ever hold
 // the lock back to back cannot deadlock on the same rows. tenant_id rides in the GROUP BY (a
-// namespace id is one tenant's, so it adds no key).
+// namespace id is one tenant's, so it adds no key). The two below are the same for the transition
+// and the user event aggregates.
 func (q *Queries) CompactOLAPRunMinuteDeltas(ctx context.Context, db DBTX, arg CompactOLAPRunMinuteDeltasParams) (int64, error) {
 	row := db.QueryRow(ctx, compactOLAPRunMinuteDeltas, arg.BatchSize, arg.RetainedFrom)
 	var claimed int64
@@ -275,41 +428,60 @@ const createOLAPPartitions = `-- name: CreateOLAPPartitions :one
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70)::integer AS run_created,
     create_v2_uuid7_range_partition('v2_olap_event', $1::date)::integer AS event_created,
-    create_v2_range_partition('v2_olap_run_minute', $1::date, 70)::integer AS minute_created
+    create_v2_range_partition('v2_olap_run_minute', $1::date, 70)::integer AS minute_created,
+    create_v2_range_partition('v2_olap_run_event_minute', $1::date, 70)::integer AS run_event_minute_created,
+    create_v2_range_partition('v2_olap_event_minute', $1::date, 70)::integer AS event_minute_created,
+    create_v2_range_partition('v2_olap_stream_bytes_minute', $1::date, 70)::integer AS stream_bytes_minute_created
 `
 
 type CreateOLAPPartitionsRow struct {
-	RunCreated    int32 `json:"run_created"`
-	EventCreated  int32 `json:"event_created"`
-	MinuteCreated int32 `json:"minute_created"`
+	RunCreated               int32 `json:"run_created"`
+	EventCreated             int32 `json:"event_created"`
+	MinuteCreated            int32 `json:"minute_created"`
+	RunEventMinuteCreated    int32 `json:"run_event_minute_created"`
+	EventMinuteCreated       int32 `json:"event_minute_created"`
+	StreamBytesMinuteCreated int32 `json:"stream_bytes_minute_created"`
 }
 
 // The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
-// few times each and the aggregate rows on every compaction of their minute, so their partitions
-// keep room for the updates; an event row never is. The aggregate's day is the run table's: a
-// run's bucket is in the day its id falls in. Each function returns 1 when this call created the
-// partition, 0 when it existed.
+// few times each and the aggregate rows on every compaction of their minute (the stream bytes on
+// every flush), so their partitions keep room for the updates; an event row never is. An
+// aggregate's day is its rows' (a run's bucket is in the day its id falls in). Each function
+// returns 1 when this call created the partition, 0 when it existed.
 func (q *Queries) CreateOLAPPartitions(ctx context.Context, db DBTX, targetDate pgtype.Date) (*CreateOLAPPartitionsRow, error) {
 	row := db.QueryRow(ctx, createOLAPPartitions, targetDate)
 	var i CreateOLAPPartitionsRow
-	err := row.Scan(&i.RunCreated, &i.EventCreated, &i.MinuteCreated)
+	err := row.Scan(
+		&i.RunCreated,
+		&i.EventCreated,
+		&i.MinuteCreated,
+		&i.RunEventMinuteCreated,
+		&i.EventMinuteCreated,
+		&i.StreamBytesMinuteCreated,
+	)
 	return &i, err
 }
 
-const deleteOLAPMinuteDeltasBefore = `-- name: DeleteOLAPMinuteDeltasBefore :execrows
-DELETE FROM v2_olap_run_minute_delta
+const deleteOLAPMinuteDeltasBefore = `-- name: DeleteOLAPMinuteDeltasBefore :exec
+WITH run_deltas AS (
+    DELETE FROM v2_olap_run_minute_delta
+    WHERE
+        bucket < $1::timestamptz
+), run_event_deltas AS (
+    DELETE FROM v2_olap_run_event_minute_delta
+    WHERE
+        bucket < $1::timestamptz
+)
+DELETE FROM v2_olap_event_minute_delta
 WHERE
     bucket < $1::timestamptz
 `
 
 // The unfolded deltas of the days retention dropped (the fold would discard them, this does it at
-// once so a read of an old window does not sum them meanwhile).
-func (q *Queries) DeleteOLAPMinuteDeltasBefore(ctx context.Context, db DBTX, before pgtype.Timestamptz) (int64, error) {
-	result, err := db.Exec(ctx, deleteOLAPMinuteDeltasBefore, before)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// once so a read of an old window does not sum them meanwhile), in the three delta tables.
+func (q *Queries) DeleteOLAPMinuteDeltasBefore(ctx context.Context, db DBTX, before pgtype.Timestamptz) error {
+	_, err := db.Exec(ctx, deleteOLAPMinuteDeltasBefore, before)
+	return err
 }
 
 const getOLAPAggregateRetainedFrom = `-- name: GetOLAPAggregateRetainedFrom :one
@@ -319,8 +491,9 @@ FROM
     get_v2_partitions_before_date('v2_olap_run_minute', 'infinity'::date) AS p
 `
 
-// The first day the aggregate has a partition for: a delta below it belongs to a dropped day and is
-// discarded by the fold. NULL when there is no partition yet.
+// The first day the aggregates have a partition for (their day partitions are created and dropped
+// together, so v2_olap_run_minute's answers for all four): a delta below it belongs to a dropped day
+// and is discarded by the fold. NULL when there is no partition yet.
 func (q *Queries) GetOLAPAggregateRetainedFrom(ctx context.Context, db DBTX) (pgtype.Timestamptz, error) {
 	row := db.QueryRow(ctx, getOLAPAggregateRetainedFrom)
 	var retained_from pgtype.Timestamptz
@@ -974,7 +1147,7 @@ func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEvent
 const listOLAPPartitionsBefore = `-- name: ListOLAPPartitionsBefore :many
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,
@@ -1013,11 +1186,11 @@ type ListOLAPPartitionsBeforeRow struct {
 	Detached      bool   `json:"detached"`
 }
 
-// Retention: the day partitions of the three OLAP tables whose day ended at or before the date, by
-// day, a day's three in the order aggregate, run, event, so that a pass that stops short leaves a
-// day of runs without its counts (uncounted until the next pass) rather than a day of counts
-// without its runs; then, detached, the day tables of the three a previous pass detached and did
-// not get to drop (they are not in pg_inherits any more, whatever their day).
+// Retention: the day partitions of the OLAP tables whose day ended at or before the date, by day, a
+// day's six in the order aggregates (run, run event, user event, stream bytes), run, event, so that
+// a pass that stops short leaves a day of rows without its counts (uncounted until the next pass)
+// rather than a day of counts without its rows; then, detached, the day tables a previous pass
+// detached and did not get to drop (they are not in pg_inherits any more, whatever their day).
 func (q *Queries) ListOLAPPartitionsBefore(ctx context.Context, db DBTX, before pgtype.Date) ([]*ListOLAPPartitionsBeforeRow, error) {
 	rows, err := db.Query(ctx, listOLAPPartitionsBefore, before)
 	if err != nil {
@@ -1521,6 +1694,106 @@ func (q *Queries) ReleaseOLAPMaintenanceLock(ctx context.Context, db DBTX, key i
 	return err
 }
 
+const sumOLAPEventMinutes = `-- name: SumOLAPEventMinutes :one
+SELECT
+    COALESCE(sum(a.event_count), 0)::bigint AS events
+FROM (
+    SELECT tenant_id, tenant_namespace_id, bucket, event_count
+    FROM v2_olap_event_minute
+    UNION ALL
+    SELECT tenant_id, tenant_namespace_id, bucket, event_count
+    FROM v2_olap_event_minute_delta
+) a
+WHERE
+    a.tenant_namespace_id = ANY($1::bigint[])
+    AND a.tenant_id = $2::uuid
+    AND a.bucket >= $3::timestamptz
+    AND a.bucket < $4::timestamptz
+`
+
+type SumOLAPEventMinutesParams struct {
+	TenantNamespaceIds []int64            `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID          `json:"tenant_id"`
+	Since              pgtype.Timestamptz `json:"since"`
+	Until              pgtype.Timestamptz `json:"until"`
+}
+
+func (q *Queries) SumOLAPEventMinutes(ctx context.Context, db DBTX, arg SumOLAPEventMinutesParams) (int64, error) {
+	row := db.QueryRow(ctx, sumOLAPEventMinutes,
+		arg.TenantNamespaceIds,
+		arg.TenantID,
+		arg.Since,
+		arg.Until,
+	)
+	var events int64
+	err := row.Scan(&events)
+	return events, err
+}
+
+const sumOLAPRunEventMinutes = `-- name: SumOLAPRunEventMinutes :one
+
+SELECT
+    COALESCE(sum(a.queued_count), 0)::bigint AS queued,
+    COALESCE(sum(a.running_count), 0)::bigint AS running,
+    COALESCE(sum(a.completed_count), 0)::bigint AS completed,
+    COALESCE(sum(a.failed_count), 0)::bigint AS failed,
+    COALESCE(sum(a.cancelled_count), 0)::bigint AS cancelled,
+    COALESCE(sum(a.evicted_count), 0)::bigint AS evicted
+FROM (
+    SELECT tenant_id, tenant_namespace_id, bucket, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
+    FROM v2_olap_run_event_minute
+    UNION ALL
+    SELECT tenant_id, tenant_namespace_id, bucket, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
+    FROM v2_olap_run_event_minute_delta
+) a
+WHERE
+    a.tenant_namespace_id = ANY($1::bigint[])
+    AND a.tenant_id = $2::uuid
+    AND a.bucket >= $3::timestamptz
+    AND a.bucket < $4::timestamptz
+`
+
+type SumOLAPRunEventMinutesParams struct {
+	TenantNamespaceIds []int64            `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID          `json:"tenant_id"`
+	Since              pgtype.Timestamptz `json:"since"`
+	Until              pgtype.Timestamptz `json:"until"`
+}
+
+type SumOLAPRunEventMinutesRow struct {
+	Queued    int64 `json:"queued"`
+	Running   int64 `json:"running"`
+	Completed int64 `json:"completed"`
+	Failed    int64 `json:"failed"`
+	Cancelled int64 `json:"cancelled"`
+	Evicted   int64 `json:"evicted"`
+}
+
+// The usage readers (OLAPRepository.SumRunEventMinutes, SumEventMinutes, SumStreamBytesMinutes): the
+// aggregate rows and the unfolded deltas of a window, summed in one snapshot over whole minutes
+// [since, until), without the tail (what the writer has not projected yet is not counted until it
+// is; the writer is a follower interval behind the log). What v1's billing reads from its minute
+// aggregates: the task rows' transitions (every task, a DAG's steps included; the DAG rows are not
+// in this table), the user events, the stream bytes.
+func (q *Queries) SumOLAPRunEventMinutes(ctx context.Context, db DBTX, arg SumOLAPRunEventMinutesParams) (*SumOLAPRunEventMinutesRow, error) {
+	row := db.QueryRow(ctx, sumOLAPRunEventMinutes,
+		arg.TenantNamespaceIds,
+		arg.TenantID,
+		arg.Since,
+		arg.Until,
+	)
+	var i SumOLAPRunEventMinutesRow
+	err := row.Scan(
+		&i.Queued,
+		&i.Running,
+		&i.Completed,
+		&i.Failed,
+		&i.Cancelled,
+		&i.Evicted,
+	)
+	return &i, err
+}
+
 const sumOLAPRunMinutePoints = `-- name: SumOLAPRunMinutePoints :many
 SELECT
     date_bin($1::interval, a.bucket, TIMESTAMPTZ '1970-01-01 00:00:00+00')::timestamptz AS bucket,
@@ -1594,12 +1867,13 @@ SELECT
     COALESCE(sum(a.running_count), 0)::bigint AS running,
     COALESCE(sum(a.completed_count), 0)::bigint AS completed,
     COALESCE(sum(a.failed_count), 0)::bigint AS failed,
-    COALESCE(sum(a.cancelled_count), 0)::bigint AS cancelled
+    COALESCE(sum(a.cancelled_count), 0)::bigint AS cancelled,
+    COALESCE(sum(a.evicted_count), 0)::bigint AS evicted
 FROM (
-    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count
+    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
     FROM v2_olap_run_minute
     UNION ALL
-    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count
+    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
     FROM v2_olap_run_minute_delta
 ) a
 WHERE
@@ -1625,6 +1899,7 @@ type SumOLAPRunMinutesRow struct {
 	Completed int64 `json:"completed"`
 	Failed    int64 `json:"failed"`
 	Cancelled int64 `json:"cancelled"`
+	Evicted   int64 `json:"evicted"`
 }
 
 // The metrics (5c of sql/schema/v2.sql): the aggregate rows and the unfolded deltas of the window,
@@ -1648,7 +1923,45 @@ func (q *Queries) SumOLAPRunMinutes(ctx context.Context, db DBTX, arg SumOLAPRun
 		&i.Completed,
 		&i.Failed,
 		&i.Cancelled,
+		&i.Evicted,
 	)
+	return &i, err
+}
+
+const sumOLAPStreamBytesMinutes = `-- name: SumOLAPStreamBytesMinutes :one
+SELECT
+    COALESCE(sum(published_bytes), 0)::bigint AS published,
+    COALESCE(sum(delivered_bytes), 0)::bigint AS delivered
+FROM
+    v2_olap_stream_bytes_minute
+WHERE
+    tenant_namespace_id = ANY($1::bigint[])
+    AND tenant_id = $2::uuid
+    AND bucket >= $3::timestamptz
+    AND bucket < $4::timestamptz
+`
+
+type SumOLAPStreamBytesMinutesParams struct {
+	TenantNamespaceIds []int64            `json:"tenant_namespace_ids"`
+	TenantID           uuid.UUID          `json:"tenant_id"`
+	Since              pgtype.Timestamptz `json:"since"`
+	Until              pgtype.Timestamptz `json:"until"`
+}
+
+type SumOLAPStreamBytesMinutesRow struct {
+	Published int64 `json:"published"`
+	Delivered int64 `json:"delivered"`
+}
+
+func (q *Queries) SumOLAPStreamBytesMinutes(ctx context.Context, db DBTX, arg SumOLAPStreamBytesMinutesParams) (*SumOLAPStreamBytesMinutesRow, error) {
+	row := db.QueryRow(ctx, sumOLAPStreamBytesMinutes,
+		arg.TenantNamespaceIds,
+		arg.TenantID,
+		arg.Since,
+		arg.Until,
+	)
+	var i SumOLAPStreamBytesMinutesRow
+	err := row.Scan(&i.Published, &i.Delivered)
 	return &i, err
 }
 

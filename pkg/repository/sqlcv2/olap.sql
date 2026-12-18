@@ -10,18 +10,24 @@
 -- locator of its one log row, whose header (webhook name, scope) and body are read by primary key.
 --
 -- The continuous aggregates (5c of sql/schema/v2.sql): every statement below that inserts a run row
--- or changes its status writes the change to v2_olap_run_minute_delta in the same statement, from
+-- or changes its status writes the change to v2_olap_run_minute_delta (the runs of a creation minute
+-- by their current status) and the transition to v2_olap_run_event_minute_delta (how many runs of a
+-- creation minute entered each status, plus-one only, task rows only) in the same statement, from
 -- what the statement actually did (the insert's RETURNING row; the row's status read under lock
 -- before the update against the status the update returns), so a replay or a guarded no-op writes
--- nothing. The compactor (CompactOLAPRunMinuteDeltas) folds the deltas into v2_olap_run_minute; the
+-- nothing; InsertOLAPEvent writes the user event's minute to v2_olap_event_minute_delta the same
+-- way. The compactor (CompactOLAP*MinuteDeltas) folds each delta table into its aggregate; the
 -- metrics read the two with UNION ALL and merge the tail in Go, counting the rows that are not a
--- DAG's step (a DAG of n steps counts 1, as in v1). Retention (ListOLAPPartitionsBefore and the
--- DDL in olap_partitions.go) drops the day partitions of the three tables together.
+-- DAG's step (a DAG of n steps counts 1, as in v1); the usage readers (SumOLAPRunEventMinutes,
+-- SumOLAPEventMinutes, SumOLAPStreamBytesMinutes) read the two over whole minutes without the tail.
+-- Retention (ListOLAPPartitionsBefore and the DDL in olap_partitions.go) drops the day partitions
+-- of the six tables together.
 
 -- name: InsertOLAPRun :batchexec
--- Projection of TASK_CREATED. The conflict is a replay, and writes no delta: a run enters the
+-- Projection of TASK_CREATED. The conflict is a replay, and writes no delta: a run enters the status
 -- aggregate once, as QUEUED in the minute of its creation, under its step flag (a DAG's step is a
--- row the metrics leave out; the readers count WHERE NOT is_step).
+-- row the metrics leave out; the readers count WHERE NOT is_step), and a task row (NOT is_dag) enters
+-- the transition aggregate with one queued transition.
 WITH inserted AS (
     INSERT INTO v2_olap_run (
         tenant_id,
@@ -58,9 +64,20 @@ WITH inserted AS (
         sqlc.narg('idempotency_key')::text,
         sqlc.narg('additional_metadata')::jsonb
     ) ON CONFLICT (id) DO NOTHING
-    RETURNING tenant_id, tenant_namespace_id, id, task_version_id, is_step
+    RETURNING tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag
+), status_delta AS (
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count)
+    SELECT
+        tenant_id,
+        tenant_namespace_id,
+        date_bin('1 minute', v2_uuid7_timestamp(id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        task_version_id,
+        is_step,
+        1
+    FROM
+        inserted
 )
-INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count)
 SELECT
     tenant_id,
     tenant_namespace_id,
@@ -69,24 +86,29 @@ SELECT
     is_step,
     1
 FROM
-    inserted;
+    inserted
+WHERE
+    NOT is_dag;
 
 -- The lifecycle updates below are order-independent and idempotent (Codex, 2026-12-11): a wake-up can
 -- deliver a task's completion before its assignment, so the status, the worker and the pointer move
 -- only for an event above the row's pointer, while started_at, which the earliest start owns, is
 -- filled whatever the order (LEAST), and a replayed or late event is a no-op.
 --
--- Each one is three parts of one statement: `before` locks the row and reads its status (the lock
+-- Each one is four parts of one statement: `before` locks the row and reads its status (the lock
 -- comes first so that, under a concurrent writer such as a predecessor's late batch, the status it
 -- reports is the one this update replaces: without the lock the same transition applied twice
--- concurrently was counted twice), `updated` is the guarded update joined to `before`
--- and returns the new status, and the delta insert writes -1 under the old status and +1 under the
--- new one when they differ. A statement whose guard changes nothing writes no delta.
+-- concurrently was counted twice), `updated` is the guarded update joined to `before` and returns
+-- the new status, `status_delta` writes -1 under the old status and +1 under the new one to the
+-- status aggregate's deltas when they differ (a data-modifying CTE runs whether or not it is
+-- read), and the statement's own insert writes +1 under the new status to the transition
+-- aggregate's deltas for a task row (NOT is_dag). A statement whose guard changes nothing writes
+-- no delta.
 
 -- name: UpdateOLAPRunAssigned :batchexec
 -- Projection of TASK_ASSIGNED: the task is on its way to a worker (v1 reads ASSIGNED as RUNNING).
 WITH before AS (
-    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, status
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status
     FROM v2_olap_run
     WHERE id = @id::uuid
     FOR UPDATE
@@ -102,29 +124,48 @@ WITH before AS (
     WHERE
         r.id = b.id
     RETURNING r.status
+), status_delta AS (
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    SELECT
+        b.tenant_id,
+        b.tenant_namespace_id,
+        date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        b.task_version_id,
+        b.is_step,
+        (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+        (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+        (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+        (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    FROM
+        before b,
+        updated u
+    WHERE
+        b.status <> u.status
 )
-INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
     date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     b.task_version_id,
     b.is_step,
-    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
-    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
-    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
-    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    (u.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer
 FROM
     before b,
     updated u
 WHERE
-    b.status <> u.status;
+    b.status <> u.status
+    AND NOT b.is_dag;
 
 -- name: UpdateOLAPRunStarted :batchexec
 -- Projection of TASK_STARTED.
 WITH before AS (
-    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, status
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status
     FROM v2_olap_run
     WHERE id = @id::uuid
     FOR UPDATE
@@ -140,31 +181,50 @@ WITH before AS (
     WHERE
         r.id = b.id
     RETURNING r.status
+), status_delta AS (
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    SELECT
+        b.tenant_id,
+        b.tenant_namespace_id,
+        date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        b.task_version_id,
+        b.is_step,
+        (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+        (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+        (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+        (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    FROM
+        before b,
+        updated u
+    WHERE
+        b.status <> u.status
 )
-INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
     date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     b.task_version_id,
     b.is_step,
-    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
-    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
-    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
-    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    (u.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer
 FROM
     before b,
     updated u
 WHERE
-    b.status <> u.status;
+    b.status <> u.status
+    AND NOT b.is_dag;
 
 -- name: UpdateOLAPRunFinal :batchexec
 -- Projection of TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED and TASK_SKIPPED: the final event is
 -- where the output and the error are. A final event is the last of its task's lifecycle, so it wins
 -- over any pointer.
 WITH before AS (
-    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, status
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status
     FROM v2_olap_run
     WHERE id = @id::uuid
     FOR UPDATE
@@ -183,29 +243,49 @@ WITH before AS (
         r.id = b.id
         AND r.finalized_event_id IS NULL
     RETURNING r.status
+), status_delta AS (
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    SELECT
+        b.tenant_id,
+        b.tenant_namespace_id,
+        date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        b.task_version_id,
+        b.is_step,
+        (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+        (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+        (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+        (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    FROM
+        before b,
+        updated u
+    WHERE
+        b.status <> u.status
 )
-INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
     date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     b.task_version_id,
     b.is_step,
-    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
-    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
-    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
-    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    (u.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer
 FROM
     before b,
     updated u
 WHERE
-    b.status <> u.status;
+    b.status <> u.status
+    AND NOT b.is_dag;
 
 -- name: UpdateOLAPRunRequeued :batchexec
--- Projection of TASK_REQUEUED: back in the queue on the next attempt, no worker.
+-- Projection of TASK_REQUEUED: back in the queue on the next attempt, no worker (a retry, or the
+-- restore of an evicted durable task).
 WITH before AS (
-    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, status
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status
     FROM v2_olap_run
     WHERE id = @id::uuid
     FOR UPDATE
@@ -221,47 +301,114 @@ WITH before AS (
     WHERE
         r.id = b.id
     RETURNING r.status
+), status_delta AS (
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    SELECT
+        b.tenant_id,
+        b.tenant_namespace_id,
+        date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+        b.task_version_id,
+        b.is_step,
+        (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
+        (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
+        (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
+        (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    FROM
+        before b,
+        updated u
+    WHERE
+        b.status <> u.status
 )
-INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
     date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     b.task_version_id,
     b.is_step,
-    (u.status = 'QUEUED')::integer - (b.status = 'QUEUED')::integer,
-    (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
-    (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
-    (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+    (u.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer
 FROM
     before b,
     updated u
 WHERE
-    b.status <> u.status;
+    b.status <> u.status
+    AND NOT b.is_dag;
+
+-- name: UpdateOLAPRunEvicted :batchexec
+-- Projection of TASK_EVICTED: the durable task's worker gave it up while it waits. The row keeps its
+-- status (v2_olap_run_status has no EVICTED; the task reads RUNNING, as the API tells its clients),
+-- so the status aggregate does not move; the transition aggregate counts one eviction for an event
+-- above the pointer, which the event then moves.
+WITH before AS (
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, last_event_id
+    FROM v2_olap_run
+    WHERE id = @id::uuid
+    FOR UPDATE
+), updated AS (
+    UPDATE
+        v2_olap_run r
+    SET
+        last_event_id = GREATEST(r.last_event_id, @event_id::bigint)
+    FROM
+        before b
+    WHERE
+        r.id = b.id
+    RETURNING r.id
+)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, evicted_count)
+SELECT
+    b.tenant_id,
+    b.tenant_namespace_id,
+    date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    b.task_version_id,
+    b.is_step,
+    1
+FROM
+    before b,
+    updated u
+WHERE
+    b.last_event_id < @event_id::bigint
+    AND NOT b.is_dag;
 
 -- name: InsertOLAPEvent :batchexec
 -- Projection of USER_EVENT_RECEIVED: the event is a topic of one event, so the row's pointer is the
--- event's own log id and, with chunk_id, the primary key of its header and body. The conflict is a replay.
-INSERT INTO v2_olap_event (
+-- event's own log id and, with chunk_id, the primary key of its header and body. The conflict is a
+-- replay, and writes no delta; an inserted row is one event in the minute of its creation.
+WITH inserted AS (
+    INSERT INTO v2_olap_event (
+        tenant_id,
+        tenant_namespace_id,
+        last_event_id,
+        chunk_id,
+        id,
+        key,
+        scope,
+        additional_metadata
+    ) VALUES (
+        @tenant_id::uuid,
+        @tenant_namespace_id::bigint,
+        @event_id::bigint,
+        @chunk_id::bigint,
+        @id::uuid,
+        @key::text,
+        sqlc.narg('scope')::text,
+        sqlc.narg('additional_metadata')::jsonb
+    ) ON CONFLICT (id) DO NOTHING
+    RETURNING tenant_id, tenant_namespace_id, id
+)
+INSERT INTO v2_olap_event_minute_delta (tenant_id, tenant_namespace_id, bucket, event_count)
+SELECT
     tenant_id,
     tenant_namespace_id,
-    last_event_id,
-    chunk_id,
-    id,
-    key,
-    scope,
-    additional_metadata
-) VALUES (
-    @tenant_id::uuid,
-    @tenant_namespace_id::bigint,
-    @event_id::bigint,
-    @chunk_id::bigint,
-    @id::uuid,
-    @key::text,
-    sqlc.narg('scope')::text,
-    sqlc.narg('additional_metadata')::jsonb
-) ON CONFLICT (id) DO NOTHING;
+    date_bin('1 minute', v2_uuid7_timestamp(id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    1
+FROM
+    inserted;
 
 -- name: ListExistingOLAPRuns :many
 -- Which of a batch's tasks already have a row: a lifecycle event of a task without one waits for its
@@ -275,24 +422,27 @@ WHERE
 
 -- name: CreateOLAPPartitions :one
 -- The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
--- few times each and the aggregate rows on every compaction of their minute, so their partitions
--- keep room for the updates; an event row never is. The aggregate's day is the run table's: a
--- run's bucket is in the day its id falls in. Each function returns 1 when this call created the
--- partition, 0 when it existed.
+-- few times each and the aggregate rows on every compaction of their minute (the stream bytes on
+-- every flush), so their partitions keep room for the updates; an event row never is. An
+-- aggregate's day is its rows' (a run's bucket is in the day its id falls in). Each function
+-- returns 1 when this call created the partition, 0 when it existed.
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', @target_date::date, 70)::integer AS run_created,
     create_v2_uuid7_range_partition('v2_olap_event', @target_date::date)::integer AS event_created,
-    create_v2_range_partition('v2_olap_run_minute', @target_date::date, 70)::integer AS minute_created;
+    create_v2_range_partition('v2_olap_run_minute', @target_date::date, 70)::integer AS minute_created,
+    create_v2_range_partition('v2_olap_run_event_minute', @target_date::date, 70)::integer AS run_event_minute_created,
+    create_v2_range_partition('v2_olap_event_minute', @target_date::date, 70)::integer AS event_minute_created,
+    create_v2_range_partition('v2_olap_stream_bytes_minute', @target_date::date, 70)::integer AS stream_bytes_minute_created;
 
 -- name: ListOLAPPartitionsBefore :many
--- Retention: the day partitions of the three OLAP tables whose day ended at or before the date, by
--- day, a day's three in the order aggregate, run, event, so that a pass that stops short leaves a
--- day of runs without its counts (uncounted until the next pass) rather than a day of counts
--- without its runs; then, detached, the day tables of the three a previous pass detached and did
--- not get to drop (they are not in pg_inherits any more, whatever their day).
+-- Retention: the day partitions of the OLAP tables whose day ended at or before the date, by day, a
+-- day's six in the order aggregates (run, run event, user event, stream bytes), run, event, so that
+-- a pass that stops short leaves a day of rows without its counts (uncounted until the next pass)
+-- rather than a day of counts without its rows; then, detached, the day tables a previous pass
+-- detached and did not get to drop (they are not in pg_inherits any more, whatever their day).
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run_event_minute', 'v2_olap_event_minute', 'v2_olap_stream_bytes_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,
@@ -333,10 +483,19 @@ SELECT
 FROM
     get_v2_partitions_before_date('v2_olap_run', 'infinity'::date) AS p;
 
--- name: DeleteOLAPMinuteDeltasBefore :execrows
+-- name: DeleteOLAPMinuteDeltasBefore :exec
 -- The unfolded deltas of the days retention dropped (the fold would discard them, this does it at
--- once so a read of an old window does not sum them meanwhile).
-DELETE FROM v2_olap_run_minute_delta
+-- once so a read of an old window does not sum them meanwhile), in the three delta tables.
+WITH run_deltas AS (
+    DELETE FROM v2_olap_run_minute_delta
+    WHERE
+        bucket < @before::timestamptz
+), run_event_deltas AS (
+    DELETE FROM v2_olap_run_event_minute_delta
+    WHERE
+        bucket < @before::timestamptz
+)
+DELETE FROM v2_olap_event_minute_delta
 WHERE
     bucket < @before::timestamptz;
 
@@ -614,12 +773,13 @@ SELECT
     COALESCE(sum(a.running_count), 0)::bigint AS running,
     COALESCE(sum(a.completed_count), 0)::bigint AS completed,
     COALESCE(sum(a.failed_count), 0)::bigint AS failed,
-    COALESCE(sum(a.cancelled_count), 0)::bigint AS cancelled
+    COALESCE(sum(a.cancelled_count), 0)::bigint AS cancelled,
+    COALESCE(sum(a.evicted_count), 0)::bigint AS evicted
 FROM (
-    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count
+    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
     FROM v2_olap_run_minute
     UNION ALL
-    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count
+    SELECT tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
     FROM v2_olap_run_minute_delta
 ) a
 WHERE
@@ -655,6 +815,78 @@ GROUP BY
 ORDER BY
     1;
 
+-- The usage readers (OLAPRepository.SumRunEventMinutes, SumEventMinutes, SumStreamBytesMinutes): the
+-- aggregate rows and the unfolded deltas of a window, summed in one snapshot over whole minutes
+-- [since, until), without the tail (what the writer has not projected yet is not counted until it
+-- is; the writer is a follower interval behind the log). What v1's billing reads from its minute
+-- aggregates: the task rows' transitions (every task, a DAG's steps included; the DAG rows are not
+-- in this table), the user events, the stream bytes.
+
+-- name: SumOLAPRunEventMinutes :one
+SELECT
+    COALESCE(sum(a.queued_count), 0)::bigint AS queued,
+    COALESCE(sum(a.running_count), 0)::bigint AS running,
+    COALESCE(sum(a.completed_count), 0)::bigint AS completed,
+    COALESCE(sum(a.failed_count), 0)::bigint AS failed,
+    COALESCE(sum(a.cancelled_count), 0)::bigint AS cancelled,
+    COALESCE(sum(a.evicted_count), 0)::bigint AS evicted
+FROM (
+    SELECT tenant_id, tenant_namespace_id, bucket, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
+    FROM v2_olap_run_event_minute
+    UNION ALL
+    SELECT tenant_id, tenant_namespace_id, bucket, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
+    FROM v2_olap_run_event_minute_delta
+) a
+WHERE
+    a.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND a.tenant_id = @tenant_id::uuid
+    AND a.bucket >= @since::timestamptz
+    AND a.bucket < @until::timestamptz;
+
+-- name: SumOLAPEventMinutes :one
+SELECT
+    COALESCE(sum(a.event_count), 0)::bigint AS events
+FROM (
+    SELECT tenant_id, tenant_namespace_id, bucket, event_count
+    FROM v2_olap_event_minute
+    UNION ALL
+    SELECT tenant_id, tenant_namespace_id, bucket, event_count
+    FROM v2_olap_event_minute_delta
+) a
+WHERE
+    a.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND a.tenant_id = @tenant_id::uuid
+    AND a.bucket >= @since::timestamptz
+    AND a.bucket < @until::timestamptz;
+
+-- name: SumOLAPStreamBytesMinutes :one
+SELECT
+    COALESCE(sum(published_bytes), 0)::bigint AS published,
+    COALESCE(sum(delivered_bytes), 0)::bigint AS delivered
+FROM
+    v2_olap_stream_bytes_minute
+WHERE
+    tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND tenant_id = @tenant_id::uuid
+    AND bucket >= @since::timestamptz
+    AND bucket < @until::timestamptz;
+
+-- name: AddOLAPStreamBytes :exec
+-- The stream usage flush (OLAPRepository.AddStreamBytes): each process adds what its stream service
+-- counted since its last flush to the current minute's row of each tenant, on the tenant's default
+-- namespace (where a stream's events are); the caller sorts by namespace id so concurrent flushes
+-- lock the rows in one order.
+INSERT INTO v2_olap_stream_bytes_minute AS a (tenant_id, tenant_namespace_id, bucket, published_bytes, delivered_bytes)
+SELECT
+    unnest(@tenant_ids::uuid[]),
+    unnest(@tenant_namespace_ids::bigint[]),
+    date_bin('1 minute', now(), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    unnest(@published_bytes::bigint[]),
+    unnest(@delivered_bytes::bigint[])
+ON CONFLICT (tenant_namespace_id, bucket) DO UPDATE SET
+    published_bytes = a.published_bytes + EXCLUDED.published_bytes,
+    delivered_bytes = a.delivered_bytes + EXCLUDED.delivered_bytes;
+
 -- Compaction (the OLAP controller's compactor, OLAPRepository.CompactMinuteDeltas).
 
 -- name: TryOLAPCompactionLock :one
@@ -664,8 +896,9 @@ SELECT
     pg_try_advisory_xact_lock(@key::bigint)::boolean AS locked;
 
 -- name: GetOLAPAggregateRetainedFrom :one
--- The first day the aggregate has a partition for: a delta below it belongs to a dropped day and is
--- discarded by the fold. NULL when there is no partition yet.
+-- The first day the aggregates have a partition for (their day partitions are created and dropped
+-- together, so v2_olap_run_minute's answers for all four): a delta below it belongs to a dropped day
+-- and is discarded by the fold. NULL when there is no partition yet.
 SELECT
     min(to_date(substring(p.partition_name, '_(\d{8})$'), 'YYYYMMDD'))::timestamptz AS retained_from
 FROM
@@ -676,7 +909,8 @@ FROM
 -- returning how many it claimed; a batch folds one row per key (the deltas of a key summed) and
 -- skips keys whose sum is zero. The keys are visited in one order so two compactors that ever hold
 -- the lock back to back cannot deadlock on the same rows. tenant_id rides in the GROUP BY (a
--- namespace id is one tenant's, so it adds no key).
+-- namespace id is one tenant's, so it adds no key). The two below are the same for the transition
+-- and the user event aggregates.
 WITH claimed AS (
     DELETE FROM v2_olap_run_minute_delta
     WHERE id IN (
@@ -686,9 +920,9 @@ WITH claimed AS (
         LIMIT @batch_size::integer
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count
+    RETURNING tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
 ), folded AS (
-    INSERT INTO v2_olap_run_minute AS a (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_run_minute AS a (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         tenant_id,
         tenant_namespace_id,
@@ -699,7 +933,8 @@ WITH claimed AS (
         sum(running_count),
         sum(completed_count),
         sum(failed_count),
-        sum(cancelled_count)
+        sum(cancelled_count),
+        sum(evicted_count)
     FROM
         claimed
     WHERE
@@ -712,6 +947,7 @@ WITH claimed AS (
         OR sum(completed_count) <> 0
         OR sum(failed_count) <> 0
         OR sum(cancelled_count) <> 0
+        OR sum(evicted_count) <> 0
     ORDER BY
         tenant_namespace_id, bucket, task_version_id, is_step
     ON CONFLICT (tenant_namespace_id, bucket, task_version_id, is_step) DO UPDATE SET
@@ -719,7 +955,97 @@ WITH claimed AS (
         running_count = a.running_count + EXCLUDED.running_count,
         completed_count = a.completed_count + EXCLUDED.completed_count,
         failed_count = a.failed_count + EXCLUDED.failed_count,
-        cancelled_count = a.cancelled_count + EXCLUDED.cancelled_count
+        cancelled_count = a.cancelled_count + EXCLUDED.cancelled_count,
+        evicted_count = a.evicted_count + EXCLUDED.evicted_count
+)
+SELECT
+    count(*)::bigint AS claimed
+FROM
+    claimed;
+
+-- name: CompactOLAPRunEventMinuteDeltas :one
+WITH claimed AS (
+    DELETE FROM v2_olap_run_event_minute_delta
+    WHERE id IN (
+        SELECT id
+        FROM v2_olap_run_event_minute_delta
+        ORDER BY id
+        LIMIT @batch_size::integer
+        FOR UPDATE SKIP LOCKED
+    )
+    RETURNING tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count
+), folded AS (
+    INSERT INTO v2_olap_run_event_minute AS a (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
+    SELECT
+        tenant_id,
+        tenant_namespace_id,
+        bucket,
+        task_version_id,
+        is_step,
+        sum(queued_count),
+        sum(running_count),
+        sum(completed_count),
+        sum(failed_count),
+        sum(cancelled_count),
+        sum(evicted_count)
+    FROM
+        claimed
+    WHERE
+        bucket >= @retained_from::timestamptz
+    GROUP BY
+        tenant_id, tenant_namespace_id, bucket, task_version_id, is_step
+    HAVING
+        sum(queued_count) <> 0
+        OR sum(running_count) <> 0
+        OR sum(completed_count) <> 0
+        OR sum(failed_count) <> 0
+        OR sum(cancelled_count) <> 0
+        OR sum(evicted_count) <> 0
+    ORDER BY
+        tenant_namespace_id, bucket, task_version_id, is_step
+    ON CONFLICT (tenant_namespace_id, bucket, task_version_id, is_step) DO UPDATE SET
+        queued_count = a.queued_count + EXCLUDED.queued_count,
+        running_count = a.running_count + EXCLUDED.running_count,
+        completed_count = a.completed_count + EXCLUDED.completed_count,
+        failed_count = a.failed_count + EXCLUDED.failed_count,
+        cancelled_count = a.cancelled_count + EXCLUDED.cancelled_count,
+        evicted_count = a.evicted_count + EXCLUDED.evicted_count
+)
+SELECT
+    count(*)::bigint AS claimed
+FROM
+    claimed;
+
+-- name: CompactOLAPEventMinuteDeltas :one
+WITH claimed AS (
+    DELETE FROM v2_olap_event_minute_delta
+    WHERE id IN (
+        SELECT id
+        FROM v2_olap_event_minute_delta
+        ORDER BY id
+        LIMIT @batch_size::integer
+        FOR UPDATE SKIP LOCKED
+    )
+    RETURNING tenant_id, tenant_namespace_id, bucket, event_count
+), folded AS (
+    INSERT INTO v2_olap_event_minute AS a (tenant_id, tenant_namespace_id, bucket, event_count)
+    SELECT
+        tenant_id,
+        tenant_namespace_id,
+        bucket,
+        sum(event_count)
+    FROM
+        claimed
+    WHERE
+        bucket >= @retained_from::timestamptz
+    GROUP BY
+        tenant_id, tenant_namespace_id, bucket
+    HAVING
+        sum(event_count) <> 0
+    ORDER BY
+        tenant_namespace_id, bucket
+    ON CONFLICT (tenant_namespace_id, bucket) DO UPDATE SET
+        event_count = a.event_count + EXCLUDED.event_count
 )
 SELECT
     count(*)::bigint AS claimed

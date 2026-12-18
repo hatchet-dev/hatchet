@@ -39,14 +39,28 @@ type OLAPRepository interface {
 	// day after tomorrow) and returns the names of the ones it created.
 	EnsurePartitions(ctx context.Context) ([]string, error)
 	// MaintainPartitions is the OLAP controller's partition maintenance pass: EnsurePartitions, then
-	// the drop of the day partitions of the three OLAP tables (run, event and the aggregate of 5c,
+	// the drop of the day partitions of the OLAP tables (run, event and the four aggregates of 5c,
 	// a day's together) whose day ended before now minus retention. One pass runs at a time across
 	// the controllers; a pass that finds another running returns nothing. It returns what it
 	// created and what it dropped.
 	MaintainPartitions(ctx context.Context, retention time.Duration) (created, dropped []string, err error)
-	// CompactMinuteDeltas folds up to batchSize aggregate deltas into v2_olap_run_minute (5c of
-	// sql/schema/v2.sql) and returns how many it claimed; the OLAP controller's compactor calls it.
+	// CompactMinuteDeltas folds up to batchSize deltas of each delta table into its aggregate (5c of
+	// sql/schema/v2.sql) and returns the largest claim among them (a whole batch means there is more
+	// to fold); the OLAP controller's compactor calls it.
 	CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error)
+	// SumRunEventMinutes is the status transitions of the tenant's task rows over a window of whole
+	// minutes of creation (v2_olap_run_event_minute and its unfolded deltas in one snapshot, without
+	// the tail): what the usage metering bills (RunEventCounts.Billable). namespaceIDs nil is every
+	// namespace of the tenant; until nil is unbounded.
+	SumRunEventMinutes(ctx context.Context, tenantID uuid.UUID, namespaceIDs []int64, since time.Time, until *time.Time) (RunEventCounts, error)
+	// SumEventMinutes is the tenant's user events over a window of whole minutes of creation, the same way.
+	SumEventMinutes(ctx context.Context, tenantID uuid.UUID, namespaceIDs []int64, since time.Time, until *time.Time) (int64, error)
+	// SumStreamBytesMinutes is the tenant's durable stream payload bytes published and delivered over
+	// a window of whole minutes (the minutes of the flushes that recorded them).
+	SumStreamBytesMinutes(ctx context.Context, tenantID uuid.UUID, namespaceIDs []int64, since time.Time, until *time.Time) (StreamBytes, error)
+	// AddStreamBytes adds each tenant's durable stream bytes since the last flush to the current
+	// minute of v2_olap_stream_bytes_minute; the stream usage flush calls it.
+	AddStreamBytes(ctx context.Context, usage []TenantStreamBytes) error
 
 	// GetRun is a run by id from the core views, nil when there is none. Its input, output and (for a
 	// finalized run) additional metadata are read from the log when asked.
@@ -455,10 +469,12 @@ func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, parti
 	return &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask)}
 }
 
-// Status of each lifecycle kind, and whether it is the final one.
+// Status of each lifecycle kind (an evicted durable task reads RUNNING, as the API tells its
+// clients; the transition aggregate counts the eviction, UpdateOLAPRunEvicted).
 var lifecycleStatus = map[EventKind]sqlcv2.V2OlapRunStatus{
 	EventKindTaskAssigned:  sqlcv2.V2OlapRunStatusRUNNING,
 	EventKindTaskStarted:   sqlcv2.V2OlapRunStatusRUNNING,
+	EventKindTaskEvicted:   sqlcv2.V2OlapRunStatusRUNNING,
 	EventKindTaskCompleted: sqlcv2.V2OlapRunStatusCOMPLETED,
 	EventKindTaskFailed:    sqlcv2.V2OlapRunStatusFAILED,
 	EventKindTaskCancelled: sqlcv2.V2OlapRunStatusCANCELLED,
@@ -702,7 +718,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 }
 
 // queueLifecycle queues the guarded update one lifecycle event is (an if chain: a switch on the kind
-// would have to name every event kind, and only five kinds have an update).
+// would have to name every event kind, and only six kinds have an update).
 func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row EventRow) error {
 	if row.Kind == EventKindTaskAssigned {
 		var h TaskAssignedHeader
@@ -738,6 +754,15 @@ func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row Ev
 
 	if row.Kind == EventKindTaskRequeued {
 		r.queries.UpdateOLAPRunRequeued(ctx, p.DB(), []sqlcv2.UpdateOLAPRunRequeuedParams{{
+			EventID: row.ID,
+			ID:      row.TopicID,
+		}})
+
+		return nil
+	}
+
+	if row.Kind == EventKindTaskEvicted {
+		r.queries.UpdateOLAPRunEvicted(ctx, p.DB(), []sqlcv2.UpdateOLAPRunEvictedParams{{
 			EventID: row.ID,
 			ID:      row.TopicID,
 		}})
