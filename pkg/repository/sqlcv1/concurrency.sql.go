@@ -1118,6 +1118,7 @@ WITH latest AS (
     WHERE
         w."tenantId" = $1::uuid
         AND w."deletedAt" IS NULL
+        AND w."name" <> ALL($2::text[])
         AND wv."deletedAt" IS NULL
     ORDER BY
         wv."workflowId", wv."order" DESC
@@ -1152,6 +1153,11 @@ ORDER BY
     sc.id
 `
 
+type ListTaskConcurrencyStrategiesForTenantParams struct {
+	Tenantid                   uuid.UUID `json:"tenantid"`
+	Bulkrunactionworkflownames []string  `json:"bulkrunactionworkflownames"`
+}
+
 type ListTaskConcurrencyStrategiesForTenantRow struct {
 	ID                int64                       `json:"id"`
 	WorkflowID        uuid.UUID                   `json:"workflow_id"`
@@ -1169,8 +1175,8 @@ type ListTaskConcurrencyStrategiesForTenantRow struct {
 // Task-scoped strategies on the workflow's latest (non-deleted) version: excludes children
 // of a workflow strategy and references to a tenant strategy. is_active is not checked:
 // DeactivateStaleStepConcurrency also clears it on idle strategies of the latest version.
-func (q *Queries) ListTaskConcurrencyStrategiesForTenant(ctx context.Context, db DBTX, tenantid uuid.UUID) ([]*ListTaskConcurrencyStrategiesForTenantRow, error) {
-	rows, err := db.Query(ctx, listTaskConcurrencyStrategiesForTenant, tenantid)
+func (q *Queries) ListTaskConcurrencyStrategiesForTenant(ctx context.Context, db DBTX, arg ListTaskConcurrencyStrategiesForTenantParams) ([]*ListTaskConcurrencyStrategiesForTenantRow, error) {
+	rows, err := db.Query(ctx, listTaskConcurrencyStrategiesForTenant, arg.Tenantid, arg.Bulkrunactionworkflownames)
 	if err != nil {
 		return nil, err
 	}

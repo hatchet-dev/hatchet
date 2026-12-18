@@ -681,6 +681,12 @@ export interface V1TaskFilter {
   statuses?: V1TaskStatus[];
   workflowIds?: string[];
   additionalMetadata?: string[];
+  /** How to combine multiple additionalMetadata pairs. OR matches runs containing any pair, AND matches runs containing all pairs. Defaults to OR. */
+  additionalMetadataOperator?: V1AdditionalMetadataOperator;
+  /** Filter within the RUNNING status bucket. ALL matches both on-worker and evicted tasks, ON_WORKER matches only tasks running on a worker, EVICTED matches only evicted tasks. Defaults to ALL. */
+  runningFilter?: V1RunningFilter;
+  /** The idempotency key(s) to filter for */
+  idempotencyKeys?: string[];
 }
 
 export interface V1CancelTaskRequest {

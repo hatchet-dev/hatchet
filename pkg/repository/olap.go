@@ -124,6 +124,8 @@ type ListWorkflowRunOpts struct {
 	IncludeTotalCount bool
 
 	IdempotencyKeys *[]string
+
+	ListedAfterRun *IdInsertedAt
 }
 
 type ReadTaskRunMetricsOpts struct {
@@ -287,6 +289,8 @@ type OLAPRepository interface {
 
 	ListTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) ([]*TaskWithPayloads, int, error)
 	ListWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*WorkflowRunData, int, error)
+
+	ListWorkflowRunIds(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*sqlcv1.FetchWorkflowRunIdsRow, error)
 	ListFailedWorkflowRunsByFinishedAt(ctx context.Context, tenantId uuid.UUID, finishedAfter, finishedThrough time.Time, limit int) ([]*WorkflowRunData, error)
 	CountTasks(ctx context.Context, tenantId uuid.UUID, opts ListTaskRunOpts) (int, error)
 	CountWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) (int, error)
@@ -1261,6 +1265,11 @@ func fetchWorkflowRunIdsParamsFromOpts(tenantId uuid.UUID, opts ListWorkflowRunO
 		params.Until = sqlchelpers.TimestamptzFromTime(*opts.FinishedBefore)
 	}
 
+	if opts.ListedAfterRun != nil {
+		params.ListedAfterRunInsertedAt = sqlchelpers.TimestamptzFromUnixMicros(opts.ListedAfterRun.InsertedAtUnixMicros)
+		params.ListedAfterRunId = opts.ListedAfterRun.ID
+	}
+
 	return params, nil
 }
 
@@ -1317,6 +1326,16 @@ func (r *OLAPRepositoryImpl) CountWorkflowRuns(ctx context.Context, tenantId uui
 	}
 
 	return int(count), nil
+}
+
+func (r *OLAPRepositoryImpl) ListWorkflowRunIds(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*sqlcv1.FetchWorkflowRunIdsRow, error) {
+	params, err := fetchWorkflowRunIdsParamsFromOpts(tenantId, opts)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return r.queries.FetchWorkflowRunIds(ctx, r.readPool.ForTenant(tenantId), params)
 }
 
 func (r *OLAPRepositoryImpl) ListWorkflowRuns(ctx context.Context, tenantId uuid.UUID, opts ListWorkflowRunOpts) ([]*WorkflowRunData, int, error) {

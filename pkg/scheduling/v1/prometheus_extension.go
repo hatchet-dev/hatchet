@@ -110,7 +110,7 @@ func (p *PrometheusExtension) ReportSnapshot(ctx context.Context, tenantId uuid.
 			continue
 		}
 
-		if worker.IsDagOperatorWorker {
+		if worker.IsHiddenOperatorWorker {
 			continue
 		}
 

@@ -2390,11 +2390,16 @@ type V1TaskEventType = enums.V1EventTypeOlap
 
 // V1TaskFilter defines model for V1TaskFilter.
 type V1TaskFilter struct {
-	AdditionalMetadata *[]string             `json:"additionalMetadata,omitempty"`
-	Since              time.Time             `json:"since"`
-	Statuses           *[]V1TaskStatus       `json:"statuses,omitempty"`
-	Until              *time.Time            `json:"until,omitempty"`
-	WorkflowIds        *[]openapi_types.UUID `json:"workflowIds,omitempty"`
+	AdditionalMetadata         *[]string                     `json:"additionalMetadata,omitempty"`
+	AdditionalMetadataOperator *V1AdditionalMetadataOperator `json:"additionalMetadataOperator,omitempty"`
+
+	// IdempotencyKeys The idempotency key(s) to filter for
+	IdempotencyKeys *[]string             `json:"idempotencyKeys,omitempty"`
+	RunningFilter   *V1RunningFilter      `json:"runningFilter,omitempty"`
+	Since           time.Time             `json:"since"`
+	Statuses        *[]V1TaskStatus       `json:"statuses,omitempty"`
+	Until           *time.Time            `json:"until,omitempty"`
+	WorkflowIds     *[]openapi_types.UUID `json:"workflowIds,omitempty"`
 }
 
 // V1TaskPointMetric defines model for V1TaskPointMetric.

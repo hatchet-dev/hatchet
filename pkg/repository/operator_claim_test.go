@@ -469,3 +469,58 @@ func TestClaimOperators_StrandedRowIsTakenPastTheShare(t *testing.T) {
 
 	require.Contains(t, f.claim(busy, builds), operator.ID)
 }
+
+func TestClaimOperators_BulkRunActionsOnlyWhileTenantHasBulkRuns(t *testing.T) {
+	pool := isolatedClaimPool(t)
+	f := newClaimFixture(t, pool)
+	bulkBuilds := ClaimOperatorsOpts{Kinds: []sqlcv1.V1OperatorKind{sqlcv1.V1OperatorKindBULKRUNACTIONS}}
+
+	dispatcherId := seedDispatcher(t, f.ctx, pool)
+	op := f.operator(sqlcv1.V1OperatorKindBULKRUNACTIONS, "hatchet-bulk-run-actions")
+	f.operator(sqlcv1.V1OperatorKindBULKRUNACTIONS, "hatchet-bulk-run-actions")
+
+	exec := func(sql string, args ...any) {
+		t.Helper()
+
+		_, err := pool.Exec(f.ctx, sql, args...)
+		require.NoError(t, err)
+	}
+
+	enqueue := func(queue string) {
+		t.Helper()
+
+		exec(`
+			INSERT INTO v1_queue_item (tenant_id, queue, task_id, task_inserted_at, external_id, action_id, step_id, workflow_id, workflow_run_id, sticky)
+			VALUES ($1, $2, 1, '2026-01-01', gen_random_uuid(), $2, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'NONE')`,
+			op.TenantID, queue,
+		)
+	}
+
+	dequeue := func() {
+		t.Helper()
+		exec(`DELETE FROM v1_queue_item WHERE tenant_id = $1`, op.TenantID)
+	}
+
+	require.Empty(t, f.claim(dispatcherId, bulkBuilds), "no bulk runs")
+
+	enqueue("customer:task")
+	require.Empty(t, f.claim(dispatcherId, bulkBuilds), "only a customer's task is queued")
+	dequeue()
+
+	for _, queue := range BulkRunActionIds {
+		enqueue(queue)
+		require.Equal(t, []uuid.UUID{op.ID}, f.claim(dispatcherId, bulkBuilds), "a bulk run is queued for this tenant only")
+		dequeue()
+	}
+
+	f.host(dispatcherId, op.ID)
+	exec(`
+		INSERT INTO v1_task_runtime (task_id, task_inserted_at, retry_count, worker_id, tenant_id, timeout_at)
+		SELECT 1, '2026-01-01', 0, "id", "tenantId", NOW() + INTERVAL '30 minutes' FROM "Worker" WHERE "operatorId" = $1`,
+		op.ID,
+	)
+	require.Equal(t, []uuid.UUID{op.ID}, f.claim(dispatcherId, bulkBuilds), "the bulk run is running on the worker")
+
+	exec(`DELETE FROM v1_task_runtime WHERE tenant_id = $1`, op.TenantID)
+	require.Empty(t, f.claim(dispatcherId, bulkBuilds), "the bulk run finished")
+}

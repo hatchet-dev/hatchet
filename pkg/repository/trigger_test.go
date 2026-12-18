@@ -28,6 +28,7 @@ func Test_meteredTaskCount(t *testing.T) {
 		{"dag without operator", triggerTuple{}, []*sqlcv1.ListStepsByWorkflowVersionIdsRow{step, step, onFailure}, 3},
 		{"operator dag start", triggerTuple{}, []*sqlcv1.ListStepsByWorkflowVersionIdsRow{step, step, onFailure, orchestrator}, 3},
 		{"operator dag step", triggerTuple{targetActionId: &target}, []*sqlcv1.ListStepsByWorkflowVersionIdsRow{step, step, onFailure, orchestrator}, 0},
+		{"exempt from limits", triggerTuple{isExemptFromLimits: true}, []*sqlcv1.ListStepsByWorkflowVersionIdsRow{step}, 0},
 	}
 
 	for _, tt := range tests {

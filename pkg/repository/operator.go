@@ -52,9 +52,22 @@ func newOperatorRepository(shared *sharedRepository) OperatorRepository {
 	}
 }
 
+const (
+	BulkCancelWorkflowName = "__hatchet-internal-bulk-cancel__"
+	BulkReplayWorkflowName = "__hatchet-internal-bulk-replay__"
+
+	BulkCancelActionId = BulkCancelWorkflowName + ":" + BulkCancelWorkflowName
+	BulkReplayActionId = BulkReplayWorkflowName + ":" + BulkReplayWorkflowName
+)
+
+var (
+	BulkRunActionWorkflowNames = []string{BulkCancelWorkflowName, BulkReplayWorkflowName}
+	BulkRunActionIds           = []string{BulkCancelActionId, BulkReplayActionId}
+)
+
 type CreateOperatorOpts struct {
 	Name string                `json:"name" validate:"required"`
-	Kind sqlcv1.V1OperatorKind `json:"kind" validate:"required,oneof=DAG GRPC"`
+	Kind sqlcv1.V1OperatorKind `json:"kind" validate:"required,oneof=DAG GRPC BULK_RUN_ACTIONS"`
 
 	// LeasingManager is who keeps the operator alive: for a DISPATCHER row the dispatcher claims
 	// the row and builds the operator from a factory, a SELF row registers its own workers.
@@ -88,7 +101,7 @@ func (s *sharedRepository) createOperatorTxs(ctx context.Context, tx sqlcv1.DBTX
 
 type UpsertOperatorOpts struct {
 	Name string                `validate:"required"`
-	Kind sqlcv1.V1OperatorKind `validate:"required,oneof=DAG GRPC"`
+	Kind sqlcv1.V1OperatorKind `validate:"required,oneof=DAG GRPC BULK_RUN_ACTIONS"`
 
 	// LeasingManager is what the row is set to whether it is created or found.
 	LeasingManager sqlcv1.V1OperatorLeasingManager `validate:"required,oneof=SELF DISPATCHER"`
@@ -214,9 +227,10 @@ func (r *operatorRepository) ClaimOperators(ctx context.Context, dispatcherId uu
 	}
 
 	return r.queries.ClaimOperators(ctx, r.pool.ForShared(), sqlcv1.ClaimOperatorsParams{
-		Dispatcherid: dispatcherId,
-		Kinds:        kinds,
-		Grpcnames:    opts.GRPCNames,
+		Dispatcherid:     dispatcherId,
+		Kinds:            kinds,
+		Grpcnames:        opts.GRPCNames,
+		Bulkrunactionids: BulkRunActionIds,
 	})
 }
 

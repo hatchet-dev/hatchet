@@ -19,6 +19,10 @@ import json
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
+from hatchet_sdk.clients.rest.models.v1_additional_metadata_operator import (
+    V1AdditionalMetadataOperator,
+)
+from hatchet_sdk.clients.rest.models.v1_running_filter import V1RunningFilter
 from hatchet_sdk.clients.rest.models.v1_task_status import V1TaskStatus
 from typing import Optional, Set
 from typing_extensions import Self
@@ -36,12 +40,30 @@ class V1TaskFilter(BaseModel):
     additional_metadata: Optional[List[StrictStr]] = Field(
         default=None, alias="additionalMetadata"
     )
+    additional_metadata_operator: Optional[V1AdditionalMetadataOperator] = Field(
+        default=None,
+        description="How to combine multiple additionalMetadata pairs. OR matches runs containing any pair, AND matches runs containing all pairs. Defaults to OR.",
+        alias="additionalMetadataOperator",
+    )
+    running_filter: Optional[V1RunningFilter] = Field(
+        default=None,
+        description="Filter within the RUNNING status bucket. ALL matches both on-worker and evicted tasks, ON_WORKER matches only tasks running on a worker, EVICTED matches only evicted tasks. Defaults to ALL.",
+        alias="runningFilter",
+    )
+    idempotency_keys: Optional[List[StrictStr]] = Field(
+        default=None,
+        description="The idempotency key(s) to filter for",
+        alias="idempotencyKeys",
+    )
     __properties: ClassVar[List[str]] = [
         "since",
         "until",
         "statuses",
         "workflowIds",
         "additionalMetadata",
+        "additionalMetadataOperator",
+        "runningFilter",
+        "idempotencyKeys",
     ]
 
     model_config = ConfigDict(
@@ -99,6 +121,9 @@ class V1TaskFilter(BaseModel):
                 "statuses": obj.get("statuses"),
                 "workflowIds": obj.get("workflowIds"),
                 "additionalMetadata": obj.get("additionalMetadata"),
+                "additionalMetadataOperator": obj.get("additionalMetadataOperator"),
+                "runningFilter": obj.get("runningFilter"),
+                "idempotencyKeys": obj.get("idempotencyKeys"),
             }
         )
         return _obj
