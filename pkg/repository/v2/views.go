@@ -124,7 +124,9 @@ type ViewController interface {
 	BranchDurableTask(ctx context.Context, tenantID, taskID uuid.UUID, generation int32, position int64) (int32, error)
 	EvictTask(ctx context.Context, tenantID, taskID uuid.UUID, invocation int32, reason string) (bool, error)
 	RestoreTask(ctx context.Context, tenantID, taskID uuid.UUID) (bool, error)
-	PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) error
+	// PublishStream stores a producer's messages and returns the payload bytes it stored (a retried
+	// message it skipped is not counted).
+	PublishStream(ctx context.Context, tenantID uuid.UUID, pub StreamPublish) (int64, error)
 	GetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress) (*StreamState, error)
 	ReadStream(ctx context.Context, tenantID uuid.UUID, st *StreamState, after StreamCursor, limit int) ([]StreamEntry, error)
 	ResetStream(ctx context.Context, tenantID uuid.UUID, addr StreamAddress, at *StreamCursor) error

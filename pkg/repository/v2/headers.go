@@ -63,7 +63,7 @@ type TaskCreatedHeader struct {
 // isStep says the task is a DAG's step: its creation names a waiter that is a DAG run (the DAG
 // operator spawned it as one of its steps; Waiter.DAG). It is a fact of the invocation, written once:
 // what the version is now (a step definition or not) does not enter. The OLAP metrics leave a step
-// out of their counts (5c of sql/schema/v2.sql).
+// out of their counts (section 7 of sql/schema/v2.sql).
 func (h *TaskCreatedHeader) isStep() bool {
 	return h.Waiter != nil && h.Waiter.DAG
 }

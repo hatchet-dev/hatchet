@@ -66,6 +66,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/fairpool"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 type apiService struct {
@@ -101,7 +102,7 @@ type apiService struct {
 	*streamsv1.V1StreamsService
 }
 
-func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *apiService {
+func newAPIService(config *server.ServerConfig, usage, usageV2 *o11yusage.Aggregator) *apiService {
 	return &apiService{
 		UserService:            users.NewUserService(config),
 		TenantService:          tenants.NewTenantService(config),
@@ -132,7 +133,7 @@ func newAPIService(config *server.ServerConfig, usage *o11yusage.Aggregator) *ap
 		V1FeatureFlagsService:  featureflagsv1.NewV1FeatureFlagsService(config),
 		DurableTasksService:    durabletasksv1.NewDurableTasksService(config),
 		V1DynamicDagsService:   dynamicdagsv1.NewV1DynamicDagsService(config),
-		V1StreamsService:       streamsv1.NewV1StreamsService(config, usage),
+		V1StreamsService:       streamsv1.NewV1StreamsService(config, usage, usageV2),
 	}
 }
 
@@ -140,6 +141,8 @@ type APIServer struct {
 	config                *server.ServerConfig
 	additionalMiddlewares []hatchetmiddleware.MiddlewareFunc
 	usage                 *o11yusage.Aggregator
+	// usageV2 is the v2 tenants' durable stream bytes (repov2.NewStreamUsage); nil without the v2 engine
+	usageV2 *o11yusage.Aggregator
 }
 
 func NewAPIServer(config *server.ServerConfig) *APIServer {
@@ -147,6 +150,9 @@ func NewAPIServer(config *server.ServerConfig) *APIServer {
 		config: config,
 		// a no-op without a flush callback, as in OSS
 		usage: o11yusage.NewAggregator(config.Logger, config.Runtime.O11yUsageFlushInterval, config.O11yUsageFlush),
+		// nil without the v2 repository (the API serves v2 tenants whenever it has one, whatever
+		// the engine flag says)
+		usageV2: repov2.NewStreamUsage(config.V2, config.Logger, config.Runtime.O11yUsageFlushInterval),
 	}
 }
 
@@ -211,6 +217,7 @@ func (t *APIServer) RunWithServer(e *echo.Echo) (func() error, error) {
 	}()
 
 	t.usage.Start()
+	t.usageV2.Start()
 
 	cleanup := func() error {
 		err := e.Shutdown(context.Background())
@@ -220,7 +227,7 @@ func (t *APIServer) RunWithServer(e *echo.Echo) (func() error, error) {
 		}
 
 		// after the server, so bytes from requests that were still finishing are flushed
-		return errors.Join(err, t.usage.Shutdown())
+		return errors.Join(err, t.usage.Shutdown(), t.usageV2.Shutdown())
 	}
 
 	return cleanup, nil
@@ -339,7 +346,7 @@ func (t *APIServer) getCoreEchoService() (*echo.Echo, error) {
 		return nil, err
 	}
 
-	service := newAPIService(t.config, t.usage)
+	service := newAPIService(t.config, t.usage, t.usageV2)
 
 	myStrictApiHandler := gen.NewStrictHandler(service)
 

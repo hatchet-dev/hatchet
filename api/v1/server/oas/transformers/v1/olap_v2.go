@@ -54,6 +54,36 @@ func v2ErrorMessage(run *repov2.RunRow) *string {
 	return run.ErrorMessage
 }
 
+// V2LogLineToGen is ToV1LogLine for a v2 log line: the same fields from a LogLineRow (the line's
+// time is its id's).
+func V2LogLineToGen(line *repov2.LogLineRow, opts ...PayloadOption) *gen.V1LogLine {
+	o := applyPayloadOptions(opts)
+
+	retryCount := int(line.RetryCount)
+	attempt := retryCount + 1
+	level := gen.V1LogLineLevel(line.Level)
+	taskID := line.TaskID
+	displayName := line.TaskDisplayName
+
+	res := &gen.V1LogLine{
+		CreatedAt:       line.CreatedAt(),
+		Message:         line.Message,
+		RetryCount:      &retryCount,
+		Attempt:         &attempt,
+		Metadata:        jsonToMap(line.Metadata),
+		Level:           &level,
+		TaskExternalId:  &taskID,
+		TaskDisplayName: &displayName,
+	}
+
+	if !o.includePayloads {
+		res.Message = ""
+		res.Metadata = emptyJSON()
+	}
+
+	return res
+}
+
 // V2RunToTaskSummary is ToTaskSummary for a v2 run; children are the nested rows a DAG carries in
 // the list, spawned how many children the run has in the OLAP table.
 func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawned int, opts ...PayloadOption) gen.V1TaskSummary {
