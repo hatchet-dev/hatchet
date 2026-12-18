@@ -920,6 +920,137 @@ func AllV2OperatorKindValues() []V2OperatorKind {
 	}
 }
 
+type V2OtelSpanKind string
+
+const (
+	V2OtelSpanKindUNSPECIFIED V2OtelSpanKind = "UNSPECIFIED"
+	V2OtelSpanKindINTERNAL    V2OtelSpanKind = "INTERNAL"
+	V2OtelSpanKindSERVER      V2OtelSpanKind = "SERVER"
+	V2OtelSpanKindCLIENT      V2OtelSpanKind = "CLIENT"
+	V2OtelSpanKindPRODUCER    V2OtelSpanKind = "PRODUCER"
+	V2OtelSpanKindCONSUMER    V2OtelSpanKind = "CONSUMER"
+)
+
+func (e *V2OtelSpanKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2OtelSpanKind(s)
+	case string:
+		*e = V2OtelSpanKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2OtelSpanKind: %T", src)
+	}
+	return nil
+}
+
+type NullV2OtelSpanKind struct {
+	V2OtelSpanKind V2OtelSpanKind `json:"v2_otel_span_kind"`
+	Valid          bool           `json:"valid"` // Valid is true if V2OtelSpanKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2OtelSpanKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2OtelSpanKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2OtelSpanKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2OtelSpanKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2OtelSpanKind), nil
+}
+
+func (e V2OtelSpanKind) Valid() bool {
+	switch e {
+	case V2OtelSpanKindUNSPECIFIED,
+		V2OtelSpanKindINTERNAL,
+		V2OtelSpanKindSERVER,
+		V2OtelSpanKindCLIENT,
+		V2OtelSpanKindPRODUCER,
+		V2OtelSpanKindCONSUMER:
+		return true
+	}
+	return false
+}
+
+func AllV2OtelSpanKindValues() []V2OtelSpanKind {
+	return []V2OtelSpanKind{
+		V2OtelSpanKindUNSPECIFIED,
+		V2OtelSpanKindINTERNAL,
+		V2OtelSpanKindSERVER,
+		V2OtelSpanKindCLIENT,
+		V2OtelSpanKindPRODUCER,
+		V2OtelSpanKindCONSUMER,
+	}
+}
+
+type V2OtelStatusCode string
+
+const (
+	V2OtelStatusCodeUNSET V2OtelStatusCode = "UNSET"
+	V2OtelStatusCodeOK    V2OtelStatusCode = "OK"
+	V2OtelStatusCodeERROR V2OtelStatusCode = "ERROR"
+)
+
+func (e *V2OtelStatusCode) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = V2OtelStatusCode(s)
+	case string:
+		*e = V2OtelStatusCode(s)
+	default:
+		return fmt.Errorf("unsupported scan type for V2OtelStatusCode: %T", src)
+	}
+	return nil
+}
+
+type NullV2OtelStatusCode struct {
+	V2OtelStatusCode V2OtelStatusCode `json:"v2_otel_status_code"`
+	Valid            bool             `json:"valid"` // Valid is true if V2OtelStatusCode is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullV2OtelStatusCode) Scan(value interface{}) error {
+	if value == nil {
+		ns.V2OtelStatusCode, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.V2OtelStatusCode.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullV2OtelStatusCode) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.V2OtelStatusCode), nil
+}
+
+func (e V2OtelStatusCode) Valid() bool {
+	switch e {
+	case V2OtelStatusCodeUNSET,
+		V2OtelStatusCodeOK,
+		V2OtelStatusCodeERROR:
+		return true
+	}
+	return false
+}
+
+func AllV2OtelStatusCodeValues() []V2OtelStatusCode {
+	return []V2OtelStatusCode{
+		V2OtelStatusCodeUNSET,
+		V2OtelStatusCodeOK,
+		V2OtelStatusCodeERROR,
+	}
+}
+
 type V2PausedQueueBehavior string
 
 const (
@@ -2471,6 +2602,35 @@ type V2Operator struct {
 	Kind      V2OperatorKind     `json:"kind"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type V2OtelSpan struct {
+	TenantID           uuid.UUID          `json:"tenant_id"`
+	TraceID            []byte             `json:"trace_id"`
+	SpanID             []byte             `json:"span_id"`
+	ParentSpanID       []byte             `json:"parent_span_id"`
+	Name               string             `json:"name"`
+	Kind               V2OtelSpanKind     `json:"kind"`
+	ServiceName        string             `json:"service_name"`
+	StatusCode         V2OtelStatusCode   `json:"status_code"`
+	StatusMessage      pgtype.Text        `json:"status_message"`
+	DurationNs         int64              `json:"duration_ns"`
+	ResourceAttributes []byte             `json:"resource_attributes"`
+	SpanAttributes     []byte             `json:"span_attributes"`
+	ScopeName          pgtype.Text        `json:"scope_name"`
+	ScopeVersion       pgtype.Text        `json:"scope_version"`
+	RunID              *uuid.UUID         `json:"run_id"`
+	WorkflowRunID      *uuid.UUID         `json:"workflow_run_id"`
+	Attempt            int32              `json:"attempt"`
+	StartTime          pgtype.Timestamptz `json:"start_time"`
+}
+
+type V2OtelTraceLookup struct {
+	TenantID  uuid.UUID          `json:"tenant_id"`
+	RunID     uuid.UUID          `json:"run_id"`
+	Attempt   int32              `json:"attempt"`
+	TraceID   []byte             `json:"trace_id"`
+	StartTime pgtype.Timestamptz `json:"start_time"`
 }
 
 type V2Partition struct {

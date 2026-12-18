@@ -1613,6 +1613,69 @@ CREATE TABLE v2_log_line_minute_delta (
 CREATE INDEX v2_log_line_minute_delta_namespace_idx ON v2_log_line_minute_delta (tenant_namespace_id, bucket);
 
 -- -----------------------------------------------------------------------------------------------------
+-- 5e. Traces
+-- -----------------------------------------------------------------------------------------------------
+
+CREATE TYPE v2_otel_span_kind AS ENUM (
+    'UNSPECIFIED',
+    'INTERNAL',
+    'SERVER',
+    'CLIENT',
+    'PRODUCER',
+    'CONSUMER'
+);
+
+CREATE TYPE v2_otel_status_code AS ENUM (
+    'UNSET',
+    'OK',
+    'ERROR'
+);
+
+-- v2_otel_span is one span of a tenant's traces: the spans the SDKs export to the engine's OTLP endpoint,
+-- and the engine's own spans of a run's lifecycle (hatchet.engine.*), which the OLAP writer derives from
+-- the log after each batch it applies, with ids derived from the run id and attempt, so a replay writes
+-- the same rows. spans are the tenant's, not a namespace's: an export carries a tenant alone. writes are
+-- best effort and not guarded by a pointer: a duplicate is the conflict, a lost span stays lost. a span is
+-- read by trace, found through the lookup below. range-partitioned by day on start_time, created and
+-- dropped with the OLAP tables.
+CREATE TABLE v2_otel_span (
+    tenant_id            uuid                NOT NULL,
+    trace_id             bytea               NOT NULL,                    -- 16 bytes
+    span_id              bytea               NOT NULL,                    -- 8 bytes
+    parent_span_id       bytea,                                           -- NULL on a root span
+    name                 text                NOT NULL,
+    kind                 v2_otel_span_kind   NOT NULL DEFAULT 'UNSPECIFIED',
+    service_name         text                NOT NULL DEFAULT 'unknown',  -- the resource's service.name
+    status_code          v2_otel_status_code NOT NULL DEFAULT 'UNSET',
+    status_message       text,
+    duration_ns          bigint              NOT NULL DEFAULT 0,
+    resource_attributes  jsonb,
+    span_attributes      jsonb,
+    scope_name           text,
+    scope_version        text,
+    -- the task the span is about (hatchet.step_run_id)
+    run_id               uuid,
+    -- what the API calls the run: a step's DAG run, else the task itself
+    workflow_run_id      uuid,
+    attempt              integer             NOT NULL DEFAULT 0,
+    start_time           timestamptz         NOT NULL,
+    CONSTRAINT v2_otel_span_pkey PRIMARY KEY (tenant_id, trace_id, start_time, span_id)
+) PARTITION BY RANGE (start_time);
+
+-- v2_otel_trace_lookup finds a run's trace: one row per (run, attempt, trace) a span named, under the task
+-- id and under the workflow run id. the read takes the highest attempt's newest trace. range-partitioned by
+-- the run id's day, so a run's rows go with its day.
+CREATE TABLE v2_otel_trace_lookup (
+    tenant_id   uuid        NOT NULL,
+    run_id      uuid        NOT NULL,  -- UUIDv7
+    attempt     integer     NOT NULL,
+    trace_id    bytea       NOT NULL,
+    start_time  timestamptz NOT NULL,  -- the first span's start that named the trace
+    CONSTRAINT v2_otel_trace_lookup_pkey PRIMARY KEY (run_id, attempt, trace_id),
+    CONSTRAINT v2_otel_trace_lookup_run_id_uuid7_check CHECK (v2_is_uuid7(run_id))
+) PARTITION BY RANGE (run_id);
+
+-- -----------------------------------------------------------------------------------------------------
 -- 6. Durable streams
 -- -----------------------------------------------------------------------------------------------------
 --
