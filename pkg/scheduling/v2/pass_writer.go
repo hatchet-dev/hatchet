@@ -10,9 +10,10 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// maxWriteDecisions is how many decisions one write takes from the queue at most: past it, a write
-// holds its locks long enough to hold up the workers' reports.
-const maxWriteDecisions = 1000
+// maxWriteDecisions is how many decisions one write takes from the queue at most. Row-lock waits
+// against the workers' reports grow with the write's size, and past about 20 a larger write gains
+// no throughput.
+const maxWriteDecisions = 20
 
 // passWriters is how many writes a partition's writer has in flight at once: a write that waits on
 // the database holds up only the passes it took, and the others go on in the remaining writes.

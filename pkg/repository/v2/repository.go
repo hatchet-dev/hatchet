@@ -29,6 +29,18 @@ type sharedRepository struct {
 	celParser *cel.CELParser
 	// configs is the task versions a write may need to read, a DAG's on every step that ends
 	configs *configRepository
+	// writePlanCacheAuto lets writes use cached generic plans (WithWritePlanCacheAuto)
+	writePlanCacheAuto bool
+}
+
+// Option configures a Repository.
+type Option func(*sharedRepository)
+
+// WithWritePlanCacheAuto lets every write transaction use Postgres's generic plans instead of the
+// pool's force_custom_plan. The write path's statements look rows up by primary key, which a
+// generic plan serves from the unique index, so planning each execution is wasted server CPU.
+func WithWritePlanCacheAuto() Option {
+	return func(s *sharedRepository) { s.writePlanCacheAuto = true }
 }
 
 type repositoryImpl struct {
@@ -44,8 +56,12 @@ type repositoryImpl struct {
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
 // write batch publishes its events once committed and the scheduler pushes to the dispatchers;
 // nil publishes nothing (tools).
-func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger) Repository {
+func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logger, opts ...Option) Repository {
 	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
+
+	for _, opt := range opts {
+		opt(shared)
+	}
 
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)

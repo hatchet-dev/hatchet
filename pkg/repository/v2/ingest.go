@@ -1072,7 +1072,7 @@ func (r *viewController) startTask(ctx context.Context, tenantID uuid.UUID, name
 
 	// a refusal (the task finished before its start was recorded, is not assigned, or the attempt
 	// is not the worker's) comes back as is: IsTaskNotActive
-	return r.one(ctx, tenantID, place, r.startOp(ctx, place, taskID, attempt, time.Now()))
+	return r.reports.write(ctx, tenantID, place, r.startOp(ctx, place, taskID, attempt, time.Now()))
 }
 
 func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (entry *SatisfiedEntry, err error) {
@@ -1108,7 +1108,7 @@ func (r *viewController) finalize(ctx context.Context, tenantID uuid.UUID, place
 	}
 
 	// a refusal (already final, not assigned, or not the worker's attempt) comes back as is: IsTaskNotActive
-	if err := r.one(ctx, tenantID, place, op); err != nil {
+	if err := r.reports.write(ctx, tenantID, place, op); err != nil {
 		return nil, nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
 	}
 

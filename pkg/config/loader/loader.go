@@ -979,6 +979,12 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 
 	v2Pool, err := pgxpool.NewWithConfig(context.Background(), v2PoolConfig)
 
+	var v2RepoOpts []repov2.Option
+
+	if cf.Runtime.V2WritePlanCacheAuto {
+		v2RepoOpts = append(v2RepoOpts, repov2.WithWritePlanCacheAuto())
+	}
+
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not create v2 pool: %w", err)
 	}
@@ -1115,7 +1121,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		EnableDataRetention:    cf.EnableDataRetention,
 		EnableWorkerRetention:  cf.EnableWorkerRetention,
 		SchedulingPoolV1:       schedulingPoolV1,
-		V2:                     repov2.NewRepository(v2Pool, pubsubv1, &l),
+		V2:                     repov2.NewRepository(v2Pool, pubsubv1, &l, v2RepoOpts...),
 		AuditLogOutbox:         repov1.NewAuditLogOutbox(outbox, dc.Pool),
 		Version:                version,
 		Sampling:               cf.Sampling,

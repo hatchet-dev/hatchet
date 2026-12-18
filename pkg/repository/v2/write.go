@@ -111,7 +111,7 @@ type writeFence struct {
 	processID uuid.UUID
 
 	// oneTrip sends the write in one round trip, locks and statements together, when none of its
-	// ops guards in Go: their statements guard themselves (assignGuarded)
+	// ops guards in Go: their statements guard themselves (assignAllGuarded)
 	oneTrip bool
 }
 
@@ -352,6 +352,10 @@ func (r *viewController) lock(ctx context.Context, conn *pgxpool.Conn, fence *wr
 // is sent, before anything queued after them.
 func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *writeFence, groups []*writeGroup) (finish func() error, err error) {
 	p.queue("BEGIN")
+
+	if r.writePlanCacheAuto {
+		p.queue("SET LOCAL plan_cache_mode = auto")
+	}
 
 	var fenced func() error
 
