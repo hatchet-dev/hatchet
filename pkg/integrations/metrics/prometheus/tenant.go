@@ -11,6 +11,7 @@ const (
 	TenantWorkflowDurationMilliseconds          TenantHatchetMetric = "hatchet_tenant_workflow_duration_milliseconds"
 	TenantAssignedTasksTotal                    TenantHatchetMetric = "hatchet_tenant_assigned_tasks"
 	TenantSchedulingTimedOutTotal               TenantHatchetMetric = "hatchet_tenant_scheduling_timed_out"
+	TenantSchedulingTimedOutByWorkflow          TenantHatchetMetric = "hatchet_tenant_scheduling_timed_out_by_workflow"
 	TenantRateLimitedTotal                      TenantHatchetMetric = "hatchet_tenant_rate_limited"
 	TenantQueuedToAssignedTotal                 TenantHatchetMetric = "hatchet_tenant_queued_to_assigned"
 	TenantQueuedToAssignedTimeSeconds           TenantHatchetMetric = "hatchet_tenant_queued_to_assigned_time_seconds"
@@ -115,6 +116,11 @@ var (
 		Name: string(TenantSchedulingTimedOutTotal),
 		Help: "The total number of tasks that timed out while waiting to be scheduled",
 	}, []string{"tenant_id"})
+
+	TenantSchedulingTimedOutByWorkflowCounter = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: string(TenantSchedulingTimedOutByWorkflow),
+		Help: "The total number of tasks that timed out while waiting to be scheduled, by workflow name",
+	}, []string{"tenant_id", "workflow_name"})
 
 	TenantRateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: string(TenantRateLimitedTotal),
