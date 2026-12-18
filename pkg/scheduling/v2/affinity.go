@@ -3,6 +3,8 @@ package v2
 import (
 	"cmp"
 	"encoding/json"
+	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -17,6 +19,9 @@ type affinity struct {
 	sticky        sqlcv2.V2StickyStrategy
 	desiredWorker *uuid.UUID
 	labels        []repov2.DesiredLabel
+	// key names the labels (labelsKey), computed once: tasks with the same key rank every worker
+	// the same, which the picker's heaps are shared by
+	key string
 }
 
 func newAffinity(sticky sqlcv2.V2StickyStrategy, desiredWorker *uuid.UUID, labels []byte) affinity {
@@ -27,7 +32,47 @@ func newAffinity(sticky sqlcv2.V2StickyStrategy, desiredWorker *uuid.UUID, label
 		_ = json.Unmarshal(labels, &a.labels)
 	}
 
+	a.key = labelsKey(a.labels)
+
 	return a
+}
+
+// labelsKey names a task's desired labels, "" for none.
+func labelsKey(labels []repov2.DesiredLabel) string {
+	if len(labels) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+
+	for _, l := range labels {
+		b.WriteString(l.Key)
+		b.WriteByte(0)
+		b.WriteString(l.Comparator)
+		b.WriteByte(0)
+
+		if l.StrValue != nil {
+			b.WriteString(*l.StrValue)
+		}
+
+		b.WriteByte(0)
+
+		if l.IntValue != nil {
+			b.WriteString(strconv.FormatInt(int64(*l.IntValue), 10))
+		}
+
+		b.WriteByte(0)
+
+		if l.Required {
+			b.WriteByte(1)
+		}
+
+		b.WriteByte(0)
+		b.WriteString(strconv.FormatInt(int64(l.Weight), 10))
+		b.WriteByte(0)
+	}
+
+	return b.String()
 }
 
 // rank is how much the task wants the worker, higher first; ok is false when it must not run

@@ -331,52 +331,13 @@ func (p *picker) pick(t *task) (*worker, bool) {
 }
 
 func demandOf(t *task) demand {
-	d := demand{actionID: t.actionID, labelsKey: t.affinity.labelsKey()}
+	d := demand{actionID: t.actionID, labelsKey: t.affinity.key}
 
 	for slotType, units := range t.slots {
 		d.slotType, d.units = slotType, units
 	}
 
 	return d
-}
-
-// labelsKey names the desired labels, for the picker's heaps: tasks with the same labels rank
-// every worker the same. Empty for none.
-func (a affinity) labelsKey() string {
-	if len(a.labels) == 0 {
-		return ""
-	}
-
-	var b strings.Builder
-
-	for _, l := range a.labels {
-		b.WriteString(l.Key)
-		b.WriteByte(0)
-		b.WriteString(l.Comparator)
-		b.WriteByte(0)
-
-		if l.StrValue != nil {
-			b.WriteString(*l.StrValue)
-		}
-
-		b.WriteByte(0)
-
-		if l.IntValue != nil {
-			b.WriteString(strconv.FormatInt(int64(*l.IntValue), 10))
-		}
-
-		b.WriteByte(0)
-
-		if l.Required {
-			b.WriteByte(1)
-		}
-
-		b.WriteByte(0)
-		b.WriteString(strconv.FormatInt(int64(l.Weight), 10))
-		b.WriteByte(0)
-	}
-
-	return b.String()
 }
 
 // workerHeap is a max-heap of the workers that run an action and that a label set allows, by the
