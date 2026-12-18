@@ -75,6 +75,60 @@ WHERE
         ELSE false
     END;
 
+-- name: FinalizeTask :batchexec
+-- Projection of the final lifecycle event: the active row moves to the finalized view.
+WITH active AS (
+    DELETE FROM
+        v2_active_runs t
+    WHERE
+        t.id = @id::uuid
+        AND COALESCE(t.last_event_id, 0) < currval((@event_sequence::text)::regclass)
+    RETURNING t.*
+)
+INSERT INTO v2_finalized_runs (
+    id,
+    tenant_id,
+    tenant_namespace_id,
+    task_version_id,
+    status,
+    root_task_id,
+    parent_task_id,
+    child_index,
+    child_key,
+    display_name,
+    retry_count,
+    worker_id,
+    started_at,
+    finalized_at,
+    error_message,
+    created_event_id,
+    finalized_event_id,
+    last_event_id,
+    chunk_ranges
+)
+SELECT
+    a.id,
+    a.tenant_id,
+    a.tenant_namespace_id,
+    a.task_version_id,
+    @status::v2_run_final_status,
+    a.root_task_id,
+    a.parent_task_id,
+    a.child_index,
+    a.child_key,
+    a.display_name,
+    a.retry_count,
+    a.worker_id,
+    COALESCE(a.started_at, sqlc.narg('started_at')::timestamptz),
+    now(),
+    sqlc.narg('error_message')::text,
+    a.created_event_id,
+    currval((@event_sequence::text)::regclass),
+    currval((@event_sequence::text)::regclass),
+    v2_append_chunk(a.chunk_ranges, @chunk_id::bigint)
+FROM
+    active a;
+
 -- name: GetActiveTaskInfo :one
 -- What the ingestion layer needs to route a worker's event for a task it did not assign itself, and
 -- what a child spawned through the trigger RPCs takes from its parent (its run, its metadata, the
@@ -217,6 +271,27 @@ WHERE
     AND namespace = @namespace::text
     AND key = @key::text
     AND expires_at > NOW();
+
+-- name: ReleaseIdempotencyKey :batchexec
+-- v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
+-- moves its active row: a key claimed under the STATUS method is released by the task's final
+-- status. A key the task claimed but no longer holds (expired and reclaimed) is left to its holder.
+DELETE FROM
+    v2_idempotency_key k
+USING
+    v2_active_runs t
+JOIN
+    v2_task_version v ON v.id = t.task_version_id
+JOIN
+    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id
+WHERE
+    t.id = @id::uuid
+    AND t.idempotency_key IS NOT NULL
+    AND v.idempotency_method = 'STATUS'
+    AND k.tenant_id = t.tenant_id
+    AND k.namespace = ns.namespace
+    AND k.key = t.idempotency_key
+    AND k.claimed_by_task_id = t.id;
 
 -- name: EvictExpiredIdempotencyKeys :exec
 -- v1's CleanUpExpiredIdempotencyKeys, for the (tenant, namespace) pairs placed on the partitions a

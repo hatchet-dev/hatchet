@@ -118,6 +118,28 @@ func (t *CreateTaskOpts) priority() int32 {
 	return t.Config.Priority
 }
 
+type FinalizeTaskOpts struct {
+	TaskID       uuid.UUID
+	Status       TaskFinalStatus
+	Payload      []byte
+	ErrorMessage *string
+	IsDurable    bool
+	// Waiter is the durable log entry waiting on the task, satisfied in the same batch.
+	Waiter *Waiter
+	// Attempt, when the worker named one, must be the task's current attempt.
+	Attempt *int32
+	// StartedAt is set when the worker's start report has not been written yet (it arrived just
+	// ahead of this one and was held back for it): TASK_STARTED is appended in this batch,
+	// ahead of the final event.
+	StartedAt *time.Time
+	// DeliveredBy is the caller's process when it holds the waiting task's durable stream and
+	// delivers the satisfied entry itself; nil hands the delivery to the scheduler to route.
+	DeliveredBy *uuid.UUID
+	// FromWorker is set for a worker's report, which applies only to a task that is assigned to a
+	// worker (workerStatuses). Without it the task is finalized in whatever status it is in.
+	FromWorker bool
+}
+
 // TaskInfo routes a worker's event for a task, and is what a child spawned through the trigger
 // RPCs takes from its parent.
 type TaskInfo struct {
@@ -133,6 +155,13 @@ type TaskInfo struct {
 	// durable tasks: the current invocation and the last node of its log
 	InvocationCount int32
 	LatestNodeID    int64
+}
+
+// finalEventKinds is the lifecycle event that carries each final status.
+var finalEventKinds = map[TaskFinalStatus]EventKind{
+	TaskFinalStatusCompleted: EventKindTaskCompleted,
+	TaskFinalStatusFailed:    EventKindTaskFailed,
+	TaskFinalStatusCancelled: EventKindTaskCancelled,
 }
 
 // The headers of the events this file appends (event-sourced scheduler design, 2.1 and 2.4).
@@ -192,6 +221,14 @@ type ReportHeader struct {
 type satisfiedWaiter struct {
 	Waiter
 	DeliveredBy *uuid.UUID `json:"delivered_by,omitempty"`
+}
+
+func nullTimestamptz(t *time.Time) pgtype.Timestamptz {
+	if t == nil {
+		return pgtype.Timestamptz{}
+	}
+
+	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
 // run sends a batch whose only reads are its events, reads them back, closes the pipeline and
@@ -754,6 +791,86 @@ func (r *viewController) ReadInput(ctx context.Context, msg *DispatchMessage) ([
 	return BodyOf(ev.Payload)
 }
 
+func (r *viewController) ReadSatisfiedEntries(ctx context.Context, msgs []*DispatchMessage) ([]*SatisfiedEntry, error) {
+	type queued struct {
+		msg        *DispatchMessage
+		invocation *sqlcv2.GetDurableInvocationBatchResults
+		payload    *sqlcv2.GetEventPayloadBatchResults
+	}
+
+	p := NewPipeline()
+	qs := make([]queued, 0, len(msgs))
+
+	for _, msg := range msgs {
+		qs = append(qs, queued{
+			msg:        msg,
+			invocation: r.queries.GetDurableInvocation(ctx, p.DB(), []uuid.UUID{msg.TaskID}),
+			payload: r.queries.GetEventPayload(ctx, p.Chunk(msg.SatisfiedChunkID), []sqlcv2.GetEventPayloadParams{{
+				TenantNamespaceID: msg.TenantNamespaceID,
+				TopicID:           msg.SatisfiedByTask,
+				ID:                msg.SatisfiedEventID,
+			}}),
+		})
+	}
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return nil, err
+	}
+
+	res := make([]*SatisfiedEntry, 0, len(qs))
+
+	var readErr error
+
+	for _, q := range qs {
+		e := &SatisfiedEntry{
+			Waiter:   Waiter{TaskID: q.msg.TaskID, NodeID: q.msg.NodeID},
+			TenantID: q.msg.TenantID,
+			Status:   q.msg.SatisfiedStatus,
+			Trace:    q.msg.Trace,
+		}
+
+		found := false
+
+		q.invocation.QueryRow(func(_ int, row *sqlcv2.GetDurableInvocationRow, err error) {
+			if err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
+					readErr = err
+				}
+
+				return
+			}
+
+			found = true
+			e.InvocationCount = row.InvocationCount
+		})
+
+		q.payload.QueryRow(func(_ int, row *sqlcv2.GetEventPayloadRow, err error) {
+			if err == nil {
+				e.Payload, err = BodyOf(row.Payload)
+			}
+
+			if err != nil && readErr == nil {
+				readErr = fmt.Errorf("could not read the output of task %s: %w", q.msg.SatisfiedByTask, err)
+			}
+		})
+
+		// no durable log row: the waiting task is already final
+		if found {
+			res = append(res, e)
+		}
+	}
+
+	if err := p.Close(); err != nil {
+		return nil, err
+	}
+
+	if readErr != nil {
+		return nil, readErr
+	}
+
+	return res, nil
+}
+
 func (r *viewController) StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error {
 	return r.retryOnSealedChunk(ctx, func() error { return r.startTask(ctx, tenantID, namespace, taskID, attempt) })
 }
@@ -807,6 +924,171 @@ func (r *viewController) appendTaskStarted(ctx context.Context, p *Pipeline, w *
 	}})
 
 	return nil
+}
+
+func (r *viewController) FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (entry *SatisfiedEntry, err error) {
+	err = r.retryOnSealedChunk(ctx, func() error {
+		entry, err = r.finalizeTask(ctx, tenantID, namespace, opts)
+		return err
+	})
+
+	return entry, err
+}
+
+func (r *viewController) finalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error) {
+	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-finalize-task")
+	defer span.End()
+
+	// a NUL in the worker's error message is rejected by a text column and would fail the whole
+	// batch (v1 strips it too)
+	if opts.ErrorMessage != nil && strings.ContainsRune(*opts.ErrorMessage, 0) {
+		msg := strings.ReplaceAll(*opts.ErrorMessage, "\x00", "")
+		opts.ErrorMessage = &msg
+	}
+
+	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
+
+	if err != nil {
+		return nil, err
+	}
+
+	kind, ok := finalEventKinds[opts.Status]
+
+	if !ok {
+		return nil, fmt.Errorf("no event kind for final status %s", opts.Status)
+	}
+
+	p := NewPipeline()
+	w := r.newWakeup(tenantID, place)
+
+	// a task is finalized once: a second attempt finds no active row and the batch fails whole.
+	// The active row, then the task's own durable log row when it has one, then the waiter's.
+	lock := sqlcv2.LockTaskParams{TenantID: tenantID, TaskID: opts.TaskID, Attempt: nullInt4(opts.Attempt)}
+
+	if opts.FromWorker {
+		lock.Statuses = workerStatuses
+	}
+
+	r.queries.LockTask(ctx, p.DB(), []sqlcv2.LockTaskParams{lock})
+	r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.TaskID, TenantID: tenantID}})
+
+	if opts.StartedAt != nil {
+		// the carried start, unless the task's start is already written. The row leaves with this
+		// batch, so the start has no projection of its own: the finalized row takes started_at below.
+		if err := w.appendWhileAssigned(ctx, r.log, p, opts.TaskID, EventKindTaskStarted, ReportHeader{Attempt: opts.Attempt, At: *opts.StartedAt}, nil); err != nil {
+			return nil, err
+		}
+	}
+
+	header := ReportHeader{Attempt: opts.Attempt, At: time.Now(), Reason: "worker_report", Error: opts.ErrorMessage}
+
+	if opts.Waiter != nil {
+		header.SatisfiedWaiter = &satisfiedWaiter{Waiter: *opts.Waiter, DeliveredBy: opts.DeliveredBy}
+	}
+
+	if err := w.append(ctx, r.log, p, opts.TaskID, kind, header, opts.Payload); err != nil {
+		return nil, err
+	}
+
+	// a key claimed under the STATUS method is released by the final status (v1's
+	// ReleaseIdempotencyKeys): while the active row, which holds the key, is still there
+	r.queries.ReleaseIdempotencyKey(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+
+	r.queries.FinalizeTask(ctx, p.DB(), []sqlcv2.FinalizeTaskParams{{
+		ID:            opts.TaskID,
+		Status:        sqlcv2.V2RunFinalStatus(opts.Status),
+		StartedAt:     nullTimestamptz(opts.StartedAt),
+		ErrorMessage:  nullTextPtr(opts.ErrorMessage),
+		EventSequence: place.EventSequence,
+		ChunkID:       place.ChunkID,
+	}})
+
+	if opts.IsDurable {
+		// the durable log row before its wait conditions: the order every writer locks them in
+		r.queries.DeleteDurableTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+		r.queries.DeleteWaitConditionsForTask(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+	}
+
+	var satisfied *sqlcv2.UpdateDurableTaskEntrySatisfiedBatchResults
+
+	if opts.Waiter != nil {
+		// The task's end satisfies the entry of the task that waits on it. Both events commit
+		// together, so there is no state in which the child is final and the parent's entry is
+		// not. The waiter's row is locked before its event takes an id, so two children ending at
+		// once satisfy its entries in commit order. The entry references the task that satisfied
+		// it; the body is not copied. A waiter that is already final (the dispatcher still holds
+		// the waiter from the assignment) has no row: nothing is appended to its topic, so its
+		// final event stays its last, and the update below finds no row.
+		r.queries.LockDurableTaskRow(ctx, p.DB(), []sqlcv2.LockDurableTaskRowParams{{TaskID: opts.Waiter.TaskID, TenantID: tenantID}})
+
+		entry := durableEntryHeader{NodeID: opts.Waiter.NodeID, TaskID: opts.TaskID, Status: string(opts.Status), ChunkID: place.ChunkID}
+
+		if err := w.appendWhileWaiting(ctx, r.log, p, opts.Waiter.TaskID, EventKindDurableEntrySatisfied, entry, nil); err != nil {
+			return nil, err
+		}
+
+		satisfied = r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
+			EventSequence: place.EventSequence,
+			ChunkID:       place.ChunkID,
+			TaskID:        opts.Waiter.TaskID,
+		}})
+
+		r.queries.DeleteWaitCondition(ctx, p.DB(), []sqlcv2.DeleteWaitConditionParams{{
+			TaskID:        opts.Waiter.TaskID,
+			DurableNodeID: opts.Waiter.NodeID,
+			WaitForTaskID: opts.TaskID,
+		}})
+	}
+
+	if err := p.Send(ctx, r.pool); err != nil {
+		return nil, err
+	}
+
+	var res *SatisfiedEntry
+
+	// in queue order: the events come before the satisfied update
+	readErr := w.read()
+
+	if satisfied != nil {
+		satisfied.QueryRow(func(_ int, row *sqlcv2.UpdateDurableTaskEntrySatisfiedRow, err error) {
+			if err != nil {
+				// no row: the waiting task is already final and nobody is left to tell
+				if !errors.Is(err, pgx.ErrNoRows) && readErr == nil {
+					readErr = err
+				}
+
+				return
+			}
+
+			res = &SatisfiedEntry{
+				Waiter:          *opts.Waiter,
+				TenantID:        tenantID,
+				InvocationCount: row.InvocationCount,
+				SatisfiedOrder:  row.LatestSatisfiedOrder,
+				Status:          string(opts.Status),
+				Payload:         opts.Payload,
+				Trace:           telemetry.GetCarrier(ctx),
+			}
+		})
+	}
+
+	if err := p.Close(); err != nil {
+		// a refused lock (already final, not assigned, or not the worker's attempt) comes back as is: IsTaskNotActive
+		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, err)
+	}
+
+	if readErr != nil {
+		return nil, fmt.Errorf("could not finalize task %s: %w", opts.TaskID, readErr)
+	}
+
+	w.publish(ctx)
+
+	if opts.DeliveredBy == nil {
+		// routed by the scheduler
+		return nil, nil
+	}
+
+	return res, nil
 }
 
 func (r *viewController) GetTaskInfo(ctx context.Context, tenantID, taskID uuid.UUID) (*TaskInfo, error) {

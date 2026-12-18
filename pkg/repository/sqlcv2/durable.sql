@@ -46,6 +46,25 @@ WHERE
     task_id = @task_id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
 
+-- name: UpdateDurableTaskEntrySatisfied :batchone
+-- Projection of DURABLE_ENTRY_SATISFIED; the returned order is the release order for the worker.
+UPDATE
+    v2_durable_task
+SET
+    latest_satisfied_order = latest_satisfied_order + 1,
+    last_event_id = currval((@event_sequence::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
+WHERE
+    task_id = @task_id::uuid
+    AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass)
+RETURNING latest_satisfied_order, invocation_count;
+
+-- name: DeleteDurableTask :batchexec
+DELETE FROM
+    v2_durable_task
+WHERE
+    task_id = @task_id::uuid;
+
 -- name: InsertWaitCondition :batchexec
 -- Created by the batch that appends the event registering the wait (DURABLE_ENTRY_CREATED on the
 -- waiting task's topic); the pointer is that event. The row is never updated.
@@ -72,3 +91,27 @@ INSERT INTO v2_wait_condition (
     currval((@event_sequence::text)::regclass),
     int8multirange(int8range(@chunk_id::bigint, @chunk_id::bigint, '[]'))
 );
+
+-- name: DeleteWaitCondition :batchexec
+DELETE FROM
+    v2_wait_condition
+WHERE
+    task_id = @task_id::uuid
+    AND durable_node_id = @durable_node_id::bigint
+    AND wait_for_task_id = @wait_for_task_id::uuid;
+
+-- name: DeleteWaitConditionsForTask :batchexec
+DELETE FROM
+    v2_wait_condition
+WHERE
+    task_id = @task_id::uuid;
+
+-- name: GetDurableInvocation :batchone
+-- The current invocation of a durable task, for delivering an entry satisfied by another process.
+SELECT
+    invocation_count,
+    latest_satisfied_order
+FROM
+    v2_durable_task
+WHERE
+    task_id = @task_id::uuid;

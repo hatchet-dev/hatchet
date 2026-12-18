@@ -37,6 +37,12 @@ type ViewController interface {
 	// nothing was written.
 	StartTask(ctx context.Context, tenantID uuid.UUID, namespace string, taskID uuid.UUID, attempt *int32) error
 
+	// FinalizeTask appends the final lifecycle event, moves the task to the finalized view and
+	// satisfies the durable log entry waiting on it (DURABLE_ENTRY_SATISFIED on the waiter's
+	// topic, in the same batch). It returns the satisfied entry when the caller delivers it. A
+	// report the task's state refuses returns an error IsTaskNotActive accepts; nothing was written.
+	FinalizeTask(ctx context.Context, tenantID uuid.UUID, namespace string, opts FinalizeTaskOpts) (*SatisfiedEntry, error)
+
 	// GetTaskInfo reads what routes a worker's event for a task this process did not deliver, and
 	// what a child spawned through the trigger RPCs takes from its parent. A task of another tenant
 	// is not found.
@@ -51,6 +57,10 @@ type ViewController interface {
 	// it: the TASK_CREATED event by primary key, (tenant_namespace_id, task id, created_event_id), in the
 	// chunk the message names.
 	ReadInput(ctx context.Context, msg *DispatchMessage) ([]byte, error)
+
+	// ReadSatisfiedEntries reads, in one round trip, the output of each task that satisfied an
+	// entry this process has to deliver. The entries' events are already in the log.
+	ReadSatisfiedEntries(ctx context.Context, msgs []*DispatchMessage) ([]*SatisfiedEntry, error)
 }
 
 // viewController is the Postgres implementation: the prototype's ingest (tasks, ingest.go) and

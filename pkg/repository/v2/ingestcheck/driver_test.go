@@ -31,6 +31,13 @@ type Driver interface {
 	Assign(ctx context.Context, task uuid.UUID) error
 	// Start is the worker's start report.
 	Start(ctx context.Context, task uuid.UUID) error
+	// Complete and Fail are the worker's final report. A finish that satisfies a durable parent's
+	// entry returns that entry as the parent's worker is told it; nil otherwise.
+	Complete(ctx context.Context, task uuid.UUID, output []byte) (*Satisfied, error)
+	Fail(ctx context.Context, task uuid.UUID, message string) (*Satisfied, error)
+	// CompleteCarryingStart is a final report that arrives while the task's start report is still
+	// held back: one batch records the start, at startedAt, and the end.
+	CompleteCarryingStart(ctx context.Context, task uuid.UUID, startedAt time.Time, output []byte) (*Satisfied, error)
 	// Spawn is a durable task's request to run a child of the named definition.
 	Spawn(ctx context.Context, parent uuid.UUID, child string, input []byte) (Spawned, error)
 	// SpawnCarryingStart is a durable task's first request overtaking its start report: one batch
@@ -58,6 +65,12 @@ type Spawned struct {
 	TaskID uuid.UUID
 	// NodeID is the parent's log entry that waits on the child, as the parent's worker is told.
 	NodeID int64
+}
+
+type Satisfied struct {
+	ParentID uuid.UUID
+	NodeID   int64
+	Order    int64
 }
 
 const namespace = v2.DefaultNamespace
@@ -199,6 +212,59 @@ func (d *viewControllerDriver) Assign(ctx context.Context, task uuid.UUID) error
 // may omit it).
 func (d *viewControllerDriver) Start(ctx context.Context, task uuid.UUID) error {
 	return notActive(d.repo.Views().StartTask(ctx, d.tenantID, namespace, task, nil))
+}
+
+func (d *viewControllerDriver) Complete(ctx context.Context, task uuid.UUID, output []byte) (*Satisfied, error) {
+	return d.finalize(ctx, task, v2.TaskFinalStatusCompleted, output, nil, nil)
+}
+
+func (d *viewControllerDriver) Fail(ctx context.Context, task uuid.UUID, message string) (*Satisfied, error) {
+	return d.finalize(ctx, task, v2.TaskFinalStatusFailed, []byte(message), &message, nil)
+}
+
+func (d *viewControllerDriver) CompleteCarryingStart(ctx context.Context, task uuid.UUID, startedAt time.Time, output []byte) (*Satisfied, error) {
+	return d.finalize(ctx, task, v2.TaskFinalStatusCompleted, output, nil, &startedAt)
+}
+
+// finalize is the dispatcher's finalize (internal/services/dispatcher/v2/server.go): the waiter
+// is the one the assignment carried, and the satisfied entry is delivered here (DeliveredBy) while
+// this process holds the waiter's durable stream.
+func (d *viewControllerDriver) finalize(ctx context.Context, task uuid.UUID, status v2.TaskFinalStatus, payload []byte, msg *string, startedAt *time.Time) (*Satisfied, error) {
+	d.mu.Lock()
+	isDurable, waiter := d.durable[task], d.waiter[task]
+
+	var deliveredBy *uuid.UUID
+
+	if waiter != nil && d.streams[waiter.TaskID] {
+		deliveredBy = &d.processID
+	}
+	d.mu.Unlock()
+
+	entry, err := d.repo.Views().FinalizeTask(ctx, d.tenantID, namespace, v2.FinalizeTaskOpts{
+		TaskID:       task,
+		Status:       status,
+		Payload:      payload,
+		ErrorMessage: msg,
+		IsDurable:    isDurable,
+		Waiter:       waiter,
+		StartedAt:    startedAt,
+		DeliveredBy:  deliveredBy,
+		FromWorker:   true,
+	})
+
+	if err := notActive(err); err != nil {
+		return nil, err
+	}
+
+	d.mu.Lock()
+	delete(d.streams, task)
+	d.mu.Unlock()
+
+	if entry == nil {
+		return nil, nil
+	}
+
+	return &Satisfied{ParentID: entry.TaskID, NodeID: entry.NodeID, Order: entry.SatisfiedOrder}, nil
 }
 
 // Spawn is the dispatcher's handleTriggerRuns for one child (internal/services/dispatcher/v2/durable.go),
