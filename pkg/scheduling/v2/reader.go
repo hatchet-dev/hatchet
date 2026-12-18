@@ -84,7 +84,10 @@ func (st *nsState) live() bool { return st.horizon == 0 }
 // advance clears pending bounds in order under the clearing snapshot taken BEFORE this poll's
 // re-read (the POC's nsState.advance): xmin >= bound means every transaction in flight at the read
 // has ended and its rows were in the re-read, so the namespace's rows in (applied, m] are all seen.
-func (st *nsState) advance(xmin uint64) {
+// ceiling, when positive, is as far as applied may go this poll: the re-read found more unseen rows
+// than one page and only those up to the ceiling were fetched; a bound above it stays pending until
+// a later poll has fetched the rest.
+func (st *nsState) advance(xmin uint64, ceiling int64) {
 	i := 0
 
 	for ; i < len(st.pending); i++ {
@@ -98,12 +101,23 @@ func (st *nsState) advance(xmin uint64) {
 			break
 		}
 
-		st.applied = p.m
+		m := p.m
+
+		if ceiling > 0 && m > ceiling {
+			m = ceiling
+		}
+
+		st.applied = max(st.applied, m)
 
 		for id := range st.seen {
-			if id <= p.m {
+			if id <= m {
 				delete(st.seen, id)
 			}
+		}
+
+		if m < p.m {
+			// the rest of this bound's window waits for the rows above the ceiling
+			break
 		}
 	}
 
@@ -227,22 +241,31 @@ func (r *reader) positions() map[int64]int64 {
 }
 
 // observe takes the rows a wake-up delivered and returns, by namespace, the ones no read has
-// returned yet. A row of a namespace this reader does not serve is another owner's (or one placed
-// since the last tick, which the next tick adds and the cursor read then covers) and is dropped; so
-// is a row of a namespace still catching up, which its cursor read returns in order (a wake-up
-// above the horizon would turn the pages below it into one wide re-read). A wake-up row moves
-// readPos but appends no pending bound (no xid was taken): the next poll re-reads (applied, readPos]
-// and its bound covers it.
+// returned yet, and the namespaces whose log must be read instead. A row of a namespace this reader
+// does not serve is another owner's (or one placed since the last tick, which the next tick adds and
+// the cursor read then covers) and is dropped; so is a row of a namespace still catching up, which
+// its cursor read returns in order (a wake-up above the horizon would turn the pages below it into
+// one wide re-read). A wake-up row moves readPos but appends no pending bound (no xid was taken):
+// the next poll re-reads (applied, readPos] and its bound covers it.
+//
+// For the same reason a wake-up row may move readPos only so far above applied (jump): the window
+// (applied, readPos] is re-read in full by every poll until it clears, and applied clears one poll
+// behind the reads, so a wake-up that jumped readPos to the head of a backlog would make every poll
+// re-read the whole backlog (measured: 260k rows in one poll with the loop busy). A row beyond the
+// jump is dropped here and its namespace is returned for a read: the cursor read returns the row in
+// order, one page at a time, which is also the cheaper path per row. Under a sustained rate the
+// namespace alternates between the two: wake-ups while the window is short, pages while it is not.
 //
 // A wake-up is activity: it makes an idle namespace hot, so that a sibling wake-up the bus lost
 // is found by the next tick. A worker's heartbeat alone is not: it is applied from the row here,
 // and the heartbeat timeout bounds the idle cap of a namespace with workers (idleness), so a
 // heartbeat whose wake-up was lost is still read in time.
-func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
+func (r *reader) observe(rows []repov2.EventRow) (out map[int64][]repov2.EventRow, read []int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	out := make(map[int64][]repov2.EventRow)
+	out = make(map[int64][]repov2.EventRow)
+	jump := int64(r.page) * jumpPages
 
 	for _, row := range rows {
 		st, ok := r.ns[row.TenantNamespaceID]
@@ -259,6 +282,16 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 			continue
 		}
 
+		// beyond the jump and above everything read so far: left to the cursor read. A row inside
+		// the window is still observed: that only shrinks what the re-read hands over
+		if row.ID > st.readPos && row.ID > st.applied+jump {
+			if !slices.Contains(read, row.TenantNamespaceID) {
+				read = append(read, row.TenantNamespaceID)
+			}
+
+			continue
+		}
+
 		st.seen[row.ID] = struct{}{}
 		out[row.TenantNamespaceID] = append(out[row.TenantNamespaceID], row)
 
@@ -267,8 +300,12 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 		}
 	}
 
-	return out
+	return out, read
 }
+
+// jumpPages is how far above applied, in pages, a wake-up row may move a namespace's readPos; rows
+// beyond it are read from the log instead (observe).
+const jumpPages = 2
 
 // promote makes the namespaces hot: their wake-ups overflowed, and the log is read for them.
 func (r *reader) promote(tenantNamespaceIDs []int64) {
@@ -294,9 +331,10 @@ func (r *reader) promote(tenantNamespaceIDs []int64) {
 //
 //	[1] S := pg_current_snapshot()        taken BEFORE the reads of this poll
 //	per namespace N, in order:
-//	  [2] re-read of (applied_N, readPos_N] when not empty
+//	  [2] re-read of (applied_N, readPos_N] when not empty, ids only
 //	  [3] new rows: tenant_namespace_id = N AND id > readPos_N, one page, over the open and closing chunks
 //	[4] X := pg_current_xact_id()         taken AFTER the reads
+//	[5] the rows of [2] no wake-up delivered, fetched by id: a second round trip, only when there are any
 //
 // A read that moves readPos_N to M is pending with X: every transaction in flight at the read (and
 // so able to hold an id below M) had an xid below X. A later poll clears the pending read when its
@@ -341,6 +379,53 @@ func (r *reader) pollTiered(ctx context.Context, repo repov2.SchedulerRepository
 		return nil, err
 	}
 
+	// the window's rows no wake-up delivered: fetched now, one page per namespace at most, lowest
+	// ids first; a namespace with more than a page of them gets a ceiling on applied until the rest
+	// are fetched by the polls that follow (every poll re-reads the ids of what is still open)
+	want := make(map[int64][]repov2.EventPos)
+	ceilings := make(map[int64]int64)
+
+	for _, id := range read {
+		st := r.ns[id]
+		rows := res.Rows[id]
+
+		if rows == nil {
+			continue
+		}
+
+		var missing []repov2.EventPos
+
+		for _, pos := range rows.Range {
+			if _, ok := st.seen[pos.ID]; !ok {
+				missing = append(missing, pos)
+			}
+		}
+
+		if len(missing) > int(r.page) {
+			ceilings[id] = missing[r.page-1].ID
+			missing = missing[:r.page]
+		}
+
+		if len(missing) > 0 {
+			want[id] = missing
+		}
+	}
+
+	var fetched map[int64][]repov2.EventRow
+
+	if len(want) > 0 {
+		fetched, err = repo.FetchNamespaceEvents(ctx, want)
+
+		if errors.Is(err, repov2.ErrChunkGone) {
+			r.chunks = nil
+			return nil, nil
+		}
+
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	out := make(map[int64][]repov2.EventRow)
 
 	for _, id := range read {
@@ -349,7 +434,7 @@ func (r *reader) pollTiered(ctx context.Context, repo repov2.SchedulerRepository
 		var got []repov2.EventRow
 
 		if rows != nil {
-			for _, row := range rows.Range {
+			for _, row := range fetched[id] {
 				if _, ok := st.seen[row.ID]; ok {
 					continue
 				}
@@ -378,7 +463,7 @@ func (r *reader) pollTiered(ctx context.Context, repo repov2.SchedulerRepository
 			st.readPos = st.horizon
 		}
 
-		st.advance(res.Xmin)
+		st.advance(res.Xmin, ceilings[id])
 
 		// a read, a wake-up or the horizon moved readPos: bound the transactions that may hold an
 		// id below it. Wake-up rows were committed before the batch ran, so the writers of any id
@@ -469,7 +554,7 @@ func (r *reader) retain(res *repov2.PollResult, read []int64) {
 
 		for _, nr := range res.Rows {
 			if slices.ContainsFunc(nr.New, func(row repov2.EventRow) bool { return row.ChunkID == old }) ||
-				slices.ContainsFunc(nr.Range, func(row repov2.EventRow) bool { return row.ChunkID == old }) {
+				slices.ContainsFunc(nr.Range, func(pos repov2.EventPos) bool { return pos.ChunkID == old }) {
 				keep = true
 				break
 			}

@@ -49,6 +49,16 @@ type RepositoryOpt func(*repositoryOpts)
 
 type repositoryOpts struct {
 	olapChunkParallelism int
+	tailPool             *pgxpool.Pool
+}
+
+// WithTailPool gives the scheduler's cursor reads (PollNamespaces, FetchNamespaceEvents) a pool of
+// their own. A poll is one short read batch on the partition's input goroutine, and on the shared
+// pool it waits behind the pass writes and the ingest batches: measured 13 ms p50 of wall for
+// about 1.3 ms of server time with the pool saturated. A few connections are enough: every poll
+// of every partition of the process runs on them, one at a time per partition.
+func WithTailPool(pool *pgxpool.Pool) RepositoryOpt {
+	return func(o *repositoryOpts) { o.tailPool = pool }
 }
 
 // WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
@@ -76,11 +86,13 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 	shared.configs = configs.(*configRepository)
 
 	views := newViewController(shared, log, partitions, wakeups)
+	scheduler := newSchedulerRepository(shared, log, views.(*viewController), wakeups).(*schedulerRepository)
+	scheduler.tailPool = o.tailPool
 
 	return &repositoryImpl{
 		tenants:    tenants,
 		configs:    configs,
-		scheduler:  newSchedulerRepository(shared, log, views.(*viewController), wakeups),
+		scheduler:  scheduler,
 		partitions: partitions,
 		views:      views,
 		pool:       pool,

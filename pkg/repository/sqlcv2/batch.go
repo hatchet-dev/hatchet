@@ -3762,12 +3762,7 @@ func (b *ReadEventRowsBatchResults) Close() error {
 
 const readNamespaceEventRange = `-- name: ReadNamespaceEventRange :batchmany
 SELECT
-    id,
-    tenant_namespace_id,
-    topic_id,
-    kind,
-    inserted_at,
-    substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
+    id
 FROM
     v2_stream_event
 WHERE
@@ -3790,17 +3785,11 @@ type ReadNamespaceEventRangeParams struct {
 	ThroughID         int64 `json:"through_id"`
 }
 
-type ReadNamespaceEventRangeRow struct {
-	ID                int64              `json:"id"`
-	TenantNamespaceID int64              `json:"tenant_namespace_id"`
-	TopicID           uuid.UUID          `json:"topic_id"`
-	Kind              int16              `json:"kind"`
-	InsertedAt        pgtype.Timestamptz `json:"inserted_at"`
-	Header            []byte             `json:"header"`
-}
-
-// The namespace's rows in (after_id, through_id]: the re-read of the window between the applied and
-// the read position, where a late committer's rows land. One range, never a list of ids.
+// The ids of the namespace's rows in (after_id, through_id]: the re-read of the window between the
+// applied and the read position, where a late committer's rows land. One range, never a list of
+// ids. Ids only: nearly every row of the window was delivered by its wake-up already, so the reader
+// compares the ids with what it has seen and fetches the few it has not (ReadNamespaceEventsByID);
+// reading the window in full rows cost twice the stream in rows under load.
 func (q *Queries) ReadNamespaceEventRange(ctx context.Context, db DBTX, arg []ReadNamespaceEventRangeParams) *ReadNamespaceEventRangeBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
@@ -3815,10 +3804,10 @@ func (q *Queries) ReadNamespaceEventRange(ctx context.Context, db DBTX, arg []Re
 	return &ReadNamespaceEventRangeBatchResults{br, len(arg), false}
 }
 
-func (b *ReadNamespaceEventRangeBatchResults) Query(f func(int, []*ReadNamespaceEventRangeRow, error)) {
+func (b *ReadNamespaceEventRangeBatchResults) Query(f func(int, []int64, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
-		var items []*ReadNamespaceEventRangeRow
+		var items []int64
 		if b.closed {
 			if f != nil {
 				f(t, items, ErrBatchAlreadyClosed)
@@ -3832,7 +3821,95 @@ func (b *ReadNamespaceEventRangeBatchResults) Query(f func(int, []*ReadNamespace
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var i ReadNamespaceEventRangeRow
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					return err
+				}
+				items = append(items, id)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *ReadNamespaceEventRangeBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const readNamespaceEventsByID = `-- name: ReadNamespaceEventsByID :batchmany
+SELECT
+    id,
+    tenant_namespace_id,
+    topic_id,
+    kind,
+    inserted_at,
+    substring(payload FROM 5 FOR (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))::bytea AS header
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND id = ANY($2::bigint[])
+ORDER BY
+    id
+`
+
+type ReadNamespaceEventsByIDBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReadNamespaceEventsByIDParams struct {
+	TenantNamespaceID int64   `json:"tenant_namespace_id"`
+	Ids               []int64 `json:"ids"`
+}
+
+type ReadNamespaceEventsByIDRow struct {
+	ID                int64              `json:"id"`
+	TenantNamespaceID int64              `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID          `json:"topic_id"`
+	Kind              int16              `json:"kind"`
+	InsertedAt        pgtype.Timestamptz `json:"inserted_at"`
+	Header            []byte             `json:"header"`
+}
+
+// The namespace's rows with the given ids, in id order: the rows of the window the re-read found
+// that no wake-up delivered.
+func (q *Queries) ReadNamespaceEventsByID(ctx context.Context, db DBTX, arg []ReadNamespaceEventsByIDParams) *ReadNamespaceEventsByIDBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantNamespaceID,
+			a.Ids,
+		}
+		batch.Queue(readNamespaceEventsByID, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReadNamespaceEventsByIDBatchResults{br, len(arg), false}
+}
+
+func (b *ReadNamespaceEventsByIDBatchResults) Query(f func(int, []*ReadNamespaceEventsByIDRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*ReadNamespaceEventsByIDRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i ReadNamespaceEventsByIDRow
 				if err := rows.Scan(
 					&i.ID,
 					&i.TenantNamespaceID,
@@ -3853,7 +3930,7 @@ func (b *ReadNamespaceEventRangeBatchResults) Query(f func(int, []*ReadNamespace
 	}
 }
 
-func (b *ReadNamespaceEventRangeBatchResults) Close() error {
+func (b *ReadNamespaceEventsByIDBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

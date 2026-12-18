@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,6 +89,9 @@ type SchedulerRepository interface {
 	// PollNamespaces is one poll of the owner's reader on a partition: the cursor reads of every
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
+	// FetchNamespaceEvents reads the rows a poll's window re-read found and no wake-up delivered, by
+	// namespace, in one batch; the rows come back by namespace in id order.
+	FetchNamespaceEvents(ctx context.Context, want map[int64][]EventPos) (map[int64][]EventRow, error)
 
 	// RegisterConsumer inserts the process's row of the given role for the namespace (the OLAP
 	// writer's CONSUMER row; the scheduler's PRIMARY rows go in with its first checkpoint).
@@ -149,10 +153,22 @@ type schedulerRepository struct {
 	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
 	views  *viewController
 	pubsub msgqueue.PubSub
+	// tailPool, when set, is the pool the cursor reads run on (WithTailPool)
+	tailPool *pgxpool.Pool
 }
 
 func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
 	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub}
+}
+
+// tail is the pool the cursor reads run on: the tail pool when there is one (WithTailPool), else
+// the shared pool.
+func (r *schedulerRepository) tail() sqlcv2.DBTX {
+	if r.tailPool != nil {
+		return r.tailPool
+	}
+
+	return r.pool
 }
 
 func (r *schedulerRepository) HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error {

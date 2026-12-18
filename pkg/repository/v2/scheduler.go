@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/hatchet-dev/hatchet/internal/enumerables"
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
@@ -268,9 +268,16 @@ type NamespaceCursor struct {
 }
 
 // NamespaceRows is what one poll returned for one namespace: Range is the re-read of its window,
-// New the rows above its read position, one page at most; each merged by id over the chunks read.
+// as ids (the reader fetches the ones it has not seen, FetchNamespaceEvents), New the rows above
+// its read position, one page at most; each merged by id over the chunks read.
 type NamespaceRows struct {
-	Range, New []EventRow
+	Range []EventPos
+	New   []EventRow
+}
+
+// EventPos names a row of the log by position: its id and the chunk it is in.
+type EventPos struct {
+	ID, ChunkID int64
 }
 
 // PollResult is what one poll returned, in the order the statements ran.
@@ -321,7 +328,7 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 	bound := queueText(ctx, p, "SELECT pg_current_xact_id()::text")
 	tailChunks := r.queries.ListTailChunks(ctx, p.DB(), []int16{partitionID})
 
-	if err := p.Send(ctx, r.pool); err != nil {
+	if err := p.Send(ctx, r.tail()); err != nil {
 		return nil, err
 	}
 
@@ -348,31 +355,35 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 		return nr
 	}
 
-	// collect appends a namespace's rows from one query to the list of its rows that into picks
-	collect := func(tenantNamespaceID, chunkID int64, what string, rows []*sqlcv2.ReadNamespaceEventRangeRow, err error, into func(*NamespaceRows) *[]EventRow) {
-		if err != nil && readErr == nil {
-			readErr = fmt.Errorf("namespace %d %s: %w", tenantNamespaceID, what, err)
-		}
-
-		for _, row := range rows {
-			list := into(rowsOf(tenantNamespaceID))
-			*list = append(*list, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, chunkID))
-		}
-	}
-
 	for _, rd := range reads {
 		if rd.rng != nil {
-			rd.rng.Query(func(_ int, rows []*sqlcv2.ReadNamespaceEventRangeRow, err error) {
-				collect(rd.tenantNamespaceID, rd.chunkID, "re-read", rows, err, func(nr *NamespaceRows) *[]EventRow { return &nr.Range })
+			rd.rng.Query(func(_ int, ids []int64, err error) {
+				if err != nil && readErr == nil {
+					readErr = fmt.Errorf("namespace %d re-read: %w", rd.tenantNamespaceID, err)
+				}
+
+				if len(ids) > 0 {
+					nr := rowsOf(rd.tenantNamespaceID)
+
+					for _, id := range ids {
+						nr.Range = append(nr.Range, EventPos{ID: id, ChunkID: rd.chunkID})
+					}
+				}
 			})
 		}
 
 		rd.fresh.Query(func(_ int, rows []*sqlcv2.ReadNewNamespaceEventsRow, err error) {
-			same := enumerables.Map(rows, func(r *sqlcv2.ReadNewNamespaceEventsRow) *sqlcv2.ReadNamespaceEventRangeRow {
-				return (*sqlcv2.ReadNamespaceEventRangeRow)(r)
-			})
+			if err != nil && readErr == nil {
+				readErr = fmt.Errorf("namespace %d new rows: %w", rd.tenantNamespaceID, err)
+			}
 
-			collect(rd.tenantNamespaceID, rd.chunkID, "new rows", same, err, func(nr *NamespaceRows) *[]EventRow { return &nr.New })
+			if len(rows) > 0 {
+				nr := rowsOf(rd.tenantNamespaceID)
+
+				for _, row := range rows {
+					nr.New = append(nr.New, eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, rd.chunkID))
+				}
+			}
 		})
 	}
 
@@ -403,11 +414,9 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 	}
 
 	// the chunks' ids interleave: per namespace, one page in id order over all of them
-	byID := func(a, b EventRow) int { return int(a.ID - b.ID) }
-
 	for _, nr := range res.Rows {
-		slices.SortFunc(nr.Range, byID)
-		slices.SortFunc(nr.New, byID)
+		slices.SortFunc(nr.Range, func(a, b EventPos) int { return cmp.Compare(a.ID, b.ID) })
+		slices.SortFunc(nr.New, byEventID)
 
 		if len(nr.New) > int(page) {
 			nr.New = nr.New[:page]
@@ -415,6 +424,73 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 	}
 
 	return res, nil
+}
+
+func byEventID(a, b EventRow) int { return cmp.Compare(a.ID, b.ID) }
+
+// FetchNamespaceEvents reads the rows named by want (by namespace), one statement per namespace and
+// chunk, in one batch: the rows of a poll's window that the wake-ups did not deliver. A read of a
+// dropped chunk is ErrChunkGone, as in PollNamespaces.
+func (r *schedulerRepository) FetchNamespaceEvents(ctx context.Context, want map[int64][]EventPos) (map[int64][]EventRow, error) {
+	p := NewPipeline()
+
+	type fetch struct {
+		tenantNamespaceID int64
+		chunkID           int64
+		res               *sqlcv2.ReadNamespaceEventsByIDBatchResults
+	}
+
+	var fetches []fetch
+
+	for tenantNamespaceID, refs := range want {
+		byChunk := make(map[int64][]int64)
+
+		for _, ref := range refs {
+			byChunk[ref.ChunkID] = append(byChunk[ref.ChunkID], ref.ID)
+		}
+
+		for chunkID, ids := range byChunk {
+			res := r.queries.ReadNamespaceEventsByID(ctx, p.Chunk(chunkID), []sqlcv2.ReadNamespaceEventsByIDParams{{TenantNamespaceID: tenantNamespaceID, Ids: ids}})
+			fetches = append(fetches, fetch{tenantNamespaceID: tenantNamespaceID, chunkID: chunkID, res: res})
+		}
+	}
+
+	if len(fetches) == 0 {
+		return nil, nil
+	}
+
+	if err := p.Send(ctx, r.tail()); err != nil {
+		return nil, err
+	}
+
+	out := make(map[int64][]EventRow, len(want))
+	var readErr error
+
+	for _, f := range fetches {
+		f.res.Query(func(_ int, rows []*sqlcv2.ReadNamespaceEventsByIDRow, err error) {
+			if err != nil && readErr == nil {
+				readErr = fmt.Errorf("namespace %d fetch: %w", f.tenantNamespaceID, err)
+			}
+
+			for _, row := range rows {
+				out[f.tenantNamespaceID] = append(out[f.tenantNamespaceID], eventRowOf(row.ID, row.TenantNamespaceID, row.TopicID, row.Kind, row.InsertedAt.Time, row.Header, f.chunkID))
+			}
+		})
+	}
+
+	if err := p.Close(); err != nil {
+		return nil, chunkGone(err)
+	}
+
+	if readErr != nil {
+		return nil, chunkGone(readErr)
+	}
+
+	for _, rows := range out {
+		slices.SortFunc(rows, byEventID)
+	}
+
+	return out, nil
 }
 
 // queueText queues a parameterless statement returning one text column onto the pipeline and
