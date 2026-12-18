@@ -109,12 +109,21 @@ func (s *V1StreamsService) V1StreamPayloadGet(ctx echo.Context, request gen.V1St
 		return nil, err
 	}
 
+	// a v2 tenant's download is also a delivery of its v2 stream (the inline ones are counted by the
+	// stream service, in the same aggregate); the cloud callback's aggregator keeps counting it as before
+	var usageV2 *o11yusage.Aggregator
+
+	if s.isV2(ctx.Request().Context(), tenant.ID) {
+		usageV2 = s.usageV2
+	}
+
 	return meteredPayloadResponse{
 		V1StreamPayloadGet200ApplicationoctetStreamResponse: gen.V1StreamPayloadGet200ApplicationoctetStreamResponse{
 			Body:          bytes.NewReader(payload),
 			ContentLength: int64(len(payload)),
 		},
 		usage:    s.usage,
+		usageV2:  usageV2,
 		tenantId: tenant.ID,
 	}, nil
 }
@@ -125,6 +134,7 @@ type meteredPayloadResponse struct {
 	gen.V1StreamPayloadGet200ApplicationoctetStreamResponse
 
 	usage    *o11yusage.Aggregator
+	usageV2  *o11yusage.Aggregator
 	tenantId uuid.UUID
 }
 
@@ -134,6 +144,7 @@ func (r meteredPayloadResponse) VisitV1StreamPayloadGetResponse(w http.ResponseW
 	}
 
 	r.usage.AddStreamDelivered(r.tenantId, r.ContentLength)
+	r.usageV2.AddStreamDelivered(r.tenantId, r.ContentLength)
 
 	return nil
 }

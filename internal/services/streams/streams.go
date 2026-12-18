@@ -37,6 +37,7 @@ type ServiceOpts struct {
 	repov1    v1.Repository
 	l         *zerolog.Logger
 	usage     *o11yusage.Aggregator
+	usageV2   *o11yusage.Aggregator
 	analytics analytics.Analytics
 	repov2    repov2.Repository
 }
@@ -63,6 +64,14 @@ func WithRepositoryV2(r repov2.Repository) ServiceOptFunc {
 func WithUsage(usage *o11yusage.Aggregator) ServiceOptFunc {
 	return func(opts *ServiceOpts) {
 		opts.usage = usage
+	}
+}
+
+// WithUsageV2 meters the durable stream bytes of v2 tenants into the v2 OLAP stream bytes aggregate
+// (its flush is OLAPRepository.AddStreamBytes); nil meters nothing.
+func WithUsageV2(usage *o11yusage.Aggregator) ServiceOptFunc {
+	return func(opts *ServiceOpts) {
+		opts.usageV2 = usage
 	}
 }
 
@@ -94,6 +103,7 @@ type ServiceImpl struct {
 	repo      v1.Repository
 	l         *zerolog.Logger
 	usage     *o11yusage.Aggregator
+	usageV2   *o11yusage.Aggregator
 	analytics analytics.Analytics
 
 	publisher      *publishBatcher
@@ -115,6 +125,7 @@ func NewService(fs ...ServiceOptFunc) (Service, error) {
 		repo:           opts.repov1,
 		l:              opts.l,
 		usage:          opts.usage,
+		usageV2:        opts.usageV2,
 		analytics:      opts.analytics,
 		publisher:      newPublishBatcher(opts.repov1.Streams(), opts.pubsub, opts.l, publishBatchWorkers),
 		streamSessions: streams.NewRegistry(),

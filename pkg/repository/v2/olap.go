@@ -40,15 +40,29 @@ type OLAPRepository interface {
 	// day after tomorrow) and returns the names of the ones it created.
 	EnsurePartitions(ctx context.Context) ([]string, error)
 	// MaintainPartitions is the OLAP controller's partition maintenance pass: EnsurePartitions, then
-	// the drop of the day partitions of the three OLAP tables (run, event and the aggregate of 5c,
+	// the drop of the day partitions of the OLAP tables (run, event and the four aggregates of 5c,
 	// a day's together) whose day ended before now minus retention. One pass runs at a time across
 	// the controllers; a pass that finds another running returns nothing. It returns what it
 	// created and what it dropped.
 	MaintainPartitions(ctx context.Context, retention time.Duration) (created, dropped []string, err error)
-	// CompactMinuteDeltas folds up to batchSize aggregate deltas into v2_olap_run_minute (5c of
-	// sql/schema/v2.sql) and as many log deltas into v2_log_line_minute (section 8), and returns how many
-	// it claimed; the OLAP controller's compactor calls it.
+	// CompactMinuteDeltas folds up to batchSize deltas of each delta table into its aggregate (section
+	// 7 of sql/schema/v2.sql; the log lines' of section 8 with them) and returns how many it claimed
+	// in all (a caller that compares it with batchSize to go again does so when any queue filled its
+	// batch); the OLAP controller's compactor calls it.
 	CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error)
+	// SumRunEventMinutes is the status transitions of the tenant's task rows over a window of whole
+	// minutes of creation (v2_olap_run_event_minute and its unfolded deltas in one snapshot, without
+	// the tail): what the usage metering bills (RunEventCounts.Billable). namespaceIDs nil is every
+	// namespace of the tenant; until nil is unbounded.
+	SumRunEventMinutes(ctx context.Context, tenantID uuid.UUID, namespaceIDs []int64, since time.Time, until *time.Time) (RunEventCounts, error)
+	// SumEventMinutes is the tenant's user events over a window of whole minutes of creation, the same way.
+	SumEventMinutes(ctx context.Context, tenantID uuid.UUID, namespaceIDs []int64, since time.Time, until *time.Time) (int64, error)
+	// SumStreamBytesMinutes is the tenant's durable stream payload bytes published and delivered over
+	// a window of whole minutes (the minutes of the flushes that recorded them).
+	SumStreamBytesMinutes(ctx context.Context, tenantID uuid.UUID, namespaceIDs []int64, since time.Time, until *time.Time) (StreamBytes, error)
+	// AddStreamBytes adds each tenant's durable stream bytes since the last flush to the current
+	// minute of v2_olap_stream_bytes_minute; the stream usage flush calls it.
+	AddStreamBytes(ctx context.Context, usage []TenantStreamBytes) error
 
 	// PutLog queues a task's log line for the log writer (section 8 of sql/schema/v2.sql, olap_logs.go):
 	// best effort, the line is inserted with the writer's next flush or dropped. ErrNoLogTask when
@@ -159,7 +173,7 @@ type RunRow struct {
 	IsDAG     bool
 	IsDurable bool
 	// IsStep is a DAG's step: a run of a step definition under its DAG run. The metrics count the
-	// rows that are not (a DAG of n steps counts 1, as in v1; 5c of sql/schema/v2.sql)
+	// rows that are not (a DAG of n steps counts 1, as in v1; section 7 of sql/schema/v2.sql)
 	IsStep bool
 	// IsRoot is a root of the spawn tree (root_task_id = id in the header): what the default run
 	// list shows; a DAG's steps are not roots
@@ -473,10 +487,12 @@ func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, parti
 	return r
 }
 
-// Status of each lifecycle kind, and whether it is the final one.
+// Status of each lifecycle kind (an evicted durable task reads RUNNING, as the API tells its
+// clients; the transition aggregate counts the eviction, UpdateOLAPRunEvicted).
 var lifecycleStatus = map[EventKind]sqlcv2.V2OlapRunStatus{
 	EventKindTaskAssigned:  sqlcv2.V2OlapRunStatusRUNNING,
 	EventKindTaskStarted:   sqlcv2.V2OlapRunStatusRUNNING,
+	EventKindTaskEvicted:   sqlcv2.V2OlapRunStatusRUNNING,
 	EventKindTaskCompleted: sqlcv2.V2OlapRunStatusCOMPLETED,
 	EventKindTaskFailed:    sqlcv2.V2OlapRunStatusFAILED,
 	EventKindTaskCancelled: sqlcv2.V2OlapRunStatusCANCELLED,
@@ -622,7 +638,9 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 		}
 	}
 
-	for _, row := range created {
+	// queueCreated is a TASK_CREATED's insert (or, for a topic that has a row, the restart of a
+	// durable replay); queued below in id order with the lifecycle events
+	queueCreated := func(row EventRow) {
 		h := headers[row.ID]
 		v, ok := versions[h.TaskVersionID]
 
@@ -702,10 +720,19 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 		lifecycle = append(lifecycle, row)
 	}
 
-	// in id order: a task's events apply in the order they were written
-	sort.SliceStable(lifecycle, func(i, j int) bool { return lifecycle[i].ID < lifecycle[j].ID })
+	// in id order, the creations among the lifecycle events: a task's events apply in the order
+	// they were written, and a durable replay's second TASK_CREATED on a topic (which restarts the
+	// row) after the previous generation's final rather than before it
+	ordered := make([]EventRow, 0, len(created)+len(lifecycle))
+	ordered = append(append(ordered, created...), lifecycle...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
 
-	for _, row := range lifecycle {
+	for _, row := range ordered {
+		if row.Kind == EventKindTaskCreated {
+			queueCreated(row)
+			continue
+		}
+
 		if hold && !inBatch[row.TopicID] && !known[row.TopicID] {
 			r.hold(ns.ID, row)
 			continue
@@ -720,7 +747,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 }
 
 // queueLifecycle queues the guarded update one lifecycle event is (an if chain: a switch on the kind
-// would have to name every event kind, and only five kinds have an update).
+// would have to name every event kind, and only six kinds have an update).
 func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row EventRow) error {
 	if row.Kind == EventKindTaskAssigned {
 		var h TaskAssignedHeader
@@ -756,6 +783,15 @@ func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row Ev
 
 	if row.Kind == EventKindTaskRequeued {
 		r.queries.UpdateOLAPRunRequeued(ctx, p.DB(), []sqlcv2.UpdateOLAPRunRequeuedParams{{
+			EventID: row.ID,
+			ID:      row.TopicID,
+		}})
+
+		return nil
+	}
+
+	if row.Kind == EventKindTaskEvicted {
+		r.queries.UpdateOLAPRunEvicted(ctx, p.DB(), []sqlcv2.UpdateOLAPRunEvictedParams{{
 			EventID: row.ID,
 			ID:      row.TopicID,
 		}})
@@ -1127,6 +1163,15 @@ func (r *olapRepository) project(ctx context.Context, db sqlcv2.DBTX, t *tail, r
 			}
 
 			tt := t.topic(row.TopicID)
+
+			// a second TASK_CREATED on a topic is a durable replay: the task restarts, and what
+			// the first generation's events left on the topic no longer holds (the earliest start
+			// does, as in the writer's row)
+			if tt.lastID != 0 {
+				tt.status, tt.worker, tt.workerSet, tt.attempt = nil, nil, false, nil
+				tt.finish, tt.err, tt.finalID, tt.finalChunk = nil, nil, nil, nil
+			}
+
 			tt.created = &RunRow{
 				ID:                 row.TopicID,
 				TenantID:           t.ns.TenantID,
@@ -1219,6 +1264,12 @@ func (tt *tailTopic) lifecycle(row EventRow) error {
 		return nil
 	}
 
+	if row.Kind == EventKindTaskEvicted {
+		// not a final event: the task reads RUNNING (set above) and its worker stays until the
+		// restore's TASK_REQUEUED
+		return nil
+	}
+
 	// TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED, TASK_SKIPPED: the final event
 	var h ReportHeader
 
@@ -1260,6 +1311,13 @@ func (tt *tailTopic) apply(row *RunRow) *RunRow {
 	}
 
 	out := *row
+
+	// a TASK_CREATED above the row's pointer re-created the task (a durable replay): the row
+	// restarts as the writer's InsertOLAPRun restarts it, before the tail's later events apply
+	if tt.created != nil && tt.created.CreatedEventID > row.LastEventID {
+		out.Status = sqlcv2.V2OlapRunStatusQUEUED
+		out.WorkerID, out.FinishedAt, out.ErrorMessage, out.FinalizedEventID, out.FinalizedChunkID = nil, nil, nil, nil, nil
+	}
 
 	if tt.status != nil {
 		out.Status = *tt.status

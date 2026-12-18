@@ -182,23 +182,35 @@ ORDER BY
 
 -- name: InsertOlapEvent :batchexec
 -- A user event's list row, written in the batch that appends its USER_EVENT_RECEIVED: the pointer is
--- that event.
-INSERT INTO v2_olap_event (
+-- that event. The row's minute goes to the event aggregate's deltas here, with the row (5c of
+-- sql/schema/v2.sql): the OLAP writer's InsertOLAPEvent finds the row and writes none.
+WITH inserted AS (
+    INSERT INTO v2_olap_event (
+        tenant_id,
+        tenant_namespace_id,
+        last_event_id,
+        chunk_id,
+        id,
+        key,
+        scope,
+        additional_metadata
+    ) VALUES (
+        @tenant_id::uuid,
+        @tenant_namespace_id::bigint,
+        currval((@event_sequence::text)::regclass),
+        @chunk_id::bigint,
+        @id::uuid,
+        @key::text,
+        sqlc.narg('scope')::text,
+        sqlc.narg('additional_metadata')::jsonb
+    )
+    RETURNING tenant_id, tenant_namespace_id, id
+)
+INSERT INTO v2_olap_event_minute_delta (tenant_id, tenant_namespace_id, bucket, event_count)
+SELECT
     tenant_id,
     tenant_namespace_id,
-    last_event_id,
-    chunk_id,
-    id,
-    key,
-    scope,
-    additional_metadata
-) VALUES (
-    @tenant_id::uuid,
-    @tenant_namespace_id::bigint,
-    currval((@event_sequence::text)::regclass),
-    @chunk_id::bigint,
-    @id::uuid,
-    @key::text,
-    sqlc.narg('scope')::text,
-    sqlc.narg('additional_metadata')::jsonb
-);
+    date_bin('1 minute', v2_uuid7_timestamp(id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
+    1
+FROM
+    inserted;

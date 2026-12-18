@@ -3,8 +3,8 @@
 // message queue, this one follows every v2 namespace's event log (pkg/scheduling/v2.Follower, the
 // scheduler's reader with decide off) and projects each batch into v2_olap_run and v2_olap_event
 // through the v2 OLAP repository, which the API's LIST endpoints read for v2 tenants. It also runs
-// the compactor of the OLAP continuous aggregates (5c of sql/schema/v2.sql): the writer's statements
-// append deltas, the compactor folds them into v2_olap_run_minute. And it maintains the OLAP
+// the compactor of the OLAP continuous aggregates (section 7 of sql/schema/v2.sql): the writer's statements
+// append deltas, the compactor folds them into the minute aggregates. And it maintains the OLAP
 // tables' day partitions as v1's controller does (runOLAPTablePartition): a pass at start and
 // every maintenanceInterval creates the upcoming days and drops the days older than the retention.
 package v2

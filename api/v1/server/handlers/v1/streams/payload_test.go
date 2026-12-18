@@ -85,7 +85,7 @@ func TestPayloadUploadReadFailureIsLoggedAndRedacted(t *testing.T) {
 			s := NewV1StreamsService(&server.ServerConfig{
 				Layer:  &database.Layer{V1: payloadRepository{}},
 				Logger: &l,
-			}, nil)
+			}, nil, nil)
 			body := multipart.NewReader(io.MultiReader(strings.NewReader(prefix), failingPayloadReader{cause}), "boundary")
 			ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
 			ctx.Set("tenant", &sqlcv1.Tenant{ID: tenantID})
@@ -128,7 +128,7 @@ func TestPayloadGetBillsTheBytesItReturns(t *testing.T) {
 		Layer: &database.Layer{V1: payloadRepository{
 			streams: storedPayloads{payloads: map[uuid.UUID][]byte{stored.ID: make([]byte, 1000)}},
 		}},
-	}, usage)
+	}, usage, nil)
 
 	get := func(ref repository.StreamPayloadRef, member *sqlcv1.PopulateTenantMembersRow, w http.ResponseWriter) error {
 		t.Helper()
