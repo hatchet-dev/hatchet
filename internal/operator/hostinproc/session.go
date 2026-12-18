@@ -11,7 +11,9 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	v1 "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/pkg/operator"
+	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
 
 // session is one in-process session: a thin adapter from the contract to the engine session.
@@ -113,6 +115,18 @@ func (s *session) Flush(context.Context) error {
 	return nil
 }
 
+// currentTenant re-reads the tenant, which can move to v2 while the session is open.
+func (s *session) currentTenant(ctx context.Context) (*sqlcv1.Tenant, error) {
+	tenantId := s.ss.Tenant().ID
+	tenant, err := s.host.tenants.GetTenantByID(ctx, tenantId)
+
+	if err != nil {
+		return nil, fmt.Errorf("hostinproc: could not load tenant %s: %w", tenantId, err)
+	}
+
+	return tenant, nil
+}
+
 // PutWorkflow implements operator.Session over the admin service with the tenant on the
 // context. The action ids come from the steps the engine stored for the new version, which are
 // the normalized ids the scheduler matches on; the DAG orchestrator step the engine adds to a
@@ -126,8 +140,13 @@ func (s *session) PutWorkflow(ctx context.Context, wf *v1.CreateWorkflowVersionR
 		return nil, fmt.Errorf("hostinproc: put workflow: %w", operator.ErrNotSupported)
 	}
 
-	tenant := s.ss.Tenant()
+	tenant, err := s.currentTenant(ctx)
 
+	if err != nil {
+		return nil, err
+	}
+
+	ctx = routing.WithV2(ctx, tenant.IsV2())
 	resp, err := s.host.admin.PutWorkflow(operatorsvc.WithTenant(ctx, tenant), wf)
 
 	if err != nil {
@@ -171,7 +190,13 @@ func (s *session) SendStepActionEvent(ctx context.Context, ev *contracts.StepAct
 		return operator.ErrSessionClosed
 	}
 
-	return s.ss.SendStepActionEvent(ctx, ev)
+	tenant, err := s.currentTenant(ctx)
+
+	if err != nil {
+		return err
+	}
+
+	return s.ss.SendStepActionEvent(routing.WithV2(ctx, tenant.IsV2()), ev)
 }
 
 // OpenDurable implements operator.Session: the engine session does the handshake and the hold.
