@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"time"
 
@@ -906,6 +907,10 @@ type AuthConfig struct {
 	JWTManager token.JWTManager
 
 	ExchangeTokenClient exchangetoken.ExchangeTokenClient
+
+	// CloudEnrollment resolves the installation's trusted verifier, or nil before binding.
+	// Only the standalone API and Lite install this hook.
+	CloudEnrollment func(context.Context) (exchangetoken.ExchangeTokenClient, error)
 
 	CustomAuthenticator CustomAuthenticator
 

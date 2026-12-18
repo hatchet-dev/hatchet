@@ -128,6 +128,48 @@ updateTenants:
     tags:
       - Tenant
 
+cloudEnrollment:
+  get:
+    x-resources: ["tenant"]
+    x-payloads: false
+    operationId: tenant:cloud-enrollment:get
+    summary: Get the installation's public Cloud pairing information
+    description: Available only to a signed-in tenant owner on a standalone OSS installation. Pairing covers the whole installation.
+    security:
+      - cookieAuth: []
+    parameters:
+      - name: tenant
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    responses:
+      "200":
+        description: Public installation identity and enrollment status
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [publicKey, fingerprint, status]
+              properties:
+                publicKey:
+                  type: string
+                fingerprint:
+                  type: string
+                status:
+                  type: string
+      "401":
+        description: Tenant owner required
+      "403":
+        description: Valid local session required
+      "404":
+        description: Enrollment is not available on this installation
+      "429":
+        $ref: "../../components/responses/_index.yaml#/TooManyRequests"
+    tags:
+      - Tenant
+
 tenantAlertingSettings:
   get:
     x-resources: ["tenant"]

@@ -2798,6 +2798,17 @@ type ServiceToWorker struct {
 	B uuid.UUID `json:"B"`
 }
 
+type ShardIdentityWriteLock struct {
+	ID                   bool        `json:"id"`
+	State                string      `json:"state"`
+	EnrollmentProof      pgtype.Text `json:"enrollment_proof"`
+	InstallationSeedEnc  pgtype.Text `json:"installation_seed_enc"`
+	CloudShardID         *uuid.UUID  `json:"cloud_shard_id"`
+	ExchangePublicKeyset pgtype.Text `json:"exchange_public_keyset"`
+	ExchangeIssuer       pgtype.Text `json:"exchange_issuer"`
+	ExchangeAudience     pgtype.Text `json:"exchange_audience"`
+}
+
 type ShardStreamCredential struct {
 	ID        bool   `json:"id"`
 	TokenEnc  string `json:"token_enc"`

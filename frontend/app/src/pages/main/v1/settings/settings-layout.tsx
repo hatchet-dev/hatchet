@@ -3,6 +3,7 @@ import { Button } from '@/components/v1/ui/button';
 import useControlPlane from '@/hooks/use-control-plane';
 import { useOrganizations } from '@/hooks/use-organizations';
 import { useTenantDetails } from '@/hooks/use-tenant';
+import { TenantMemberRole } from '@/lib/api';
 import {
   getOptionalStringParam,
   OutletWithContext,
@@ -12,7 +13,7 @@ import useApiMeta from '@/pages/auth/hooks/use-api-meta';
 import { Link, useMatchRoute, useParams } from '@tanstack/react-router';
 
 export default function SettingsLayout() {
-  const { tenantId, organizationId } = useTenantDetails();
+  const { tenantId, organizationId, membership } = useTenantDetails();
   const params = useParams({ strict: false });
   const { isControlPlaneEnabled, canBill } = useControlPlane();
   const { organizations } = useOrganizations();
@@ -31,6 +32,7 @@ export default function SettingsLayout() {
 
   const groups = settingsNavGroups({
     tenantId,
+    isTenantOwner: membership === TenantMemberRole.OWNER,
     orgId,
     canBill,
     isControlPlaneEnabled,
