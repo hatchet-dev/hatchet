@@ -55,6 +55,7 @@ export interface ReserveRunsDialogProps {
   recommendedOptionId?: string;
   quarterlyPremiumPercent?: number;
   usage: UsagePeriod;
+  usageUnavailable?: boolean;
   salesTier: { reservedRuns: number; fromMonthlyCents: number };
   quote?: ReservationQuote | null;
   isSubmitting?: boolean;
@@ -86,6 +87,7 @@ function ReserveRunsFlow({
   recommendedOptionId,
   quarterlyPremiumPercent,
   usage,
+  usageUnavailable = false,
   salesTier,
   quote,
   isSubmitting = false,
@@ -143,9 +145,14 @@ function ReserveRunsFlow({
         title="Reserve runs"
         description={
           <DialogDescription>
-            Commit to a monthly volume for a lower rate. Estimates use your{' '}
-            {usage.label} usage: {formatRuns(usage.runs)} runs and{' '}
-            {formatRuns(usage.events)} events.
+            Commit to a monthly volume for a lower rate.
+            {usageUnavailable ? null : (
+              <>
+                {' '}
+                Estimates use your {usage.label} usage: {formatRuns(usage.runs)}{' '}
+                runs and {formatRuns(usage.events)} events.
+              </>
+            )}
           </DialogDescription>
         }
         footer={
@@ -166,6 +173,13 @@ function ReserveRunsFlow({
         }
       >
         <div className="space-y-4">
+          {usageUnavailable ? (
+            <InlineError
+              errors={[
+                `We couldn't load your ${usage.label} usage, so the estimates leave usage out.`,
+              ]}
+            />
+          ) : null}
           <div className="flex justify-end">
             <SegmentedControl
               aria-label="Commitment"
