@@ -34,18 +34,18 @@ export function apiOrigin(value: string) {
   }
 }
 
-export const regions = [
-  'aws:us-west-2',
-  'aws:us-east-1',
-  'aws:eu-west-1',
-  'aws:ap-southeast-2',
-] as const;
+export const maxShardNameLength = 128;
 
 export const enrollmentSchema = z.object({
   publicKey: publicKeySchema,
-  region: z.enum(regions, {
-    errorMap: () => ({ message: 'Select a region.' }),
-  }),
+  shardName: z
+    .string()
+    .trim()
+    .min(1, 'Enter a shard name.')
+    .max(
+      maxShardNameLength,
+      `Shard names must be ${maxShardNameLength} characters or fewer.`,
+    ),
   apiUrl: z
     .string()
     .trim()
@@ -68,10 +68,6 @@ export const enrollmentSchema = z.object({
       const match = /^(?:[\w.-]+|\[[\da-f:]+\]):(\d{1,5})$/i.exec(value);
       return match && Number(match[1]) > 0 && Number(match[1]) <= 65_535;
     }, 'Enter the gRPC host and port, for example grpc.internal:443.'),
-  shardName: z
-    .string()
-    .trim()
-    .transform((name) => name || undefined),
 });
 
 // Older installations send just a key. Ignore invalid hints independently so
