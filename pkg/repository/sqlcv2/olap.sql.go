@@ -275,24 +275,35 @@ const createOLAPPartitions = `-- name: CreateOLAPPartitions :one
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', $1::date, 70)::integer AS run_created,
     create_v2_uuid7_range_partition('v2_olap_event', $1::date)::integer AS event_created,
-    create_v2_range_partition('v2_olap_run_minute', $1::date, 70)::integer AS minute_created
+    create_v2_range_partition('v2_olap_run_minute', $1::date, 70)::integer AS minute_created,
+    create_v2_range_partition('v2_otel_span', $1::date)::integer AS span_created,
+    create_v2_uuid7_range_partition('v2_otel_trace_lookup', $1::date)::integer AS trace_lookup_created
 `
 
 type CreateOLAPPartitionsRow struct {
-	RunCreated    int32 `json:"run_created"`
-	EventCreated  int32 `json:"event_created"`
-	MinuteCreated int32 `json:"minute_created"`
+	RunCreated         int32 `json:"run_created"`
+	EventCreated       int32 `json:"event_created"`
+	MinuteCreated      int32 `json:"minute_created"`
+	SpanCreated        int32 `json:"span_created"`
+	TraceLookupCreated int32 `json:"trace_lookup_created"`
 }
 
 // The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
 // few times each and the aggregate rows on every compaction of their minute, so their partitions
-// keep room for the updates; an event row never is. The aggregate's day is the run table's: a
-// run's bucket is in the day its id falls in. Each function returns 1 when this call created the
-// partition, 0 when it existed.
+// keep room for the updates; an event row never is, nor a span or a trace lookup row. The
+// aggregate's day is the run table's: a run's bucket is in the day its id falls in; a span's day
+// is its start time's, a lookup row's the run id's. Each function returns 1 when this call created
+// the partition, 0 when it existed.
 func (q *Queries) CreateOLAPPartitions(ctx context.Context, db DBTX, targetDate pgtype.Date) (*CreateOLAPPartitionsRow, error) {
 	row := db.QueryRow(ctx, createOLAPPartitions, targetDate)
 	var i CreateOLAPPartitionsRow
-	err := row.Scan(&i.RunCreated, &i.EventCreated, &i.MinuteCreated)
+	err := row.Scan(
+		&i.RunCreated,
+		&i.EventCreated,
+		&i.MinuteCreated,
+		&i.SpanCreated,
+		&i.TraceLookupCreated,
+	)
 	return &i, err
 }
 
@@ -971,10 +982,55 @@ func (q *Queries) ListOLAPEvents(ctx context.Context, db DBTX, arg ListOLAPEvent
 	return items, nil
 }
 
+const listOLAPEventsByIDs = `-- name: ListOLAPEventsByIDs :many
+SELECT
+    tenant_id, tenant_namespace_id, last_event_id, chunk_id, id, key, scope, additional_metadata
+FROM
+    v2_olap_event
+WHERE
+    tenant_id = $1::uuid
+    AND id = ANY($2::uuid[])
+`
+
+type ListOLAPEventsByIDsParams struct {
+	TenantID uuid.UUID   `json:"tenant_id"`
+	Ids      []uuid.UUID `json:"ids"`
+}
+
+// Event rows by id (the writer's engine spans of the runs an event triggered: its key and metadata).
+func (q *Queries) ListOLAPEventsByIDs(ctx context.Context, db DBTX, arg ListOLAPEventsByIDsParams) ([]*V2OlapEvent, error) {
+	rows, err := db.Query(ctx, listOLAPEventsByIDs, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2OlapEvent
+	for rows.Next() {
+		var i V2OlapEvent
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.TenantNamespaceID,
+			&i.LastEventID,
+			&i.ChunkID,
+			&i.ID,
+			&i.Key,
+			&i.Scope,
+			&i.AdditionalMetadata,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOLAPPartitionsBefore = `-- name: ListOLAPPartitionsBefore :many
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event', 'v2_otel_span', 'v2_otel_trace_lookup']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,
@@ -1013,11 +1069,12 @@ type ListOLAPPartitionsBeforeRow struct {
 	Detached      bool   `json:"detached"`
 }
 
-// Retention: the day partitions of the three OLAP tables whose day ended at or before the date, by
-// day, a day's three in the order aggregate, run, event, so that a pass that stops short leaves a
-// day of runs without its counts (uncounted until the next pass) rather than a day of counts
-// without its runs; then, detached, the day tables of the three a previous pass detached and did
-// not get to drop (they are not in pg_inherits any more, whatever their day).
+// Retention: the day partitions of the OLAP tables whose day ended at or before the date, by day, a
+// day's tables in the order aggregate, run, event, spans, trace lookups, so that a pass that stops
+// short leaves a day of runs without its counts (uncounted until the next pass) rather than a day
+// of counts without its runs, and a day of spans without their lookups rather than lookups that
+// name no span; then, detached, the day tables a previous pass detached and did not get to drop
+// (they are not in pg_inherits any more, whatever their day).
 func (q *Queries) ListOLAPPartitionsBefore(ctx context.Context, db DBTX, before pgtype.Date) ([]*ListOLAPPartitionsBeforeRow, error) {
 	rows, err := db.Query(ctx, listOLAPPartitionsBefore, before)
 	if err != nil {

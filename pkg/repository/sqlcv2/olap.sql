@@ -276,23 +276,27 @@ WHERE
 -- name: CreateOLAPPartitions :one
 -- The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
 -- few times each and the aggregate rows on every compaction of their minute, so their partitions
--- keep room for the updates; an event row never is. The aggregate's day is the run table's: a
--- run's bucket is in the day its id falls in. Each function returns 1 when this call created the
--- partition, 0 when it existed.
+-- keep room for the updates; an event row never is, nor a span or a trace lookup row. The
+-- aggregate's day is the run table's: a run's bucket is in the day its id falls in; a span's day
+-- is its start time's, a lookup row's the run id's. Each function returns 1 when this call created
+-- the partition, 0 when it existed.
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', @target_date::date, 70)::integer AS run_created,
     create_v2_uuid7_range_partition('v2_olap_event', @target_date::date)::integer AS event_created,
-    create_v2_range_partition('v2_olap_run_minute', @target_date::date, 70)::integer AS minute_created;
+    create_v2_range_partition('v2_olap_run_minute', @target_date::date, 70)::integer AS minute_created,
+    create_v2_range_partition('v2_otel_span', @target_date::date)::integer AS span_created,
+    create_v2_uuid7_range_partition('v2_otel_trace_lookup', @target_date::date)::integer AS trace_lookup_created;
 
 -- name: ListOLAPPartitionsBefore :many
--- Retention: the day partitions of the three OLAP tables whose day ended at or before the date, by
--- day, a day's three in the order aggregate, run, event, so that a pass that stops short leaves a
--- day of runs without its counts (uncounted until the next pass) rather than a day of counts
--- without its runs; then, detached, the day tables of the three a previous pass detached and did
--- not get to drop (they are not in pg_inherits any more, whatever their day).
+-- Retention: the day partitions of the OLAP tables whose day ended at or before the date, by day, a
+-- day's tables in the order aggregate, run, event, spans, trace lookups, so that a pass that stops
+-- short leaves a day of runs without its counts (uncounted until the next pass) rather than a day
+-- of counts without its runs, and a day of spans without their lookups rather than lookups that
+-- name no span; then, detached, the day tables a previous pass detached and did not get to drop
+-- (they are not in pg_inherits any more, whatever their day).
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event', 'v2_otel_span', 'v2_otel_trace_lookup']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,
@@ -874,6 +878,16 @@ FROM
 WHERE
     id = @id::uuid
     AND tenant_id = @tenant_id::uuid;
+
+-- name: ListOLAPEventsByIDs :many
+-- Event rows by id (the writer's engine spans of the runs an event triggered: its key and metadata).
+SELECT
+    *
+FROM
+    v2_olap_event
+WHERE
+    tenant_id = @tenant_id::uuid
+    AND id = ANY(@ids::uuid[]);
 
 -- name: ListOLAPEvents :many
 -- The events list, newest first: since / until are id bounds, keys and event_ids are optional

@@ -1047,7 +1047,7 @@ func (r *olapRepository) listRunsApply(ctx context.Context, tenantID uuid.UUID, 
 			return nil, 0, false, nil
 		}
 
-		if err := r.queueBatch(ctx, tx, p, n, t.rows, false); err != nil {
+		if err := r.queueBatch(ctx, tx, p, n, t.rows, false, nil); err != nil {
 			return nil, 0, false, err
 		}
 	}

@@ -644,6 +644,12 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		}
 	}()
 
+	// the v2 OLAP writer derives the engine spans of the runs it projects when observability is on
+	v2RepoOpts := []repov2.RepositoryOpt{
+		repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism),
+		repov2.WithTraces(cf.Observability.Enabled),
+	}
+
 	// the v2 repository, which the API's ingestor needs for the REST event paths of a v2 tenant
 	var v2Repo repov2.Repository
 
@@ -702,7 +708,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 			return nil, nil, err
 		}
 
-		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism))
+		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, v2RepoOpts...)
 
 		ing, err = ingestor.NewIngestor(
 			ingestor.WithMessageQueueV1(mqv1),
@@ -717,7 +723,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	}
 
 	if v2Repo == nil {
-		v2Repo = repov2.NewRepository(v2Pool, nil, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism))
+		v2Repo = repov2.NewRepository(v2Pool, nil, &l, v2RepoOpts...)
 	}
 
 	var alerter errors.Alerter

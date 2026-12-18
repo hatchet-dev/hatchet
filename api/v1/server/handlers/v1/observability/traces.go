@@ -38,6 +38,10 @@ func (t *V1ObservabilityService) V1ObservabilityGetTrace(ctx echo.Context, reque
 		offset = 0
 	}
 
+	if t.isV2(ctx.Request().Context(), tenant.ID) {
+		return t.getTraceV2(ctx, tenant.ID, request.Params.RunExternalId, limit, offset)
+	}
+
 	olap := t.config.V1.OLAP()
 
 	traceId, err := olap.LookUpTraceId(ctx.Request().Context(), tenant.ID, request.Params.RunExternalId)

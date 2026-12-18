@@ -49,12 +49,20 @@ type RepositoryOpt func(*repositoryOpts)
 
 type repositoryOpts struct {
 	olapChunkParallelism int
+	observers            olapObservers
 }
 
 // WithOLAPChunkParallelism is how many chunks of the log an OLAP read fans out to at once
 // (V2OLAPChunkParallelism); the default is defaultChunkParallelism.
 func WithOLAPChunkParallelism(n int) RepositoryOpt {
 	return func(o *repositoryOpts) { o.olapChunkParallelism = n }
+}
+
+// WithTraces has the OLAP writer derive the engine spans of the runs it projects (the engine's
+// observability is enabled, SERVER_OBSERVABILITY_ENABLED); off, the trace tables hold the SDKs'
+// spans alone.
+func WithTraces(enabled bool) RepositoryOpt {
+	return func(o *repositoryOpts) { o.observers.traces = enabled }
 }
 
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
@@ -85,7 +93,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		views:      views,
 		pool:       pool,
 		operators:  newOperatorRepository(shared),
-		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism),
+		olap:       newOLAPRepository(shared, configs, partitions, o.olapChunkParallelism, o.observers),
 	}
 }
 

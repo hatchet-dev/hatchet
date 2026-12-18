@@ -89,6 +89,14 @@ func (r *olapRepository) ensurePartitions(ctx context.Context, db sqlcv2.DBTX) (
 		if res.MinuteCreated > 0 {
 			created = append(created, "v2_olap_run_minute_"+suffix)
 		}
+
+		if res.SpanCreated > 0 {
+			created = append(created, "v2_otel_span_"+suffix)
+		}
+
+		if res.TraceLookupCreated > 0 {
+			created = append(created, "v2_otel_trace_lookup_"+suffix)
+		}
 	}
 
 	return created, nil

@@ -3,11 +3,8 @@ package olap
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,41 +67,6 @@ func (tc *OLAPControllerImpl) writeEngineSpans(ctx context.Context, tenantId uui
 	if err := olapRepo.CreateSpanLookupTableEntries(ctx, tenantId, opts); err != nil {
 		tc.l.Error().Ctx(ctx).Err(err).Str("kind", label).Msg("could not write engine span lookup entries")
 	}
-}
-
-var engineResourceAttrs []byte
-
-func init() {
-	engineResourceAttrs, _ = json.Marshal(map[string]string{
-		"service.name": "hatchet-engine",
-	})
-}
-
-func newEngineSpan(tenantId uuid.UUID, name string, traceID, spanID, parentSpanID []byte, startNano, endNano uint64, attrs []byte) *v1.SpanData {
-	return &v1.SpanData{
-		TenantID:             tenantId,
-		TraceID:              traceID,
-		SpanID:               spanID,
-		ParentSpanID:         parentSpanID,
-		Name:                 name,
-		Kind:                 tracev1.Span_SPAN_KIND_INTERNAL,
-		StartTimeUnixNano:    startNano,
-		EndTimeUnixNano:      endNano,
-		StatusCode:           tracev1.Status_STATUS_CODE_OK,
-		Attributes:           attrs,
-		ResourceAttributes:   engineResourceAttrs,
-		InstrumentationScope: "hatchet-engine",
-	}
-}
-
-func deriveEventSpanID(eventExternalID, workflowRunExternalID uuid.UUID) []byte {
-	return v1.DeriveIDBytes(8, []byte("hatchet-engine-evt-span:"), eventExternalID[:], workflowRunExternalID[:])
-}
-
-func deriveStepRunSpanID(stepRunExternalID uuid.UUID, retryCount int32, spanType string) []byte {
-	rc := make([]byte, 4)
-	binary.BigEndian.PutUint32(rc, uint32(retryCount)) // nolint:gosec
-	return v1.DeriveIDBytes(8, []byte("hatchet-engine-sr-span:"), stepRunExternalID[:], rc, []byte(spanType))
 }
 
 func parseSourceInfo(additionalMetadata []byte) (wfRunID, stepRunID uuid.UUID, ok bool) {
@@ -197,68 +159,8 @@ func resolveTraceIDFromParent(pi *parentInfo, workflowRunExternalID uuid.UUID) [
 	return v1.DeriveWorkflowRunTraceID(workflowRunExternalID)
 }
 
-// traceIDFromTraceparent extracts the trace_id bytes from a traceparent stored
-// in additionalMetadata. Returns nil when no valid traceparent is present.
-func traceIDFromTraceparent(additionalMetadata []byte) []byte {
-	if len(additionalMetadata) == 0 {
-		return nil
-	}
-
-	var meta map[string]interface{}
-	if err := json.Unmarshal(additionalMetadata, &meta); err != nil {
-		return nil
-	}
-
-	tp, _ := meta["traceparent"].(string)
-	if tp == "" {
-		return nil
-	}
-
-	parts := strings.Split(tp, "-")
-	if len(parts) != 4 || len(parts[1]) != 32 {
-		return nil
-	}
-
-	b, err := hex.DecodeString(parts[1])
-	if err != nil {
-		return nil
-	}
-
-	return b
-}
-
-// spanIDFromTraceparent extracts the span_id bytes from a traceparent in
-// metadata. Used to recover the SDK producer span_id for parent linkage.
-func spanIDFromTraceparent(additionalMetadata []byte) []byte {
-	if len(additionalMetadata) == 0 {
-		return nil
-	}
-
-	var meta map[string]interface{}
-	if err := json.Unmarshal(additionalMetadata, &meta); err != nil {
-		return nil
-	}
-
-	tp, _ := meta["traceparent"].(string)
-	if tp == "" {
-		return nil
-	}
-
-	parts := strings.Split(tp, "-")
-	if len(parts) != 4 || len(parts[2]) != 16 {
-		return nil
-	}
-
-	b, err := hex.DecodeString(parts[2])
-	if err != nil {
-		return nil
-	}
-
-	return b
-}
-
 func resolveTraceID(additionalMetadata []byte, workflowRunExternalID uuid.UUID) []byte {
-	if traceID := traceIDFromTraceparent(additionalMetadata); traceID != nil {
+	if traceID := v1.TraceIDFromTraceparent(additionalMetadata); traceID != nil {
 		return traceID
 	}
 	return resolveTraceIDFromParent(parseParentInfo(additionalMetadata), workflowRunExternalID)
@@ -287,27 +189,27 @@ func buildWorkflowRunRootSpan(
 			// ancestor workflow — not an SDK OTel producer span.
 			// FIXME: this is incrementally better than the previous behavior, but still not perfect.
 			// We will not nest this under the run span from the sdk.
-			parentSpanID = deriveStepRunSpanID(pi.stepRunID, 0, "step_run")
+			parentSpanID = v1.DeriveStepRunSpanID(pi.stepRunID, 0, "step_run")
 		} else if pi.isEvent && pi.eventID != uuid.Nil {
 			// When the SDK injected a traceparent, the bridge event span
 			// uses the triggered run's own ID (buildEventSpan path).
 			// Without a traceparent, match the event_emitted span which
 			// uses the source run's ID.
 			evtWfRunID := pi.wfRunID
-			if evtWfRunID == uuid.Nil || traceIDFromTraceparent(additionalMetadata) != nil {
+			if evtWfRunID == uuid.Nil || v1.TraceIDFromTraceparent(additionalMetadata) != nil {
 				evtWfRunID = workflowRunExternalID
 			}
-			parentSpanID = deriveEventSpanID(pi.eventID, evtWfRunID)
+			parentSpanID = v1.DeriveEventSpanID(pi.eventID, evtWfRunID)
 		}
 	}
 
 	// If the SDK injected a traceparent, use its trace_id and set the SDK
 	// producer span as the parent of this engine root span.
-	if sdkTraceID := traceIDFromTraceparent(additionalMetadata); sdkTraceID != nil {
+	if sdkTraceID := v1.TraceIDFromTraceparent(additionalMetadata); sdkTraceID != nil {
 		traceID = sdkTraceID
 
 		if parentSpanID == nil {
-			if sdkParent := spanIDFromTraceparent(additionalMetadata); sdkParent != nil && !bytes.Equal(sdkParent, spanID) {
+			if sdkParent := v1.SpanIDFromTraceparent(additionalMetadata); sdkParent != nil && !bytes.Equal(sdkParent, spanID) {
 				parentSpanID = sdkParent
 			}
 		}
@@ -321,7 +223,7 @@ func buildWorkflowRunRootSpan(
 	})
 
 	ts := safeUint64(insertedAt.UnixNano())
-	span := newEngineSpan(tenantId, "hatchet.engine.workflow_run", traceID, spanID, parentSpanID, ts, ts, attrs)
+	span := v1.NewEngineSpan(tenantId, "hatchet.engine.workflow_run", traceID, spanID, parentSpanID, ts, ts, attrs)
 	wfRunID := workflowRunExternalID
 	span.WorkflowRunID = &wfRunID
 	return span
@@ -344,16 +246,16 @@ func buildEventSpan(
 	traceID := v1.DeriveWorkflowRunTraceID(workflowRunExternalID)
 	var parentSpanID []byte
 
-	if sdkTraceID := traceIDFromTraceparent(eventAdditionalMetadata); sdkTraceID != nil {
+	if sdkTraceID := v1.TraceIDFromTraceparent(eventAdditionalMetadata); sdkTraceID != nil {
 		traceID = sdkTraceID
-		parentSpanID = spanIDFromTraceparent(eventAdditionalMetadata)
+		parentSpanID = v1.SpanIDFromTraceparent(eventAdditionalMetadata)
 	}
 
 	ts := safeUint64(eventSeenAt.UnixNano())
-	span := newEngineSpan(
+	span := v1.NewEngineSpan(
 		tenantId, "hatchet.engine.event",
 		traceID,
-		deriveEventSpanID(eventExternalID, workflowRunExternalID),
+		v1.DeriveEventSpanID(eventExternalID, workflowRunExternalID),
 		parentSpanID, ts, ts, attrs,
 	)
 	wfRunID := workflowRunExternalID
@@ -383,11 +285,11 @@ func buildEventEmittedSpan(
 	attrs, _ := json.Marshal(attrMap)
 
 	ts := safeUint64(eventSeenAt.UnixNano())
-	span := newEngineSpan(
+	span := v1.NewEngineSpan(
 		tenantId, "hatchet.engine.event_emitted",
 		v1.DeriveWorkflowRunTraceID(sourceWorkflowRunExternalID),
-		deriveEventSpanID(eventExternalID, sourceWorkflowRunExternalID),
-		deriveStepRunSpanID(sourceStepRunExternalID, 0, "step_run"),
+		v1.DeriveEventSpanID(eventExternalID, sourceWorkflowRunExternalID),
+		v1.DeriveStepRunSpanID(sourceStepRunExternalID, 0, "step_run"),
 		ts, ts, attrs,
 	)
 	wfRunID := sourceWorkflowRunExternalID
@@ -456,10 +358,10 @@ func (tc *OLAPControllerImpl) buildQueuedSpan(tenantId uuid.UUID, e engineSpanEv
 	attrs := buildEngineSpanAttributes(e)
 	traceID := resolveTraceID(e.additionalMetadata, e.workflowRunID)
 
-	span := newEngineSpan(
+	span := v1.NewEngineSpan(
 		tenantId, "hatchet.engine.queued",
 		traceID,
-		deriveStepRunSpanID(e.externalID, e.retryCount, "queued"),
+		v1.DeriveStepRunSpanID(e.externalID, e.retryCount, "queued"),
 		v1.DeriveWorkflowRunSpanID(e.workflowRunID),
 		safeUint64(e.insertedAt.UnixNano()),
 		safeUint64(e.eventTimestamp.UnixNano()),
@@ -524,10 +426,10 @@ func (tc *OLAPControllerImpl) buildStepRunSpans(ctx context.Context, tenantId uu
 		attrs := buildEngineSpanAttributes(e)
 		traceID := resolveTraceID(e.additionalMetadata, e.workflowRunID)
 
-		span := newEngineSpan(
+		span := v1.NewEngineSpan(
 			tenantId, "hatchet.engine.start_step_run",
 			traceID,
-			deriveStepRunSpanID(e.externalID, e.retryCount, "step_run"),
+			v1.DeriveStepRunSpanID(e.externalID, e.retryCount, "step_run"),
 			v1.DeriveWorkflowRunSpanID(e.workflowRunID),
 			safeUint64(startTime.UnixNano()),
 			safeUint64(e.eventTimestamp.UnixNano()),

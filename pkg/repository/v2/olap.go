@@ -91,6 +91,14 @@ type OLAPRepository interface {
 	// GetWorker is one worker by id alone (the populator learns the tenant from the row), nil when
 	// there is none.
 	GetWorker(ctx context.Context, id uuid.UUID) (*WorkerRow, error)
+
+	// CreateSpans stores the spans an SDK exported to the engine's OTLP endpoint, and the lookup
+	// rows from their runs to the trace (section 9 of sql/schema/v2.sql, olap_traces.go).
+	CreateSpans(ctx context.Context, tenantID uuid.UUID, spans []*repository.SpanData) error
+	// LookUpTraceID is the trace a run is in: the highest attempt's newest; pgx.ErrNoRows when none.
+	LookUpTraceID(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error)
+	// ListSpansByTraceID is a page of a trace's spans by start time, as the API renders them.
+	ListSpansByTraceID(ctx context.Context, tenantID uuid.UUID, traceID []byte, offset, limit int64) (*repository.ListSpansResult, error)
 }
 
 // ListWorkersOpts are v1's worker list filters (ListWorkersOpts in pkg/repository).
@@ -443,16 +451,19 @@ type olapRepository struct {
 	retainedReadAt time.Time
 
 	offloadedOnce sync.Once
+
+	// observers is what Apply reports beyond the tables: the engine spans and the tenant metrics
+	observers olapObservers
 }
 
-func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, partitions *PartitionCache, chunkParallelism int) OLAPRepository {
+func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, partitions *PartitionCache, chunkParallelism int, observers olapObservers) OLAPRepository {
 	versions, _ := lru.New[uuid.UUID, *TaskVersionInfo](versionCacheSize)
 
 	if chunkParallelism <= 0 {
 		chunkParallelism = defaultChunkParallelism
 	}
 
-	return &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask)}
+	return &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask), observers: observers}
 }
 
 // Status of each lifecycle kind, and whether it is the final one.
@@ -472,8 +483,9 @@ var lifecycleStatus = map[EventKind]sqlcv2.V2OlapRunStatus{
 // in pending.
 func (r *olapRepository) Apply(ctx context.Context, ns Namespace, rows []EventRow) error {
 	p := NewPipeline()
+	sb := r.newSpanBatch(ns)
 
-	if err := r.queueBatch(ctx, r.pool, p, ns, rows, true); err != nil {
+	if err := r.queueBatch(ctx, r.pool, p, ns, rows, true, sb); err != nil {
 		return err
 	}
 
@@ -481,14 +493,22 @@ func (r *olapRepository) Apply(ctx context.Context, ns Namespace, rows []EventRo
 		return err
 	}
 
-	return p.Close()
+	if err := p.Close(); err != nil {
+		return err
+	}
+
+	// the engine spans and the tenant metrics of what was applied, after the batch and outside it
+	r.observe(ctx, sb)
+
+	return nil
 }
 
 // queueBatch queues the statements that project one namespace batch onto p. With hold, a lifecycle
 // event of a task that has no row (looked up through db) waits in pending for its TASK_CREATED, as the
 // writer needs; without it (a read applying the tail in its own transaction, 05b-olap-core.md
-// mechanic A) such an event is queued anyway and its guarded update matches nothing.
-func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipeline, ns Namespace, rows []EventRow, hold bool) error {
+// mechanic A) such an event is queued anyway and its guarded update matches nothing. sb, when not nil,
+// collects what the observers need of the batch (olap_traces.go).
+func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipeline, ns Namespace, rows []EventRow, hold bool, sb *spanBatch) error {
 	var (
 		created   []EventRow
 		lifecycle []EventRow
@@ -554,6 +574,8 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 			Scope:              pgtype.Text{String: derefString(h.Scope), Valid: h.Scope != nil},
 			AdditionalMetadata: h.AdditionalMetadata,
 		}})
+
+		sb.addEvent(row.TopicID, &h)
 	}
 
 	headers := make(map[int64]*TaskCreatedHeader, len(created))
@@ -618,6 +640,8 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 		if h.Trigger != nil {
 			trigger = &h.Trigger.EventID
 		}
+
+		sb.addCreated(row, h, v)
 
 		r.queries.InsertOLAPRun(ctx, p.DB(), []sqlcv2.InsertOLAPRunParams{{
 			TenantID:           ns.TenantID,
@@ -693,7 +717,7 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 			continue
 		}
 
-		if err := r.queueLifecycle(ctx, p, row); err != nil {
+		if err := r.queueLifecycle(ctx, p, row, sb); err != nil {
 			return err
 		}
 	}
@@ -703,13 +727,15 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 
 // queueLifecycle queues the guarded update one lifecycle event is (an if chain: a switch on the kind
 // would have to name every event kind, and only five kinds have an update).
-func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row EventRow) error {
+func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row EventRow, sb *spanBatch) error {
 	if row.Kind == EventKindTaskAssigned {
 		var h TaskAssignedHeader
 
 		if err := json.Unmarshal(row.Header, &h); err != nil {
 			return fmt.Errorf("event %d: bad TASK_ASSIGNED header: %w", row.ID, err)
 		}
+
+		sb.addAssigned(row, &h)
 
 		r.queries.UpdateOLAPRunAssigned(ctx, p.DB(), []sqlcv2.UpdateOLAPRunAssignedParams{{
 			WorkerID: h.WorkerID,
@@ -727,6 +753,8 @@ func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row Ev
 			return fmt.Errorf("event %d: bad TASK_STARTED header: %w", row.ID, err)
 		}
 
+		sb.addStarted(row, &h)
+
 		r.queries.UpdateOLAPRunStarted(ctx, p.DB(), []sqlcv2.UpdateOLAPRunStartedParams{{
 			EventID: row.ID,
 			At:      pgtype.Timestamptz{Time: reportTime(h.At, row.InsertedAt), Valid: true},
@@ -737,6 +765,16 @@ func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row Ev
 	}
 
 	if row.Kind == EventKindTaskRequeued {
+		if sb != nil {
+			var h TaskRequeuedHeader
+
+			if err := json.Unmarshal(row.Header, &h); err != nil {
+				return fmt.Errorf("event %d: bad TASK_REQUEUED header: %w", row.ID, err)
+			}
+
+			sb.addRequeued(row, &h)
+		}
+
 		r.queries.UpdateOLAPRunRequeued(ctx, p.DB(), []sqlcv2.UpdateOLAPRunRequeuedParams{{
 			EventID: row.ID,
 			ID:      row.TopicID,
@@ -751,6 +789,8 @@ func (r *olapRepository) queueLifecycle(ctx context.Context, p *Pipeline, row Ev
 		if err := json.Unmarshal(row.Header, &h); err != nil {
 			return fmt.Errorf("event %d: bad final header: %w", row.ID, err)
 		}
+
+		sb.addFinal(row, &h)
 
 		r.queries.UpdateOLAPRunFinal(ctx, p.DB(), []sqlcv2.UpdateOLAPRunFinalParams{{
 			Status:  lifecycleStatus[row.Kind],
