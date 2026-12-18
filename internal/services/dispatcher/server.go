@@ -39,6 +39,10 @@ func (s *DispatcherImpl) Register(ctx context.Context, request *contracts.Worker
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
 
+	if s.isV2(ctx, tenant) {
+		return s.v2.Register(ctx, tenantId, request)
+	}
+
 	s.l.Debug().Ctx(ctx).Msgf("Received register request from ID %s with actions %v", request.WorkerName, request.Actions)
 
 	svcs := request.Services
@@ -132,6 +136,11 @@ func (s *DispatcherImpl) Register(ctx context.Context, request *contracts.Worker
 
 func (s *DispatcherImpl) UpsertWorkerLabels(ctx context.Context, request *contracts.UpsertWorkerLabelsRequest) (*contracts.UpsertWorkerLabelsResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.UpsertWorkerLabels(ctx, tenant.ID, request)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Create)
 	workerId, err := uuid.Parse(request.WorkerId)
 
@@ -196,6 +205,11 @@ func (s *DispatcherImpl) Listen(ctx context.Context, request *contracts.WorkerLi
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Listen(ctx, tenantId, request, stream.Send)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Listen)
 	sessionId := uuid.New()
 	workerId, err := uuid.Parse(request.WorkerId)
@@ -324,6 +338,11 @@ func (s *DispatcherImpl) ListenV2(ctx context.Context, request *contracts.Worker
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Listen(ctx, tenantId, request, stream.Send)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Listen)
 	sessionId := uuid.New()
 	workerId, err := uuid.Parse(request.WorkerId)
@@ -438,6 +457,11 @@ func (s *DispatcherImpl) Heartbeat(ctx context.Context, req *contracts.Heartbeat
 
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Heartbeat(ctx, tenantId, req)
+	}
+
 	workerId, err := uuid.Parse(req.WorkerId)
 
 	if err != nil {
@@ -501,18 +525,32 @@ func (s *DispatcherImpl) Heartbeat(ctx context.Context, req *contracts.Heartbeat
 
 func (s *DispatcherImpl) ReleaseSlot(ctx context.Context, req *contracts.ReleaseSlotRequest) (*contracts.ReleaseSlotResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.ReleaseSlot(ctx, tenant.ID, req)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Release)
 	return s.releaseSlot(ctx, tenant, req)
 }
 
 func (s *DispatcherImpl) RestoreEvictedTask(ctx context.Context, req *contracts.RestoreEvictedTaskRequest) (*contracts.RestoreEvictedTaskResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.RestoreEvictedTask(ctx, tenant.ID, req)
+	}
+
 	s.analytics.Count(ctx, analytics.DurableTask, analytics.Restore)
 
 	return s.restoreEvictedTask(ctx, tenant, req)
 }
 
 func (s *DispatcherImpl) SubscribeToWorkflowEvents(ctx context.Context, request *contracts.SubscribeToWorkflowEventsRequest, connectStream *connect.ServerStream[contracts.WorkflowEvent]) error {
+	if tenant, ok := ctx.Value("tenant").(*sqlcv1.Tenant); ok && s.isV2(ctx, tenant) {
+		return s.v2.SubscribeToWorkflowEvents(ctx, tenant.ID, request, connectStream.Send)
+	}
+
 	// other goroutines send on this stream; Close runs after every other deferred call and
 	// before the handler returns, so no send can reach the stream once the handler is done
 	stream := rpcstream.NewSender[contracts.WorkflowEvent](ctx, connectStream)
@@ -621,6 +659,10 @@ func calculateResultsSize(results []*contracts.StepRunResult) (totalSize int, si
 }
 
 func (s *DispatcherImpl) SubscribeToWorkflowRuns(ctx context.Context, connectStream *connect.BidiStream[contracts.SubscribeToWorkflowRunsRequest, contracts.WorkflowRunEvent]) error {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.v2.SubscribeToWorkflowRuns(ctx, tenant.ID, connectStream.Receive, connectStream.Send)
+	}
+
 	// other goroutines send on this stream; Close runs after every other deferred call and
 	// before the handler returns, so no send can reach the stream once the handler is done
 	stream := rpcstream.NewSender[contracts.WorkflowRunEvent](ctx, connectStream)
@@ -673,24 +715,45 @@ func waitFor(wg *sync.WaitGroup, timeout time.Duration, l *zerolog.Logger) {
 }
 
 func (s *DispatcherImpl) SendStepActionEvent(ctx context.Context, request *contracts.StepActionEvent) (*contracts.ActionEventResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.v2.SendStepActionEvent(ctx, tenant.ID, request)
+	}
+
 	return s.sendStepActionEventV1(ctx, request)
 }
 
 func (s *DispatcherImpl) SendBatchActionEvent(ctx context.Context, request *contracts.BatchActionEvent) (*contracts.ActionEventResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.v2.SendBatchActionEvent(ctx, tenant.ID, request)
+	}
+
 	return s.sendBatchActionEventV1(ctx, request)
 }
 
 func (s *DispatcherImpl) SendGroupKeyActionEvent(ctx context.Context, request *contracts.GroupKeyActionEvent) (*contracts.ActionEventResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.v2.SendGroupKeyActionEvent(ctx, tenant.ID, request)
+	}
+
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("SendGroupKeyActionEvent is not implemented in engine version v1"))
 }
 
 func (s *DispatcherImpl) PutOverridesData(ctx context.Context, request *contracts.OverridesData) (*contracts.OverridesDataResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.v2.PutOverridesData(ctx, tenant.ID, request)
+	}
+
 	return &contracts.OverridesDataResponse{}, nil
 }
 
 func (s *DispatcherImpl) Unsubscribe(ctx context.Context, request *contracts.WorkerUnsubscribeRequest) (*contracts.WorkerUnsubscribeResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
 	tenantId := tenant.ID
+
+	if s.isV2(ctx, tenant) {
+		return s.v2.Unsubscribe(ctx, tenantId, request)
+	}
+
 	s.analytics.Count(ctx, analytics.Worker, analytics.Delete)
 
 	workerId, err := uuid.Parse(request.WorkerId)
@@ -717,6 +780,11 @@ func (s *DispatcherImpl) Unsubscribe(ctx context.Context, request *contracts.Wor
 
 func (d *DispatcherImpl) RefreshTimeout(ctx context.Context, request *contracts.RefreshTimeoutRequest) (*contracts.RefreshTimeoutResponse, error) {
 	tenant := ctx.Value("tenant").(*sqlcv1.Tenant)
+
+	if d.isV2(ctx, tenant) {
+		return d.v2.RefreshTimeout(ctx, tenant.ID, request)
+	}
+
 	return d.refreshTimeoutV1(ctx, tenant, request)
 }
 
@@ -739,6 +807,10 @@ func UnmarshalPayload[T any](payload interface{}) (T, error) {
 }
 
 func (s *DispatcherImpl) GetVersion(ctx context.Context, req *contracts.GetVersionRequest) (*contracts.GetVersionResponse, error) {
+	if tenant := ctx.Value("tenant").(*sqlcv1.Tenant); s.isV2(ctx, tenant) {
+		return s.v2.GetVersion(ctx, tenant.ID, req)
+	}
+
 	return &contracts.GetVersionResponse{
 		Version: s.version,
 	}, nil
