@@ -220,9 +220,15 @@ func TestListQueueItemsIncludesItemCommittedBelowMinId(t *testing.T) {
 	require.Equal(t, second.ID, queue.getMinId().Int64)
 	require.NoError(t, slowTx.Commit(ctx))
 
-	listed, err := queue.ListQueueItems(ctx, 100)
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
+	// The first empty read recomputes the bound in the background, and a later read uses it.
+	var listed []*sqlcv1.V1QueueItem
+
+	require.Eventually(t, func() bool {
+		listed, err = queue.ListQueueItems(ctx, 100)
+
+		return err == nil && len(listed) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
 	assert.Equal(t, committedLate.ID, listed[0].ID)
 }
 
