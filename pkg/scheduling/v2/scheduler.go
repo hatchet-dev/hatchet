@@ -68,7 +68,8 @@ type scheduler struct {
 	timers      timers
 	waitsUntil  time.Time
 	waitHorizon time.Duration
-	// ready are the satisfied waits whose DURABLE_ENTRY_SATISFIED has not been read back
+	// ready are the waits with a satisfied or-group whose DURABLE_ENTRY_SATISFIED has not been
+	// read back
 	ready map[waitKey]*wait
 	// waitTombstones are the satisfied waits, by their DURABLE_ENTRY_SATISFIED: a registration
 	// delivered after it must not hold the wait again (see tombstones)

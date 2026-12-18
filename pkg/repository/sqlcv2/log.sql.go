@@ -110,3 +110,59 @@ func (q *Queries) ListTopicEvents(ctx context.Context, db DBTX, arg ListTopicEve
 	}
 	return items, nil
 }
+
+const listTopicEventsOfKindAfter = `-- name: ListTopicEventsOfKindAfter :many
+SELECT
+    id,
+    kind,
+    payload
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = $1::bigint
+    AND topic_id = $2::uuid
+    AND kind = $3::smallint
+    AND id > $4::bigint
+ORDER BY
+    id
+`
+
+type ListTopicEventsOfKindAfterParams struct {
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	TopicID           uuid.UUID `json:"topic_id"`
+	Kind              int16     `json:"kind"`
+	AfterID           int64     `json:"after_id"`
+}
+
+type ListTopicEventsOfKindAfterRow struct {
+	ID      int64  `json:"id"`
+	Kind    int16  `json:"kind"`
+	Payload []byte `json:"payload"`
+}
+
+// A topic's events of one kind in one chunk past an event, in order: a wait's DURABLE_ENTRY_SATISFIED
+// events above the event that registered it.
+func (q *Queries) ListTopicEventsOfKindAfter(ctx context.Context, db DBTX, arg ListTopicEventsOfKindAfterParams) ([]*ListTopicEventsOfKindAfterRow, error) {
+	rows, err := db.Query(ctx, listTopicEventsOfKindAfter,
+		arg.TenantNamespaceID,
+		arg.TopicID,
+		arg.Kind,
+		arg.AfterID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*ListTopicEventsOfKindAfterRow
+	for rows.Next() {
+		var i ListTopicEventsOfKindAfterRow
+		if err := rows.Scan(&i.ID, &i.Kind, &i.Payload); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

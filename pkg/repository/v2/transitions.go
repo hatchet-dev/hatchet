@@ -211,22 +211,29 @@ func (s *lockedRows) durable(id uuid.UUID, write durableWrite, invocation int32,
 	return nil
 }
 
-// satisfyWait checks the scheduler's satisfaction of a wait: valid while the wait still has its
-// conditions, which the satisfaction deletes.
-func (s *lockedRows) satisfyWait(id uuid.UUID, node int64) error {
+// satisfyWait checks the scheduler's satisfaction of one or-group of a wait: valid while the
+// group still has its conditions, which the satisfaction deletes. complete reports that the group
+// was the node's last open one, so the wait is done.
+func (s *lockedRows) satisfyWait(id uuid.UUID, node int64, group uuid.UUID) (complete bool, err error) {
 	if _, ok := s.durables[id]; !ok {
-		return refused(codeTaskNotActive, "durable task %s is not active", id)
+		return false, refused(codeTaskNotActive, "durable task %s is not active", id)
 	}
 
-	k := waitNode{taskID: id, nodeID: node}
+	k := waitGroup{taskID: id, nodeID: node, orGroupID: group}
 
 	if !s.waits[k] {
-		return refused(codeTaskNotActive, "durable task %s has no wait at node %d", id, node)
+		return false, refused(codeTaskNotActive, "durable task %s has no open group %s at node %d", id, group, node)
 	}
 
 	delete(s.waits, k)
 
-	return nil
+	for other := range s.waits {
+		if other.taskID == id && other.nodeID == node {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // workerDown checks a WORKER_DOWN: valid while the worker is up on the process whose stream the

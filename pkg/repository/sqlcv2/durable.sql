@@ -171,7 +171,8 @@ SELECT
     w.matched_event_id,
     w.sleep_until,
     w.registered_at,
-    w.last_event_id
+    w.last_event_id,
+    lower(w.chunk_ranges)::bigint AS chunk_id
 FROM
     v2_wait_condition w
 LEFT JOIN
@@ -220,7 +221,8 @@ SELECT
     w.matched_event_id,
     w.sleep_until,
     w.registered_at,
-    w.last_event_id
+    w.last_event_id,
+    lower(w.chunk_ranges)::bigint AS chunk_id
 FROM
     v2_wait_condition w
 JOIN

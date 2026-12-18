@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,14 +80,29 @@ type WorkerDown struct {
 	LastHeartbeatAt time.Time
 }
 
-// WaitSatisfied is the scheduler satisfying a durable task's wait on sleeps and user events: Result
-// is the body of its DURABLE_ENTRY_SATISFIED, what the worker gets.
+// WaitSatisfied is the scheduler satisfying one or-group of a durable task's wait on sleeps and
+// user events: a condition of OrGroupID fired. Complete is the scheduler's view that the group is
+// the node's last open one, so the wait is done; the write decides from the rows, and the event it
+// appends says which. Result and Events are the contributions the scheduler holds in memory: the
+// group's for a group that leaves others open, every group it holds for a complete one, which are
+// Groups. A wait may have groups whose contribution the scheduler never held (HistoryInLog): one
+// held from the rows of a snapshot after a group was satisfied, or one whose group's event was
+// read back without its firing. Their contributions are in the log alone, the DURABLE_ENTRY_SATISFIED
+// events on the task's topic above the registering event, RegisteredBy in RegisteredChunkID,
+// which the write reads when the wait completes.
 type WaitSatisfied struct {
-	TaskID uuid.UUID
-	NodeID int64
-	Result []byte
+	TaskID    uuid.UUID
+	NodeID    int64
+	OrGroupID uuid.UUID
+	Complete  bool
+	Result    []byte
 	// Events are the user events that satisfied conditions, whose payloads the result gets
 	Events []WaitEvent
+	Groups []uuid.UUID
+
+	HistoryInLog      bool
+	RegisteredBy      int64
+	RegisteredChunkID int64
 }
 
 // WaitEvent is a user event that satisfied a wait's condition.
@@ -459,9 +475,10 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) *writeOp {
 	return op
 }
 
-// satisfyWait writes the wait's DURABLE_ENTRY_SATISFIED, which holds only while its conditions are
-// still there: the task is not final and the wait was not satisfied already. The worker is told
-// once the scheduler has read the event back.
+// satisfyWait writes the DURABLE_ENTRY_SATISFIED of one or-group of the wait and deletes the
+// group's conditions, which holds only while they are still there: the task is not final and the
+// group was not satisfied already. The event of the node's last open group completes the wait,
+// with the whole result as its body; the worker is told once the scheduler has read it back.
 func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, error) {
 	result, err := ps.waitResult(ctx, ws)
 
@@ -469,47 +486,130 @@ func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, er
 		return nil, err
 	}
 
-	op := &writeOp{locks: locks{durables: []uuid.UUID{ws.TaskID}, waits: []waitNode{{taskID: ws.TaskID, nodeID: ws.NodeID}}}, quiet: true}
+	group := waitGroup{taskID: ws.TaskID, nodeID: ws.NodeID, orGroupID: ws.OrGroupID}
+	op := &writeOp{locks: locks{durables: []uuid.UUID{ws.TaskID}, waits: []waitGroup{group}}, quiet: true}
+
+	var (
+		complete bool
+		deleted  *sqlcv2.DeleteWaitGroupBatchResults
+	)
 
 	op.guard = func(s *lockedRows) error {
-		return s.satisfyWait(ws.TaskID, ws.NodeID)
+		var err error
+
+		if complete, err = s.satisfyWait(ws.TaskID, ws.NodeID, ws.OrGroupID); err != nil {
+			return err
+		}
+
+		// the rows decide; the scheduler's memory agreeing with them is the invariant this write keeps
+		if complete != ws.Complete {
+			ps.r.views.l.Error().Str("task_id", ws.TaskID.String()).Int64("node_id", ws.NodeID).Str("or_group_id", ws.OrGroupID.String()).Bool("rows_complete", complete).Msg("v2: a wait's open groups in memory differ from its rows")
+		}
+
+		return nil
 	}
 
 	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
-		header := DurableEntryHeader{NodeID: ws.NodeID, Order: s.nextSatisfiedOrder(ws.TaskID), Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
+		header := DurableEntryHeader{NodeID: ws.NodeID, OrGroupID: ws.OrGroupID, Complete: complete, Kind: DurableEntryKindWait, TaskID: ws.TaskID, ChunkID: ps.Placement.ChunkID}
+
+		if complete {
+			header.Order, header.Status = s.nextSatisfiedOrder(ws.TaskID), string(TaskFinalStatusCompleted)
+		}
 
 		if err := w.append(ctx, ps.vc.log, p, ws.TaskID, EventKindDurableEntrySatisfied, header, result); err != nil {
 			return err
 		}
 
-		// its returned order is the header's, which the scheduler reads from the event
-		ps.r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
-			EventSequence: ps.Placement.EventSequence,
-			ChunkID:       ps.Placement.ChunkID,
-			TaskID:        ws.TaskID,
-		}})
+		if complete {
+			// its returned order is the header's, which the scheduler reads from the event
+			ps.r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
+				EventSequence: ps.Placement.EventSequence,
+				ChunkID:       ps.Placement.ChunkID,
+				TaskID:        ws.TaskID,
+			}})
+		} else {
+			ps.r.queries.UpdateDurableTaskPointer(ctx, p.DB(), []sqlcv2.UpdateDurableTaskPointerParams{{
+				EventSequence: ps.Placement.EventSequence,
+				ChunkID:       ps.Placement.ChunkID,
+				TaskID:        ws.TaskID,
+			}})
+		}
 
-		ps.r.queries.DeleteWaitNode(ctx, p.DB(), []sqlcv2.DeleteWaitNodeParams{{TaskID: ws.TaskID, NodeID: ws.NodeID}})
+		deleted = ps.r.queries.DeleteWaitGroup(ctx, p.DB(), []sqlcv2.DeleteWaitGroupParams{{TaskID: ws.TaskID, NodeID: ws.NodeID, OrGroupID: ws.OrGroupID}})
 
 		return nil
+	}
+
+	// the delete's counts say the same as the guard did from the locked rows: deleted = 0 would be
+	// a group gone since, before = deleted the node's last group
+	op.read = func() error {
+		var err error
+
+		deleted.QueryRow(func(_ int, row *sqlcv2.DeleteWaitGroupRow, rowErr error) {
+			if rowErr != nil {
+				err = rowErr
+				return
+			}
+
+			if row.Deleted == 0 || (row.Before == row.Deleted) != complete {
+				ps.r.views.l.Error().Str("task_id", ws.TaskID.String()).Int64("node_id", ws.NodeID).Str("or_group_id", ws.OrGroupID.String()).Int32("deleted", row.Deleted).Int32("before", row.Before).Bool("complete", complete).Msg("v2: a wait group's delete disagrees with its guard")
+			}
+		})
+
+		return err
 	}
 
 	return op, nil
 }
 
-// waitResult is the wait's result with the payload of each user event that satisfied it, in v1's
-// shape: under the condition's action and readable key.
+// waitResultMap is a wait's result in v1's shape: the data of each satisfied condition under its
+// action and readable key.
+type waitResultMap map[string]map[string][]json.RawMessage
+
+func (m waitResultMap) add(action, key string, body json.RawMessage) {
+	if m[action] == nil {
+		m[action] = make(map[string][]json.RawMessage)
+	}
+
+	m[action][key] = append(m[action][key], body)
+}
+
+// fold adds another result's entries to m.
+func (m waitResultMap) fold(body []byte) error {
+	if len(body) == 0 {
+		return nil
+	}
+
+	var other waitResultMap
+
+	if err := json.Unmarshal(body, &other); err != nil {
+		return err
+	}
+
+	for action, byKey := range other {
+		for key, bodies := range byKey {
+			for _, b := range bodies {
+				m.add(action, key, b)
+			}
+		}
+	}
+
+	return nil
+}
+
+// waitResult is the group's or the wait's result with the payload of each user event that
+// satisfied it, in v1's shape: under the condition's action and readable key. For a complete wait
+// with groups the scheduler never held the contribution of, those are read from their events on
+// the task's topic.
 func (ps *pass) waitResult(ctx context.Context, ws WaitSatisfied) ([]byte, error) {
-	if len(ws.Events) == 0 {
+	if len(ws.Events) == 0 && !(ws.Complete && ws.HistoryInLog) {
 		return ws.Result, nil
 	}
 
-	out := make(map[string]map[string][]json.RawMessage)
+	out := make(waitResultMap)
 
-	if len(ws.Result) > 0 {
-		if err := json.Unmarshal(ws.Result, &out); err != nil {
-			return nil, err
-		}
+	if err := out.fold(ws.Result); err != nil {
+		return nil, err
 	}
 
 	for _, ev := range ws.Events {
@@ -523,14 +623,117 @@ func (ps *pass) waitResult(ctx context.Context, ws WaitSatisfied) ([]byte, error
 			body = []byte("{}")
 		}
 
-		if out[ev.Action] == nil {
-			out[ev.Action] = make(map[string][]json.RawMessage)
-		}
+		out.add(ev.Action, ev.ReadableDataKey, body)
+	}
 
-		out[ev.Action][ev.ReadableDataKey] = append(out[ev.Action][ev.ReadableDataKey], body)
+	if ws.Complete && ws.HistoryInLog {
+		if err := ps.foldEarlierGroups(ctx, ws, out); err != nil {
+			return nil, err
+		}
 	}
 
 	return json.Marshal(out)
+}
+
+// foldEarlierGroups adds to out what the or-groups the scheduler holds no contribution of
+// contributed. The registering event lists every group; the ones not in Groups were satisfied by
+// events on the task's topic above it, each with its contribution as the body. One read per
+// completion of a wait with such a group (HistoryInLog).
+func (ps *pass) foldEarlierGroups(ctx context.Context, ws WaitSatisfied, out waitResultMap) error {
+	header, _, err := ps.r.views.ReadEvent(ctx, ps.Placement.TenantNamespaceID, []int64{ws.RegisteredChunkID}, ws.TaskID, ws.RegisteredBy)
+
+	if err != nil {
+		return fmt.Errorf("could not read the event registering the wait of task %s at node %d: %w", ws.TaskID, ws.NodeID, err)
+	}
+
+	var registered DurableEntryHeader
+
+	if err := json.Unmarshal(header, &registered); err != nil {
+		return err
+	}
+
+	held := make(map[uuid.UUID]bool, len(ws.Groups))
+
+	for _, g := range ws.Groups {
+		held[g] = true
+	}
+
+	missing := make(map[uuid.UUID]bool)
+
+	for _, c := range registered.Conditions {
+		if !held[c.OrGroupID] {
+			missing[c.OrGroupID] = true
+		}
+	}
+
+	if len(missing) == 0 {
+		return nil
+	}
+
+	// the chunks the task's log was written to, the registering event's and later: an event may
+	// be placed in the chunk before the writer's (the sealing grace), so the row's ranges rather
+	// than a count from the registering chunk, and the id bound does the rest
+	ranges, err := ps.r.queries.GetDurableTaskChunks(ctx, ps.r.views.pool, ws.TaskID)
+
+	if err != nil {
+		return fmt.Errorf("could not read the chunks of durable task %s: %w", ws.TaskID, err)
+	}
+
+	chunks := durableChunks(ranges)
+
+	if n := len(chunks); n == 0 || chunks[n-1] < ps.Placement.ChunkID {
+		chunks = append(chunks, ps.Placement.ChunkID)
+	}
+
+	for _, chunk := range chunks {
+		if chunk < ws.RegisteredChunkID-1 || len(missing) == 0 {
+			continue
+		}
+
+		rows, err := ps.r.queries.ListTopicEventsOfKindAfter(ctx, sqlcv2.ChunkDB(ps.r.views.pool, chunk), sqlcv2.ListTopicEventsOfKindAfterParams{
+			TenantNamespaceID: ps.Placement.TenantNamespaceID,
+			TopicID:           ws.TaskID,
+			Kind:              int16(EventKindDurableEntrySatisfied),
+			AfterID:           ws.RegisteredBy,
+		})
+
+		if err != nil {
+			return fmt.Errorf("could not read the satisfied groups of task %s at node %d: %w", ws.TaskID, ws.NodeID, err)
+		}
+
+		for _, row := range rows {
+			h, err := HeaderOf(row.Payload)
+
+			if err != nil {
+				return err
+			}
+
+			var entry DurableEntryHeader
+
+			if err := json.Unmarshal(h, &entry); err != nil {
+				return err
+			}
+
+			if entry.NodeID != ws.NodeID || !entry.PartialWait() || !missing[entry.OrGroupID] {
+				continue
+			}
+
+			body, err := BodyOf(row.Payload)
+
+			if err != nil {
+				return err
+			}
+
+			if err := out.fold(body); err != nil {
+				return err
+			}
+
+			// the groups' events are in id order; a group has one
+			delete(missing, entry.OrGroupID)
+		}
+	}
+
+	return nil
 }
 
 // workerDown writes the verdict, which holds only while the worker is still UP on the process.

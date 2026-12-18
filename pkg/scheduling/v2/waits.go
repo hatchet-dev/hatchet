@@ -40,35 +40,92 @@ type waitCondition struct {
 const actionCreate = string(sqlcv2.V2WaitActionCREATE)
 
 // wait is a durable task's wait on sleeps and user events. It is satisfied once each of its
-// or-groups has a satisfied condition.
+// or-groups has a satisfied condition. The groups are satisfied one at a time: a condition that
+// fires decides its group, whose DURABLE_ENTRY_SATISFIED deletes the group's conditions from the
+// database, so that a row exists iff its group is open and a scheduler loading the rows holds the
+// wait with its open groups alone. The event of the last open group completes the wait.
 type wait struct {
 	key        waitKey
 	conditions []*waitCondition
-	// registeredBy is the event that registered it: a wait satisfied after that is done
+	// registeredBy is the event that registered it: a wait satisfied after that is done. For a
+	// wait held from the rows, the rows' pointer, in chunk
 	registeredBy int64
-	// pending is the decision to satisfy it, until its event is read back
-	pending *pending
+	chunk        int64
+	// historyInLog: a group's contribution is in the log alone, which the pass reads on
+	// completion: the wait was held from the database's rows after a group was satisfied, or a
+	// group's event was read back without the firing that produced it (a rearm's copy)
+	historyInLog bool
+	// done are the groups whose DURABLE_ENTRY_SATISFIED was read back; pending the groups decided
+	// on, until their event is read back
+	done    map[uuid.UUID]bool
+	pending map[uuid.UUID]*pending
 }
 
+func newWait(key waitKey, registeredBy int64) *wait {
+	return &wait{key: key, registeredBy: registeredBy, done: make(map[uuid.UUID]bool), pending: make(map[uuid.UUID]*pending)}
+}
+
+// ready: every or-group held has a satisfied condition, so the next group decided completes the
+// wait.
 func (w *wait) ready() bool {
-	return everyGroupSatisfied(w.conditions)
+	return everyGroupSatisfied(w.conditions, w.done)
 }
 
-// everyGroupSatisfied: each or-group of the conditions has a satisfied condition.
-func everyGroupSatisfied(conds []*waitCondition) bool {
+// everyGroupSatisfied: each or-group of the conditions has a satisfied condition, or is done.
+func everyGroupSatisfied(conds []*waitCondition, done map[uuid.UUID]bool) bool {
 	satisfied := enumerables.ToSet(enumerables.Filter(conds, func(c *waitCondition) bool { return c.satisfied }), orGroupOf)
 
-	return !slices.ContainsFunc(conds, func(c *waitCondition) bool { return !enumerables.HasKey(satisfied, c.OrGroupID) })
+	return !slices.ContainsFunc(conds, func(c *waitCondition) bool { return !done[c.OrGroupID] && !enumerables.HasKey(satisfied, c.OrGroupID) })
 }
 
 func orGroupOf(c *waitCondition) uuid.UUID {
 	return c.OrGroupID
 }
 
-// events are the user events that satisfied conditions of the wait.
-func (w *wait) events() []repov2.WaitEvent {
+// groupSatisfied: the group has a satisfied condition or is done.
+func (w *wait) groupSatisfied(g uuid.UUID) bool {
+	return w.done[g] || slices.ContainsFunc(w.conditions, func(c *waitCondition) bool { return c.OrGroupID == g && c.satisfied })
+}
+
+// open: a condition of the group can still fire.
+func (w *wait) open(g uuid.UUID) bool {
+	return !w.groupSatisfied(g)
+}
+
+// groups are the or-groups held, in condition order.
+func (w *wait) groups() []uuid.UUID {
+	var out []uuid.UUID
+
+	for _, c := range w.conditions {
+		if !slices.Contains(out, c.OrGroupID) {
+			out = append(out, c.OrGroupID)
+		}
+	}
+
+	return out
+}
+
+// satisfiedGroups are the or-groups with a satisfied condition in memory: those whose
+// contribution result and events carry.
+func (w *wait) satisfiedGroups() []uuid.UUID {
+	return enumerables.Filter(w.groups(), func(g uuid.UUID) bool {
+		return slices.ContainsFunc(w.conditions, func(c *waitCondition) bool { return c.OrGroupID == g && c.satisfied })
+	})
+}
+
+// decidable are the groups with a satisfied condition whose event is neither decided on nor read
+// back, in condition order.
+func (w *wait) decidable() []uuid.UUID {
+	return enumerables.Filter(w.groups(), func(g uuid.UUID) bool {
+		return !w.done[g] && w.pending[g] == nil && w.groupSatisfied(g)
+	})
+}
+
+// events are the user events that satisfied conditions of the wait: of the group named, or of
+// every group with nil.
+func (w *wait) events(group *uuid.UUID) []repov2.WaitEvent {
 	matched := enumerables.Filter(w.conditions, func(c *waitCondition) bool {
-		return c.satisfied && c.event != nil
+		return c.satisfied && c.event != nil && (group == nil || c.OrGroupID == *group)
 	})
 
 	if len(matched) == 0 {
@@ -79,12 +136,12 @@ func (w *wait) events() []repov2.WaitEvent {
 }
 
 // result is what the worker gets, v1's shape: the data of each satisfied condition under its
-// readable key.
-func (w *wait) result() []byte {
+// readable key; of the group named, or of every group with nil.
+func (w *wait) result(group *uuid.UUID) []byte {
 	byKey := make(map[string][]map[string]any)
 
 	for _, c := range w.conditions {
-		if c.satisfied && c.Kind == sqlcv2.V2WaitKindSLEEP {
+		if c.satisfied && c.Kind == sqlcv2.V2WaitKindSLEEP && (group == nil || c.OrGroupID == *group) {
 			byKey[c.ReadableDataKey] = append(byKey[c.ReadableDataKey], map[string]any{"sleep_duration": c.SleepFor})
 		}
 	}
@@ -176,12 +233,12 @@ func (s *scheduler) holdWait(w *wait) {
 	s.waits[w.key.task][w.key.node] = w
 
 	for _, c := range w.conditions {
-		if c.Matched != nil {
+		if c.Matched != nil && w.open(c.OrGroupID) {
 			c.satisfied, c.event = true, c.Matched
 		}
 	}
 
-	if w.ready() {
+	if len(w.decidable()) > 0 {
 		s.ready[w.key] = w
 	}
 
@@ -207,11 +264,7 @@ func (s *scheduler) dropWait(k waitKey) {
 				continue
 			}
 
-			delete(s.eventWaits[c.EventKey], k)
-
-			if len(s.eventWaits[c.EventKey]) == 0 {
-				delete(s.eventWaits, c.EventKey)
-			}
+			s.forgetEventKey(c.EventKey, k)
 		}
 	}
 
@@ -223,6 +276,14 @@ func (s *scheduler) dropWait(k waitKey) {
 		if len(nodes) == 0 {
 			delete(s.waits, k.task)
 		}
+	}
+}
+
+func (s *scheduler) forgetEventKey(key string, k waitKey) {
+	delete(s.eventWaits[key], k)
+
+	if len(s.eventWaits[key]) == 0 {
+		delete(s.eventWaits, key)
 	}
 }
 
@@ -239,15 +300,21 @@ func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeade
 		return
 	}
 
-	s.holdWait(&wait{
-		key:          waitKey{task: row.TopicID, node: h.NodeID},
-		registeredBy: row.ID,
-		conditions:   enumerables.Map(h.Conditions, func(c repov2.WaitCondition) *waitCondition { return &waitCondition{WaitCondition: c} }),
-	})
+	w := newWait(waitKey{task: row.TopicID, node: h.NodeID}, row.ID)
+	w.chunk = row.ChunkID
+	w.conditions = enumerables.Map(h.Conditions, func(c repov2.WaitCondition) *waitCondition { return &waitCondition{WaitCondition: c} })
+
+	s.holdWait(w)
 }
 
-// entrySatisfied reads back a wait's satisfaction: the wait is done, and its worker is told.
+// entrySatisfied reads back a wait's satisfaction. One of its or-groups is done, with others still
+// open: the group can fire nothing more. The last group's: the wait is done, and its worker is told.
 func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHeader) {
+	if h.PartialWait() {
+		s.groupDone(waitKey{task: row.TopicID, node: h.NodeID}, h.OrGroupID, row.ID)
+		return
+	}
+
 	s.restoreOnEntry(row.TopicID)
 
 	if h.Kind != repov2.DurableEntryKindWait {
@@ -269,18 +336,57 @@ func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHea
 	})
 }
 
-// userEvent satisfies the conditions on the event's key of every wait held, each registered before
-// it: a wait registered after is not held yet.
+// groupDone marks an or-group of a held wait done: its conditions are gone from the database, and
+// the keys only it listened on are forgotten. A group of a wait not held is nothing: the wait was
+// loaded without the group's rows, or is done. An event below the wait's registration is an
+// earlier registration's (a reset ran the node anew) and nothing to this one.
+func (s *scheduler) groupDone(k waitKey, g uuid.UUID, eventID int64) {
+	w := s.waitOf(k)
+
+	if w == nil || eventID < w.registeredBy {
+		return
+	}
+
+	// the group's data is in the event alone when this scheduler saw no condition of it fire
+	if !slices.Contains(w.satisfiedGroups(), g) {
+		w.historyInLog = true
+	}
+
+	w.done[g] = true
+	delete(w.pending, g)
+
+	for _, c := range w.conditions {
+		if c.Kind != sqlcv2.V2WaitKindUSEREVENT || c.OrGroupID != g {
+			continue
+		}
+
+		shared := slices.ContainsFunc(w.conditions, func(o *waitCondition) bool {
+			return o.Kind == sqlcv2.V2WaitKindUSEREVENT && o.EventKey == c.EventKey && !w.done[o.OrGroupID]
+		})
+
+		if !shared {
+			s.forgetEventKey(c.EventKey, k)
+		}
+	}
+
+	if len(w.decidable()) == 0 {
+		delete(s.ready, k)
+	}
+}
+
+// userEvent satisfies, in every wait held with a condition on the event's key, one condition of
+// each open group that matches: the group is decided on the next pass. A wait registered after
+// the event is not held yet.
 func (s *scheduler) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 	for _, k := range slices.SortedFunc(maps.Keys(s.eventWaits[h.Key]), compareWaitKeys) {
 		w := s.waitOf(k)
 
-		if w == nil || w.pending != nil {
+		if w == nil {
 			continue
 		}
 
 		for _, c := range w.conditions {
-			if c.Kind != sqlcv2.V2WaitKindUSEREVENT || c.EventKey != h.Key || c.satisfied {
+			if c.Kind != sqlcv2.V2WaitKindUSEREVENT || c.EventKey != h.Key || !w.open(c.OrGroupID) {
 				continue
 			}
 
@@ -297,7 +403,7 @@ func (s *scheduler) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 			c.event = &repov2.WaitEvent{Action: actionCreate, ReadableDataKey: c.ReadableDataKey, ChunkID: row.ChunkID, TopicID: row.TopicID, EventID: row.ID}
 		}
 
-		if w.ready() {
+		if len(w.decidable()) > 0 {
 			s.ready[k] = w
 		}
 	}
@@ -318,6 +424,7 @@ func waitRowOf(row *sqlcv2.ListWaitConditionsByNamespaceRow) waitRow {
 		sleepUntil:   timePtr(row.SleepUntil),
 		registeredAt: row.RegisteredAt.Time,
 		lastEventID:  row.LastEventID,
+		chunkID:      row.ChunkID,
 	}
 }
 
@@ -335,10 +442,14 @@ type waitRow struct {
 	matched      *repov2.WaitEvent
 	sleepUntil   *time.Time
 	registeredAt time.Time
-	lastEventID  int64
+	// lastEventID and chunkID point at the event that registered the wait
+	lastEventID int64
+	chunkID     int64
 }
 
-// loadWaits takes the waits of the rows into memory, a wait's conditions in row order.
+// loadWaits takes the waits of the rows into memory, a wait's conditions in row order. The rows
+// are the open groups' conditions: a group satisfied before has none, and its contribution is in
+// the log, which the pass reads when the wait completes (historyInLog).
 func (s *scheduler) loadWaits(rows []waitRow) {
 	var order []waitKey
 
@@ -349,7 +460,8 @@ func (s *scheduler) loadWaits(rows []waitRow) {
 		w, ok := byKey[k]
 
 		if !ok {
-			w = &wait{key: k, registeredBy: r.lastEventID}
+			w = newWait(k, r.lastEventID)
+			w.chunk, w.historyInLog = r.chunkID, true
 			byKey[k] = w
 			order = append(order, k)
 		}
@@ -386,8 +498,9 @@ func (s *scheduler) extendWaits(rows []waitRow, until time.Time) {
 	s.loadWaits(rows)
 }
 
-// wake satisfies the waits whose sleeps are due and decides on every satisfied wait not decided on
-// yet, or whose decision was not written.
+// wake satisfies the sleeps that are due, one per open group, and decides on every satisfied group
+// not decided on yet, or whose decision was not written: one decision per group, the last of a
+// wait whose every group is satisfied completing it.
 func (s *scheduler) wake(now time.Time) []repov2.WaitSatisfied {
 	for len(s.timers) > 0 && !s.timers[0].until.After(now) {
 		t := heap.Pop(&s.timers).(timer)
@@ -397,17 +510,20 @@ func (s *scheduler) wake(now time.Time) []repov2.WaitSatisfied {
 			continue
 		}
 
-		w.conditions[t.condition].satisfied = true
+		c := w.conditions[t.condition]
 
-		if w.ready() {
-			s.ready[w.key] = w
+		if !w.open(c.OrGroupID) {
+			continue
 		}
+
+		c.satisfied = true
+		s.ready[w.key] = w
 	}
 
 	keys := make([]waitKey, 0, len(s.ready))
 
 	for k, w := range s.ready {
-		if w.pending == nil {
+		if len(w.decidable()) > 0 {
 			keys = append(keys, k)
 		}
 	}
@@ -418,8 +534,23 @@ func (s *scheduler) wake(now time.Time) []repov2.WaitSatisfied {
 
 	for _, k := range keys {
 		w := s.ready[k]
-		w.pending = &pending{kind: pendingSatisfy}
-		out = append(out, repov2.WaitSatisfied{TaskID: k.task, NodeID: k.node, Result: w.result(), Events: w.events()})
+		groups := w.decidable()
+		complete := w.ready()
+
+		for i, g := range groups {
+			w.pending[g] = &pending{kind: pendingSatisfy}
+
+			ws := repov2.WaitSatisfied{TaskID: k.task, NodeID: k.node, OrGroupID: g, HistoryInLog: w.historyInLog, RegisteredBy: w.registeredBy, RegisteredChunkID: w.chunk}
+
+			if complete && i == len(groups)-1 {
+				// the whole result: every group whose firing this scheduler saw, the pass reads the rest
+				ws.Complete, ws.Result, ws.Events, ws.Groups = true, w.result(nil), w.events(nil), w.satisfiedGroups()
+			} else {
+				ws.Result, ws.Events, ws.Groups = w.result(&g), w.events(&g), []uuid.UUID{g}
+			}
+
+			out = append(out, ws)
+		}
 	}
 
 	return out

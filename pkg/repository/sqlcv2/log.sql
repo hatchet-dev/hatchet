@@ -180,6 +180,23 @@ WHERE
 ORDER BY
     id;
 
+-- name: ListTopicEventsOfKindAfter :many
+-- A topic's events of one kind in one chunk past an event, in order: a wait's DURABLE_ENTRY_SATISFIED
+-- events above the event that registered it.
+SELECT
+    id,
+    kind,
+    payload
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = @tenant_namespace_id::bigint
+    AND topic_id = @topic_id::uuid
+    AND kind = @kind::smallint
+    AND id > @after_id::bigint
+ORDER BY
+    id;
+
 -- name: InsertOlapEvent :batchexec
 -- A user event's list row, written in the batch that appends its USER_EVENT_RECEIVED: the pointer is
 -- that event.

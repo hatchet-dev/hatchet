@@ -29,6 +29,13 @@ func waitSatisfied(eventID int64, task uuid.UUID, node int64) repov2.EventRow {
 	})
 }
 
+// groupSatisfied is the DURABLE_ENTRY_SATISFIED of one or-group of a wait with others still open.
+func groupSatisfied(eventID int64, task uuid.UUID, node int64, group uuid.UUID) repov2.EventRow {
+	return row(eventID, task, repov2.EventKindDurableEntrySatisfied, map[string]any{
+		"node_id": node, "kind": repov2.DurableEntryKindWait, "task_id": task, "or_group_id": group,
+	})
+}
+
 // waiting is a scheduler holding one durable task, assigned and started.
 func waiting(horizon time.Duration) *scheduler {
 	s := newScheduler(uuid.Nil, "default", 1, PoolOpts{AckTimeout: ackTimeout, HeartbeatTimeout: 15 * time.Second, WaitHorizon: horizon, MaxReassignments: 10})
@@ -54,7 +61,7 @@ func TestSleepIsSatisfiedOnceItsDeadlinePasses(t *testing.T) {
 
 	d = s.pass(t0.Add(time.Second))
 	require.Len(t, d.Waits, 1)
-	require.Equal(t, repov2.WaitSatisfied{TaskID: taskID(1), NodeID: 1, Result: []byte(`{"CREATE":{"sleep:1s-0":[{"sleep_duration":"1s"}]}}`)}, d.Waits[0])
+	require.Equal(t, repov2.WaitSatisfied{TaskID: taskID(1), NodeID: 1, OrGroupID: d.Waits[0].OrGroupID, Complete: true, Groups: []uuid.UUID{d.Waits[0].OrGroupID}, RegisteredBy: 4, Result: []byte(`{"CREATE":{"sleep:1s-0":[{"sleep_duration":"1s"}]}}`)}, d.Waits[0])
 
 	// pending until its event is read back
 	require.Empty(t, s.pass(t0.Add(2*time.Second)).Waits)
@@ -84,11 +91,27 @@ func TestWaitIsSatisfiedOnceEveryOrGroupIs(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 	s.apply(waitCreated(4, taskID(1), 1, sleep("short", a, time.Second), sleep("long", b, 3*time.Second), sleep("longer", b, 5*time.Second)))
 
+	// the first group is decided on its own, leaving the wait open
+	d := s.pass(t0.Add(2 * time.Second))
+	require.Len(t, d.Waits, 1)
+	require.Equal(t, a, d.Waits[0].OrGroupID)
+	require.False(t, d.Waits[0].Complete)
+	require.JSONEq(t, `{"CREATE":{"short":[{"sleep_duration":"1s"}]}}`, string(d.Waits[0].Result))
+
+	s.apply(groupSatisfied(5, taskID(1), 1, a))
+	require.NotNil(t, s.waitOf(waitKey{task: taskID(1), node: 1}))
 	require.Empty(t, s.pass(t0.Add(2*time.Second)).Waits)
 
-	d := s.pass(t0.Add(3 * time.Second))
+	// the last group completes it, with every group's data
+	d = s.pass(t0.Add(3 * time.Second))
 	require.Len(t, d.Waits, 1)
+	require.Equal(t, b, d.Waits[0].OrGroupID)
+	require.True(t, d.Waits[0].Complete)
 	require.JSONEq(t, `{"CREATE":{"short":[{"sleep_duration":"1s"}],"long":[{"sleep_duration":"3s"}]}}`, string(d.Waits[0].Result))
+
+	// the sleep of the satisfied group's other alternative decides nothing
+	s.apply(waitSatisfied(6, taskID(1), 1))
+	require.Empty(t, s.pass(t0.Add(5*time.Second)).Waits)
 }
 
 func TestFinalTaskDropsItsWaits(t *testing.T) {
@@ -161,12 +184,20 @@ func TestLookbackMatchIsSatisfiedOnRegistration(t *testing.T) {
 	matched.Matched = &repov2.WaitEvent{Action: "CREATE", ReadableDataKey: "k", ChunkID: 1, TopicID: id(5, 1), EventID: 1}
 
 	s.apply(waitCreated(4, taskID(1), 1, matched, eventWait("other", "", uuid.New())))
-	require.Empty(t, s.pass(t0).Waits, "the other or-group is still waiting")
 
-	s.apply(pushed(5, "other", ""))
+	// the matched group is decided at once; the other or-group is still waiting
 	d := s.pass(t0)
 	require.Len(t, d.Waits, 1)
-	require.ElementsMatch(t, []int64{1, 5}, []int64{d.Waits[0].Events[0].EventID, d.Waits[0].Events[1].EventID})
+	require.Equal(t, group, d.Waits[0].OrGroupID)
+	require.False(t, d.Waits[0].Complete)
+	require.Equal(t, []int64{1}, []int64{d.Waits[0].Events[0].EventID})
+	s.apply(groupSatisfied(5, taskID(1), 1, group))
+
+	s.apply(pushed(6, "other", ""))
+	d = s.pass(t0)
+	require.Len(t, d.Waits, 1)
+	require.True(t, d.Waits[0].Complete)
+	require.ElementsMatch(t, []int64{1, 6}, []int64{d.Waits[0].Events[0].EventID, d.Waits[0].Events[1].EventID})
 }
 
 func TestNodeRegisteredAgainAfterItsSatisfactionIsHeld(t *testing.T) {

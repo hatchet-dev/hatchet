@@ -79,8 +79,10 @@ func (s *scheduler) releaseUnwritten() {
 	}
 
 	for _, w := range s.ready {
-		if w.pending.unwritten() {
-			w.pending = nil
+		for g, p := range w.pending {
+			if p.unwritten() {
+				delete(w.pending, g)
+			}
 		}
 	}
 }

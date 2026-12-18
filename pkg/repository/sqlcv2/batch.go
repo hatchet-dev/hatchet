@@ -715,56 +715,75 @@ func (b *DeleteWaitConditionsForTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const deleteWaitNode = `-- name: DeleteWaitNode :batchexec
-DELETE FROM
-    v2_wait_condition
-WHERE
-    task_id = $1::uuid
-    AND durable_node_id = $2::bigint
+const deleteWaitGroup = `-- name: DeleteWaitGroup :batchone
+WITH deleted AS (
+    DELETE FROM
+        v2_wait_condition
+    WHERE
+        task_id = $1::uuid
+        AND durable_node_id = $2::bigint
+        AND or_group_id = $3::uuid
+    RETURNING 1
+)
+SELECT
+    (SELECT count(*) FROM deleted)::int AS deleted,
+    (SELECT count(*) FROM v2_wait_condition WHERE task_id = $1::uuid AND durable_node_id = $2::bigint)::int AS before
 `
 
-type DeleteWaitNodeBatchResults struct {
+type DeleteWaitGroupBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type DeleteWaitNodeParams struct {
-	TaskID uuid.UUID `json:"task_id"`
-	NodeID int64     `json:"node_id"`
+type DeleteWaitGroupParams struct {
+	TaskID    uuid.UUID `json:"task_id"`
+	NodeID    int64     `json:"node_id"`
+	OrGroupID uuid.UUID `json:"or_group_id"`
 }
 
-// A satisfied wait's conditions, all of them.
-func (q *Queries) DeleteWaitNode(ctx context.Context, db DBTX, arg []DeleteWaitNodeParams) *DeleteWaitNodeBatchResults {
+type DeleteWaitGroupRow struct {
+	Deleted int32 `json:"deleted"`
+	Before  int32 `json:"before"`
+}
+
+// A satisfied or-group's conditions, the alternative that fired and its siblings, which can
+// never matter again. The main query sees the snapshot before the delete, so `before` counts the
+// node's rows as they were: deleted = 0 is a group already gone (refused), before = deleted means
+// the group was the node's last and the wait is complete.
+func (q *Queries) DeleteWaitGroup(ctx context.Context, db DBTX, arg []DeleteWaitGroupParams) *DeleteWaitGroupBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
 			a.TaskID,
 			a.NodeID,
+			a.OrGroupID,
 		}
-		batch.Queue(deleteWaitNode, vals...)
+		batch.Queue(deleteWaitGroup, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &DeleteWaitNodeBatchResults{br, len(arg), false}
+	return &DeleteWaitGroupBatchResults{br, len(arg), false}
 }
 
-func (b *DeleteWaitNodeBatchResults) Exec(f func(int, error)) {
+func (b *DeleteWaitGroupBatchResults) QueryRow(f func(int, *DeleteWaitGroupRow, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
+		var i DeleteWaitGroupRow
 		if b.closed {
 			if f != nil {
-				f(t, ErrBatchAlreadyClosed)
+				f(t, nil, ErrBatchAlreadyClosed)
 			}
 			continue
 		}
-		_, err := b.br.Exec()
+		row := b.br.QueryRow()
+		err := row.Scan(&i.Deleted, &i.Before)
 		if f != nil {
-			f(t, err)
+			f(t, &i, err)
 		}
 	}
 }
 
-func (b *DeleteWaitNodeBatchResults) Close() error {
+func (b *DeleteWaitGroupBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -2803,10 +2822,11 @@ func (b *ListTailChunksBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const listWaitNodesForWrite = `-- name: ListWaitNodesForWrite :batchmany
+const listWaitGroupsForWrite = `-- name: ListWaitGroupsForWrite :batchmany
 SELECT DISTINCT
     w.task_id,
-    w.durable_node_id
+    w.durable_node_id,
+    w.or_group_id
 FROM
     v2_wait_condition w
 WHERE
@@ -2817,41 +2837,44 @@ WHERE
     )
 `
 
-type ListWaitNodesForWriteBatchResults struct {
+type ListWaitGroupsForWriteBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type ListWaitNodesForWriteParams struct {
+type ListWaitGroupsForWriteParams struct {
 	TaskIds []uuid.UUID `json:"task_ids"`
 	NodeIds []int64     `json:"node_ids"`
 }
 
-type ListWaitNodesForWriteRow struct {
+type ListWaitGroupsForWriteRow struct {
 	TaskID        uuid.UUID   `json:"task_id"`
 	DurableNodeID pgtype.Int8 `json:"durable_node_id"`
+	OrGroupID     uuid.UUID   `json:"or_group_id"`
 }
 
-// The waits among (task_ids[i], node_ids[i]) that still have conditions. Their task's durable log
-// row, locked just before, is what every writer of a task's waits locks first.
-func (q *Queries) ListWaitNodesForWrite(ctx context.Context, db DBTX, arg []ListWaitNodesForWriteParams) *ListWaitNodesForWriteBatchResults {
+// The or-groups of the waits among (task_ids[i], node_ids[i]) that still have conditions: a row
+// exists while its group is open, so a group listed here can be satisfied, and a node whose only
+// listed group is the one being satisfied completes. Their task's durable log row, locked just
+// before, is what every writer of a task's waits locks first.
+func (q *Queries) ListWaitGroupsForWrite(ctx context.Context, db DBTX, arg []ListWaitGroupsForWriteParams) *ListWaitGroupsForWriteBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
 			a.TaskIds,
 			a.NodeIds,
 		}
-		batch.Queue(listWaitNodesForWrite, vals...)
+		batch.Queue(listWaitGroupsForWrite, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &ListWaitNodesForWriteBatchResults{br, len(arg), false}
+	return &ListWaitGroupsForWriteBatchResults{br, len(arg), false}
 }
 
-func (b *ListWaitNodesForWriteBatchResults) Query(f func(int, []*ListWaitNodesForWriteRow, error)) {
+func (b *ListWaitGroupsForWriteBatchResults) Query(f func(int, []*ListWaitGroupsForWriteRow, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
-		var items []*ListWaitNodesForWriteRow
+		var items []*ListWaitGroupsForWriteRow
 		if b.closed {
 			if f != nil {
 				f(t, items, ErrBatchAlreadyClosed)
@@ -2865,8 +2888,8 @@ func (b *ListWaitNodesForWriteBatchResults) Query(f func(int, []*ListWaitNodesFo
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var i ListWaitNodesForWriteRow
-				if err := rows.Scan(&i.TaskID, &i.DurableNodeID); err != nil {
+				var i ListWaitGroupsForWriteRow
+				if err := rows.Scan(&i.TaskID, &i.DurableNodeID, &i.OrGroupID); err != nil {
 					return err
 				}
 				items = append(items, &i)
@@ -2879,7 +2902,7 @@ func (b *ListWaitNodesForWriteBatchResults) Query(f func(int, []*ListWaitNodesFo
 	}
 }
 
-func (b *ListWaitNodesForWriteBatchResults) Close() error {
+func (b *ListWaitGroupsForWriteBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

@@ -305,6 +305,14 @@ type DurableEntryHeader struct {
 	Error *string `json:"error,omitempty"`
 	// Conditions are a wait's, on its DURABLE_ENTRY_CREATED
 	Conditions []WaitCondition `json:"conditions,omitempty"`
+	// OrGroupID, on a wait's DURABLE_ENTRY_SATISFIED, is the or-group the event satisfies: the
+	// wait's groups are satisfied one by one, each with one event carrying what it contributed as
+	// the body, and the group's rows deleted with it. Complete marks the event of the node's last
+	// open group, which is the wait's satisfaction: its body is the whole result, and it alone
+	// takes a place in Order. An event naming no group is a whole wait's, from before groups were
+	// written one by one, and is complete.
+	OrGroupID uuid.UUID `json:"or_group_id,omitzero"`
+	Complete  bool      `json:"complete,omitempty"`
 	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), on its
 	// DURABLE_ENTRY_CREATED; SpawnKey a spawn's child key, when it named one (ChildIndex carries an index)
 	Key      string `json:"key,omitempty"`
@@ -312,6 +320,12 @@ type DurableEntryHeader struct {
 	// ChildIndex is a spawn's index among its parent's spawns, as the SDK counts them, when it
 	// sent one: a later spawn under the same index resolves to this entry (v1's child index)
 	ChildIndex *int32 `json:"child_index,omitempty"`
+}
+
+// PartialWait reports whether the header is a wait's DURABLE_ENTRY_SATISFIED for one of its
+// or-groups that does not complete the wait.
+func (h DurableEntryHeader) PartialWait() bool {
+	return h.OrGroupID != uuid.Nil && !h.Complete
 }
 
 // WaitCondition is one condition of a durable task's wait. Conditions that share an or-group are

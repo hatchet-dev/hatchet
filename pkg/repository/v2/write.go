@@ -22,10 +22,12 @@ import (
 // So only events that took effect are in the log, the views are written in the same transaction,
 // and a topic's ids are handed out in commit order (its row is locked before any of them is taken).
 
-// waitNode is a durable task's wait, by the node of its log entry.
-type waitNode struct {
-	taskID uuid.UUID
-	nodeID int64
+// waitGroup is an or-group of a durable task's wait, by the node of its log entry: the unit a
+// wait is satisfied in. A group has rows in v2_wait_condition while it is open.
+type waitGroup struct {
+	taskID    uuid.UUID
+	nodeID    int64
+	orGroupID uuid.UUID
 }
 
 // locks is the rows an op needs locked, and read, before its guard runs.
@@ -36,7 +38,7 @@ type locks struct {
 	dagSteps []uuid.UUID
 	finals   []uuid.UUID
 	durables []uuid.UUID
-	waits    []waitNode
+	waits    []waitGroup
 }
 
 func (l *locks) add(o locks) {
@@ -54,7 +56,7 @@ type lockedRows struct {
 	tasks    map[uuid.UUID]*lockedTask
 	finals   map[uuid.UUID]bool
 	durables map[uuid.UUID]*lockedDurable
-	waits    map[waitNode]bool
+	waits    map[waitGroup]bool
 }
 
 // hasDurable reports whether the task's durable log row exists: whether the task is durable and
@@ -378,7 +380,7 @@ func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *wri
 			tasks:    make(map[uuid.UUID]*lockedTask),
 			finals:   make(map[uuid.UUID]bool),
 			durables: make(map[uuid.UUID]*lockedDurable),
-			waits:    make(map[waitNode]bool),
+			waits:    make(map[waitGroup]bool),
 		}
 	}
 
@@ -391,19 +393,20 @@ func (r *viewController) queueLocks(ctx context.Context, p *Pipeline, fence *wri
 			continue
 		}
 
-		params := sqlcv2.ListWaitNodesForWriteParams{}
+		params := sqlcv2.ListWaitGroupsForWriteParams{}
 
+		// every open group of the nodes named, so a guard can tell the node's last group
 		for _, k := range waits {
 			params.TaskIds = append(params.TaskIds, k.taskID)
 			params.NodeIds = append(params.NodeIds, k.nodeID)
 		}
 
-		res := r.queries.ListWaitNodesForWrite(ctx, p.DB(), []sqlcv2.ListWaitNodesForWriteParams{params})
+		res := r.queries.ListWaitGroupsForWrite(ctx, p.DB(), []sqlcv2.ListWaitGroupsForWriteParams{params})
 		s := g.locked
 
 		reads = append(reads, func() error {
-			return readMany(res.Query, func(row *sqlcv2.ListWaitNodesForWriteRow) {
-				s.waits[waitNode{taskID: row.TaskID, nodeID: row.DurableNodeID.Int64}] = true
+			return readMany(res.Query, func(row *sqlcv2.ListWaitGroupsForWriteRow) {
+				s.waits[waitGroup{taskID: row.TaskID, nodeID: row.DurableNodeID.Int64, orGroupID: row.OrGroupID}] = true
 			})
 		})
 	}

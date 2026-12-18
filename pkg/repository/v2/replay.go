@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -107,7 +108,16 @@ func (from *replayOf) observe(kind EventKind, header []byte) error {
 
 		from.latestNode = max(from.latestNode, h.NodeID)
 	case EventKindDurableEntrySatisfied:
-		from.satisfied++
+		var h DurableEntryHeader
+
+		if err := json.Unmarshal(header, &h); err != nil {
+			return err
+		}
+
+		// a wait's group satisfied with others still open takes no place in the satisfied order
+		if !h.PartialWait() {
+			from.satisfied++
+		}
 	}
 
 	return nil
@@ -238,7 +248,7 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 				return id, false, err
 			}
 
-			if step, ok := steps[h.NodeID]; ok && h.DAG {
+			if step, ok := steps[h.NodeID]; ok && h.DAG && !h.PartialWait() {
 				step.satisfied = &h
 
 				if step.body, err = BodyOf(ev.Payload); err != nil {
@@ -441,6 +451,11 @@ type DurableLogEntry struct {
 	// Status and Payload are a satisfied entry's: the result the worker gets, or its error
 	Status  string
 	Payload []byte
+	// SatisfiedGroups are the or-groups of a wait satisfied one by one since its registration
+	// (DURABLE_ENTRY_SATISFIED events that left other groups open), with what each contributed:
+	// folded into Payload once the wait completes, and carried over by a rearm of the wait, which
+	// registers only the groups still open
+	SatisfiedGroups map[uuid.UUID]json.RawMessage
 }
 
 // durableTopic is a durable task's topic folded by generation (ReplayPoint): its entries by node,
@@ -525,6 +540,48 @@ func (r *viewController) ReadDurableLog(ctx context.Context, tenantID, taskID uu
 	return topic.entries, nil
 }
 
+// foldWaitResult is a wait's result as its worker gets it: the completing event's body, with the
+// contributions of the groups satisfied before it under the keys the body does not have. Byte for
+// byte the body when there were no such groups.
+func foldWaitResult(groups map[uuid.UUID]json.RawMessage, complete []byte) ([]byte, error) {
+	if len(groups) == 0 {
+		return complete, nil
+	}
+
+	out := make(waitResultMap)
+
+	for _, g := range sortedGroups(groups) {
+		if err := out.fold(groups[g]); err != nil {
+			return nil, err
+		}
+	}
+
+	var last waitResultMap
+
+	if len(complete) > 0 {
+		if err := json.Unmarshal(complete, &last); err != nil {
+			return nil, err
+		}
+	}
+
+	for action, byKey := range last {
+		if out[action] == nil {
+			out[action] = make(map[string][]json.RawMessage)
+		}
+
+		for key, bodies := range byKey {
+			out[action][key] = bodies
+		}
+	}
+
+	return json.Marshal(out)
+}
+
+// sortedGroups is the groups' ids in byte order, for a deterministic fold.
+func sortedGroups(groups map[uuid.UUID]json.RawMessage) []uuid.UUID {
+	return slices.SortedFunc(maps.Keys(groups), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+}
+
 // readDurableTopic reads and folds a durable task's topic, and returns the run with it.
 func (r *viewController) readDurableTopic(ctx context.Context, tenantID, taskID uuid.UUID) (*durableTopic, *RunLookup, error) {
 	runs, err := r.LookupRuns(ctx, tenantID, []uuid.UUID{taskID})
@@ -596,6 +653,8 @@ func (r *viewController) readDurableTopic(ctx context.Context, tenantID, taskID 
 
 			e.Kind, e.Conditions, e.Key, e.SpawnKey, e.ChildIndex, e.DAG, e.Step, e.Skipped = h.Kind, h.Conditions, h.Key, h.SpawnKey, h.ChildIndex, h.DAG, h.Step, h.Skipped
 			e.InvocationCount = h.InvocationCount
+			// a wait registered again starts its groups over: a rearm appends the satisfied ones after it
+			e.SatisfiedGroups = nil
 
 			if e.Kind == DurableEntryKindRun {
 				e.ChildID = h.TaskID
@@ -613,9 +672,26 @@ func (r *viewController) readDurableTopic(ctx context.Context, tenantID, taskID 
 			continue
 		}
 
+		body, err := BodyOf(ev.Payload)
+
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if h.PartialWait() {
+			if e.SatisfiedGroups == nil {
+				e.SatisfiedGroups = make(map[uuid.UUID]json.RawMessage)
+			}
+
+			e.SatisfiedGroups[h.OrGroupID] = body
+
+			continue
+		}
+
 		e.Satisfied, e.Status, e.SatisfiedSeq = true, h.Status, ev.ID
 
-		if e.Payload, err = BodyOf(ev.Payload); err != nil {
+		// the completing event carries the whole result; the groups' own events fill in what it lacks
+		if e.Payload, err = foldWaitResult(e.SatisfiedGroups, body); err != nil {
 			return nil, nil, err
 		}
 

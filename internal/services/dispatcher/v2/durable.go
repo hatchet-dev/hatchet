@@ -1065,6 +1065,12 @@ func waitConditions(req *contracts.DurableEventListenerConditions, now time.Time
 			return c, fmt.Errorf("invalid or-group id: %w", err)
 		}
 
+		// the zero id is no group: a satisfied group's event names its group, and none is the
+		// whole wait's
+		if id == uuid.Nil {
+			id = uuid.New()
+		}
+
 		c.OrGroupID = id
 
 		return c, nil

@@ -91,12 +91,15 @@ ORDER BY
     task_id
 FOR UPDATE;
 
--- name: ListWaitNodesForWrite :batchmany
--- The waits among (task_ids[i], node_ids[i]) that still have conditions. Their task's durable log
--- row, locked just before, is what every writer of a task's waits locks first.
+-- name: ListWaitGroupsForWrite :batchmany
+-- The or-groups of the waits among (task_ids[i], node_ids[i]) that still have conditions: a row
+-- exists while its group is open, so a group listed here can be satisfied, and a node whose only
+-- listed group is the one being satisfied completes. Their task's durable log row, locked just
+-- before, is what every writer of a task's waits locks first.
 SELECT DISTINCT
     w.task_id,
-    w.durable_node_id
+    w.durable_node_id,
+    w.or_group_id
 FROM
     v2_wait_condition w
 WHERE
@@ -185,10 +188,20 @@ SET
 WHERE
     id = @id::uuid;
 
--- name: DeleteWaitNode :batchexec
--- A satisfied wait's conditions, all of them.
-DELETE FROM
-    v2_wait_condition
-WHERE
-    task_id = @task_id::uuid
-    AND durable_node_id = @node_id::bigint;
+-- name: DeleteWaitGroup :batchone
+-- A satisfied or-group's conditions, the alternative that fired and its siblings, which can
+-- never matter again. The main query sees the snapshot before the delete, so `before` counts the
+-- node's rows as they were: deleted = 0 is a group already gone (refused), before = deleted means
+-- the group was the node's last and the wait is complete.
+WITH deleted AS (
+    DELETE FROM
+        v2_wait_condition
+    WHERE
+        task_id = @task_id::uuid
+        AND durable_node_id = @node_id::bigint
+        AND or_group_id = @or_group_id::uuid
+    RETURNING 1
+)
+SELECT
+    (SELECT count(*) FROM deleted)::int AS deleted,
+    (SELECT count(*) FROM v2_wait_condition WHERE task_id = @task_id::uuid AND durable_node_id = @node_id::bigint)::int AS before;

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,22 +18,27 @@ import (
 )
 
 func (r *viewController) RegisterWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID int64, conditions []WaitCondition, at time.Time) error {
-	return r.registerWait(ctx, tenantID, namespace, parent, nodeID, nodeID-1, conditions, at)
+	return r.registerWait(ctx, tenantID, namespace, parent, nodeID, nodeID-1, conditions, false, at)
 }
 
 // RearmWait registers again a wait of the task's log that a replaying invocation found
-// unsatisfied, with its original conditions and deadlines; the log does not move.
+// unsatisfied, with its original conditions and deadlines; the log does not move. The or-groups
+// satisfied since its registration are not waited on again: the write reads them from the log
+// under the task's durable row lock (the caller's view of the log may be stale), appends their
+// events again after the registering one, so that the node's history above its registration
+// stays whole, and gives only the open groups conditions. A wait satisfied meanwhile registers
+// nothing: its result is delivered as any satisfied entry's.
 func (r *viewController) RearmWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID, latestNode int64, conditions []WaitCondition, at time.Time) error {
-	return r.registerWait(ctx, tenantID, namespace, parent, nodeID, latestNode, conditions, at)
+	return r.registerWait(ctx, tenantID, namespace, parent, nodeID, latestNode, conditions, true, at)
 }
 
-func (r *viewController) registerWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID, latestNode int64, conditions []WaitCondition, at time.Time) error {
+func (r *viewController) registerWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID, latestNode int64, conditions []WaitCondition, rearm bool, at time.Time) error {
 	entry := DurableEntryHeader{NodeID: nodeID, InvocationCount: parent.InvocationCount, Kind: DurableEntryKindWait, TaskID: parent.TaskID, Conditions: conditions, Key: WaitEntryKey(conditions)}
 
-	return r.registerWaitEntry(ctx, tenantID, namespace, parent, latestNode, entry, at)
+	return r.registerWaitEntry(ctx, tenantID, namespace, parent, latestNode, entry, rearm, at)
 }
 
-func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, latestNode int64, entry DurableEntryHeader, at time.Time) error {
+func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, latestNode int64, entry DurableEntryHeader, rearm bool, at time.Time) error {
 	ctx, span := telemetry.NewSpan(ctx, "v2-ingest-register-wait")
 	defer span.End()
 
@@ -53,9 +59,41 @@ func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UU
 
 	op := &writeOp{locks: extendLocks(parent)}
 
-	var started bool
+	var (
+		started bool
+		// satisfied are the or-groups satisfied since the registration a rearm repeats, with their
+		// contributions, read under the durable row lock; done: the wait completed meanwhile
+		satisfied map[uuid.UUID]json.RawMessage
+		done      bool
+	)
+
+	if rearm {
+		// the durable row is locked, so no satisfaction of the wait commits while this reads (the
+		// pass locks it first); the read is on the pool, one round trip of its own, on this rare path
+		op.prepare = func(ctx context.Context, _ sqlcv2.DBTX, _ *lockedRows) error {
+			topic, _, err := r.readDurableTopic(ctx, tenantID, parent.TaskID)
+
+			if err != nil {
+				return err
+			}
+
+			e, ok := topic.entries[entry.NodeID]
+
+			if !ok {
+				return fmt.Errorf("durable task %s has no entry at node %d to register again", parent.TaskID, entry.NodeID)
+			}
+
+			done, satisfied = e.Satisfied, e.SatisfiedGroups
+
+			return nil
+		}
+	}
 
 	op.guard = func(s *lockedRows) error {
+		if done {
+			return refused(codeTaskNotActive, "the wait of durable task %s at node %d is satisfied already", parent.TaskID, entry.NodeID)
+		}
+
 		var err error
 		started, err = s.extend(parent, latestNode, entry.NodeID)
 
@@ -67,9 +105,19 @@ func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UU
 			return err
 		}
 
-		rows := make([]sqlcv2.InsertWaitConditionOfParams, 0, len(entry.Conditions))
+		// the conditions of the open groups: a row exists while its group is open
+		open := slices.DeleteFunc(slices.Clone(entry.Conditions), func(c WaitCondition) bool {
+			_, satisfiedBefore := satisfied[c.OrGroupID]
+			return satisfiedBefore
+		})
 
-		for _, c := range entry.Conditions {
+		if len(open) == 0 {
+			return fmt.Errorf("every or-group of the wait of durable task %s at node %d is satisfied, yet the wait is not", parent.TaskID, entry.NodeID)
+		}
+
+		rows := make([]sqlcv2.InsertWaitConditionOfParams, 0, len(open))
+
+		for _, c := range open {
 			row := sqlcv2.InsertWaitConditionOfParams{
 				TenantID:          tenantID,
 				TenantNamespaceID: place.TenantNamespaceID,
@@ -109,13 +157,37 @@ func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UU
 			rows = append(rows, row)
 		}
 
+		// the rows point at the registering event: inserted before anything else takes an id
 		r.queries.InsertWaitConditionOf(ctx, p.DB(), rows)
+
+		// the satisfied groups' events again, above the registering one and the rows' pointer, each
+		// with its contribution: the node's history above its registration stays whole
+		for _, g := range sortedGroups(satisfied) {
+			header := DurableEntryHeader{NodeID: entry.NodeID, OrGroupID: g, Kind: DurableEntryKindWait, TaskID: parent.TaskID, ChunkID: place.ChunkID}
+
+			if err := w.append(ctx, r.log, p, parent.TaskID, EventKindDurableEntrySatisfied, header, satisfied[g]); err != nil {
+				return err
+			}
+
+			r.queries.UpdateDurableTaskPointer(ctx, p.DB(), []sqlcv2.UpdateDurableTaskPointerParams{{
+				EventSequence: place.EventSequence,
+				ChunkID:       place.ChunkID,
+				TaskID:        parent.TaskID,
+			}})
+		}
 
 		return nil
 	}
 
 	// a refusal (another invocation, or a log extended since) comes back as is: IsStaleInvocation
-	return r.one(ctx, tenantID, place, op)
+	err = r.one(ctx, tenantID, place, op)
+
+	// a wait satisfied since the caller read the log registers nothing, and that is not an error
+	if err != nil && done && isGuardError(err) {
+		return nil
+	}
+
+	return err
 }
 
 // lookbackCandidates bounds the past events read for a condition with an expression, each of whose

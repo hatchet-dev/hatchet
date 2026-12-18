@@ -237,7 +237,7 @@ func (r *viewController) readDAGRun(ctx context.Context, tenantID, runID uuid.UU
 
 		e, ok := byNode[h.NodeID]
 
-		if !ok {
+		if !ok || h.PartialWait() {
 			continue
 		}
 

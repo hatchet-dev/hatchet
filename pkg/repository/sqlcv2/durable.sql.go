@@ -184,7 +184,8 @@ SELECT
     w.matched_event_id,
     w.sleep_until,
     w.registered_at,
-    w.last_event_id
+    w.last_event_id,
+    lower(w.chunk_ranges)::bigint AS chunk_id
 FROM
     v2_wait_condition w
 LEFT JOIN
@@ -225,6 +226,7 @@ type ListWaitConditionsByNamespaceRow struct {
 	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
 	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
 	LastEventID     int64              `json:"last_event_id"`
+	ChunkID         int64              `json:"chunk_id"`
 }
 
 // The scheduler's snapshot of a namespace: who waits on which task, and every condition of the waits
@@ -257,6 +259,7 @@ func (q *Queries) ListWaitConditionsByNamespace(ctx context.Context, db DBTX, ar
 			&i.SleepUntil,
 			&i.RegisteredAt,
 			&i.LastEventID,
+			&i.ChunkID,
 		); err != nil {
 			return nil, err
 		}
@@ -299,7 +302,8 @@ SELECT
     w.matched_event_id,
     w.sleep_until,
     w.registered_at,
-    w.last_event_id
+    w.last_event_id,
+    lower(w.chunk_ranges)::bigint AS chunk_id
 FROM
     v2_wait_condition w
 JOIN
@@ -337,6 +341,7 @@ type ListWaitsDueRow struct {
 	SleepUntil      pgtype.Timestamptz `json:"sleep_until"`
 	RegisteredAt    pgtype.Timestamptz `json:"registered_at"`
 	LastEventID     int64              `json:"last_event_id"`
+	ChunkID         int64              `json:"chunk_id"`
 }
 
 // Every condition of the waits with a sleep due in [due_from, due_until): what a scheduler's horizon moving
@@ -373,6 +378,7 @@ func (q *Queries) ListWaitsDue(ctx context.Context, db DBTX, arg ListWaitsDuePar
 			&i.SleepUntil,
 			&i.RegisteredAt,
 			&i.LastEventID,
+			&i.ChunkID,
 		); err != nil {
 			return nil, err
 		}

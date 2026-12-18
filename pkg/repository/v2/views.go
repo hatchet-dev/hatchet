@@ -42,7 +42,9 @@ type ViewController interface {
 	// an error IsStaleInvocation accepts; nothing was written.
 	RegisterWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID int64, conditions []WaitCondition, at time.Time) error
 	// RearmWait registers again, at nodeID, a wait a replaying invocation found unsatisfied in the
-	// task's log, whose last node is latestNode; the log does not move.
+	// task's log, whose last node is latestNode; the log does not move. Only the or-groups still
+	// open are waited on: the write reads which were satisfied since the registration from the log,
+	// and a wait satisfied meanwhile registers nothing.
 	// CreateMemo appends a memo entry at nodeID, the next node of the task's log; payload, when
 	// the worker already has the value, satisfies it.
 	CreateMemo(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID int64, key, payload []byte) error
