@@ -479,6 +479,10 @@ type olapRepository struct {
 	// re-read after retainedTTL: a batch skips the events of runs created before it (a dropped day)
 	retainedFrom   time.Time
 	retainedReadAt time.Time
+	// the trace tables' first retained days (traceRetained), likewise
+	spanRetainedFrom    time.Time
+	lookupRetainedFrom  time.Time
+	traceRetainedReadAt time.Time
 
 	offloadedOnce sync.Once
 
@@ -486,8 +490,10 @@ type olapRepository struct {
 	logs       *logWriter
 	logTargets *expirable.LRU[logTargetKey, logTarget]
 
-	// observers is what Apply reports beyond the tables: the engine spans and the tenant metrics
+	// observers is what Apply reports beyond the tables: the engine spans and the tenant metrics;
+	// times is what they remember of the attempts across batches (nil when both are off)
 	observers olapObservers
+	times     *spanTimes
 }
 
 func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, partitions *PartitionCache, chunkParallelism int, observers olapObservers) OLAPRepository {
@@ -497,8 +503,12 @@ func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, parti
 		chunkParallelism = defaultChunkParallelism
 	}
 
-	r := &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask), logTargets: newLogTargets()}
+	r := &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask), logTargets: newLogTargets(), observers: observers}
 	r.logs = newLogWriter(r)
+
+	if observers.traces || observers.metrics != nil {
+		r.times = newSpanTimes()
+	}
 
 	return r
 }

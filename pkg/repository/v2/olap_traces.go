@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/jackc/pgx/v5/pgtype"
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
 
@@ -31,9 +32,11 @@ import (
 // controllers observe along their own writes.
 //
 // A run's spans are in the trace of its workflow run: the trace the SDK's traceparent names when the
-// run's metadata carries one, else the trace of the run that spawned it or of the event's source,
-// else one derived from the workflow run id. The root span decides, and names the trace in the
-// lookup table; the lifecycle spans of a later batch find it there.
+// run's metadata carries one, else the trace of the run that spawned it or of the event's source
+// (looked up, so a parent's SDK trace carries over), else one derived from the workflow run id. The
+// root span decides, and names the trace in the lookup table; the lifecycle spans of a later batch
+// find it there. What a lifecycle span needs of earlier batches (when each attempt was queued and
+// started, the attempt a task is on) is remembered in spanTimes, bounded, and falls back to the row.
 
 // olapObservers is what Apply reports beyond the tables. Both are off unless the engine is configured
 // for them (WithTraces, WithTenantMetrics).
@@ -42,19 +45,40 @@ type olapObservers struct {
 	metrics *hatchetprom.Gate
 }
 
+// observeTimeout bounds the observers' reads and writes after a batch: they run on the pool before
+// the follower checkpoints, and a stall here would hold the partition's follower.
+const observeTimeout = 5 * time.Second
+
+// spanTimesSize bounds what spanTimes remembers (an attempt's entries are read once, at its end).
+const spanTimesSize = 100_000
+
+// spanTimes is what the observers remember of the attempts across batches: when each attempt was
+// queued (the previous attempt's requeue) and started, and the attempt a task was last assigned
+// (a cancellation's final event names none).
+type spanTimes struct {
+	queued  *lru.Cache[taskAttempt, time.Time]
+	started *lru.Cache[taskAttempt, time.Time]
+	attempt *lru.Cache[uuid.UUID, int32]
+}
+
+func newSpanTimes() *spanTimes {
+	queued, _ := lru.New[taskAttempt, time.Time](spanTimesSize)
+	started, _ := lru.New[taskAttempt, time.Time](spanTimesSize)
+	attempt, _ := lru.New[uuid.UUID, int32](spanTimesSize)
+
+	return &spanTimes{queued: queued, started: started, attempt: attempt}
+}
+
 // spanBatch is what one Apply collects for the observers: the created runs with their headers and
 // versions, the user events of the batch, and the lifecycle events it applied.
 type spanBatch struct {
 	ns       Namespace
+	times    *spanTimes
 	created  []*createdRun
 	events   map[uuid.UUID]*UserEventHeader
 	assigned []lifecycleEvent
 	final    []lifecycleEvent
 	requeued []lifecycleEvent
-	// started is when each attempt started, requeuedAt when each attempt was queued (the attempt a
-	// TASK_REQUEUED moved the task on to)
-	started    map[taskAttempt]time.Time
-	requeuedAt map[taskAttempt]time.Time
 }
 
 type createdRun struct {
@@ -68,6 +92,8 @@ type lifecycleEvent struct {
 	attempt int32
 	at      time.Time
 	err     *string
+	// reason is a TASK_REQUEUED's: a retry is a failed attempt, the others move the task
+	reason RequeueReason
 }
 
 type taskAttempt struct {
@@ -76,11 +102,11 @@ type taskAttempt struct {
 }
 
 func (r *olapRepository) newSpanBatch(ns Namespace) *spanBatch {
-	if !r.observers.traces && r.observers.metrics == nil {
+	if r.times == nil {
 		return nil
 	}
 
-	return &spanBatch{ns: ns, events: make(map[uuid.UUID]*UserEventHeader), started: make(map[taskAttempt]time.Time), requeuedAt: make(map[taskAttempt]time.Time)}
+	return &spanBatch{ns: ns, times: r.times, events: make(map[uuid.UUID]*UserEventHeader)}
 }
 
 func (sb *spanBatch) addCreated(row EventRow, h *TaskCreatedHeader, v *TaskVersionInfo) {
@@ -98,38 +124,80 @@ func (sb *spanBatch) addEvent(id uuid.UUID, h *UserEventHeader) {
 func (sb *spanBatch) addAssigned(row EventRow, h *TaskAssignedHeader) {
 	if sb != nil {
 		sb.assigned = append(sb.assigned, lifecycleEvent{row: row, attempt: h.Attempt, at: reportTime(h.At, row.InsertedAt)})
+		sb.times.attempt.Add(row.TopicID, h.Attempt)
 	}
 }
 
 func (sb *spanBatch) addStarted(row EventRow, h *ReportHeader) {
 	if sb != nil {
-		sb.started[taskAttempt{row.TopicID, derefInt32(h.Attempt)}] = reportTime(h.At, row.InsertedAt)
+		sb.times.started.Add(taskAttempt{row.TopicID, sb.attemptOf(row.TopicID, h.Attempt)}, reportTime(h.At, row.InsertedAt))
 	}
 }
 
 func (sb *spanBatch) addRequeued(row EventRow, h *TaskRequeuedHeader) {
 	if sb != nil {
 		at := reportTime(h.At, row.InsertedAt)
-		sb.requeued = append(sb.requeued, lifecycleEvent{row: row, attempt: h.AbandonedAttempt, at: at, err: h.Error})
-		sb.requeuedAt[taskAttempt{row.TopicID, h.AbandonedAttempt + 1}] = at
+		sb.requeued = append(sb.requeued, lifecycleEvent{row: row, attempt: h.AbandonedAttempt, at: at, err: h.Error, reason: h.Reason})
+		sb.times.queued.Add(taskAttempt{row.TopicID, h.AbandonedAttempt + 1}, at)
 	}
 }
 
 func (sb *spanBatch) addFinal(row EventRow, h *ReportHeader) {
 	if sb != nil {
-		sb.final = append(sb.final, lifecycleEvent{row: row, attempt: derefInt32(h.Attempt), at: reportTime(h.At, row.InsertedAt), err: h.Error})
+		sb.final = append(sb.final, lifecycleEvent{row: row, attempt: sb.attemptOf(row.TopicID, h.Attempt), at: reportTime(h.At, row.InsertedAt), err: h.Error})
 	}
+}
+
+// attemptOf is a report's attempt: the header's, else the attempt the task was last assigned (a
+// cancellation reports none), else the first.
+func (sb *spanBatch) attemptOf(id uuid.UUID, attempt *int32) int32 {
+	if attempt != nil {
+		return *attempt
+	}
+
+	if a, ok := sb.times.attempt.Get(id); ok {
+		return a
+	}
+
+	return 0
+}
+
+// startOf is when an attempt started: the TASK_STARTED this writer saw, else the row's first start,
+// else the run's creation.
+func (sb *spanBatch) startOf(run *RunRow, attempt int32) time.Time {
+	if t, ok := sb.times.started.Get(taskAttempt{run.ID, attempt}); ok {
+		return t
+	}
+
+	if run.StartedAt != nil {
+		return *run.StartedAt
+	}
+
+	return run.CreatedAt()
+}
+
+// queuedAt is when an attempt entered the queue: the requeue this writer saw, else the run's creation.
+func (sb *spanBatch) queuedAt(run *RunRow, attempt int32) time.Time {
+	if t, ok := sb.times.queued.Get(taskAttempt{run.ID, attempt}); ok {
+		return t
+	}
+
+	return run.CreatedAt()
 }
 
 func (sb *spanBatch) empty() bool {
 	return sb == nil || (len(sb.created) == 0 && len(sb.assigned) == 0 && len(sb.final) == 0 && len(sb.requeued) == 0)
 }
 
-// observe runs the observers over an applied batch. Nothing here fails the batch.
+// observe runs the observers over an applied batch, within observeTimeout. Nothing here fails the
+// batch.
 func (r *olapRepository) observe(ctx context.Context, sb *spanBatch) {
 	if sb.empty() {
 		return
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, observeTimeout)
+	defer cancel()
 
 	runs, err := r.observedRuns(ctx, sb)
 
@@ -252,7 +320,11 @@ type eventInfo struct {
 
 func (e *eventInfo) seenAt() time.Time { return uuidv7Time(e.id) }
 
-// writeEngineSpans derives and writes the engine spans of the batch.
+// writeEngineSpans derives and writes the engine spans of the batch. The traces come first: a root
+// created here names its own (an SDK traceparent, else the trace of the run it hangs under, else one
+// derived from its id); every other trace a span needs (a lifecycle span's workflow run, a child's
+// parent, an event's source) is the one that run's root span named, read from the lookup table, else
+// derived from the run id as the root span would have derived it.
 func (r *olapRepository) writeEngineSpans(ctx context.Context, sb *spanBatch, runs map[uuid.UUID]*RunRow) error {
 	events, err := r.triggeringEvents(ctx, sb, runs)
 
@@ -260,45 +332,47 @@ func (r *olapRepository) writeEngineSpans(ctx context.Context, sb *spanBatch, ru
 		return err
 	}
 
-	// the traces by workflow run id: the roots created here name theirs, the others are looked up
-	traces := make(map[uuid.UUID][]byte)
-	var spans []*repository.SpanData
+	// the roots created here, in id order (a parent before the child it spawned)
+	type rootSpan struct {
+		run   *RunRow
+		links rootLinks
+	}
+
+	var roots []rootSpan
 
 	for _, c := range sb.created {
-		run := runs[c.row.TopicID]
-
-		if run.IsStep {
-			continue
-		}
-
-		root, parentSpanID := rootSpanLinks(run, runs)
-		traces[run.ID] = root.trace
-
-		attrs, _ := json.Marshal(map[string]string{
-			"hatchet.span_source":     "engine",
-			"hatchet.workflow_run_id": run.ID.String(),
-			"hatchet.workflow_id":     run.TaskVersionID.String(),
-			"hatchet.workflow_name":   run.WorkflowName(),
-		})
-
-		at := nanos(run.CreatedAt())
-		span := repository.NewEngineSpan(sb.ns.TenantID, repository.EngineSpanWorkflowRun, root.trace, repository.DeriveWorkflowRunSpanID(run.ID), parentSpanID, at, at, attrs)
-		id := run.ID
-		span.WorkflowRunID = &id
-		spans = append(spans, span)
-
-		if ev, ok := events[derefUUID(run.TriggeringEventID)]; ok {
-			spans = append(spans, eventSpans(sb.ns.TenantID, run, ev, root)...)
+		if run := runs[c.row.TopicID]; !run.IsStep {
+			roots = append(roots, rootSpan{run: run, links: rootSpanLinks(run, runs)})
 		}
 	}
 
+	// the traces by workflow run id, looked up for the runs no root here names
+	traces := make(map[uuid.UUID][]byte)
 	var lookups []uuid.UUID
+
+	need := func(wf uuid.UUID) {
+		if wf != uuid.Nil && traces[wf] == nil && !slices.Contains(lookups, wf) {
+			lookups = append(lookups, wf)
+		}
+	}
+
+	created := make(map[uuid.UUID]bool, len(roots))
+
+	for _, root := range roots {
+		created[root.run.ID] = true
+	}
+
+	for _, root := range roots {
+		if !created[root.links.adoptFrom] {
+			need(root.links.adoptFrom)
+		}
+	}
 
 	for _, events := range [][]lifecycleEvent{sb.assigned, sb.final} {
 		for _, e := range events {
 			if run, ok := runs[e.row.TopicID]; ok && !run.IsDAG {
-				if wf := workflowRunID(run); traces[wf] == nil && !slices.Contains(lookups, wf) {
-					lookups = append(lookups, wf)
+				if wf := workflowRunID(run); !created[wf] {
+					need(wf)
 				}
 			}
 		}
@@ -317,18 +391,88 @@ func (r *olapRepository) writeEngineSpans(ctx context.Context, sb *spanBatch, ru
 		}
 	}
 
-	traceOf := func(run *RunRow) []byte {
-		wf := workflowRunID(run)
-
+	// traceOf is the trace of a workflow run: named here, looked up, else derived from the run's
+	// metadata and, for a spawned child whose root is unknown, its parent
+	traceOf := func(wf uuid.UUID, run *RunRow) []byte {
 		if t, ok := traces[wf]; ok {
 			return t
 		}
 
-		// the root span is not written (yet): the trace the run's metadata or its id names
-		t := resolveTraceID(run.AdditionalMetadata, wf)
+		var metadata []byte
+
+		if run != nil {
+			metadata = run.AdditionalMetadata
+
+			if run.ParentTaskID != nil && !run.IsStep && repository.TraceIDFromTraceparent(metadata) == nil {
+				t := repository.DeriveWorkflowRunTraceID(*run.ParentTaskID)
+				traces[wf] = t
+
+				return t
+			}
+		}
+
+		t := resolveTraceID(metadata, wf)
 		traces[wf] = t
 
 		return t
+	}
+
+	var (
+		spans        []*repository.SpanData
+		emitted      = make(map[uuid.UUID]*emittedEvent)
+		emittedOrder []uuid.UUID
+	)
+
+	for _, root := range roots {
+		run, links := root.run, root.links
+		trace := links.sdkTrace
+
+		if trace == nil && links.adoptFrom != uuid.Nil {
+			trace = traceOf(links.adoptFrom, nil)
+		}
+
+		if trace == nil {
+			trace = repository.DeriveWorkflowRunTraceID(run.ID)
+		}
+
+		traces[run.ID] = trace
+
+		attrs, _ := json.Marshal(map[string]string{
+			"hatchet.span_source":     "engine",
+			"hatchet.workflow_run_id": run.ID.String(),
+			"hatchet.workflow_id":     run.TaskVersionID.String(),
+			"hatchet.workflow_name":   run.WorkflowName(),
+		})
+
+		at := nanos(run.CreatedAt())
+		span := repository.NewEngineSpan(sb.ns.TenantID, repository.EngineSpanWorkflowRun, trace, repository.DeriveWorkflowRunSpanID(run.ID), links.parentSpanID, at, at, attrs)
+		id := run.ID
+		span.WorkflowRunID = &id
+		spans = append(spans, span)
+
+		if ev, ok := events[derefUUID(run.TriggeringEventID)]; ok {
+			if span := eventSpan(sb.ns.TenantID, run, ev, links.source, trace); span != nil {
+				spans = append(spans, span)
+			}
+
+			if links.source.wfRunID != uuid.Nil && links.source.stepRunID != uuid.Nil {
+				e := emitted[ev.id]
+
+				if e == nil {
+					e = &emittedEvent{ev: ev, source: links.source}
+					emitted[ev.id] = e
+					emittedOrder = append(emittedOrder, ev.id)
+				}
+
+				e.triggered = append(e.triggered, run.ID.String())
+			}
+		}
+	}
+
+	// one event_emitted span per event a task pushed, naming the runs it triggered in this batch
+	for _, id := range emittedOrder {
+		e := emitted[id]
+		spans = append(spans, emittedSpan(sb.ns.TenantID, e, traceOf(e.source.wfRunID, nil)))
 	}
 
 	for _, e := range sb.assigned {
@@ -338,13 +482,19 @@ func (r *olapRepository) writeEngineSpans(ctx context.Context, sb *spanBatch, ru
 			continue
 		}
 
-		start, ok := sb.requeuedAt[taskAttempt{run.ID, e.attempt}]
+		spans = append(spans, lifecycleSpan(sb.ns.TenantID, repository.EngineSpanQueued, "queued", run, e.attempt, traceOf(workflowRunID(run), run), sb.queuedAt(run, e.attempt), e.at, nil, ""))
+	}
 
-		if !ok {
-			start = run.CreatedAt()
+	// a retried attempt failed too: its step run span ends at the requeue, with its error
+	for _, e := range sb.requeued {
+		run, ok := runs[e.row.TopicID]
+
+		if !ok || run.IsDAG || e.reason != RequeueRetry {
+			continue
 		}
 
-		spans = append(spans, lifecycleSpan(sb.ns.TenantID, repository.EngineSpanQueued, "queued", run, e.attempt, traceOf(run), start, e.at, nil, ""))
+		status := tracev1.Status_STATUS_CODE_ERROR
+		spans = append(spans, lifecycleSpan(sb.ns.TenantID, repository.EngineSpanStepRun, "step_run", run, e.attempt, traceOf(workflowRunID(run), run), sb.startOf(run, e.attempt), e.at, &status, finalMessage(e)))
 	}
 
 	for _, e := range sb.final {
@@ -352,16 +502,6 @@ func (r *olapRepository) writeEngineSpans(ctx context.Context, sb *spanBatch, ru
 
 		if !ok || run.IsDAG || e.row.Kind == EventKindTaskSkipped {
 			continue
-		}
-
-		start, ok := sb.started[taskAttempt{run.ID, e.attempt}]
-
-		if !ok {
-			if run.StartedAt != nil {
-				start = *run.StartedAt
-			} else {
-				start = run.CreatedAt()
-			}
 		}
 
 		var (
@@ -374,7 +514,7 @@ func (r *olapRepository) writeEngineSpans(ctx context.Context, sb *spanBatch, ru
 			message = finalMessage(e)
 		}
 
-		spans = append(spans, lifecycleSpan(sb.ns.TenantID, repository.EngineSpanStepRun, "step_run", run, e.attempt, traceOf(run), start, e.at, &status, message))
+		spans = append(spans, lifecycleSpan(sb.ns.TenantID, repository.EngineSpanStepRun, "step_run", run, e.attempt, traceOf(workflowRunID(run), run), sb.startOf(run, e.attempt), e.at, &status, message))
 	}
 
 	return r.insertSpans(ctx, sb.ns.TenantID, spans)
@@ -419,13 +559,14 @@ func (r *olapRepository) triggeringEvents(ctx context.Context, sb *spanBatch, ru
 	return events, nil
 }
 
-// rootTrace is the trace a workflow run's root span is in and how it got there.
-type rootTrace struct {
-	trace []byte
-	// fromSDK: the trace is the one the SDK's traceparent named
-	fromSDK bool
-	// source is the run that pushed the triggering event, when its metadata says so
-	source parentInfo
+// rootLinks is where a workflow run's root span hangs: the trace the SDK's traceparent names (when
+// the run's metadata carries one), the run whose trace it adopts otherwise (the parent that spawned
+// it, the source that pushed its event), its parent span, and what the metadata says of its origin.
+type rootLinks struct {
+	sdkTrace     []byte
+	adoptFrom    uuid.UUID
+	parentSpanID []byte
+	source       parentInfo
 }
 
 // parentInfo is what a run's metadata says of where it came from: the run that pushed the event that
@@ -467,62 +608,58 @@ func metaUUID(meta map[string]interface{}, key string) uuid.UUID {
 	return id
 }
 
-// rootSpanLinks is the trace and parent span of a workflow run's root span, as v1's
-// buildWorkflowRunRootSpan decides them: a spawned child hangs under its parent task's step run span
-// in the parent's trace; a run an event triggered hangs under the event's span, in the event's
-// source's trace when a task pushed it; and an SDK traceparent in the run's metadata overrides the
-// trace and, failing another parent, the parent span.
-func rootSpanLinks(run *RunRow, runs map[uuid.UUID]*RunRow) (rootTrace, []byte) {
+// rootSpanLinks is where a workflow run's root span hangs, as v1's buildWorkflowRunRootSpan decides
+// it: a spawned child under its parent task's step run span, in the parent's trace; a run an event
+// triggered under the event's span, in the source's trace when a task pushed the event; an SDK
+// traceparent in the run's metadata names the trace and, failing another parent, the parent span.
+func rootSpanLinks(run *RunRow, runs map[uuid.UUID]*RunRow) rootLinks {
 	pi := parseParentInfo(run.AdditionalMetadata)
-	root := rootTrace{trace: repository.DeriveWorkflowRunTraceID(run.ID), source: pi}
-	sdkTrace := repository.TraceIDFromTraceparent(run.AdditionalMetadata)
-
-	var parentSpanID []byte
+	links := rootLinks{sdkTrace: repository.TraceIDFromTraceparent(run.AdditionalMetadata), source: pi}
 
 	switch {
 	case run.ParentTaskID != nil:
-		// the parent's workflow run names the trace; the parent's step run span is the parent
-		parentWf := *run.ParentTaskID
+		links.adoptFrom = *run.ParentTaskID
 
 		if parent, ok := runs[*run.ParentTaskID]; ok {
-			parentWf = workflowRunID(parent)
+			links.adoptFrom = workflowRunID(parent)
 		}
 
-		root.trace = repository.DeriveWorkflowRunTraceID(parentWf)
-		parentSpanID = repository.DeriveStepRunSpanID(*run.ParentTaskID, 0, "step_run")
+		links.parentSpanID = repository.DeriveStepRunSpanID(*run.ParentTaskID, 0, "step_run")
 	case pi.eventID != uuid.Nil:
 		// the event span of this (event, run) pair, in the source run's trace when a task pushed
 		// the event; with an SDK traceparent the event span is keyed by this run (eventSpans)
 		eventWf := pi.wfRunID
 
-		if eventWf == uuid.Nil || sdkTrace != nil {
+		if eventWf == uuid.Nil || links.sdkTrace != nil {
 			eventWf = run.ID
 		} else {
-			root.trace = repository.DeriveWorkflowRunTraceID(pi.wfRunID)
+			links.adoptFrom = pi.wfRunID
 		}
 
-		parentSpanID = repository.DeriveEventSpanID(pi.eventID, eventWf)
+		links.parentSpanID = repository.DeriveEventSpanID(pi.eventID, eventWf)
 	case pi.wfRunID != uuid.Nil:
-		root.trace = repository.DeriveWorkflowRunTraceID(pi.wfRunID)
+		links.adoptFrom = pi.wfRunID
 	}
 
-	if sdkTrace != nil {
-		root.trace, root.fromSDK = sdkTrace, true
-
-		if parentSpanID == nil {
-			if sdkParent := repository.SpanIDFromTraceparent(run.AdditionalMetadata); sdkParent != nil && !bytes.Equal(sdkParent, repository.DeriveWorkflowRunSpanID(run.ID)) {
-				parentSpanID = sdkParent
-			}
+	if links.sdkTrace != nil && links.parentSpanID == nil {
+		if sdkParent := repository.SpanIDFromTraceparent(run.AdditionalMetadata); sdkParent != nil && !bytes.Equal(sdkParent, repository.DeriveWorkflowRunSpanID(run.ID)) {
+			links.parentSpanID = sdkParent
 		}
 	}
 
-	return root, parentSpanID
+	return links
 }
 
-// eventSpans is the event span of a run an event triggered, in the run's trace (hung under the SDK's
-// push span when the event carried a traceparent), and the event_emitted span of the task that pushed
-// the event, when one did: in the source run's trace, under its step run span.
-func eventSpans(tenantID uuid.UUID, run *RunRow, ev *eventInfo, root rootTrace) []*repository.SpanData {
+// eventSpan is the event span of a run an event triggered, in the run's trace, hung under the SDK's
+// push span when the event carried a traceparent. An event a task pushed without one has the
+// event_emitted span instead (as v1), nil here.
+func eventSpan(tenantID uuid.UUID, run *RunRow, ev *eventInfo, source parentInfo, trace []byte) *repository.SpanData {
+	sdkTrace := repository.TraceIDFromTraceparent(ev.additionalMetadata)
+
+	if sdkTrace == nil && source.wfRunID != uuid.Nil {
+		return nil
+	}
+
 	at := nanos(ev.seenAt())
 
 	attrs, _ := json.Marshal(map[string]string{
@@ -531,10 +668,9 @@ func eventSpans(tenantID uuid.UUID, run *RunRow, ev *eventInfo, root rootTrace) 
 		"hatchet.event_id":    ev.id.String(),
 	})
 
-	trace := repository.DeriveWorkflowRunTraceID(run.ID)
 	var parentSpanID []byte
 
-	if sdkTrace := repository.TraceIDFromTraceparent(ev.additionalMetadata); sdkTrace != nil {
+	if sdkTrace != nil {
 		trace = sdkTrace
 		parentSpanID = repository.SpanIDFromTraceparent(ev.additionalMetadata)
 	}
@@ -542,26 +678,36 @@ func eventSpans(tenantID uuid.UUID, run *RunRow, ev *eventInfo, root rootTrace) 
 	wf := run.ID
 	span := repository.NewEngineSpan(tenantID, repository.EngineSpanEvent, trace, repository.DeriveEventSpanID(ev.id, run.ID), parentSpanID, at, at, attrs)
 	span.WorkflowRunID = &wf
-	spans := []*repository.SpanData{span}
 
-	if root.source.wfRunID != uuid.Nil && root.source.stepRunID != uuid.Nil {
-		triggered, _ := json.Marshal([]string{run.ID.String()})
+	return span
+}
 
-		attrs, _ := json.Marshal(map[string]string{
-			"hatchet.span_source":                "engine",
-			"hatchet.event_key":                  ev.key,
-			"hatchet.event_id":                   ev.id.String(),
-			"hatchet.workflow_run_id":            root.source.wfRunID.String(),
-			"hatchet.triggered_workflow_run_ids": string(triggered),
-		})
+// emittedEvent is a user event a task pushed and the runs it triggered in the batch.
+type emittedEvent struct {
+	ev        *eventInfo
+	source    parentInfo
+	triggered []string
+}
 
-		source := root.source.wfRunID
-		emitted := repository.NewEngineSpan(tenantID, repository.EngineSpanEventEmitted, repository.DeriveWorkflowRunTraceID(source), repository.DeriveEventSpanID(ev.id, source), repository.DeriveStepRunSpanID(root.source.stepRunID, 0, "step_run"), at, at, attrs)
-		emitted.WorkflowRunID = &source
-		spans = append(spans, emitted)
-	}
+// emittedSpan is the event_emitted span of a task's event: in the source run's trace, under its step
+// run span, naming the runs the event triggered.
+func emittedSpan(tenantID uuid.UUID, e *emittedEvent, trace []byte) *repository.SpanData {
+	at := nanos(e.ev.seenAt())
+	triggered, _ := json.Marshal(e.triggered)
 
-	return spans
+	attrs, _ := json.Marshal(map[string]string{
+		"hatchet.span_source":                "engine",
+		"hatchet.event_key":                  e.ev.key,
+		"hatchet.event_id":                   e.ev.id.String(),
+		"hatchet.workflow_run_id":            e.source.wfRunID.String(),
+		"hatchet.triggered_workflow_run_ids": string(triggered),
+	})
+
+	source := e.source.wfRunID
+	span := repository.NewEngineSpan(tenantID, repository.EngineSpanEventEmitted, trace, repository.DeriveEventSpanID(e.ev.id, source), repository.DeriveStepRunSpanID(e.source.stepRunID, 0, "step_run"), at, at, attrs)
+	span.WorkflowRunID = &source
+
+	return span
 }
 
 // resolveTraceID is the trace of a run whose root span this writer has not seen: the SDK's
@@ -618,7 +764,7 @@ func finalMessage(e lifecycleEvent) string {
 	switch e.row.Kind { // nolint:exhaustive
 	case EventKindTaskCancelled:
 		return "task cancelled"
-	case EventKindTaskFailed:
+	case EventKindTaskFailed, EventKindTaskRequeued:
 		return "task failed"
 	default:
 		return ""
@@ -638,27 +784,31 @@ func (r *olapRepository) CreateSpans(ctx context.Context, tenantID uuid.UUID, sp
 	return r.insertSpans(ctx, tenantID, spans)
 }
 
-// insertSpans writes the spans and their lookup rows, in two statements on the pool. Spans before the
-// OLAP tables' first retained day have no partition and are dropped, as the writer drops the events
-// of such runs; a lookup row is one per (run, attempt, trace) of a span's task and workflow run.
+// insertSpans writes the spans and their lookup rows, in two statements on the pool. Spans whose day
+// has no partition (before the OLAP tables' first retained day, as the writer drops the events of
+// such runs; or past the days created ahead) are dropped; a lookup row is one per (run, attempt,
+// trace) of a span's task and workflow run.
 func (r *olapRepository) insertSpans(ctx context.Context, tenantID uuid.UUID, spans []*repository.SpanData) error {
 	if len(spans) == 0 {
 		return nil
 	}
 
-	retainedFrom, err := r.retained(ctx, r.pool)
+	spanFrom, lookupFrom, err := r.traceRetained(ctx)
 
 	if err != nil {
 		return err
 	}
 
+	// a span's day must have a partition: the days before the retention are dropped, the days past
+	// tomorrow not created yet (a clock far ahead); either would fail the whole insert
+	horizon := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 2)
 	n := len(spans)
 	p := sqlcv2.InsertOTelSpansParams{}
 	lookups := sqlcv2.InsertOTelTraceLookupsParams{}
 	seen := make(map[string]bool)
 
 	addLookup := func(id *uuid.UUID, attempt int32, trace []byte, start time.Time) {
-		if id == nil || *id == uuid.Nil || (*id).Version() != 7 || uuidv7Time(*id).Before(retainedFrom) {
+		if id == nil || *id == uuid.Nil || (*id).Version() != 7 || uuidv7Time(*id).Before(lookupFrom) || !uuidv7Time(*id).Before(horizon) {
 			return
 		}
 
@@ -679,7 +829,7 @@ func (r *olapRepository) insertSpans(ctx context.Context, tenantID uuid.UUID, sp
 	for _, sd := range spans {
 		start := time.Unix(0, int64(sd.StartTimeUnixNano)) // nolint:gosec
 
-		if start.Before(retainedFrom) {
+		if start.Before(spanFrom) || !start.Before(horizon) {
 			n--
 			continue
 		}
@@ -739,6 +889,41 @@ func (r *olapRepository) insertSpans(ctx context.Context, tenantID uuid.UUID, sp
 	return nil
 }
 
+// traceRetained is the first day the span table and the lookup table have a partition for, re-read
+// after retainedTTL (as retained is for the run table): a span or a lookup row before it has no
+// partition. Zero when a table has none yet.
+func (r *olapRepository) traceRetained(ctx context.Context) (spanFrom, lookupFrom time.Time, err error) {
+	r.mu.Lock()
+	spanFrom, lookupFrom, readAt := r.spanRetainedFrom, r.lookupRetainedFrom, r.traceRetainedReadAt
+	r.mu.Unlock()
+
+	if time.Since(readAt) < retainedTTL {
+		return spanFrom, lookupFrom, nil
+	}
+
+	row, err := r.queries.GetOTelRetainedFrom(ctx, r.pool)
+
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("could not read the trace tables' first retained day: %w", err)
+	}
+
+	spanFrom, lookupFrom = time.Time{}, time.Time{}
+
+	if row.SpanFrom.Valid {
+		spanFrom = row.SpanFrom.Time.UTC()
+	}
+
+	if row.LookupFrom.Valid {
+		lookupFrom = row.LookupFrom.Time.UTC()
+	}
+
+	r.mu.Lock()
+	r.spanRetainedFrom, r.lookupRetainedFrom, r.traceRetainedReadAt = spanFrom, lookupFrom, time.Now()
+	r.mu.Unlock()
+
+	return spanFrom, lookupFrom, nil
+}
+
 // LookUpTraceID is the trace of a run: the highest attempt's newest, pgx.ErrNoRows when none.
 func (r *olapRepository) LookUpTraceID(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error) {
 	return r.queries.LookUpOTelTrace(ctx, r.pool, sqlcv2.LookUpOTelTraceParams{RunID: runID, TenantID: tenantID})
@@ -758,8 +943,19 @@ func (r *olapRepository) ListSpansByTraceID(ctx context.Context, tenantID uuid.U
 	}
 
 	spans := make([]*repository.OtelSpanRow, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
 
 	for _, row := range rows {
+		// an engine span written twice under two start times (a batch replayed from another
+		// process remembers nothing of the attempt) is one span: the earliest stands
+		id := hex.EncodeToString(row.SpanID)
+
+		if seen[id] {
+			continue
+		}
+
+		seen[id] = true
+
 		var parent pgtype.Text
 
 		if len(row.ParentSpanID) > 0 {
@@ -872,7 +1068,7 @@ func observeTenantMetrics(sb *spanBatch, runs map[uuid.UUID]*RunRow) {
 	}
 
 	for _, e := range sb.requeued {
-		if run := runs[e.row.TopicID]; run != nil && !run.IsDAG {
+		if run := runs[e.row.TopicID]; run != nil && !run.IsDAG && e.reason == RequeueRetry {
 			hatchetprom.TenantRetriedTasks.WithLabelValues(tenant).Inc()
 		}
 	}
@@ -901,7 +1097,7 @@ func observeTenantMetrics(sb *spanBatch, runs map[uuid.UUID]*RunRow) {
 			continue
 		}
 
-		start, ok := sb.started[taskAttempt{run.ID, e.attempt}]
+		start, ok := sb.times.started.Get(taskAttempt{run.ID, e.attempt})
 
 		if !ok && run.StartedAt != nil {
 			start, ok = *run.StartedAt, true

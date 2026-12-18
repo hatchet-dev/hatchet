@@ -82,7 +82,10 @@ func (o *OLAPControllerImpl) processTenantAlerts(ctx context.Context, tenantId s
 	var failedRuns []*v1.WorkflowRunData
 
 	if o.repov2 != nil && o.repov2.Tenants().IsV2(ctx, tenantIdUUID) {
-		// a tenant on the v2 engine: its runs are in the v2 OLAP tables
+		// a tenant on the v2 engine: its runs are in the v2 OLAP tables, which the OLAP writer fills
+		// behind the log; the wider lag is the writer's slack (a restart, a catch-up), as the minute
+		// is v1's queue's. A failure projected later than that is not alerted.
+		lag = v2AlertLag
 		failedRuns, err = o.listFailedRunsV2(ctx, tenantIdUUID, lastAlerted.Add(-lag), now.Add(-lag), 1000)
 	} else {
 		failedRuns, err = o.repo.OLAP().ListFailedWorkflowRunsByFinishedAt(ctx, tenantIdUUID, lastAlerted.Add(-lag), now.Add(-lag), 1000)
@@ -100,6 +103,9 @@ func (o *OLAPControllerImpl) processTenantAlerts(ctx context.Context, tenantId s
 
 	return false, nil
 }
+
+// v2AlertLag is how far behind now the failure alerts of a v2 tenant look (see processTenantAlerts).
+const v2AlertLag = 5 * time.Minute
 
 // listFailedRunsV2 is ListFailedWorkflowRunsByFinishedAt for a tenant on the v2 engine: the runs that
 // are not a DAG's step and ended FAILED in the window, as the alert's items need them (the id, the

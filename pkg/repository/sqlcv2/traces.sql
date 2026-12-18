@@ -141,3 +141,11 @@ ORDER BY
     start_time ASC
 OFFSET COALESCE(sqlc.narg('span_offset')::bigint, 0)
 LIMIT COALESCE(sqlc.narg('span_limit')::bigint, 1000);
+
+-- name: GetOTelRetainedFrom :one
+-- The first day each trace table has a partition for: a span or a lookup row before it belongs to
+-- a dropped day (or predates the tables) and is skipped, as the writer skips the events of such runs.
+-- NULL when a table has no partition yet.
+SELECT
+    (SELECT min(to_date(substring(p.partition_name, '_(\d{8})$'), 'YYYYMMDD'))::timestamptz FROM get_v2_partitions_before_date('v2_otel_span', 'infinity'::date) AS p) AS span_from,
+    (SELECT min(to_date(substring(p.partition_name, '_(\d{8})$'), 'YYYYMMDD'))::timestamptz FROM get_v2_partitions_before_date('v2_otel_trace_lookup', 'infinity'::date) AS p) AS lookup_from;

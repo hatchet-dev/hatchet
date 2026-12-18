@@ -32,6 +32,9 @@ type sharedRepository struct {
 	celParser *cel.CELParser
 	// configs is the task versions a write may need to read, a DAG's on every step that ends
 	configs *configRepository
+	// traces: the engine keeps traces (WithTraces); the ingest then names the engine's trace in a
+	// run's metadata when the caller named none
+	traces bool
 }
 
 type repositoryImpl struct {
@@ -82,7 +85,7 @@ func NewRepository(pool *pgxpool.Pool, wakeups msgqueue.PubSub, l *zerolog.Logge
 		f(&o)
 	}
 
-	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser()}
+	shared := &sharedRepository{pool: pool, queries: sqlcv2.New(), l: l, celParser: cel.NewCELParser(), traces: o.observers.traces}
 
 	tenants := newTenantRepository(shared)
 	partitions := newPartitionCache(shared, tenants)

@@ -12,6 +12,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getOTelRetainedFrom = `-- name: GetOTelRetainedFrom :one
+SELECT
+    (SELECT min(to_date(substring(p.partition_name, '_(\d{8})$'), 'YYYYMMDD'))::timestamptz FROM get_v2_partitions_before_date('v2_otel_span', 'infinity'::date) AS p) AS span_from,
+    (SELECT min(to_date(substring(p.partition_name, '_(\d{8})$'), 'YYYYMMDD'))::timestamptz FROM get_v2_partitions_before_date('v2_otel_trace_lookup', 'infinity'::date) AS p) AS lookup_from
+`
+
+type GetOTelRetainedFromRow struct {
+	SpanFrom   pgtype.Timestamptz `json:"span_from"`
+	LookupFrom pgtype.Timestamptz `json:"lookup_from"`
+}
+
+// The first day each trace table has a partition for: a span or a lookup row before it belongs to
+// a dropped day (or predates the tables) and is skipped, as the writer skips the events of such runs.
+// NULL when a table has no partition yet.
+func (q *Queries) GetOTelRetainedFrom(ctx context.Context, db DBTX) (*GetOTelRetainedFromRow, error) {
+	row := db.QueryRow(ctx, getOTelRetainedFrom)
+	var i GetOTelRetainedFromRow
+	err := row.Scan(&i.SpanFrom, &i.LookupFrom)
+	return &i, err
+}
+
 const insertOTelSpans = `-- name: InsertOTelSpans :exec
 
 WITH inputs AS (
