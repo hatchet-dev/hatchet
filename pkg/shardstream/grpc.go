@@ -116,8 +116,12 @@ func dialGRPC(parent context.Context, endpoint *url.URL, token string, handler H
 		if call.Id == "" {
 			continue
 		}
-		payload, err := handler(ctx, call.Function, call.Payload)
-		result := &Result{Id: call.Id, Payload: payload}
+		result := &Result{Id: call.Id}
+		if call.DeadlineUnixNano != nil && time.Now().UnixNano() >= *call.DeadlineUnixNano {
+			err = context.DeadlineExceeded
+		} else {
+			result.Payload, err = handler(ctx, call.Function, call.Payload)
+		}
 		if err != nil {
 			result.Error, result.Payload = err.Error(), nil
 			var unknown *UnconfirmedError

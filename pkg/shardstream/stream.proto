@@ -7,12 +7,14 @@ service ShardStream {
   rpc Connect(stream Result) returns (stream Invocation);
 }
 
-// Empty frames keep an idle stream alive through HTTP proxies. Payloads
-// retain the existing workflow JSON contracts across independent releases.
+// The operator sends an empty Invocation to acknowledge the connection,
+// then sends empty Invocations as heartbeats when there are no calls.
 message Invocation {
   string id = 1;
   string function = 2;
   bytes payload = 3;
+  // Do not start the handler after this time. Omit for calls without a deadline.
+  optional int64 deadline_unix_nano = 4;
 }
 
 message Result {

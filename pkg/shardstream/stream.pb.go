@@ -21,15 +21,17 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Empty frames keep an idle stream alive through HTTP proxies. Payloads
-// retain the existing workflow JSON contracts across independent releases.
+// The operator sends an empty Invocation to acknowledge the connection,
+// then sends empty Invocations as heartbeats when there are no calls.
 type Invocation struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Function      string                 `protobuf:"bytes,2,opt,name=function,proto3" json:"function,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Function string                 `protobuf:"bytes,2,opt,name=function,proto3" json:"function,omitempty"`
+	Payload  []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	// Do not start the handler after this time. Omit for calls without a deadline.
+	DeadlineUnixNano *int64 `protobuf:"varint,4,opt,name=deadline_unix_nano,json=deadlineUnixNano,proto3,oneof" json:"deadline_unix_nano,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Invocation) Reset() {
@@ -81,6 +83,13 @@ func (x *Invocation) GetPayload() []byte {
 		return x.Payload
 	}
 	return nil
+}
+
+func (x *Invocation) GetDeadlineUnixNano() int64 {
+	if x != nil && x.DeadlineUnixNano != nil {
+		return *x.DeadlineUnixNano
+	}
+	return 0
 }
 
 type Result struct {
@@ -156,12 +165,14 @@ var File_stream_proto protoreflect.FileDescriptor
 
 const file_stream_proto_rawDesc = "" +
 	"\n" +
-	"\fstream.proto\x12\x16hatchet.shardstream.v1\"R\n" +
+	"\fstream.proto\x12\x16hatchet.shardstream.v1\"\x9c\x01\n" +
 	"\n" +
 	"Invocation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
 	"\bfunction\x18\x02 \x01(\tR\bfunction\x12\x18\n" +
-	"\apayload\x18\x03 \x01(\fR\apayload\"j\n" +
+	"\apayload\x18\x03 \x01(\fR\apayload\x121\n" +
+	"\x12deadline_unix_nano\x18\x04 \x01(\x03H\x00R\x10deadlineUnixNano\x88\x01\x01B\x15\n" +
+	"\x13_deadline_unix_nano\"j\n" +
 	"\x06Result\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\fR\apayload\x12\x14\n" +
@@ -202,6 +213,7 @@ func file_stream_proto_init() {
 	if File_stream_proto != nil {
 		return
 	}
+	file_stream_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

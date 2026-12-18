@@ -156,6 +156,58 @@ func TestDialAllowsLoopbackAndHTTPS(t *testing.T) {
 	}
 }
 
+func TestExpiredQueuedCallSkipsHandler(t *testing.T) {
+	accepted := make(chan *Caller, 1)
+	endpoint := testEndpoint(t, accepted)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = Dial(ctx, endpoint, "test", func(ctx context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+			switch name {
+			case "block":
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case "expired":
+				t.Error("started a queued call after its deadline")
+			}
+			return nil, nil
+		})
+	}()
+	var caller *Caller
+	select {
+	case caller = <-accepted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := caller.Call(ctx, "block", nil)
+		first <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	_, err := caller.Call(short, "expired", nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorAs(t, err, new(*UnconfirmedError), "call must have reached the sender")
+	close(release)
+	require.NoError(t, <-first)
+	// Calls are ordered, so this reply proves the shard passed the expired call.
+	_, err = caller.Call(ctx, "next", nil)
+	require.NoError(t, err)
+}
+
 func TestCancellingACallLeavesTheHandlerRunning(t *testing.T) {
 	accepted := make(chan *Caller, 1)
 	endpoint := testEndpoint(t, accepted)

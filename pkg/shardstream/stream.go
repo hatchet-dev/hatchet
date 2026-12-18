@@ -38,7 +38,8 @@ const maxMessageBytes = 16 << 20
 
 // Handler runs one function on the shard. payload is the raw JSON argument.
 //
-// Delivery is at-least-once, and one connection runs calls one at a time.
+// Each connection runs one call at a time. The shard skips queued calls
+// whose deadline has passed, but does not interrupt a running handler.
 // Cancelling the caller's context drops that call on the control plane and
 // does not stop the handler, so a retry can run the same function again.
 // Handlers have to be idempotent. A running handler blocks later calls on
@@ -120,10 +121,18 @@ func (e *UnconfirmedError) Unwrap() error { return e.Err }
 
 // Call sends one function call to the shard and waits for its result.
 func (c *Caller) Call(ctx context.Context, function string, payload json.RawMessage) (json.RawMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(payload) == 0 {
 		payload = json.RawMessage(`{}`)
 	}
 	id := uuid.NewString()
+	call := &Invocation{Id: id, Function: function, Payload: payload}
+	if deadline, ok := ctx.Deadline(); ok {
+		ns := deadline.UnixNano()
+		call.DeadlineUnixNano = &ns
+	}
 	done := make(chan *Result, 1)
 	c.mu.Lock()
 	if c.pending == nil {
@@ -134,7 +143,7 @@ func (c *Caller) Call(ctx context.Context, function string, payload json.RawMess
 	c.mu.Unlock()
 
 	select {
-	case c.outbound <- &Invocation{Id: id, Function: function, Payload: payload}:
+	case c.outbound <- call:
 	case <-ctx.Done():
 		c.drop(id)
 		return nil, ctx.Err()
