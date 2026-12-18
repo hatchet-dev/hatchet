@@ -36,7 +36,7 @@ func (s *scheduler) downSilentWorkers(now time.Time, d *decisions) {
 // is in doubt from now on, and TASK_ASSIGNMENT_LOST pushes it once more. One the worker did
 // report on, in an event not read yet, is a no-op at the writer.
 func (s *scheduler) giveUpOverdue(now time.Time, d *decisions) {
-	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.overdue(now) }) {
+	for _, t := range inOrder(s.assigned, func(t *task) bool { return t.overdue(now) }) {
 		w, up := s.workers[t.workerID]
 
 		if !up || t.suspect || w.silent(now, s.heartbeatTimeout) {
@@ -44,7 +44,7 @@ func (s *scheduler) giveUpOverdue(now time.Time, d *decisions) {
 			continue
 		}
 
-		t.pending = pendingLost
+		s.markPending(t, pendingLost)
 		d.Lost = append(d.Lost, t.current())
 	}
 }
@@ -58,7 +58,7 @@ func (s *scheduler) giveUpOrphaned(d *decisions) {
 		return t.state == taskAssigned && t.acked && t.pending == pendingNone && !up
 	}
 
-	for _, t := range inOrder(s.tasks, orphaned) {
+	for _, t := range inOrder(s.assigned, orphaned) {
 		s.giveUp(t, repov2.RequeueWorkerDown, d)
 	}
 }
@@ -67,13 +67,13 @@ func (s *scheduler) giveUpOrphaned(d *decisions) {
 // reassignments (v1's internal retries).
 func (s *scheduler) giveUp(t *task, reason repov2.RequeueReason, d *decisions) {
 	if t.reassigns >= s.reassignLimit(t) {
-		t.pending = pendingFail
+		s.markPending(t, pendingFail)
 		d.Fails = append(d.Fails, repov2.Fail{Assignment: t.current(), Message: repository.ReachedMaxReassignmentsErrorMessage, Reason: "max_reassignments"})
 
 		return
 	}
 
-	t.pending = pendingRequeue
+	s.markPending(t, pendingRequeue)
 	d.Requeues = append(d.Requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: reason})
 }
 
@@ -83,8 +83,8 @@ func (s *scheduler) failTimedOut(now time.Time, d *decisions) {
 		return (t.state == taskAssigned || t.state == taskEvicted) && t.pending == pendingNone && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
 	}
 
-	for _, t := range inOrder(s.tasks, overrun) {
-		t.pending = pendingFail
+	for _, t := range inOrder(s.assigned, overrun) {
+		s.markPending(t, pendingFail)
 		d.Fails = append(d.Fails, repov2.Fail{Assignment: t.current(), Message: "Task exceeded timeout of " + t.execTimeout.String(), Reason: "timeout", Retryable: true})
 	}
 }
@@ -105,7 +105,7 @@ func (s *scheduler) restoreEvicted(d *decisions) {
 			continue
 		}
 
-		t.pending = pendingRequeue
+		s.markPending(t, pendingRequeue)
 		d.Requeues = append(d.Requeues, repov2.Requeue{TaskID: id, Attempt: t.attempt, Reason: repov2.RequeueEvicted})
 	}
 }
@@ -127,14 +127,21 @@ func (s *scheduler) queueRetries(now time.Time, d *decisions) {
 // assign gives the queued tasks the concurrency strategies admitted a free slot each.
 func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
+	p := newPicker(workers)
+	free := freeSlots(workers)
 
-	for t := range s.queued() {
+	for t := range s.candidates(a) {
+		// every slot is taken: the rest of the backlog waits for the next pass
+		if free == 0 {
+			break
+		}
+
 		if !a.allows(t) || s.paused(t) {
 			continue
 		}
 
 		// with no free slot of its type the task stays queued; the ones behind it may use another
-		w := pick(workers, t)
+		w := p.pick(t)
 
 		if w == nil {
 			continue
@@ -145,8 +152,21 @@ func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 			continue
 		}
 
+		free--
 		d.Assignments = append(d.Assignments, s.reserve(t, w, now))
 	}
+}
+
+func freeSlots(workers []*worker) int32 {
+	var n int32
+
+	for _, w := range workers {
+		for slotType := range w.max {
+			n += max(w.free(slotType), 0)
+		}
+	}
+
+	return n
 }
 
 // pick is the worker the task ranks highest among those that take it, then the one with the most
@@ -182,7 +202,7 @@ func (s *scheduler) reserve(t *task, w *worker, now time.Time) repov2.Assignment
 	s.hold(t, w.id)
 	s.holdSlots(t)
 	units := s.consume(t, now)
-	t.pending = pendingAssign
+	s.markPending(t, pendingAssign)
 
 	a := t.next(w)
 	a.ConcurrencyHeld, a.RateLimits = t.heldSlots(), units

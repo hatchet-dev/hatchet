@@ -30,8 +30,15 @@ type scheduler struct {
 	tenantNamespaceID int64
 
 	tasks map[uuid.UUID]*task
+	// assigned are the tasks the timeout scans act on (assigned or evicted), pendingTasks the
+	// ones with a decision pending: a pass walks these, never the whole backlog
+	assigned     map[uuid.UUID]*task
+	pendingTasks map[uuid.UUID]*task
 	// queues are the queued tasks by action id, each by priority then age
 	queues map[string]*list.List
+	// plain counts each action's queued tasks in no concurrency group; a queue with none is
+	// served from what the groups admitted
+	plain map[string]int
 	// backoff are the retried tasks waiting for their retryAt, outside their queues
 	backoff map[uuid.UUID]*task
 	// restores are the evicted tasks whose log has moved on, to be queued again
@@ -245,8 +252,10 @@ type groupKey struct {
 
 // admission is what the concurrency strategies decided in one pass.
 type admission struct {
-	// admitted are the queued tasks every group of theirs has a slot for
+	// admitted are the queued tasks every group of theirs has a slot for; byAction the same, by
+	// action
 	admitted map[*task]bool
+	byAction map[string][]*task
 	// filled are the tasks a group gave a slot this pass; the ones not assigned give them back
 	filled []*task
 	// cancelled are the tasks a strategy turned away
@@ -264,8 +273,48 @@ type rateLimit struct {
 	windowStart time.Time
 	value       int32
 	pausedUntil time.Time
-	// pending are the units of the assignments not read back yet, by task
-	pending map[uuid.UUID]repov2.AdmittedUnits
+	// pending are the units of the assignments not read back yet, by task; pendingWindows sums
+	// them by window start, and latest is the last of those windows to start
+	pending        map[uuid.UUID]repov2.AdmittedUnits
+	pendingWindows map[int64]*pendingWindow
+	latest         *pendingWindow
+}
+
+// pendingWindow is the units pending in one window of a rate limit.
+type pendingWindow struct {
+	start time.Time
+	units int32
+	// tasks counts the assignments in it: units can be zero
+	tasks int
+}
+
+// picker finds each task's worker in one pass, over the reachable workers in id order.
+type picker struct {
+	workers []*worker
+	heaps   map[demand]*workerHeap
+}
+
+// demand is what decides how a task that is not sticky ranks the workers: its action, slot type
+// and desired labels (labelsKey).
+type demand struct {
+	actionID string
+	slotType string
+	labels   string
+}
+
+// workerHeap is a max-heap of the workers that run an action and that a label set allows, by the
+// labels' rank of them, then free slots of one type, then position in id order.
+type workerHeap struct {
+	slotType string
+	entries  []heapEntry
+}
+
+type heapEntry struct {
+	w    *worker
+	rank int
+	// pos is the worker's position in id order; room its free slots when last looked at
+	pos  int
+	room int32
 }
 
 // versionPause is a definition version's pause state as of the event that last set it (a

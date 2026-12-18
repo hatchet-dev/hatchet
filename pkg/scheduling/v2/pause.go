@@ -25,6 +25,11 @@ func (s *scheduler) paused(t *task) bool {
 // cancelExpiredPauses cancels the tasks queued under a paused version past its queue TTL, counted
 // from the later of the task's creation and the pause.
 func (s *scheduler) cancelExpiredPauses(now time.Time, d *decisions) {
+	// the scan below is of every task in memory, and with no pause under a TTL it finds nothing
+	if !s.pauseExpires() {
+		return
+	}
+
 	expiring := func(t *task) bool {
 		return t.state == taskQueued && t.pending == pendingNone && s.paused(t) && s.pauses[t.versionID].ttl > 0
 	}
@@ -40,6 +45,16 @@ func (s *scheduler) cancelExpiredPauses(now time.Time, d *decisions) {
 
 		d.Cancels = append(d.Cancels, s.cancel(t, CancelReasonPausedQueueTTL))
 	}
+}
+
+func (s *scheduler) pauseExpires() bool {
+	for _, p := range s.pauses {
+		if p.paused && p.ttl > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // idTime is when a task was created: its id is a UUIDv7.

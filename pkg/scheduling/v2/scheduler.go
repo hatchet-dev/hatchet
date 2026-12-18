@@ -33,7 +33,10 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		heartbeatTimeout:  opts.HeartbeatTimeout,
 		maxReassignments:  opts.MaxReassignments,
 		tasks:             make(map[uuid.UUID]*task),
+		assigned:          make(map[uuid.UUID]*task),
+		pendingTasks:      make(map[uuid.UUID]*task),
 		queues:            make(map[string]*list.List),
+		plain:             make(map[string]int),
 		backoff:           make(map[uuid.UUID]*task),
 		restores:          make(map[uuid.UUID]struct{}),
 		tombstones:        make(map[uuid.UUID]int64),
@@ -180,7 +183,7 @@ func (s *scheduler) pass(now time.Time) decisions {
 // releaseUnwritten ends the pass's pending decisions once its written events are applied: those
 // were settled by their events, so the rest were not written and are decided again next pass.
 func (s *scheduler) releaseUnwritten() {
-	for _, t := range inOrder(s.tasks, func(t *task) bool { return t.pending != pendingNone }) {
+	for _, t := range inOrder(s.pendingTasks, func(*task) bool { return true }) {
 		if t.pending == pendingAssign {
 			s.enqueue(t)
 		}

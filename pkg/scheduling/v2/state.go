@@ -33,6 +33,28 @@ func (s *scheduler) forget(t *task) {
 	s.unconsume(t)
 	delete(s.bySlot, t.createdEventID)
 	delete(s.tasks, t.id)
+	delete(s.assigned, t.id)
+	delete(s.pendingTasks, t.id)
+}
+
+func (s *scheduler) setState(t *task, state taskState) {
+	t.state = state
+
+	if state == taskQueued {
+		delete(s.assigned, t.id)
+	} else {
+		s.assigned[t.id] = t
+	}
+}
+
+func (s *scheduler) markPending(t *task, p pendingKind) {
+	t.pending = p
+
+	if p == pendingNone {
+		delete(s.pendingTasks, t.id)
+	} else {
+		s.pendingTasks[t.id] = t
+	}
 }
 
 // unassign takes the task off its worker. The execution deadline is left to the caller: an
@@ -104,9 +126,13 @@ func execTimeout(actionID string, d time.Duration) time.Duration {
 // Queues.
 
 func (s *scheduler) enqueue(t *task) {
-	t.state = taskQueued
+	s.setState(t, taskQueued)
 	s.queueSlots(t)
 	t.elem = insertInOrder(s.queue(t.actionID), t)
+
+	if len(t.concurrency) == 0 {
+		s.plain[t.actionID]++
+	}
 }
 
 // requeue queues the task, or holds it in backoff until its retryAt.
@@ -116,7 +142,7 @@ func (s *scheduler) requeue(t *task) {
 		return
 	}
 
-	t.state = taskQueued
+	s.setState(t, taskQueued)
 	s.backoff[t.id] = t
 }
 
@@ -132,6 +158,12 @@ func (s *scheduler) dequeue(t *task) {
 	if q.Len() == 0 {
 		delete(s.queues, t.actionID)
 	}
+
+	if len(t.concurrency) == 0 {
+		if s.plain[t.actionID]--; s.plain[t.actionID] == 0 {
+			delete(s.plain, t.actionID)
+		}
+	}
 }
 
 func (s *scheduler) queue(actionID string) *list.List {
@@ -145,14 +177,34 @@ func (s *scheduler) queue(actionID string) *list.List {
 	return q
 }
 
-// queued yields the queued tasks action by action in id order, each queue by priority then age.
-// A yielded task may leave its queue.
-func (s *scheduler) queued() iter.Seq[*task] {
+// candidates yields the queued tasks a pass may assign, action by action in id order, each queue by
+// priority then age. A yielded task may leave its queue.
+func (s *scheduler) candidates(a admission) iter.Seq[*task] {
 	return func(yield func(*task) bool) {
 		for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
 			q, ok := s.queues[actionID]
 
 			if !ok {
+				continue
+			}
+
+			// every task of the queue is in a group, so only the admitted ones can be assigned:
+			// walking the rest would cost the whole queue for nothing
+			if s.plain[actionID] == 0 {
+				admitted := a.byAction[actionID]
+				slices.SortFunc(admitted, compareQueued)
+
+				for _, t := range admitted {
+					// a strategy cancelled it since
+					if t.elem == nil {
+						continue
+					}
+
+					if !yield(t) {
+						return
+					}
+				}
+
 				continue
 			}
 
@@ -183,6 +235,17 @@ func insertInOrder(q *list.List, t *task) *list.Element {
 	}
 
 	return q.InsertAfter(t, at)
+}
+
+func compareQueued(a, b *task) int {
+	switch {
+	case queuedBefore(a, b):
+		return -1
+	case queuedBefore(b, a):
+		return 1
+	}
+
+	return 0
 }
 
 func queuedBefore(a, b *task) bool {
@@ -364,9 +427,9 @@ func (s *scheduler) loadRun(row *sqlcv2.ListActiveRunsByNamespaceRow, concurrenc
 
 	switch row.Status {
 	case sqlcv2.V2RunActiveStatusEVICTED:
-		t.state = taskEvicted
+		s.setState(t, taskEvicted)
 	case sqlcv2.V2RunActiveStatusASSIGNED, sqlcv2.V2RunActiveStatusRUNNING:
-		t.state = taskAssigned
+		s.setState(t, taskAssigned)
 		t.acked = row.Status == sqlcv2.V2RunActiveStatusRUNNING
 		s.holdSlots(t)
 

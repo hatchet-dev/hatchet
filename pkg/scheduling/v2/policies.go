@@ -117,7 +117,7 @@ func (s *scheduler) dropSlots(t *task) {
 // admit runs the strategies of every group with a task in line, in rounds; a round decides its
 // groups in key order, so the outcome is the state's alone.
 func (s *scheduler) admit(now time.Time) admission {
-	a := admission{admitted: make(map[*task]bool)}
+	a := admission{admitted: make(map[*task]bool), byAction: make(map[string][]*task)}
 
 	waiting := make(map[groupKey]bool)
 
@@ -142,6 +142,7 @@ func (s *scheduler) admit(now time.Time) admission {
 					next[after] = true
 				} else {
 					a.admitted[t] = true
+					a.byAction[t.actionID] = append(a.byAction[t.actionID], t)
 				}
 			}
 		}
@@ -214,7 +215,7 @@ func (s *scheduler) cancel(t *task, reason string) repov2.Cancel {
 
 	s.dropSlots(t)
 	s.dequeue(t)
-	t.pending = pendingCancel
+	s.markPending(t, pendingCancel)
 
 	c := repov2.Cancel{TaskID: t.id, Attempt: t.attempt, IsDurable: t.durable(), Waiter: t.waiter, Reason: reason}
 
@@ -241,7 +242,7 @@ func (s *scheduler) rateLimit(key string) *rateLimit {
 	rl, ok := s.rateLimits[key]
 
 	if !ok {
-		rl = &rateLimit{pending: make(map[uuid.UUID]repov2.AdmittedUnits)}
+		rl = &rateLimit{pending: make(map[uuid.UUID]repov2.AdmittedUnits), pendingWindows: make(map[int64]*pendingWindow)}
 		s.rateLimits[key] = rl
 	}
 
@@ -286,8 +287,8 @@ func (s *scheduler) countAdmitted(units []repov2.AdmittedUnits) {
 func (rl *rateLimit) current(now time.Time) (start time.Time, used int32) {
 	start = rl.windowStart
 
-	for _, u := range rl.pending {
-		start = latest(start, u.WindowStart)
+	if rl.latest != nil {
+		start = latest(start, rl.latest.start)
 	}
 
 	if !now.Before(start.Add(rl.window)) {
@@ -298,13 +299,61 @@ func (rl *rateLimit) current(now time.Time) (start time.Time, used int32) {
 		used = rl.value
 	}
 
-	for _, u := range rl.pending {
-		if u.WindowStart.Equal(start) {
-			used += u.Units
-		}
+	if pw, ok := rl.pendingWindows[start.UnixNano()]; ok {
+		used += pw.units
 	}
 
 	return start, used
+}
+
+func (rl *rateLimit) addPending(taskID uuid.UUID, u repov2.AdmittedUnits) {
+	rl.pending[taskID] = u
+
+	pw, ok := rl.pendingWindows[u.WindowStart.UnixNano()]
+
+	if !ok {
+		pw = &pendingWindow{start: u.WindowStart}
+		rl.pendingWindows[u.WindowStart.UnixNano()] = pw
+	}
+
+	pw.units += u.Units
+	pw.tasks++
+
+	if rl.latest == nil || pw.start.After(rl.latest.start) {
+		rl.latest = pw
+	}
+}
+
+func (rl *rateLimit) dropPending(taskID uuid.UUID) {
+	u, ok := rl.pending[taskID]
+
+	if !ok {
+		return
+	}
+
+	delete(rl.pending, taskID)
+
+	pw := rl.pendingWindows[u.WindowStart.UnixNano()]
+
+	pw.units -= u.Units
+
+	if pw.tasks--; pw.tasks > 0 {
+		return
+	}
+
+	delete(rl.pendingWindows, u.WindowStart.UnixNano())
+
+	if rl.latest != pw {
+		return
+	}
+
+	rl.latest = nil
+
+	for _, other := range rl.pendingWindows {
+		if rl.latest == nil || other.start.After(rl.latest.start) {
+			rl.latest = other
+		}
+	}
 }
 
 // rateLimited: a key of the task has no room for its units at now. until is when it could, zero
@@ -343,7 +392,7 @@ func (s *scheduler) consume(t *task, now time.Time) []repov2.AdmittedUnits {
 		start, _ := rl.current(now)
 		u := repov2.AdmittedUnits{Key: l.Key, Units: l.Units, WindowStart: start}
 
-		rl.pending[t.id] = u
+		rl.addPending(t.id, u)
 		out = append(out, u)
 	}
 
@@ -353,7 +402,7 @@ func (s *scheduler) consume(t *task, now time.Time) []repov2.AdmittedUnits {
 func (s *scheduler) unconsume(t *task) {
 	for _, l := range t.rateLimits {
 		if rl, ok := s.rateLimits[l.Key]; ok {
-			delete(rl.pending, t.id)
+			rl.dropPending(t.id)
 		}
 	}
 }

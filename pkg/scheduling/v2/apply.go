@@ -70,7 +70,7 @@ func (s *scheduler) settle(t *task) {
 	case pendingNone, pendingRequeue, pendingLost, pendingFail:
 	}
 
-	t.pending = pendingNone
+	s.markPending(t, pendingNone)
 }
 
 // Tasks.
@@ -154,7 +154,7 @@ func (s *scheduler) taskAssigned(t *task, h repov2.TaskAssignedHeader) {
 	t.reassigns += max(h.Attempt-t.attempt, 0)
 
 	s.dequeue(t)
-	t.state = taskAssigned
+	s.setState(t, taskAssigned)
 	t.workerID, t.processID = h.WorkerID, h.ProcessID
 	t.attempt, t.invocation = h.Attempt, h.InvocationCount
 	t.acked, t.suspect = false, false
@@ -296,7 +296,7 @@ func (s *scheduler) taskVersionPaused(row repov2.EventRow, h repov2.TaskVersionP
 // moves on. Its execution deadline still runs.
 func (s *scheduler) taskEvicted(t *task, h repov2.TaskEvictedHeader) {
 	s.unassign(t)
-	t.state = taskEvicted
+	s.setState(t, taskEvicted)
 
 	if h.Restore {
 		s.restores[t.id] = struct{}{}
