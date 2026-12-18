@@ -70,7 +70,7 @@ func (s *scheduler) holdWait(w *wait) {
 
 	for i, c := range w.conditions {
 		if c.Matched != nil {
-			c.satisfied, c.event = true, c.Matched
+			c.satisfied, c.event, c.recorded = true, c.Matched, true
 		}
 
 		if c.SleepUntil != nil {
@@ -105,6 +105,7 @@ func (s *scheduler) dropWait(k waitKey) {
 	}
 
 	delete(s.ready, k)
+	delete(s.unrecorded, k)
 
 	if nodes, ok := s.waits[k.task]; ok {
 		delete(nodes, k.node)
@@ -162,6 +163,7 @@ func (s *scheduler) userEvent(row repov2.EventRow, h repov2.UserEventHeader) {
 
 			c.satisfied = true
 			c.event = &repov2.WaitEvent{Action: actionCreate, ReadableDataKey: c.ReadableDataKey, ChunkID: row.ChunkID, TopicID: row.TopicID, EventID: row.ID}
+			s.unrecorded[k] = w
 		}
 
 		s.markIfReady(w)
@@ -188,6 +190,68 @@ func (s *scheduler) satisfyWaits(now time.Time, d *decisions) {
 
 		w.satisfying = true
 		d.Waits = append(d.Waits, repov2.WaitSatisfied{TaskID: k.task, NodeID: k.node, Result: w.result(), Events: w.events()})
+	}
+
+	// a satisfied wait's write deletes its rows, so only a wait that stays open records a match
+	for _, k := range slices.SortedFunc(maps.Keys(s.unrecorded), compareWaitKeys) {
+		if _, ready := s.ready[k]; ready {
+			continue
+		}
+
+		s.recordMatches(s.unrecorded[k], d)
+	}
+}
+
+// recordMatches decides a WAIT_CONDITION_MATCHED for each or-group of the wait that a user event
+// satisfied and the database has no match for: a scheduler taking over replays only from its
+// checkpoint, past the event, and would otherwise hold the group open forever.
+func (s *scheduler) recordMatches(w *wait, d *decisions) {
+	inDB := make(map[uuid.UUID]bool)
+	deciding := make(map[uuid.UUID]bool)
+
+	for _, c := range w.conditions {
+		inDB[c.OrGroupID] = inDB[c.OrGroupID] || c.recorded
+		deciding[c.OrGroupID] = deciding[c.OrGroupID] || c.recording
+	}
+
+	for _, c := range w.conditions {
+		if !c.satisfied || c.event == nil || c.Kind != sqlcv2.V2WaitKindUSEREVENT || inDB[c.OrGroupID] || deciding[c.OrGroupID] {
+			continue
+		}
+
+		c.recording = true
+		deciding[c.OrGroupID] = true
+
+		d.Matches = append(d.Matches, repov2.WaitMatched{
+			TaskID:          w.key.task,
+			NodeID:          w.key.node,
+			OrGroupID:       c.OrGroupID,
+			Action:          cmp.Or(c.Action, actionCreate),
+			ReadableDataKey: c.ReadableDataKey,
+			EventKey:        c.EventKey,
+			Event:           *c.event,
+		})
+	}
+
+	if !slices.ContainsFunc(w.conditions, func(c *waitCondition) bool {
+		return c.satisfied && c.event != nil && c.Kind == sqlcv2.V2WaitKindUSEREVENT && !inDB[c.OrGroupID]
+	}) {
+		delete(s.unrecorded, w.key)
+	}
+}
+
+// conditionMatched reads back a WAIT_CONDITION_MATCHED: the database has the group's match.
+func (s *scheduler) conditionMatched(row repov2.EventRow, h repov2.WaitConditionMatchedHeader) {
+	w := s.waitOf(waitKey{task: row.TopicID, node: h.NodeID})
+
+	if w == nil {
+		return
+	}
+
+	for _, c := range w.conditions {
+		if c.OrGroupID == h.OrGroupID && c.event != nil && c.event.EventID == h.EventID {
+			c.recorded, c.recording = true, false
+		}
 	}
 }
 

@@ -3012,6 +3012,104 @@ func (b *MarkDAGRunStepStartedBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const markWaitConditionMatched = `-- name: MarkWaitConditionMatched :batchexec
+UPDATE
+    v2_wait_condition
+SET
+    matched_chunk_id = $1::bigint,
+    matched_topic_id = $2::uuid,
+    matched_event_id = $3::bigint
+WHERE
+    task_id = $4::uuid
+    AND id = (
+        SELECT
+            min(c.id)
+        FROM
+            v2_wait_condition c
+        WHERE
+            c.task_id = $4::uuid
+            AND c.durable_node_id = $5::bigint
+            AND c.or_group_id = $6::uuid
+            AND c.kind = 'USER_EVENT'
+            AND c.action = $7::v2_wait_action
+            AND c.readable_data_key = $8::text
+            AND c.event_key = $9::text
+    )
+    AND NOT EXISTS (
+        SELECT
+            1
+        FROM
+            v2_wait_condition g
+        WHERE
+            g.task_id = $4::uuid
+            AND g.durable_node_id = $5::bigint
+            AND g.or_group_id = $6::uuid
+            AND g.matched_event_id IS NOT NULL
+    )
+`
+
+type MarkWaitConditionMatchedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type MarkWaitConditionMatchedParams struct {
+	MatchedChunkID  int64        `json:"matched_chunk_id"`
+	MatchedTopicID  uuid.UUID    `json:"matched_topic_id"`
+	MatchedEventID  int64        `json:"matched_event_id"`
+	TaskID          uuid.UUID    `json:"task_id"`
+	NodeID          int64        `json:"node_id"`
+	OrGroupID       uuid.UUID    `json:"or_group_id"`
+	Action          V2WaitAction `json:"action"`
+	ReadableDataKey string       `json:"readable_data_key"`
+	EventKey        string       `json:"event_key"`
+}
+
+// Projection of WAIT_CONDITION_MATCHED: the user event that satisfied a condition of a wait still
+// open, recorded on the condition so a scheduler loading the rows has the or-group satisfied. A
+// group satisfied already keeps its first match.
+func (q *Queries) MarkWaitConditionMatched(ctx context.Context, db DBTX, arg []MarkWaitConditionMatchedParams) *MarkWaitConditionMatchedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.MatchedChunkID,
+			a.MatchedTopicID,
+			a.MatchedEventID,
+			a.TaskID,
+			a.NodeID,
+			a.OrGroupID,
+			a.Action,
+			a.ReadableDataKey,
+			a.EventKey,
+		}
+		batch.Queue(markWaitConditionMatched, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &MarkWaitConditionMatchedBatchResults{br, len(arg), false}
+}
+
+func (b *MarkWaitConditionMatchedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *MarkWaitConditionMatchedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const moveFinalRun = `-- name: MoveFinalRun :batchexec
 WITH f AS (
     DELETE FROM

@@ -133,6 +133,12 @@ func (s *scheduler) enqueue(t *task) {
 	if len(t.concurrency) == 0 {
 		s.plain[t.actionID]++
 	}
+
+	if s.slotTypes[t.actionID] == nil {
+		s.slotTypes[t.actionID] = make(map[string]int)
+	}
+
+	s.slotTypes[t.actionID][t.slotType]++
 }
 
 // requeue queues the task, or holds it in backoff until its retryAt.
@@ -164,6 +170,16 @@ func (s *scheduler) dequeue(t *task) {
 			delete(s.plain, t.actionID)
 		}
 	}
+
+	types := s.slotTypes[t.actionID]
+
+	if types[t.slotType]--; types[t.slotType] == 0 {
+		delete(types, t.slotType)
+
+		if len(types) == 0 {
+			delete(s.slotTypes, t.actionID)
+		}
+	}
 }
 
 func (s *scheduler) queue(actionID string) *list.List {
@@ -177,46 +193,44 @@ func (s *scheduler) queue(actionID string) *list.List {
 	return q
 }
 
-// candidates yields the queued tasks a pass may assign, action by action in id order, each queue by
-// priority then age. A yielded task may leave its queue.
-func (s *scheduler) candidates(a admission) iter.Seq[*task] {
+// candidates yields the action's queued tasks a pass may assign, by priority then age. A yielded
+// task may leave its queue.
+func (s *scheduler) candidates(a admission, actionID string) iter.Seq[*task] {
 	return func(yield func(*task) bool) {
-		for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
-			q, ok := s.queues[actionID]
+		q, ok := s.queues[actionID]
 
-			if !ok {
-				continue
-			}
+		if !ok {
+			return
+		}
 
-			// every task of the queue is in a group, so only the admitted ones can be assigned:
-			// walking the rest would cost the whole queue for nothing
-			if s.plain[actionID] == 0 {
-				admitted := a.byAction[actionID]
-				slices.SortFunc(admitted, compareQueued)
+		// every task of the queue is in a group, so only the admitted ones can be assigned:
+		// walking the rest would cost the whole queue for nothing
+		if s.plain[actionID] == 0 {
+			admitted := a.byAction[actionID]
+			slices.SortFunc(admitted, compareQueued)
 
-				for _, t := range admitted {
-					// a strategy cancelled it since
-					if t.elem == nil {
-						continue
-					}
-
-					if !yield(t) {
-						return
-					}
+			for _, t := range admitted {
+				// a strategy cancelled it since
+				if t.elem == nil {
+					continue
 				}
 
-				continue
-			}
-
-			for e := q.Front(); e != nil; {
-				next := e.Next()
-
-				if !yield(e.Value.(*task)) {
+				if !yield(t) {
 					return
 				}
-
-				e = next
 			}
+
+			return
+		}
+
+		for e := q.Front(); e != nil; {
+			next := e.Next()
+
+			if !yield(e.Value.(*task)) {
+				return
+			}
+
+			e = next
 		}
 	}
 }

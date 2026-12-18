@@ -37,6 +37,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		pendingTasks:      make(map[uuid.UUID]*task),
 		queues:            make(map[string]*list.List),
 		plain:             make(map[string]int),
+		slotTypes:         make(map[string]map[string]int),
 		backoff:           make(map[uuid.UUID]*task),
 		restores:          make(map[uuid.UUID]struct{}),
 		tombstones:        make(map[uuid.UUID]int64),
@@ -50,6 +51,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		waitsUntil:        time.Unix(1<<62, 0),
 		waitHorizon:       opts.WaitHorizon,
 		ready:             make(map[waitKey]*wait),
+		unrecorded:        make(map[waitKey]*wait),
 		waitTombstones:    make(map[waitKey]int64),
 		eventWaits:        make(map[string]map[waitKey]struct{}),
 	}
@@ -139,6 +141,7 @@ var handlers = map[repov2.EventKind]handler{
 
 	repov2.EventKindDurableEntryCreated:   on((*scheduler).entryCreated),
 	repov2.EventKindDurableEntrySatisfied: on((*scheduler).entrySatisfied),
+	repov2.EventKindWaitConditionMatched:  on((*scheduler).conditionMatched),
 	repov2.EventKindUserEventReceived:     on((*scheduler).userEvent),
 
 	repov2.EventKindRateLimitPut:      on((*scheduler).rateLimitPut),
@@ -197,5 +200,11 @@ func (s *scheduler) releaseUnwritten() {
 
 	for _, w := range s.ready {
 		w.satisfying = false
+	}
+
+	for _, w := range s.unrecorded {
+		for _, c := range w.conditions {
+			c.recording = false
+		}
 	}
 }

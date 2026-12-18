@@ -340,3 +340,33 @@ func TestWritePathsSkipStaleDecisions(t *testing.T) {
 		})
 	}
 }
+
+func TestLargePassWritesEveryAssignment(t *testing.T) {
+	ctx := context.Background()
+	e := newWriteEnv(t)
+
+	processID := uuid.New()
+	grants, err := e.sched.ClaimPartitions(ctx, processID, time.Hour)
+	require.NoError(t, err)
+
+	var grant Grant
+
+	for _, g := range grants {
+		if g.PartitionID == e.place.PartitionID {
+			grant = g
+		}
+	}
+
+	var as []Assignment
+
+	for range 1000 {
+		as = append(as, Assignment{TaskID: e.task(t, "QUEUED"), WorkerID: uuid.New(), ProcessID: uuid.New(), CreatedChunkID: e.place.ChunkID})
+	}
+
+	pc := PassContext{Placement: e.place, Namespace: Namespace{TenantID: e.tenantID, Namespace: DefaultNamespace}, ProcessID: processID, Grant: grant, Now: time.Now()}
+	WritePathPartition.Configure(&pc)
+
+	written, err := e.sched.WriteDecisions(ctx, pc, Decisions{Assignments: as})
+	require.NoError(t, err)
+	require.Len(t, written.Events, len(as))
+}

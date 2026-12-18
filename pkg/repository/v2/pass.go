@@ -91,6 +91,19 @@ type WaitSatisfied struct {
 	Events []WaitEvent
 }
 
+// WaitMatched is the scheduler recording that a user event satisfied a condition of a wait that
+// stays open, so a scheduler taking over has the condition's or-group satisfied.
+type WaitMatched struct {
+	TaskID    uuid.UUID
+	NodeID    int64
+	OrGroupID uuid.UUID
+	// Action, ReadableDataKey and EventKey are the condition's, which the row is found by
+	Action          string
+	ReadableDataKey string
+	EventKey        string
+	Event           WaitEvent
+}
+
 // WaitEvent is a user event that satisfied a wait's condition.
 type WaitEvent struct {
 	Action          string
@@ -106,13 +119,14 @@ type Decisions struct {
 	Lost        []Assignment
 	Requeues    []Requeue
 	Waits       []WaitSatisfied
+	Matches     []WaitMatched
 	Assignments []Assignment
 	Cancels     []Cancel
 	Fails       []Fail
 }
 
 func (d Decisions) Len() int {
-	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Assignments) + len(d.Cancels) + len(d.Fails)
+	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Matches) + len(d.Assignments) + len(d.Cancels) + len(d.Fails)
 }
 
 // PassContext is where and for whom a pass writes. Now is the instant its decisions were made for:
@@ -242,6 +256,10 @@ func (r *schedulerRepository) passOps(ctx context.Context, pc PassContext, d Dec
 		}
 
 		ops = append(ops, op)
+	}
+
+	for _, wm := range d.Matches {
+		ops = append(ops, ps.matchWait(ctx, wm))
 	}
 
 	// in one trip, the assignments that consume no rate limit go in one statement
@@ -506,6 +524,49 @@ func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, er
 	}
 
 	return op, nil
+}
+
+// matchWait writes the WAIT_CONDITION_MATCHED, which holds only while the wait still has
+// conditions: the task is not final and the wait was not satisfied.
+func (ps *pass) matchWait(ctx context.Context, wm WaitMatched) *writeOp {
+	op := &writeOp{locks: locks{durables: []uuid.UUID{wm.TaskID}, waits: []waitNode{{taskID: wm.TaskID, nodeID: wm.NodeID}}}, quiet: true}
+
+	op.guard = func(s *lockedRows) error {
+		return s.matchWait(wm.TaskID, wm.NodeID)
+	}
+
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		header := WaitConditionMatchedHeader{
+			NodeID:          wm.NodeID,
+			OrGroupID:       wm.OrGroupID,
+			Action:          wm.Action,
+			ReadableDataKey: wm.ReadableDataKey,
+			EventKey:        wm.EventKey,
+			ChunkID:         wm.Event.ChunkID,
+			TopicID:         wm.Event.TopicID,
+			EventID:         wm.Event.EventID,
+		}
+
+		if err := w.append(ctx, ps.vc.log, p, wm.TaskID, EventKindWaitConditionMatched, header, nil); err != nil {
+			return err
+		}
+
+		ps.r.queries.MarkWaitConditionMatched(ctx, p.DB(), []sqlcv2.MarkWaitConditionMatchedParams{{
+			MatchedChunkID:  wm.Event.ChunkID,
+			MatchedTopicID:  wm.Event.TopicID,
+			MatchedEventID:  wm.Event.EventID,
+			TaskID:          wm.TaskID,
+			NodeID:          wm.NodeID,
+			OrGroupID:       wm.OrGroupID,
+			Action:          sqlcv2.V2WaitAction(wm.Action),
+			ReadableDataKey: wm.ReadableDataKey,
+			EventKey:        wm.EventKey,
+		}})
+
+		return nil
+	}
+
+	return op
 }
 
 // waitResult is the wait's result with the payload of each user event that satisfied it, in v1's

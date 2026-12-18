@@ -24,8 +24,11 @@ const (
 	// EventKindTaskEvicted: a durable task's worker gave it up while it waits (EvictTask)
 	EventKindTaskEvicted EventKind = 20
 
-	EventKindDurableEntryCreated      EventKind = 30
-	EventKindDurableEntrySatisfied    EventKind = 31
+	EventKindDurableEntryCreated   EventKind = 30
+	EventKindDurableEntrySatisfied EventKind = 31
+	// EventKindWaitConditionMatched: a user event satisfied a condition of a wait with an or-group
+	// still open
+	EventKindWaitConditionMatched     EventKind = 32
 	EventKindDurableInvocationStarted EventKind = 34
 
 	// EventKindStreamMessage is a durable stream's message (PublishStream)

@@ -1,7 +1,10 @@
 package v2
 
 import (
+	"cmp"
 	"context"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -317,5 +320,61 @@ func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.De
 		return written, err
 	}
 
-	return m.writer.write(ctx, repov2.PassWrite{Pass: pc, Decisions: d})
+	if len(d.Assignments) <= splitAssignments {
+		return m.writer.write(ctx, repov2.PassWrite{Pass: pc, Decisions: d})
+	}
+
+	return m.writeSplit(ctx, pc, d)
+}
+
+// splitAssignments is how many assignments one write of a pass takes at most. A write's cost per
+// decision grows with its size, and a namespace has one pass in flight, so a large pass goes out
+// as several writes at once on the partition writer's loops.
+const splitAssignments = 64
+
+// writeSplit writes the pass's assignments in chunks of splitAssignments, the other decisions with
+// the first, all at once. A pass decides each task once, so the writes touch different rows. A
+// chunk that fails leaves its decisions unwritten, and the next pass decides them again.
+func (m *namespaceManager) writeSplit(ctx context.Context, pc repov2.PassContext, d repov2.Decisions) (repov2.Written, error) {
+	var parts []repov2.Decisions
+
+	for chunk := range slices.Chunk(d.Assignments, splitAssignments) {
+		parts = append(parts, repov2.Decisions{Assignments: chunk})
+	}
+
+	first := d
+	first.Assignments = parts[0].Assignments
+	parts[0] = first
+
+	results := make([]repov2.Written, len(parts))
+	errs := make([]error, len(parts))
+
+	var wg sync.WaitGroup
+
+	for i, part := range parts {
+		wg.Go(func() { results[i], errs[i] = m.writer.write(ctx, repov2.PassWrite{Pass: pc, Decisions: part}) })
+	}
+
+	wg.Wait()
+
+	var written repov2.Written
+
+	for i, r := range results {
+		if errs[i] != nil {
+			// the first write carries the pass's other decisions: without it the pass has failed
+			if i == 0 {
+				return repov2.Written{}, errs[i]
+			}
+
+			m.log(m.l.Warn()).Err(errs[i]).Msg("v2 scheduler: a write of the pass failed, its assignments are decided again")
+
+			continue
+		}
+
+		written.Events = append(written.Events, r.Events...)
+	}
+
+	slices.SortFunc(written.Events, func(a, b repov2.EventRow) int { return cmp.Compare(a.ID, b.ID) })
+
+	return written, nil
 }

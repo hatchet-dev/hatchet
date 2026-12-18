@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -130,30 +131,38 @@ func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 	p := newPicker(workers)
 	free := freeSlots(workers)
 
-	for t := range s.candidates(a) {
-		// every slot is taken: the rest of the backlog waits for the next pass
-		if free == 0 {
-			break
+	for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
+		for t := range s.candidates(a, actionID) {
+			// every slot is taken: the rest of the backlog waits for the next pass
+			if free == 0 {
+				return
+			}
+
+			if !a.allows(t) || s.paused(t) {
+				continue
+			}
+
+			w := p.pick(t)
+
+			// with no free slot of its type the task stays queued; the ones behind it may use
+			// another, unless no worker of the action has a slot of a type the queue needs
+			if w == nil {
+				if !p.open(actionID, s.slotTypes[actionID]) {
+					break
+				}
+
+				continue
+			}
+
+			if until, limited := s.rateLimited(t, now); limited {
+				d.wakeBy(until)
+				continue
+			}
+
+			free--
+			p.taken++
+			d.Assignments = append(d.Assignments, s.reserve(t, w, now))
 		}
-
-		if !a.allows(t) || s.paused(t) {
-			continue
-		}
-
-		// with no free slot of its type the task stays queued; the ones behind it may use another
-		w := p.pick(t)
-
-		if w == nil {
-			continue
-		}
-
-		if until, limited := s.rateLimited(t, now); limited {
-			d.wakeBy(until)
-			continue
-		}
-
-		free--
-		d.Assignments = append(d.Assignments, s.reserve(t, w, now))
 	}
 }
 

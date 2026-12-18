@@ -181,3 +181,59 @@ func TestNodeRegisteredAgainAfterItsSatisfactionIsHeld(t *testing.T) {
 	require.Empty(t, s.pass(t0.Add(time.Second)).Waits)
 	require.Len(t, s.pass(t0.Add(2*time.Second)).Waits, 1)
 }
+
+func conditionMatched(eventID int64, task uuid.UUID, node int64, group uuid.UUID, by int64) repov2.EventRow {
+	return row(eventID, task, repov2.EventKindWaitConditionMatched, map[string]any{
+		"node_id": node, "or_group_id": group, "action": "CREATE", "readable_data_key": "a", "event_key": "a", "chunk_id": 1, "topic_id": id(5, int(by)), "event_id": by,
+	})
+}
+
+func TestMatchedOrGroupSurvivesATakeover(t *testing.T) {
+	g1, g2 := uuid.New(), uuid.New()
+
+	s := waiting(0)
+	s.apply(waitCreated(4, taskID(1), 1, eventWait("a", "", g1), eventWait("b", "", g2)))
+	s.apply(pushed(5, "a", ""))
+
+	d := s.pass(t0)
+	require.Empty(t, d.Waits, "b's or-group is still open")
+	require.Equal(t, []repov2.WaitMatched{{
+		TaskID: taskID(1), NodeID: 1, OrGroupID: g1, Action: "CREATE", ReadableDataKey: "a", EventKey: "a",
+		Event: repov2.WaitEvent{Action: "CREATE", ReadableDataKey: "a", TopicID: id(5, 5), EventID: 5},
+	}}, d.Matches)
+
+	// the successor resumes past event 5 and has only the rows, with the match the write recorded
+	m := d.Matches[0].Event
+	successor := waiting(0)
+	successor.loadWaits([]waitRow{
+		{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindUSEREVENT, action: "CREATE", orGroupID: g1, key: "a", eventKey: "a", matched: &m, lastEventID: 4},
+		{task: taskID(1), node: 1, kind: sqlcv2.V2WaitKindUSEREVENT, action: "CREATE", orGroupID: g2, key: "b", eventKey: "b", lastEventID: 4},
+	})
+	require.Empty(t, successor.pass(t0).Matches, "the database has the match already")
+
+	successor.apply(pushed(6, "b", ""))
+	d = successor.pass(t0)
+	require.Len(t, d.Waits, 1)
+	require.ElementsMatch(t, []int64{5, 6}, []int64{d.Waits[0].Events[0].EventID, d.Waits[0].Events[1].EventID})
+	require.Empty(t, d.Matches, "the satisfied wait's write deletes its rows")
+}
+
+func TestUnwrittenMatchIsDecidedAgainUntilReadBack(t *testing.T) {
+	g1, g2 := uuid.New(), uuid.New()
+
+	s := waiting(0)
+	s.apply(waitCreated(4, taskID(1), 1, eventWait("a", "", g1), eventWait("a2", "", g1), eventWait("b", "", g2)))
+	s.apply(pushed(5, "a", ""))
+	s.apply(pushed(6, "a2", ""))
+
+	require.Len(t, s.pass(t0).Matches, 1, "one match per or-group")
+	require.Empty(t, s.pass(t0).Matches, "pending")
+
+	s.releaseUnwritten()
+	require.Len(t, s.pass(t0).Matches, 1)
+
+	s.apply(conditionMatched(7, taskID(1), 1, g1, 5))
+	s.releaseUnwritten()
+	require.Empty(t, s.pass(t0).Matches)
+	require.Empty(t, s.unrecorded)
+}

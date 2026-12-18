@@ -183,6 +183,44 @@ SET
 WHERE
     id = @id::uuid;
 
+-- name: MarkWaitConditionMatched :batchexec
+-- Projection of WAIT_CONDITION_MATCHED: the user event that satisfied a condition of a wait still
+-- open, recorded on the condition so a scheduler loading the rows has the or-group satisfied. A
+-- group satisfied already keeps its first match.
+UPDATE
+    v2_wait_condition
+SET
+    matched_chunk_id = @matched_chunk_id::bigint,
+    matched_topic_id = @matched_topic_id::uuid,
+    matched_event_id = @matched_event_id::bigint
+WHERE
+    task_id = @task_id::uuid
+    AND id = (
+        SELECT
+            min(c.id)
+        FROM
+            v2_wait_condition c
+        WHERE
+            c.task_id = @task_id::uuid
+            AND c.durable_node_id = @node_id::bigint
+            AND c.or_group_id = @or_group_id::uuid
+            AND c.kind = 'USER_EVENT'
+            AND c.action = @action::v2_wait_action
+            AND c.readable_data_key = @readable_data_key::text
+            AND c.event_key = @event_key::text
+    )
+    AND NOT EXISTS (
+        SELECT
+            1
+        FROM
+            v2_wait_condition g
+        WHERE
+            g.task_id = @task_id::uuid
+            AND g.durable_node_id = @node_id::bigint
+            AND g.or_group_id = @or_group_id::uuid
+            AND g.matched_event_id IS NOT NULL
+    );
+
 -- name: DeleteWaitNode :batchexec
 -- A satisfied wait's conditions, all of them.
 DELETE FROM

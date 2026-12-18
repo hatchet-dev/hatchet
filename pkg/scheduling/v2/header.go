@@ -39,6 +39,8 @@ type scheduler struct {
 	// plain counts each action's queued tasks in no concurrency group; a queue with none is
 	// served from what the groups admitted
 	plain map[string]int
+	// slotTypes counts each action's queued tasks by slot type
+	slotTypes map[string]map[string]int
 	// backoff are the retried tasks waiting for their retryAt, outside their queues
 	backoff map[uuid.UUID]*task
 	// restores are the evicted tasks whose log has moved on, to be queued again
@@ -68,6 +70,9 @@ type scheduler struct {
 	waitHorizon time.Duration
 	// ready are the satisfied waits whose DURABLE_ENTRY_SATISFIED has not been read back
 	ready map[waitKey]*wait
+	// unrecorded are the waits with a condition a user event satisfied that the database does not
+	// have yet (WAIT_CONDITION_MATCHED)
+	unrecorded map[waitKey]*wait
 	// waitTombstones are the satisfied waits, by their DURABLE_ENTRY_SATISFIED's id
 	waitTombstones map[waitKey]int64
 	// eventWaits are the held waits with a condition on each user event key
@@ -215,6 +220,8 @@ type waitCondition struct {
 	satisfied bool
 	// event is the user event that satisfied it
 	event *repov2.WaitEvent
+	// recorded: its row has the match; recording: the match is decided and not read back
+	recorded, recording bool
 }
 
 // waitRow is a wait condition as the database has it.
@@ -292,6 +299,10 @@ type pendingWindow struct {
 type picker struct {
 	workers []*worker
 	heaps   map[demand]*workerHeap
+	// taken counts the pass's assignments; openAt is the count each action was last found open
+	// at, which holds until a slot is taken
+	taken  int
+	openAt map[string]int
 }
 
 // demand is what decides how a task that is not sticky ranks the workers: its action, slot type

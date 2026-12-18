@@ -109,8 +109,9 @@ type schedulerRepository struct {
 	*sharedRepository
 	log EventLog
 	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
-	views  *viewController
-	pubsub msgqueue.PubSub
+	views    *viewController
+	pubsub   msgqueue.PubSub
+	dispatch dispatchQueue
 }
 
 func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
