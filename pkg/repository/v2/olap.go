@@ -294,11 +294,12 @@ func (r *RunRow) unwrapOutput(body []byte) []byte {
 }
 
 // RollupDAGStatus sets a live DAG run's status as v1 rolls it up from its steps: QUEUED while every
-// step created so far is queued and none has run (or none is yet), RUNNING otherwise (v1 keeps the
-// status it had when every task is queued, so steps all waiting on a retry leave it RUNNING). A
-// finalized run keeps its final status. The DAG run's own lifecycle (the operator takes and starts
-// the orchestrator at once) says nothing of its progress: a DAG whose first step waits on a
-// condition is QUEUED, as on v1.
+// step created so far is queued and none has run (or none is yet), EVICTED when every step is (v1
+// marks the DAG evicted when all its tasks are), RUNNING otherwise (v1 keeps the status it had when
+// every task is queued, so steps all waiting on a retry leave it RUNNING). A finalized run keeps its
+// final status. The DAG run's own lifecycle (the operator takes and starts the orchestrator at once,
+// and may evict it) says nothing of its progress: a DAG whose first step waits on a condition is
+// QUEUED, as on v1.
 func RollupDAGStatus(run *RunRow, steps []*RunRow) {
 	if !run.IsDAG {
 		return
@@ -307,16 +308,22 @@ func RollupDAGStatus(run *RunRow, steps []*RunRow) {
 	switch run.Status {
 	case sqlcv2.V2OlapRunStatusCOMPLETED, sqlcv2.V2OlapRunStatusFAILED, sqlcv2.V2OlapRunStatusCANCELLED:
 		return
-	case sqlcv2.V2OlapRunStatusQUEUED, sqlcv2.V2OlapRunStatusRUNNING:
+	case sqlcv2.V2OlapRunStatusQUEUED, sqlcv2.V2OlapRunStatusRUNNING, sqlcv2.V2OlapRunStatusEVICTED:
 	}
 
 	run.Status = sqlcv2.V2OlapRunStatusQUEUED
+	evicted := len(steps) > 0
 
 	for _, step := range steps {
+		evicted = evicted && step.Status == sqlcv2.V2OlapRunStatusEVICTED
+
 		if step.Status != sqlcv2.V2OlapRunStatusQUEUED || step.StartedAt != nil || step.RetryCount > 0 {
 			run.Status = sqlcv2.V2OlapRunStatusRUNNING
-			return
 		}
+	}
+
+	if evicted {
+		run.Status = sqlcv2.V2OlapRunStatusEVICTED
 	}
 }
 
@@ -513,12 +520,13 @@ func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, parti
 	return r
 }
 
-// Status of each lifecycle kind (an evicted durable task reads RUNNING, as the API tells its
-// clients; the transition aggregate counts the eviction, UpdateOLAPRunEvicted).
+// Status of each lifecycle kind. An evicted durable task reads EVICTED until its restore's
+// TASK_REQUEUED, counted apart from QUEUED and RUNNING as v1 counts it; the API tells its clients
+// RUNNING with isEvicted.
 var lifecycleStatus = map[EventKind]sqlcv2.V2OlapRunStatus{
 	EventKindTaskAssigned:  sqlcv2.V2OlapRunStatusRUNNING,
 	EventKindTaskStarted:   sqlcv2.V2OlapRunStatusRUNNING,
-	EventKindTaskEvicted:   sqlcv2.V2OlapRunStatusRUNNING,
+	EventKindTaskEvicted:   sqlcv2.V2OlapRunStatusEVICTED,
 	EventKindTaskCompleted: sqlcv2.V2OlapRunStatusCOMPLETED,
 	EventKindTaskFailed:    sqlcv2.V2OlapRunStatusFAILED,
 	EventKindTaskCancelled: sqlcv2.V2OlapRunStatusCANCELLED,
@@ -1320,7 +1328,7 @@ func (tt *tailTopic) lifecycle(row EventRow) error {
 	}
 
 	if row.Kind == EventKindTaskEvicted {
-		// not a final event: the task reads RUNNING (set above) and its worker stays until the
+		// not a final event: the task reads EVICTED (set above) and its worker stays until the
 		// restore's TASK_REQUEUED
 		return nil
 	}

@@ -23,8 +23,14 @@ func v2TaskID(id uuid.UUID) int {
 	return int(binary.BigEndian.Uint64(id[8:]) >> 1) // nolint:gosec
 }
 
-func v2Status(status sqlcv2.V2OlapRunStatus) gen.V1TaskStatus {
-	return enums.V1TaskStatus(status)
+// v2Status is where OLAP statuses become API statuses: an evicted task is RUNNING with isEvicted,
+// as mapOlapStatus tells it of v1's.
+func v2Status(status sqlcv2.V2OlapRunStatus) (gen.V1TaskStatus, bool) {
+	if status == sqlcv2.V2OlapRunStatusEVICTED {
+		return enums.V1TaskStatusRUNNING, true
+	}
+
+	return enums.V1TaskStatus(status), false
 }
 
 func v2Kind(isDAG bool) enums.V1RunKind {
@@ -91,7 +97,7 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 	createdAt := run.CreatedAt()
 	retryCount := int(run.RetryCount)
 	attempt := retryCount + 1
-	isEvicted := false
+	status, isEvicted := v2Status(run.Status)
 	isDurable := run.IsDurable
 	stepID := run.TaskVersionID
 	versionID := run.TaskVersionID
@@ -124,7 +130,7 @@ func V2RunToTaskSummary(run *repov2.RunRow, children []gen.V1TaskSummary, spawne
 		FinishedAt:            run.FinishedAt,
 		AdditionalMetadata:    &additionalMetadata,
 		ErrorMessage:          v2ErrorMessage(run),
-		Status:                v2Status(run.Status),
+		Status:                status,
 		TenantId:              run.TenantID,
 		WorkflowId:            run.TaskVersionID,
 		WorkflowName:          &workflowName,
@@ -162,6 +168,7 @@ func V2RunToWorkflowRun(run *repov2.RunRow, opts ...PayloadOption) gen.V1Workflo
 	createdAt := run.CreatedAt()
 	versionID := run.TaskVersionID
 	additionalMetadata := jsonToMap(run.AdditionalMetadata)
+	status, _ := v2Status(run.Status)
 
 	input := jsonToMap(run.Input)
 	output := emptyJSON()
@@ -190,7 +197,7 @@ func V2RunToWorkflowRun(run *repov2.RunRow, opts ...PayloadOption) gen.V1Workflo
 			UpdatedAt: createdAt,
 		},
 		StartedAt:          run.StartedAt,
-		Status:             v2Status(run.Status),
+		Status:             status,
 		TenantId:           run.TenantID,
 		WorkflowId:         run.TaskVersionID,
 		WorkflowVersionId:  &versionID,
@@ -210,6 +217,7 @@ var v2TaskEventTypes = map[repov2.EventKind]enums.V1EventTypeOlap{
 	repov2.EventKindTaskCancelled:      enums.V1EventTypeOlapCANCELLED,
 	repov2.EventKindTaskSkipped:        enums.V1EventTypeOlapSKIPPED,
 	repov2.EventKindTaskRequeued:       enums.V1EventTypeOlapREASSIGNED,
+	repov2.EventKindTaskEvicted:        enums.V1EventTypeOlapDURABLEEVICTED,
 	repov2.EventKindTaskAssignmentLost: enums.V1EventTypeOlapSENTTOWORKER,
 }
 
@@ -282,7 +290,7 @@ func V2EventToGen(ev *repov2.Event, opts ...PayloadOption) gen.V1Event {
 		switch run.Status {
 		case sqlcv2.V2OlapRunStatusQUEUED:
 			summary.Queued++
-		case sqlcv2.V2OlapRunStatusRUNNING:
+		case sqlcv2.V2OlapRunStatusRUNNING, sqlcv2.V2OlapRunStatusEVICTED:
 			summary.Running++
 		case sqlcv2.V2OlapRunStatusCOMPLETED:
 			summary.Succeeded++
@@ -343,7 +351,7 @@ func V2RunToTaskTiming(run *repov2.RunRow, depth int) gen.V1TaskTiming {
 	createdAt := run.CreatedAt()
 	retryCount := int(run.RetryCount)
 	attempt := retryCount + 1
-	isEvicted := false
+	status, isEvicted := v2Status(run.Status)
 	queuedAt := createdAt
 	workflowRunID := run.RootTaskID
 
@@ -361,7 +369,7 @@ func V2RunToTaskTiming(run *repov2.RunRow, depth int) gen.V1TaskTiming {
 		QueuedAt:             &queuedAt,
 		StartedAt:            run.StartedAt,
 		FinishedAt:           run.FinishedAt,
-		Status:               v2Status(run.Status),
+		Status:               status,
 		TaskDisplayName:      run.APIDisplayName(),
 		TaskExternalId:       run.ID,
 		TaskId:               v2TaskID(run.ID),

@@ -117,8 +117,11 @@ func (t *TasksService) statusMetricsV2(ctx context.Context, tenantID uuid.UUID, 
 		count := int(counts[sqlcv2.V2OlapRunStatus(status)])
 		metric := gen.V1TaskRunMetric{Count: count, Status: status}
 
+		// as v1: RUNNING counts the evicted tasks too, told apart in the detail
 		if status == enums.V1TaskStatusRUNNING {
-			metric.RunningDetailCount = &gen.V1RunningDetailCount{Evicted: 0, OnWorker: count}
+			evicted := int(counts[sqlcv2.V2OlapRunStatusEVICTED])
+			metric.Count = count + evicted
+			metric.RunningDetailCount = &gen.V1RunningDetailCount{Evicted: evicted, OnWorker: count}
 		}
 
 		out = append(out, metric)

@@ -146,7 +146,7 @@ func (r *olapRepository) GetRun(ctx context.Context, id uuid.UUID, payloads bool
 	return run, nil
 }
 
-// coreStatus maps a view row's status to the API's five.
+// coreStatus maps a view row's status to the OLAP statuses.
 func coreStatus(status string, finalized bool) sqlcv2.V2OlapRunStatus {
 	if finalized {
 		if status == string(sqlcv2.V2RunFinalStatusSKIPPED) {
@@ -156,9 +156,13 @@ func coreStatus(status string, finalized bool) sqlcv2.V2OlapRunStatus {
 		return sqlcv2.V2OlapRunStatus(status)
 	}
 
-	// an evicted durable task reads as running, as v1 tells its clients
-	if s := sqlcv2.V2RunActiveStatus(status); s == sqlcv2.V2RunActiveStatusASSIGNED || s == sqlcv2.V2RunActiveStatusRUNNING || s == sqlcv2.V2RunActiveStatusEVICTED {
+	switch sqlcv2.V2RunActiveStatus(status) {
+	case sqlcv2.V2RunActiveStatusASSIGNED, sqlcv2.V2RunActiveStatusRUNNING:
 		return sqlcv2.V2OlapRunStatusRUNNING
+	case sqlcv2.V2RunActiveStatusEVICTED:
+		return sqlcv2.V2OlapRunStatusEVICTED
+	case sqlcv2.V2RunActiveStatusQUEUED, sqlcv2.V2RunActiveStatusBLOCKEDBYCONCURRENCY, sqlcv2.V2RunActiveStatusBLOCKEDBYRATELIMIT,
+		sqlcv2.V2RunActiveStatusWAITINGFORRETRY, sqlcv2.V2RunActiveStatusWAITINGFORCONDITIONS, sqlcv2.V2RunActiveStatusPAUSED:
 	}
 
 	return sqlcv2.V2OlapRunStatusQUEUED
@@ -1529,6 +1533,7 @@ func (r *olapRepository) StatusCounts(ctx context.Context, tenantID uuid.UUID, o
 		counts[sqlcv2.V2OlapRunStatusCOMPLETED] = sums.Completed
 		counts[sqlcv2.V2OlapRunStatusFAILED] = sums.Failed
 		counts[sqlcv2.V2OlapRunStatusCANCELLED] = sums.Cancelled
+		counts[sqlcv2.V2OlapRunStatusEVICTED] = sums.Evicted
 
 		table, err := r.tailTable(ctx, tx, tenantID, tailTopicIDs(tails))
 

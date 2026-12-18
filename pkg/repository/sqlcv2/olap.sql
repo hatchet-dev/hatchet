@@ -107,7 +107,7 @@ WITH before AS (
     SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, old_status
     FROM restarted
 ), status_delta AS (
-    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         tenant_id,
         tenant_namespace_id,
@@ -118,7 +118,8 @@ WITH before AS (
         -COALESCE((old_status = 'RUNNING')::integer, 0),
         -COALESCE((old_status = 'COMPLETED')::integer, 0),
         -COALESCE((old_status = 'FAILED')::integer, 0),
-        -COALESCE((old_status = 'CANCELLED')::integer, 0)
+        -COALESCE((old_status = 'CANCELLED')::integer, 0),
+        -COALESCE((old_status = 'EVICTED')::integer, 0)
     FROM
         entered
     WHERE
@@ -173,7 +174,7 @@ WITH before AS (
         r.id = b.id
     RETURNING r.status
 ), status_delta AS (
-    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         b.tenant_id,
         b.tenant_namespace_id,
@@ -184,14 +185,15 @@ WITH before AS (
         (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
         (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
         (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer,
+        (u.status = 'EVICTED')::integer - (b.status = 'EVICTED')::integer
     FROM
         before b,
         updated u
     WHERE
         b.status <> u.status
 )
-INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
@@ -202,7 +204,8 @@ SELECT
     (u.status = 'RUNNING')::integer,
     (u.status = 'COMPLETED')::integer,
     (u.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer
+    (u.status = 'CANCELLED')::integer,
+    (u.status = 'EVICTED')::integer
 FROM
     before b,
     updated u
@@ -230,7 +233,7 @@ WITH before AS (
         r.id = b.id
     RETURNING r.status
 ), status_delta AS (
-    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         b.tenant_id,
         b.tenant_namespace_id,
@@ -241,14 +244,15 @@ WITH before AS (
         (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
         (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
         (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer,
+        (u.status = 'EVICTED')::integer - (b.status = 'EVICTED')::integer
     FROM
         before b,
         updated u
     WHERE
         b.status <> u.status
 )
-INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
@@ -259,7 +263,8 @@ SELECT
     (u.status = 'RUNNING')::integer,
     (u.status = 'COMPLETED')::integer,
     (u.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer
+    (u.status = 'CANCELLED')::integer,
+    (u.status = 'EVICTED')::integer
 FROM
     before b,
     updated u
@@ -294,7 +299,7 @@ WITH before AS (
         AND r.last_event_id < @event_id::bigint
     RETURNING r.status
 ), status_delta AS (
-    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         b.tenant_id,
         b.tenant_namespace_id,
@@ -305,14 +310,15 @@ WITH before AS (
         (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
         (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
         (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer,
+        (u.status = 'EVICTED')::integer - (b.status = 'EVICTED')::integer
     FROM
         before b,
         updated u
     WHERE
         b.status <> u.status
 )
-INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
@@ -323,7 +329,8 @@ SELECT
     (u.status = 'RUNNING')::integer,
     (u.status = 'COMPLETED')::integer,
     (u.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer
+    (u.status = 'CANCELLED')::integer,
+    (u.status = 'EVICTED')::integer
 FROM
     before b,
     updated u
@@ -352,7 +359,7 @@ WITH before AS (
         r.id = b.id
     RETURNING r.status
 ), status_delta AS (
-    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         b.tenant_id,
         b.tenant_namespace_id,
@@ -363,14 +370,15 @@ WITH before AS (
         (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
         (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
         (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer,
+        (u.status = 'EVICTED')::integer - (b.status = 'EVICTED')::integer
     FROM
         before b,
         updated u
     WHERE
         b.status <> u.status
 )
-INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
@@ -381,7 +389,8 @@ SELECT
     (u.status = 'RUNNING')::integer,
     (u.status = 'COMPLETED')::integer,
     (u.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer
+    (u.status = 'CANCELLED')::integer,
+    (u.status = 'EVICTED')::integer
 FROM
     before b,
     updated u
@@ -391,13 +400,11 @@ WHERE
 
 -- name: UpdateOLAPRunEvicted :batchexec
 -- Projection of TASK_EVICTED: the durable task's worker gave it up while it waits. The task reads
--- RUNNING (v2_olap_run_status has no EVICTED; the API tells its clients RUNNING), and an eviction
--- follows an assignment, so an event above the pointer sets RUNNING as the assignment would (a
--- delayed TASK_ASSIGNED behind it is then a no-op, as the pointer rule means it to be) and the
--- transition aggregate counts the eviction, and the running transition when this is the event that
--- made the row RUNNING. The worker stays on the row until the restore's TASK_REQUEUED clears it.
+-- EVICTED, counted apart from QUEUED and RUNNING as v1 counts it (evicted_count on both aggregates);
+-- the API tells its clients RUNNING with isEvicted. The worker stays on the row until the restore's
+-- TASK_REQUEUED (reason evicted) clears it and reads QUEUED again.
 WITH before AS (
-    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status, last_event_id
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status
     FROM v2_olap_run
     WHERE id = @id::uuid
     FOR UPDATE
@@ -405,7 +412,7 @@ WITH before AS (
     UPDATE
         v2_olap_run r
     SET
-        status = CASE WHEN r.last_event_id < @event_id::bigint THEN 'RUNNING'::v2_olap_run_status ELSE r.status END,
+        status = CASE WHEN r.last_event_id < @event_id::bigint THEN 'EVICTED'::v2_olap_run_status ELSE r.status END,
         last_event_id = GREATEST(r.last_event_id, @event_id::bigint)
     FROM
         before b
@@ -413,7 +420,7 @@ WITH before AS (
         r.id = b.id
     RETURNING r.status
 ), status_delta AS (
-    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
+    INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
     SELECT
         b.tenant_id,
         b.tenant_namespace_id,
@@ -424,27 +431,32 @@ WITH before AS (
         (u.status = 'RUNNING')::integer - (b.status = 'RUNNING')::integer,
         (u.status = 'COMPLETED')::integer - (b.status = 'COMPLETED')::integer,
         (u.status = 'FAILED')::integer - (b.status = 'FAILED')::integer,
-        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer
+        (u.status = 'CANCELLED')::integer - (b.status = 'CANCELLED')::integer,
+        (u.status = 'EVICTED')::integer - (b.status = 'EVICTED')::integer
     FROM
         before b,
         updated u
     WHERE
         b.status <> u.status
 )
-INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, running_count, evicted_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
     date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     b.task_version_id,
     b.is_step,
-    (b.status <> u.status)::integer,
-    1
+    (u.status = 'QUEUED')::integer,
+    (u.status = 'RUNNING')::integer,
+    (u.status = 'COMPLETED')::integer,
+    (u.status = 'FAILED')::integer,
+    (u.status = 'CANCELLED')::integer,
+    (u.status = 'EVICTED')::integer
 FROM
     before b,
     updated u
 WHERE
-    b.last_event_id < @event_id::bigint
+    b.status <> u.status
     AND NOT b.is_dag;
 
 -- name: InsertOLAPEvent :batchexec

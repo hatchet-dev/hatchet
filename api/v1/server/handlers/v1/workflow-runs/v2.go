@@ -30,18 +30,16 @@ func (t *V1WorkflowRunsService) isV2(ctx context.Context, tenantID uuid.UUID) bo
 	return t.config.V2 != nil && t.config.V2.Tenants().IsV2(ctx, tenantID)
 }
 
-// v2Statuses maps the v1 readable statuses of a filter to the v2 OLAP statuses; EVICTED has no v2
-// counterpart. ok is false when the filter named only statuses v2 cannot match.
-func v2Statuses(statuses []enums.V1ReadableStatusOlap) (out []sqlcv2.V2OlapRunStatus, ok bool) {
-	for _, s := range statuses {
-		if s == enums.V1ReadableStatusOlapEVICTED {
-			continue
-		}
+// v2Statuses maps the v1 readable statuses of a filter (RUNNING already expanded to RUNNING and
+// EVICTED by the running filter, as for v1) to the v2 OLAP statuses, which spell them the same.
+func v2Statuses(statuses []enums.V1ReadableStatusOlap) []sqlcv2.V2OlapRunStatus {
+	out := make([]sqlcv2.V2OlapRunStatus, 0, len(statuses))
 
+	for _, s := range statuses {
 		out = append(out, sqlcv2.V2OlapRunStatus(s))
 	}
 
-	return out, len(statuses) == 0 || len(out) > 0
+	return out
 }
 
 // v2Metadata is the key:value filters as a map (the v1 parsing, additionalMetadataFromFilters).
@@ -63,9 +61,8 @@ func v2Metadata(filters *[]string) map[string]string {
 	return out
 }
 
-// v2ListOpts is the v2 list options of the v1 filters; ok is false when nothing can match.
-func v2ListOpts(filters workflowRunFilters, onlyTasks bool, limit, offset int64) (repov2.ListRunsOpts, bool) {
-	statuses, ok := v2Statuses(filters.Statuses)
+// v2ListOpts is the v2 list options of the v1 filters.
+func v2ListOpts(filters workflowRunFilters, onlyTasks bool, limit, offset int64) repov2.ListRunsOpts {
 	metadata := v2Metadata(filters.AdditionalMetadata)
 	// v1 defaults to OR past one pair unless the operator says AND
 	anyOf := len(metadata) > 1 && (filters.AdditionalMetadataOperator == nil || *filters.AdditionalMetadataOperator != gen.AND)
@@ -74,7 +71,7 @@ func v2ListOpts(filters workflowRunFilters, onlyTasks bool, limit, offset int64)
 		Since:                 filters.Since,
 		Until:                 filters.Until,
 		OnlyTasks:             onlyTasks,
-		Statuses:              statuses,
+		Statuses:              v2Statuses(filters.Statuses),
 		TaskVersionIDs:        workflowIdsFromFilters(filters),
 		AdditionalMetadata:    metadata,
 		AdditionalMetadataAny: anyOf,
@@ -94,7 +91,7 @@ func v2ListOpts(filters workflowRunFilters, onlyTasks bool, limit, offset int64)
 		opts.ParentTaskID = filters.ParentTaskExternalId
 	}
 
-	return opts, ok
+	return opts
 }
 
 func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1WorkflowRunListRequestObject, tenantID uuid.UUID, includePayloads, canViewPayloads bool) (gen.V1WorkflowRunListResponseObject, error) {
@@ -121,21 +118,14 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 		return gen.V1WorkflowRunList400JSONResponse(apierrors.NewAPIErrors(v1.ErrTooManyTasksWithPayloads.Error())), nil
 	}
 
-	opts, ok := v2ListOpts(filters, request.Params.OnlyTasks, limit, offset)
+	opts := v2ListOpts(filters, request.Params.OnlyTasks, limit, offset)
 	opts.IncludeTotal = includeNumPages(request.Params)
 	olap := t.config.V2.OLAP()
 
-	var (
-		runs  []*repov2.RunRow
-		total int64
-	)
+	runs, total, err := olap.ListRuns(ctx, tenantID, opts)
 
-	if ok {
-		runs, total, err = olap.ListRuns(ctx, tenantID, opts)
-
-		if err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
 	}
 
 	// a DAG run's tasks ride along as its children, as the v1 run list nests them, and roll its
@@ -208,12 +198,8 @@ func (t *V1WorkflowRunsService) listV2(ctx context.Context, request gen.V1Workfl
 }
 
 func (t *V1WorkflowRunsService) countV2(ctx context.Context, tenantID uuid.UUID, filters workflowRunFilters, onlyTasks bool) (int, error) {
-	opts, ok := v2ListOpts(filters, onlyTasks, 1, 0)
+	opts := v2ListOpts(filters, onlyTasks, 1, 0)
 	opts.IncludeTotal = true
-
-	if !ok {
-		return 0, nil
-	}
 
 	_, total, err := t.config.V2.OLAP().ListRuns(ctx, tenantID, opts)
 
@@ -250,16 +236,10 @@ func (t *V1WorkflowRunsService) externalIDsV2(ctx context.Context, tenantID uuid
 		return gen.V1WorkflowRunExternalIdsList400JSONResponse(apierrors.NewAPIErrors(err.Error())), nil
 	}
 
-	v2s, ok := v2Statuses(statuses)
-
-	if !ok {
-		return gen.V1WorkflowRunExternalIdsList200JSONResponse([]uuid.UUID{}), nil
-	}
-
 	opts := repov2.ListRunsOpts{
 		Since:              request.Params.Since,
 		Until:              request.Params.Until,
-		Statuses:           v2s,
+		Statuses:           v2Statuses(statuses),
 		AdditionalMetadata: v2Metadata(request.Params.AdditionalMetadata),
 	}
 
