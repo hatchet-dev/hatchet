@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -707,7 +708,14 @@ func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubS
 		return
 	}
 
-	msg, err := msgqueue.NewTenantMessage(tenantID, msgqueue.MsgIDV2Dispatch, true, false, msgs...)
+	packs, err := packDispatch(msgs)
+
+	if err != nil {
+		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")
+		return
+	}
+
+	msg, err := msgqueue.NewTenantMessage(tenantID, msgqueue.MsgIDV2Dispatch, true, false, packs...)
 
 	if err != nil {
 		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")
@@ -720,4 +728,51 @@ func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubS
 	if err := pubsub.Pub(ctx, msgqueue.V2DispatchTopic(processID), msg); err != nil {
 		r.l.Warn().Err(err).Str("process_id", processID.String()).Msg("v2: could not push to the dispatcher")
 	}
+}
+
+// dispatchPackBytes is how many bytes of dispatch messages one payload of a push carries at most.
+// On the Postgres pub/sub every payload is one notification, so a pass's push costs one round trip
+// per payload; pg_notify takes 8000 bytes, of which the payload is base64 (4/3 of its size) inside
+// the message envelope (the message's id, tenant, flags and publish time, and the pub/sub's own
+// wrapper around it, under 400 bytes together), so 5600 bytes of messages stay under the limit. A
+// payload over the limit is not lost: it falls to the pub/sub's polled fallback rows, a second late.
+const dispatchPackBytes = 5600
+
+// packDispatch encodes the messages of one push into as few payloads as fit under
+// dispatchPackBytes, each a JSON array of messages in the push's order (the dispatcher decodes an
+// array payload as several messages). A single message over the budget is a payload of its own.
+func packDispatch(msgs []*DispatchMessage) ([]json.RawMessage, error) {
+	packs := make([]json.RawMessage, 0, 1)
+	cur := []byte{'['}
+
+	flush := func() {
+		if len(cur) > 1 {
+			cur = append(cur, ']')
+			packs = append(packs, cur)
+		}
+
+		cur = []byte{'['}
+	}
+
+	for _, m := range msgs {
+		b, err := json.Marshal(m)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if len(cur) > 1 && len(cur)+len(b)+2 > dispatchPackBytes {
+			flush()
+		}
+
+		if len(cur) > 1 {
+			cur = append(cur, ',')
+		}
+
+		cur = append(cur, b...)
+	}
+
+	flush()
+
+	return packs, nil
 }

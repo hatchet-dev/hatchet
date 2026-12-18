@@ -289,7 +289,7 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 
 	assignments := 0
 
-	for _, payload := range msg.Payloads {
+	for _, payload := range unpackDispatch(msg.Payloads) {
 		dm := &repov2.DispatchMessage{}
 
 		if err := json.Unmarshal(payload, dm); err != nil {
@@ -335,6 +335,33 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 	}
 
 	return nil
+}
+
+// unpackDispatch is the messages of a push's payloads in order: a payload is one message, or a
+// JSON array of several (the scheduler packs a pass's messages into few payloads).
+func unpackDispatch(payloads [][]byte) [][]byte {
+	out := make([][]byte, 0, len(payloads))
+
+	for _, payload := range payloads {
+		if len(payload) == 0 || payload[0] != '[' {
+			out = append(out, payload)
+			continue
+		}
+
+		var many []json.RawMessage
+
+		if err := json.Unmarshal(payload, &many); err != nil {
+			// not an array after all: left to the message decoder to report
+			out = append(out, payload)
+			continue
+		}
+
+		for _, m := range many {
+			out = append(out, m)
+		}
+	}
+
+	return out
 }
 
 // sendCancel tells the worker running a task the scheduler cancelled to stop it. Its final event
