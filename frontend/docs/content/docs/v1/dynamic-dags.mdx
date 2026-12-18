@@ -10,12 +10,18 @@ import UniversalTabs from "@/components/UniversalTabs";
 
 # Dynamic DAGs
 
+<Callout type="warning">
+  Dynamic DAGs are in beta and may change in future releases.
+</Callout>
+
 [DAGs](/v1/directed-acyclic-graphs) in Hatchet are most often created declaratively in code. However, in certain situations it's useful to be able to create DAGs "on the fly" from _data_ when you don't know the shape of them ahead of time. A few examples where dynamic DAGs might be particularly useful are:
 
 1. You have a product with a drag-and-drop workflow builder.
 2. You want to allow an agent to put together a workflow from a library of tasks (or "tools") and have Hatchet manage the orchestration and durability.
 
 Once a dynamic DAG has been created in Hatchet, it behaves like any other workflow that you can trigger, and shows up like a regular DAG in the dashboard.
+
+For a full example of the first case, see the [DAG Builder](/cookbooks/dag-builder) cookbook.
 
 ## Building a dynamic DAG
 
@@ -122,4 +128,5 @@ There are a few restrictions on which tasks can be used in a dynamic DAG:
 
 - Every task must be a standalone task: a task registered on its own, not a task inside a declared workflow, and without an on-failure task.
 - Tasks with [concurrency](/v1/concurrency) settings and [batch tasks](/v1/batch-tasks) can't be used in a dynamic DAG.
+- Each task can only appear once in a dynamic DAG.
 - Every task must take the same input type, since each run's input is passed to every task. You can work around this by allowing flexible input types, such as `dict[str, Any]` in Python.
