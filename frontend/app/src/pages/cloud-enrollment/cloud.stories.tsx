@@ -1,7 +1,8 @@
 import type { EnrollmentStatus } from './api';
-import { enrollmentSearch } from './enrollment';
+import { cloudSetupUrl, enrollmentSearch } from './enrollment';
 import {
   controlPlane,
+  endpoints,
   publicKey,
   tenant,
   withEnrollment,
@@ -29,8 +30,9 @@ import { expect, userEvent, within } from 'storybook/test';
 const organization = '11111111-1111-4111-8111-111111111111';
 const shard = '22222222-2222-4222-8222-222222222222';
 const shards = `${controlPlane}/organizations/${organization}/shards`;
-const privateApi = 'https://api.private.test';
-const approval = `/cloud-enrollment?publicKey=${publicKey}`;
+const privateApi = endpoints.apiUrl;
+const setup = new URL(cloudSetupUrl(publicKey, endpoints));
+const approval = `${setup.pathname}${setup.search}${setup.hash}`;
 const progress = `/cloud-enrollment?organization=${organization}&shard=${shard}`;
 
 function CloudPage({
@@ -219,6 +221,13 @@ export const Approve: Story = {
   ...scenario('approval'),
   play: async ({ canvas }) => {
     await canvas.findByText('1865c00831e73f7e');
+    await expect(canvas.getByLabelText('Private HTTPS API origin')).toHaveValue(
+      endpoints.apiUrl,
+    );
+    await expect(canvas.getByLabelText('gRPC host and port')).toHaveValue(
+      endpoints.grpcHostPort,
+    );
+    await expect(canvas.getByRole('checkbox')).not.toBeChecked();
     await expect(
       canvas.getByRole('button', { name: 'Approve and issue token' }),
     ).toBeDisabled();
@@ -237,14 +246,6 @@ export const Token: Story = {
       await userEvent.click(await canvas.findByLabelText(field));
       await userEvent.click(await body.findByRole('option', { name: option }));
     }
-    await userEvent.type(
-      canvas.getByLabelText('Private HTTPS API origin'),
-      privateApi,
-    );
-    await userEvent.type(
-      canvas.getByLabelText('gRPC host and port'),
-      'grpc.private.test:7070',
-    );
     await userEvent.click(canvas.getByRole('checkbox'));
     await userEvent.click(
       canvas.getByRole('button', { name: 'Approve and issue token' }),

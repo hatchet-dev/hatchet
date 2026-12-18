@@ -1,10 +1,10 @@
-import { apiOrigin, publicKeySchema } from './enrollment';
+import { apiOrigin, endpointDefaults, publicKeySchema } from './enrollment';
 import type { enrollmentSchema } from './enrollment';
 import api, { controlPlaneApi } from '@/lib/api/api';
 import axios from 'axios';
 import { z } from 'zod';
 
-const installationSchema = z.object({
+const installationSchema = endpointDefaults.extend({
   publicKey: publicKeySchema,
   fingerprint: z.string().regex(/^[a-f0-9]{16}$/),
   status: z.enum(['standalone', 'importing', 'bound']),

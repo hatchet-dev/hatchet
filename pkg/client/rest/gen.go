@@ -19986,9 +19986,14 @@ type TenantCloudEnrollmentGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON200      *struct {
-		Fingerprint string `json:"fingerprint"`
-		PublicKey   string `json:"publicKey"`
-		Status      string `json:"status"`
+		// ApiUrl Private HTTPS API origin from SERVER_URL, when configured.
+		ApiUrl      *string `json:"apiUrl,omitempty"`
+		Fingerprint string  `json:"fingerprint"`
+
+		// GrpcHostPort Client-facing gRPC address from SERVER_GRPC_BROADCAST_ADDRESS.
+		GrpcHostPort *string `json:"grpcHostPort,omitempty"`
+		PublicKey    string  `json:"publicKey"`
+		Status       string  `json:"status"`
 	}
 	JSON429 *TooManyRequests
 }
@@ -28095,9 +28100,14 @@ func ParseTenantCloudEnrollmentGetResponse(rsp *http.Response) (*TenantCloudEnro
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest struct {
-			Fingerprint string `json:"fingerprint"`
-			PublicKey   string `json:"publicKey"`
-			Status      string `json:"status"`
+			// ApiUrl Private HTTPS API origin from SERVER_URL, when configured.
+			ApiUrl      *string `json:"apiUrl,omitempty"`
+			Fingerprint string  `json:"fingerprint"`
+
+			// GrpcHostPort Client-facing gRPC address from SERVER_GRPC_BROADCAST_ADDRESS.
+			GrpcHostPort *string `json:"grpcHostPort,omitempty"`
+			PublicKey    string  `json:"publicKey"`
+			Status       string  `json:"status"`
 		}
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err

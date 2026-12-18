@@ -1,6 +1,11 @@
 package tenants
 
 import (
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+
 	"github.com/labstack/echo/v4"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
@@ -9,7 +14,7 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/shardenrollment"
 )
 
-// TenantCloudEnrollmentGet returns only the installation's public pairing reference.
+// TenantCloudEnrollmentGet returns the pairing reference and SDK destinations to the owner.
 func (t *TenantService) TenantCloudEnrollmentGet(c echo.Context, request gen.TenantCloudEnrollmentGetRequestObject) (gen.TenantCloudEnrollmentGetResponseObject, error) {
 	if t.config.Auth.CloudEnrollment == nil {
 		return gen.TenantCloudEnrollmentGet404Response{}, nil
@@ -26,9 +31,33 @@ func (t *TenantService) TenantCloudEnrollmentGet(c echo.Context, request gen.Ten
 	}
 
 	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
-	return gen.TenantCloudEnrollmentGet200JSONResponse{
+	response := gen.TenantCloudEnrollmentGet200JSONResponse{
 		PublicKey:   info.PublicKey,
 		Fingerprint: info.Fingerprint,
 		Status:      info.Status,
-	}, nil
+	}
+	// Use the same advertised addresses as the JWT manager, not request
+	// headers, internal proxies or the URL of the dashboard serving this page.
+	api := strings.TrimSuffix(t.config.Runtime.ServerURL, "/")
+	if u, err := url.Parse(api); err == nil && api == "https://"+u.Host && enrollmentHost(u.Hostname()) &&
+		!strings.HasSuffix(u.Host, ":") && (u.Port() == "" || enrollmentPort(u.Port())) {
+		response.ApiUrl = &api
+	}
+	grpc := t.config.Runtime.GRPCBroadcastAddress
+	if host, port, err := net.SplitHostPort(grpc); err == nil && enrollmentHost(host) && enrollmentPort(port) {
+		response.GrpcHostPort = &grpc
+	}
+	return response, nil
+}
+
+func enrollmentHost(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsGlobalUnicast()
+	}
+	return host != "" && !strings.EqualFold(host, "localhost") && !strings.ContainsAny(host, " \t\r\n:/\\@?#*%")
+}
+
+func enrollmentPort(port string) bool {
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n != 0
 }

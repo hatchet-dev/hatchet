@@ -12,6 +12,7 @@ import {
   enrollmentSchema,
   enrollmentSearch,
   fingerprint,
+  setupDefaults,
 } from './enrollment';
 import api, { controlPlaneApi, controlPlaneMetaQuery } from '@/lib/api/api';
 import queryClient from '@/query-client';
@@ -33,7 +34,7 @@ const input = {
 
 afterEach(() => queryClient.clear());
 
-test('OSS links include only the public key and Cloud fingerprints the raw bytes', async () => {
+test('key-only OSS links still work and Cloud fingerprints the raw bytes', async () => {
   assert.equal(
     cloudSetupUrl(publicKey),
     `https://cloud.hatchet.run/cloud-enrollment?publicKey=${publicKey}`,
@@ -55,6 +56,36 @@ test('OSS links include only the public key and Cloud fingerprints the raw bytes
     enrollmentSearch.parse({ organization, shard, token: 'unused' }),
     { organization, shard },
   );
+});
+
+test('OSS passes only validated SDK destinations in the fragment, not the request URL', () => {
+  const installation = { ...input, token: 'unused' };
+  const url = new URL(cloudSetupUrl(publicKey, installation));
+  assert.equal(url.search, `?publicKey=${publicKey}`);
+  assert.equal(url.hash.includes('unused'), false);
+  assert.deepEqual(setupDefaults(url.hash), {
+    apiUrl,
+    grpcHostPort: input.grpcHostPort,
+  });
+  assert.deepEqual(setupDefaults(url.hash.slice(1)), setupDefaults(url.hash));
+  assert.deepEqual(setupDefaults(''), {});
+});
+
+test('malformed or missing hints leave the matching field empty without losing valid defaults', () => {
+  const url = new URL(
+    cloudSetupUrl(publicKey, {
+      apiUrl: 'https://user:password@api.example',
+      grpcHostPort: '[fd00::1]:7070',
+    }),
+  );
+  assert.equal(url.href.includes('password'), false);
+  assert.deepEqual(setupDefaults(url.hash), { grpcHostPort: '[fd00::1]:7070' });
+  const tampered = setupDefaults(
+    '#apiUrl=https://api.example/&grpcHostPort=bad:99999&token=unused',
+  );
+  assert.equal(tampered.apiUrl, 'https://api.example');
+  assert.equal(tampered.grpcHostPort, undefined);
+  assert.equal('token' in tampered, false);
 });
 
 test('approval requires an allowed region, HTTPS origin and host:port', () => {
@@ -98,6 +129,8 @@ test('enrollment requests use scoped paths and never send the bootstrap token ba
   };
   const installation = {
     publicKey,
+    apiUrl,
+    grpcHostPort: input.grpcHostPort,
     fingerprint: '1865c00831e73f7e',
     status: 'standalone',
   };

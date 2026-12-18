@@ -133,7 +133,7 @@ cloudEnrollment:
     x-resources: ["tenant"]
     x-payloads: false
     operationId: tenant:cloud-enrollment:get
-    summary: Get the installation's public Cloud pairing information
+    summary: Get the installation's Cloud pairing information and client endpoints
     description: Available only to a signed-in tenant owner on a standalone OSS installation. Pairing covers the whole installation.
     security:
       - cookieAuth: []
@@ -146,7 +146,7 @@ cloudEnrollment:
           format: uuid
     responses:
       "200":
-        description: Public installation identity and enrollment status
+        description: Installation identity, enrollment status and client destinations advertised in SDK tokens
         content:
           application/json:
             schema:
@@ -157,6 +157,12 @@ cloudEnrollment:
                   type: string
                 fingerprint:
                   type: string
+                apiUrl:
+                  type: string
+                  description: Private HTTPS API origin from SERVER_URL, when configured.
+                grpcHostPort:
+                  type: string
+                  description: Client-facing gRPC address from SERVER_GRPC_BROADCAST_ADDRESS.
                 status:
                   type: string
       "401":

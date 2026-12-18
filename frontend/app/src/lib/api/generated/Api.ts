@@ -2808,7 +2808,7 @@ export class Api<
    *
    * @tags Tenant
    * @name TenantCloudEnrollmentGet
-   * @summary Get the installation's public Cloud pairing information
+   * @summary Get the installation's Cloud pairing information and client endpoints
    * @request GET:/api/v1/tenants/{tenant}/cloud-enrollment
    * @secure
    */
@@ -2817,6 +2817,10 @@ export class Api<
       {
         publicKey: string;
         fingerprint: string;
+        /** Private HTTPS API origin from SERVER_URL, when configured. */
+        apiUrl?: string;
+        /** Client-facing gRPC address from SERVER_GRPC_BROADCAST_ADDRESS. */
+        grpcHostPort?: string;
         status: string;
       },
       void | APIErrors
