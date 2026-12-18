@@ -24,6 +24,7 @@ func TestManagedExchangeSwitchesOnlyAfterBinding(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, public.WriteWithNoSecrets(keyset.NewJSONWriter(&buf)))
 	bound := &shardenrollment.ExchangeConfig{
+		FrontendURL:  "https://dashboard.example",
 		PublicKeyset: base64.RawStdEncoding.EncodeToString(buf.Bytes()),
 		Issuer:       "https://cloud.hatchet.run",
 		Audience:     uuid.NewString(),
@@ -54,6 +55,7 @@ func TestManagedExchangeSwitchesOnlyAfterBinding(t *testing.T) {
 	restarted, err := managedExchange(load)(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, restarted)
+	require.Equal(t, bound.FrontendURL, restarted.FrontendURL)
 
 	dbErr = errors.New("no further lookup expected")
 	cached, err := resolve(ctx)

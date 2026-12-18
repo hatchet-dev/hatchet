@@ -156,6 +156,7 @@ func bootstrap(ctx context.Context, repo repository.SyncRepository, enc encrypti
 	err = pgx.BeginFunc(ctx, session, func(tx pgx.Tx) error {
 		n, err := q.BindCloudInstallation(ctx, tx, sqlcv1.BindCloudInstallationParams{
 			Attempt: fence, ShardID: c.ShardID, PublicKeyset: c.PublicKeyset, Issuer: c.Issuer, Audience: c.Audience,
+			FrontendUrl: c.FrontendURL,
 		})
 		if err != nil {
 			return err

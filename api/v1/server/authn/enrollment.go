@@ -5,17 +5,16 @@ import (
 
 	"github.com/labstack/echo/v4"
 
-	"github.com/hatchet-dev/hatchet/pkg/auth/exchangetoken"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 )
 
 type enrollmentState struct {
-	client exchangetoken.ExchangeTokenClient
+	client *server.CloudBinding
 }
 
 // EnrollmentClient gives CORS, authentication and metadata one consistent view of
 // enrollment for this request. Fleet APIs use their own static auth configuration.
-func EnrollmentClient(c echo.Context, config *server.ServerConfig) (exchangetoken.ExchangeTokenClient, error) {
+func EnrollmentClient(c echo.Context, config *server.ServerConfig) (*server.CloudBinding, error) {
 	if config.Auth.CloudEnrollment == nil {
 		return nil, nil
 	}

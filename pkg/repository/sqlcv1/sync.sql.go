@@ -19,8 +19,9 @@ SET state = 'bound', enrollment_proof = NULL,
     cloud_shard_id = $1::uuid,
     exchange_public_keyset = $2::text,
     exchange_issuer = $3::text,
-    exchange_audience = $4::text
-WHERE id = true AND state = 'importing' AND enrollment_proof = $5::text
+    exchange_audience = $4::text,
+    cloud_frontend_url = $5::text
+WHERE id = true AND state = 'importing' AND enrollment_proof = $6::text
 `
 
 type BindCloudInstallationParams struct {
@@ -28,6 +29,7 @@ type BindCloudInstallationParams struct {
 	PublicKeyset string    `json:"public_keyset"`
 	Issuer       string    `json:"issuer"`
 	Audience     string    `json:"audience"`
+	FrontendUrl  string    `json:"frontend_url"`
 	Attempt      string    `json:"attempt"`
 }
 
@@ -37,6 +39,7 @@ func (q *Queries) BindCloudInstallation(ctx context.Context, db DBTX, arg BindCl
 		arg.PublicKeyset,
 		arg.Issuer,
 		arg.Audience,
+		arg.FrontendUrl,
 		arg.Attempt,
 	)
 	if err != nil {
@@ -47,7 +50,7 @@ func (q *Queries) BindCloudInstallation(ctx context.Context, db DBTX, arg BindCl
 
 const getCloudInstallation = `-- name: GetCloudInstallation :one
 SELECT state, installation_seed_enc, enrollment_proof,
-       exchange_public_keyset, exchange_issuer, exchange_audience
+       exchange_public_keyset, exchange_issuer, exchange_audience, cloud_frontend_url
 FROM shard_identity_write_lock WHERE id = true
 `
 
@@ -58,6 +61,7 @@ type GetCloudInstallationRow struct {
 	ExchangePublicKeyset pgtype.Text `json:"exchange_public_keyset"`
 	ExchangeIssuer       pgtype.Text `json:"exchange_issuer"`
 	ExchangeAudience     pgtype.Text `json:"exchange_audience"`
+	CloudFrontendUrl     pgtype.Text `json:"cloud_frontend_url"`
 }
 
 func (q *Queries) GetCloudInstallation(ctx context.Context, db DBTX) (*GetCloudInstallationRow, error) {
@@ -70,6 +74,7 @@ func (q *Queries) GetCloudInstallation(ctx context.Context, db DBTX) (*GetCloudI
 		&i.ExchangePublicKeyset,
 		&i.ExchangeIssuer,
 		&i.ExchangeAudience,
+		&i.CloudFrontendUrl,
 	)
 	return &i, err
 }

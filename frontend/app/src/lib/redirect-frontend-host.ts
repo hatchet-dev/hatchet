@@ -23,6 +23,41 @@ export function buildRedirectFrontendHref(
   targetOrigin: URL,
   loc: Pick<Location, 'pathname' | 'search' | 'hash'>,
 ): string {
-  return new URL(`${loc.pathname}${loc.search}${loc.hash}`, targetOrigin.origin)
-    .href;
+  const target = new URL(targetOrigin.origin);
+  target.pathname = loc.pathname;
+  target.search = loc.search;
+  target.hash = loc.hash;
+  return target.href;
+}
+
+export function enrollmentDashboardUrl(
+  frontendUrl: string,
+  loc: Pick<Location, 'origin' | 'pathname'>,
+  basePath = '/',
+): URL | null {
+  const target = parseRedirectFrontendOrigin(frontendUrl);
+  if (
+    !target ||
+    target.protocol !== 'https:' ||
+    target.origin === loc.origin ||
+    target.origin !== frontendUrl ||
+    target.hostname.includes('*')
+  ) {
+    return null;
+  }
+
+  // Tenant IDs survive import. Auth, setup, query parameters and fragments
+  // belong to the old installation and can contain one-time credentials.
+  const path = loc.pathname.startsWith(`${basePath}/`)
+    ? loc.pathname.slice(basePath.length)
+    : loc.pathname;
+  if (
+    /^\/tenants\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:\/|$)/i.test(
+      path,
+    ) &&
+    !/\/settings\/cloud-enrollment(?:\/|$)/i.test(path)
+  ) {
+    target.pathname = path;
+  }
+  return target;
 }

@@ -107,8 +107,17 @@ func TestBootstrapHandoff(t *testing.T) {
 		"members": []any{map[string]any{"id": member, "user_id": owner, "tenant_id": tenant, "role": "OWNER", "can_view_payloads": true, "created_at": now, "updated_at": now}},
 	}
 	c := challenge{OrganizationID: uuid.New(), ShardID: uuid.New(), StreamURL: streamURL,
-		ExchangeConfig: ExchangeConfig{PublicKeyset: string(public), Issuer: cloudOrigin}}
+		ExchangeConfig: ExchangeConfig{PublicKeyset: string(public), Issuer: cloudOrigin, FrontendURL: "https://dashboard.example"}}
 	c.Audience = shardpair.Audience(cloudOrigin, c.ShardID)
+	for _, bad := range []string{"http://dashboard.example", "https://user@dashboard.example", "https://*.example", "https://dashboard.example/path", "https://dashboard.example?next=other"} {
+		invalid := c
+		invalid.FrontendURL = bad
+		invalid.Challenge = randomValue()
+		check(token, func(*http.Request) (*http.Response, error) {
+			return reply(http.StatusOK, invalid)
+		}, false, errUncertain)
+		locked(false)
+	}
 	var digest string
 	var attemptID uuid.UUID
 	imports := 0

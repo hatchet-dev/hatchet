@@ -24,23 +24,23 @@ func Middleware(config *server.ServerConfig) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			origin := c.Request().Header.Get("Origin")
-			allowedOrigins := config.Runtime.AllowedOrigins
-			managed := false
+			var binding *server.CloudBinding
 			if config.Auth.CloudEnrollment != nil {
 				// SDK requests need neither CORS headers nor an enrollment lookup.
 				if origin == "" && c.Request().Method != http.MethodOptions {
 					return next(c)
 				}
-				client, err := authn.EnrollmentClient(c, config)
+				var err error
+				binding, err = authn.EnrollmentClient(c, config)
 				if err != nil {
 					return err
 				}
-				if client != nil {
-					managed = true
-					allowedOrigins = []string{"https://cloud.hatchet.run"}
-				}
 			}
-			allowOrigin, matched := resolveAllowOrigin(origin, allowedOrigins)
+			allowOrigin, matched := resolveAllowOrigin(origin, config.Runtime.AllowedOrigins)
+			if binding != nil {
+				// The imported origin is a literal, never a glob.
+				allowOrigin, matched = origin, origin != "" && origin == binding.FrontendURL
+			}
 
 			if c.Request().Method == http.MethodOptions {
 				if !matched {
@@ -50,7 +50,7 @@ func Middleware(config *server.ServerConfig) echo.MiddlewareFunc {
 				h := c.Response().Header()
 				h.Set("Access-Control-Allow-Origin", allowOrigin)
 				h.Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-				if managed && c.Request().Header.Get("Access-Control-Request-Private-Network") == "true" {
+				if binding != nil && c.Request().Header.Get("Access-Control-Request-Private-Network") == "true" {
 					h.Set("Access-Control-Allow-Private-Network", "true")
 				}
 

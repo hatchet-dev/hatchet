@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/run"
-	"github.com/hatchet-dev/hatchet/pkg/auth/exchangetoken"
 	"github.com/hatchet-dev/hatchet/pkg/authmode"
 	"github.com/hatchet-dev/hatchet/pkg/config/loader"
+	"github.com/hatchet-dev/hatchet/pkg/config/server"
 	"github.com/hatchet-dev/hatchet/pkg/shardenrollment"
 	"github.com/hatchet-dev/hatchet/pkg/shardstream/dialer"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
@@ -124,18 +124,18 @@ func Start(
 
 // Only a committed binding is permanent. Until then, every replica must notice a
 // bind on another replica before accepting another local session.
-func managedExchange(load func(context.Context) (*shardenrollment.ExchangeConfig, error)) func(context.Context) (exchangetoken.ExchangeTokenClient, error) {
-	var bound atomic.Pointer[exchangetoken.ExchangeTokenClient]
-	return func(ctx context.Context) (exchangetoken.ExchangeTokenClient, error) {
+func managedExchange(load func(context.Context) (*shardenrollment.ExchangeConfig, error)) func(context.Context) (*server.CloudBinding, error) {
+	var bound atomic.Pointer[server.CloudBinding]
+	return func(ctx context.Context) (*server.CloudBinding, error) {
 		if client := bound.Load(); client != nil {
-			return *client, nil
+			return client, nil
 		}
 
 		cfg, err := load(ctx)
 		// A concurrent request may have published a binding while this
 		// query was still returning its earlier standalone snapshot.
 		if client := bound.Load(); client != nil {
-			return *client, nil
+			return client, nil
 		}
 		if err != nil || cfg == nil {
 			return nil, err
@@ -145,7 +145,7 @@ func managedExchange(load func(context.Context) (*shardenrollment.ExchangeConfig
 		if err != nil {
 			return nil, err
 		}
-		bound.CompareAndSwap(nil, &client)
-		return *bound.Load(), nil
+		bound.CompareAndSwap(nil, &server.CloudBinding{ExchangeTokenClient: client, FrontendURL: cfg.FrontendURL})
+		return bound.Load(), nil
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/middleware/cors"
-	"github.com/hatchet-dev/hatchet/pkg/auth/exchangetoken"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 )
 
@@ -21,10 +20,8 @@ func TestLiteManagedDashboardProxy(t *testing.T) {
 	path := "/api/v1/tenants/" + uuid.NewString()
 	e := echo.New()
 	cfg := &server.ServerConfig{}
-	cfg.Auth.CloudEnrollment = func(context.Context) (exchangetoken.ExchangeTokenClient, error) {
-		return struct {
-			exchangetoken.ExchangeTokenClient
-		}{}, nil
+	cfg.Auth.CloudEnrollment = func(context.Context) (*server.CloudBinding, error) {
+		return &server.CloudBinding{FrontendURL: origin}, nil
 	}
 	e.Use(cors.Middleware(cfg))
 	e.GET(path, func(c echo.Context) error {

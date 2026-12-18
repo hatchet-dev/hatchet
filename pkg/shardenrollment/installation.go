@@ -21,8 +21,9 @@ type Installation struct {
 	PublicKey, Fingerprint, Status string
 }
 
-// ExchangeConfig is the Cloud verifier persisted with a successful bind.
+// ExchangeConfig is the dashboard origin and verifier persisted with a successful bind.
 type ExchangeConfig struct {
+	FrontendURL  string `json:"frontendUrl"`
 	PublicKeyset string `json:"publicKeyset"`
 	Issuer       string `json:"issuer"`
 	Audience     string `json:"audience"`
@@ -34,7 +35,13 @@ func ManagedConfig(ctx context.Context, repo repository.SyncRepository) (*Exchan
 	if err != nil || row.State != "bound" {
 		return nil, err
 	}
+	frontend := row.CloudFrontendUrl.String
+	// An older API can still complete a bind after the migration ran.
+	if !row.CloudFrontendUrl.Valid && row.ExchangeIssuer.String == cloudOrigin {
+		frontend = cloudOrigin
+	}
 	return &ExchangeConfig{
+		FrontendURL:  frontend,
 		PublicKeyset: row.ExchangePublicKeyset.String,
 		Issuer:       row.ExchangeIssuer.String,
 		Audience:     row.ExchangeAudience.String,

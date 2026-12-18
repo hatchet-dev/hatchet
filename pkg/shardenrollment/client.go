@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -112,6 +114,11 @@ func (a attempt) preflight(ctx context.Context) (*challenge, error) {
 		c.Issuer != cloudOrigin || c.Audience != shardpair.Audience(cloudOrigin, c.ShardID) {
 		return nil, errUncertain
 	}
+	// A control plane predating frontendUrl served the dashboard at the
+	// pinned issuer. This also lets a pending attempt resume during rollout.
+	if c.FrontendURL == "" {
+		c.FrontendURL = c.Issuer
+	}
 	if _, err := c.Verifier(); err != nil {
 		return nil, errUncertain
 	}
@@ -120,6 +127,12 @@ func (a attempt) preflight(ctx context.Context) (*challenge, error) {
 
 // Verifier requires a verified Cloud account for this installation's audience.
 func (c ExchangeConfig) Verifier() (exchangetoken.ExchangeTokenClient, error) {
+	// The authenticated challenge supplies one exact browser origin, never a
+	// wildcard CORS rule, a URL with credentials, or an arbitrary redirect path.
+	u, err := url.Parse(c.FrontendURL)
+	if err != nil || u.Hostname() == "" || c.FrontendURL != "https://"+u.Host || strings.Contains(u.Host, "*") {
+		return nil, errors.New("invalid Cloud dashboard origin")
+	}
 	handle, err := encryption.InsecureHandleFromBytes([]byte(c.PublicKeyset))
 	if err != nil {
 		return nil, err

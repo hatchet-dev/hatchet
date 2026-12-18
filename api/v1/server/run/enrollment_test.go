@@ -20,7 +20,6 @@ import (
 
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/pkg/auth/cookie"
-	"github.com/hatchet-dev/hatchet/pkg/auth/exchangetoken"
 	"github.com/hatchet-dev/hatchet/pkg/config/database"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 	"github.com/hatchet-dev/hatchet/pkg/encryption"
@@ -105,7 +104,7 @@ func TestEnrollmentHTTP(t *testing.T) {
 	tenant, user := uuid.New(), uuid.New()
 	tenantPath := "/api/v1/tenants/" + tenant.String()
 	pairPath := tenantPath + "/cloud-enrollment"
-	const cloud = "https://cloud.hatchet.run"
+	const cloud = "https://dashboard.example"
 
 	e, err := NewAPIServer(config).getCoreEchoService()
 	require.NoError(t, err)
@@ -131,9 +130,9 @@ func TestEnrollmentHTTP(t *testing.T) {
 	repo.tenants.role = enums.TenantMemberRoleOWNER
 	require.Equal(t, http.StatusNotFound, request("GET", pairPath, "", true, false).Code, "no enrollment hook on fleet API")
 
-	var client exchangetoken.ExchangeTokenClient
+	var client *server.CloudBinding
 	var lookupErr error
-	config.Auth.CloudEnrollment = func(context.Context) (exchangetoken.ExchangeTokenClient, error) {
+	config.Auth.CloudEnrollment = func(context.Context) (*server.CloudBinding, error) {
 		return client, lookupErr
 	}
 	e, err = NewAPIServer(config).getCoreEchoService()
@@ -150,11 +149,16 @@ func TestEnrollmentHTTP(t *testing.T) {
 	require.NotEmpty(t, info["publicKey"])
 	require.NotEmpty(t, info["fingerprint"])
 	require.Equal(t, "standalone", info["status"])
+	before := request("GET", "/api/v1/meta", "", false, false)
+	require.Equal(t, http.StatusOK, before.Code)
+	require.Equal(t, "no-store", before.Header().Get("Cache-Control"))
+	require.NotContains(t, before.Body.String(), "cloudFrontendUrl")
 
 	lookupErr = errors.New("unavailable")
 	require.Equal(t, http.StatusServiceUnavailable, request("GET", pairPath, "", true, false).Code)
 	lookupErr = nil
-	client = dashboardExchange{tenant: tenant, user: user}
+	client = &server.CloudBinding{ExchangeTokenClient: dashboardExchange{tenant: tenant, user: user}, FrontendURL: cloud}
+	require.Equal(t, http.StatusForbidden, request("OPTIONS", tenantPath, "https://cloud.hatchet.run", false, false).Code)
 	require.Equal(t, http.StatusForbidden, request("GET", pairPath, "", true, false).Code)
 	require.Equal(t, http.StatusForbidden, request("GET", pairPath, cloud, false, true).Code)
 	require.Equal(t, http.StatusMethodNotAllowed, request("POST", "/api/v1/users/login", "", false, false).Code)
@@ -170,6 +174,7 @@ func TestEnrollmentHTTP(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, request("GET", "/api/v1/tenants/"+uuid.NewString(), cloud, false, true).Code)
 	var meta gen.APIMeta
 	require.NoError(t, json.Unmarshal(request("GET", "/api/v1/meta", "", false, false).Body.Bytes(), &meta))
+	require.Equal(t, &client.FrontendURL, meta.CloudFrontendUrl)
 	require.Empty(t, *meta.Auth.Schemes)
 	require.False(t, *meta.AllowSignup || *meta.AllowCreateTenant || *meta.AllowChangePassword || *meta.AllowInvites)
 }
