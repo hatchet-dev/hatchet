@@ -21,7 +21,7 @@ WITH inputs AS (
 ), claims AS (
     INSERT INTO v2_idempotency_key (
         tenant_id,
-        namespace,
+        tenant_namespace_id,
         last_event_id,
         chunk_ranges,
         key,
@@ -30,7 +30,7 @@ WITH inputs AS (
     )
     SELECT
         $4::uuid,
-        $5::text,
+        $5::bigint,
         0,
         '{}'::int8multirange,
         key,
@@ -38,7 +38,7 @@ WITH inputs AS (
         task_id
     FROM
         inputs
-    ON CONFLICT (tenant_id, namespace, key) DO UPDATE
+    ON CONFLICT (tenant_namespace_id, key) DO UPDATE
     SET
         expires_at = CASE
             WHEN v2_idempotency_key.expires_at <= NOW() THEN EXCLUDED.expires_at
@@ -64,11 +64,11 @@ LEFT JOIN
 `
 
 type ClaimIdempotencyKeysParams struct {
-	Keys       []string             `json:"keys"`
-	ExpiresAts []pgtype.Timestamptz `json:"expires_ats"`
-	TaskIds    []uuid.UUID          `json:"task_ids"`
-	TenantID   uuid.UUID            `json:"tenant_id"`
-	Namespace  string               `json:"namespace"`
+	Keys              []string             `json:"keys"`
+	ExpiresAts        []pgtype.Timestamptz `json:"expires_ats"`
+	TaskIds           []uuid.UUID          `json:"task_ids"`
+	TenantID          uuid.UUID            `json:"tenant_id"`
+	TenantNamespaceID int64                `json:"tenant_namespace_id"`
 }
 
 type ClaimIdempotencyKeysRow struct {
@@ -94,7 +94,7 @@ func (q *Queries) ClaimIdempotencyKeys(ctx context.Context, db DBTX, arg ClaimId
 		arg.ExpiresAts,
 		arg.TaskIds,
 		arg.TenantID,
-		arg.Namespace,
+		arg.TenantNamespaceID,
 	)
 	if err != nil {
 		return nil, err
@@ -121,15 +121,14 @@ USING
     v2_tenant_namespace n
 WHERE
     n.partition_id = ANY($1::smallint[])
-    AND k.tenant_id = n.tenant_id
-    AND k.namespace = n.namespace
+    AND k.tenant_namespace_id = n.id
     AND k.expires_at < NOW()
 `
 
-// v1's CleanUpExpiredIdempotencyKeys, for the (tenant, namespace) pairs placed on the partitions a
-// roller tick owns, through v2_idempotency_key_expires_at_idx (tenant_id, namespace, expires_at): a
-// roller touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept
-// once per namespace.
+// v1's CleanUpExpiredIdempotencyKeys, for the namespaces placed on the partitions a roller tick
+// owns, through v2_idempotency_key_expires_at_idx (tenant_namespace_id, expires_at): a roller
+// touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept once
+// per namespace.
 func (q *Queries) EvictExpiredIdempotencyKeys(ctx context.Context, db DBTX, partitionIds []int16) error {
 	_, err := db.Exec(ctx, evictExpiredIdempotencyKeys, partitionIds)
 	return err
@@ -202,22 +201,20 @@ SELECT
 FROM
     v2_idempotency_key
 WHERE
-    tenant_id = $1::uuid
-    AND namespace = $2::text
-    AND key = $3::text
+    tenant_namespace_id = $1::bigint
+    AND key = $2::text
     AND expires_at > NOW()
 `
 
 type GetIdempotencyKeyHolderParams struct {
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Namespace string    `json:"namespace"`
-	Key       string    `json:"key"`
+	TenantNamespaceID int64  `json:"tenant_namespace_id"`
+	Key               string `json:"key"`
 }
 
 // The run that holds a key: the child a parent spawned under a spawn key, for a trigger that
 // repeats the spawn after the parent ended (FindChild). An expired key holds nothing.
 func (q *Queries) GetIdempotencyKeyHolder(ctx context.Context, db DBTX, arg GetIdempotencyKeyHolderParams) (*uuid.UUID, error) {
-	row := db.QueryRow(ctx, getIdempotencyKeyHolder, arg.TenantID, arg.Namespace, arg.Key)
+	row := db.QueryRow(ctx, getIdempotencyKeyHolder, arg.TenantNamespaceID, arg.Key)
 	var claimed_by_task_id *uuid.UUID
 	err := row.Scan(&claimed_by_task_id)
 	return claimed_by_task_id, err
@@ -359,17 +356,15 @@ const releaseIdempotencyKeyClaims = `-- name: ReleaseIdempotencyKeyClaims :exec
 DELETE FROM
     v2_idempotency_key
 WHERE
-    tenant_id = $1::uuid
-    AND namespace = $2::text
-    AND key = ANY($3::text[])
-    AND claimed_by_task_id = ANY($4::uuid[])
+    tenant_namespace_id = $1::bigint
+    AND key = ANY($2::text[])
+    AND claimed_by_task_id = ANY($3::uuid[])
 `
 
 type ReleaseIdempotencyKeyClaimsParams struct {
-	TenantID  uuid.UUID   `json:"tenant_id"`
-	Namespace string      `json:"namespace"`
-	Keys      []string    `json:"keys"`
-	TaskIds   []uuid.UUID `json:"task_ids"`
+	TenantNamespaceID int64       `json:"tenant_namespace_id"`
+	Keys              []string    `json:"keys"`
+	TaskIds           []uuid.UUID `json:"task_ids"`
 }
 
 // The claims ClaimIdempotencyKeys gave tasks of this transaction that are not created after all: a
@@ -377,11 +372,6 @@ type ReleaseIdempotencyKeyClaimsParams struct {
 // not name a run that does not exist, so the claim goes before the batch commits. Same
 // transaction as the claim; only this transaction's own claims match.
 func (q *Queries) ReleaseIdempotencyKeyClaims(ctx context.Context, db DBTX, arg ReleaseIdempotencyKeyClaimsParams) error {
-	_, err := db.Exec(ctx, releaseIdempotencyKeyClaims,
-		arg.TenantID,
-		arg.Namespace,
-		arg.Keys,
-		arg.TaskIds,
-	)
+	_, err := db.Exec(ctx, releaseIdempotencyKeyClaims, arg.TenantNamespaceID, arg.Keys, arg.TaskIds)
 	return err
 }

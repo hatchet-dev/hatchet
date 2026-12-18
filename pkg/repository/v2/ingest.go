@@ -407,7 +407,7 @@ func childClaimKey(parentID uuid.UUID, spawnKey string) string {
 // that loses its idempotency key is not created and gives its spawn key back
 // (ReleaseIdempotencyKeyClaims), so no key names a run that does not exist. Two statements only
 // when a batch carries both kinds of key.
-func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tenantNamespaceID int64, tasks []CreateTaskOpts, now time.Time) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	winners := tasks
 
 	var collisions []IdempotencyCollision
@@ -418,7 +418,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 			err error
 		)
 
-		winners, cs, err = r.claimKeys(ctx, tx, tenantID, namespace, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
+		winners, cs, err = r.claimKeys(ctx, tx, tenantID, tenantNamespaceID, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
 			if t.childKey == nil {
 				return "", pgtype.Timestamptz{}, false
 			}
@@ -441,7 +441,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 			err error
 		)
 
-		winners, cs, err = r.claimKeys(ctx, tx, tenantID, namespace, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
+		winners, cs, err = r.claimKeys(ctx, tx, tenantID, tenantNamespaceID, winners, func(t *CreateTaskOpts) (string, pgtype.Timestamptz, bool) {
 			if t.idempotencyKey == nil {
 				return "", pgtype.Timestamptz{}, false
 			}
@@ -461,7 +461,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 			created[t.ID] = true
 		}
 
-		release := sqlcv2.ReleaseIdempotencyKeyClaimsParams{TenantID: tenantID, Namespace: namespace}
+		release := sqlcv2.ReleaseIdempotencyKeyClaimsParams{TenantNamespaceID: tenantNamespaceID}
 
 		for _, t := range before {
 			if !created[t.ID] && t.childKey != nil {
@@ -484,7 +484,7 @@ func (r *viewController) claimIdempotencyKeys(ctx context.Context, tx pgx.Tx, te
 // and returns the tasks that hold theirs and a collision for each task that lost (child marks a
 // spawn key's). Two tasks of the batch asking for one key are one claim, for the one whose claim
 // expires later; the other collides with it.
-func (r *viewController) claimKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, namespace string, tasks []CreateTaskOpts, keyOf func(*CreateTaskOpts) (string, pgtype.Timestamptz, bool), child bool) ([]CreateTaskOpts, []IdempotencyCollision, error) {
+func (r *viewController) claimKeys(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tenantNamespaceID int64, tasks []CreateTaskOpts, keyOf func(*CreateTaskOpts) (string, pgtype.Timestamptz, bool), child bool) ([]CreateTaskOpts, []IdempotencyCollision, error) {
 	type candidate struct {
 		task      *CreateTaskOpts
 		expiresAt pgtype.Timestamptz
@@ -511,7 +511,7 @@ func (r *viewController) claimKeys(ctx context.Context, tx pgx.Tx, tenantID uuid
 
 	sort.Strings(keys)
 
-	params := sqlcv2.ClaimIdempotencyKeysParams{TenantID: tenantID, Namespace: namespace}
+	params := sqlcv2.ClaimIdempotencyKeysParams{TenantID: tenantID, TenantNamespaceID: tenantNamespaceID}
 
 	for _, key := range keys {
 		c := candidates[key]
@@ -628,7 +628,7 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 		defer tx.Rollback(ctx) // nolint:errcheck
 
-		if tasks, collisions, err = r.claimIdempotencyKeys(ctx, tx, tenantID, namespace, tasks, now); err != nil {
+		if tasks, collisions, err = r.claimIdempotencyKeys(ctx, tx, tenantID, place.TenantNamespaceID, tasks, now); err != nil {
 			return nil, err
 		}
 
@@ -775,12 +775,11 @@ func (r *viewController) createTasksInChunk(ctx context.Context, tenantID uuid.U
 
 			// the key row's pointer is the TASK_CREATED that claimed it
 			r.queries.UpdateIdempotencyKeyClaimed(ctx, p.DB(), []sqlcv2.UpdateIdempotencyKeyClaimedParams{{
-				EventSequence: place.EventSequence,
-				ChunkID:       place.ChunkID,
-				TenantID:      tenantID,
-				Namespace:     namespace,
-				Key:           *key,
-				TaskID:        t.ID,
+				EventSequence:     place.EventSequence,
+				ChunkID:           place.ChunkID,
+				TenantNamespaceID: place.TenantNamespaceID,
+				Key:               *key,
+				TaskID:            t.ID,
 			}})
 		}
 
@@ -1181,10 +1180,20 @@ func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.
 		namespace = parents[0].Namespace
 	}
 
+	// the key is on the namespace surrogate; a namespace that is not placed has no runs, so no child
+	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
+
+	if err != nil {
+		if errors.Is(err, ErrNamespaceNotPlaced) {
+			return uuid.Nil, false, nil
+		}
+
+		return uuid.Nil, false, err
+	}
+
 	holder, err := r.queries.GetIdempotencyKeyHolder(ctx, r.pool, sqlcv2.GetIdempotencyKeyHolderParams{
-		TenantID:  tenantID,
-		Namespace: namespace,
-		Key:       childClaimKey(parentID, spawnKey),
+		TenantNamespaceID: place.TenantNamespaceID,
+		Key:               childClaimKey(parentID, spawnKey),
 	})
 
 	if err != nil {

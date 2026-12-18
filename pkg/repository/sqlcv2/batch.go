@@ -2031,14 +2031,11 @@ USING
     v2_active_runs t
 JOIN
     v2_task_version v ON v.id = t.task_version_id
-JOIN
-    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id
 WHERE
     t.id = $1::uuid
     AND t.idempotency_key IS NOT NULL
     AND v.idempotency_method = 'STATUS'
-    AND k.tenant_id = t.tenant_id
-    AND k.namespace = ns.namespace
+    AND k.tenant_namespace_id = t.tenant_namespace_id
     AND k.key = t.idempotency_key
     AND k.claimed_by_task_id = t.id
 `
@@ -2542,10 +2539,9 @@ SET
     last_event_id = currval(($1::text)::regclass),
     chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
 WHERE
-    tenant_id = $3::uuid
-    AND namespace = $4::text
-    AND key = $5::text
-    AND claimed_by_task_id = $6::uuid
+    tenant_namespace_id = $3::bigint
+    AND key = $4::text
+    AND claimed_by_task_id = $5::uuid
     AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
 `
 
@@ -2556,12 +2552,11 @@ type UpdateIdempotencyKeyClaimedBatchResults struct {
 }
 
 type UpdateIdempotencyKeyClaimedParams struct {
-	EventSequence string    `json:"event_sequence"`
-	ChunkID       int64     `json:"chunk_id"`
-	TenantID      uuid.UUID `json:"tenant_id"`
-	Namespace     string    `json:"namespace"`
-	Key           string    `json:"key"`
-	TaskID        uuid.UUID `json:"task_id"`
+	EventSequence     string    `json:"event_sequence"`
+	ChunkID           int64     `json:"chunk_id"`
+	TenantNamespaceID int64     `json:"tenant_namespace_id"`
+	Key               string    `json:"key"`
+	TaskID            uuid.UUID `json:"task_id"`
 }
 
 // The pointer of a key ClaimIdempotencyKeys gave this task: the TASK_CREATED just appended on its
@@ -2572,8 +2567,7 @@ func (q *Queries) UpdateIdempotencyKeyClaimed(ctx context.Context, db DBTX, arg 
 		vals := []interface{}{
 			a.EventSequence,
 			a.ChunkID,
-			a.TenantID,
-			a.Namespace,
+			a.TenantNamespaceID,
 			a.Key,
 			a.TaskID,
 		}

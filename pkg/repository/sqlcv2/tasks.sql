@@ -190,7 +190,7 @@ WITH inputs AS (
 ), claims AS (
     INSERT INTO v2_idempotency_key (
         tenant_id,
-        namespace,
+        tenant_namespace_id,
         last_event_id,
         chunk_ranges,
         key,
@@ -199,7 +199,7 @@ WITH inputs AS (
     )
     SELECT
         @tenant_id::uuid,
-        @namespace::text,
+        @tenant_namespace_id::bigint,
         0,
         '{}'::int8multirange,
         key,
@@ -207,7 +207,7 @@ WITH inputs AS (
         task_id
     FROM
         inputs
-    ON CONFLICT (tenant_id, namespace, key) DO UPDATE
+    ON CONFLICT (tenant_namespace_id, key) DO UPDATE
     SET
         expires_at = CASE
             WHEN v2_idempotency_key.expires_at <= NOW() THEN EXCLUDED.expires_at
@@ -240,8 +240,7 @@ SET
     last_event_id = currval((@event_sequence::text)::regclass),
     chunk_ranges = v2_append_chunk(chunk_ranges, @chunk_id::bigint)
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND key = @key::text
     AND claimed_by_task_id = @task_id::uuid
     AND COALESCE(last_event_id, 0) < currval((@event_sequence::text)::regclass);
@@ -254,8 +253,7 @@ WHERE
 DELETE FROM
     v2_idempotency_key
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND key = ANY(@keys::text[])
     AND claimed_by_task_id = ANY(@task_ids::uuid[]);
 
@@ -267,8 +265,7 @@ SELECT
 FROM
     v2_idempotency_key
 WHERE
-    tenant_id = @tenant_id::uuid
-    AND namespace = @namespace::text
+    tenant_namespace_id = @tenant_namespace_id::bigint
     AND key = @key::text
     AND expires_at > NOW();
 
@@ -282,30 +279,26 @@ USING
     v2_active_runs t
 JOIN
     v2_task_version v ON v.id = t.task_version_id
-JOIN
-    v2_tenant_namespace ns ON ns.id = t.tenant_namespace_id
 WHERE
     t.id = @id::uuid
     AND t.idempotency_key IS NOT NULL
     AND v.idempotency_method = 'STATUS'
-    AND k.tenant_id = t.tenant_id
-    AND k.namespace = ns.namespace
+    AND k.tenant_namespace_id = t.tenant_namespace_id
     AND k.key = t.idempotency_key
     AND k.claimed_by_task_id = t.id;
 
 -- name: EvictExpiredIdempotencyKeys :exec
--- v1's CleanUpExpiredIdempotencyKeys, for the (tenant, namespace) pairs placed on the partitions a
--- roller tick owns, through v2_idempotency_key_expires_at_idx (tenant_id, namespace, expires_at): a
--- roller touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept
--- once per namespace.
+-- v1's CleanUpExpiredIdempotencyKeys, for the namespaces placed on the partitions a roller tick
+-- owns, through v2_idempotency_key_expires_at_idx (tenant_namespace_id, expires_at): a roller
+-- touches only the namespaces it owns, so a tenant with namespaces on two partitions is swept once
+-- per namespace.
 DELETE FROM
     v2_idempotency_key k
 USING
     v2_tenant_namespace n
 WHERE
     n.partition_id = ANY(@partition_ids::smallint[])
-    AND k.tenant_id = n.tenant_id
-    AND k.namespace = n.namespace
+    AND k.tenant_namespace_id = n.id
     AND k.expires_at < NOW();
 
 -- name: ListRuns :many
