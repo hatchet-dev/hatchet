@@ -53,9 +53,14 @@ func (t *V1EventsService) listV2(ctx echo.Context, tenantID uuid.UUID, request g
 		opts.RunTaskVersionIDs = *request.Params.WorkflowIds
 	}
 
+	// as the run list's filter: RUNNING names the evicted runs too
 	if request.Params.WorkflowRunStatuses != nil {
 		for _, s := range *request.Params.WorkflowRunStatuses {
 			opts.RunStatuses = append(opts.RunStatuses, sqlcv2.V2OlapRunStatus(s))
+
+			if sqlcv2.V2OlapRunStatus(s) == sqlcv2.V2OlapRunStatusRUNNING {
+				opts.RunStatuses = append(opts.RunStatuses, sqlcv2.V2OlapRunStatusEVICTED)
+			}
 		}
 	}
 

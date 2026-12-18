@@ -402,9 +402,11 @@ WHERE
 -- Projection of TASK_EVICTED: the durable task's worker gave it up while it waits. The task reads
 -- EVICTED, counted apart from QUEUED and RUNNING as v1 counts it (evicted_count on both aggregates);
 -- the API tells its clients RUNNING with isEvicted. The worker stays on the row until the restore's
--- TASK_REQUEUED (reason evicted) clears it and reads QUEUED again.
+-- TASK_REQUEUED (reason evicted) clears it and reads QUEUED again. The transition aggregate counts
+-- every eviction above the pointer once, whatever status it finds: a second eviction delivered
+-- ahead of its restore's events leaves the row EVICTED and is still an eviction.
 WITH before AS (
-    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status
+    SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status, last_event_id
     FROM v2_olap_run
     WHERE id = @id::uuid
     FOR UPDATE
@@ -439,24 +441,18 @@ WITH before AS (
     WHERE
         b.status <> u.status
 )
-INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count, evicted_count)
+INSERT INTO v2_olap_run_event_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, evicted_count)
 SELECT
     b.tenant_id,
     b.tenant_namespace_id,
     date_bin('1 minute', v2_uuid7_timestamp(b.id), TIMESTAMPTZ '1970-01-01 00:00:00+00'),
     b.task_version_id,
     b.is_step,
-    (u.status = 'QUEUED')::integer,
-    (u.status = 'RUNNING')::integer,
-    (u.status = 'COMPLETED')::integer,
-    (u.status = 'FAILED')::integer,
-    (u.status = 'CANCELLED')::integer,
-    (u.status = 'EVICTED')::integer
+    1
 FROM
-    before b,
-    updated u
+    before b
 WHERE
-    b.status <> u.status
+    b.last_event_id < @event_id::bigint
     AND NOT b.is_dag;
 
 -- name: InsertOLAPEvent :batchexec

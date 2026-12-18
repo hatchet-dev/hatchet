@@ -454,7 +454,7 @@ func (r *olapRepository) ListTaskEvents(ctx context.Context, run *RunRow, payloa
 // timelineKinds are the kinds of a task's topic the activity shows.
 var timelineKinds = []EventKind{
 	EventKindTaskCreated, EventKindTaskAssigned, EventKindTaskStarted, EventKindTaskCompleted, EventKindTaskFailed,
-	EventKindTaskCancelled, EventKindTaskSkipped, EventKindTaskRequeued, EventKindTaskAssignmentLost,
+	EventKindTaskCancelled, EventKindTaskSkipped, EventKindTaskRequeued, EventKindTaskAssignmentLost, EventKindTaskEvicted,
 }
 
 // taskEventsOf is one log row of a task's topic as activity events; none for the kinds the activity
@@ -518,6 +518,20 @@ func taskEventsOf(run *RunRow, row LogEvent, payloads bool) []*TaskEvent {
 			ev.WorkerID, ev.Attempt = &w, &a
 			ev.Timestamp = reportTime(h.At, row.InsertedAt)
 			ev.Message = "Assignment not acknowledged, sent again"
+		}
+
+		return []*TaskEvent{ev}
+	}
+
+	if kind == EventKindTaskEvicted {
+		var h TaskEvictedHeader
+
+		// v1's DURABLE_EVICTED carries the worker's reason as its message
+		if json.Unmarshal(hb, &h) == nil {
+			a := h.Attempt
+			ev.Attempt = &a
+			ev.Timestamp = reportTime(h.At, row.InsertedAt)
+			ev.Message = h.Reason
 		}
 
 		return []*TaskEvent{ev}
@@ -1860,4 +1874,5 @@ func workerOf(row *sqlcv2.GetWorkerForAPIRow) (*WorkerRow, error) {
 var requeueMessages = map[RequeueReason]string{
 	RequeueUnacknowledged: "No worker acknowledged the task; it was queued again.",
 	RequeueWorkerDown:     "The task's worker died; it was queued again.",
+	RequeueEvicted:        "The evicted task's wait ended; it was queued again.",
 }
