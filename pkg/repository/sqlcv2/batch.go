@@ -72,123 +72,191 @@ func (b *AssertPartitionOwnerBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const assignTaskGuarded = `-- name: AssignTaskGuarded :batchmany
-WITH guarded AS (
+const assignTasksGuarded = `-- name: AssignTasksGuarded :batchmany
+WITH input AS (
+    -- a task decided twice in one pass is assigned once, on its first decision
+    SELECT DISTINCT ON (u.id)
+        u.id,
+        u.attempt,
+        u.worker_id,
+        u.timeout_at,
+        u.is_durable,
+        u.payload,
+        u.event_id
+    FROM (
+        SELECT
+            unnest($2::uuid[]) AS id,
+            unnest($3::integer[]) AS attempt,
+            unnest($4::uuid[]) AS worker_id,
+            unnest($5::timestamptz[]) AS timeout_at,
+            unnest($6::boolean[]) AS is_durable,
+            unnest($7::bytea[]) AS payload,
+            nextval(($8::text)::regclass) AS event_id
+    ) u
+    ORDER BY
+        u.id, u.event_id
+), guarded AS (
     SELECT
-        t.id
+        i.id,
+        i.worker_id,
+        i.timeout_at,
+        i.is_durable,
+        i.payload,
+        i.event_id,
+        COALESCE(d.invocation_count + 1, 0)::integer AS invocation_count,
+        COALESCE(d.latest_node_id, 0)::bigint AS latest_node_id,
+        COALESCE(d.latest_satisfied_order, 0)::bigint AS latest_satisfied_order
     FROM
-        v2_active_runs t
+        input i
+    JOIN
+        v2_active_runs t ON t.id = i.id
+    LEFT JOIN
+        v2_durable_task d ON i.is_durable AND d.task_id = i.id AND d.tenant_id = $9::uuid
     WHERE
-        t.id = $4::uuid
-        AND t.tenant_id = $5::uuid
+        t.tenant_id = $9::uuid
         AND t.status = 'QUEUED'
-        AND t.retry_count + t.internal_retry_count = $6::integer
-        AND (
-            NOT $7::boolean
-            OR EXISTS (
-                SELECT 1
-                FROM v2_durable_task d
-                WHERE d.task_id = $4::uuid AND d.tenant_id = $5::uuid
-            )
-        )
+        AND t.retry_count + t.internal_retry_count = i.attempt
+        AND (NOT i.is_durable OR d.task_id IS NOT NULL)
 ), e AS (
     INSERT INTO v2_stream_event (
         tenant_namespace_id,
         topic_id,
+        id,
         kind,
         payload
     )
     SELECT
-        $8::bigint,
-        guarded.id,
-        $9::smallint,
-        $10::bytea
+        $10::bigint,
+        g.id,
+        g.event_id,
+        $11::smallint,
+        g.payload
     FROM
-        guarded
-    RETURNING id, inserted_at
+        guarded g
 ), invocation AS (
     UPDATE
         v2_durable_task d
     SET
         invocation_count = d.invocation_count + 1,
-        last_event_id = e.id,
-        chunk_ranges = v2_append_chunk(d.chunk_ranges, $3::bigint)
+        last_event_id = g.event_id,
+        chunk_ranges = v2_append_chunk(d.chunk_ranges, $1::bigint)
     FROM
-        e
+        guarded g
     WHERE
-        d.task_id = $4::uuid
-        AND $7::boolean
+        d.task_id = g.id
+        AND g.is_durable
 )
 UPDATE
     v2_active_runs t
 SET
     status = 'ASSIGNED',
-    worker_id = $1::uuid,
+    worker_id = g.worker_id,
     assigned_at = now(),
-    timeout_at = $2::timestamptz,
-    last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(t.chunk_ranges, $3::bigint)
+    timeout_at = g.timeout_at,
+    last_event_id = g.event_id,
+    chunk_ranges = v2_append_chunk(t.chunk_ranges, $1::bigint)
 FROM
-    e
+    guarded g
 WHERE
-    t.id = $4::uuid
-RETURNING e.id, e.inserted_at
+    t.id = g.id
+RETURNING
+    g.event_id,
+    now()::timestamptz AS inserted_at,
+    t.id,
+    t.task_version_id,
+    t.root_task_id,
+    t.parent_task_id,
+    t.child_index,
+    t.child_key,
+    t.display_name,
+    t.action_id,
+    t.priority,
+    t.additional_metadata,
+    t.triggering_event_id,
+    g.invocation_count,
+    g.latest_node_id,
+    g.latest_satisfied_order
 `
 
-type AssignTaskGuardedBatchResults struct {
+type AssignTasksGuardedBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type AssignTaskGuardedParams struct {
-	WorkerID          uuid.UUID          `json:"worker_id"`
-	TimeoutAt         pgtype.Timestamptz `json:"timeout_at"`
-	ChunkID           int64              `json:"chunk_id"`
-	ID                uuid.UUID          `json:"id"`
-	TenantID          uuid.UUID          `json:"tenant_id"`
-	Attempt           int32              `json:"attempt"`
-	IsDurable         bool               `json:"is_durable"`
-	TenantNamespaceID int64              `json:"tenant_namespace_id"`
-	Kind              int16              `json:"kind"`
-	Payload           []byte             `json:"payload"`
+type AssignTasksGuardedParams struct {
+	ChunkID           int64                `json:"chunk_id"`
+	Ids               []uuid.UUID          `json:"ids"`
+	Attempts          []int32              `json:"attempts"`
+	WorkerIds         []uuid.UUID          `json:"worker_ids"`
+	TimeoutAts        []pgtype.Timestamptz `json:"timeout_ats"`
+	IsDurables        []bool               `json:"is_durables"`
+	Payloads          [][]byte             `json:"payloads"`
+	EventSequence     string               `json:"event_sequence"`
+	TenantID          uuid.UUID            `json:"tenant_id"`
+	TenantNamespaceID int64                `json:"tenant_namespace_id"`
+	Kind              int16                `json:"kind"`
 }
 
-type AssignTaskGuardedRow struct {
-	ID         int64              `json:"id"`
-	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
+type AssignTasksGuardedRow struct {
+	EventID              int64              `json:"event_id"`
+	InsertedAt           pgtype.Timestamptz `json:"inserted_at"`
+	ID                   uuid.UUID          `json:"id"`
+	TaskVersionID        uuid.UUID          `json:"task_version_id"`
+	RootTaskID           uuid.UUID          `json:"root_task_id"`
+	ParentTaskID         *uuid.UUID         `json:"parent_task_id"`
+	ChildIndex           pgtype.Int4        `json:"child_index"`
+	ChildKey             pgtype.Text        `json:"child_key"`
+	DisplayName          string             `json:"display_name"`
+	ActionID             pgtype.Text        `json:"action_id"`
+	Priority             int32              `json:"priority"`
+	AdditionalMetadata   []byte             `json:"additional_metadata"`
+	TriggeringEventID    *uuid.UUID         `json:"triggering_event_id"`
+	InvocationCount      int32              `json:"invocation_count"`
+	LatestNodeID         int64              `json:"latest_node_id"`
+	LatestSatisfiedOrder int64              `json:"latest_satisfied_order"`
 }
 
-// The scheduler's TASK_ASSIGNED with its guard in SQL, for a write that is sent in one round trip:
-// the event is appended and the rows projected only while the task is still QUEUED on the attempt
-// the decision was made for (and, durable, still has its log). The write locks the rows earlier in
-// the same batch, so the guard reads them as this transaction holds them. No row: the decision was
-// stale and nothing was written.
-func (q *Queries) AssignTaskGuarded(ctx context.Context, db DBTX, arg []AssignTaskGuardedParams) *AssignTaskGuardedBatchResults {
+// The scheduler's TASK_ASSIGNED for every plain assignment of a pass, guarded in SQL, in one
+// statement: the inputs are parallel arrays, one element per assignment. Each assignment holds only
+// while its task is still QUEUED on the attempt the decision was made for (and, durable, still has
+// its log); the others write nothing and are left out of the result. The write locks the rows
+// earlier in the same batch, so the guard reads them as this transaction holds them. One row per
+// assignment written, in event id order, with what the dispatch message needs of the run row and,
+// for a durable task, the invocation this assignment starts and where its log stands.
+//
+// The event ids are taken from the partition's sequence up front (one per input, in input order), so
+// that every later step joins the input to a table by primary key and never one CTE to another: a
+// join of two CTEs is planned as a nested loop over materialized rows, quadratic in the pass. The
+// durable log's row is read before this statement's own update of it, which adds exactly one to
+// invocation_count and changes nothing else the message carries, so the message gets the read value
+// plus one (zero for a task that is not durable: the caller knows which are). The statements of one pass are planned once each, whatever the pass carries.
+func (q *Queries) AssignTasksGuarded(ctx context.Context, db DBTX, arg []AssignTasksGuardedParams) *AssignTasksGuardedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.WorkerID,
-			a.TimeoutAt,
 			a.ChunkID,
-			a.ID,
+			a.Ids,
+			a.Attempts,
+			a.WorkerIds,
+			a.TimeoutAts,
+			a.IsDurables,
+			a.Payloads,
+			a.EventSequence,
 			a.TenantID,
-			a.Attempt,
-			a.IsDurable,
 			a.TenantNamespaceID,
 			a.Kind,
-			a.Payload,
 		}
-		batch.Queue(assignTaskGuarded, vals...)
+		batch.Queue(assignTasksGuarded, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &AssignTaskGuardedBatchResults{br, len(arg), false}
+	return &AssignTasksGuardedBatchResults{br, len(arg), false}
 }
 
-func (b *AssignTaskGuardedBatchResults) Query(f func(int, []*AssignTaskGuardedRow, error)) {
+func (b *AssignTasksGuardedBatchResults) Query(f func(int, []*AssignTasksGuardedRow, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
-		var items []*AssignTaskGuardedRow
+		var items []*AssignTasksGuardedRow
 		if b.closed {
 			if f != nil {
 				f(t, items, ErrBatchAlreadyClosed)
@@ -202,8 +270,25 @@ func (b *AssignTaskGuardedBatchResults) Query(f func(int, []*AssignTaskGuardedRo
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var i AssignTaskGuardedRow
-				if err := rows.Scan(&i.ID, &i.InsertedAt); err != nil {
+				var i AssignTasksGuardedRow
+				if err := rows.Scan(
+					&i.EventID,
+					&i.InsertedAt,
+					&i.ID,
+					&i.TaskVersionID,
+					&i.RootTaskID,
+					&i.ParentTaskID,
+					&i.ChildIndex,
+					&i.ChildKey,
+					&i.DisplayName,
+					&i.ActionID,
+					&i.Priority,
+					&i.AdditionalMetadata,
+					&i.TriggeringEventID,
+					&i.InvocationCount,
+					&i.LatestNodeID,
+					&i.LatestSatisfiedOrder,
+				); err != nil {
 					return err
 				}
 				items = append(items, &i)
@@ -216,7 +301,7 @@ func (b *AssignTaskGuardedBatchResults) Query(f func(int, []*AssignTaskGuardedRo
 	}
 }
 
-func (b *AssignTaskGuardedBatchResults) Close() error {
+func (b *AssignTasksGuardedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -281,7 +366,7 @@ type AssignmentLostGuardedRow struct {
 	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
 }
 
-// The scheduler's TASK_ASSIGNMENT_LOST with its guard in SQL (AssignTaskGuarded): appended only
+// The scheduler's TASK_ASSIGNMENT_LOST with its guard in SQL (as AssignTasksGuarded guards): appended only
 // while the task is still ASSIGNED on the attempt the decision was made for. No row: stale.
 func (q *Queries) AssignmentLostGuarded(ctx context.Context, db DBTX, arg []AssignmentLostGuardedParams) *AssignmentLostGuardedBatchResults {
 	batch := &pgx.Batch{}
@@ -3756,6 +3841,104 @@ func (b *ReadEventRowsBatchResults) Query(f func(int, []*ReadEventRowsRow, error
 }
 
 func (b *ReadEventRowsBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const readInlineInputs = `-- name: ReadInlineInputs :batchmany
+SELECT
+    k.topic_id::uuid AS topic_id,
+    e.payload
+FROM (
+    SELECT
+        unnest($1::uuid[]) AS topic_id,
+        unnest($2::bigint[]) AS event_id
+) k
+JOIN LATERAL (
+    SELECT
+        payload
+    FROM
+        v2_stream_event
+    WHERE
+        tenant_namespace_id = $3::bigint
+        AND topic_id = k.topic_id
+        AND id = k.event_id
+    LIMIT 1
+) e ON true
+WHERE
+    octet_length(e.payload) <= $4::integer
+`
+
+type ReadInlineInputsBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReadInlineInputsParams struct {
+	TopicIds          []uuid.UUID `json:"topic_ids"`
+	EventIds          []int64     `json:"event_ids"`
+	TenantNamespaceID int64       `json:"tenant_namespace_id"`
+	MaxInlineInput    int32       `json:"max_inline_input"`
+}
+
+type ReadInlineInputsRow struct {
+	TopicID uuid.UUID `json:"topic_id"`
+	Payload []byte    `json:"payload"`
+}
+
+// The inputs of the tasks assigned in a pass that are small enough to ride in their dispatch
+// messages: each task's TASK_CREATED event, read by its key from the chunk that holds it, one
+// statement per chunk the pass's tasks were created in. A task whose input is larger is left out
+// and the dispatcher reads it from the log. The lateral read with its LIMIT keeps the plan one
+// index probe per key, whatever the planner estimates of the chunk's size.
+func (q *Queries) ReadInlineInputs(ctx context.Context, db DBTX, arg []ReadInlineInputsParams) *ReadInlineInputsBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TopicIds,
+			a.EventIds,
+			a.TenantNamespaceID,
+			a.MaxInlineInput,
+		}
+		batch.Queue(readInlineInputs, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReadInlineInputsBatchResults{br, len(arg), false}
+}
+
+func (b *ReadInlineInputsBatchResults) Query(f func(int, []*ReadInlineInputsRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var items []*ReadInlineInputsRow
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i ReadInlineInputsRow
+				if err := rows.Scan(&i.TopicID, &i.Payload); err != nil {
+					return err
+				}
+				items = append(items, &i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *ReadInlineInputsBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
