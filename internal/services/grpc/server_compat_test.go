@@ -53,6 +53,7 @@ import (
 	grpcmiddleware "github.com/hatchet-dev/hatchet/pkg/grpc/middleware"
 	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 // These tests drive the server with google.golang.org/grpc clients, which is what every released
@@ -88,6 +89,14 @@ func (tenantRepo) GetTenantByID(_ context.Context, id uuid.UUID) (*sqlcv1.Tenant
 
 	return &sqlcv1.Tenant{ID: id}, nil
 }
+
+// legacyV2Repository serves every tenant from the legacy engine.
+type legacyV2Repository struct {
+	repov2.TenantRepository
+}
+
+func (r legacyV2Repository) Tenants() repov2.TenantRepository { return r }
+func (r legacyV2Repository) IsV2(uuid.UUID) bool              { return false }
 
 type fakeRepository struct {
 	v1.Repository
@@ -339,6 +348,7 @@ func startTestServer(t *testing.T, tr transport, pki *testPKI, rateLimit float64
 
 	sc := &server.ServerConfig{
 		Layer: &database.Layer{V1: fakeRepository{}},
+		V2:    legacyV2Repository{},
 	}
 	sc.Logger = &l
 	sc.Auth.JWTManager = testJWTManager{}

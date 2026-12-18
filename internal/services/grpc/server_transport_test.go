@@ -102,7 +102,7 @@ func startServerWith(t *testing.T, disp dispatcher.Dispatcher, maxMsg int, extra
 
 	l := zerolog.Nop()
 
-	sc := &server.ServerConfig{Layer: &database.Layer{V1: fakeRepository{}}}
+	sc := &server.ServerConfig{Layer: &database.Layer{V1: fakeRepository{}}, V2: legacyV2Repository{}}
 	sc.Logger = &l
 	sc.Auth.JWTManager = testJWTManager{}
 	sc.Runtime.GRPCMaxMsgSize = maxMsg
