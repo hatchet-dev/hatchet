@@ -26,8 +26,25 @@ ORDER BY
 LIMIT @page::integer;
 
 -- name: ReadNamespaceEventRange :batchmany
--- The namespace's rows in (after_id, through_id]: the re-read of the window between the applied and
--- the read position, where a late committer's rows land. One range, never a list of ids.
+-- The ids of the namespace's rows in (after_id, through_id]: the re-read of the window between the
+-- applied and the read position, where a late committer's rows land. One range, never a list of
+-- ids. Ids only: nearly every row of the window was delivered by its wake-up already, so the reader
+-- compares the ids with what it has seen and fetches the few it has not (ReadNamespaceEventsByID);
+-- reading the window in full rows cost twice the stream in rows under load.
+SELECT
+    id
+FROM
+    v2_stream_event
+WHERE
+    tenant_namespace_id = @tenant_namespace_id::bigint
+    AND id > @after_id::bigint
+    AND id <= @through_id::bigint
+ORDER BY
+    id;
+
+-- name: ReadNamespaceEventsByID :batchmany
+-- The namespace's rows with the given ids, in id order: the rows of the window the re-read found
+-- that no wake-up delivered.
 SELECT
     id,
     tenant_namespace_id,
@@ -39,8 +56,7 @@ FROM
     v2_stream_event
 WHERE
     tenant_namespace_id = @tenant_namespace_id::bigint
-    AND id > @after_id::bigint
-    AND id <= @through_id::bigint
+    AND id = ANY(@ids::bigint[])
 ORDER BY
     id;
 

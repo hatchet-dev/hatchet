@@ -494,13 +494,16 @@ func (p *partitionFollower) poll(ctx context.Context, r *reader) (got bool, full
 }
 
 // takeWakeups applies the held wake-up rows and reads the log of the namespaces whose wake-ups
-// went past the limit.
+// went past the limit or the jump.
 func (p *partitionFollower) takeWakeups(ctx context.Context, r *reader) error {
 	rows, read := p.wake.take(accepting)
+	observed, jumped := r.observe(rows)
 
-	if err := p.apply(ctx, r, r.observe(rows)); err != nil {
+	if err := p.apply(ctx, r, observed); err != nil {
 		return err
 	}
+
+	read = append(read, jumped...)
 
 	if len(read) == 0 {
 		return nil

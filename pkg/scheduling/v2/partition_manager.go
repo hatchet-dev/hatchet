@@ -269,10 +269,13 @@ func (p *partitionManager) tail(ctx context.Context) error {
 }
 
 // takeWakeups hands the held wake-ups to the namespaces accepting rows, and reads the log of
-// those whose wake-ups went past the limit (hot from here on: their rows are in the log).
+// those whose wake-ups went past the limit or the jump (hot from here on: their rows are in the log).
 func (p *partitionManager) takeWakeups(ctx context.Context, r *reader) error {
 	rows, read := p.wake.take(p.accepting())
-	p.dispatch(r, r.observe(rows))
+	observed, jumped := r.observe(rows)
+	read = append(read, jumped...)
+
+	p.dispatch(r, observed)
 
 	if len(read) == 0 {
 		return nil

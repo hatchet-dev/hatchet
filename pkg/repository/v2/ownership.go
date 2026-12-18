@@ -88,6 +88,9 @@ type SchedulerRepository interface {
 	// PollNamespaces is one poll of the owner's reader on a partition: the cursor reads of every
 	// namespace it serves there, in one batch, in the order the safe rule needs.
 	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
+	// FetchNamespaceEvents reads the rows a poll's window re-read found and no wake-up delivered, by
+	// namespace, in one batch; the rows come back by namespace in id order.
+	FetchNamespaceEvents(ctx context.Context, want map[int64][]EventPos) (map[int64][]EventRow, error)
 
 	// RegisterConsumer inserts the process's row of the given role for the namespace (the OLAP
 	// writer's CONSUMER row; the scheduler's PRIMARY rows go in with its first checkpoint).
