@@ -1284,6 +1284,10 @@ CREATE TYPE v2_wait_kind AS ENUM (
 );
 
 -- v2_wait_condition tracks what currently running tasks are waiting for.
+-- A row exists while its or-group is open: insert on register, delete the whole group when any of its
+-- conditions fires (one DURABLE_ENTRY_SATISFIED per group carries that group's data), never update. A
+-- scheduler taking over loads the surviving rows and replays from the namespace checkpoint; the data of
+-- groups it never saw is on the task's topic above the row's pointer, read once when the node completes.
 CREATE TABLE v2_wait_condition (
     tenant_id          uuid            NOT NULL,
     tenant_namespace_id bigint         NOT NULL,          -- v2_tenant_namespace.id
