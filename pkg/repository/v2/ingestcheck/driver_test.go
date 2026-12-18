@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 
@@ -43,6 +44,9 @@ type Driver interface {
 	// SpawnCarryingStart is a durable task's first request overtaking its start report: one batch
 	// records the parent's start, at startedAt, and the spawn.
 	SpawnCarryingStart(ctx context.Context, parent uuid.UUID, startedAt time.Time, child string, input []byte) (Spawned, error)
+	// RegisterWorker registers a worker of the tenant, and Heartbeat is that worker's heartbeat.
+	RegisterWorker(ctx context.Context, name string) (uuid.UUID, error)
+	Heartbeat(ctx context.Context, worker uuid.UUID) error
 }
 
 // ErrNotActive is a command that could not apply because the task it names is already final.
@@ -341,6 +345,35 @@ func (d *viewControllerDriver) spawn(ctx context.Context, parent uuid.UUID, star
 	d.mu.Unlock()
 
 	return Spawned{TaskID: childID, NodeID: nodeID}, nil
+}
+
+// RegisterWorker is the dispatcher's Register (internal/services/dispatcher/v2/server.go). A worker
+// row references its tenant's, which opting in to v2 creates.
+func (d *viewControllerDriver) RegisterWorker(ctx context.Context, name string) (uuid.UUID, error) {
+	now := pgtype.Timestamptz{Time: time.Now(), Valid: true}
+
+	err := sqlcv2.New().UpsertTenant(ctx, d.pool, sqlcv2.UpsertTenantParams{
+		ID:        d.tenantID,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Name:      "tenant",
+		Slug:      d.tenantID.String(),
+	})
+
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("could not create the tenant: %w", err)
+	}
+
+	return d.repo.Views().RegisterWorker(ctx, d.tenantID, namespace, v2.CreateWorkerOpts{
+		Name:      name,
+		ProcessID: d.processID,
+		Actions:   []string{"action:" + name},
+		Slots:     map[string]int32{v2.SlotTypeDefault: 10},
+	})
+}
+
+func (d *viewControllerDriver) Heartbeat(ctx context.Context, worker uuid.UUID) error {
+	return d.repo.Views().Heartbeat(ctx, d.tenantID, namespace, worker)
 }
 
 func notActive(err error) error {

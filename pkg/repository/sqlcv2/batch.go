@@ -220,6 +220,54 @@ func (b *DeleteWaitConditionsForTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const deleteWorkerLabels = `-- name: DeleteWorkerLabels :batchexec
+DELETE FROM
+    v2_worker_label
+WHERE
+    worker_id = $1::uuid
+`
+
+type DeleteWorkerLabelsBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+// The labels are rewritten wholesale by WORKER_REGISTERED and WORKER_LABELS_PUT: this, then one
+// InsertWorkerLabel per label.
+func (q *Queries) DeleteWorkerLabels(ctx context.Context, db DBTX, workerID []uuid.UUID) *DeleteWorkerLabelsBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range workerID {
+		vals := []interface{}{
+			a,
+		}
+		batch.Queue(deleteWorkerLabels, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeleteWorkerLabelsBatchResults{br, len(workerID), false}
+}
+
+func (b *DeleteWorkerLabelsBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeleteWorkerLabelsBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const finalizeTask = `-- name: FinalizeTask :batchexec
 WITH active AS (
     DELETE FROM
@@ -448,6 +496,66 @@ func (b *GetEventPayloadBatchResults) QueryRow(f func(int, *GetEventPayloadRow, 
 }
 
 func (b *GetEventPayloadBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const heartbeatWorker = `-- name: HeartbeatWorker :batchexec
+UPDATE
+    v2_worker
+SET
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type HeartbeatWorkerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type HeartbeatWorkerParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of WORKER_HEARTBEAT: the pointer and nothing else, one HOT update (the table's
+// fillfactor exists for it).
+func (q *Queries) HeartbeatWorker(ctx context.Context, db DBTX, arg []HeartbeatWorkerParams) *HeartbeatWorkerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(heartbeatWorker, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &HeartbeatWorkerBatchResults{br, len(arg), false}
+}
+
+func (b *HeartbeatWorkerBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *HeartbeatWorkerBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -1439,6 +1547,235 @@ func (b *InsertWaitConditionBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const insertWorker = `-- name: InsertWorker :batchexec
+INSERT INTO v2_worker (
+    id,
+    topic_id,
+    tenant_id,
+    namespace,
+    name,
+    process_id,
+    is_active,
+    is_paused,
+    created_at,
+    last_event_id,
+    chunk_ranges
+) VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::uuid,
+    $4::text,
+    $5::text,
+    $6::uuid,
+    false,
+    $7::boolean,
+    COALESCE($8::timestamptz, now()),
+    currval(($9::text)::regclass),
+    int8multirange(int8range($10::bigint, $10::bigint, '[]'))
+)
+`
+
+type InsertWorkerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertWorkerParams struct {
+	ID            uuid.UUID          `json:"id"`
+	TopicID       uuid.UUID          `json:"topic_id"`
+	TenantID      uuid.UUID          `json:"tenant_id"`
+	Namespace     string             `json:"namespace"`
+	Name          string             `json:"name"`
+	ProcessID     *uuid.UUID         `json:"process_id"`
+	IsPaused      bool               `json:"is_paused"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	EventSequence string             `json:"event_sequence"`
+	ChunkID       int64              `json:"chunk_id"`
+}
+
+// Projection of WORKER_REGISTERED. Runs right after the InsertEvent for the worker's topic in the
+// same batch; the actions, slot configs and labels follow it. id is the public handle (a v4), topic_id
+// the topic the event went to (a v7 the writer minted). A worker imported from v1 (ImportWorker) has
+// no process yet and keeps its v1 created_at and pause; a registration has the registering process
+// and neither. A second row for the same id fails the batch on the primary key, so nothing of it is
+// written.
+func (q *Queries) InsertWorker(ctx context.Context, db DBTX, arg []InsertWorkerParams) *InsertWorkerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.TopicID,
+			a.TenantID,
+			a.Namespace,
+			a.Name,
+			a.ProcessID,
+			a.IsPaused,
+			a.CreatedAt,
+			a.EventSequence,
+			a.ChunkID,
+		}
+		batch.Queue(insertWorker, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertWorkerBatchResults{br, len(arg), false}
+}
+
+func (b *InsertWorkerBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertWorkerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertWorkerAction = `-- name: InsertWorkerAction :batchexec
+INSERT INTO v2_worker_action (
+    tenant_id,
+    namespace,
+    worker_id,
+    action_id
+) VALUES (
+    $1::uuid,
+    $2::text,
+    $3::uuid,
+    $4::text
+) ON CONFLICT DO NOTHING
+`
+
+type InsertWorkerActionBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertWorkerActionParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	WorkerID  uuid.UUID `json:"worker_id"`
+	ActionID  string    `json:"action_id"`
+}
+
+func (q *Queries) InsertWorkerAction(ctx context.Context, db DBTX, arg []InsertWorkerActionParams) *InsertWorkerActionBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.WorkerID,
+			a.ActionID,
+		}
+		batch.Queue(insertWorkerAction, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertWorkerActionBatchResults{br, len(arg), false}
+}
+
+func (b *InsertWorkerActionBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertWorkerActionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertWorkerLabel = `-- name: InsertWorkerLabel :batchexec
+INSERT INTO v2_worker_label (
+    tenant_id,
+    namespace,
+    worker_id,
+    key,
+    str_value,
+    int_value
+) VALUES (
+    $1::uuid,
+    $2::text,
+    $3::uuid,
+    $4::text,
+    $5::text,
+    $6::integer
+)
+`
+
+type InsertWorkerLabelBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertWorkerLabelParams struct {
+	TenantID  uuid.UUID   `json:"tenant_id"`
+	Namespace string      `json:"namespace"`
+	WorkerID  uuid.UUID   `json:"worker_id"`
+	Key       string      `json:"key"`
+	StrValue  pgtype.Text `json:"str_value"`
+	IntValue  pgtype.Int4 `json:"int_value"`
+}
+
+func (q *Queries) InsertWorkerLabel(ctx context.Context, db DBTX, arg []InsertWorkerLabelParams) *InsertWorkerLabelBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.WorkerID,
+			a.Key,
+			a.StrValue,
+			a.IntValue,
+		}
+		batch.Queue(insertWorkerLabel, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertWorkerLabelBatchResults{br, len(arg), false}
+}
+
+func (b *InsertWorkerLabelBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertWorkerLabelBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const lockDurableTask = `-- name: LockDurableTask :batchexec
 SELECT
     v2_lock_durable_task($1::uuid, $2::uuid, $3::integer, $4::bigint)
@@ -1611,6 +1948,82 @@ func (b *LockTaskBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const lockWorker = `-- name: LockWorker :batchone
+SELECT
+    topic_id,
+    process_id,
+    durable_process_id,
+    is_active
+FROM
+    v2_worker
+WHERE
+    id = $1::uuid
+    AND tenant_id = $2::uuid
+FOR UPDATE
+`
+
+type LockWorkerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type LockWorkerParams struct {
+	ID       uuid.UUID `json:"id"`
+	TenantID uuid.UUID `json:"tenant_id"`
+}
+
+type LockWorkerRow struct {
+	TopicID          uuid.UUID  `json:"topic_id"`
+	ProcessID        *uuid.UUID `json:"process_id"`
+	DurableProcessID *uuid.UUID `json:"durable_process_id"`
+	IsActive         bool       `json:"is_active"`
+}
+
+// First statement of a batch that appends to a worker's topic: locks the row so that the topic's
+// ids are handed out in commit order, and returns what the writer decides on, the topic first:
+// every append names topic_id, never id.
+func (q *Queries) LockWorker(ctx context.Context, db DBTX, arg []LockWorkerParams) *LockWorkerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.TenantID,
+		}
+		batch.Queue(lockWorker, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &LockWorkerBatchResults{br, len(arg), false}
+}
+
+func (b *LockWorkerBatchResults) QueryRow(f func(int, *LockWorkerRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i LockWorkerRow
+		if b.closed {
+			if f != nil {
+				f(t, nil, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(
+			&i.TopicID,
+			&i.ProcessID,
+			&i.DurableProcessID,
+			&i.IsActive,
+		)
+		if f != nil {
+			f(t, &i, err)
+		}
+	}
+}
+
+func (b *LockWorkerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :batchexec
 DELETE FROM
     v2_idempotency_key k
@@ -1668,6 +2081,257 @@ func (b *ReleaseIdempotencyKeyBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *ReleaseIdempotencyKeyBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const setWorkerDurableListener = `-- name: SetWorkerDurableListener :batchexec
+UPDATE
+    v2_worker
+SET
+    durable_process_id = $1::uuid,
+    is_active = true,
+    updated_at = now(),
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+`
+
+type SetWorkerDurableListenerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type SetWorkerDurableListenerParams struct {
+	DurableProcessID uuid.UUID `json:"durable_process_id"`
+	EventSequence    string    `json:"event_sequence"`
+	ChunkID          int64     `json:"chunk_id"`
+	ID               uuid.UUID `json:"id"`
+}
+
+// Projection of WORKER_UP from the durable task stream.
+func (q *Queries) SetWorkerDurableListener(ctx context.Context, db DBTX, arg []SetWorkerDurableListenerParams) *SetWorkerDurableListenerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.DurableProcessID,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(setWorkerDurableListener, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &SetWorkerDurableListenerBatchResults{br, len(arg), false}
+}
+
+func (b *SetWorkerDurableListenerBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *SetWorkerDurableListenerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const setWorkerInactive = `-- name: SetWorkerInactive :batchexec
+UPDATE
+    v2_worker
+SET
+    is_active = false,
+    updated_at = now(),
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type SetWorkerInactiveBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type SetWorkerInactiveParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of WORKER_DOWN. The writer has checked, on the locked row, that the stream it closes is
+// still the worker's.
+func (q *Queries) SetWorkerInactive(ctx context.Context, db DBTX, arg []SetWorkerInactiveParams) *SetWorkerInactiveBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(setWorkerInactive, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &SetWorkerInactiveBatchResults{br, len(arg), false}
+}
+
+func (b *SetWorkerInactiveBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *SetWorkerInactiveBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const setWorkerListener = `-- name: SetWorkerListener :batchexec
+UPDATE
+    v2_worker
+SET
+    process_id = $1::uuid,
+    is_active = true,
+    updated_at = now(),
+    last_event_id = currval(($2::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $3::bigint)
+WHERE
+    id = $4::uuid
+    AND COALESCE(last_event_id, 0) < currval(($2::text)::regclass)
+`
+
+type SetWorkerListenerBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type SetWorkerListenerParams struct {
+	ProcessID     uuid.UUID `json:"process_id"`
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of WORKER_UP from the action stream.
+func (q *Queries) SetWorkerListener(ctx context.Context, db DBTX, arg []SetWorkerListenerParams) *SetWorkerListenerBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ProcessID,
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(setWorkerListener, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &SetWorkerListenerBatchResults{br, len(arg), false}
+}
+
+func (b *SetWorkerListenerBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *SetWorkerListenerBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const touchWorkerLabels = `-- name: TouchWorkerLabels :batchexec
+UPDATE
+    v2_worker
+SET
+    updated_at = now(),
+    last_event_id = currval(($1::text)::regclass),
+    chunk_ranges = v2_append_chunk(chunk_ranges, $2::bigint)
+WHERE
+    id = $3::uuid
+    AND COALESCE(last_event_id, 0) < currval(($1::text)::regclass)
+`
+
+type TouchWorkerLabelsBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type TouchWorkerLabelsParams struct {
+	EventSequence string    `json:"event_sequence"`
+	ChunkID       int64     `json:"chunk_id"`
+	ID            uuid.UUID `json:"id"`
+}
+
+// Projection of WORKER_LABELS_PUT on the parent row: the pointer; the label rows are rewritten by
+// DeleteWorkerLabels and InsertWorkerLabel in the same batch.
+func (q *Queries) TouchWorkerLabels(ctx context.Context, db DBTX, arg []TouchWorkerLabelsParams) *TouchWorkerLabelsBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventSequence,
+			a.ChunkID,
+			a.ID,
+		}
+		batch.Queue(touchWorkerLabels, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &TouchWorkerLabelsBatchResults{br, len(arg), false}
+}
+
+func (b *TouchWorkerLabelsBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *TouchWorkerLabelsBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -1936,6 +2600,75 @@ func (b *UpdateIdempotencyKeyClaimedBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *UpdateIdempotencyKeyClaimedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const upsertWorkerSlotConfig = `-- name: UpsertWorkerSlotConfig :batchexec
+INSERT INTO v2_worker_slot_config (
+    tenant_id,
+    namespace,
+    worker_id,
+    slot_type,
+    max_units
+) VALUES (
+    $1::uuid,
+    $2::text,
+    $3::uuid,
+    $4::text,
+    $5::integer
+) ON CONFLICT (tenant_id, namespace, worker_id, slot_type) DO UPDATE SET
+    max_units = EXCLUDED.max_units,
+    updated_at = now()
+`
+
+type UpsertWorkerSlotConfigBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type UpsertWorkerSlotConfigParams struct {
+	TenantID  uuid.UUID `json:"tenant_id"`
+	Namespace string    `json:"namespace"`
+	WorkerID  uuid.UUID `json:"worker_id"`
+	SlotType  string    `json:"slot_type"`
+	MaxUnits  int32     `json:"max_units"`
+}
+
+func (q *Queries) UpsertWorkerSlotConfig(ctx context.Context, db DBTX, arg []UpsertWorkerSlotConfigParams) *UpsertWorkerSlotConfigBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.TenantID,
+			a.Namespace,
+			a.WorkerID,
+			a.SlotType,
+			a.MaxUnits,
+		}
+		batch.Queue(upsertWorkerSlotConfig, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &UpsertWorkerSlotConfigBatchResults{br, len(arg), false}
+}
+
+func (b *UpsertWorkerSlotConfigBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *UpsertWorkerSlotConfigBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

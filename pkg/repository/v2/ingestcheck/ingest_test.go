@@ -302,6 +302,32 @@ func TestFlows(t *testing.T) {
 		expectRow(ctx, t, "v2_active_runs", "id = $1", nil, parent)
 		expectRow(ctx, t, "v2_durable_task", "task_id = $1", nil, parent)
 	})
+
+	t.Run("worker_registers_then_heartbeats", func(t *testing.T) {
+		tenantID, d := newTenant(ctx, t)
+
+		worker, err := d.RegisterWorker(ctx, "worker")
+		noErr(t, err)
+		noErr(t, d.Heartbeat(ctx, worker))
+
+		// the worker's events are on its topic, not its id (the public handle the SDK holds)
+		var topic uuid.UUID
+		noErr(t, pool.QueryRow(ctx, `SELECT topic_id FROM v2_worker WHERE id = $1`, worker).Scan(&topic))
+
+		workerLog := expectLog(ctx, t, tenantID, topic, "worker",
+			ev{"WORKER_REGISTERED", map[string]any{
+				"namespace": namespace,
+				"name":      "worker",
+				"actions":   []string{"action:worker"},
+				"slots":     map[string]any{v2.SlotTypeDefault: 10},
+			}},
+			ev{kind: "WORKER_HEARTBEAT"})
+
+		expectRow(ctx, t, "v2_worker", "id = $1", row{
+			"name":          "worker",
+			"last_event_id": workerLog[1].ID,
+		}, worker)
+	})
 }
 
 // TestLateChild: a durable parent finalizes while its child is still running; the child finishes

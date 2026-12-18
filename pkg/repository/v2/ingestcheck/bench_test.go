@@ -193,3 +193,21 @@ func BenchmarkCompleteChild(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkHeartbeat: a worker's heartbeat, the most frequent write of all.
+func BenchmarkHeartbeat(b *testing.B) {
+	ctx, d := benchDriver(b)
+	worker, err := d.RegisterWorker(ctx, "worker")
+
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		if err := d.Heartbeat(ctx, worker); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
