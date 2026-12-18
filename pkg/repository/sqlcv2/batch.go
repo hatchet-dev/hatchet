@@ -72,23 +72,36 @@ func (b *AssertPartitionOwnerBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const assignTaskGuarded = `-- name: AssignTaskGuarded :batchmany
-WITH guarded AS (
+const assignTasksGuarded = `-- name: AssignTasksGuarded :batchmany
+WITH input AS (
     SELECT
-        t.id
+        unnest($1::uuid[]) AS id,
+        unnest($2::integer[]) AS attempt,
+        unnest($3::boolean[]) AS is_durable,
+        unnest($4::uuid[]) AS worker_id,
+        unnest($5::timestamptz[]) AS timeout_at,
+        unnest($6::bytea[]) AS payload
+), guarded AS (
+    SELECT
+        t.id,
+        input.is_durable,
+        input.worker_id,
+        input.timeout_at,
+        input.payload
     FROM
         v2_active_runs t
+    JOIN
+        input ON input.id = t.id
     WHERE
-        t.id = $4::uuid
-        AND t.tenant_id = $5::uuid
+        t.tenant_id = $7::uuid
         AND t.status = 'QUEUED'
-        AND t.retry_count + t.internal_retry_count = $6::integer
+        AND t.retry_count + t.internal_retry_count = input.attempt
         AND (
-            NOT $7::boolean
+            NOT input.is_durable
             OR EXISTS (
                 SELECT 1
                 FROM v2_durable_task d
-                WHERE d.task_id = $4::uuid AND d.tenant_id = $5::uuid
+                WHERE d.task_id = t.id AND d.tenant_id = $7::uuid
             )
         )
 ), e AS (
@@ -102,93 +115,101 @@ WITH guarded AS (
         $8::bigint,
         guarded.id,
         $9::smallint,
-        $10::bytea
+        guarded.payload
     FROM
         guarded
-    RETURNING id, inserted_at
+    ORDER BY
+        guarded.id
+    RETURNING id, topic_id, inserted_at
 ), invocation AS (
     UPDATE
         v2_durable_task d
     SET
         invocation_count = d.invocation_count + 1,
         last_event_id = e.id,
-        chunk_ranges = v2_append_chunk(d.chunk_ranges, $3::bigint)
+        chunk_ranges = v2_append_chunk(d.chunk_ranges, $10::bigint)
     FROM
         e
+    JOIN
+        guarded ON guarded.id = e.topic_id
     WHERE
-        d.task_id = $4::uuid
-        AND $7::boolean
+        d.task_id = e.topic_id
+        AND guarded.is_durable
+), assigned AS (
+    UPDATE
+        v2_active_runs t
+    SET
+        status = 'ASSIGNED',
+        worker_id = guarded.worker_id,
+        assigned_at = now(),
+        timeout_at = guarded.timeout_at,
+        last_event_id = e.id,
+        chunk_ranges = v2_append_chunk(t.chunk_ranges, $10::bigint)
+    FROM
+        e
+    JOIN
+        guarded ON guarded.id = e.topic_id
+    WHERE
+        t.id = e.topic_id
 )
-UPDATE
-    v2_active_runs t
-SET
-    status = 'ASSIGNED',
-    worker_id = $1::uuid,
-    assigned_at = now(),
-    timeout_at = $2::timestamptz,
-    last_event_id = e.id,
-    chunk_ranges = v2_append_chunk(t.chunk_ranges, $3::bigint)
-FROM
-    e
-WHERE
-    t.id = $4::uuid
-RETURNING e.id, e.inserted_at
+SELECT e.topic_id, e.id, e.inserted_at FROM e
 `
 
-type AssignTaskGuardedBatchResults struct {
+type AssignTasksGuardedBatchResults struct {
 	br     pgx.BatchResults
 	tot    int
 	closed bool
 }
 
-type AssignTaskGuardedParams struct {
-	WorkerID          uuid.UUID          `json:"worker_id"`
-	TimeoutAt         pgtype.Timestamptz `json:"timeout_at"`
-	ChunkID           int64              `json:"chunk_id"`
-	ID                uuid.UUID          `json:"id"`
-	TenantID          uuid.UUID          `json:"tenant_id"`
-	Attempt           int32              `json:"attempt"`
-	IsDurable         bool               `json:"is_durable"`
-	TenantNamespaceID int64              `json:"tenant_namespace_id"`
-	Kind              int16              `json:"kind"`
-	Payload           []byte             `json:"payload"`
+type AssignTasksGuardedParams struct {
+	Ids               []uuid.UUID          `json:"ids"`
+	Attempts          []int32              `json:"attempts"`
+	IsDurables        []bool               `json:"is_durables"`
+	WorkerIds         []uuid.UUID          `json:"worker_ids"`
+	TimeoutAts        []pgtype.Timestamptz `json:"timeout_ats"`
+	Payloads          [][]byte             `json:"payloads"`
+	TenantID          uuid.UUID            `json:"tenant_id"`
+	TenantNamespaceID int64                `json:"tenant_namespace_id"`
+	Kind              int16                `json:"kind"`
+	ChunkID           int64                `json:"chunk_id"`
 }
 
-type AssignTaskGuardedRow struct {
+type AssignTasksGuardedRow struct {
+	TopicID    uuid.UUID          `json:"topic_id"`
 	ID         int64              `json:"id"`
 	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
 }
 
-// The scheduler's TASK_ASSIGNED with its guard in SQL, for a write that is sent in one round trip:
-// the event is appended and the rows projected only while the task is still QUEUED on the attempt
-// the decision was made for (and, durable, still has its log). The write locks the rows earlier in
-// the same batch, so the guard reads them as this transaction holds them. No row: the decision was
-// stale and nothing was written.
-func (q *Queries) AssignTaskGuarded(ctx context.Context, db DBTX, arg []AssignTaskGuardedParams) *AssignTaskGuardedBatchResults {
+// The scheduler's TASK_ASSIGNED for every assignment of a pass, with its guard in SQL, in one
+// statement, so the pass is planned and executed once instead of once per task: each task's event
+// is appended and its rows projected only while it is still QUEUED on the attempt the decision was
+// made for (and, durable, still has its log). The write locks the rows earlier in the same batch,
+// in id order. A task missing from the result was stale and nothing was written for it.
+func (q *Queries) AssignTasksGuarded(ctx context.Context, db DBTX, arg []AssignTasksGuardedParams) *AssignTasksGuardedBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.WorkerID,
-			a.TimeoutAt,
-			a.ChunkID,
-			a.ID,
+			a.Ids,
+			a.Attempts,
+			a.IsDurables,
+			a.WorkerIds,
+			a.TimeoutAts,
+			a.Payloads,
 			a.TenantID,
-			a.Attempt,
-			a.IsDurable,
 			a.TenantNamespaceID,
 			a.Kind,
-			a.Payload,
+			a.ChunkID,
 		}
-		batch.Queue(assignTaskGuarded, vals...)
+		batch.Queue(assignTasksGuarded, vals...)
 	}
 	br := db.SendBatch(ctx, batch)
-	return &AssignTaskGuardedBatchResults{br, len(arg), false}
+	return &AssignTasksGuardedBatchResults{br, len(arg), false}
 }
 
-func (b *AssignTaskGuardedBatchResults) Query(f func(int, []*AssignTaskGuardedRow, error)) {
+func (b *AssignTasksGuardedBatchResults) Query(f func(int, []*AssignTasksGuardedRow, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
-		var items []*AssignTaskGuardedRow
+		var items []*AssignTasksGuardedRow
 		if b.closed {
 			if f != nil {
 				f(t, items, ErrBatchAlreadyClosed)
@@ -202,8 +223,8 @@ func (b *AssignTaskGuardedBatchResults) Query(f func(int, []*AssignTaskGuardedRo
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var i AssignTaskGuardedRow
-				if err := rows.Scan(&i.ID, &i.InsertedAt); err != nil {
+				var i AssignTasksGuardedRow
+				if err := rows.Scan(&i.TopicID, &i.ID, &i.InsertedAt); err != nil {
 					return err
 				}
 				items = append(items, &i)
@@ -216,7 +237,7 @@ func (b *AssignTaskGuardedBatchResults) Query(f func(int, []*AssignTaskGuardedRo
 	}
 }
 
-func (b *AssignTaskGuardedBatchResults) Close() error {
+func (b *AssignTasksGuardedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -281,7 +302,7 @@ type AssignmentLostGuardedRow struct {
 	InsertedAt pgtype.Timestamptz `json:"inserted_at"`
 }
 
-// The scheduler's TASK_ASSIGNMENT_LOST with its guard in SQL (AssignTaskGuarded): appended only
+// The scheduler's TASK_ASSIGNMENT_LOST with its guard in SQL (AssignTasksGuarded): appended only
 // while the task is still ASSIGNED on the attempt the decision was made for. No row: stale.
 func (q *Queries) AssignmentLostGuarded(ctx context.Context, db DBTX, arg []AssignmentLostGuardedParams) *AssignmentLostGuardedBatchResults {
 	batch := &pgx.Batch{}
@@ -3469,6 +3490,104 @@ func (b *MarkDAGRunStepStartedBatchResults) Exec(f func(int, error)) {
 }
 
 func (b *MarkDAGRunStepStartedBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const markWaitConditionMatched = `-- name: MarkWaitConditionMatched :batchexec
+UPDATE
+    v2_wait_condition
+SET
+    matched_chunk_id = $1::bigint,
+    matched_topic_id = $2::uuid,
+    matched_event_id = $3::bigint
+WHERE
+    task_id = $4::uuid
+    AND id = (
+        SELECT
+            min(c.id)
+        FROM
+            v2_wait_condition c
+        WHERE
+            c.task_id = $4::uuid
+            AND c.durable_node_id = $5::bigint
+            AND c.or_group_id = $6::uuid
+            AND c.kind = 'USER_EVENT'
+            AND c.action = $7::v2_wait_action
+            AND c.readable_data_key = $8::text
+            AND c.event_key = $9::text
+    )
+    AND NOT EXISTS (
+        SELECT
+            1
+        FROM
+            v2_wait_condition g
+        WHERE
+            g.task_id = $4::uuid
+            AND g.durable_node_id = $5::bigint
+            AND g.or_group_id = $6::uuid
+            AND g.matched_event_id IS NOT NULL
+    )
+`
+
+type MarkWaitConditionMatchedBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type MarkWaitConditionMatchedParams struct {
+	MatchedChunkID  int64        `json:"matched_chunk_id"`
+	MatchedTopicID  uuid.UUID    `json:"matched_topic_id"`
+	MatchedEventID  int64        `json:"matched_event_id"`
+	TaskID          uuid.UUID    `json:"task_id"`
+	NodeID          int64        `json:"node_id"`
+	OrGroupID       uuid.UUID    `json:"or_group_id"`
+	Action          V2WaitAction `json:"action"`
+	ReadableDataKey string       `json:"readable_data_key"`
+	EventKey        string       `json:"event_key"`
+}
+
+// Projection of WAIT_CONDITION_MATCHED: the user event that satisfied a condition of a wait still
+// open, recorded on the condition so a scheduler loading the rows has the or-group satisfied. A
+// group satisfied already keeps its first match.
+func (q *Queries) MarkWaitConditionMatched(ctx context.Context, db DBTX, arg []MarkWaitConditionMatchedParams) *MarkWaitConditionMatchedBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.MatchedChunkID,
+			a.MatchedTopicID,
+			a.MatchedEventID,
+			a.TaskID,
+			a.NodeID,
+			a.OrGroupID,
+			a.Action,
+			a.ReadableDataKey,
+			a.EventKey,
+		}
+		batch.Queue(markWaitConditionMatched, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &MarkWaitConditionMatchedBatchResults{br, len(arg), false}
+}
+
+func (b *MarkWaitConditionMatchedBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *MarkWaitConditionMatchedBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

@@ -132,10 +132,7 @@ func (p *partitionManager) stopLoops() {
 
 // kickTail asks for a poll now.
 func (p *partitionManager) kickTail() {
-	select {
-	case p.kick <- struct{}{}:
-	default:
-	}
+	notify(p.kick)
 }
 
 // run is the partition's input loop: startup (snapshot, catch-up of every namespace to the
@@ -391,15 +388,7 @@ func (p *partitionManager) idleness() idleness {
 func (p *partitionManager) dispatch(r *reader, rows map[int64][]repov2.EventRow) {
 	positions := r.positions()
 
-	p.mu.Lock()
-	loops := make([]*namespaceManager, 0, len(p.loops))
-
-	for _, m := range p.loops {
-		loops = append(loops, m)
-	}
-	p.mu.Unlock()
-
-	for _, m := range loops {
+	for _, m := range valuesOf(&p.mu, p.loops) {
 		applied, ok := positions[m.ns.ID]
 
 		if !ok {
@@ -605,18 +594,10 @@ func (p *partitionManager) addNamespaces(ctx context.Context, namespaces []repov
 // 3.3): the namespace's own position, not a partition-wide one. A namespace whose position has not
 // moved since its last checkpoint is skipped: an idle namespace costs the tick nothing.
 func (p *partitionManager) checkpoint(ctx context.Context) error {
-	p.mu.Lock()
-	loops := make([]*namespaceManager, 0, len(p.loops))
-
-	for _, m := range p.loops {
-		loops = append(loops, m)
-	}
-	p.mu.Unlock()
-
-	positions := make([]repov2.NamespacePosition, 0, len(loops))
+	var positions []repov2.NamespacePosition
 	var written []*namespaceManager
 
-	for _, m := range loops {
+	for _, m := range valuesOf(&p.mu, p.loops) {
 		applied := m.applied.Load()
 
 		if applied <= 0 || (m.registered && applied == m.checkpointed) {

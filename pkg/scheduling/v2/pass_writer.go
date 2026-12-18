@@ -10,9 +10,10 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// maxWriteDecisions is how many decisions one write takes from the queue at most: past it, a write
-// holds its locks long enough to hold up the workers' reports.
-const maxWriteDecisions = 1000
+// maxWriteDecisions is how many decisions one write takes from the queue at most. Row-lock waits
+// against the workers' reports grow with the write's size, and past about 20 a larger write gains
+// no throughput.
+const maxWriteDecisions = 20
 
 // passWriters is how many writes a partition's writer has in flight at once: a write that waits on
 // the database holds up only the passes it took, and the others go on in the remaining writes.
@@ -20,13 +21,10 @@ const passWriters = 10
 
 var errWriterStopped = errors.New("the partition's writer has stopped")
 
-// passWriter writes the passes of one partition's namespaces. A loop hands it its pass and waits
-// for the pass's own result, since it applies what was written before it decides again. The writer
-// is passWriters loops on one queue, each writing one transaction at a time that takes every pass
-// queued while it was busy: the slower the database, the more each write carries, and a loop that
-// waits for its write keeps deciding nothing stale meanwhile. A pass goes to whichever loop is free,
-// and waits while none is. The loops need no coordination: a namespace has one pass in flight, so
-// its passes are never in two writes at once, and different namespaces' passes touch different rows.
+// passWriter writes a partition's passes with passWriters loops on one queue. Each write takes every
+// pass queued while its loop was busy, so a slower database means larger writes. A pass goes to
+// whichever loop is free. The loops need no coordination: a namespace has one pass in flight, and
+// different namespaces' passes touch different rows.
 type passWriter struct {
 	repo  repov2.Repository
 	stats *writeStats

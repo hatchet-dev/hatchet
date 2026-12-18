@@ -698,8 +698,8 @@ func (r *schedulerRepository) Push(ctx context.Context, processID, tenantID uuid
 	r.push(ctx, processID, tenantID, msgs)
 }
 
-func (r *schedulerRepository) push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
-	pushDispatch(ctx, r.sharedRepository, r.pubsub, processID, tenantID, msgs)
+func (r *schedulerRepository) push(_ context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
+	r.dispatch.push(r.sharedRepository, r.pubsub, processID, tenantID, msgs)
 }
 
 func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubSub, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {
@@ -707,12 +707,14 @@ func pushDispatch(ctx context.Context, r *sharedRepository, pubsub msgqueue.PubS
 		return
 	}
 
-	msg, err := msgqueue.NewTenantMessage(tenantID, msgqueue.MsgIDV2Dispatch, true, false, msgs...)
+	payloads, err := packDispatch(msgs)
 
 	if err != nil {
 		r.l.Error().Err(err).Msg("v2: could not encode dispatch message")
 		return
 	}
+
+	msg := &msgqueue.Message{ID: msgqueue.MsgIDV2Dispatch, Payloads: payloads, TenantID: tenantID, ImmediatelyExpire: true}
 
 	// best effort: a lost assignment is requeued by the acknowledgement timeout, a lost satisfied
 	// entry is replayed when the durable stream reconnects, a lost cancel leaves the worker to

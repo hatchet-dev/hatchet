@@ -81,6 +81,18 @@ type pendingRead struct {
 // live reports whether the namespace has confirmed every committed event up to its horizon.
 func (st *nsState) live() bool { return st.horizon == 0 }
 
+// firstSeen records the row as returned, and reports whether no read or wake-up returned it
+// before.
+func (st *nsState) firstSeen(id int64) bool {
+	if _, ok := st.seen[id]; ok {
+		return false
+	}
+
+	st.seen[id] = struct{}{}
+
+	return true
+}
+
 // advance clears pending bounds in order under the clearing snapshot taken BEFORE this poll's
 // re-read (the POC's nsState.advance): xmin >= bound means every transaction in flight at the read
 // has ended and its rows were in the re-read, so the namespace's rows in (applied, m] are all seen.
@@ -255,16 +267,12 @@ func (r *reader) observe(rows []repov2.EventRow) map[int64][]repov2.EventRow {
 			st.hot()
 		}
 
-		if _, ok := st.seen[row.ID]; ok {
+		if !st.firstSeen(row.ID) {
 			continue
 		}
 
-		st.seen[row.ID] = struct{}{}
 		out[row.TenantNamespaceID] = append(out[row.TenantNamespaceID], row)
-
-		if row.ID > st.readPos {
-			st.readPos = row.ID
-		}
+		st.readPos = max(st.readPos, row.ID)
 	}
 
 	return out
@@ -349,26 +357,14 @@ func (r *reader) pollTiered(ctx context.Context, repo repov2.SchedulerRepository
 		var got []repov2.EventRow
 
 		if rows != nil {
-			for _, row := range rows.Range {
-				if _, ok := st.seen[row.ID]; ok {
-					continue
-				}
-
-				st.seen[row.ID] = struct{}{}
-				got = append(got, row)
+			for _, row := range rows.New {
+				st.readPos = max(st.readPos, row.ID)
 			}
 
-			for _, row := range rows.New {
-				if row.ID > st.readPos {
-					st.readPos = row.ID
+			for _, row := range slices.Concat(rows.Range, rows.New) {
+				if st.firstSeen(row.ID) {
+					got = append(got, row)
 				}
-
-				if _, ok := st.seen[row.ID]; ok {
-					continue
-				}
-
-				st.seen[row.ID] = struct{}{}
-				got = append(got, row)
 			}
 		}
 
@@ -465,21 +461,15 @@ func (r *reader) retain(res *repov2.PollResult, read []int64) {
 			delete(owed, id)
 		}
 
+		inChunk := func(row repov2.EventRow) bool { return row.ChunkID == old }
 		keep := len(owed) > 0
 
 		for _, nr := range res.Rows {
-			if slices.ContainsFunc(nr.New, func(row repov2.EventRow) bool { return row.ChunkID == old }) ||
-				slices.ContainsFunc(nr.Range, func(row repov2.EventRow) bool { return row.ChunkID == old }) {
-				keep = true
-				break
-			}
+			keep = keep || slices.ContainsFunc(nr.New, inChunk) || slices.ContainsFunc(nr.Range, inChunk)
 		}
 
 		for _, st := range r.ns {
-			if st.applied < st.readPos {
-				keep = true
-				break
-			}
+			keep = keep || st.applied < st.readPos
 		}
 
 		if keep {

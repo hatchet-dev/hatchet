@@ -1262,7 +1262,9 @@ CREATE TYPE v2_wait_kind AS ENUM (
 
 -- v2_wait_condition tracks what currently running tasks are waiting for. a row represents an unresolved OR
 -- group: satisfied groups are an entry in the event log, and the scheduler aggregates satisfied entries
--- when all OR groups resolve.
+-- when all OR groups resolve. The one update is matched_*: a user event satisfying a condition of a wait
+-- whose other OR groups are still open is recorded there (WAIT_CONDITION_MATCHED), so a scheduler that
+-- takes over after the event, replaying only from its checkpoint, has the group satisfied.
 CREATE TABLE v2_wait_condition (
     tenant_id            uuid           NOT NULL,
     tenant_namespace_id  bigint         NOT NULL,
@@ -1279,7 +1281,8 @@ CREATE TABLE v2_wait_condition (
     event_key            hatchet_key,  -- USER_EVENT
     -- USER_EVENT: only events pushed with this scope match
     event_scope          text,
-    -- USER_EVENT with a lookback: the past event that satisfied it at registration, as a log pointer
+    -- USER_EVENT: the event that satisfied it while its wait stayed open, or a lookback's past event
+    -- at registration, as a log pointer
     matched_chunk_id     bigint,
     matched_topic_id     uuid,
     matched_event_id     bigint,

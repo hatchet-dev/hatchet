@@ -14,7 +14,6 @@ package v2
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -289,14 +288,20 @@ func (d *Dispatcher) handleDispatch(ctx context.Context, msg *msgqueue.Message) 
 
 	assignments := 0
 
-	for _, payload := range msg.Payloads {
-		dm := &repov2.DispatchMessage{}
+	var dms []*repov2.DispatchMessage
 
-		if err := json.Unmarshal(payload, dm); err != nil {
+	for _, payload := range msg.Payloads {
+		got, err := repov2.DecodeDispatchPayload(payload)
+
+		if err != nil {
 			d.l.Error().Err(err).Msg("v2 dispatcher: dropping undecodable dispatch message")
 			continue
 		}
 
+		dms = append(dms, got...)
+	}
+
+	for _, dm := range dms {
 		switch dm.Kind {
 		case repov2.DispatchMessageAssign:
 			assignments++

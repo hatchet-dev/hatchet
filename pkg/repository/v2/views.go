@@ -174,8 +174,18 @@ type viewController struct {
 	log        EventLog
 	partitions *PartitionCache
 	pubsub     msgqueue.PubSub
+	wakes      *wakeQueue
+	// reports batches the workers' start and final reports
+	reports *reportBatcher
 }
 
 func newViewController(shared *sharedRepository, log EventLog, partitions *PartitionCache, pubsub msgqueue.PubSub) ViewController {
-	return &viewController{sharedRepository: shared, log: log, partitions: partitions, pubsub: pubsub}
+	vc := &viewController{sharedRepository: shared, log: log, partitions: partitions, pubsub: pubsub}
+	vc.reports = newReportBatcher(vc)
+
+	if pubsub != nil {
+		vc.wakes = &wakeQueue{pubsub: pubsub, l: shared.l}
+	}
+
+	return vc
 }

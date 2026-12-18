@@ -147,7 +147,7 @@ func (r *viewController) queueFinal(ctx context.Context, s *lockedRows, p *Pipel
 
 	// a key claimed under the STATUS method is released by the final status (v1's
 	// ReleaseIdempotencyKeys): while the active row, which holds the key, is still there
-	r.queries.ReleaseIdempotencyKey(ctx, p.DB(), []uuid.UUID{opts.TaskID})
+	r.queries.ReleaseIdempotencyKey(ctx, p.GenericDB(), []uuid.UUID{opts.TaskID})
 
 	var startedAt *time.Time
 
@@ -155,7 +155,7 @@ func (r *viewController) queueFinal(ctx context.Context, s *lockedRows, p *Pipel
 		startedAt = opts.StartedAt
 	}
 
-	r.queries.FinalizeTask(ctx, p.DB(), []sqlcv2.FinalizeTaskParams{{
+	r.queries.FinalizeTask(ctx, p.GenericDB(), []sqlcv2.FinalizeTaskParams{{
 		ID:            opts.TaskID,
 		Status:        sqlcv2.V2RunFinalStatus(opts.Status),
 		StartedAt:     nullTimestamptz(startedAt),
@@ -247,7 +247,7 @@ func (r *viewController) retryOp(ctx context.Context, place Placement, opts Fina
 				return err
 			}
 
-			r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
+			r.queries.UpdateActiveTaskStarted(ctx, p.GenericDB(), []sqlcv2.UpdateActiveTaskStartedParams{{
 				StartedAt:     pgtype.Timestamptz{Time: *opts.StartedAt, Valid: true},
 				EventSequence: place.EventSequence,
 				ChunkID:       place.ChunkID,
@@ -337,14 +337,14 @@ func (r *viewController) queueTaskStarted(ctx context.Context, p *Pipeline, w *w
 		return err
 	}
 
-	r.queries.UpdateActiveTaskStarted(ctx, p.DB(), []sqlcv2.UpdateActiveTaskStartedParams{{
+	r.queries.UpdateActiveTaskStarted(ctx, p.GenericDB(), []sqlcv2.UpdateActiveTaskStartedParams{{
 		StartedAt:     pgtype.Timestamptz{Time: at, Valid: true},
 		EventSequence: place.EventSequence,
 		ChunkID:       place.ChunkID,
 		ID:            taskID,
 	}})
 
-	r.queries.MarkDAGRunStepStarted(ctx, p.DB(), []sqlcv2.MarkDAGRunStepStartedParams{{
+	r.queries.MarkDAGRunStepStarted(ctx, p.GenericDB(), []sqlcv2.MarkDAGRunStepStartedParams{{
 		StartedAt: pgtype.Timestamptz{Time: at, Valid: true},
 		ID:        taskID,
 	}})

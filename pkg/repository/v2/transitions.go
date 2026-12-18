@@ -229,6 +229,20 @@ func (s *lockedRows) satisfyWait(id uuid.UUID, node int64) error {
 	return nil
 }
 
+// matchWait checks a WAIT_CONDITION_MATCHED: valid while the wait has conditions. Unlike
+// satisfyWait it leaves them, since a wait has one match per or-group.
+func (s *lockedRows) matchWait(id uuid.UUID, node int64) error {
+	if _, ok := s.durables[id]; !ok {
+		return refused(codeTaskNotActive, "durable task %s is not active", id)
+	}
+
+	if !s.waits[waitNode{taskID: id, nodeID: node}] {
+		return refused(codeTaskNotActive, "durable task %s has no wait at node %d", id, node)
+	}
+
+	return nil
+}
+
 // workerDown checks a WORKER_DOWN: valid while the worker is up on the process whose stream the
 // write closes.
 func (s *lockedRows) workerDown(id, processID uuid.UUID) error {

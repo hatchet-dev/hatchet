@@ -283,6 +283,20 @@ const (
 // DurableEntryHeader is the header of DURABLE_ENTRY_CREATED and DURABLE_ENTRY_SATISFIED. A wait's
 // DURABLE_ENTRY_CREATED carries its conditions, which is how the scheduler learns of them; its
 // DURABLE_ENTRY_SATISFIED carries the wait's result as its body.
+// WaitConditionMatchedHeader is a WAIT_CONDITION_MATCHED, on the waiting task's topic: the user
+// event that satisfied the condition of the wait at NodeID in OrGroupID with this action, readable
+// key and event key.
+type WaitConditionMatchedHeader struct {
+	NodeID          int64     `json:"node_id"`
+	OrGroupID       uuid.UUID `json:"or_group_id"`
+	Action          string    `json:"action"`
+	ReadableDataKey string    `json:"readable_data_key"`
+	EventKey        string    `json:"event_key"`
+	ChunkID         int64     `json:"chunk_id"`
+	TopicID         uuid.UUID `json:"topic_id"`
+	EventID         int64     `json:"event_id"`
+}
+
 type DurableEntryHeader struct {
 	NodeID int64 `json:"node_id"`
 	// Order, on DURABLE_ENTRY_SATISFIED, is the entry's place in the order its task's entries were

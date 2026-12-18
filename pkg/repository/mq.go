@@ -27,6 +27,9 @@ type PubSubMessage struct {
 type MessageQueueRepository interface {
 	// PubSub
 	Listen(ctx context.Context, name string, f func(ctx context.Context, notification *PubSubMessage) error) error
+	// ListenInline is Listen for a cheap handler that must see every notification: it runs on the
+	// listener's goroutine instead of behind a bounded channel.
+	ListenInline(ctx context.Context, name string, f func(ctx context.Context, notification *PubSubMessage) error) error
 	Notify(ctx context.Context, name string, payload string) error
 
 	// Queues
@@ -73,6 +76,10 @@ func NewMessageQueueRepositoryWithPool(l *zerolog.Logger, pool *pgxpool.Pool) (M
 
 func (m *messageQueueRepository) Listen(ctx context.Context, name string, f func(ctx context.Context, notification *PubSubMessage) error) error {
 	return m.m.listen(ctx, name, f)
+}
+
+func (m *messageQueueRepository) ListenInline(ctx context.Context, name string, f func(ctx context.Context, notification *PubSubMessage) error) error {
+	return m.m.listenInline(ctx, name, f)
 }
 
 func (m *messageQueueRepository) Notify(ctx context.Context, name string, payload string) error {

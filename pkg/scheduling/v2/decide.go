@@ -1,275 +1,190 @@
 package v2
 
 import (
-	"bytes"
-	"iter"
 	"maps"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/pkg/repository"
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// decisions is one pass: what it writes, and the satisfied entries it routes, by the process that
-// holds the waiting task's durable stream.
-type decisions struct {
-	repov2.Decisions
-	deliveries map[uuid.UUID][]*repov2.DispatchMessage
-	// wakeAt is the earliest instant a rate limit that turned a task away could admit it, a held
-	// sleep ends, or a retried task may run, zero for none: a pass then could decide what this one
-	// could not
-	wakeAt time.Time
+// The steps of a pass, in the order scheduler.pass runs them. Each marks what it decides pending,
+// so no later step, and no later pass, decides on the same task again before it is read back.
+
+// wakeBy notes an instant a later pass could decide what this one could not.
+func (d *decisions) wakeBy(at time.Time) {
+	d.wakeAt = earliest(d.wakeAt, at)
 }
 
-// pass makes one pass's decisions from the state and now alone: the same state and instant give
-// the same decisions, in the same order. It changes the state only by marking what it decided as
-// pending; the decisions take effect when their events are read back.
-func (s *scheduler) pass(now time.Time) decisions {
-	var d decisions
-
-	// verdicts first: a worker being downed gets no assignment
-	d.Verdicts = s.verdicts(now)
-
-	var given givenUp
-
-	d.Lost = s.timeouts(now, &given)
-	s.orphaned(now, &given)
-	given.fails = append(given.fails, s.timedOut(now)...)
-	d.Requeues, d.Fails = given.requeues, given.fails
-	d.Requeues = append(d.Requeues, s.restored()...)
-	d.Waits = s.wake(now)
-	nextRetry := s.retryDue(now)
-
-	expired, nextExpiry := s.pausedExpired(now)
-
-	a := s.admit(now)
-	d.Cancels = expired
-	d.Cancels = append(d.Cancels, s.cancelAll(a.cancelled, now)...)
-	d.Assignments, d.wakeAt = s.assign(now, a)
-	d.wakeAt = earliest(earliest(earliest(d.wakeAt, s.nextSleep()), nextRetry), nextExpiry)
-	s.giveBack(a)
-
-	d.deliveries = s.route()
-
-	return d
-}
-
-// releaseUnwritten ends the pending decisions of the pass that just wrote, once its events are
-// applied: those written were settled by their events, and the rest were not written, so the next
-// pass decides on their resources afresh. A pass that failed releases them all.
-func (s *scheduler) releaseUnwritten() {
-	for _, t := range inOrder(s.pendingTasks, func(t *task) bool { return t.pending.unwritten() }) {
-		if t.pending.is(pendingAssign) {
-			s.enqueue(t)
-		}
-
-		s.settle(t)
-	}
-
-	for _, w := range s.workers {
-		if w.downing.unwritten() {
-			w.downing = nil
-		}
-	}
-
-	for _, w := range s.ready {
-		if w.pending.unwritten() {
-			w.pending = nil
-		}
-	}
-}
-
-// verdicts downs the UP workers whose last heartbeat is older than the timeout (design 2.2.1). A
-// gRPC process that dies takes its workers' heartbeats with it, so this is also how a dead process
-// is found; a worker loaded UP on a process already dead (stale) is silent from the start and
-// named as such.
-func (s *scheduler) verdicts(now time.Time) []repov2.WorkerDown {
-	var out []repov2.WorkerDown
-
+// downSilentWorkers downs the UP workers with no heartbeat within the timeout. A dead gRPC process
+// takes its workers' heartbeats with it, so this is also how one is found; a worker loaded UP on a
+// process already dead (stale) is silent from the start and named as such.
+func (s *scheduler) downSilentWorkers(now time.Time, d *decisions) {
 	silent := func(w *worker) bool {
-		return w.processID != uuid.Nil && w.downing == nil && w.silent(now, s.heartbeatTimeout)
+		return w.processID != uuid.Nil && !w.downing && w.silent(now, s.heartbeatTimeout)
 	}
 
 	for _, w := range inOrder(s.workers, silent) {
-		w.downing = &pending{kind: pendingDown}
+		w.downing = true
 		reason := repov2.WorkerDownHeartbeatTimeout
 
 		if w.stale {
 			reason = repov2.WorkerDownProcessDead
 		}
 
-		out = append(out, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: reason, LastHeartbeatAt: w.lastHeartbeatAt})
+		d.Verdicts = append(d.Verdicts, repov2.WorkerDown{WorkerID: w.id, ProcessID: w.processID, Reason: reason, LastHeartbeatAt: w.lastHeartbeatAt})
 	}
-
-	return out
 }
 
-// timeouts decides on the assignments whose acknowledgement window has passed with no report from
-// the worker. A decision on an assignment the worker has in fact reported on, in an event not read
-// yet, is a no-op at the writer.
-func (s *scheduler) timeouts(now time.Time, given *givenUp) (lost []repov2.Assignment) {
+// giveUpOverdue decides on the assignments past their acknowledgement window. One whose worker is
+// gone or silent, or whose delivery was in doubt already, is given up on; otherwise its delivery
+// is in doubt from now on, and TASK_ASSIGNMENT_LOST pushes it once more. One the worker did
+// report on, in an event not read yet, is a no-op at the writer.
+func (s *scheduler) giveUpOverdue(now time.Time, d *decisions) {
 	for _, t := range inOrder(s.assigned, func(t *task) bool { return t.overdue(now) }) {
-		if s.shouldRequeue(t, now) {
-			s.giveUp(t, repov2.RequeueUnacknowledged, now, given)
+		w, up := s.byID[t.workerID]
+
+		if !up || t.suspect || w.silent(now, s.heartbeatTimeout) {
+			s.giveUp(t, repov2.RequeueUnacknowledged, d)
 			continue
 		}
 
 		s.markPending(t, pendingLost)
-		lost = append(lost, t.current())
+		d.Lost = append(d.Lost, t.current())
 	}
-
-	return lost
 }
 
-// orphaned gives up on the assignments a worker acknowledged and then died with: nobody is left to
-// report on them. Unacknowledged ones are given up on by timeouts.
-func (s *scheduler) orphaned(now time.Time, given *givenUp) {
-	dead := func(t *task) bool {
+// giveUpOrphaned gives up on the acknowledged assignments of workers that are gone: nobody is left
+// to report on them.
+func (s *scheduler) giveUpOrphaned(d *decisions) {
+	orphaned := func(t *task) bool {
 		_, up := s.byID[t.workerID]
 
-		return t.state == taskAssigned && t.acked && t.pending == nil && !up
+		return t.state == taskAssigned && t.acked && t.pending == pendingNone && !up
 	}
 
-	for _, t := range inOrder(s.assigned, dead) {
-		s.giveUp(t, repov2.RequeueWorkerDown, now, given)
+	for _, t := range inOrder(s.assigned, orphaned) {
+		s.giveUp(t, repov2.RequeueWorkerDown, d)
 	}
 }
 
-// givenUp are the assignments a pass gave up on: requeued, or failed once out of reassignments.
-type givenUp struct {
-	requeues []repov2.Requeue
-	fails    []repov2.Fail
-}
-
-// giveUp requeues the task off its worker, or fails it, not to be retried, when it has used up its
+// giveUp requeues the task off its worker, or fails it for good once it has used up its
 // reassignments (v1's internal retries).
-func (s *scheduler) giveUp(t *task, reason repov2.RequeueReason, now time.Time, given *givenUp) {
-	limit := s.maxReassignments
-
-	if t.maxReassigns != nil {
-		limit = min(limit, *t.maxReassigns)
-	}
-
-	if t.reassigns >= limit {
+func (s *scheduler) giveUp(t *task, reason repov2.RequeueReason, d *decisions) {
+	if t.reassigns >= s.reassignLimit(t) {
 		s.markPending(t, pendingFail)
-		given.fails = append(given.fails, repov2.Fail{Assignment: t.current(), Message: repository.ReachedMaxReassignmentsErrorMessage, Reason: "max_reassignments"})
+		d.Fails = append(d.Fails, repov2.Fail{Assignment: t.current(), Message: repository.ReachedMaxReassignmentsErrorMessage, Reason: "max_reassignments"})
 
 		return
 	}
 
 	s.markPending(t, pendingRequeue)
-	given.requeues = append(given.requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: reason})
+	d.Requeues = append(d.Requeues, repov2.Requeue{TaskID: t.id, Attempt: t.attempt, Reason: reason})
 }
 
-// timedOut fails the assignments that ran past their execution deadline.
-func (s *scheduler) timedOut(now time.Time) []repov2.Fail {
-	var out []repov2.Fail
-
+// failTimedOut fails the assignments past their execution deadline, evicted ones included.
+func (s *scheduler) failTimedOut(now time.Time, d *decisions) {
 	overrun := func(t *task) bool {
-		return (t.state == taskAssigned || t.state == taskEvicted) && t.pending == nil && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
+		return (t.state == taskAssigned || t.state == taskEvicted) && t.pending == pendingNone && !t.timeoutAt.IsZero() && !now.Before(t.timeoutAt)
 	}
 
 	for _, t := range inOrder(s.assigned, overrun) {
 		s.markPending(t, pendingFail)
-		out = append(out, repov2.Fail{Assignment: t.current(), Message: "Task exceeded timeout of " + t.execTimeout.String(), Reason: "timeout", Retryable: true})
+		d.Fails = append(d.Fails, repov2.Fail{Assignment: t.current(), Message: "Task exceeded timeout of " + t.execTimeout.String(), Reason: "timeout", Retryable: true})
 	}
-
-	return out
 }
 
-// shouldRequeue classifies an overdue assignment (design 5.3). It is requeued when its worker is
-// down or silent, or when its delivery was in doubt already. Otherwise the delivery is only in
-// doubt now: TASK_ASSIGNMENT_LOST is written and the assignment pushed once more.
-func (s *scheduler) shouldRequeue(t *task, now time.Time) bool {
-	w, up := s.byID[t.workerID]
+// restoreEvicted requeues the evicted tasks whose log has moved on: their next invocation replays
+// it.
+func (s *scheduler) restoreEvicted(d *decisions) {
+	for id := range s.restores {
+		t, ok := s.tasks[id]
 
-	return !up || t.suspect || w.silent(now, s.heartbeatTimeout)
+		if !ok || t.state != taskEvicted {
+			delete(s.restores, id)
+			continue
+		}
+
+		// kept until its TASK_REQUEUED is read, so a restore that was not written is decided again
+		if t.pending != pendingNone {
+			continue
+		}
+
+		s.markPending(t, pendingRequeue)
+		d.Requeues = append(d.Requeues, repov2.Requeue{TaskID: id, Attempt: t.attempt, Reason: repov2.RequeueEvicted})
+	}
 }
 
-// assign gives queued tasks free slots. It also returns when a rate limit that turned a task away
-// could have room again.
-func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, time.Time) {
-	var out []repov2.Assignment
-	var wakeAt time.Time
+// queueRetries queues the retried tasks whose backoff is over.
+func (s *scheduler) queueRetries(now time.Time, d *decisions) {
+	for _, t := range inOrder(s.backoff, func(*task) bool { return true }) {
+		if now.Before(t.retryAt) {
+			d.wakeBy(t.retryAt)
+			continue
+		}
 
+		delete(s.backoff, t.id)
+		t.retryAt = time.Time{}
+		s.enqueue(t)
+	}
+}
+
+// assign gives the queued tasks the concurrency strategies admitted the slots each requests.
+func (s *scheduler) assign(now time.Time, a admission, d *decisions) {
 	workers := inOrder(s.workers, func(w *worker) bool { return s.reachable(w, now) })
+	p := newPicker(workers)
+	// free is the units free over every slot type; a task takes its own units off it
+	free := freeSlots(workers)
 
-	// no reachable worker has a free unit of any slot type: nothing can be assigned, and walking
-	// the queued tasks would be O(backlog) for nothing. free is the units free over every type;
-	// a task takes its own units off it
-	var free int64
-
-	for _, w := range workers {
-		for slotType, n := range w.max {
-			free += int64(max(n-w.used[slotType], 0))
-		}
-	}
-
-	// once an unconstrained task (no affinity) of an action found no worker with its slot demand
-	// free, every later unconstrained task of that action with the same demand finds none either
-	// in this pass
-	exhausted := make(map[string]bool)
-
-	for t := range s.queued() {
-		if free <= 0 {
-			break
-		}
-
-		if !a.allows(t) || s.held(t) {
-			continue
-		}
-
-		unconstrained := t.affinity.sticky == "" || t.affinity.sticky == sqlcv2.V2StickyStrategyNONE
-		unconstrained = unconstrained && len(t.affinity.labels) == 0 && t.affinity.desiredWorker == nil
-		key := demandKey(t.actionID, t.slots)
-
-		if unconstrained && exhausted[key] {
-			continue
-		}
-
-		// a task whose slots no worker has free stays queued; the ones behind it may fit elsewhere
-		w := pick(workers, t)
-
-		if w == nil {
-			if unconstrained {
-				exhausted[key] = true
+	for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
+		for t := range s.candidates(a, actionID) {
+			// every slot is taken: the rest of the backlog waits for the next pass
+			if free <= 0 {
+				return
 			}
 
-			continue
-		}
+			if !a.allows(t) || s.paused(t) {
+				continue
+			}
 
-		if until, limited := s.rateLimited(t, now); limited {
-			wakeAt = earliest(wakeAt, until)
-			continue
-		}
+			w := p.pick(t)
 
-		free -= units(t.slots)
-		out = append(out, s.reserve(t, w, now))
+			// a task whose slots no worker has free stays queued; the ones behind it may fit
+			// elsewhere, unless no worker of the action has a free slot of a type the queue needs
+			if w == nil {
+				if !p.open(actionID, s.slotTypes[actionID]) {
+					break
+				}
+
+				continue
+			}
+
+			if until, limited := s.rateLimited(t, now); limited {
+				d.wakeBy(until)
+				continue
+			}
+
+			free -= units(t.slots)
+			p.taken++
+			d.Assignments = append(d.Assignments, s.reserve(t, w, now))
+		}
 	}
-
-	return out, wakeAt
 }
 
-// demandKey names a task's slot demand for assign's exhausted set: its action, then its slot
-// types with their units in type order.
-func demandKey(actionID string, slots map[string]int32) string {
-	var b strings.Builder
-	b.WriteString(actionID)
+// freeSlots is the units free over every slot type of the workers.
+func freeSlots(workers []*worker) int64 {
+	var n int64
 
-	for _, slotType := range slices.Sorted(maps.Keys(slots)) {
-		b.WriteByte(0)
-		b.WriteString(slotType)
-		b.WriteByte('=')
-		b.WriteString(strconv.FormatInt(int64(slots[slotType]), 10))
+	for _, w := range workers {
+		for slotType := range w.max {
+			n += int64(max(w.free(slotType), 0))
+		}
 	}
 
-	return b.String()
+	return n
 }
 
 // units is the units a task's slot demand sums to over its types.
@@ -283,56 +198,9 @@ func units(slots map[string]int32) int64 {
 	return n
 }
 
-// queued yields the queued tasks action by action in id order, each queue by priority then age. A
-// yielded task may leave its queue.
-func (s *scheduler) queued() iter.Seq[*task] {
-	return func(yield func(*task) bool) {
-		for _, actionID := range slices.Sorted(maps.Keys(s.queues)) {
-			q, ok := s.queues[actionID]
-
-			if !ok {
-				continue
-			}
-
-			for e := q.Front(); e != nil; {
-				next := e.Next()
-
-				if !yield(e.Value.(*task)) {
-					return
-				}
-
-				e = next
-			}
-		}
-	}
-}
-
-// reserve decides to assign the task to the worker. Until its TASK_ASSIGNED is read back the task
-// is out of its queue and holds the worker's slot, its groups' slots and its rate limit units.
-func (s *scheduler) reserve(t *task, w *worker, now time.Time) repov2.Assignment {
-	s.dequeue(t)
-	s.hold(t, w.id)
-	s.holdSlots(t)
-	units := s.consume(t, now)
-	s.markPending(t, pendingAssign)
-
-	a := t.next(w)
-	a.ConcurrencyHeld, a.RateLimits = t.heldSlots(), units
-
-	return a
-}
-
-// unreserve gives back what reserve took, other than the queue and the groups, which whatever
-// settles the task decides on.
-func (s *scheduler) unreserve(t *task) {
-	s.release(t)
-	s.unconsume(t)
-}
-
-// pick is the worker the task ranks highest (affinity.rank) among those that take its action with
-// the units it requests free of every slot type, then the one with the most free units over those
-// types, the first in id order among equals. A worker the task ranks lower runs it only when no
-// higher one has room, as in v1.
+// pick is the worker the task ranks highest among those that take it (the units it requests free
+// of every slot type), then the one with the most free units over those types, then the first by
+// id. A worker ranked lower runs the task only when no higher one has room, as in v1.
 func pick(workers []*worker, t *task) *worker {
 	var best *worker
 	bestRank := 0
@@ -356,13 +224,35 @@ func pick(workers []*worker, t *task) *worker {
 	return best
 }
 
-// route hands satisfied entries to the processes holding their tasks' durable streams. Their
-// events are committed already; an entry whose task has no routable stream yet stays.
+// reserve decides to assign the task to the worker. Until its TASK_ASSIGNED is read back the task
+// is out of its queue and holds the worker's slot, its groups' slots and its rate limit units.
+func (s *scheduler) reserve(t *task, w *worker, now time.Time) repov2.Assignment {
+	s.dequeue(t)
+	s.hold(t, w.id)
+	s.holdSlots(t)
+	units := s.consume(t, now)
+	s.markPending(t, pendingAssign)
+
+	a := t.next(w)
+	a.ConcurrencyHeld, a.RateLimits = t.heldSlots(), units
+
+	return a
+}
+
+// unreserve gives back the worker's slot and the units; whatever settles the task decides on its
+// queue and groups.
+func (s *scheduler) unreserve(t *task) {
+	s.release(t)
+	s.unconsume(t)
+}
+
+// route hands the satisfied entries to the processes holding their tasks' durable streams. Their
+// events are committed already, so they go out whether or not the pass writes anything.
 func (s *scheduler) route() map[uuid.UUID][]*repov2.DispatchMessage {
 	deliveries := make(map[uuid.UUID][]*repov2.DispatchMessage)
 
 	s.unrouted = slices.DeleteFunc(s.unrouted, func(d delivery) bool {
-		// the waiting task is itself final: nobody is left to tell
+		// the waiting task is final itself: nobody is left to tell
 		if _, ok := s.tasks[d.TaskID]; !ok {
 			return true
 		}
@@ -400,35 +290,4 @@ func (s *scheduler) satisfiedMessage(d delivery) *repov2.DispatchMessage {
 		SatisfiedOrder:    d.order,
 		SatisfiedDAG:      d.DAG,
 	}
-}
-
-// inOrder returns the values of m that keep holds, in id order, so that no decision depends on the
-// order of map iteration.
-func inOrder[V any](m map[uuid.UUID]V, keep func(V) bool) []V {
-	var ids []uuid.UUID
-
-	for id, v := range m {
-		if keep(v) {
-			ids = append(ids, id)
-		}
-	}
-
-	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-
-	out := make([]V, len(ids))
-
-	for i, id := range ids {
-		out[i] = m[id]
-	}
-
-	return out
-}
-
-// earliest is the earlier of two instants, zero meaning none.
-func earliest(a, b time.Time) time.Time {
-	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
-		return b
-	}
-
-	return a
 }
