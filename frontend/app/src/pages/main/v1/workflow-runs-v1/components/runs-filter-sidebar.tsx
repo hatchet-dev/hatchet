@@ -21,6 +21,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/v1/ui/tooltip';
+import { useResizableWidth } from '@/hooks/use-resizable-width';
 import {
   V1AdditionalMetadataOperator,
   V1RunningFilter,
@@ -47,72 +48,6 @@ import {
   useRef,
   useState,
 } from 'react';
-
-const DEFAULT_WIDTH = 252;
-const MIN_WIDTH = 220;
-const MAX_WIDTH = 480;
-const KEYBOARD_STEP = 16;
-
-const clampWidth = (w: number) =>
-  Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(w)));
-
-function ResizeHandle({
-  width,
-  onWidthChange,
-}: {
-  width: number;
-  onWidthChange: (width: number) => void;
-}) {
-  const [dragging, setDragging] = useState(false);
-  const startRef = useRef({ x: 0, width });
-
-  return (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="Resize filters"
-      aria-valuenow={width}
-      aria-valuemin={MIN_WIDTH}
-      aria-valuemax={MAX_WIDTH}
-      tabIndex={0}
-      title="Drag to resize, double-click to reset"
-      data-dragging={dragging}
-      className="group absolute inset-y-0 -right-2 z-10 flex w-4 cursor-col-resize touch-none justify-center focus-visible:outline-none"
-      onPointerDown={(e) => {
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        startRef.current = { x: e.clientX, width };
-        setDragging(true);
-      }}
-      onPointerMove={(e) => {
-        if (dragging) {
-          onWidthChange(
-            clampWidth(startRef.current.width + e.clientX - startRef.current.x),
-          );
-        }
-      }}
-      onPointerUp={() => setDragging(false)}
-      onPointerCancel={() => setDragging(false)}
-      onDoubleClick={() => onWidthChange(DEFAULT_WIDTH)}
-      onKeyDown={(e) => {
-        const next =
-          e.key === 'ArrowLeft'
-            ? width - KEYBOARD_STEP
-            : e.key === 'ArrowRight'
-              ? width + KEYBOARD_STEP
-              : e.key === 'Home'
-                ? DEFAULT_WIDTH
-                : undefined;
-        if (next !== undefined) {
-          e.preventDefault();
-          onWidthChange(clampWidth(next));
-        }
-      }}
-    >
-      <span className="my-3 w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-border group-focus-visible:bg-ring group-data-[dragging=true]:bg-ring" />
-    </div>
-  );
-}
 
 const RUN_STATUS_META: Record<V1TaskStatus, { label: string; dot: string }> = {
   [V1TaskStatus.COMPLETED]: { label: 'Succeeded', dot: 'bg-green-500' },
@@ -713,7 +648,12 @@ export function RunsFilterSidebar() {
     display: { hiddenFilters = [], hideDateFilter },
   } = useRunsContext();
   const [open, setOpen] = useState(false);
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
+  const { width, handleProps } = useResizableWidth({
+    defaultWidth: 252,
+    minWidth: 220,
+    maxWidth: 480,
+    label: 'Resize filters',
+  });
   const ToggleIcon = open ? PanelLeftClose : PanelLeftOpen;
   const drawerId = useId();
   const pointerInsideRef = useRef(false);
@@ -834,7 +774,13 @@ export function RunsFilterSidebar() {
           style={{ width }}
           onPointerDownCapture={markPointerInside}
         >
-          <ResizeHandle width={width} onWidthChange={setWidth} />
+          <div
+            {...handleProps}
+            title="Drag to resize, double-click to reset"
+            className="group absolute inset-y-0 -right-2 z-10 flex w-4 cursor-col-resize touch-none justify-center focus-visible:outline-none"
+          >
+            <span className="my-3 w-0.5 rounded-full bg-transparent transition-colors group-hover:bg-border group-focus-visible:bg-ring group-data-[resizing=true]:bg-ring" />
+          </div>
           <div className="h-full overflow-y-auto rounded-lg border bg-background shadow-lg shadow-black/25 @4xl:shadow-none">
             <div className="flex items-center justify-between border-b px-3.5 py-2.5">
               <h2 className="text-[13px] font-semibold">Filters</h2>
