@@ -889,6 +889,23 @@ WHERE
     tenant_id = @tenant_id::uuid
     AND id = ANY(@ids::uuid[]);
 
+-- name: ListOLAPFailedRuns :many
+-- The failure alerts: the runs that are not a DAG's step (the DAG run is the alerted one) and ended
+-- FAILED in the window, newest first, through the status index of each namespace.
+SELECT
+    r.*
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_namespace_id = ANY(@tenant_namespace_ids::bigint[])
+    AND r.status = 'FAILED'
+    AND NOT r.is_step
+    AND r.finished_at > @finished_after::timestamptz
+    AND r.finished_at <= @finished_through::timestamptz
+ORDER BY
+    r.finished_at DESC
+LIMIT @row_limit::integer;
+
 -- name: CountQueuedRunsByQueue :many
 -- The queue metrics: how many runs wait in each queue of the tenant (v1 counts v1_queue_item per
 -- queue); the active table is the live set, so this is a scan of the tenant's namespaces' rows.

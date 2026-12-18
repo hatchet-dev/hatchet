@@ -1070,6 +1070,78 @@ func (q *Queries) ListOLAPEventsByIDs(ctx context.Context, db DBTX, arg ListOLAP
 	return items, nil
 }
 
+const listOLAPFailedRuns = `-- name: ListOLAPFailedRuns :many
+SELECT
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+FROM
+    v2_olap_run r
+WHERE
+    r.tenant_namespace_id = ANY($1::bigint[])
+    AND r.status = 'FAILED'
+    AND NOT r.is_step
+    AND r.finished_at > $2::timestamptz
+    AND r.finished_at <= $3::timestamptz
+ORDER BY
+    r.finished_at DESC
+LIMIT $4::integer
+`
+
+type ListOLAPFailedRunsParams struct {
+	TenantNamespaceIds []int64            `json:"tenant_namespace_ids"`
+	FinishedAfter      pgtype.Timestamptz `json:"finished_after"`
+	FinishedThrough    pgtype.Timestamptz `json:"finished_through"`
+	RowLimit           int32              `json:"row_limit"`
+}
+
+// The failure alerts: the runs that are not a DAG's step (the DAG run is the alerted one) and ended
+// FAILED in the window, newest first, through the status index of each namespace.
+func (q *Queries) ListOLAPFailedRuns(ctx context.Context, db DBTX, arg ListOLAPFailedRunsParams) ([]*V2OlapRun, error) {
+	rows, err := db.Query(ctx, listOLAPFailedRuns,
+		arg.TenantNamespaceIds,
+		arg.FinishedAfter,
+		arg.FinishedThrough,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*V2OlapRun
+	for rows.Next() {
+		var i V2OlapRun
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.TenantNamespaceID,
+			&i.LastEventID,
+			&i.CreatedChunkID,
+			&i.FinalizedChunkID,
+			&i.ID,
+			&i.TaskVersionID,
+			&i.IsDag,
+			&i.IsStep,
+			&i.IsDurable,
+			&i.IsRoot,
+			&i.Status,
+			&i.ParentTaskID,
+			&i.WorkerID,
+			&i.TriggeringEventID,
+			&i.CreatedEventID,
+			&i.FinalizedEventID,
+			&i.IdempotencyKey,
+			&i.AdditionalMetadata,
+			&i.StartedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOLAPPartitionsBefore = `-- name: ListOLAPPartitionsBefore :many
 WITH t AS (
     SELECT parent_table, ord

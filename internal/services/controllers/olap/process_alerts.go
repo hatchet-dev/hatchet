@@ -7,6 +7,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
+	v1 "github.com/hatchet-dev/hatchet/pkg/repository"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
 
@@ -14,12 +17,24 @@ func (o *OLAPControllerImpl) runTenantProcessAlerts(ctx context.Context) func() 
 	return func() {
 		o.l.Debug().Ctx(ctx).Msgf("partition: processing tenant alerts")
 
-		// list all tenants
+		// list all tenants: the v1 ones, and the ones on the v2 engine when there is one (the
+		// controller's other loops leave them out; alerts are sent for both engines' runs)
 		tenants, err := o.p.ListTenantsForController(ctx)
 
 		if err != nil {
 			o.l.Error().Ctx(ctx).Err(err).Msg("could not list tenants")
 			return
+		}
+
+		if o.repov2 != nil {
+			v2Tenants, err := o.p.ListV2TenantsForController(ctx)
+
+			if err != nil {
+				o.l.Error().Ctx(ctx).Err(err).Msg("could not list v2 tenants")
+				return
+			}
+
+			tenants = append(tenants, v2Tenants...)
 		}
 
 		o.processTenantAlertOperations.SetTenants(tenants)
@@ -64,7 +79,14 @@ func (o *OLAPControllerImpl) processTenantAlerts(ctx context.Context, tenantId s
 		lastAlerted = now.Add(-24 * time.Hour)
 	}
 
-	failedRuns, err := o.repo.OLAP().ListFailedWorkflowRunsByFinishedAt(ctx, tenantIdUUID, lastAlerted.Add(-lag), now.Add(-lag), 1000)
+	var failedRuns []*v1.WorkflowRunData
+
+	if o.repov2 != nil && o.repov2.Tenants().IsV2(ctx, tenantIdUUID) {
+		// a tenant on the v2 engine: its runs are in the v2 OLAP tables
+		failedRuns, err = o.listFailedRunsV2(ctx, tenantIdUUID, lastAlerted.Add(-lag), now.Add(-lag), 1000)
+	} else {
+		failedRuns, err = o.repo.OLAP().ListFailedWorkflowRunsByFinishedAt(ctx, tenantIdUUID, lastAlerted.Add(-lag), now.Add(-lag), 1000)
+	}
 
 	if err != nil {
 		return false, fmt.Errorf("could not list workflow runs: %w", err)
@@ -77,4 +99,37 @@ func (o *OLAPControllerImpl) processTenantAlerts(ctx context.Context, tenantId s
 	}
 
 	return false, nil
+}
+
+// listFailedRunsV2 is ListFailedWorkflowRunsByFinishedAt for a tenant on the v2 engine: the runs that
+// are not a DAG's step and ended FAILED in the window, as the alert's items need them (the id, the
+// display name, when they finished).
+func (o *OLAPControllerImpl) listFailedRunsV2(ctx context.Context, tenantId uuid.UUID, finishedAfter, finishedThrough time.Time, limit int) ([]*v1.WorkflowRunData, error) {
+	runs, err := o.repov2.OLAP().ListFailedRuns(ctx, tenantId, finishedAfter, finishedThrough, limit)
+
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]*v1.WorkflowRunData, 0, len(runs))
+
+	for _, run := range runs {
+		data := &v1.WorkflowRunData{
+			TenantID:          run.TenantID,
+			ExternalID:        run.ID,
+			DisplayName:       run.APIDisplayName(),
+			WorkflowID:        run.TaskVersionID,
+			WorkflowVersionId: run.TaskVersionID,
+			InsertedAt:        pgtype.Timestamptz{Time: run.CreatedAt(), Valid: true},
+			CreatedAt:         pgtype.Timestamptz{Time: run.CreatedAt(), Valid: true},
+		}
+
+		if run.FinishedAt != nil {
+			data.FinishedAt = pgtype.Timestamptz{Time: *run.FinishedAt, Valid: true}
+		}
+
+		out = append(out, data)
+	}
+
+	return out, nil
 }

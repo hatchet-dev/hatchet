@@ -388,6 +388,7 @@ func runV0Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 			olap.WithPrometheusGate(sc.PrometheusGate),
 			olap.WithObservabilityEnabled(sc.Observability.Enabled),
 			olap.WithAuditLogOutbox(sc.AuditLogOutbox),
+			olap.WithRepositoryV2(sc.V2),
 		)
 
 		if err != nil {
@@ -933,6 +934,7 @@ func runV1Config(ctx context.Context, sc *server.ServerConfig, cleanup *cleanup.
 				olap.WithPrometheusGate(sc.PrometheusGate),
 				olap.WithObservabilityEnabled(sc.Observability.Enabled),
 				olap.WithAuditLogOutbox(sc.AuditLogOutbox),
+				olap.WithRepositoryV2(sc.V2),
 			)
 
 			if err != nil {

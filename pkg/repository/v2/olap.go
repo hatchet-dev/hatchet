@@ -99,6 +99,9 @@ type OLAPRepository interface {
 	LookUpTraceID(ctx context.Context, tenantID, runID uuid.UUID) ([]byte, error)
 	// ListSpansByTraceID is a page of a trace's spans by start time, as the API renders them.
 	ListSpansByTraceID(ctx context.Context, tenantID uuid.UUID, traceID []byte, offset, limit int64) (*repository.ListSpansResult, error)
+	// ListFailedRuns is the runs that are not a DAG's step and ended FAILED in (after, through], newest
+	// first, with their display names: the failure alerts.
+	ListFailedRuns(ctx context.Context, tenantID uuid.UUID, after, through time.Time, limit int) ([]*RunRow, error)
 	// CountQueuedByQueue is how many runs wait in each queue of the tenant (the queue metrics).
 	CountQueuedByQueue(ctx context.Context, tenantID uuid.UUID) (map[string]int64, error)
 }
