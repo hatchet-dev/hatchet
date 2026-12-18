@@ -23,6 +23,7 @@ USER_INSTALL_DIR="$HOME/.local/bin"
 GITHUB_API="https://api.github.com/repos/${REPO}"
 GITHUB_RELEASES="https://github.com/${REPO}/releases/download"
 STABLE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+$'
+MAX_ATTEMPTS=4
 
 # Colors for output - Hatchet color scheme
 # Matching cmd/hatchet-cli/cli/internal/drivers/docker/hatchet_lite.go styles
@@ -47,6 +48,22 @@ log_warn() {
 
 log_error() {
     printf "${RED}[ERROR]${NC} %s\n" "$1" >&2
+}
+
+# Run a command up to MAX_ATTEMPTS times with exponential backoff
+retry() {
+    local attempt=1
+    local delay=2
+
+    until "$@"; do
+        if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            return 1
+        fi
+        log_warn "Attempt ${attempt}/${MAX_ATTEMPTS} failed, retrying in ${delay}s..."
+        sleep "$delay"
+        attempt=$((attempt + 1))
+        delay=$((delay * 2))
+    done
 }
 
 # Cleanup function
@@ -207,17 +224,9 @@ get_version() {
         log_info "Using requested version: $VERSION"
     else
         log_info "Fetching latest version..."
-        # Use /releases and select the first stable core tag (vX.Y.Z).
-        # This avoids non-CLI/scoped tags (e.g. vscode/v0.1.2) and prereleases.
-        VERSION=$(github_api_get "${GITHUB_API}/releases?per_page=100" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' | grep -E "$STABLE_TAG_PATTERN" | head -1)
-
-        if [ -z "$VERSION" ]; then
-            # The unauthenticated API allows 60 requests per hour per IP, so
-            # shared egress (CI runners, corporate NAT) hits 403s. The releases
-            # page redirect is not rate limited the same way.
-            log_warn "GitHub API lookup failed, falling back to the releases page redirect"
-            VERSION=$(latest_release_from_redirect)
-        fi
+        # Retry the API and its fallback together, so a rate-limited API call
+        # moves on to the redirect immediately instead of backing off first.
+        retry resolve_latest_version || true
 
         if [ -z "$VERSION" ]; then
             log_error "Could not reach GitHub to determine the latest Hatchet CLI version."
@@ -229,6 +238,23 @@ get_version() {
 
         log_info "Latest version: $VERSION"
     fi
+}
+
+# Set VERSION to the latest stable release. Fails if no source returned one.
+resolve_latest_version() {
+    # Use /releases and select the first stable core tag (vX.Y.Z).
+    # This avoids non-CLI/scoped tags (e.g. vscode/v0.1.2) and prereleases.
+    VERSION=$(github_api_get "${GITHUB_API}/releases?per_page=100" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' | grep -E "$STABLE_TAG_PATTERN" | head -1)
+
+    if [ -z "$VERSION" ]; then
+        # The unauthenticated API allows 60 requests per hour per IP, so
+        # shared egress (CI runners, corporate NAT) hits 403s. The releases
+        # page redirect is not rate limited the same way.
+        log_warn "GitHub API lookup failed, falling back to the releases page redirect"
+        VERSION=$(latest_release_from_redirect)
+    fi
+
+    [ -n "$VERSION" ]
 }
 
 # GET a GitHub API URL anonymously. Deliberately does not pick up GITHUB_TOKEN
@@ -266,12 +292,12 @@ download_file() {
     local output="$2"
 
     if [ "$DOWNLOADER" = "curl" ]; then
-        if ! curl -fsSL --progress-bar "$url" -o "$output"; then
+        if ! retry curl -fsSL --progress-bar "$url" -o "$output"; then
             log_error "Failed to download $url"
             return 1
         fi
     else
-        if ! wget -q --show-progress "$url" -O "$output"; then
+        if ! retry wget -q --show-progress "$url" -O "$output"; then
             log_error "Failed to download $url"
             return 1
         fi
