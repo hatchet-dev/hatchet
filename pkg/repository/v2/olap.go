@@ -638,7 +638,9 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 		}
 	}
 
-	for _, row := range created {
+	// queueCreated is a TASK_CREATED's insert (or, for a topic that has a row, the restart of a
+	// durable replay); queued below in id order with the lifecycle events
+	queueCreated := func(row EventRow) {
 		h := headers[row.ID]
 		v, ok := versions[h.TaskVersionID]
 
@@ -718,10 +720,19 @@ func (r *olapRepository) queueBatch(ctx context.Context, db sqlcv2.DBTX, p *Pipe
 		lifecycle = append(lifecycle, row)
 	}
 
-	// in id order: a task's events apply in the order they were written
-	sort.SliceStable(lifecycle, func(i, j int) bool { return lifecycle[i].ID < lifecycle[j].ID })
+	// in id order, the creations among the lifecycle events: a task's events apply in the order
+	// they were written, and a durable replay's second TASK_CREATED on a topic (which restarts the
+	// row) after the previous generation's final rather than before it
+	ordered := make([]EventRow, 0, len(created)+len(lifecycle))
+	ordered = append(append(ordered, created...), lifecycle...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
 
-	for _, row := range lifecycle {
+	for _, row := range ordered {
+		if row.Kind == EventKindTaskCreated {
+			queueCreated(row)
+			continue
+		}
+
 		if hold && !inBatch[row.TopicID] && !known[row.TopicID] {
 			r.hold(ns.ID, row)
 			continue

@@ -269,8 +269,10 @@ WHERE
 
 -- name: UpdateOLAPRunFinal :batchexec
 -- Projection of TASK_COMPLETED, TASK_FAILED, TASK_CANCELLED and TASK_SKIPPED: the final event is
--- where the output and the error are. A final event is the last of its task's lifecycle, so it wins
--- over any pointer.
+-- where the output and the error are. A final event is the last of its generation's lifecycle, so it
+-- is above every pointer an event of its generation can leave (a completion delivered before its
+-- assignment applies, and the assignment behind it is the no-op); a final below the pointer is a
+-- previous generation's, arriving after a durable replay's restart, and a no-op too.
 WITH before AS (
     SELECT tenant_id, tenant_namespace_id, id, task_version_id, is_step, is_dag, status
     FROM v2_olap_run
@@ -284,12 +286,12 @@ WITH before AS (
         finished_at = @at::timestamptz,
         finalized_event_id = @event_id::bigint,
         finalized_chunk_id = @chunk_id::bigint,
-        last_event_id = GREATEST(r.last_event_id, @event_id::bigint)
+        last_event_id = @event_id::bigint
     FROM
         before b
     WHERE
         r.id = b.id
-        AND r.finalized_event_id IS NULL
+        AND r.last_event_id < @event_id::bigint
     RETURNING r.status
 ), status_delta AS (
     INSERT INTO v2_olap_run_minute_delta (tenant_id, tenant_namespace_id, bucket, task_version_id, is_step, queued_count, running_count, completed_count, failed_count, cancelled_count)
