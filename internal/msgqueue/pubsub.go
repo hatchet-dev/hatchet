@@ -36,6 +36,11 @@ const (
 	// partition's owner and a standby both hear it. The log is the source of truth: the owner
 	// tails it as the backstop, and a lost wake-up costs nothing but latency.
 	TopicKindV2Partition TopicKind = "v2-partition"
+
+	// TopicKindV2Dispatch carries the v2 scheduler's pushes to the gRPC process holding a
+	// worker's streams: assignments and satisfied durable entries, already in the log. One
+	// subscriber per process. A lost push is covered by the scheduler's acknowledgement timeout.
+	TopicKindV2Dispatch TopicKind = "v2-dispatch"
 )
 
 // MsgIDV2Events is the message ID of a v2 wake-up; its one payload is the batch's event rows, in
@@ -50,7 +55,7 @@ func (k TopicKind) Fanout() bool {
 	switch k {
 	case TopicKindTenantStream, TopicKindStreamWake, TopicKindCronRefresh, TopicKindWorkflowVersionCreated, TopicKindV2Partition:
 		return true
-	case TopicKindSchedulerPartition:
+	case TopicKindSchedulerPartition, TopicKindV2Dispatch:
 		return false
 	}
 
@@ -124,6 +129,14 @@ func V2PartitionTopic(partitionID int16) Topic {
 	return Topic{
 		name: fmt.Sprintf("v2_partition.%d", partitionID),
 		kind: TopicKindV2Partition,
+	}
+}
+
+// V2DispatchTopic is the subject a v2 gRPC process receives the scheduler's pushes on.
+func V2DispatchTopic(processID uuid.UUID) Topic {
+	return Topic{
+		name: "v2_dispatch." + processID.String(),
+		kind: TopicKindV2Dispatch,
 	}
 }
 
