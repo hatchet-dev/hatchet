@@ -6,6 +6,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 
+	"github.com/hatchet-dev/hatchet/api/v1/server/authn"
 	"github.com/hatchet-dev/hatchet/pkg/config/server"
 )
 
@@ -17,14 +18,28 @@ import (
 // On no match for an OPTIONS preflight, 403 is returned. For other methods the request
 // proceeds without the header, leaving the browser to enforce the same-origin policy.
 //
-// If AllowedOrigins is empty (not configured), Access-Control-Allow-Origin is set to "*",
-// preserving the previous open behaviour.
+// An empty AllowedOrigins permits all origins. A bound OSS installation instead
+// permits only the Cloud dashboard, regardless of its standalone origin policy.
 func Middleware(config *server.ServerConfig) echo.MiddlewareFunc {
-	allowedOrigins := config.Runtime.AllowedOrigins
-
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			origin := c.Request().Header.Get("Origin")
+			allowedOrigins := config.Runtime.AllowedOrigins
+			managed := false
+			if config.Auth.CloudEnrollment != nil {
+				// SDK requests need neither CORS headers nor an enrollment lookup.
+				if origin == "" && c.Request().Method != http.MethodOptions {
+					return next(c)
+				}
+				client, err := authn.EnrollmentClient(c, config)
+				if err != nil {
+					return err
+				}
+				if client != nil {
+					managed = true
+					allowedOrigins = []string{"https://cloud.hatchet.run"}
+				}
+			}
 			allowOrigin, matched := resolveAllowOrigin(origin, allowedOrigins)
 
 			if c.Request().Method == http.MethodOptions {
@@ -35,6 +50,9 @@ func Middleware(config *server.ServerConfig) echo.MiddlewareFunc {
 				h := c.Response().Header()
 				h.Set("Access-Control-Allow-Origin", allowOrigin)
 				h.Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
+				if managed && c.Request().Header.Get("Access-Control-Request-Private-Network") == "true" {
+					h.Set("Access-Control-Allow-Private-Network", "true")
+				}
 
 				// Reflect the requested headers when present so clients sending additional
 				// non-simple headers (e.g. X-Request-Id) are not blocked. Fall back to the

@@ -31,7 +31,8 @@ func Start(sc *server.ServerConfig) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		run(ctx, sc.V1.Sync(), sc)
+		cfg := sc.ShardStream
+		run(ctx, sc, cfg, handlers.New(sc, cfg.Meters, cfg.UptimeURL))
 	}()
 	return func() {
 		cancel()
@@ -39,13 +40,18 @@ func Start(sc *server.ServerConfig) func() {
 	}
 }
 
-func run(ctx context.Context, syncRepo repository.SyncRepository, sc *server.ServerConfig) {
+// RunEnrolled uses only the credential committed with the installation binding.
+// A fleet endpoint supplied by the environment must not override that binding.
+func RunEnrolled(ctx context.Context, sc *server.ServerConfig) {
+	run(ctx, sc, server.ShardStreamConfig{}, handlers.Enrolled(sc))
+}
+
+func run(ctx context.Context, sc *server.ServerConfig, config server.ShardStreamConfig, functions map[string]shardstream.Handler) {
 	l := zerolog.Nop()
 	if sc.Logger != nil {
 		l = sc.Logger.With().Str("service", "shard-stream").Logger()
 	}
-	config := sc.ShardStream
-	functions := handlers.New(sc, config.Meters, config.UptimeURL)
+	syncRepo := sc.V1.Sync()
 
 	backoff := time.Second
 	for {

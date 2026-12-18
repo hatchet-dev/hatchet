@@ -3,14 +3,20 @@ package metadata
 import (
 	"github.com/labstack/echo/v4"
 
+	"github.com/hatchet-dev/hatchet/api/v1/server/authn"
 	"github.com/hatchet-dev/hatchet/api/v1/server/oas/gen"
 	"github.com/hatchet-dev/hatchet/pkg/authmode"
 )
 
 func (u *MetadataService) MetadataGet(ctx echo.Context, request gen.MetadataGetRequestObject) (gen.MetadataGetResponseObject, error) {
+	client, err := authn.EnrollmentClient(ctx, u.config)
+	if err != nil {
+		return nil, err
+	}
+
 	authTypes := []string{}
 
-	if !u.config.Auth.ConfigFile.DirectUserLoginDisabled() {
+	if client == nil && !u.config.Auth.ConfigFile.DirectUserLoginDisabled() {
 		if u.config.Auth.ConfigFile.BasicAuthEnabled {
 			authTypes = append(authTypes, "basic")
 		}
@@ -47,10 +53,10 @@ func (u *MetadataService) MetadataGet(ctx echo.Context, request gen.MetadataGetR
 		},
 		PylonAppId:              &pylonAppID,
 		Posthog:                 posthogConfig,
-		AllowSignup:             &u.config.Runtime.AllowSignup,
-		AllowInvites:            &u.config.Runtime.AllowInvites,
-		AllowCreateTenant:       &u.config.Runtime.AllowCreateTenant,
-		AllowChangePassword:     &u.config.Runtime.AllowChangePassword,
+		AllowSignup:             new(client == nil && u.config.Runtime.AllowSignup),
+		AllowInvites:            new(client == nil && u.config.Runtime.AllowInvites),
+		AllowCreateTenant:       new(client == nil && u.config.Runtime.AllowCreateTenant),
+		AllowChangePassword:     new(client == nil && u.config.Runtime.AllowChangePassword),
 		ObservabilityEnabled:    &observabilityEnabled,
 		PrometheusServerEnabled: &prometheusServerEnabled,
 		AuthDisabled:            &authDisabled,
