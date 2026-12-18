@@ -104,8 +104,9 @@ BEGIN
         RETURN 0;
     END IF;
 
-    lowerBound := v2_uuid7_lower_bound(targetDate::timestamptz);
-    upperBound := v2_uuid7_lower_bound((targetDate + INTERVAL '1 day')::timestamptz);
+    -- UTC midnight whatever the session's TimeZone: a plain cast to timestamptz would use it
+    lowerBound := v2_uuid7_lower_bound(targetDate::timestamp AT TIME ZONE 'UTC');
+    upperBound := v2_uuid7_lower_bound((targetDate + 1)::timestamp AT TIME ZONE 'UTC');
 
     EXECUTE format('CREATE TABLE %I (LIKE %I INCLUDING INDEXES INCLUDING CONSTRAINTS)', newTableName, targetTableName);
     EXECUTE format('ALTER TABLE %I SET (
@@ -153,7 +154,7 @@ BEGIN
         autovacuum_vacuum_cost_delay = ''10'',
         autovacuum_vacuum_cost_limit = ''1000''
     )', newTableName, fillfactor);
-    EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', targetTableName, newTableName, targetDate::timestamptz, (targetDate + 1)::timestamptz);
+    EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', targetTableName, newTableName, targetDate::timestamp AT TIME ZONE 'UTC', (targetDate + 1)::timestamp AT TIME ZONE 'UTC');
 
     RETURN 1;
 END;
@@ -1304,7 +1305,8 @@ CREATE TYPE v2_olap_run_status AS ENUM (
     'RUNNING',
     'COMPLETED',
     'FAILED',
-    'CANCELLED'
+    'CANCELLED',
+    'EVICTED'  -- a durable task its worker evicted, until its restore; counted apart from QUEUED, as in v1
 );
 
 -- v2_olap_run is a range-partitioned search index of all tenant runs. it doesn't store payloads, the columns
@@ -1764,19 +1766,21 @@ CREATE TABLE v2_rate_limit (
     CONSTRAINT v2_rate_limit_topic_uuid7_check CHECK (v2_is_uuid7(topic_id))
 ) WITH (fillfactor = 70);
 
+-- keyed on the namespace surrogate like the run tables; tenant_id is the guard column
 CREATE TABLE v2_idempotency_key (
-    tenant_id           uuid                NOT NULL,
-    namespace           hatchet_resource_id NOT NULL,
-    last_event_id       bigint              NOT NULL,
-    chunk_ranges        int8multirange      NOT NULL,
-    key                 hatchet_key         NOT NULL,
-    expires_at          timestamptz         NOT NULL,
-    claimed_by_task_id  uuid,
-    created_at          timestamptz         NOT NULL DEFAULT now(),
-    CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_id, namespace, key)
+    tenant_id            uuid           NOT NULL,
+    tenant_namespace_id  bigint         NOT NULL,
+    last_event_id        bigint         NOT NULL,
+    chunk_ranges         int8multirange NOT NULL,
+    key                  hatchet_key    NOT NULL,
+    expires_at           timestamptz    NOT NULL,
+    claimed_by_task_id   uuid,
+    created_at           timestamptz    NOT NULL DEFAULT now(),
+    CONSTRAINT v2_idempotency_key_pkey PRIMARY KEY (tenant_namespace_id, key)
 );
 
-CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_id, namespace, expires_at);
+-- the expiry sweep, per namespace a roller owns
+CREATE INDEX v2_idempotency_key_expires_at_idx ON v2_idempotency_key (tenant_namespace_id, expires_at);
 
 -- -----------------------------------------------------------------------------------------------------
 -- 12. Tenants, users and auth

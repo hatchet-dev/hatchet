@@ -803,6 +803,7 @@ const (
 	V2OlapRunStatusCOMPLETED V2OlapRunStatus = "COMPLETED"
 	V2OlapRunStatusFAILED    V2OlapRunStatus = "FAILED"
 	V2OlapRunStatusCANCELLED V2OlapRunStatus = "CANCELLED"
+	V2OlapRunStatusEVICTED   V2OlapRunStatus = "EVICTED"
 )
 
 func (e *V2OlapRunStatus) Scan(src interface{}) error {
@@ -846,7 +847,8 @@ func (e V2OlapRunStatus) Valid() bool {
 		V2OlapRunStatusRUNNING,
 		V2OlapRunStatusCOMPLETED,
 		V2OlapRunStatusFAILED,
-		V2OlapRunStatusCANCELLED:
+		V2OlapRunStatusCANCELLED,
+		V2OlapRunStatusEVICTED:
 		return true
 	}
 	return false
@@ -859,6 +861,7 @@ func AllV2OlapRunStatusValues() []V2OlapRunStatus {
 		V2OlapRunStatusCOMPLETED,
 		V2OlapRunStatusFAILED,
 		V2OlapRunStatusCANCELLED,
+		V2OlapRunStatusEVICTED,
 	}
 }
 
@@ -2402,14 +2405,14 @@ type V2FinalizedRuns struct {
 }
 
 type V2IdempotencyKey struct {
-	TenantID        uuid.UUID                                    `json:"tenant_id"`
-	Namespace       string                                       `json:"namespace"`
-	LastEventID     int64                                        `json:"last_event_id"`
-	ChunkRanges     pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
-	Key             string                                       `json:"key"`
-	ExpiresAt       pgtype.Timestamptz                           `json:"expires_at"`
-	ClaimedByTaskID *uuid.UUID                                   `json:"claimed_by_task_id"`
-	CreatedAt       pgtype.Timestamptz                           `json:"created_at"`
+	TenantID          uuid.UUID                                    `json:"tenant_id"`
+	TenantNamespaceID int64                                        `json:"tenant_namespace_id"`
+	LastEventID       int64                                        `json:"last_event_id"`
+	ChunkRanges       pgtype.Multirange[pgtype.Range[pgtype.Int8]] `json:"chunk_ranges"`
+	Key               string                                       `json:"key"`
+	ExpiresAt         pgtype.Timestamptz                           `json:"expires_at"`
+	ClaimedByTaskID   *uuid.UUID                                   `json:"claimed_by_task_id"`
+	CreatedAt         pgtype.Timestamptz                           `json:"created_at"`
 }
 
 type V2IncomingWebhook struct {
@@ -2509,7 +2512,9 @@ type V2OlapRun struct {
 	TenantNamespaceID  int64              `json:"tenant_namespace_id"`
 	LastEventID        int64              `json:"last_event_id"`
 	CreatedChunkID     int64              `json:"created_chunk_id"`
+	CreatedEventID     int64              `json:"created_event_id"`
 	FinalizedChunkID   pgtype.Int8        `json:"finalized_chunk_id"`
+	FinalizedEventID   pgtype.Int8        `json:"finalized_event_id"`
 	ID                 uuid.UUID          `json:"id"`
 	TaskVersionID      uuid.UUID          `json:"task_version_id"`
 	IsDag              bool               `json:"is_dag"`
@@ -2520,8 +2525,6 @@ type V2OlapRun struct {
 	ParentTaskID       *uuid.UUID         `json:"parent_task_id"`
 	WorkerID           *uuid.UUID         `json:"worker_id"`
 	TriggeringEventID  *uuid.UUID         `json:"triggering_event_id"`
-	CreatedEventID     int64              `json:"created_event_id"`
-	FinalizedEventID   pgtype.Int8        `json:"finalized_event_id"`
 	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
 	AdditionalMetadata []byte             `json:"additional_metadata"`
 	StartedAt          pgtype.Timestamptz `json:"started_at"`
