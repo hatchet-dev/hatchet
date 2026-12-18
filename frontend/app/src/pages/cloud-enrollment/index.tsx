@@ -1,6 +1,11 @@
 import { createEnrollment } from './api';
 import type { IssuedToken } from './api';
-import { enrollmentSchema, fingerprint, regions } from './enrollment';
+import {
+  enrollmentSchema,
+  fingerprint,
+  regions,
+  setupDefaults,
+} from './enrollment';
 import { EnrollmentProgress } from './progress';
 import { SetupCard, SetupScreen } from '@/components/layout/setup-card';
 import { Button } from '@/components/v1/ui/button';
@@ -22,7 +27,7 @@ import type { OrganizationForUser } from '@/lib/api/generated/control-plane/data
 import { useUserUniverse } from '@/providers/user-universe';
 import { appRoutes } from '@/router';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useCallback, useState } from 'react';
 
 type Attempt = {
@@ -36,6 +41,7 @@ export default function CloudEnrollment() {
   const { isLoaded, organizations } = useUserUniverse();
   const { publicKey, organization, shard } =
     appRoutes.cloudEnrollmentRoute.useSearch();
+  const hash = useLocation({ select: (location) => location.hash });
   const navigate = useNavigate();
   // Only the identifiers survive a reload. The one-time response must not
   // enter router state, the mutation cache, storage or error reporting.
@@ -101,9 +107,10 @@ export default function CloudEnrollment() {
     }
     return (
       <Approval
-        key={publicKey}
+        key={`${publicKey}:${hash}`}
         owners={owners}
         publicKey={publicKey}
+        defaults={setupDefaults(hash)}
         onIssued={showAttempt}
       />
     );
@@ -136,10 +143,12 @@ export default function CloudEnrollment() {
 function Approval({
   owners,
   publicKey,
+  defaults,
   onIssued,
 }: {
   owners: OrganizationForUser[];
   publicKey: string;
+  defaults: ReturnType<typeof setupDefaults>;
   onIssued: (attempt: Attempt) => void;
 }) {
   const [organization, setOrganization] = useState('');
@@ -260,6 +269,7 @@ function Approval({
             id="apiUrl"
             name="apiUrl"
             type="url"
+            defaultValue={defaults.apiUrl}
             required
             placeholder="https://api.internal"
           />
@@ -267,6 +277,7 @@ function Approval({
           <Input
             id="grpcHostPort"
             name="grpcHostPort"
+            defaultValue={defaults.grpcHostPort}
             required
             placeholder="grpc.internal:443"
           />

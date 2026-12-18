@@ -11,12 +11,6 @@ export const enrollmentSearch = z.object({
   shard: z.string().uuid().optional().catch(undefined),
 });
 
-export function cloudSetupUrl(publicKey: string) {
-  const url = new URL('https://cloud.hatchet.run/cloud-enrollment');
-  url.searchParams.set('publicKey', publicKeySchema.parse(publicKey));
-  return url.href;
-}
-
 export async function fingerprint(publicKey: string) {
   const encoded = publicKeySchema
     .parse(publicKey)
@@ -79,3 +73,34 @@ export const enrollmentSchema = z.object({
     .trim()
     .transform((name) => name || undefined),
 });
+
+// Older installations send just a key. Ignore invalid hints independently so
+// one missing address doesn't prevent setup or discard the other default.
+export const endpointDefaults = z.object({
+  apiUrl: enrollmentSchema.shape.apiUrl.optional().catch(undefined),
+  grpcHostPort: enrollmentSchema.shape.grpcHostPort.optional().catch(undefined),
+});
+
+export function cloudSetupUrl(
+  publicKey: string,
+  defaults: z.infer<typeof endpointDefaults> = {},
+) {
+  const url = new URL('https://cloud.hatchet.run/cloud-enrollment');
+  url.searchParams.set('publicKey', publicKeySchema.parse(publicKey));
+  // Keep private hostnames out of HTTP request URLs until the owner approves.
+  const hints = new URLSearchParams();
+  const { apiUrl, grpcHostPort } = endpointDefaults.parse(defaults);
+  if (apiUrl) {
+    hints.set('apiUrl', apiUrl);
+  }
+  if (grpcHostPort) {
+    hints.set('grpcHostPort', grpcHostPort);
+  }
+  url.hash = hints.toString();
+  return url.href;
+}
+
+export function setupDefaults(hash: string) {
+  const params = new URLSearchParams(hash.replace(/^#/, ''));
+  return endpointDefaults.parse(Object.fromEntries(params));
+}

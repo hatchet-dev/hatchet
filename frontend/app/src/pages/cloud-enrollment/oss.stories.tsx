@@ -2,6 +2,7 @@ import type { getInstallation } from './api';
 import {
   approvalStory,
   controlPlane,
+  endpoints,
   publicKey,
   tenant,
   withEnrollment,
@@ -119,6 +120,7 @@ function installation(
         http.get(`*/api/v1/tenants/${tenant}/cloud-enrollment`, () =>
           HttpResponse.json({
             publicKey,
+            ...endpoints,
             fingerprint: '1865c00831e73f7e',
             status,
           }),
@@ -135,6 +137,8 @@ export const Start: Story = {
     await expect(
       await canvas.findByRole('link', { name: 'Continue to Hatchet Cloud' }),
     ).toHaveAttribute('href', approvalStory);
+    await expect(canvas.getByText(endpoints.apiUrl)).toBeVisible();
+    await expect(canvas.getByText(endpoints.grpcHostPort)).toBeVisible();
   },
 };
 

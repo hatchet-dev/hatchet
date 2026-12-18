@@ -13,7 +13,7 @@ import { useQuery } from '@tanstack/react-query';
 export default function Installation({
   setupUrl = cloudSetupUrl,
 }: {
-  setupUrl?: (publicKey: string) => string;
+  setupUrl?: typeof cloudSetupUrl;
 }) {
   const { tenant } = appRoutes.tenantRoute.useParams();
   const { membership } = useAppContext();
@@ -50,7 +50,8 @@ export default function Installation({
     return <Loading />;
   }
 
-  const { status, fingerprint, publicKey } = installation.data;
+  const { status, fingerprint, publicKey, apiUrl, grpcHostPort } =
+    installation.data;
   return (
     <div className="mx-auto px-4 py-8 sm:px-6 lg:px-8">
       <SettingsPageHeader
@@ -64,10 +65,26 @@ export default function Installation({
         </p>
         {status === 'standalone' ? (
           <>
+            <dl className="grid gap-3 rounded-md border p-4">
+              <div>
+                <dt className="text-muted-foreground">
+                  Private HTTPS API origin
+                </dt>
+                <dd className="select-all break-all font-mono">
+                  {apiUrl ?? 'Enter in Cloud'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">gRPC host and port</dt>
+                <dd className="select-all break-all font-mono">
+                  {grpcHostPort ?? 'Enter in Cloud'}
+                </dd>
+              </div>
+            </dl>
             <p>
-              Keep this page open to compare fingerprints. Only the public key
-              goes to Cloud. If someone else owns the Cloud organization, send
-              them the setup link and confirm the fingerprint separately.
+              The setup link includes the installation’s public key and any
+              addresses shown above. Share it only with the Cloud organization
+              owner. Compare the fingerprint and addresses before approving.
             </p>
             <p className="text-muted-foreground">
               After setup, sign in through Cloud. The organization’s owners will
@@ -80,7 +97,7 @@ export default function Installation({
             </p>
             <Button asChild>
               <a
-                href={setupUrl(publicKey)}
+                href={setupUrl(publicKey, { apiUrl, grpcHostPort })}
                 target="_blank"
                 rel="noopener noreferrer"
               >

@@ -4,6 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
 
 export const publicKey = '__79_Pv6-fj39vX08_Lx8O_u7ezr6uno5-bl5OPi4eA';
+export const endpoints = {
+  apiUrl: 'https://api.private.test',
+  grpcHostPort: 'grpc.private.test:7070',
+};
 export const tenant = '33333333-3333-4333-8333-333333333333';
 export const controlPlane = '*/api/v1/control-plane';
 export const approvalStory = './?path=/story/cloud-enrollment-cloud--approve';
