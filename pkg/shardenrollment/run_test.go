@@ -159,6 +159,11 @@ func TestBootstrapHandoff(t *testing.T) {
 		}
 	}
 	check(token, cloud, false, errConflict)
+	// A rejected attempt must release leadership before bootstrap returns.
+	// This probe releases its own lock at the end of the statement.
+	var available bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(`+enrollmentLockKey+`)`).Scan(&available))
+	require.True(t, available)
 	locked(false)
 	check(token, cloud, false, errUncertain)
 	locked(true)
