@@ -1,3 +1,34 @@
+-- name: SyncCreateTenant :execrows
+INSERT INTO "Tenant" (
+    "id",
+    "createdAt",
+    "updatedAt",
+    "name",
+    "slug",
+    "dataRetentionPeriod",
+    "version",
+    "uiVersion",
+    "onboardingData",
+    "environment",
+    "analyticsOptOut",
+    "alertMemberEmails",
+    "canUpgradeV1"
+) VALUES (
+    @id::uuid,
+    @createdAt::timestamp,
+    @updatedAt::timestamp,
+    @name::text,
+    @slug::text,
+    @dataRetentionPeriod::text,
+    @version::"TenantMajorEngineVersion",
+    @uiVersion::"TenantMajorUIVersion",
+    sqlc.narg('onboardingData')::jsonb,
+    sqlc.narg('environment')::"TenantEnvironment",
+    @analyticsOptOut::boolean,
+    @alertMemberEmails::boolean,
+    @canUpgradeV1::boolean
+) ON CONFLICT ("id") DO NOTHING;
+
 -- name: SyncUpsertTenant :one
 INSERT INTO "Tenant" (
     "id",
@@ -168,7 +199,7 @@ RETURNING *;
 -- name: SyncUpsertTenantAlertingSettings :one
 INSERT INTO "TenantAlertingSettings" ("id", "tenantId")
 VALUES (@id::uuid, @tenantId::uuid)
-ON CONFLICT ("id") DO UPDATE
--- dummy update to avoid "ON CONFLICT DO NOTHING" which doesn't return the row
+-- Each tenant has one settings row, regardless of the proposed settings ID.
+ON CONFLICT ("tenantId") DO UPDATE
 SET "tenantId" = EXCLUDED."tenantId"
 RETURNING *;
