@@ -107,14 +107,27 @@ func Accept(w http.ResponseWriter, r *http.Request) (*Caller, error) {
 	flusher.Flush()
 
 	caller := newCaller(w, flusher.Flush)
+	// The reader extends the read deadline before every read. Without this lock it can
+	// extend the deadline after closeTransport expired it, and then r.Body.Close waits
+	// for that read to return.
+	var deadlineMu sync.Mutex
+	transportClosing := false
 	caller.closeTransport = func() {
 		// Interrupt blocked reads and writes before closing the body or taking caller.mu.
+		deadlineMu.Lock()
+		transportClosing = true
 		now := time.Now()
 		_ = controller.SetReadDeadline(now)
 		_ = controller.SetWriteDeadline(now)
+		deadlineMu.Unlock()
 		_ = r.Body.Close()
 	}
 	go caller.read(r.Body, func() {
+		deadlineMu.Lock()
+		defer deadlineMu.Unlock()
+		if transportClosing {
+			return
+		}
 		_ = controller.SetReadDeadline(time.Now().Add(readIdleTimeout))
 	})
 	go caller.keepalive()
