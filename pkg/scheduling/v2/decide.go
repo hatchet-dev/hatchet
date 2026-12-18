@@ -241,13 +241,14 @@ func (s *scheduler) assign(now time.Time, a admission) ([]repov2.Assignment, tim
 	return out, wakeAt
 }
 
-// picker finds the worker for each task of one pass, over the reachable workers in id order. The
-// common task, unconstrained (no affinity) and of one slot type, is picked from a heap of the
-// workers that run its action, by free units of the type: O(log workers) a decision instead of a
-// scan of every worker. The heap is lazy: reservations only take units during a pass, so an entry's
-// recorded room is an upper bound, and the top is refreshed until it is exact before it is read,
-// which keeps the pick what the scan gives (most room, then first in id order). Every other task is
-// picked by the scan (pick).
+// picker finds the worker for each task of one pass, over the reachable workers in id order. A
+// task of one slot type that is not sticky (nearly every task) is picked from a heap of the workers
+// that run its action and that its labels allow, by its rank of them, then free units of the type,
+// then id order: O(log workers) a decision instead of a scan of every worker, with the labels
+// weighed once per worker per pass per label set. The heap is lazy: reservations only take units
+// during a pass, so an entry's recorded room is an upper bound, and the top is refreshed until it
+// is exact before it is read, which keeps the pick what the scan gives. Every other task (sticky,
+// or of several slot types) is picked by the scan (pick).
 type picker struct {
 	workers []*worker
 	heaps   map[demand]*workerHeap
@@ -258,27 +259,30 @@ type picker struct {
 	exhaustedMulti map[string]bool
 }
 
-// demand is a task's slot demand when it is of one slot type: its action, the type and the units.
+// demand is a task's slot demand when it is of one slot type: its action, the type and the units,
+// and the labels it wants of its worker (labelsKey), which decide the rank of each worker.
 type demand struct {
-	actionID string
-	slotType string
-	units    int32
+	actionID  string
+	slotType  string
+	units     int32
+	labelsKey string
 }
 
 func newPicker(workers []*worker) *picker {
 	return &picker{workers: workers, heaps: make(map[demand]*workerHeap), exhausted: make(map[demand]bool)}
 }
 
-// unconstrained: the task's affinity accepts every worker alike, so pick ranks them by room only.
-func unconstrained(t *task) bool {
+// unsticky: the task's affinity ranks workers by their labels alone, the same for every worker of
+// a pass, so the rank can be computed once per worker.
+func unsticky(t *task) bool {
 	none := t.affinity.sticky == "" || t.affinity.sticky == sqlcv2.V2StickyStrategyNONE
 
-	return none && len(t.affinity.labels) == 0 && t.affinity.desiredWorker == nil
+	return none && t.affinity.desiredWorker == nil
 }
 
 // pick is the worker the task goes to, false for none.
 func (p *picker) pick(t *task) (*worker, bool) {
-	if !unconstrained(t) {
+	if !unsticky(t) {
 		w := pick(p.workers, t)
 
 		return w, w != nil
@@ -313,7 +317,7 @@ func (p *picker) pick(t *task) (*worker, bool) {
 	h, ok := p.heaps[d]
 
 	if !ok {
-		h = newWorkerHeap(p.workers, d)
+		h = newWorkerHeap(p.workers, d, t.affinity)
 		p.heaps[d] = h
 	}
 
@@ -327,15 +331,56 @@ func (p *picker) pick(t *task) (*worker, bool) {
 }
 
 func demandOf(t *task) demand {
+	d := demand{actionID: t.actionID, labelsKey: t.affinity.labelsKey()}
+
 	for slotType, units := range t.slots {
-		return demand{actionID: t.actionID, slotType: slotType, units: units}
+		d.slotType, d.units = slotType, units
 	}
 
-	return demand{actionID: t.actionID}
+	return d
 }
 
-// workerHeap is a max-heap of the workers that run an action, by free units of one slot type, then
-// by position in id order.
+// labelsKey names the desired labels, for the picker's heaps: tasks with the same labels rank
+// every worker the same. Empty for none.
+func (a affinity) labelsKey() string {
+	if len(a.labels) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+
+	for _, l := range a.labels {
+		b.WriteString(l.Key)
+		b.WriteByte(0)
+		b.WriteString(l.Comparator)
+		b.WriteByte(0)
+
+		if l.StrValue != nil {
+			b.WriteString(*l.StrValue)
+		}
+
+		b.WriteByte(0)
+
+		if l.IntValue != nil {
+			b.WriteString(strconv.FormatInt(int64(*l.IntValue), 10))
+		}
+
+		b.WriteByte(0)
+
+		if l.Required {
+			b.WriteByte(1)
+		}
+
+		b.WriteByte(0)
+		b.WriteString(strconv.FormatInt(int64(l.Weight), 10))
+		b.WriteByte(0)
+	}
+
+	return b.String()
+}
+
+// workerHeap is a max-heap of the workers that run an action and that a label set allows, by the
+// rank the labels give them, then free units of one slot type, then position in id order.
 type workerHeap struct {
 	slotType string
 	entries  []heapEntry
@@ -343,18 +388,28 @@ type workerHeap struct {
 
 type heapEntry struct {
 	w *worker
-	// pos is the worker's position in id order; room the free units when last looked at
+	// rank is the task's rank of the worker (affinity.rank); pos the worker's position in id
+	// order; room the free units when last looked at
+	rank int
 	pos  int
 	room int32
 }
 
-func newWorkerHeap(workers []*worker, d demand) *workerHeap {
+func newWorkerHeap(workers []*worker, d demand, a affinity) *workerHeap {
 	h := &workerHeap{slotType: d.slotType}
 
 	for i, w := range workers {
-		if _, runs := w.actions[d.actionID]; runs {
-			h.entries = append(h.entries, heapEntry{w: w, pos: i, room: w.free(d.slotType)})
+		if _, runs := w.actions[d.actionID]; !runs {
+			continue
 		}
+
+		rank, ok := a.rank(w)
+
+		if !ok {
+			continue
+		}
+
+		h.entries = append(h.entries, heapEntry{w: w, rank: rank, pos: i, room: w.free(d.slotType)})
 	}
 
 	for i := len(h.entries)/2 - 1; i >= 0; i-- {
@@ -366,6 +421,10 @@ func newWorkerHeap(workers []*worker, d demand) *workerHeap {
 
 func (h *workerHeap) less(i, j int) bool {
 	a, b := h.entries[i], h.entries[j]
+
+	if a.rank != b.rank {
+		return a.rank > b.rank
+	}
 
 	if a.room != b.room {
 		return a.room > b.room
@@ -397,22 +456,29 @@ func (h *workerHeap) down(i int) {
 	}
 }
 
-// top is the worker with the most free units of the type, nil when none has units free: the
-// top's room is refreshed until it is exact, so the answer is what a scan of every worker gives.
+// top is the highest ranked worker with the units free, then the one with the most free among
+// them, nil when none has them free: the top's room is refreshed until it is exact, and a top
+// without the units is dropped (it has them for no later task of this demand either, since units
+// are only taken during a pass), so the answer is what a scan of every worker gives.
 func (h *workerHeap) top(units int32) *worker {
 	for len(h.entries) > 0 {
 		e := &h.entries[0]
 		room := e.w.free(h.slotType)
 
-		if room == e.room {
-			if room < units {
-				return nil
-			}
+		if room != e.room {
+			e.room = room
+			h.down(0)
 
+			continue
+		}
+
+		if room >= units {
 			return e.w
 		}
 
-		e.room = room
+		last := len(h.entries) - 1
+		h.entries[0] = h.entries[last]
+		h.entries = h.entries[:last]
 		h.down(0)
 	}
 
