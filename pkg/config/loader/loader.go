@@ -644,6 +644,26 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		}
 	}()
 
+	// the scheduler's cursor reads get a small pool of their own, so that a poll (one short read
+	// batch on a partition's input goroutine) does not wait behind the pass writes and the ingest
+	// batches on the shared pool
+	v2TailPoolConfig := v2PoolConfig.Copy()
+	v2TailPoolConfig.MaxConns = v2TailPoolConns
+	v2TailPoolConfig.MinConns = 1
+	v2TailPoolConfig.ConnConfig.RuntimeParams["application_name"] = cf.OpenTelemetry.ServiceName + ":v2-tail"
+
+	v2TailPool, err := pgxpool.NewWithConfig(context.Background(), v2TailPoolConfig)
+
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not create v2 tail pool: %w", err)
+	}
+
+	defer func() {
+		if err != nil {
+			v2TailPool.Close()
+		}
+	}()
+
 	// the v2 repository, which the API's ingestor needs for the REST event paths of a v2 tenant
 	var v2Repo repov2.Repository
 
@@ -702,7 +722,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 			return nil, nil, err
 		}
 
-		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism))
+		v2Repo = repov2.NewRepository(v2Pool, pubsubv1, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism), repov2.WithTailPool(v2TailPool))
 
 		ing, err = ingestor.NewIngestor(
 			ingestor.WithMessageQueueV1(mqv1),
@@ -717,7 +737,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	}
 
 	if v2Repo == nil {
-		v2Repo = repov2.NewRepository(v2Pool, nil, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism))
+		v2Repo = repov2.NewRepository(v2Pool, nil, &l, repov2.WithOLAPChunkParallelism(cf.Runtime.V2OLAPChunkParallelism), repov2.WithTailPool(v2TailPool))
 	}
 
 	var alerter errors.Alerter
@@ -1044,6 +1064,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		}
 
 		v2Pool.Close()
+		v2TailPool.Close()
 
 		if closeErr := analyticsEmitter.Close(); closeErr != nil {
 			l.Error().Err(closeErr).Msg("error closing analytics emitter")
@@ -1570,6 +1591,11 @@ func warnIfPgBouncerTimeoutsDisabled(connConfig *pgx.ConnConfig, l *zerolog.Logg
 
 // setPgxApplicationName sets application_name on the pool config unless the
 // connection string already provided one explicitly.
+// v2TailPoolConns is the size of the v2 scheduler's tail pool: one connection serves the polls of
+// many partitions (a poll is about a millisecond of server time, a few times a second per
+// partition), and the pool is only a way to not queue behind the writers.
+const v2TailPoolConns = 4
+
 func setPgxApplicationName(config *pgxpool.Config, appName string) {
 	if config.ConnConfig.RuntimeParams["application_name"] != "" {
 		return

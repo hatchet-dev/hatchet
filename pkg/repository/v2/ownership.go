@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"time"
 
 	"github.com/google/uuid"
@@ -152,10 +153,22 @@ type schedulerRepository struct {
 	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
 	views  *viewController
 	pubsub msgqueue.PubSub
+	// tailPool, when set, is the pool the cursor reads run on (WithTailPool)
+	tailPool *pgxpool.Pool
 }
 
 func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
 	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub}
+}
+
+// tail is the pool the cursor reads run on: the tail pool when there is one (WithTailPool), else
+// the shared pool.
+func (r *schedulerRepository) tail() sqlcv2.DBTX {
+	if r.tailPool != nil {
+		return r.tailPool
+	}
+
+	return r.pool
 }
 
 func (r *schedulerRepository) HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error {

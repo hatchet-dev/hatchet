@@ -328,7 +328,7 @@ func (r *schedulerRepository) PollNamespaces(ctx context.Context, partitionID in
 	bound := queueText(ctx, p, "SELECT pg_current_xact_id()::text")
 	tailChunks := r.queries.ListTailChunks(ctx, p.DB(), []int16{partitionID})
 
-	if err := p.Send(ctx, r.pool); err != nil {
+	if err := p.Send(ctx, r.tail()); err != nil {
 		return nil, err
 	}
 
@@ -459,7 +459,7 @@ func (r *schedulerRepository) FetchNamespaceEvents(ctx context.Context, want map
 		return nil, nil
 	}
 
-	if err := p.Send(ctx, r.pool); err != nil {
+	if err := p.Send(ctx, r.tail()); err != nil {
 		return nil, err
 	}
 
