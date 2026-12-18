@@ -179,6 +179,53 @@ func TestMarkQueueItemsProcessedDuplicateTaskKey(t *testing.T) {
 	assert.Equal(t, 0, queued)
 }
 
+// Queue item ids are allocated at insert but become visible at commit. An item whose insert
+// commits after later items were assigned has an id below the bound those assignments left
+// behind, and it must still be listed.
+func TestListQueueItemsIncludesItemCommittedBelowMinId(t *testing.T) {
+	pool, cleanup := setupPostgresWithMigration(t)
+	t.Cleanup(cleanup)
+
+	ctx := context.Background()
+	require.NoError(t, createTaskRepository(pool).UpdateTablePartitions(ctx))
+
+	shared := createSharedRepositoryForTest(pool)
+	tenantID := uuid.New()
+	queue := newQueueRepository(shared, tenantID, "q")
+
+	slowTx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer slowTx.Rollback(ctx) // nolint: errcheck
+
+	committedLate := insertQueuedTaskForTest(t, ctx, slowTx, tenantID, 900001, "1h")
+	first := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900002, "1h")
+	second := insertQueuedTaskForTest(t, ctx, pool, tenantID, 900003, "1h")
+
+	require.Less(t, committedLate.ID, first.ID)
+
+	for _, qi := range []*sqlcv1.V1QueueItem{first, second} {
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+
+		succeeded, _, err := shared.markQueueItemsProcessed(ctx, tenantID, &AssignResults{
+			Assigned: []*AssignedItem{{WorkerId: uuid.New(), QueueItem: qi}},
+		}, tx)
+		require.NoError(t, err)
+		require.Len(t, succeeded, 1)
+		require.NoError(t, tx.Commit(ctx))
+
+		queue.updateMinId()
+	}
+
+	require.Equal(t, second.ID, queue.getMinId().Int64)
+	require.NoError(t, slowTx.Commit(ctx))
+
+	listed, err := queue.ListQueueItems(ctx, 100)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, committedLate.ID, listed[0].ID)
+}
+
 // A scheduler can hold a queue item whose row another scheduler consumed before the task
 // was evicted and restored. Because restoration creates a new queue item for the same task
 // key, the flush must assign that item to the worker the scheduler already reserved.
