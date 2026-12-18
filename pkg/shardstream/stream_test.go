@@ -4,34 +4,51 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
-func TestCallRoundTrip(t *testing.T) {
-	accepted := make(chan *Caller, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer secret" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		caller, err := Accept(w, r)
+type testService struct {
+	UnimplementedShardStreamServer
+	connect func(ShardStream_ConnectServer) error
+}
+
+func (s *testService) Connect(stream ShardStream_ConnectServer) error { return s.connect(stream) }
+func serve(t *testing.T, connect func(ShardStream_ConnectServer) error) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := NewGRPCServer(&testService{connect: connect})
+	go func() { _ = server.Serve(l) }()
+	t.Cleanup(server.Stop)
+	return "http://" + l.Addr().String()
+}
+func testEndpoint(t *testing.T, accepted chan *Caller) string {
+	t.Helper()
+	return serve(t, func(stream ShardStream_ConnectServer) error {
+		caller, err := AcceptGRPC(stream)
 		if err != nil {
-			t.Errorf("accept: %v", err)
-			return
+			return err
 		}
 		accepted <- caller
 		<-caller.Done()
-	}))
-	t.Cleanup(server.Close)
+		return nil
+	}) + Path
+}
+
+func TestCallRoundTrip(t *testing.T) {
+	accepted := make(chan *Caller, 1)
+	endpoint := testEndpoint(t, accepted)
 
 	done := make(chan error, 1)
 	go func() {
-		done <- Dial(context.Background(), server.URL, "secret", func(_ context.Context, function string, payload json.RawMessage) (json.RawMessage, error) {
+		done <- Dial(context.Background(), endpoint, "secret", func(_ context.Context, function string, payload json.RawMessage) (json.RawMessage, error) {
 			if function != "create-shard-tenant" {
 				t.Errorf("function = %s", function)
 			}
@@ -40,7 +57,7 @@ func TestCallRoundTrip(t *testing.T) {
 				return nil, err
 			}
 			return json.Marshal(map[string]string{"echo": body["name"]})
-		}, nil)
+		})
 	}()
 
 	var caller *Caller
@@ -55,21 +72,13 @@ func TestCallRoundTrip(t *testing.T) {
 	got, err := caller.Call(ctx, "create-shard-tenant", json.RawMessage(`{"name":"acme"}`))
 	require.NoError(t, err)
 	require.JSONEq(t, `{"echo":"acme"}`, string(got))
-	server.CloseClientConnections()
+	caller.Close()
+	require.Error(t, <-done)
 }
 
 func TestCloseDisconnectsStreamAndReleasesPendingCall(t *testing.T) {
 	accepted := make(chan *Caller, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		caller, err := Accept(w, r)
-		if err != nil {
-			t.Errorf("accept: %v", err)
-			return
-		}
-		accepted <- caller
-		<-caller.Done()
-	}))
-	t.Cleanup(server.Close)
+	endpoint := testEndpoint(t, accepted)
 
 	dialCtx, dialCancel := context.WithCancel(context.Background())
 	t.Cleanup(dialCancel)
@@ -77,14 +86,14 @@ func TestCloseDisconnectsStreamAndReleasesPendingCall(t *testing.T) {
 	release := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- Dial(dialCtx, server.URL, "test-token", func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		done <- Dial(dialCtx, endpoint, "test-token", func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
 			close(started)
 			select {
 			case <-release:
 			case <-ctx.Done():
 			}
 			return json.RawMessage(`{}`), nil
-		}, nil)
+		})
 	}()
 	var caller *Caller
 	select {
@@ -128,7 +137,7 @@ func TestCloseDisconnectsStreamAndReleasesPendingCall(t *testing.T) {
 func TestDialRejectsCleartextCredential(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := Dial(ctx, "http://example.com/api/v1/control-plane/shard-stream", "hss_secret", nil, nil)
+	err := Dial(ctx, "http://example.com/api/v1/control-plane/shard-stream", "hss_secret", nil)
 	require.ErrorContains(t, err, "refusing to send the credential")
 }
 
@@ -141,24 +150,67 @@ func TestDialAllowsLoopbackAndHTTPS(t *testing.T) {
 		"http://[::1]:1/api/v1/control-plane/shard-stream",
 		"https://127.0.0.1:1/api/v1/control-plane/shard-stream",
 	} {
-		err := Dial(ctx, rawURL, "hss_secret", nil, nil)
+		err := Dial(ctx, rawURL, "hss_secret", nil)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "refusing to send the credential")
 	}
 }
 
+func TestExpiredQueuedCallSkipsHandler(t *testing.T) {
+	accepted := make(chan *Caller, 1)
+	endpoint := testEndpoint(t, accepted)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = Dial(ctx, endpoint, "test", func(ctx context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+			switch name {
+			case "block":
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case "expired":
+				t.Error("started a queued call after its deadline")
+			}
+			return nil, nil
+		})
+	}()
+	var caller *Caller
+	select {
+	case caller = <-accepted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	first := make(chan error, 1)
+	go func() {
+		_, err := caller.Call(ctx, "block", nil)
+		first <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	_, err := caller.Call(short, "expired", nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorAs(t, err, new(*UnconfirmedError), "call must have reached the sender")
+	close(release)
+	require.NoError(t, <-first)
+	// Calls are ordered, so this reply proves the shard passed the expired call.
+	_, err = caller.Call(ctx, "next", nil)
+	require.NoError(t, err)
+}
+
 func TestCancellingACallLeavesTheHandlerRunning(t *testing.T) {
 	accepted := make(chan *Caller, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		caller, err := Accept(w, r)
-		if err != nil {
-			t.Errorf("accept: %v", err)
-			return
-		}
-		accepted <- caller
-		<-caller.Done()
-	}))
-	t.Cleanup(server.Close)
+	endpoint := testEndpoint(t, accepted)
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -166,7 +218,7 @@ func TestCancellingACallLeavesTheHandlerRunning(t *testing.T) {
 	dialCtx, dialCancel := context.WithCancel(context.Background())
 	t.Cleanup(dialCancel)
 	go func() {
-		_ = Dial(dialCtx, server.URL, "hss_secret", func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		_ = Dial(dialCtx, endpoint, "hss_secret", func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
 			close(started)
 			select {
 			case <-release:
@@ -175,7 +227,7 @@ func TestCancellingACallLeavesTheHandlerRunning(t *testing.T) {
 			}
 			close(handlerDone)
 			return json.RawMessage(`{}`), nil
-		}, nil)
+		})
 	}()
 
 	var caller *Caller
@@ -216,73 +268,49 @@ func TestCancellingACallLeavesTheHandlerRunning(t *testing.T) {
 	dialCancel()
 }
 
-func TestReadDeadlineCutsOffASilentPeer(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
-
-	client, err := net.Dial("tcp", listener.Addr().String())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	server, err := listener.Accept()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = server.Close() })
-
-	wrapped := &readDeadlineConn{Conn: client, timeout: 100 * time.Millisecond}
-	started := time.Now()
-	_, err = wrapped.Read(make([]byte, 1))
-	require.Error(t, err)
-	require.Less(t, time.Since(started), time.Second)
-}
-
 func TestDialReturnsCredentialRejection(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "credential is invalid", http.StatusUnauthorized)
-	}))
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	endpoint := serve(t, func(stream ShardStream_ConnectServer) error {
+		assert.Equal(t, []string{"Bearer test"}, metadata.ValueFromIncomingContext(stream.Context(), "authorization"))
+		return status.Error(codes.Unauthenticated, "rejected")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err := Dial(ctx, server.URL, "hss_revoked", nil, nil)
-	require.ErrorContains(t, err, "http 401")
+	err := Dial(ctx, endpoint+Path, "test", nil)
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
 	require.False(t, Accepted(err))
 }
 
-func TestDialReportsAnAcceptedStream(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("not-json\n"))
-	}))
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+func TestPersistedURLUsesGRPC(t *testing.T) {
+	endpoint := serve(t, func(stream ShardStream_ConnectServer) error {
+		return stream.Send(&Invocation{})
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err := Dial(ctx, server.URL, "hss_test", nil, nil)
-	require.ErrorContains(t, err, "decode call")
-	require.True(t, Accepted(err))
+	err := Dial(ctx, endpoint+"/api/v1/control-plane/shard-stream", "test", nil)
+	require.True(t, Accepted(err), "%v", err)
 }
 
-func TestDialCancellationUnblocksRequestWriter(t *testing.T) {
+func TestDialCancellationBeforeAcknowledgement(t *testing.T) {
 	started := make(chan struct{})
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	endpoint := serve(t, func(stream ShardStream_ConnectServer) error {
 		close(started)
-		<-release
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(release) })
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- Dial(ctx, server.URL, "hss_test", nil, nil) }()
+	go func() { done <- Dial(ctx, endpoint, "test", nil) }()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
-		t.Fatal("dial did not reach the server")
+		t.Fatal("no connection")
 	}
 	cancel()
 	select {
 	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, codes.Canceled, status.Code(err))
 	case <-time.After(time.Second):
-		t.Fatal("cancellation left the request writer blocked")
+		t.Fatal("dial blocked")
 	}
 }

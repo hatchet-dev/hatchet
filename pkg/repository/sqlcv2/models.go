@@ -2510,7 +2510,9 @@ type V2OlapRun struct {
 	TenantNamespaceID  int64              `json:"tenant_namespace_id"`
 	LastEventID        int64              `json:"last_event_id"`
 	CreatedChunkID     int64              `json:"created_chunk_id"`
+	CreatedEventID     int64              `json:"created_event_id"`
 	FinalizedChunkID   pgtype.Int8        `json:"finalized_chunk_id"`
+	FinalizedEventID   pgtype.Int8        `json:"finalized_event_id"`
 	ID                 uuid.UUID          `json:"id"`
 	TaskVersionID      uuid.UUID          `json:"task_version_id"`
 	IsDag              bool               `json:"is_dag"`
@@ -2521,8 +2523,6 @@ type V2OlapRun struct {
 	ParentTaskID       *uuid.UUID         `json:"parent_task_id"`
 	WorkerID           *uuid.UUID         `json:"worker_id"`
 	TriggeringEventID  *uuid.UUID         `json:"triggering_event_id"`
-	CreatedEventID     int64              `json:"created_event_id"`
-	FinalizedEventID   pgtype.Int8        `json:"finalized_event_id"`
 	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
 	AdditionalMetadata []byte             `json:"additional_metadata"`
 	StartedAt          pgtype.Timestamptz `json:"started_at"`

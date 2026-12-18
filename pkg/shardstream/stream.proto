@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package hatchet.shardstream.v1;
+option go_package = "github.com/hatchet-dev/hatchet/pkg/shardstream";
+
+service ShardStream {
+  rpc Connect(stream Result) returns (stream Invocation);
+}
+
+// The operator sends an empty Invocation to acknowledge the connection,
+// then sends empty Invocations as heartbeats when there are no calls.
+message Invocation {
+  string id = 1;
+  string function = 2;
+  bytes payload = 3;
+  // Do not start the handler after this time. Omit for calls without a deadline.
+  optional int64 deadline_unix_nano = 4;
+}
+
+message Result {
+  string id = 1;
+  bytes payload = 2;
+  string error = 3;
+  // Accompanies an error when the handler cannot tell whether it committed.
+  bool unconfirmed = 4;
+}
