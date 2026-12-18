@@ -16,7 +16,8 @@
 -- nothing. The compactor (CompactOLAPRunMinuteDeltas) folds the deltas into v2_olap_run_minute; the
 -- metrics read the two with UNION ALL and merge the tail in Go, counting the rows that are not a
 -- DAG's step (a DAG of n steps counts 1, as in v1). Retention (ListOLAPPartitionsBefore and the
--- DDL in olap_partitions.go) drops the day partitions of the three tables together.
+-- DDL in olap_partitions.go) drops the day partitions of the three tables together, and with them
+-- the day's task log lines and their aggregate (logs.sql, section 8).
 
 -- name: InsertOLAPRun :batchexec
 -- Projection of TASK_CREATED. The conflict is a replay, and writes no delta: a run enters the
@@ -276,23 +277,25 @@ WHERE
 -- name: CreateOLAPPartitions :one
 -- The day partitions of the OLAP tables, beside the finalized view's; the run rows are updated a
 -- few times each and the aggregate rows on every compaction of their minute, so their partitions
--- keep room for the updates; an event row never is. The aggregate's day is the run table's: a
--- run's bucket is in the day its id falls in. Each function returns 1 when this call created the
--- partition, 0 when it existed.
+-- keep room for the updates; an event row and a log line never are. The aggregates' day is their
+-- base table's: a run's or a line's bucket is in the day its id falls in. Each function returns 1
+-- when this call created the partition, 0 when it existed.
 SELECT
     create_v2_uuid7_range_partition('v2_olap_run', @target_date::date, 70)::integer AS run_created,
     create_v2_uuid7_range_partition('v2_olap_event', @target_date::date)::integer AS event_created,
-    create_v2_range_partition('v2_olap_run_minute', @target_date::date, 70)::integer AS minute_created;
+    create_v2_range_partition('v2_olap_run_minute', @target_date::date, 70)::integer AS minute_created,
+    create_v2_uuid7_range_partition('v2_log_line', @target_date::date)::integer AS log_created,
+    create_v2_range_partition('v2_log_line_minute', @target_date::date, 70)::integer AS log_minute_created;
 
 -- name: ListOLAPPartitionsBefore :many
--- Retention: the day partitions of the three OLAP tables whose day ended at or before the date, by
--- day, a day's three in the order aggregate, run, event, so that a pass that stops short leaves a
--- day of runs without its counts (uncounted until the next pass) rather than a day of counts
--- without its runs; then, detached, the day tables of the three a previous pass detached and did
--- not get to drop (they are not in pg_inherits any more, whatever their day).
+-- Retention: the day partitions of the OLAP tables and the log tables whose day ended at or before
+-- the date, by day, a day's in the order aggregate, run, event, log aggregate, log, so that a pass
+-- that stops short leaves a day of runs (or lines) without its counts (uncounted until the next
+-- pass) rather than a day of counts without its rows; then, detached, the day tables a previous
+-- pass detached and did not get to drop (they are not in pg_inherits any more, whatever their day).
 WITH t AS (
     SELECT parent_table, ord
-    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event']::text[]) WITH ORDINALITY AS u(parent_table, ord)
+    FROM unnest(ARRAY['v2_olap_run_minute', 'v2_olap_run', 'v2_olap_event', 'v2_log_line_minute', 'v2_log_line']::text[]) WITH ORDINALITY AS u(parent_table, ord)
 ), found AS (
     SELECT
         t.parent_table::text AS parent_table,

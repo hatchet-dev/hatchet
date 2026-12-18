@@ -1780,7 +1780,8 @@ type InsertOLAPRunParams struct {
 // nothing. The compactor (CompactOLAPRunMinuteDeltas) folds the deltas into v2_olap_run_minute; the
 // metrics read the two with UNION ALL and merge the tail in Go, counting the rows that are not a
 // DAG's step (a DAG of n steps counts 1, as in v1). Retention (ListOLAPPartitionsBefore and the
-// DDL in olap_partitions.go) drops the day partitions of the three tables together.
+// DDL in olap_partitions.go) drops the day partitions of the three tables together, and with them
+// the day's task log lines and their aggregate (logs.sql, section 8).
 // Projection of TASK_CREATED. The conflict is a replay, and writes no delta: a run enters the
 // aggregate once, as QUEUED in the minute of its creation, under its step flag (a DAG's step is a
 // row the metrics leave out; the readers count WHERE NOT is_step).

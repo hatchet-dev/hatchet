@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -45,8 +46,18 @@ type OLAPRepository interface {
 	// created and what it dropped.
 	MaintainPartitions(ctx context.Context, retention time.Duration) (created, dropped []string, err error)
 	// CompactMinuteDeltas folds up to batchSize aggregate deltas into v2_olap_run_minute (5c of
-	// sql/schema/v2.sql) and returns how many it claimed; the OLAP controller's compactor calls it.
+	// sql/schema/v2.sql) and as many log deltas into v2_log_line_minute (section 8), and returns how many
+	// it claimed; the OLAP controller's compactor calls it.
 	CompactMinuteDeltas(ctx context.Context, batchSize int) (int64, error)
+
+	// PutLog queues a task's log line for the log writer (section 8 of sql/schema/v2.sql, olap_logs.go):
+	// best effort, the line is inserted with the writer's next flush or dropped. ErrNoLogTask when
+	// the tenant has no such task.
+	PutLog(ctx context.Context, tenantID uuid.UUID, opts PutLogOpts) error
+	// ListLogLines is a page of log lines with v1's filters, with the display name of each line's task.
+	ListLogLines(ctx context.Context, tenantID uuid.UUID, opts ListLogLinesOpts) ([]*LogLineRow, error)
+	// LogPointMetrics is lines per bucket by level over a window.
+	LogPointMetrics(ctx context.Context, tenantID uuid.UUID, opts LogPointMetricsOpts) ([]*LogPoint, error)
 
 	// GetRun is a run by id from the core views, nil when there is none. Its input, output and (for a
 	// finalized run) additional metadata are read from the log when asked.
@@ -443,6 +454,10 @@ type olapRepository struct {
 	retainedReadAt time.Time
 
 	offloadedOnce sync.Once
+
+	// logs is the log writer and logTargets the tasks it resolved (olap_logs.go)
+	logs       *logWriter
+	logTargets *expirable.LRU[logTargetKey, logTarget]
 }
 
 func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, partitions *PartitionCache, chunkParallelism int) OLAPRepository {
@@ -452,7 +467,10 @@ func newOLAPRepository(shared *sharedRepository, configs ConfigRepository, parti
 		chunkParallelism = defaultChunkParallelism
 	}
 
-	return &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask)}
+	r := &olapRepository{sharedRepository: shared, configs: configs, partitions: partitions, chunkParallelism: chunkParallelism, versions: versions, pending: make(map[int64]map[uuid.UUID]*pendingTask), logTargets: newLogTargets()}
+	r.logs = newLogWriter(r)
+
+	return r
 }
 
 // Status of each lifecycle kind, and whether it is the final one.

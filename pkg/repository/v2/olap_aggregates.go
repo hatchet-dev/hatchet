@@ -18,15 +18,19 @@ import (
 // writer's statements append a delta per inserted row and per status change, the compactor below
 // folds the deltas into v2_olap_run_minute, and the metrics (StatusCounts, PointMetrics in
 // olap_read.go) sum the aggregate and the unfolded deltas of their window in the snapshot that also
-// reads the tail.
+// reads the tail. The log aggregate of section 8 (v2_log_line_minute, written by the log writer's inserts,
+// read by LogPointMetrics in olap_logs.go) is folded by the same compactor, after the run deltas,
+// under the same lock.
 
 // olapCompactionLockKey is the advisory lock one compactor holds while it folds: every OLAP
 // controller runs a compactor, one of them folds at a time.
 var olapCompactionLockKey = sqlchelpers.AdvisoryLockKey("v2-olap-aggregate-compaction")
 
 // CompactMinuteDeltas folds up to batchSize of the oldest aggregate deltas into v2_olap_run_minute
-// and deletes them, in one transaction under the compaction lock; it returns how many it claimed
-// (zero when another compactor holds the lock or there is nothing to fold). Deltas whose day has no
+// and up to batchSize log deltas into v2_log_line_minute, and deletes them, in one transaction
+// under the compaction lock; it returns how many it claimed in all (zero when another compactor
+// holds the lock or there is nothing to fold; a caller that compares it with batchSize to go
+// again does so when either queue filled its batch). Deltas whose day has no
 // aggregate partition any more (retention dropped it, MaintainPartitions) are discarded by the fold
 // that claims them, so a dropped day never fails the oldest batch. A delta whose day has no
 // partition yet (the writer ran ahead of the partition tick) fails the fold: the partitions are
@@ -87,6 +91,25 @@ func (r *olapRepository) compactMinuteDeltas(ctx context.Context, batchSize int)
 
 	if err != nil {
 		return 0, fmt.Errorf("could not fold the OLAP aggregate deltas: %w", err)
+	}
+
+	logRetainedFrom, err := r.queries.GetLogLineAggregateRetainedFrom(ctx, tx)
+
+	if err != nil {
+		return 0, fmt.Errorf("could not read the log aggregate's retained day: %w", err)
+	}
+
+	if logRetainedFrom.Valid {
+		m, err := r.queries.CompactLogLineMinuteDeltas(ctx, tx, sqlcv2.CompactLogLineMinuteDeltasParams{
+			BatchSize:    int32(batchSize), // nolint:gosec // bounded by the caller
+			RetainedFrom: logRetainedFrom,
+		})
+
+		if err != nil {
+			return 0, fmt.Errorf("could not fold the log aggregate deltas: %w", err)
+		}
+
+		n += m
 	}
 
 	return n, tx.Commit(ctx)

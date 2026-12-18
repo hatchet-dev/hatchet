@@ -145,6 +145,51 @@ func (t *TasksService) pointMetricsV2(ctx context.Context, tenantID uuid.UUID, l
 	return gen.V1TaskGetPointMetrics200JSONResponse{Results: &converted}, nil
 }
 
+// listLogsV2 is the task's log page from v2_log_line (05b-olap-core.md "Log lines"), v1's filters
+// and response shape; the page is not counted (v1 returns zero pages too).
+func (t *TasksService) listLogsV2(ctx echo.Context, run *repov2.RunRow, request gen.V1LogLineListRequestObject) (gen.V1LogLineListResponseObject, error) {
+	opts := repov2.ListLogLinesOpts{TaskIDs: []uuid.UUID{run.ID}, Since: request.Params.Since, Until: request.Params.Until, Search: request.Params.Search, Limit: 50}
+
+	if request.Params.Limit != nil {
+		opts.Limit = *request.Params.Limit
+	}
+
+	if request.Params.Levels != nil {
+		for _, level := range *request.Params.Levels {
+			opts.Levels = append(opts.Levels, string(level))
+		}
+	}
+
+	if request.Params.OrderByDirection != nil && *request.Params.OrderByDirection == gen.V1LogLineOrderByDirectionDESC {
+		opts.Descending = true
+	}
+
+	if request.Params.Attempt != nil {
+		attempt := int32(*request.Params.Attempt) // nolint:gosec
+		opts.Attempt = &attempt
+	}
+
+	lines, err := t.config.V2.OLAP().ListLogLines(ctx.Request().Context(), run.TenantID, opts)
+
+	if err != nil {
+		return nil, err
+	}
+
+	rows := make([]gen.V1LogLine, 0, len(lines))
+	payloads := transformers.WithPayloads(authz.CanViewPayloads(ctx))
+
+	for _, line := range lines {
+		rows = append(rows, *transformers.V2LogLineToGen(line, payloads))
+	}
+
+	var zero int64
+
+	return gen.V1LogLineList200JSONResponse(gen.V1LogLineList{
+		Rows:       &rows,
+		Pagination: &gen.PaginationResponse{NumPages: &zero, CurrentPage: &zero, NextPage: &zero},
+	}), nil
+}
+
 func (t *TasksService) dagChildrenV2(ctx echo.Context, tenantID uuid.UUID, dagIDs []uuid.UUID) (gen.V1DagListTasksResponseObject, error) {
 	rows, err := t.config.V2.OLAP().ListChildren(ctx.Request().Context(), tenantID, dagIDs)
 
