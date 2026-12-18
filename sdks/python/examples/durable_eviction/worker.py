@@ -12,8 +12,8 @@ from hatchet_sdk.runnables.eviction import EvictionPolicy
 hatchet = Hatchet()
 
 
-EVICTION_TTL_SECONDS = 5
-LONG_SLEEP_SECONDS = 15
+EVICTION_TTL_SECONDS = 2
+LONG_SLEEP_SECONDS = 8
 EVENT_KEY = "durable-eviction:event"
 
 # > Eviction Policy
