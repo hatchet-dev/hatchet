@@ -24,6 +24,9 @@ esac
 # package once per scheduler and race setting, propagating either process's failure.
 packages=$(go list -tags load ./... | grep -v '/cmd/hatchet-loadtest$')
 mapfile -t others <<< "$packages"
+# Compile the other packages' tests before the load scenarios start, so the
+# compiler does not take CPU from the engine while latency is measured.
+go test "${args[@]}" -c -o /dev/null "${others[@]}"
 go test "${args[@]}" -v "${filter[@]}" ./cmd/hatchet-loadtest &
 loadtest=$!
 status=0

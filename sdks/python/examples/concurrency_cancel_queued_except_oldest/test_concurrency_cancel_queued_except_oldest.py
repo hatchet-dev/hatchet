@@ -8,6 +8,7 @@ from examples.concurrency_cancel_queued_except_oldest.worker import (
     WorkflowInput,
     concurrency_cancel_queued_except_oldest_workflow,
 )
+from examples.test_utils import poll_for_runs
 from hatchet_sdk import Hatchet, WorkflowRunRef
 
 
@@ -44,11 +45,13 @@ async def test_cancel_queued_except_oldest_keeps_only_the_oldest_queued_run(
         with contextlib.suppress(Exception):
             await ref.aio_result()
 
-    ## wait for the olap repo to catch up
-    await asyncio.sleep(5)
-
     runs = sorted(
-        hatchet.runs.list(additional_metadata={"test_run_id": test_run_id}),
+        await poll_for_runs(
+            hatchet,
+            expected_count=11,
+            additional_metadata={"test_run_id": test_run_id},
+            statuses=["COMPLETED", "CANCELLED"],
+        ),
         key=lambda r: int((r.additional_metadata or {}).get("i", "0")),
     )
 
