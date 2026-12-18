@@ -1,6 +1,7 @@
 import { RunsProvider } from '../hooks/runs-provider';
 import { RunsTable } from './runs-table';
 import {
+  LONG_WORKFLOW_NAMES,
   loadingHandlers,
   runsHandlers,
   STORY_TENANT_ID,
@@ -118,5 +119,12 @@ export const NarrowWidth: StoryObj<{ width: number }> = {
   args: { width: 760 },
   argTypes: {
     width: { control: { type: 'range', min: 320, max: 1400, step: 10 } },
+  },
+};
+
+export const LongWorkflowNames: Story = {
+  tags: ['!test'],
+  parameters: {
+    msw: { handlers: runsHandlers(60, LONG_WORKFLOW_NAMES) },
   },
 };

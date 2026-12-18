@@ -54,6 +54,7 @@ func NewJWTManager(encryptionSvc encryption.EncryptionService, tokenRepo v1.APIT
 }
 
 type generateOpts struct {
+	tokenID         *uuid.UUID
 	capabilities    []string
 	hasCapabilities bool
 	runContext      *authz.RunContext
@@ -62,6 +63,13 @@ type generateOpts struct {
 
 // GenerateOption is variadic so callers in other repos keep compiling when options are added.
 type GenerateOption func(*generateOpts)
+
+// WithTokenID reserves the identity for a create request so its caller can
+// revoke an undelivered token even when the create response is lost. The
+// insert must still succeed; this never reissues an existing token.
+func WithTokenID(id uuid.UUID) GenerateOption {
+	return func(o *generateOpts) { o.tokenID = &id }
+}
 
 func WithCapabilities(capabilities []string) GenerateOption {
 	return func(o *generateOpts) {
@@ -184,7 +192,7 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 		o.capabilities = []string{authz.AllCapabilities}
 	}
 
-	token, err := j.createToken(ctx, tenantId, name, nil, expires)
+	token, err := j.createToken(ctx, tenantId, name, o.tokenID, expires)
 	if err != nil {
 		return nil, err
 	}

@@ -945,7 +945,7 @@ func (q *Queries) ListExistingOLAPRuns(ctx context.Context, db DBTX, ids []uuid.
 
 const listOLAPChildren = `-- name: ListOLAPChildren :many
 SELECT
-    tenant_id, tenant_namespace_id, last_event_id, created_chunk_id, finalized_chunk_id, id, task_version_id, is_dag, is_step, is_durable, is_root, status, parent_task_id, worker_id, triggering_event_id, created_event_id, finalized_event_id, idempotency_key, additional_metadata, started_at, finished_at
+    tenant_id, tenant_namespace_id, last_event_id, created_chunk_id, created_event_id, finalized_chunk_id, finalized_event_id, id, task_version_id, is_dag, is_step, is_durable, is_root, status, parent_task_id, worker_id, triggering_event_id, idempotency_key, additional_metadata, started_at, finished_at
 FROM
     v2_olap_run
 WHERE
@@ -979,7 +979,9 @@ func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChi
 			&i.TenantNamespaceID,
 			&i.LastEventID,
 			&i.CreatedChunkID,
+			&i.CreatedEventID,
 			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
 			&i.ID,
 			&i.TaskVersionID,
 			&i.IsDag,
@@ -990,8 +992,6 @@ func (q *Queries) ListOLAPChildren(ctx context.Context, db DBTX, arg ListOLAPChi
 			&i.ParentTaskID,
 			&i.WorkerID,
 			&i.TriggeringEventID,
-			&i.CreatedEventID,
-			&i.FinalizedEventID,
 			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
@@ -1247,7 +1247,7 @@ func (q *Queries) ListOLAPEventsByIDs(ctx context.Context, db DBTX, arg ListOLAP
 
 const listOLAPFailedRuns = `-- name: ListOLAPFailedRuns :many
 SELECT
-    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.created_event_id, r.finalized_chunk_id, r.finalized_event_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
 WHERE
@@ -1289,7 +1289,9 @@ func (q *Queries) ListOLAPFailedRuns(ctx context.Context, db DBTX, arg ListOLAPF
 			&i.TenantNamespaceID,
 			&i.LastEventID,
 			&i.CreatedChunkID,
+			&i.CreatedEventID,
 			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
 			&i.ID,
 			&i.TaskVersionID,
 			&i.IsDag,
@@ -1300,8 +1302,6 @@ func (q *Queries) ListOLAPFailedRuns(ctx context.Context, db DBTX, arg ListOLAPF
 			&i.ParentTaskID,
 			&i.WorkerID,
 			&i.TriggeringEventID,
-			&i.CreatedEventID,
-			&i.FinalizedEventID,
 			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
@@ -1449,7 +1449,7 @@ func (q *Queries) ListOLAPRunIDs(ctx context.Context, db DBTX, arg ListOLAPRunID
 
 const listOLAPRuns = `-- name: ListOLAPRuns :many
 SELECT
-    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.created_event_id, r.finalized_chunk_id, r.finalized_event_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
 JOIN (
@@ -1561,7 +1561,9 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 			&i.TenantNamespaceID,
 			&i.LastEventID,
 			&i.CreatedChunkID,
+			&i.CreatedEventID,
 			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
 			&i.ID,
 			&i.TaskVersionID,
 			&i.IsDag,
@@ -1572,8 +1574,6 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 			&i.ParentTaskID,
 			&i.WorkerID,
 			&i.TriggeringEventID,
-			&i.CreatedEventID,
-			&i.FinalizedEventID,
 			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
@@ -1591,7 +1591,7 @@ func (q *Queries) ListOLAPRuns(ctx context.Context, db DBTX, arg ListOLAPRunsPar
 
 const listOLAPRunsByIDs = `-- name: ListOLAPRunsByIDs :many
 SELECT
-    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.finalized_chunk_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.created_event_id, r.finalized_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
+    r.tenant_id, r.tenant_namespace_id, r.last_event_id, r.created_chunk_id, r.created_event_id, r.finalized_chunk_id, r.finalized_event_id, r.id, r.task_version_id, r.is_dag, r.is_step, r.is_durable, r.is_root, r.status, r.parent_task_id, r.worker_id, r.triggering_event_id, r.idempotency_key, r.additional_metadata, r.started_at, r.finished_at
 FROM
     v2_olap_run r
 WHERE
@@ -1619,7 +1619,9 @@ func (q *Queries) ListOLAPRunsByIDs(ctx context.Context, db DBTX, arg ListOLAPRu
 			&i.TenantNamespaceID,
 			&i.LastEventID,
 			&i.CreatedChunkID,
+			&i.CreatedEventID,
 			&i.FinalizedChunkID,
+			&i.FinalizedEventID,
 			&i.ID,
 			&i.TaskVersionID,
 			&i.IsDag,
@@ -1630,8 +1632,6 @@ func (q *Queries) ListOLAPRunsByIDs(ctx context.Context, db DBTX, arg ListOLAPRu
 			&i.ParentTaskID,
 			&i.WorkerID,
 			&i.TriggeringEventID,
-			&i.CreatedEventID,
-			&i.FinalizedEventID,
 			&i.IdempotencyKey,
 			&i.AdditionalMetadata,
 			&i.StartedAt,
