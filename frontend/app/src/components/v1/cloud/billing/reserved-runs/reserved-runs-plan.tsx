@@ -4,7 +4,7 @@ import {
   buildReservationOptions,
   PAYG_OPTION_ID,
   previousMonthWindow,
-  quarterlyPremiumPercent,
+  yearlyDiscountPercent,
   recommendedOptionId,
   toCurrentReservation,
   toReservationQuote,
@@ -208,7 +208,7 @@ export function ReservedRunsPlan({
           recommendedOptionId={
             reservation ? undefined : recommendedOptionId(options)
           }
-          quarterlyPremiumPercent={quarterlyPremiumPercent(options)}
+          yearlyDiscountPercent={yearlyDiscountPercent(options)}
           usage={usage}
           usageUnavailable={usageQuery.isError}
           salesTier={SALES_TIER}

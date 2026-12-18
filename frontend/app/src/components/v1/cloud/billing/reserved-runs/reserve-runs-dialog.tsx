@@ -34,16 +34,16 @@ import { RadioGroup, RadioGroupItem } from '@radix-ui/react-radio-group';
 import { useState } from 'react';
 
 function termOptions(
-  quarterlyPremiumPercent?: number,
+  yearlyDiscountPercent?: number,
 ): { value: ReservationTerm; label: string }[] {
   return [
-    { value: 'yearly', label: 'Yearly' },
     {
-      value: 'quarterly',
-      label: quarterlyPremiumPercent
-        ? `Quarterly +${quarterlyPremiumPercent}%`
-        : 'Quarterly',
+      value: 'yearly',
+      label: yearlyDiscountPercent
+        ? `Yearly -${yearlyDiscountPercent}%`
+        : 'Yearly',
     },
+    { value: 'quarterly', label: 'Quarterly' },
   ];
 }
 
@@ -53,7 +53,7 @@ export interface ReserveRunsDialogProps {
   options: ReservationOption[];
   current?: CurrentReservation;
   recommendedOptionId?: string;
-  quarterlyPremiumPercent?: number;
+  yearlyDiscountPercent?: number;
   usage: UsagePeriod;
   usageUnavailable?: boolean;
   salesTier: { reservedRuns: number; fromMonthlyCents: number };
@@ -85,7 +85,7 @@ function ReserveRunsFlow({
   options,
   current,
   recommendedOptionId,
-  quarterlyPremiumPercent,
+  yearlyDiscountPercent,
   usage,
   usageUnavailable = false,
   salesTier,
@@ -184,7 +184,7 @@ function ReserveRunsFlow({
             <SegmentedControl
               aria-label="Commitment"
               className="w-fit shrink-0"
-              options={termOptions(quarterlyPremiumPercent)}
+              options={termOptions(yearlyDiscountPercent)}
               value={term}
               onChange={setTerm}
               disabled={yearlyLocked}
