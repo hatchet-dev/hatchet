@@ -285,10 +285,6 @@ When a customer edits their workflow, do exactly the same thing as when they fir
 
 Hatchet caches the latest version of a workflow for a few seconds, so a run that's triggered immediately after an edit might still use the previous version.
 
-## Letting an agent build the workflow
-
-Nothing here depends on a person having built the workflow. If you give an agent a tool that takes a definition in this format, with the steps in your library as the allowed values, it can put together a workflow that Hatchet then runs durably. You'd build, create, and run the DAG in the same way.
-
 ## Limitations
 
 The [limitations of dynamic DAGs](/v1/dynamic-dags#limitations) apply here as well. The one you're most likely to run into with a builder is that each step can only appear once in a DAG. If your users need to send two different emails in the same workflow, for example, you'll need to register two separate tasks.
