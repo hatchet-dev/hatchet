@@ -40,6 +40,16 @@ ORDER BY
     ord
 LIMIT 1;
 
+-- name: ListDAGStepVersions :many
+-- The step versions of DAG versions: a workflow filter on the logs names a DAG's version, and its
+-- steps' lines carry the step versions.
+SELECT
+    task_version_id
+FROM
+    v2_dag_step
+WHERE
+    dag_task_version_id = ANY(@dag_task_version_ids::uuid[]);
+
 -- name: InsertLogLines :execrows
 -- One flush of the log writer: the lines of the batch as parallel arrays (unnest in the select list
 -- walks them in lockstep), then the minute deltas of what the insert wrote, grouped per namespace,
