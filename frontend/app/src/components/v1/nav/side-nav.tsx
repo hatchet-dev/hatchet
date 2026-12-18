@@ -298,6 +298,7 @@ export function SideNav({ className, navItems: navSections }: SideNavProps) {
       }
     >
       {/* Desktop-only drag handle */}
+      {/* TODO: move to useResizableWidth (needs collapse snapping) */}
       <div
         className={cn(
           'absolute right-0 top-0 bottom-0 z-20 hidden w-1 cursor-col-resize transition-colors hover:bg-blue-500/20 md:block',

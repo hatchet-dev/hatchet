@@ -2,7 +2,8 @@
 """House formatter for sql/schema/v2.sql.
 
 Aligns the column definitions inside CREATE TABLE blocks (name, type, the rest) and the trailing
-comments inside CREATE TABLE and CREATE TYPE ... AS ENUM blocks. A trailing comment that would push a
+comments inside CREATE TABLE and CREATE TYPE ... AS ENUM blocks; an enum gets one value per line. The body of a multi-line constraint
+(a CHECK over several lines) is indented one level deeper with single spaces between tokens. A trailing comment that would push a
 line past the width limit moves to its own line above the column. Everything outside those blocks is
 left as it is, apart from trailing whitespace and the final newline.
 
@@ -19,7 +20,7 @@ REST_KEYWORDS = {"NOT", "NULL", "DEFAULT", "PRIMARY", "REFERENCES", "GENERATED",
 # lines inside a table block that are not column definitions
 NON_COLUMN = re.compile(r"^\s*(CONSTRAINT|PRIMARY KEY|UNIQUE|CHECK|FOREIGN KEY|EXCLUDE|LIKE)\b", re.I)
 TABLE_START = re.compile(r"^CREATE (?:UNLOGGED |TEMP |TEMPORARY )?TABLE\b.*\($")
-ENUM_START = re.compile(r"^CREATE TYPE\b.*AS ENUM \($")
+ENUM_START = re.compile(r"^CREATE TYPE\b.*AS ENUM \(")
 BLOCK_END = re.compile(r"^\)")
 
 
@@ -60,8 +61,17 @@ def split_column(code):
 def format_table(lines, width):
     """lines: the body lines between 'CREATE TABLE (' and ')'. Returns new body lines."""
     cols = []  # (index, name, type, rest, comma, comment)
+    continuation = set()  # lines inside a multi-line constraint, e.g. the body of a CHECK (...)
+    depth = 0
     for idx, line in enumerate(lines):
-        if not line.strip() or line.strip().startswith("--") or NON_COLUMN.match(line):
+        code, _ = split_comment(line)
+        if depth > 0:
+            continuation.add(idx)
+        if NON_COLUMN.match(line) or depth > 0:
+            depth += code.count("(") - code.count(")")
+            continue
+    for idx, line in enumerate(lines):
+        if idx in continuation or not line.strip() or line.strip().startswith("--") or NON_COLUMN.match(line):
             continue
         code, comment = split_comment(line)
         if not code.strip():
@@ -101,36 +111,62 @@ def format_table(lines, width):
         else:
             out[idx] = code.ljust(col) + "-- " + comment
     flat = []
-    for item in out:
+    for idx, item in enumerate(out):
         if isinstance(item, list):
             flat.extend(item)
+        elif idx in continuation:
+            # the body of a multi-line constraint: one space between tokens, indented one level deeper
+            code, comment = split_comment(item)
+            body = re.sub(r"\s{2,}", " ", code.strip())
+            indent = INDENT if body in (")", "),") else INDENT * 2
+            flat.append(indent + body + ("  -- " + comment if comment else ""))
         else:
             flat.append(item.rstrip())
     return flat
 
 
-def format_enum(lines, width):
-    """Align trailing comments on enum values; nothing else."""
-    vals = []
-    for idx, line in enumerate(lines):
+def format_enum(header, lines, width):
+    """One value per line, indented, a trailing comma on all but the last, the comments aligned.
+    header is the CREATE TYPE line; values written on it or several to a line are split out."""
+    values = []  # (value, comment)
+    rest = header[header.index("AS ENUM (") + len("AS ENUM ("):]
+    tail_lines = list(lines)
+    if rest.strip().startswith(")"):
+        pass  # values on their own lines, nothing on the header
+    elif rest.strip():
+        # a single-line enum: CREATE TYPE x AS ENUM ('A', 'B');
+        body = rest[: rest.rindex(")")] if ")" in rest else rest
+        tail_lines = []
+        for v in re.findall(r"'[^']*'", body):
+            values.append((v, None))
+    for line in tail_lines:
         if not line.strip() or line.strip().startswith("--"):
+            values.append((line.rstrip(), None))  # a comment line of its own, kept in place
             continue
         code, comment = split_comment(line)
-        vals.append((idx, INDENT + code.strip(), comment))
-    out = [l.rstrip() for l in lines]
-    commented = [v for v in vals if v[2]]
-    col = max((len(v[1]) for v in commented), default=0) + 2
-    for idx, code, comment in vals:
+        vals = re.findall(r"'[^']*'", code)
+        for n, v in enumerate(vals):
+            values.append((v, comment if n == len(vals) - 1 else None))
+    out = []
+    value_idx = [i for i, (v, _) in enumerate(values) if v.startswith("'")]
+    last = value_idx[-1] if value_idx else -1
+    lines_out = []
+    for i, (v, comment) in enumerate(values):
+        if not v.startswith("'"):
+            lines_out.append((v if v.startswith(INDENT) or not v.strip() else INDENT + v.strip(), None))
+            continue
+        lines_out.append((INDENT + v + ("," if i != last else ""), comment))
+    commented = [c for c, cm in lines_out if cm]
+    col = max((len(c) for c in commented), default=0) + 2
+    for code, comment in lines_out:
         if comment and col + 3 + len(comment) <= width:
-            out[idx] = code.ljust(col) + "-- " + comment
+            out.append(code.ljust(col) + "-- " + comment)
         elif comment:
-            out[idx] = INDENT + "-- " + comment + "\n" + code
+            out.append(INDENT + "-- " + comment)
+            out.append(code)
         else:
-            out[idx] = code
-    flat = []
-    for item in out:
-        flat.extend(item.split("\n"))
-    return flat
+            out.append(code)
+    return out
 
 
 def format_file(text, width=WIDTH):
@@ -140,13 +176,20 @@ def format_file(text, width=WIDTH):
     while i < len(lines):
         line = lines[i]
         kind = "table" if TABLE_START.match(line) else "enum" if ENUM_START.match(line) else None
+        if kind == "enum" and line.rstrip().endswith(");"):
+            # a single-line enum: header, values and the close on one line
+            out.append(line[: line.index("AS ENUM (") + len("AS ENUM (")].rstrip())
+            out.extend(format_enum(line.rstrip(), [], width))
+            out.append(");")
+            i += 1
+            continue
         if kind:
             out.append(line.rstrip())
             j = i + 1
             while j < len(lines) and not BLOCK_END.match(lines[j]):
                 j += 1
             body = lines[i + 1:j]
-            out.extend(format_table(body, width) if kind == "table" else format_enum(body, width))
+            out.extend(format_table(body, width) if kind == "table" else format_enum(line, body, width))
             i = j
             continue
         out.append(line.rstrip())

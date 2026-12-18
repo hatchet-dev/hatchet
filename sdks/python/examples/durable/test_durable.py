@@ -306,6 +306,7 @@ async def test_durable_replay_reset(hatchet: Hatchet, node_id: int) -> None:
     )
 
     start = time.time()
+    await wait_for_replay(hatchet, ref.workflow_run_id)
     reset_result = await ref.aio_result()
     reset_elapsed = time.time() - start
 

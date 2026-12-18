@@ -1,3 +1,5 @@
+import asyncio
+
 from examples.dynamic_dag.worker import (
     DynamicDagInput,
     dynamic_dag_greet,
@@ -7,37 +9,43 @@ from examples.dynamic_dag.worker import (
 )
 from hatchet_sdk import DynamicDagTask, ParentCondition
 
-# > Build a dynamic DAG
-dag = hatchet.dynamic_dag(
-    name="greeting-dag",
-    tasks=[
-        DynamicDagTask(dynamic_dag_greet),
-        DynamicDagTask(dynamic_dag_shout, parents=[dynamic_dag_greet]),
-        DynamicDagTask(
-            dynamic_dag_skipped,
-            parents=[dynamic_dag_greet],
-            skip_if=[
-                ParentCondition(
-                    parent=dynamic_dag_greet, expression="output.message != ''"
-                )
-            ],
-        ),
-    ],
-)
 
-# > Create the DAG
-created = dag.create()
+async def main() -> None:
+    # > Build a dynamic DAG
+    dag = hatchet.dynamic_dag(
+        name="greeting-dag",
+        tasks=[
+            DynamicDagTask(dynamic_dag_greet),
+            DynamicDagTask(dynamic_dag_shout, parents=[dynamic_dag_greet]),
+            DynamicDagTask(
+                dynamic_dag_skipped,
+                parents=[dynamic_dag_greet],
+                skip_if=[
+                    ParentCondition(
+                        parent=dynamic_dag_greet, expression="output.message != ''"
+                    )
+                ],
+            ),
+        ],
+    )
 
-# > Save and rebuild the DAG
-saved = created.to_json()
+    # > Create the DAG
+    created = await dag.aio_create()
 
-rebuilt = hatchet.dynamic_dags.from_json(
-    saved, tasks=[dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped]
-)
+    # > Save and rebuild the DAG
+    saved = created.to_json()
 
-# > Run the DAG
-result = rebuilt.run(DynamicDagInput(name="Hatchet"))
+    rebuilt = hatchet.dynamic_dags.from_json(
+        saved, tasks=[dynamic_dag_greet, dynamic_dag_shout, dynamic_dag_skipped]
+    )
 
-greeting = rebuilt.get_task_output(result, dynamic_dag_greet)
+    # > Run the DAG
+    result = await rebuilt.aio_run(DynamicDagInput(name="Hatchet"))
 
-print(greeting.message)
+    greeting = rebuilt.get_task_output(result, dynamic_dag_greet)
+
+    print(greeting.message)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

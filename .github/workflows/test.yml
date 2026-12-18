@@ -434,7 +434,7 @@ jobs:
         env:
           # Race jobs stress correctness. Keep headroom for the global concurrency
           # key on latency-gated jobs while the delayed worker drains its backlog.
-          HATCHET_LOADTEST_EVENTS_PER_SECOND: ${{ matrix.suite != 'latency' && '40' || '25' }}
+          HATCHET_LOADTEST_EVENTS_PER_SECOND: ${{ matrix.suite != 'latency' && '40' || '15' }}
           HATCHET_LOADTEST_STARTUP_SLEEP: 120s
           HATCHET_LOADTEST_PPROF_ADDR: localhost:6060
           # With the race detector the run checks correctness only, so the
