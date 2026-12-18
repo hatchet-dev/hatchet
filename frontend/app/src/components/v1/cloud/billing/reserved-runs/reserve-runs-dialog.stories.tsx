@@ -5,7 +5,7 @@ import {
   USAGE,
   quoteFor,
 } from './fixtures';
-import { quarterlyPremiumPercent } from './reservation-options';
+import { yearlyDiscountPercent } from './reservation-options';
 import type { ReserveRunsDialogProps } from './reserve-runs-dialog';
 import { ReserveRunsDialog } from './reserve-runs-dialog';
 import type { ReservationQuote } from './types';
@@ -44,7 +44,7 @@ const meta = {
     recommendedOptionId: RECOMMENDED_ID,
     usage: USAGE,
     salesTier: SALES_TIER,
-    quarterlyPremiumPercent: quarterlyPremiumPercent(OPTIONS),
+    yearlyDiscountPercent: yearlyDiscountPercent(OPTIONS),
     onReview: fn(),
     onConfirm: fn(),
     onContactSales: fn(),

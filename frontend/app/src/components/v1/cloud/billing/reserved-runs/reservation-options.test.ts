@@ -9,7 +9,7 @@ import type {
 import {
   buildReservationOptions,
   previousMonthWindow,
-  quarterlyPremiumPercent,
+  yearlyDiscountPercent,
   recommendedOptionId,
   toCurrentReservation,
 } from './reservation-options';
@@ -106,7 +106,7 @@ test('builds pay as you go and reservation options from plan prices', () => {
     yearly: 115_640,
   });
   assert.equal(recommendedOptionId(options), 'reserved_40000000');
-  assert.equal(quarterlyPremiumPercent(options), 11);
+  assert.equal(yearlyDiscountPercent(options), 10);
 });
 
 test('skips a size missing one of its terms', () => {

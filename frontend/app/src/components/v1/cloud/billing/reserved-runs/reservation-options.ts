@@ -132,16 +132,16 @@ export function recommendedOptionId(
   return best?.id;
 }
 
-export function quarterlyPremiumPercent(
+export function yearlyDiscountPercent(
   options: ReservationOption[],
 ): number | undefined {
   const reserved = options.find((o) => o.reservedRuns > 0);
-  if (!reserved || reserved.monthlyBaseCents.yearly === 0) {
+  if (!reserved || reserved.monthlyBaseCents.quarterly === 0) {
     return undefined;
   }
   return Math.round(
-    (reserved.monthlyBaseCents.quarterly / reserved.monthlyBaseCents.yearly -
-      1) *
+    (1 -
+      reserved.monthlyBaseCents.yearly / reserved.monthlyBaseCents.quarterly) *
       100,
   );
 }

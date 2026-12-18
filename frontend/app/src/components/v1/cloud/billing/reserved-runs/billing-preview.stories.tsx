@@ -10,7 +10,7 @@ import {
 } from './fixtures';
 import type { PlanReservation } from './pay-as-you-go-plan-card';
 import { PayAsYouGoPlanCard } from './pay-as-you-go-plan-card';
-import { quarterlyPremiumPercent } from './reservation-options';
+import { yearlyDiscountPercent } from './reservation-options';
 import { ReservationSavingsAlert } from './reservation-savings-alert';
 import { ReserveRunsDialog } from './reserve-runs-dialog';
 import type { CurrentReservation, ReservationQuote } from './types';
@@ -88,7 +88,7 @@ function BillingPreview({
         recommendedOptionId={planReservation ? undefined : RECOMMENDED_ID}
         usage={USAGE}
         salesTier={SALES_TIER}
-        quarterlyPremiumPercent={quarterlyPremiumPercent(OPTIONS)}
+        yearlyDiscountPercent={yearlyDiscountPercent(OPTIONS)}
         quote={quote}
         onReview={(selection) => {
           setQuote(null);
