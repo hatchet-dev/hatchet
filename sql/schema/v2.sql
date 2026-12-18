@@ -104,8 +104,9 @@ BEGIN
         RETURN 0;
     END IF;
 
-    lowerBound := v2_uuid7_lower_bound(targetDate::timestamptz);
-    upperBound := v2_uuid7_lower_bound((targetDate + INTERVAL '1 day')::timestamptz);
+    -- UTC midnight whatever the session's TimeZone: a plain cast to timestamptz would use it
+    lowerBound := v2_uuid7_lower_bound(targetDate::timestamp AT TIME ZONE 'UTC');
+    upperBound := v2_uuid7_lower_bound((targetDate + 1)::timestamp AT TIME ZONE 'UTC');
 
     EXECUTE format('CREATE TABLE %I (LIKE %I INCLUDING INDEXES INCLUDING CONSTRAINTS)', newTableName, targetTableName);
     EXECUTE format('ALTER TABLE %I SET (
@@ -153,7 +154,7 @@ BEGIN
         autovacuum_vacuum_cost_delay = ''10'',
         autovacuum_vacuum_cost_limit = ''1000''
     )', newTableName, fillfactor);
-    EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', targetTableName, newTableName, targetDate::timestamptz, (targetDate + 1)::timestamptz);
+    EXECUTE format('ALTER TABLE %I ATTACH PARTITION %I FOR VALUES FROM (%L) TO (%L)', targetTableName, newTableName, targetDate::timestamp AT TIME ZONE 'UTC', (targetDate + 1)::timestamp AT TIME ZONE 'UTC');
 
     RETURN 1;
 END;
