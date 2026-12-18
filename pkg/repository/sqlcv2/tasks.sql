@@ -444,15 +444,20 @@ WHERE
 
 -- name: GetIdempotencyKeyHolder :one
 -- The run that holds a key: the child a parent spawned under a spawn key, for a trigger that
--- repeats the spawn after the parent ended (FindChild). An expired key holds nothing.
+-- repeats the spawn after the parent ended (FindChild). An expired key holds nothing. The namespace
+-- row gives the surrogate, not the placement cache: a paused or migrating namespace is not placed
+-- but keeps its runs and their keys.
 SELECT
-    claimed_by_task_id
+    k.claimed_by_task_id
 FROM
-    v2_idempotency_key
+    v2_idempotency_key k
+JOIN
+    v2_tenant_namespace ns ON ns.id = k.tenant_namespace_id
 WHERE
-    tenant_namespace_id = @tenant_namespace_id::bigint
-    AND key = @key::text
-    AND expires_at > NOW();
+    ns.tenant_id = @tenant_id::uuid
+    AND ns.namespace = @namespace::text
+    AND k.key = @key::text
+    AND k.expires_at > NOW();
 
 -- name: ReleaseIdempotencyKey :batchexec
 -- v1's ReleaseIdempotencyKeys for one task, in the batch that finalizes it, before FinalizeTask
@@ -554,7 +559,7 @@ LIMIT 1;
 -- name: ListRunIDs :many
 -- The API's run list: the ids of a tenant's runs created in [id_from, id_until), live or finalized,
 -- newest first. Runs are DAG runs and standalone tasks, or with only_tasks every task but a DAG
--- run. statuses are v1's (QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED); additional_metadata
+-- run. statuses are v1's (QUEUED, RUNNING, EVICTED, COMPLETED, FAILED, CANCELLED); additional_metadata
 -- must be contained in the run's. task_version_ids are workflow ids: a run matches when its
 -- version, or its DAG's, has the name of one of them, whatever its version.
 WITH candidates AS (
@@ -613,6 +618,7 @@ WHERE
             -- a DAG run is held by its operator from its assignment on, and queued until a step starts
             WHEN c.root_task_id = c.id AND EXISTS (SELECT 1 FROM v2_dag_version d WHERE d.task_version_id = v.id) THEN CASE WHEN c.first_step_started_at IS NULL THEN 'QUEUED' ELSE 'RUNNING' END
             WHEN c.status IN ('ASSIGNED', 'RUNNING') THEN 'RUNNING'
+            WHEN c.status = 'EVICTED' THEN 'EVICTED'
             ELSE 'QUEUED'
         END = ANY(sqlc.narg('statuses')::text[])
     )

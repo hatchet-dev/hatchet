@@ -1244,20 +1244,10 @@ func (r *viewController) FindChild(ctx context.Context, tenantID, parentID uuid.
 		namespace = parents[0].Namespace
 	}
 
-	// the key is on the namespace surrogate; a namespace that is not placed has no runs, so no child
-	place, err := r.partitions.Resolve(ctx, tenantID, namespace)
-
-	if err != nil {
-		if errors.Is(err, ErrNamespaceNotPlaced) {
-			return uuid.Nil, false, nil
-		}
-
-		return uuid.Nil, false, err
-	}
-
 	holder, err := r.queries.GetIdempotencyKeyHolder(ctx, r.pool, sqlcv2.GetIdempotencyKeyHolderParams{
-		TenantNamespaceID: place.TenantNamespaceID,
-		Key:               childClaimKey(parentID, spawnKey),
+		TenantID:  tenantID,
+		Namespace: namespace,
+		Key:       childClaimKey(parentID, spawnKey),
 	})
 
 	if err != nil {
