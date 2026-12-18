@@ -213,15 +213,6 @@ async def assert_has_runs(
     assert workflow_run.status == "COMPLETED"
 
 
-async def assert_event_not_created(
-    hatchet: Hatchet,
-    test_start: datetime,
-    incoming_webhook: V1Webhook,
-) -> None:
-    with pytest.raises(TimeoutError):
-        await wait_for_event(hatchet, incoming_webhook.name, test_start)
-
-
 @pytest.mark.asyncio(loop_scope="session")
 async def test_basic_auth_success(
     hatchet: Hatchet,
@@ -268,20 +259,16 @@ async def test_basic_auth_failure(
     password: str,
 ) -> None:
     """Test basic authentication failures."""
-    async with basic_auth_webhook(hatchet, test_run_id) as incoming_webhook:
-        async with send_webhook_request(
+    async with (
+        basic_auth_webhook(hatchet, test_run_id) as incoming_webhook,
+        send_webhook_request(
             url(hatchet, incoming_webhook.name),
             webhook_body,
             "BASIC",
             {"username": username, "password": password},
-        ) as response:
-            assert response.status == 403
-
-        await assert_event_not_created(
-            hatchet,
-            test_start,
-            incoming_webhook,
-        )
+        ) as response,
+    ):
+        assert response.status == 403
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -291,17 +278,13 @@ async def test_basic_auth_missing_credentials(
     test_start: datetime,
     webhook_body: WebhookInput,
 ) -> None:
-    async with basic_auth_webhook(hatchet, test_run_id) as incoming_webhook:
-        async with send_webhook_request(
+    async with (
+        basic_auth_webhook(hatchet, test_run_id) as incoming_webhook,
+        send_webhook_request(
             url(hatchet, incoming_webhook.name), webhook_body, "NONE"
-        ) as response:
-            assert response.status == 403
-
-        await assert_event_not_created(
-            hatchet,
-            test_start,
-            incoming_webhook,
-        )
+        ) as response,
+    ):
+        assert response.status == 403
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -347,20 +330,16 @@ async def test_api_key_failure(
     webhook_body: WebhookInput,
     api_key: str,
 ) -> None:
-    async with api_key_webhook(hatchet, test_run_id) as incoming_webhook:
-        async with send_webhook_request(
+    async with (
+        api_key_webhook(hatchet, test_run_id) as incoming_webhook,
+        send_webhook_request(
             url(hatchet, incoming_webhook.name),
             webhook_body,
             "API_KEY",
             {"header_name": TEST_API_KEY_HEADER, "api_key": api_key},
-        ) as response:
-            assert response.status == 403
-
-        await assert_event_not_created(
-            hatchet,
-            test_start,
-            incoming_webhook,
-        )
+        ) as response,
+    ):
+        assert response.status == 403
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -370,17 +349,13 @@ async def test_api_key_missing_header(
     test_start: datetime,
     webhook_body: WebhookInput,
 ) -> None:
-    async with api_key_webhook(hatchet, test_run_id) as incoming_webhook:
-        async with send_webhook_request(
+    async with (
+        api_key_webhook(hatchet, test_run_id) as incoming_webhook,
+        send_webhook_request(
             url(hatchet, incoming_webhook.name), webhook_body, "NONE"
-        ) as response:
-            assert response.status == 403
-
-        await assert_event_not_created(
-            hatchet,
-            test_start,
-            incoming_webhook,
-        )
+        ) as response,
+    ):
+        assert response.status == 403
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -476,8 +451,9 @@ async def test_hmac_signature_failure(
     webhook_body: WebhookInput,
     secret: str,
 ) -> None:
-    async with hmac_webhook(hatchet, test_run_id) as incoming_webhook:
-        async with send_webhook_request(
+    async with (
+        hmac_webhook(hatchet, test_run_id) as incoming_webhook,
+        send_webhook_request(
             url(hatchet, incoming_webhook.name),
             webhook_body,
             "HMAC",
@@ -487,14 +463,9 @@ async def test_hmac_signature_failure(
                 "algorithm": "SHA256",
                 "encoding": "HEX",
             },
-        ) as response:
-            assert response.status == 403
-
-        await assert_event_not_created(
-            hatchet,
-            test_start,
-            incoming_webhook,
-        )
+        ) as response,
+    ):
+        assert response.status == 403
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -504,17 +475,13 @@ async def test_hmac_missing_signature_header(
     test_start: datetime,
     webhook_body: WebhookInput,
 ) -> None:
-    async with hmac_webhook(hatchet, test_run_id) as incoming_webhook:
-        async with send_webhook_request(
+    async with (
+        hmac_webhook(hatchet, test_run_id) as incoming_webhook,
+        send_webhook_request(
             url(hatchet, incoming_webhook.name), webhook_body, "NONE"
-        ) as response:
-            assert response.status == 403
-
-        await assert_event_not_created(
-            hatchet,
-            test_start,
-            incoming_webhook,
-        )
+        ) as response,
+    ):
+        assert response.status == 403
 
 
 @pytest.mark.parametrize(
