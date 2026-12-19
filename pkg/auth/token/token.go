@@ -2,12 +2,14 @@ package token
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hashicorp/golang-lru/v2/expirable"
 	"github.com/jackc/pgx/v5"
 	"github.com/tink-crypto/tink-go/jwt"
 
@@ -31,11 +33,26 @@ type TokenOpts struct {
 	GRPCBroadcastAddress string
 }
 
+// verifiedTTL and verifiedTokens bound how long and how many verified tokens are remembered.
+const (
+	verifiedTTL    = 5 * time.Minute
+	verifiedTokens = 10000
+)
+
 type jwtManagerImpl struct {
 	encryption encryption.EncryptionService
 	opts       *TokenOpts
 	tokenRepo  v1.APITokenRepository
 	verifier   jwt.Verifier
+	// verified are the tokens whose signature and claims checked out, by the token's SHA-256
+	verified *expirable.LRU[[sha256.Size]byte, verifiedClaims]
+}
+
+// verifiedClaims is what a verified token says, good until expiresAt.
+type verifiedClaims struct {
+	tenantID  uuid.UUID
+	tokenID   uuid.UUID
+	expiresAt time.Time
 }
 
 func NewJWTManager(encryptionSvc encryption.EncryptionService, tokenRepo v1.APITokenRepository, opts *TokenOpts) (JWTManager, error) {
@@ -50,6 +67,7 @@ func NewJWTManager(encryptionSvc encryption.EncryptionService, tokenRepo v1.APIT
 		opts:       opts,
 		tokenRepo:  tokenRepo,
 		verifier:   verifier,
+		verified:   expirable.NewLRU[[sha256.Size]byte, verifiedClaims](verifiedTokens, nil, verifiedTTL),
 	}, nil
 }
 
@@ -209,58 +227,14 @@ func (j *jwtManagerImpl) GenerateTenantToken(ctx context.Context, tenantId uuid.
 }
 
 func (j *jwtManagerImpl) ValidateTenantToken(ctx context.Context, token string) (tenantId uuid.UUID, tokenUUID uuid.UUID, err error) {
-	// Verify the signed token.
-	audience := j.opts.Audience
-
-	validator, err := jwt.NewValidator(&jwt.ValidatorOpts{
-		ExpectedAudience:      &audience,
-		ExpectedIssuer:        &j.opts.Issuer,
-		FixedNow:              time.Now(),
-		ExpectIssuedInThePast: true,
-	})
+	claims, err := j.verify(token)
 
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("failed to create JWT Validator: %v", err)
+		return uuid.Nil, uuid.Nil, err
 	}
 
-	verifiedJwt, err := j.verifier.VerifyAndDecode(token, validator)
-
-	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("failed to verify and decode JWT: %v", err)
-	}
-
-	// Read the token from the database and make sure it's not revoked
-	if hasTokenId := verifiedJwt.HasStringClaim("token_id"); !hasTokenId {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("token does not have token_id claim")
-	}
-
-	tokenId, err := verifiedJwt.StringClaim("token_id")
-
-	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("failed to read token_id claim: %v", err)
-	}
-
-	tokenIdUuid, err := uuid.Parse(tokenId)
-
-	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("failed to parse token_id claim: %v", err)
-	}
-
-	// ensure the current server url matches the token, if present
-	if hasServerURL := verifiedJwt.HasStringClaim("server_url"); hasServerURL {
-		serverURL, err := verifiedJwt.StringClaim("server_url")
-
-		if err != nil {
-			return uuid.Nil, uuid.Nil, fmt.Errorf("failed to read server_url claim: %v", err)
-		}
-
-		if serverURL != j.opts.ServerURL {
-			return uuid.Nil, uuid.Nil, fmt.Errorf("server_url claim does not match")
-		}
-	}
-
-	// read the token from the database
-	dbToken, err := j.tokenRepo.GetAPITokenById(ctx, tokenIdUuid)
+	// revocation and expiry come from the row on every call: only the signature check is cached
+	dbToken, err := j.tokenRepo.GetAPITokenById(ctx, claims.tokenID)
 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, uuid.Nil, fmt.Errorf("token does not exist: %w", err)
@@ -278,28 +252,99 @@ func (j *jwtManagerImpl) ValidateTenantToken(ctx context.Context, token string) 
 		return uuid.Nil, uuid.Nil, fmt.Errorf("token has expired")
 	}
 
-	// ensure the subject of the token matches the tenantId
+	if dbToken.TenantId == nil || *dbToken.TenantId != claims.tenantID {
+		return uuid.Nil, uuid.Nil, fmt.Errorf("subject claim does not match token tenant_id")
+	}
+
+	return claims.tenantID, dbToken.ID, nil
+}
+
+// verify checks the token's signature and claims. A token that verified once is remembered until
+// its own expiry, at most verifiedTTL: an ECDSA verification on every RPC is most of a unary
+// call's CPU, and nothing it checks can change for the same token bytes.
+func (j *jwtManagerImpl) verify(token string) (verifiedClaims, error) {
+	key := sha256.Sum256([]byte(token))
+	now := time.Now()
+
+	if c, ok := j.verified.Get(key); ok && now.Before(c.expiresAt) {
+		return c, nil
+	}
+
+	audience := j.opts.Audience
+
+	validator, err := jwt.NewValidator(&jwt.ValidatorOpts{
+		ExpectedAudience:      &audience,
+		ExpectedIssuer:        &j.opts.Issuer,
+		FixedNow:              now,
+		ExpectIssuedInThePast: true,
+	})
+
+	if err != nil {
+		return verifiedClaims{}, fmt.Errorf("failed to create JWT Validator: %v", err)
+	}
+
+	verifiedJwt, err := j.verifier.VerifyAndDecode(token, validator)
+
+	if err != nil {
+		return verifiedClaims{}, fmt.Errorf("failed to verify and decode JWT: %v", err)
+	}
+
+	if hasTokenId := verifiedJwt.HasStringClaim("token_id"); !hasTokenId {
+		return verifiedClaims{}, fmt.Errorf("token does not have token_id claim")
+	}
+
+	tokenId, err := verifiedJwt.StringClaim("token_id")
+
+	if err != nil {
+		return verifiedClaims{}, fmt.Errorf("failed to read token_id claim: %v", err)
+	}
+
+	tokenIdUuid, err := uuid.Parse(tokenId)
+
+	if err != nil {
+		return verifiedClaims{}, fmt.Errorf("failed to parse token_id claim: %v", err)
+	}
+
+	// ensure the current server url matches the token, if present
+	if hasServerURL := verifiedJwt.HasStringClaim("server_url"); hasServerURL {
+		serverURL, err := verifiedJwt.StringClaim("server_url")
+
+		if err != nil {
+			return verifiedClaims{}, fmt.Errorf("failed to read server_url claim: %v", err)
+		}
+
+		if serverURL != j.opts.ServerURL {
+			return verifiedClaims{}, fmt.Errorf("server_url claim does not match")
+		}
+	}
+
 	if hasSubject := verifiedJwt.HasSubject(); !hasSubject {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("token does not have subject claim")
+		return verifiedClaims{}, fmt.Errorf("token does not have subject claim")
 	}
 
 	subject, err := verifiedJwt.Subject()
 
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("failed to read subject claim: %v", err)
+		return verifiedClaims{}, fmt.Errorf("failed to read subject claim: %v", err)
 	}
 
 	parsedSubject, err := uuid.Parse(subject)
 
 	if err != nil {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("failed to parse subject claim: %v", err)
+		return verifiedClaims{}, fmt.Errorf("failed to parse subject claim: %v", err)
 	}
 
-	if dbToken.TenantId == nil || *dbToken.TenantId != parsedSubject {
-		return uuid.Nil, uuid.Nil, fmt.Errorf("subject claim does not match token tenant_id")
+	c := verifiedClaims{tenantID: parsedSubject, tokenID: tokenIdUuid, expiresAt: now.Add(verifiedTTL)}
+
+	if verifiedJwt.HasExpiration() {
+		if exp, err := verifiedJwt.ExpiresAt(); err == nil && exp.Before(c.expiresAt) {
+			c.expiresAt = exp
+		}
 	}
 
-	return parsedSubject, dbToken.ID, nil
+	j.verified.Add(key, c)
+
+	return c, nil
 }
 
 func (j *jwtManagerImpl) getJWTOptionsForTenant(tenantId uuid.UUID, id *uuid.UUID, expires *time.Time) (tokenId uuid.UUID, expiresAt time.Time, opts *jwt.RawJWTOptions) {

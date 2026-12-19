@@ -42,6 +42,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.4
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/kballard/go-shellquote v0.0.0-20180428030007-95032a82bc51
+	github.com/klauspost/compress v1.20.5
 	github.com/labstack/echo/v4 v4.16.6
 	github.com/mattn/go-runewidth v0.0.32
 	github.com/moby/moby/api v1.57.1
@@ -192,7 +193,6 @@ require (
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kisielk/og-rek v1.3.0 // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/labstack/gommon v0.5.0 // indirect
