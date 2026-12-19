@@ -142,7 +142,7 @@ func startTestServerWithRepo(t *testing.T, l *zerolog.Logger, limit rate.Limit, 
 		propagation.TraceContext{},
 	)
 
-	sc := &server.ServerConfig{Layer: &database.Layer{V1: repo}}
+	sc := &server.ServerConfig{Layer: &database.Layer{V1: repo}, V2: fakeV2Repository{}}
 	sc.Logger = l
 	sc.Auth.JWTManager = ts.jwt
 

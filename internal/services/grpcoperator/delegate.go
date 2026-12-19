@@ -8,6 +8,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/dispatcher/contracts"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -20,6 +21,10 @@ func (s *OperatorServiceImpl) SendStepActionEvent(ctx context.Context, req *cont
 
 	if err != nil {
 		return nil, err
+	}
+
+	if routing.IsV2(ctx) {
+		return s.sendStepActionEventV2(ctx, tenant, req)
 	}
 
 	return s.svc.SendStepActionEvent(ctx, tenant, op, req)
@@ -36,6 +41,10 @@ func (s *OperatorServiceImpl) DurableTask(ctx context.Context, stream *connect.B
 
 	if err != nil {
 		return err
+	}
+
+	if routing.IsV2(ctx) {
+		return s.durableTaskV2(ctx, tenant, stream)
 	}
 
 	return s.durableTask(ctx, stream, tenant, op)

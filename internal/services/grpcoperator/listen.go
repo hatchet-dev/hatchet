@@ -11,6 +11,7 @@ import (
 
 	"github.com/hatchet-dev/hatchet/internal/services/operatorsvc"
 	v1contracts "github.com/hatchet-dev/hatchet/internal/services/shared/proto/v1"
+	"github.com/hatchet-dev/hatchet/internal/services/shared/routing"
 	"github.com/hatchet-dev/hatchet/internal/services/shared/rpcstream"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv1"
 )
@@ -32,6 +33,10 @@ func (s *OperatorServiceImpl) Listen(ctx context.Context, stream *connect.BidiSt
 
 	if err != nil {
 		return err
+	}
+
+	if routing.IsV2(ctx) {
+		return s.listenV2(ctx, tenant, stream)
 	}
 
 	return s.listen(ctx, stream, tenant, op)

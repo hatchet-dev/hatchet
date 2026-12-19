@@ -69,7 +69,7 @@ func newTestHost(t *testing.T, o hostOpts) *testHost {
 
 	hostOpts := []hostinproc.Opt{
 		hostinproc.WithService(svc),
-		hostinproc.WithTenantStore(operatorsvctest.NewTenantStore(tenant)),
+		hostinproc.WithTenantStore(operatorsvctest.NewTenantStore(tenant), func(uuid.UUID) bool { return false }),
 		hostinproc.WithHeartbeatStore(workers),
 		hostinproc.WithLogger(&l),
 		hostinproc.WithHeartbeatInterval(time.Hour),

@@ -60,6 +60,7 @@ import (
 	"github.com/hatchet-dev/hatchet/internal/msgqueue/rabbitmq"
 	clientv1 "github.com/hatchet-dev/hatchet/pkg/client/v1"
 	repov1 "github.com/hatchet-dev/hatchet/pkg/repository"
+	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
 // LoadDatabaseConfigFile loads the database config file via viper
@@ -578,6 +579,17 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	l := logger.NewStdErr(&cf.Logger, "server")
 	queueLogger := logger.NewStdErr(&cf.AdditionalLoggers.Queue, "queue")
 
+	v2, cleanupV2, err := repov2.NewRepository(context.Background(), dc.Pool, &l)
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not initialize v2 repository: %w", err)
+	}
+
+	defer func() {
+		if err != nil {
+			cleanupV2()
+		}
+	}()
+
 	tls, err := loaderutils.LoadServerTLSConfig(&cf.TLS)
 
 	if err != nil {
@@ -979,6 +991,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 	cleanup = func() error {
 		l.Debug().Msg("cleaning up server config")
 
+		cleanupV2()
 		cleanupSecurityCheck()
 
 		cleanupOutbox()
@@ -1083,6 +1096,7 @@ func createControllerLayer(dc *database.Layer, cf *server.ServerConfigFile, vers
 		EnableDataRetention:    cf.EnableDataRetention,
 		EnableWorkerRetention:  cf.EnableWorkerRetention,
 		SchedulingPoolV1:       schedulingPoolV1,
+		V2:                     v2,
 		AuditLogOutbox:         repov1.NewAuditLogOutbox(outbox, dc.Pool),
 		Version:                version,
 		Sampling:               cf.Sampling,

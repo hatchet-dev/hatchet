@@ -53,7 +53,7 @@ func startOperatorClaimer(sc *server.ServerConfig, d *dispatcher.DispatcherImpl,
 
 	host, err := hostinproc.New(
 		hostinproc.WithService(svc),
-		hostinproc.WithTenantStore(sc.V1.Tenant()),
+		hostinproc.WithTenantStore(sc.V1.Tenant(), sc.V2.Tenants().IsV2),
 		hostinproc.WithHeartbeatStore(sc.V1.Workers()),
 		hostinproc.WithAdminService(adminv1Svc),
 		hostinproc.WithWorkflowStore(sc.V1.Workflows()),
