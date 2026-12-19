@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -15,135 +14,8 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// MaxInlineInput is the largest task input that rides in the assignment message; a larger one is
-// read from the log by the dispatcher.
-const MaxInlineInput = 4096
-
-// Assignment is one scheduling decision: the task goes to the worker, through the process that
-// holds the worker's stream.
-type Assignment struct {
-	TaskID    uuid.UUID
-	WorkerID  uuid.UUID
-	ProcessID uuid.UUID
-	// Attempt is the attempt the task is on
-	Attempt   int32
-	IsDurable bool
-	// InvocationCount is the invocation this assignment starts (durable tasks)
-	InvocationCount int32
-	// the task's TASK_CREATED event, which holds its input
-	CreatedChunkID int64
-	CreatedEventID int64
-	Waiter         *Waiter
-	Trace          map[string]string
-	// the concurrency slots the assignment holds and the rate-limit units it consumes
-	ConcurrencyHeld []HeldSlot
-	RateLimits      []AdmittedUnits
-	// ExecutionTimeout is how long the assignment may run, zero for no limit
-	ExecutionTimeout time.Duration
-}
-
-// Fail fails an assignment as a worker's failure would: one that ran past its execution deadline,
-// retried while the task has a retry left, or one whose worker died once the task had used up its
-// reassignments, not retried. A worker running it is told to stop.
-type Fail struct {
-	Assignment
-	Message   string
-	Reason    string
-	Retryable bool
-}
-
-// Cancel is the scheduler cancelling a task its concurrency strategy turned away: the task is
-// finalized CANCELLED on the attempt it was decided on, and a worker running it is told to stop.
-type Cancel struct {
-	TaskID    uuid.UUID
-	Attempt   int32
-	IsDurable bool
-	Waiter    *Waiter
-	Reason    string
-	// WorkerID and ProcessID are set when the task is assigned
-	WorkerID  uuid.UUID
-	ProcessID uuid.UUID
-}
-
-// Requeue gives up on a task's assignment: the attempt it abandons and why.
-type Requeue struct {
-	TaskID  uuid.UUID
-	Attempt int32
-	Reason  RequeueReason
-}
-
-// WorkerDown is the scheduler's liveness verdict on a worker UP on the process.
-type WorkerDown struct {
-	WorkerID  uuid.UUID
-	ProcessID uuid.UUID
-	Reason    WorkerDownReason
-	// LastHeartbeatAt is set for a heartbeat_timeout verdict
-	LastHeartbeatAt time.Time
-}
-
-// WaitSatisfied is the scheduler satisfying a durable task's wait on sleeps and user events: Result
-// is the body of its DURABLE_ENTRY_SATISFIED, what the worker gets.
-type WaitSatisfied struct {
-	TaskID uuid.UUID
-	NodeID int64
-	Result []byte
-	// Events are the user events that satisfied conditions, whose payloads the result gets
-	Events []WaitEvent
-}
-
-// WaitMatched is the scheduler recording that a user event satisfied a condition of a wait that
-// stays open, so a scheduler taking over has the condition's or-group satisfied.
-type WaitMatched struct {
-	TaskID    uuid.UUID
-	NodeID    int64
-	OrGroupID uuid.UUID
-	// Action, ReadableDataKey and EventKey are the condition's, which the row is found by
-	Action          string
-	ReadableDataKey string
-	EventKey        string
-	Event           WaitEvent
-}
-
-// WaitEvent is a user event that satisfied a wait's condition.
-type WaitEvent struct {
-	Action          string
-	ReadableDataKey string
-	ChunkID         int64
-	TopicID         uuid.UUID
-	EventID         int64
-}
-
-// Decisions is one pass of a namespace's scheduler, in the order it is written.
-type Decisions struct {
-	Verdicts    []WorkerDown
-	Lost        []Assignment
-	Requeues    []Requeue
-	Waits       []WaitSatisfied
-	Matches     []WaitMatched
-	Assignments []Assignment
-	Cancels     []Cancel
-	Fails       []Fail
-}
-
 func (d Decisions) Len() int {
 	return len(d.Verdicts) + len(d.Lost) + len(d.Requeues) + len(d.Waits) + len(d.Matches) + len(d.Assignments) + len(d.Cancels) + len(d.Fails)
-}
-
-// PassContext is where and for whom a pass writes. Now is the instant its decisions were made for:
-// the `at` of every event it appends, so the deadlines the scheduler derives from those events do
-// not depend on when the pass ran.
-type PassContext struct {
-	Placement Placement
-	Namespace Namespace
-	// ProcessID and Grant are the partition's owner and its claim, which the pass is fenced on
-	ProcessID uuid.UUID
-	Grant     Grant
-	Now       time.Time
-}
-
-// Written is what a pass wrote: the events of its decisions that were written, in id order.
-type Written struct {
-	Events []EventRow
 }
 
 // WriteDecisions writes a pass as one write (write.go), fenced on the partition's claim. Each
@@ -159,12 +31,6 @@ func (r *schedulerRepository) WriteDecisions(ctx context.Context, pc PassContext
 	}
 
 	return written[0], nil
-}
-
-// PassWrite is one namespace's pass in a WriteDecisionsMany.
-type PassWrite struct {
-	Pass      PassContext
-	Decisions Decisions
 }
 
 // WriteDecisionsMany writes the passes of several namespaces of one partition as one write,
@@ -307,16 +173,6 @@ func (r *schedulerRepository) passOps(ctx context.Context, pc PassContext, d Dec
 	return ps, ops, nil
 }
 
-// pass is one write being built by WriteDecisions.
-type pass struct {
-	PassContext
-	r  *schedulerRepository
-	vc *viewController
-	// sends build each applied op's dispatch messages once the write has committed
-	sends    []func()
-	messages map[uuid.UUID][]*DispatchMessage
-}
-
 func (ps *pass) push(processID uuid.UUID, msg *DispatchMessage) {
 	ps.messages[processID] = append(ps.messages[processID], msg)
 }
@@ -445,123 +301,6 @@ func (ps *pass) requeue(ctx context.Context, q Requeue) *writeOp {
 	}
 
 	return op
-}
-
-// satisfyWait writes the wait's DURABLE_ENTRY_SATISFIED, which holds only while its conditions are
-// still there: the task is not final and the wait was not satisfied already. The worker is told
-// once the scheduler has read the event back.
-func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, error) {
-	result, err := ps.waitResult(ctx, ws)
-
-	if err != nil {
-		return nil, err
-	}
-
-	op := &writeOp{locks: locks{durables: []uuid.UUID{ws.TaskID}, waits: []waitNode{{taskID: ws.TaskID, nodeID: ws.NodeID}}}, quiet: true}
-
-	op.guard = func(s *lockedRows) error {
-		return s.satisfyWait(ws.TaskID, ws.NodeID)
-	}
-
-	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
-		header := DurableEntryHeader{NodeID: ws.NodeID, Order: s.nextSatisfiedOrder(ws.TaskID), Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
-
-		if err := w.append(ctx, ps.vc.log, p, ws.TaskID, EventKindDurableEntrySatisfied, header, result); err != nil {
-			return err
-		}
-
-		// its returned order is the header's, which the scheduler reads from the event
-		ps.r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
-			EventSequence: ps.Placement.EventSequence,
-			ChunkID:       ps.Placement.ChunkID,
-			TaskID:        ws.TaskID,
-		}})
-
-		ps.r.queries.DeleteWaitNode(ctx, p.DB(), []sqlcv2.DeleteWaitNodeParams{{TaskID: ws.TaskID, NodeID: ws.NodeID}})
-
-		return nil
-	}
-
-	return op, nil
-}
-
-// matchWait writes the WAIT_CONDITION_MATCHED, which holds only while the wait still has
-// conditions: the task is not final and the wait was not satisfied.
-func (ps *pass) matchWait(ctx context.Context, wm WaitMatched) *writeOp {
-	op := &writeOp{locks: locks{durables: []uuid.UUID{wm.TaskID}, waits: []waitNode{{taskID: wm.TaskID, nodeID: wm.NodeID}}}, quiet: true}
-
-	op.guard = func(s *lockedRows) error {
-		return s.matchWait(wm.TaskID, wm.NodeID)
-	}
-
-	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
-		header := WaitConditionMatchedHeader{
-			NodeID:          wm.NodeID,
-			OrGroupID:       wm.OrGroupID,
-			Action:          wm.Action,
-			ReadableDataKey: wm.ReadableDataKey,
-			EventKey:        wm.EventKey,
-			ChunkID:         wm.Event.ChunkID,
-			TopicID:         wm.Event.TopicID,
-			EventID:         wm.Event.EventID,
-		}
-
-		if err := w.append(ctx, ps.vc.log, p, wm.TaskID, EventKindWaitConditionMatched, header, nil); err != nil {
-			return err
-		}
-
-		ps.r.queries.MarkWaitConditionMatched(ctx, p.DB(), []sqlcv2.MarkWaitConditionMatchedParams{{
-			MatchedChunkID:  wm.Event.ChunkID,
-			MatchedTopicID:  wm.Event.TopicID,
-			MatchedEventID:  wm.Event.EventID,
-			TaskID:          wm.TaskID,
-			NodeID:          wm.NodeID,
-			OrGroupID:       wm.OrGroupID,
-			Action:          sqlcv2.V2WaitAction(wm.Action),
-			ReadableDataKey: wm.ReadableDataKey,
-			EventKey:        wm.EventKey,
-		}})
-
-		return nil
-	}
-
-	return op
-}
-
-// waitResult is the wait's result with the payload of each user event that satisfied it, in v1's
-// shape: under the condition's action and readable key.
-func (ps *pass) waitResult(ctx context.Context, ws WaitSatisfied) ([]byte, error) {
-	if len(ws.Events) == 0 {
-		return ws.Result, nil
-	}
-
-	out := make(map[string]map[string][]json.RawMessage)
-
-	if len(ws.Result) > 0 {
-		if err := json.Unmarshal(ws.Result, &out); err != nil {
-			return nil, err
-		}
-	}
-
-	for _, ev := range ws.Events {
-		_, body, err := ps.r.views.ReadEvent(ctx, ps.Placement.TenantNamespaceID, []int64{ev.ChunkID}, ev.TopicID, ev.EventID)
-
-		if err != nil {
-			return nil, err
-		}
-
-		if len(body) == 0 {
-			body = []byte("{}")
-		}
-
-		if out[ev.Action] == nil {
-			out[ev.Action] = make(map[string][]json.RawMessage)
-		}
-
-		out[ev.Action][ev.ReadableDataKey] = append(out[ev.Action][ev.ReadableDataKey], body)
-	}
-
-	return json.Marshal(out)
 }
 
 // workerDown writes the verdict, which holds only while the worker is still UP on the process.

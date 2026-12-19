@@ -9,16 +9,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// PauseTaskVersionOpts is a pause or a resume of a definition. QueueTTL is how long a task of a
-// paused definition may stay queued before it is cancelled, zero for no limit; the behaviors are
-// what a paused definition does with its cron and scheduled runs.
-type PauseTaskVersionOpts struct {
-	Paused            bool
-	QueueTTL          time.Duration
-	CronBehavior      sqlcv2.V2PausedQueueBehavior
-	ScheduledBehavior sqlcv2.V2PausedQueueBehavior
-}
-
 // PauseTaskVersions pauses or resumes every version of the named definition and the definitions of
 // its steps, and appends TASK_VERSION_PAUSED for the scheduler. A pause of a paused definition
 // writes its settings again.
@@ -73,13 +63,6 @@ func (r *viewController) PauseTaskVersions(ctx context.Context, tenantID uuid.UU
 	}
 
 	return r.one(ctx, tenantID, place, op)
-}
-
-// PausedTaskVersion is a paused version in a scheduler snapshot.
-type PausedTaskVersion struct {
-	ID       uuid.UUID
-	PausedAt time.Time
-	QueueTTL time.Duration
 }
 
 func pausedTaskVersions(rows []*sqlcv2.ListPausedTaskVersionsRow) []PausedTaskVersion {

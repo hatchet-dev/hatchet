@@ -2,48 +2,13 @@ package v2
 
 import (
 	"context"
-	"errors"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// maxWriteDecisions is how many decisions one write takes from the queue at most. Row-lock waits
-// against the workers' reports grow with the write's size, and past about 20 a larger write gains
-// no throughput.
-const maxWriteDecisions = 20
-
-// passWriters is how many writes a partition's writer has in flight at once: a write that waits on
-// the database holds up only the passes it took, and the others go on in the remaining writes.
-const passWriters = 10
-
-var errWriterStopped = errors.New("the partition's writer has stopped")
-
-// passWriter writes a partition's passes with passWriters loops on one queue. Each write takes every
-// pass queued while its loop was busy, so a slower database means larger writes. A pass goes to
-// whichever loop is free. The loops need no coordination: a namespace has one pass in flight, and
-// different namespaces' passes touch different rows.
-type passWriter struct {
-	repo  repov2.Repository
-	stats *writeStats
-	in    chan *passRequest
-	done  chan struct{}
-}
-
-type passRequest struct {
-	write  repov2.PassWrite
-	result chan passResult
-}
-
-type passResult struct {
-	written repov2.Written
-	err     error
-}
-
-func newPassWriter(repo repov2.Repository, stats *writeStats) *passWriter {
-	return &passWriter{repo: repo, stats: stats, in: make(chan *passRequest), done: make(chan struct{})}
+func newPassWriter(repo repov2.Repository) *passWriter {
+	return &passWriter{repo: repo, in: make(chan *passRequest), done: make(chan struct{})}
 }
 
 func (w *passWriter) run(ctx context.Context) {
@@ -89,9 +54,7 @@ func (w *passWriter) loop(ctx context.Context) {
 			writes[i] = req.write
 		}
 
-		start := time.Now()
 		written, err := w.repo.Scheduler().WriteDecisionsMany(ctx, writes)
-		w.stats.wrote(len(batch), decisions, time.Since(start))
 
 		for i, req := range batch {
 			if err != nil {
@@ -127,20 +90,4 @@ func (w *passWriter) write(ctx context.Context, pw repov2.PassWrite) (repov2.Wri
 			return repov2.Written{}, errWriterStopped
 		}
 	}
-}
-
-// writeStats is what the pool's writers wrote since the last report.
-type writeStats struct {
-	writes    atomic.Int64
-	passes    atomic.Int64
-	decisions atomic.Int64
-	busy      atomic.Int64
-}
-
-// wrote counts one write, a transaction, of passes.
-func (s *writeStats) wrote(passes, decisions int, took time.Duration) {
-	s.writes.Add(1)
-	s.passes.Add(int64(passes))
-	s.decisions.Add(int64(decisions))
-	s.busy.Add(int64(took))
 }

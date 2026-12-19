@@ -8,29 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/rs/zerolog"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 )
-
-// wakeQueue publishes the process's wake-ups with what queued while the last publish ran packed
-// into one message per partition. On Postgres every notify commits under a database-wide lock and
-// holds a pool connection, so a notify per write batch, one per pushed event at ingest rates,
-// slows every transaction of the engine and holds back the scheduler's read of the log.
-type wakeQueue struct {
-	pubsub msgqueue.PubSub
-	l      *zerolog.Logger
-
-	mu      sync.Mutex
-	pending map[wakeKey][]EventRow
-	running bool
-}
-
-type wakeKey struct {
-	partitionID int16
-	// tenantID is for the message envelope only
-	tenantID uuid.UUID
-}
 
 func (q *wakeQueue) add(tenantID uuid.UUID, partitionID int16, rows []EventRow) {
 	q.mu.Lock()

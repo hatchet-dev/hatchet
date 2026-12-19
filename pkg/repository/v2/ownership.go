@@ -14,106 +14,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// Namespace is one (tenant, namespace) and the partition it is placed on.
-type Namespace struct {
-	// ID is the namespace's surrogate (v2_tenant_namespace.id), which its events carry
-	ID          int64
-	TenantID    uuid.UUID
-	Namespace   string
-	PartitionID int16
-}
-
-// RollPolicy is the engine's chunking configuration (not schema, see v2_partition).
-type RollPolicy struct {
-	// MaxRows rolls a chunk once this many event ids were handed out since it opened.
-	MaxRows int64
-	// MaxAge rolls a non-empty chunk older than this; zero disables it.
-	MaxAge time.Duration
-	// SealGrace is how long a rolled chunk stays open to late inserts, counted from the start of the
-	// roll's transaction: a roll that waited on a lock leaves writers that much less. An insert
-	// after the seal fails with V2C01.
-	SealGrace time.Duration
-}
-
-// Grant is one claim of a partition: the partition and the generation the claim gave it. Every
-// claim of a partition, by any process, bumps its generation, so a process's grant names one
-// uninterrupted stretch of its ownership: a process that loses a partition and claims it back holds
-// a new grant, and the fence refuses work decided under the old one.
-type Grant struct {
-	PartitionID int16
-	Generation  int64
-}
-
-// SchedulerRepository is the scheduling layer's database access to everything about partitions
-// (the process heartbeat, partition claims, namespace placement and chunk rolling), to the cursor
-// reads of its namespaces' logs and to the events of the scheduler's own decisions (scheduler.go).
-// Events that a user or a worker causes are written by the ViewController.
-type SchedulerRepository interface {
-	HeartbeatProcess(ctx context.Context, processID uuid.UUID, kind sqlcv2.V2ProcessKind, ttl time.Duration) error
-	DeleteProcess(ctx context.Context, processID uuid.UUID) error
-
-	// ClaimPartitions renews this scheduler's lease for ttl, takes its fair share of unowned
-	// partitions and returns everything it owns afterwards, ordered by partition, in one
-	// statement. It is a scheduler's only lease renewal: a scheduler counts toward the fair share
-	// only while its claims succeed.
-	ClaimPartitions(ctx context.Context, processID uuid.UUID, ttl time.Duration) ([]Grant, error)
-	ReleasePartitions(ctx context.Context, processID uuid.UUID) error
-	// ReleaseSomePartitions hands the given partitions back: the cooperative half of rebalancing.
-	ReleaseSomePartitions(ctx context.Context, processID uuid.UUID, partitionIDs []int16) error
-	// FairShare is how many partitions one live scheduler should own.
-	FairShare(ctx context.Context, partitions int) (int, error)
-
-	// PlaceTenants places the default namespace of every v2 tenant that has none yet.
-	PlaceTenants(ctx context.Context) error
-	ListNamespaces(ctx context.Context, partitionIDs []int16) ([]Namespace, error)
-
-	// LoadSnapshot is the owner's start: the horizon, each namespace's predecessor checkpoint and
-	// the views of the namespaces, in one repeatable-read transaction. Of the waits on sleeps alone
-	// it reads those with a sleep due before waitsUntil.
-	LoadSnapshot(ctx context.Context, partitionID int16, namespaces []Namespace, waitsUntil time.Time) (*PartitionSnapshot, error)
-	// ListWaitsDue reads every condition of the namespace's waits with a sleep due in [from, until).
-	ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error)
-	// PollNamespaces is one poll of the owner's reader on a partition: the cursor reads of every
-	// namespace it serves there, in one batch, in the order the safe rule needs.
-	PollNamespaces(ctx context.Context, partitionID int16, chunks []int64, cursors []NamespaceCursor, page int32) (*PollResult, error)
-
-	// Checkpoint moves each namespace's PRIMARY row of the process to its own applied position,
-	// inserting the rows of the new ones first, in one batch fenced on the grant (ErrNotOwner when
-	// the fence or the function refuses);
-	// DeleteDeadConsumers removes the rows of expired processes on the partitions, and
-	// DeleteConsumers the process's own rows on the partitions it releases.
-	Checkpoint(ctx context.Context, grant Grant, positions []NamespacePosition, processID uuid.UUID) error
-	DeleteDeadConsumers(ctx context.Context, partitionIDs []int16) error
-	DeleteConsumers(ctx context.Context, partitionIDs []int16, processID uuid.UUID) error
-
-	// WriteDecisions writes one pass of a namespace's decisions in one fenced batch and pushes what
-	// it wrote to the dispatchers; Push sends dispatch messages whose events are already committed.
-	WriteDecisions(ctx context.Context, pass PassContext, d Decisions) (Written, error)
-	// WriteDecisionsMany writes the passes of several namespaces of one partition as one fenced
-	// write and returns what each wrote, in order; an error means none of them wrote anything.
-	WriteDecisionsMany(ctx context.Context, writes []PassWrite) ([]Written, error)
-	Push(ctx context.Context, processID, tenantID uuid.UUID, msgs []*DispatchMessage)
-
-	// Fence runs the ownership assertion on db, which fails with ErrNotOwner when the process no
-	// longer holds the grant; a batch that acts for a partition runs it first.
-	Fence(ctx context.Context, db sqlcv2.DBTX, grant Grant, processID uuid.UUID) error
-
-	// RollChunks applies the roll policy to the partitions this process holds and seals chunks
-	// past their grace. Each roll is fenced on the process's grant.
-	RollChunks(ctx context.Context, processID uuid.UUID, grants []Grant, policy RollPolicy) (rolled int, err error)
-	// EnsureFinalizedPartitions creates the finalized view's daily partitions around today.
-	EnsureFinalizedPartitions(ctx context.Context) error
-}
-
-type schedulerRepository struct {
-	*sharedRepository
-	log EventLog
-	// views writes what the pass writes as a worker's report would: cancels, and DAG runs' steps
-	views    *viewController
-	pubsub   msgqueue.PubSub
-	dispatch dispatchQueue
-}
-
 func newSchedulerRepository(shared *sharedRepository, log EventLog, views *viewController, pubsub msgqueue.PubSub) SchedulerRepository {
 	return &schedulerRepository{sharedRepository: shared, log: log, views: views, pubsub: pubsub}
 }
@@ -208,9 +108,6 @@ func (r *schedulerRepository) ListNamespaces(ctx context.Context, partitionIDs [
 
 // ErrNotOwner is the fence's answer when another process owns the partition.
 var ErrNotOwner = errors.New("process does not own the partition")
-
-// notOwnerErrCode is the ERRCODE v2_assert_partition_owner raises with.
-const notOwnerErrCode = "V2P01"
 
 func (r *schedulerRepository) Fence(ctx context.Context, db sqlcv2.DBTX, grant Grant, processID uuid.UUID) error {
 	var err error

@@ -9,34 +9,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TaskEventType is the type of a task's event as the API reports it (v1's V1EventTypeOlap).
-type TaskEventType string
-
-const (
-	TaskEventQueued     TaskEventType = "QUEUED"
-	TaskEventAssigned   TaskEventType = "ASSIGNED"
-	TaskEventStarted    TaskEventType = "STARTED"
-	TaskEventFinished   TaskEventType = "FINISHED"
-	TaskEventFailed     TaskEventType = "FAILED"
-	TaskEventCancelled  TaskEventType = "CANCELLED"
-	TaskEventSkipped    TaskEventType = "SKIPPED"
-	TaskEventRetrying   TaskEventType = "RETRYING"
-	TaskEventReassigned TaskEventType = "REASSIGNED"
-)
-
-// TaskEvent is one event of a task's history, read from its topic.
-type TaskEvent struct {
-	// ID is the log event's; a retry's FAILED and RETRYING share it
-	ID         int64
-	TaskID     uuid.UUID
-	Type       TaskEventType
-	At         time.Time
-	Message    string
-	Error      *string
-	WorkerID   *uuid.UUID
-	RetryCount int32
-}
-
 // ListTaskEvents reads a task's history from its topic, oldest first. A retried attempt is a
 // FAILED event, then a RETRYING one.
 func (r *viewController) ListTaskEvents(ctx context.Context, tenantID, taskID uuid.UUID) ([]*TaskEvent, error) {

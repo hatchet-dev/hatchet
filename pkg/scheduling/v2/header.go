@@ -2,17 +2,25 @@ package v2
 
 import (
 	"container/list"
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
+	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/scheduling/v1/concurrency"
 )
 
-// The types of the in-memory scheduler. Their behaviour is in scheduler.go (the overview),
-// apply.go (events), decide.go (decisions) and the files named after each policy.
+// The package's types and constants. The in-memory scheduler's come first: their behaviour is in
+// scheduler.go (the overview), apply.go (events), decide.go (decisions), waits.go and the files
+// named after each policy. The process around it follows, outermost first, each section naming the
+// file its behaviour is in.
 
 const (
 	// CancelReasonConcurrencyLimit: the task's concurrency strategy turned it away.
@@ -62,21 +70,8 @@ type scheduler struct {
 	rateLimits map[string]*rateLimit
 	pauses     map[uuid.UUID]versionPause
 
-	// waits are the durable waits held in memory, by task then node: every wait on a user event,
-	// and the sleeps due before waitsUntil, which is kept waitHorizon ahead of now (zero: all)
-	waits       map[uuid.UUID]map[int64]*wait
-	timers      timers
-	waitsUntil  time.Time
-	waitHorizon time.Duration
-	// ready are the satisfied waits whose DURABLE_ENTRY_SATISFIED has not been read back
-	ready map[waitKey]*wait
-	// unrecorded are the waits with a condition a user event satisfied that the database does not
-	// have yet (WAIT_CONDITION_MATCHED)
-	unrecorded map[waitKey]*wait
-	// waitTombstones are the satisfied waits, by their DURABLE_ENTRY_SATISFIED's id
-	waitTombstones map[waitKey]int64
-	// eventWaits are the held waits with a condition on each user event key
-	eventWaits map[string]map[waitKey]struct{}
+	// waits are the namespace's durable waits on sleeps and user events (waits.go)
+	waits *waitTable
 
 	ackTimeout       time.Duration
 	heartbeatTimeout time.Duration
@@ -196,6 +191,25 @@ type affinity struct {
 	sticky        sqlcv2.V2StickyStrategy
 	desiredWorker *uuid.UUID
 	labels        []repov2.DesiredLabel
+}
+
+// waitTable is the durable waits of one namespace held in memory.
+type waitTable struct {
+	// byTask are the held waits, by task then node: every wait on a user event, and the sleeps due
+	// before until, which is kept horizon ahead of now (zero horizon: every sleep)
+	byTask  map[uuid.UUID]map[int64]*wait
+	timers  timers
+	until   time.Time
+	horizon time.Duration
+	// ready are the satisfied waits whose DURABLE_ENTRY_SATISFIED has not been read back
+	ready map[waitKey]*wait
+	// unrecorded are the waits with a condition a user event satisfied that the database does not
+	// have yet (WAIT_CONDITION_MATCHED)
+	unrecorded map[waitKey]*wait
+	// tombstones are the satisfied waits, by their DURABLE_ENTRY_SATISFIED's id
+	tombstones map[waitKey]int64
+	// byEventKey are the held waits with a condition on each user event key
+	byEventKey map[string]map[waitKey]struct{}
 }
 
 // waitKey is a durable task's wait: the node of its log the wait is.
@@ -342,3 +356,275 @@ type inbound struct {
 	rows    []repov2.EventRow
 	applied int64
 }
+
+// The pool (pool.go).
+
+type PoolOpts struct {
+	// OwnershipInterval is how often the process claims partitions, which also renews its lease,
+	// checkpoints and reconciles its namespace loops, and how often it places new tenants. The
+	// lease is three intervals.
+	OwnershipInterval time.Duration
+	// RollInterval is how often the roller looks at the owned partitions.
+	RollInterval time.Duration
+	Roll         repov2.RollPolicy
+	// AckTimeout is how long an assignment may go without any report from its worker before the
+	// scheduler doubts its delivery, and again before it requeues the task.
+	AckTimeout time.Duration
+	// HeartbeatTimeout is how long an UP worker may go without a heartbeat before the scheduler
+	// downs it.
+	HeartbeatTimeout time.Duration
+	// WaitHorizon is how far ahead the scheduler holds durable waits on sleeps alone in memory; a
+	// later one stays in the database until the horizon reaches it. Zero holds every wait.
+	WaitHorizon time.Duration
+	// MaxReassignments is how many times a task may be given up on short of a retry (an
+	// unacknowledged assignment, a dead worker) before it is failed; a task may set a lower limit.
+	MaxReassignments int32
+	// TailInterval is how often the tail of a live partition runs as the backstop of the wake-ups.
+	TailInterval time.Duration
+	// TailPage is how many rows one tail read returns at most.
+	TailPage int32
+}
+
+// SchedulingPool owns this process's share of the v2 partitions and runs one partitionManager per
+// owned partition. It is the v2 counterpart of v1's SchedulingPool of tenantManagers.
+type SchedulingPool struct {
+	repo      repov2.Repository
+	pubsub    msgqueue.PubSub
+	l         *zerolog.Logger
+	opts      PoolOpts
+	processID uuid.UUID
+
+	mu         sync.Mutex
+	owned      []repov2.Grant
+	onChange   func(owned []repov2.Grant)
+	partitions map[int16]*partitionManager
+
+	// registered is set once the process row exists; only then is there anything to clean up
+	registered atomic.Bool
+
+	// finalizedDay is the UTC day the finalized view's partitions were last ensured for
+	finalizedDay time.Time
+}
+
+// partitionCount is the install-time number of partitions (see v2_partition).
+const partitionCount = 64
+
+// One partition (partition_manager.go).
+
+// catchUpWindow is how far below the horizon a namespace with no checkpoint starts its cursor: the
+// most a partition allocates inside the ingest statement timeout at the reference load, with
+// margin (design 4.4, step 5).
+const catchUpWindow = 1 << 17
+
+// partitionManager is the input side of one owned partition, from its claim to its release: the
+// snapshot, the reader, the wake-up subscription, and the routing of rows to namespace loops.
+type partitionManager struct {
+	id int16
+	// grant is the claim this manager runs under; a partition that changed hands and came back
+	// gets a new manager under its new generation
+	grant     repov2.Grant
+	processID uuid.UUID
+	repo      repov2.Repository
+	pubsub    msgqueue.PubSub
+	l         *zerolog.Logger
+	opts      PoolOpts
+	// writer writes the passes of the partition's namespaces
+	writer *passWriter
+
+	// tendMu keeps an upkeep pass and stop apart: stop deletes the process's consumer rows, which a
+	// checkpoint finishing after it would write back
+	tendMu  sync.Mutex
+	stopped bool
+
+	mu    sync.Mutex
+	loops map[int64]*namespaceManager // by v2_tenant_namespace.id
+	// reader is the partition's reader once its snapshot is taken (ready)
+	reader *reader
+
+	// ready is set once the partition's own snapshot is taken: only then can a namespace placed
+	// later get a snapshot of its own and a cursor in the reader
+	ready atomic.Bool
+
+	wake *wakeups
+	kick chan struct{}
+
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// The partition reader (reader.go).
+
+// nsState is one namespace's cursor.
+//   - readPos: the largest id any read or wake-up has returned; new-row reads start here.
+//   - applied: every committed event at or below it has been returned. It moves up to readPos
+//     once a snapshot taken before a re-read of (applied, readPos] has an xmin at or past the xid
+//     taken after the read that set readPos: every transaction that could hold an id in the
+//     window has ended by then, so the re-read saw what it committed.
+type nsState struct {
+	applied int64
+	readPos int64
+	seen    map[int64]struct{} // ids in (applied, readPos] that were returned
+	pending []pendingRead
+	// horizon is the snapshot's last_value while the namespace is catching up to it, zero once
+	// reached: the namespace's log can end below it (its last event is older, or in flight), and
+	// then the rest of the way is confirmed by the same rule
+	horizon int64
+}
+
+// pendingRead is a read that moved readPos to m: the window below m clears once a clearing
+// snapshot's xmin reaches bound.
+type pendingRead struct {
+	m     int64
+	bound uint64
+}
+
+// reader reads the logs of a partition's namespaces in one batched poll, each with its own cursor.
+// A wake-up's rows count as read, so a lost wake-up shows as a window the next poll re-reads. The
+// lock is for the ownership tick, which adds namespaces and reads positions.
+type reader struct {
+	mu sync.Mutex
+
+	page int32
+	// chunks are the chunk tables the next poll reads, from the previous poll
+	chunks []int64
+	ns     map[int64]*nsState
+	// order is the namespaces in the order their reads are queued, the same every poll
+	order []int64
+}
+
+// Wake-ups held for the namespaces (wakeups.go).
+
+// wakeups holds the wake-up rows the partition's input loop has not handed on yet, by namespace.
+// A namespace's wake-ups merge up to limit rows; past it the namespace holds no rows, only the note
+// that its log must be read, and the wake-ups after that are absorbed: one read returns them all.
+// What is held is bounded by the namespaces, and under load reads replace wake-ups, not add to them.
+type wakeups struct {
+	limit int
+
+	mu   sync.Mutex
+	held map[int64]*heldWakeups
+
+	// ready holds a signal while something may be waiting to be taken
+	ready chan struct{}
+}
+
+type heldWakeups struct {
+	rows []repov2.EventRow
+	// read is set once the rows were let go: the log has them, and everything after them
+	read bool
+}
+
+// One namespace loop (namespace_manager.go).
+
+// namespaceManager runs the scheduling loop of one namespace: it applies the rows its partition
+// hands it to the scheduler and, once the reader has confirmed every event up to the snapshot's
+// horizon, runs fenced passes for as long as this process owns the partition.
+type namespaceManager struct {
+	ns repov2.Namespace
+	// grant is the claim of the namespace's partition every pass is fenced on
+	grant     repov2.Grant
+	processID uuid.UUID
+	repo      repov2.Repository
+	l         *zerolog.Logger
+	opts      PoolOpts
+	// writer is the partition's pass writer
+	writer *passWriter
+
+	sched *scheduler
+	// horizon is the snapshot's position: the loop decides nothing before it has applied it
+	horizon int64
+	live    bool
+
+	in *mailbox[inbound]
+	// busy is set from a push of rows until the pass after them ends; a busy loop is handed no
+	// rows, so what waits for it is bounded
+	busy atomic.Bool
+	// turnedAway: rows were kept from the loop while busy, so it calls onIdle once idle
+	turnedAway atomic.Bool
+	onIdle     func()
+	// registered: a checkpoint has written this process's consumer row for the namespace
+	registered bool
+	// applied is the reader's confirmed position as of the last batch applied, which the
+	// checkpoint writes
+	applied atomic.Int64
+
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// warnWritten are the decisions worth a warning once they are written.
+var warnWritten = map[repov2.EventKind]string{
+	repov2.EventKindWorkerDown:   "v2 scheduler: worker down",
+	repov2.EventKindTaskRequeued: "v2 scheduler: requeued an assignment no worker acknowledged",
+}
+
+// splitAssignments is how many assignments one write of a pass takes at most. A write's cost per
+// decision grows with its size, and a namespace has one pass in flight, so a large pass goes out
+// as several writes at once on the partition writer's loops.
+const splitAssignments = 64
+
+// The partition writer (pass_writer.go).
+
+// maxWriteDecisions is how many decisions one write takes from the queue at most. Row-lock waits
+// against the workers' reports grow with the write's size, and past about 20 a larger write gains
+// no throughput.
+const maxWriteDecisions = 20
+
+// passWriters is how many writes a partition's writer has in flight at once: a write that waits on
+// the database holds up only the passes it took, and the others go on in the remaining writes.
+const passWriters = 10
+
+var errWriterStopped = errors.New("the partition's writer has stopped")
+
+// passWriter writes a partition's passes with passWriters loops on one queue. Each write takes every
+// pass queued while its loop was busy, so a slower database means larger writes. A pass goes to
+// whichever loop is free. The loops need no coordination: a namespace has one pass in flight, and
+// different namespaces' passes touch different rows.
+type passWriter struct {
+	repo repov2.Repository
+	in   chan *passRequest
+	done chan struct{}
+}
+
+type passRequest struct {
+	write  repov2.PassWrite
+	result chan passResult
+}
+
+type passResult struct {
+	written repov2.Written
+	err     error
+}
+
+// Hand-offs between goroutines (mailbox.go).
+
+// mailbox is what a producer has handed one consumer and the consumer has not taken yet. A put
+// merges into whatever is waiting, so the producer neither blocks nor drops, and the consumer takes
+// everything that arrived since its last take in one go.
+type mailbox[T any] struct {
+	mu      sync.Mutex
+	waiting T
+	// ready holds a signal while something may be waiting; a take that finds nothing is harmless
+	ready chan struct{}
+}
+
+// Applying events (apply.go).
+
+// handler applies one event row to the state (see handlers in scheduler.go).
+type handler func(*scheduler, repov2.EventRow)
+
+// finalStatuses is the status each final event kind gives a task.
+var finalStatuses = map[repov2.EventKind]string{
+	repov2.EventKindTaskCompleted: string(repov2.TaskFinalStatusCompleted),
+	repov2.EventKindTaskFailed:    string(repov2.TaskFinalStatusFailed),
+	repov2.EventKindTaskCancelled: string(repov2.TaskFinalStatusCancelled),
+	repov2.EventKindTaskSkipped:   "SKIPPED",
+}
+
+// Durable waits (waits.go).
+
+// noHorizon is the horizon of a table holding every wait.
+var noHorizon = time.Unix(1<<62, 0)
+
+// actionCreate is what a durable wait's result is keyed under, as in v1.
+const actionCreate = string(sqlcv2.V2WaitActionCREATE)

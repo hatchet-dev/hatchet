@@ -11,34 +11,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-type Repository interface {
-	Tenants() TenantRepository
-	Configs() ConfigRepository
-	Scheduler() SchedulerRepository
-	Partitions() *PartitionCache
-	Views() ViewController
-	Operators() OperatorRepository
-}
-
-type sharedRepository struct {
-	pool      *pgxpool.Pool
-	queries   *sqlcv2.Queries
-	l         *zerolog.Logger
-	celParser *cel.CELParser
-	// configs is the task versions a write may need to read, a DAG's on every step that ends
-	configs *configRepository
-}
-
-type repositoryImpl struct {
-	tenants    TenantRepository
-	configs    ConfigRepository
-	scheduler  SchedulerRepository
-	partitions *PartitionCache
-	views      ViewController
-	operators  OperatorRepository
-	pool       *pgxpool.Pool
-}
-
 // NewRepository builds the repository on pool. wakeups is the engine's pub/sub, on which every
 // write batch publishes its events once committed and the scheduler pushes to the dispatchers;
 // nil publishes nothing (tools).

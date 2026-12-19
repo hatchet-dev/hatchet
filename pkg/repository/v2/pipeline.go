@@ -10,34 +10,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// Pipeline collects the batches of several generated :batchexec / :batchone / :batchmany queries
-// and sends them as ONE pgx batch: one network round trip and, outside an explicit transaction, one
-// implicit transaction. Usage:
-//
-//	p := NewPipeline()
-//	r1 := q.InsertEvent(ctx, p.Chunk(chunkID), events)
-//	r2 := q.InsertActiveTask(ctx, p.DB(), tasks)
-//	if err := p.Send(ctx, db); err != nil { ... }
-//	r1.Exec(...); r2.Exec(...)   // results MUST be read in the order the queries were queued
-//	err := p.Close()
-//
-// Reading results is optional: results of statements nobody reads (the plain writes queued
-// between two reads) are skipped for the caller, and Close drains whatever is left and returns the
-// first error of the whole batch, which is all a write-only caller needs.
-type Pipeline struct {
-	batch   *pgx.Batch
-	results pgx.BatchResults
-	sent    bool
-	// cursor is how many statements' results have been consumed
-	cursor int
-	// skipErr is the first error met while skipping results nobody asked for
-	skipErr error
-	// hasTransactionID is set once takeTransactionID is queued
-	hasTransactionID bool
-	// genericOn is set while the statements queued last run under plan_cache_mode = auto
-	genericOn bool
-}
-
 // planCache switches plan_cache_mode for the statements queued next, if it is not set so already.
 func (p *Pipeline) planCache(auto bool) {
 	if auto == p.genericOn {
@@ -153,13 +125,6 @@ func (p *Pipeline) Close() error {
 
 var errPipelineOnly = errors.New("a pipeline only accepts batch queries")
 
-type pipelineDB struct {
-	p       *Pipeline
-	chunkID int64
-	bound   bool
-	generic bool
-}
-
 func (d *pipelineDB) SendBatch(_ context.Context, b *pgx.Batch) pgx.BatchResults {
 	// the switch goes ahead of the whole batch, so its results stay contiguous from start
 	d.p.planCache(d.generic)
@@ -189,19 +154,7 @@ func (d *pipelineDB) QueryRow(context.Context, string, ...interface{}) pgx.Row {
 	return errRow{}
 }
 
-type errRow struct{}
-
 func (errRow) Scan(...any) error { return errPipelineOnly }
-
-// pipelineResults is what a generated batch function holds in place of its own BatchResults. Reads
-// are forwarded to the pipeline's single result stream at this query's own position, so result
-// sets must be read in the order their queries were queued. Close is a no-op: the pipeline owns
-// the stream.
-type pipelineResults struct {
-	p *Pipeline
-	// next is the pipeline index of this query's next unread statement
-	next int
-}
 
 var errNotSent = errors.New("pipeline results read before Send")
 
@@ -244,8 +197,6 @@ func (r *pipelineResults) QueryRow() pgx.Row {
 
 	return r.p.results.QueryRow()
 }
-
-type seekErrRow struct{ err error }
 
 func (r seekErrRow) Scan(...any) error { return r.err }
 

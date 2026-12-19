@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +16,10 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
+
+// Durable waits on sleeps and user events, as the database keeps them: registering a wait, the
+// scheduler's two writes on it (satisfied, condition matched) with their guards, and the read of
+// the sleeps a scheduler's horizon reaches.
 
 func (r *viewController) RegisterWait(ctx context.Context, tenantID uuid.UUID, namespace string, parent DurableSpawn, nodeID int64, conditions []WaitCondition, at time.Time) error {
 	return r.registerWait(ctx, tenantID, namespace, parent, nodeID, nodeID-1, conditions, at)
@@ -118,10 +123,6 @@ func (r *viewController) registerWaitEntry(ctx context.Context, tenantID uuid.UU
 	return r.one(ctx, tenantID, place, op)
 }
 
-// lookbackCandidates bounds the past events read for a condition with an expression, each of whose
-// payloads is read to evaluate it.
-const lookbackCandidates = 100
-
 // lookBack satisfies the conditions that ask for a lookback with the newest event on their key since
 // their instant, if there is one.
 func (r *viewController) lookBack(ctx context.Context, place Placement, conditions []WaitCondition) ([]WaitCondition, error) {
@@ -190,4 +191,162 @@ func uuidV7Floor(t time.Time) uuid.UUID {
 	u[8] = 0x80
 
 	return u
+}
+
+// satisfyWait writes the wait's DURABLE_ENTRY_SATISFIED, which holds only while its conditions are
+// still there: the task is not final and the wait was not satisfied already. The worker is told
+// once the scheduler has read the event back.
+func (ps *pass) satisfyWait(ctx context.Context, ws WaitSatisfied) (*writeOp, error) {
+	result, err := ps.waitResult(ctx, ws)
+
+	if err != nil {
+		return nil, err
+	}
+
+	op := &writeOp{locks: locks{durables: []uuid.UUID{ws.TaskID}, waits: []waitNode{{taskID: ws.TaskID, nodeID: ws.NodeID}}}, quiet: true}
+
+	op.guard = func(s *lockedRows) error {
+		return s.satisfyWait(ws.TaskID, ws.NodeID)
+	}
+
+	op.queue = func(s *lockedRows, p *Pipeline, w *wakeup) error {
+		header := DurableEntryHeader{NodeID: ws.NodeID, Order: s.nextSatisfiedOrder(ws.TaskID), Kind: DurableEntryKindWait, TaskID: ws.TaskID, Status: string(TaskFinalStatusCompleted), ChunkID: ps.Placement.ChunkID}
+
+		if err := w.append(ctx, ps.vc.log, p, ws.TaskID, EventKindDurableEntrySatisfied, header, result); err != nil {
+			return err
+		}
+
+		// its returned order is the header's, which the scheduler reads from the event
+		ps.r.queries.UpdateDurableTaskEntrySatisfied(ctx, p.DB(), []sqlcv2.UpdateDurableTaskEntrySatisfiedParams{{
+			EventSequence: ps.Placement.EventSequence,
+			ChunkID:       ps.Placement.ChunkID,
+			TaskID:        ws.TaskID,
+		}})
+
+		ps.r.queries.DeleteWaitNode(ctx, p.DB(), []sqlcv2.DeleteWaitNodeParams{{TaskID: ws.TaskID, NodeID: ws.NodeID}})
+
+		return nil
+	}
+
+	return op, nil
+}
+
+// matchWait writes the WAIT_CONDITION_MATCHED, which holds only while the wait still has
+// conditions: the task is not final and the wait was not satisfied.
+func (ps *pass) matchWait(ctx context.Context, wm WaitMatched) *writeOp {
+	op := &writeOp{locks: locks{durables: []uuid.UUID{wm.TaskID}, waits: []waitNode{{taskID: wm.TaskID, nodeID: wm.NodeID}}}, quiet: true}
+
+	op.guard = func(s *lockedRows) error {
+		return s.matchWait(wm.TaskID, wm.NodeID)
+	}
+
+	op.queue = func(_ *lockedRows, p *Pipeline, w *wakeup) error {
+		header := WaitConditionMatchedHeader{
+			NodeID:          wm.NodeID,
+			OrGroupID:       wm.OrGroupID,
+			Action:          wm.Action,
+			ReadableDataKey: wm.ReadableDataKey,
+			EventKey:        wm.EventKey,
+			ChunkID:         wm.Event.ChunkID,
+			TopicID:         wm.Event.TopicID,
+			EventID:         wm.Event.EventID,
+		}
+
+		if err := w.append(ctx, ps.vc.log, p, wm.TaskID, EventKindWaitConditionMatched, header, nil); err != nil {
+			return err
+		}
+
+		ps.r.queries.MarkWaitConditionMatched(ctx, p.DB(), []sqlcv2.MarkWaitConditionMatchedParams{{
+			MatchedChunkID:  wm.Event.ChunkID,
+			MatchedTopicID:  wm.Event.TopicID,
+			MatchedEventID:  wm.Event.EventID,
+			TaskID:          wm.TaskID,
+			NodeID:          wm.NodeID,
+			OrGroupID:       wm.OrGroupID,
+			Action:          sqlcv2.V2WaitAction(wm.Action),
+			ReadableDataKey: wm.ReadableDataKey,
+			EventKey:        wm.EventKey,
+		}})
+
+		return nil
+	}
+
+	return op
+}
+
+// waitResult is the wait's result with the payload of each user event that satisfied it, in v1's
+// shape: under the condition's action and readable key.
+func (ps *pass) waitResult(ctx context.Context, ws WaitSatisfied) ([]byte, error) {
+	if len(ws.Events) == 0 {
+		return ws.Result, nil
+	}
+
+	out := make(map[string]map[string][]json.RawMessage)
+
+	if len(ws.Result) > 0 {
+		if err := json.Unmarshal(ws.Result, &out); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, ev := range ws.Events {
+		_, body, err := ps.r.views.ReadEvent(ctx, ps.Placement.TenantNamespaceID, []int64{ev.ChunkID}, ev.TopicID, ev.EventID)
+
+		if err != nil {
+			return nil, err
+		}
+
+		if len(body) == 0 {
+			body = []byte("{}")
+		}
+
+		if out[ev.Action] == nil {
+			out[ev.Action] = make(map[string][]json.RawMessage)
+		}
+
+		out[ev.Action][ev.ReadableDataKey] = append(out[ev.Action][ev.ReadableDataKey], body)
+	}
+
+	return json.Marshal(out)
+}
+
+// satisfyWait checks the scheduler's satisfaction of a wait: valid while the wait still has its
+// conditions, which the satisfaction deletes.
+func (s *lockedRows) satisfyWait(id uuid.UUID, node int64) error {
+	if _, ok := s.durables[id]; !ok {
+		return refused(codeTaskNotActive, "durable task %s is not active", id)
+	}
+
+	k := waitNode{taskID: id, nodeID: node}
+
+	if !s.waits[k] {
+		return refused(codeTaskNotActive, "durable task %s has no wait at node %d", id, node)
+	}
+
+	delete(s.waits, k)
+
+	return nil
+}
+
+// matchWait checks a WAIT_CONDITION_MATCHED: valid while the wait has conditions. Unlike
+// satisfyWait it leaves them, since a wait has one match per or-group.
+func (s *lockedRows) matchWait(id uuid.UUID, node int64) error {
+	if _, ok := s.durables[id]; !ok {
+		return refused(codeTaskNotActive, "durable task %s is not active", id)
+	}
+
+	if !s.waits[waitNode{taskID: id, nodeID: node}] {
+		return refused(codeTaskNotActive, "durable task %s has no wait at node %d", id, node)
+	}
+
+	return nil
+}
+
+func (r *schedulerRepository) ListWaitsDue(ctx context.Context, ns Namespace, from, until time.Time) ([]*sqlcv2.ListWaitsDueRow, error) {
+	return r.queries.ListWaitsDue(ctx, r.pool, sqlcv2.ListWaitsDueParams{
+		TenantID:          ns.TenantID,
+		TenantNamespaceID: ns.ID,
+		DueFrom:           pgtype.Timestamptz{Time: from, Valid: true},
+		DueUntil:          pgtype.Timestamptz{Time: until, Valid: true},
+	})
 }

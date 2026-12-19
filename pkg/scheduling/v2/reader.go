@@ -4,34 +4,9 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync"
 
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
-
-// nsState is one namespace's cursor.
-//   - readPos: the largest id any read or wake-up has returned; new-row reads start here.
-//   - applied: every committed event at or below it has been returned. It moves up to readPos
-//     once a snapshot taken before a re-read of (applied, readPos] has an xmin at or past the xid
-//     taken after the read that set readPos: every transaction that could hold an id in the
-//     window has ended by then, so the re-read saw what it committed.
-type nsState struct {
-	applied int64
-	readPos int64
-	seen    map[int64]struct{} // ids in (applied, readPos] that were returned
-	pending []pendingRead
-	// horizon is the snapshot's last_value while the namespace is catching up to it, zero once
-	// reached: the namespace's log can end below it (its last event is older, or in flight), and
-	// then the rest of the way is confirmed by the same rule
-	horizon int64
-}
-
-// pendingRead is a read that moved readPos to m: the window below m clears once a clearing
-// snapshot's xmin reaches bound.
-type pendingRead struct {
-	m     int64
-	bound uint64
-}
 
 // live reports whether the namespace has confirmed every committed event up to its horizon.
 func (st *nsState) live() bool { return st.horizon == 0 }
@@ -79,20 +54,6 @@ func (st *nsState) advance(xmin uint64) {
 	if st.horizon > 0 && st.applied >= st.horizon {
 		st.horizon = 0
 	}
-}
-
-// reader reads the logs of a partition's namespaces in one batched poll, each with its own cursor.
-// A wake-up's rows count as read, so a lost wake-up shows as a window the next poll re-reads. The
-// lock is for the ownership tick, which adds namespaces and reads positions.
-type reader struct {
-	mu sync.Mutex
-
-	page int32
-	// chunks are the chunk tables the next poll reads, from the previous poll
-	chunks []int64
-	ns     map[int64]*nsState
-	// order is the namespaces in the order their reads are queued, the same every poll
-	order []int64
 }
 
 func newReader(page int32, chunks []int64) *reader {

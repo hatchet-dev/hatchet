@@ -5,54 +5,15 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/hatchet-dev/hatchet/internal/enumerables"
-	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 	"github.com/hatchet-dev/hatchet/pkg/telemetry"
 )
-
-// namespaceManager runs the scheduling loop of one namespace: it applies the rows its partition
-// hands it to the scheduler and, once the reader has confirmed every event up to the snapshot's
-// horizon, runs fenced passes for as long as this process owns the partition.
-type namespaceManager struct {
-	ns repov2.Namespace
-	// grant is the claim of the namespace's partition every pass is fenced on
-	grant     repov2.Grant
-	processID uuid.UUID
-	repo      repov2.Repository
-	l         *zerolog.Logger
-	opts      PoolOpts
-	// writer is the partition's pass writer
-	writer *passWriter
-
-	sched *scheduler
-	// horizon is the snapshot's position: the loop decides nothing before it has applied it
-	horizon int64
-	live    bool
-
-	in *mailbox[inbound]
-	// busy is set from a push of rows until the pass after them ends; a busy loop is handed no
-	// rows, so what waits for it is bounded
-	busy atomic.Bool
-	// turnedAway: rows were kept from the loop while busy, so it calls onIdle once idle
-	turnedAway atomic.Bool
-	onIdle     func()
-	// registered: a checkpoint has written this process's consumer row for the namespace
-	registered bool
-	// applied is the reader's confirmed position as of the last batch applied, which the
-	// checkpoint writes
-	applied atomic.Int64
-
-	cancel context.CancelFunc
-	done   chan struct{}
-}
 
 func newNamespaceManager(ns repov2.Namespace, grant repov2.Grant, processID uuid.UUID, repo repov2.Repository, l *zerolog.Logger, opts PoolOpts, writer *passWriter, onIdle func()) *namespaceManager {
 	return &namespaceManager{
@@ -247,31 +208,6 @@ func (m *namespaceManager) pass(ctx context.Context) time.Time {
 	return d.wakeAt
 }
 
-// extendWaits reads the waits the horizon has reached; on failure the next pass reads again.
-func (m *namespaceManager) extendWaits(ctx context.Context, now time.Time) {
-	from, until, due := m.sched.waitsDue(now)
-
-	if !due {
-		return
-	}
-
-	rows, err := m.repo.Scheduler().ListWaitsDue(ctx, m.ns, from, until)
-
-	if err != nil {
-		if ctx.Err() == nil {
-			m.log(m.l.Warn()).Err(err).Msg("v2 scheduler: could not read the waits due")
-		}
-
-		return
-	}
-
-	waits := enumerables.Map(rows, func(row *sqlcv2.ListWaitsDueRow) waitRow {
-		return waitRowOf((*sqlcv2.ListWaitConditionsByNamespaceRow)(row))
-	})
-
-	m.sched.extendWaits(waits, until)
-}
-
 func (m *namespaceManager) annotate(span trace.Span, d decisions) {
 	telemetry.WithAttributes(span,
 		telemetry.AttributeKV{Key: "tenant.id", Value: m.ns.TenantID},
@@ -292,12 +228,6 @@ func (m *namespaceManager) warn(written []repov2.EventRow) {
 	}
 }
 
-// warnWritten are the decisions worth a warning once they are written.
-var warnWritten = map[repov2.EventKind]string{
-	repov2.EventKindWorkerDown:   "v2 scheduler: worker down",
-	repov2.EventKindTaskRequeued: "v2 scheduler: requeued an assignment no worker acknowledged",
-}
-
 func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.Decisions) (repov2.Written, error) {
 	place, err := m.repo.Partitions().Resolve(ctx, m.ns.TenantID, m.ns.Namespace)
 
@@ -313,11 +243,6 @@ func (m *namespaceManager) write(ctx context.Context, now time.Time, d repov2.De
 
 	return m.writeSplit(ctx, pc, d)
 }
-
-// splitAssignments is how many assignments one write of a pass takes at most. A write's cost per
-// decision grows with its size, and a namespace has one pass in flight, so a large pass goes out
-// as several writes at once on the partition writer's loops.
-const splitAssignments = 64
 
 // writeSplit writes the pass's assignments in chunks of splitAssignments, the other decisions with
 // the first, all at once. A pass decides each task once, so the writes touch different rows. A

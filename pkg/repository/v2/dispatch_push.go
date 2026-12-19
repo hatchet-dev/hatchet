@@ -3,18 +3,12 @@ package v2
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/hatchet-dev/hatchet/internal/msgqueue"
 )
-
-// packedPayloadBytes bounds one payload of a packed message (dispatch pushes, wake-ups). pg_notify
-// takes 8000 bytes and the payload travels base64 inside two JSON envelopes; a larger one falls
-// back to a table the subscriber polls.
-const packedPayloadBytes = 4000
 
 // packJSON packs the items, in order, into JSON arrays of at most packedPayloadBytes; an item
 // larger than that goes alone.
@@ -57,21 +51,6 @@ func DecodeDispatchPayload(payload []byte) ([]*DispatchMessage, error) {
 	err := json.Unmarshal(payload, &msgs)
 
 	return msgs, err
-}
-
-// dispatchQueue publishes the scheduler's pushes off the pass: a pass waiting on each notify's
-// commit, which Postgres serializes database-wide, caps how fast a namespace can assign. One
-// drain at a time keeps each process's messages in the order they were pushed, and what queues
-// while a drain publishes goes out packed in the next.
-type dispatchQueue struct {
-	mu      sync.Mutex
-	pending []queuedDispatch
-	running bool
-}
-
-type queuedDispatch struct {
-	processID, tenantID uuid.UUID
-	msgs                []*DispatchMessage
 }
 
 func (q *dispatchQueue) push(r *sharedRepository, pubsub msgqueue.PubSub, processID, tenantID uuid.UUID, msgs []*DispatchMessage) {

@@ -47,13 +47,7 @@ func newScheduler(tenantID uuid.UUID, namespace string, tenantNamespaceID int64,
 		bySlot:            make(map[int64]*task),
 		rateLimits:        make(map[string]*rateLimit),
 		pauses:            make(map[uuid.UUID]versionPause),
-		waits:             make(map[uuid.UUID]map[int64]*wait),
-		waitsUntil:        time.Unix(1<<62, 0),
-		waitHorizon:       opts.WaitHorizon,
-		ready:             make(map[waitKey]*wait),
-		unrecorded:        make(map[waitKey]*wait),
-		waitTombstones:    make(map[waitKey]int64),
-		eventWaits:        make(map[string]map[waitKey]struct{}),
+		waits:             newWaitTable(opts.WaitHorizon),
 	}
 }
 
@@ -79,8 +73,6 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 		s.loadRun(row, concurrency[row.ID])
 	}
 
-	s.waitsUntil = snap.WaitsUntil
-
 	var waits []waitRow
 
 	for _, row := range snap.Waits {
@@ -91,7 +83,7 @@ func (s *scheduler) load(snap *repov2.NamespaceSnapshot) {
 		}
 	}
 
-	s.loadWaits(waits)
+	s.waits.extend(waits, snap.WaitsUntil)
 }
 
 // goLive starts the clocks that only run once the namespace has caught up with its log.
@@ -113,7 +105,7 @@ func (s *scheduler) goLive(now time.Time) {
 // event at or below applied.
 func (s *scheduler) prune(applied int64) {
 	dropAtOrBelow(s.tombstones, applied)
-	dropAtOrBelow(s.waitTombstones, applied)
+	s.waits.prune(applied)
 }
 
 // handlers is what each kind of event does to the state (apply.go). A kind missing here is
@@ -141,8 +133,8 @@ var handlers = map[repov2.EventKind]handler{
 
 	repov2.EventKindDurableEntryCreated:   on((*scheduler).entryCreated),
 	repov2.EventKindDurableEntrySatisfied: on((*scheduler).entrySatisfied),
-	repov2.EventKindWaitConditionMatched:  on((*scheduler).conditionMatched),
-	repov2.EventKindUserEventReceived:     on((*scheduler).userEvent),
+	repov2.EventKindWaitConditionMatched:  onWaits((*waitTable).conditionMatched),
+	repov2.EventKindUserEventReceived:     onWaits((*waitTable).userEvent),
 
 	repov2.EventKindRateLimitPut:      on((*scheduler).rateLimitPut),
 	repov2.EventKindRateLimitPaused:   on((*scheduler).rateLimitPaused),
@@ -168,7 +160,7 @@ func (s *scheduler) pass(now time.Time) decisions {
 	s.giveUpOrphaned(&d)
 	s.failTimedOut(now, &d)
 	s.restoreEvicted(&d)
-	s.satisfyWaits(now, &d)
+	s.waits.decide(now, &d)
 	s.queueRetries(now, &d)
 	s.cancelExpiredPauses(now, &d)
 
@@ -177,7 +169,6 @@ func (s *scheduler) pass(now time.Time) decisions {
 	s.assign(now, a, &d)
 	s.giveBack(a)
 
-	d.wakeBy(s.nextSleep())
 	d.deliveries = s.route()
 
 	return d
@@ -198,13 +189,5 @@ func (s *scheduler) releaseUnwritten() {
 		w.downing = false
 	}
 
-	for _, w := range s.ready {
-		w.satisfying = false
-	}
-
-	for _, w := range s.unrecorded {
-		for _, c := range w.conditions {
-			c.recording = false
-		}
-	}
+	s.waits.release()
 }

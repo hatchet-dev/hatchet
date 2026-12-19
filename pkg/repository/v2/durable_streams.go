@@ -19,48 +19,8 @@ import (
 // ErrStreamNotFound: no stream has the name in the namespace.
 var ErrStreamNotFound = errors.New("stream topic not found")
 
-// StreamGapError: a producer's sequence skipped past the next one the stream expects from it.
-type StreamGapError struct {
-	ProducerID      string
-	LastSeq, GotSeq int64
-}
-
 func (e *StreamGapError) Error() string {
 	return fmt.Sprintf("producer %s skipped a sequence number: last stored %d, got %d", e.ProducerID, e.LastSeq, e.GotSeq)
-}
-
-// StreamAddress is a stream: its name in a namespace of its own, which is no tenant namespace.
-type StreamAddress struct {
-	Namespace, Topic string
-}
-
-// StreamPublish is a producer's next messages to a stream, from FirstSeq on.
-type StreamPublish struct {
-	StreamAddress
-	ProducerID string
-	FirstSeq   int64
-	Messages   []StreamMessageBody
-}
-
-// StreamMessageBody is a message's payload, or the ref of one uploaded on its own.
-type StreamMessageBody struct {
-	Payload    []byte
-	PayloadRef string
-}
-
-// StreamMessageHeader is STREAM_MESSAGE's.
-type StreamMessageHeader struct {
-	Offset      int64     `json:"offset"`
-	ProducerID  string    `json:"producer_id"`
-	ProducerSeq int64     `json:"producer_seq"`
-	PayloadRef  string    `json:"payload_ref,omitempty"`
-	At          time.Time `json:"at"`
-}
-
-// StreamCursor is where a reader is: after the message at Offset, which is the event EventID of
-// the stream's topic. Its string form is opaque to clients.
-type StreamCursor struct {
-	Offset, EventID int64
 }
 
 func (c StreamCursor) String() string {
@@ -87,24 +47,6 @@ func ParseStreamCursor(raw string) (StreamCursor, error) {
 	}
 
 	return StreamCursor{Offset: offset, EventID: eventID}, nil
-}
-
-// StreamEntry is a stored message as a reader gets it.
-type StreamEntry struct {
-	Cursor     StreamCursor
-	Payload    []byte
-	PayloadRef string
-	CreatedAt  time.Time
-}
-
-// StreamState is a stream's row: its topic, and where its messages are.
-type StreamState struct {
-	TopicID         uuid.UUID
-	Chunks          []int64
-	LastOffset      int64
-	LastEventID     int64
-	Start           StreamCursor
-	LastPublishedAt time.Time
 }
 
 // PublishStream stores a producer's messages on the stream, created on its first publish. A

@@ -44,7 +44,7 @@ func TestStalledWriteHoldsUpOnlyItsOwnPasses(t *testing.T) {
 	stalled := repov2.PassWrite{Pass: repov2.PassContext{Namespace: repov2.Namespace{Namespace: "stalled"}}}
 	sched := &stalledScheduler{stalled: stalled, entered: make(chan struct{}), release: make(chan struct{})}
 
-	w := newPassWriter(&stalledRepo{sched: sched}, &writeStats{})
+	w := newPassWriter(&stalledRepo{sched: sched})
 	go w.run(ctx)
 
 	stalledDone := make(chan error, 1)

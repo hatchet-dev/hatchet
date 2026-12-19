@@ -15,19 +15,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-// replayOf is where a replayed run left off: the chunks its topic was written to, its last
-// invocation and durable log node, and the attempt it goes on with.
-type replayOf struct {
-	chunks          []int64
-	invocationCount int32
-	latestNode      int64
-	attempt         int32
-	// branch is the durable task's current branch: 1, and one more for each reset
-	branch int64
-	// branchedFrom is the node a reset reopens the log before
-	branchedFrom int64
-}
-
 // ReplayRuns runs the tenant's finalized runs among ids again under their own ids, and returns
 // those it replayed. A run gets a new TASK_CREATED with its original input and is queued on its
 // next attempt; a DAG run starts over from its root steps. A DAG step is replayed as its DAG run.
@@ -335,15 +322,6 @@ func (r *viewController) replayRun(ctx context.Context, tenantID, id, fromStep u
 	return id, true, nil
 }
 
-// DurableReset is where a durable task is reset from: a node of its current branch.
-type DurableReset struct {
-	NodeID   int64
-	BranchID int64
-}
-
-// InvalidResetError is a reset the task's log cannot take.
-type InvalidResetError struct{ msg string }
-
 func (e *InvalidResetError) Error() string { return e.msg }
 
 // ResetDurableTask runs a finalized durable task again from a node of its log: the new invocation
@@ -361,13 +339,6 @@ func (r *viewController) ResetDurableTask(ctx context.Context, tenantID, taskID 
 	}
 
 	return reset.BranchID + 1, nil
-}
-
-// keptStep is a DAG step's entry, as a replay from another step carries it over.
-type keptStep struct {
-	entry     DurableEntryHeader
-	satisfied *DurableEntryHeader
-	body      []byte
 }
 
 // keptSteps are the steps a replay from fromStep keeps: those that completed and are neither
@@ -412,33 +383,6 @@ func (r *viewController) topicEvents(ctx context.Context, place Placement, run *
 	}
 
 	return out, nil
-}
-
-// DurableLogEntry is an entry of a durable task's log as a replaying invocation resolves it.
-type DurableLogEntry struct {
-	NodeID int64
-	Kind   string
-	// ChildID is a spawned run's id, Conditions a wait's
-	ChildID    uuid.UUID
-	Conditions []WaitCondition
-	// Key is the entry's key (RunEntryKey, WaitEntryKey, MemoEntryKey), empty for an entry written
-	// before entries had one; SpawnKey a spawn's identity under its parent
-	Key, SpawnKey string
-	// DAG: a DAG run's step; Step is its readable id, Skipped: it was created skipped
-	DAG     bool
-	Step    string
-	Skipped bool
-	// Superseded: the entry was written before the run was last replayed
-	Superseded bool
-	Satisfied  bool
-	// SatisfiedEventID is the event that satisfied it: the log's satisfaction order
-	SatisfiedEventID int64
-	// SatisfiedAfterNode is the log's last node when the entry was satisfied: a replay
-	// resumes its waiter only once it has created that node again
-	SatisfiedAfterNode int64
-	// Status and Payload are a satisfied entry's: the result the worker gets, or its error
-	Status  string
-	Payload []byte
 }
 
 // ReadDurableLog reads a durable task's log, by node. A node registered again (a wait re-armed by

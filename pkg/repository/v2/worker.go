@@ -14,55 +14,6 @@ import (
 	"github.com/hatchet-dev/hatchet/pkg/repository/sqlcv2"
 )
 
-type CreateWorkerOpts struct {
-	Name      string
-	ProcessID uuid.UUID
-	Actions   []string
-	Slots     map[string]int32
-	Labels    []WorkerLabel
-	SDK       *WorkerSDK
-	// OperatorID is the operator whose host registered the worker; in-process operator workers are
-	// exempt from the tenant's limits
-	OperatorID       *uuid.UUID
-	ExemptFromLimits bool
-}
-
-// WorkerLabel is one v2_worker_label row: exactly one of the values is set.
-type WorkerLabel struct {
-	Key      string  `json:"key"`
-	StrValue *string `json:"str_value,omitempty"`
-	IntValue *int32  `json:"int_value,omitempty"`
-}
-
-// DesiredLabel is a label a task wants of its worker, in the JSON v1 stores for a run's labels
-// (sqlcv1.GetDesiredLabelsRow). Comparator is a v2_worker_label_comparator.
-type DesiredLabel struct {
-	Key        string  `json:"key"`
-	StrValue   *string `json:"strValue"`
-	IntValue   *int32  `json:"intValue"`
-	Required   bool    `json:"required"`
-	Weight     int32   `json:"weight"`
-	Comparator string  `json:"comparator"`
-}
-
-// WorkerSDK is what the worker's SDK says about itself at registration.
-type WorkerSDK struct {
-	Language        string `json:"language,omitempty"`
-	LanguageVersion string `json:"language_version,omitempty"`
-	Version         string `json:"version,omitempty"`
-	OS              string `json:"os,omitempty"`
-}
-
-type Worker struct {
-	ID               uuid.UUID
-	Namespace        string
-	Name             string
-	ProcessID        *uuid.UUID
-	DurableProcessID *uuid.UUID
-	OperatorID       *uuid.UUID
-	Paused           bool
-}
-
 func (r *viewController) RegisterWorker(ctx context.Context, tenantID uuid.UUID, namespace string, opts CreateWorkerOpts) (id uuid.UUID, err error) {
 	err = r.retryOnSealedChunk(ctx, func() error {
 		id, err = r.registerWorker(ctx, tenantID, namespace, opts)

@@ -9,9 +9,6 @@ import (
 	repov2 "github.com/hatchet-dev/hatchet/pkg/repository/v2"
 )
 
-// handler applies one event row to the state (see handlers in scheduler.go).
-type handler func(*scheduler, repov2.EventRow)
-
 // decode reads the row's header. A header nobody can read decodes as empty: the row's kind still
 // moves the state.
 func decode[H any](row repov2.EventRow) H {
@@ -118,14 +115,6 @@ func (s *scheduler) taskCreated(row repov2.EventRow, h repov2.TaskCreatedHeader)
 	s.enqueue(t)
 }
 
-// finalStatuses is the status each final event kind gives a task.
-var finalStatuses = map[repov2.EventKind]string{
-	repov2.EventKindTaskCompleted: string(repov2.TaskFinalStatusCompleted),
-	repov2.EventKindTaskFailed:    string(repov2.TaskFinalStatusFailed),
-	repov2.EventKindTaskCancelled: string(repov2.TaskFinalStatusCancelled),
-	repov2.EventKindTaskSkipped:   "SKIPPED",
-}
-
 func (s *scheduler) taskFinal(row repov2.EventRow, h repov2.ReportHeader) {
 	if t, ok := s.tasks[row.TopicID]; ok {
 		if row.ID <= t.lastEventID {
@@ -135,7 +124,7 @@ func (s *scheduler) taskFinal(row repov2.EventRow, h repov2.ReportHeader) {
 		s.forget(t)
 	}
 
-	s.dropWaits(row.TopicID)
+	s.waits.dropTask(row.TopicID)
 	s.tombstones[row.TopicID] = max(s.tombstones[row.TopicID], row.ID)
 
 	// the finalizing process could not tell the waiter's worker itself; the task itself need not
@@ -309,7 +298,7 @@ func (s *scheduler) entryCreated(row repov2.EventRow, h repov2.DurableEntryHeade
 		return
 	}
 
-	s.holdWait(newWait(waitKey{task: row.TopicID, node: h.NodeID}, row.ID, h.Conditions))
+	s.waits.register(waitKey{task: row.TopicID, node: h.NodeID}, row.ID, h.Conditions)
 }
 
 // entrySatisfied reads back a satisfied entry: an evicted task replays up to it, and its worker is
@@ -323,10 +312,7 @@ func (s *scheduler) entrySatisfied(row repov2.EventRow, h repov2.DurableEntryHea
 		return
 	}
 
-	k := waitKey{task: row.TopicID, node: h.NodeID}
-
-	s.dropWait(k)
-	s.waitTombstones[k] = max(s.waitTombstones[k], row.ID)
+	s.waits.satisfied(waitKey{task: row.TopicID, node: h.NodeID}, row.ID)
 	s.deliver(repov2.Waiter{TaskID: row.TopicID, NodeID: h.NodeID}, row, h.Status, h.Order)
 }
 

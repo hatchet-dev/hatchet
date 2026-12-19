@@ -62,7 +62,3 @@ func BodyOf(payload []byte) ([]byte, error) {
 
 	return payload[4+n:], nil
 }
-
-// HeaderSQL is the SQL projection of the header only: the framing length, then that many bytes.
-// The tail read of a partition's log selects it in place of the payload.
-const HeaderSQL = `substring(payload from 5 for (get_byte(payload, 0) << 24) | (get_byte(payload, 1) << 16) | (get_byte(payload, 2) << 8) | get_byte(payload, 3))`

@@ -7,19 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// The codes a write is refused with: V2C01 and V2P02 are SQLSTATEs raised in sql/schema/v2.sql,
-// the rest are the refusals of the guards in transitions.go.
-const (
-	codeTaskNotActive    = "V2T01"
-	codeTaskOtherStatus  = "V2T02"
-	codeTaskOtherAttempt = "V2T03"
-	codeTaskNotFinal     = "V2T04"
-	codeStaleInvocation  = "V2D01"
-	codeDurableLogMoved  = "V2D02"
-	codeSealedChunk      = "V2C01"
-	codeNotConsumer      = "V2P02"
-)
-
 func guardCode(err error) string {
 	var refusal *guardError
 

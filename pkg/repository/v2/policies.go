@@ -16,13 +16,6 @@ import (
 
 var celParser = sync.OnceValue(cel.NewCELParser)
 
-// policyInput is what a task's CEL expressions are evaluated over, decoded once and only when one
-// of them needs it.
-type policyInput struct {
-	t  *CreateTaskOpts
-	in cel.Input
-}
-
 func (p *policyInput) get() cel.Input {
 	if p.in != nil {
 		return p.in
